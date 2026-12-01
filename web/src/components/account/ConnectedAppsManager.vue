@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { Cable, Check, Copy, LoaderCircle, Trash2, TriangleAlert } from '@lucide/vue'
 import {
   Dialog,
@@ -13,6 +13,7 @@ import { Button, buttonVariants } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { useOAuthGrantsQuery, useRevokeOAuthGrantMutation } from '@/composables/useOAuthGrants'
 import { ApiError } from '@/lib/api'
+import { publicConfig } from '@/lib/config'
 import type { OAuthGrantInfo } from '@/lib/api/generated'
 import { grantAccessLabel, resourceKindLabel } from '@/lib/oauthConsent'
 
@@ -21,7 +22,8 @@ import { grantAccessLabel, resourceKindLabel } from '@/lib/oauthConsent'
 // `tcglense login --oauth` command-line client) — each labelled with its kind and
 // revocable. ApiKeysManager's card / list / revoke-confirm shape. When the site has OAuth
 // off the list endpoint 404s and the card renders nothing at all. OAuth can be on with
-// MCP off and the SPA has no flag for MCP, so the MCP URL is offered conditionally.
+// MCP off, so the MCP URL + connector instructions show only when GET /api/config says
+// `mcp_enabled`.
 
 const grantsQuery = useOAuthGrantsQuery()
 const revokeMutation = useRevokeOAuthGrantMutation()
@@ -34,6 +36,17 @@ const disabled = computed(
 const visible = computed(
   () => grantsQuery.data.value !== undefined || (grantsQuery.isError.value && !disabled.value),
 )
+
+// Off until the config answers `true`: a loading, failed or older (field-less) config
+// never flashes the MCP block.
+const mcpEnabled = ref(false)
+onMounted(async () => {
+  try {
+    mcpEnabled.value = (await publicConfig()).mcp_enabled === true
+  } catch {
+    // Leave the MCP block hidden; the rest of the card doesn't depend on the config.
+  }
+})
 
 const mcpUrl = `${window.location.origin}/api/mcp`
 const copied = ref(false)
@@ -113,20 +126,22 @@ function accessChip(scope: string): string {
           <span class="whitespace-nowrap">command-line</span> client after
           <code class="font-mono text-xs whitespace-nowrap">tcglense login --oauth</code>.
         </span>
-        <span class="block">
-          If this site has its assistant (MCP) server enabled, add this URL as a custom connector in
-          Claude or ChatGPT and approve the sign-in:
-        </span>
-        <span class="flex items-center gap-2">
-          <code
-            class="bg-background text-foreground min-w-0 flex-1 overflow-x-auto rounded-md border px-2 py-1.5 font-mono text-xs whitespace-nowrap"
-            >{{ mcpUrl }}</code
-          >
-          <Button variant="outline" size="sm" type="button" @click="copyUrl">
-            <component :is="copied ? Check : Copy" class="size-4" />
-            {{ copied ? 'Copied' : 'Copy' }}
-          </Button>
-        </span>
+        <template v-if="mcpEnabled">
+          <span class="block" data-test="mcp-instructions">
+            To use TCGLense from an AI assistant, add this URL as a custom connector in Claude or
+            ChatGPT and approve the sign-in:
+          </span>
+          <span class="flex items-center gap-2" data-test="mcp-url">
+            <code
+              class="bg-background text-foreground min-w-0 flex-1 overflow-x-auto rounded-md border px-2 py-1.5 font-mono text-xs whitespace-nowrap"
+              >{{ mcpUrl }}</code
+            >
+            <Button variant="outline" size="sm" type="button" @click="copyUrl">
+              <component :is="copied ? Check : Copy" class="size-4" />
+              {{ copied ? 'Copied' : 'Copy' }}
+            </Button>
+          </span>
+        </template>
       </CardDescription>
     </CardHeader>
 

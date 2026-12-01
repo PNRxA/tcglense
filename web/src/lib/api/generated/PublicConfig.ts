@@ -44,4 +44,11 @@ signups_disabled_message: string | null,
  * hide the email-alert toggle. The `/api/alerts/channels` endpoint is the source of
  * truth (its `email_available` mirrors this).
  */
-alerts_email_enabled: boolean, };
+alerts_email_enabled: boolean, 
+/**
+ * Whether this deployment serves the remote MCP endpoint at `/api/mcp`
+ * (`MCP_ENABLED`). The SPA uses this only to show or hide the MCP server URL and
+ * custom-connector instructions on the profile's "Connected apps" card; OAuth can be
+ * on (`OAUTH_ENABLED`) with MCP off. The endpoint itself is the source of truth.
+ */
+mcp_enabled: boolean, };

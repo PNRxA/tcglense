@@ -2,18 +2,31 @@ import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@/lib/api'
-import type { OAuthGrantInfo, OAuthGrantList } from '@/lib/api/generated'
+import type { OAuthGrantInfo, OAuthGrantList, PublicConfig } from '@/lib/api/generated'
 
 const mocks = vi.hoisted(() => ({
   list: vi.fn<(token: string) => Promise<OAuthGrantList>>(),
   revoke: vi.fn<(token: string, id: number) => Promise<void>>(),
+  publicConfig: vi.fn<() => Promise<PublicConfig>>(),
 }))
+
+function config(mcpEnabled: boolean): PublicConfig {
+  return {
+    maintenance_mode: false,
+    turnstile_site_key: null,
+    signups_enabled: true,
+    signups_disabled_message: null,
+    alerts_email_enabled: false,
+    mcp_enabled: mcpEnabled,
+  }
+}
 
 vi.mock('@/lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api')>()),
   listOAuthGrants: mocks.list,
   revokeOAuthGrant: mocks.revoke,
 }))
+vi.mock('@/lib/config', () => ({ publicConfig: mocks.publicConfig }))
 vi.mock('@/stores/auth', () => ({
   useAuthStore: () => ({
     isAuthenticated: true,
@@ -67,6 +80,7 @@ async function mountManager() {
 beforeEach(() => {
   mocks.list.mockReset()
   mocks.revoke.mockReset()
+  mocks.publicConfig.mockReset().mockResolvedValue(config(true))
 })
 
 describe('ConnectedAppsManager', () => {
@@ -100,11 +114,15 @@ describe('ConnectedAppsManager', () => {
     expect(rows[1]?.text()).toContain('Never used')
     expect(rows[1]?.find('[data-test="resource-kind"]').text()).toBe('API app')
 
-    // How to connect: the command-line client, and this site's MCP endpoint offered only
-    // conditionally (OAuth can be on while MCP is off, and the SPA can't tell).
+    // How to connect: the command-line client, and — with MCP on — this site's MCP endpoint.
     expect(wrapper.text()).toContain('tcglense login --oauth')
-    expect(wrapper.text()).toContain('If this site has its assistant (MCP) server enabled')
-    expect(wrapper.text()).toContain(`${window.location.origin}/api/mcp`)
+    expect(wrapper.find('[data-test="mcp-instructions"]').text()).toContain(
+      'add this URL as a custom connector in Claude or ChatGPT',
+    )
+    expect(wrapper.find('[data-test="mcp-url"]').text()).toContain(
+      `${window.location.origin}/api/mcp`,
+    )
+    expect(wrapper.text()).not.toContain('If this site')
   })
 
   it('shows the empty state', async () => {
@@ -112,6 +130,38 @@ describe('ConnectedAppsManager', () => {
     const wrapper = await mountManager()
     expect(wrapper.text()).toContain('No apps connected yet.')
     expect(wrapper.text()).toContain('/api/mcp')
+  })
+
+  it('hides the MCP URL and connector instructions when MCP is off', async () => {
+    mocks.publicConfig.mockResolvedValue(config(false))
+    mocks.list.mockResolvedValue({ data: [grant({ resource_kind: 'api' })] })
+    const wrapper = await mountManager()
+    expect(wrapper.find('[data-test="connected-apps"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('tcglense login --oauth')
+    expect(wrapper.find('[data-test="mcp-instructions"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="mcp-url"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('/api/mcp')
+  })
+
+  it('does not flash the MCP block while the config is loading', async () => {
+    let resolve!: (value: PublicConfig) => void
+    mocks.publicConfig.mockReturnValue(new Promise((r) => (resolve = r)))
+    mocks.list.mockResolvedValue({ data: [] })
+    const wrapper = await mountManager()
+    expect(wrapper.find('[data-test="connected-apps"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="mcp-url"]').exists()).toBe(false)
+
+    resolve(config(true))
+    await flushPromises()
+    expect(wrapper.find('[data-test="mcp-url"]').exists()).toBe(true)
+  })
+
+  it('keeps the MCP block hidden when the config fetch fails', async () => {
+    mocks.publicConfig.mockRejectedValue(new Error('offline'))
+    mocks.list.mockResolvedValue({ data: [] })
+    const wrapper = await mountManager()
+    expect(wrapper.text()).toContain('No apps connected yet.')
+    expect(wrapper.find('[data-test="mcp-url"]').exists()).toBe(false)
   })
 
   it('renders nothing at all when the feature is disabled (404)', async () => {
