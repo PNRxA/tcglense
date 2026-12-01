@@ -50,9 +50,7 @@ pub(crate) use holdings::{
     holding_subtype_page, narrow_export_statement, narrow_summary_rows, resolve_holdings_list,
     resolve_set_scope, summarize_holdings, validate_quantity,
 };
-pub(crate) use holdings_adjust::{
-    AdjustQuantitiesRequest, HoldingDelta, adjust_card_holding,
-};
+pub(crate) use holdings_adjust::{AdjustQuantitiesRequest, HoldingDelta, adjust_card_holding};
 pub(crate) use lookup::{
     identity_printing_ids, load_card, load_group_set_codes, load_set, require_game,
 };

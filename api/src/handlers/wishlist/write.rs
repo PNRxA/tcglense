@@ -14,8 +14,8 @@ use crate::entities::wishlist_item;
 use crate::error::AppError;
 use crate::extract::{JsonBody, Path};
 use crate::handlers::shared::{
-    AdjustQuantitiesRequest, CollectionQuantities, SetQuantitiesRequest, adjust_card_holding,
-    load_card, require_game, validate_quantity,
+    AdjustQuantitiesRequest, CollectionQuantities, HoldingDelta, SetQuantitiesRequest,
+    adjust_card_holding, load_card, require_game, validate_quantity,
 };
 use crate::state::AppState;
 
@@ -153,7 +153,7 @@ pub async fn adjust_wishlist_entry(
         user.id,
         &game,
         &id,
-        payload.into(),
+        HoldingDelta::from(payload),
     )
     .await
     .map(Json)

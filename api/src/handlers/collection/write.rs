@@ -14,7 +14,8 @@ use crate::entities::prelude::CollectionItem;
 use crate::error::AppError;
 use crate::extract::{JsonBody, Path};
 use crate::handlers::shared::{
-    AdjustQuantitiesRequest, adjust_card_holding, load_card, require_game, validate_quantity,
+    AdjustQuantitiesRequest, HoldingDelta, adjust_card_holding, load_card, require_game,
+    validate_quantity,
 };
 use crate::state::AppState;
 
@@ -149,7 +150,7 @@ pub async fn adjust_collection_entry(
         user.id,
         &game,
         &id,
-        payload.into(),
+        HoldingDelta::from(payload),
     )
     .await
     .map(Json)

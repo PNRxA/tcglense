@@ -156,8 +156,7 @@ pub(crate) async fn adjust_card_holding(
 
     let outcome = match surface {
         HoldingsSurface::Collection => {
-            apply_delta::<collection_item::Entity>(&state.db, user_id, game, card.id, delta)
-                .await?
+            apply_delta::<collection_item::Entity>(&state.db, user_id, game, card.id, delta).await?
         }
         HoldingsSurface::Wishlist => {
             apply_delta::<wishlist_item::Entity>(&state.db, user_id, game, card.id, delta).await?
@@ -216,7 +215,10 @@ pub(crate) async fn apply_delta<E: CardHoldingTable>(
 
     if delta.is_removal_only() {
         let updated = E::update_many()
-            .col_expr(E::QUANTITY, saturating_add::<E>(E::QUANTITY, delta.quantity))
+            .col_expr(
+                E::QUANTITY,
+                saturating_add::<E>(E::QUANTITY, delta.quantity),
+            )
             .col_expr(
                 E::FOIL_QUANTITY,
                 saturating_add::<E>(E::FOIL_QUANTITY, delta.foil_quantity),
@@ -262,7 +264,10 @@ pub(crate) async fn apply_delta<E: CardHoldingTable>(
             // `created_at` stays out of the update arm, so it's preserved on an existing row.
             .on_conflict(
                 OnConflict::columns([E::USER_ID, E::GAME, E::CARD_ID])
-                    .value(E::QUANTITY, saturating_add::<E>(E::QUANTITY, delta.quantity))
+                    .value(
+                        E::QUANTITY,
+                        saturating_add::<E>(E::QUANTITY, delta.quantity),
+                    )
                     .value(
                         E::FOIL_QUANTITY,
                         saturating_add::<E>(E::FOIL_QUANTITY, delta.foil_quantity),
@@ -320,4 +325,200 @@ pub(crate) async fn apply_delta<E: CardHoldingTable>(
         counts,
         wrote: true,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entities::prelude::{CollectionItem, WishlistItem};
+    use crate::test_support::{insert_card, insert_holding, insert_user, migrated_memory_db};
+
+    fn delta(quantity: i32, foil_quantity: i32) -> HoldingDelta {
+        HoldingDelta {
+            quantity,
+            foil_quantity,
+        }
+    }
+
+    /// The stored `(quantity, foil_quantity)` of a collection row, `None` when absent.
+    async fn stored(db: &DatabaseConnection, user_id: i32, card_id: i32) -> Option<(i32, i32)> {
+        CollectionItem::find()
+            .filter(holding_key::<collection_item::Entity>(
+                user_id, "mtg", card_id,
+            ))
+            .one(db)
+            .await
+            .expect("read row")
+            .map(|row| (row.quantity, row.foil_quantity))
+    }
+
+    async fn adjust(
+        db: &DatabaseConnection,
+        user_id: i32,
+        card_id: i32,
+        d: HoldingDelta,
+    ) -> Result<AdjustOutcome, AppError> {
+        apply_delta::<collection_item::Entity>(db, user_id, "mtg", card_id, d.validate()?).await
+    }
+
+    fn pair(outcome: &AdjustOutcome) -> (i32, i32) {
+        (outcome.counts.quantity, outcome.counts.foil_quantity)
+    }
+
+    #[tokio::test]
+    async fn adds_from_nothing_and_onto_an_existing_row() {
+        let db = migrated_memory_db().await;
+        let user = insert_user(&db, "a@example.com").await;
+        let card = insert_card(&db, "card-a").await;
+
+        let first = adjust(&db, user, card, delta(1, 0)).await.unwrap();
+        assert_eq!(pair(&first), (1, 0));
+        assert!(first.wrote);
+        assert_eq!(stored(&db, user, card).await, Some((1, 0)));
+
+        let second = adjust(&db, user, card, delta(2, 3)).await.unwrap();
+        assert_eq!(pair(&second), (3, 3));
+        assert_eq!(stored(&db, user, card).await, Some((3, 3)));
+    }
+
+    #[tokio::test]
+    async fn an_existing_rows_created_at_survives_and_updated_at_moves() {
+        let db = migrated_memory_db().await;
+        let user = insert_user(&db, "t@example.com").await;
+        let card = insert_card(&db, "card-t").await;
+        insert_holding(&db, user, card, 1, 0).await;
+        let before = CollectionItem::find().one(&db).await.unwrap().unwrap();
+
+        adjust(&db, user, card, delta(1, 0)).await.unwrap();
+        let after = CollectionItem::find().one(&db).await.unwrap().unwrap();
+        assert_eq!(after.created_at, before.created_at);
+        assert!(after.updated_at >= before.updated_at);
+        assert_eq!(
+            after.id, before.id,
+            "the row is updated in place, not replaced"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_removal_saturates_at_zero_and_both_zero_deletes_the_row() {
+        let db = migrated_memory_db().await;
+        let user = insert_user(&db, "s@example.com").await;
+        let card = insert_card(&db, "card-s").await;
+        insert_holding(&db, user, card, 1, 2).await;
+
+        // Removing three regular copies of one leaves none, without an error; foil kept.
+        let out = adjust(&db, user, card, delta(-3, 0)).await.unwrap();
+        assert_eq!(pair(&out), (0, 2));
+        assert_eq!(stored(&db, user, card).await, Some((0, 2)));
+
+        // Removing the last foils leaves both zero: the row is gone.
+        let out = adjust(&db, user, card, delta(0, -2)).await.unwrap();
+        assert_eq!(pair(&out), (0, 0));
+        assert!(out.wrote);
+        assert_eq!(stored(&db, user, card).await, None);
+    }
+
+    #[tokio::test]
+    async fn a_removal_on_an_unheld_card_writes_nothing() {
+        let db = migrated_memory_db().await;
+        let user = insert_user(&db, "n@example.com").await;
+        let card = insert_card(&db, "card-n").await;
+
+        let out = adjust(&db, user, card, delta(-1, -1)).await.unwrap();
+        assert_eq!(pair(&out), (0, 0));
+        assert!(!out.wrote);
+        assert_eq!(stored(&db, user, card).await, None);
+    }
+
+    #[tokio::test]
+    async fn a_mixed_adjust_moves_one_copy_from_regular_to_foil_atomically() {
+        let db = migrated_memory_db().await;
+        let user = insert_user(&db, "m@example.com").await;
+        let card = insert_card(&db, "card-m").await;
+        insert_holding(&db, user, card, 2, 0).await;
+
+        let out = adjust(&db, user, card, delta(-1, 1)).await.unwrap();
+        assert_eq!(pair(&out), (1, 1));
+        assert_eq!(stored(&db, user, card).await, Some((1, 1)));
+
+        // From nothing, a mixed adjust takes only its positive part (the removal saturates).
+        let other = insert_card(&db, "card-m2").await;
+        let out = adjust(&db, user, other, delta(-1, 1)).await.unwrap();
+        assert_eq!(pair(&out), (0, 1));
+        assert_eq!(stored(&db, user, other).await, Some((0, 1)));
+    }
+
+    #[tokio::test]
+    async fn a_no_op_or_oversized_delta_is_422() {
+        assert!(matches!(
+            delta(0, 0).validate(),
+            Err(AppError::Validation(_))
+        ));
+        assert!(matches!(
+            delta(MAX_CARD_QUANTITY + 1, 0).validate(),
+            Err(AppError::Validation(_))
+        ));
+        assert!(matches!(
+            delta(0, -MAX_CARD_QUANTITY - 1).validate(),
+            Err(AppError::Validation(_))
+        ));
+        // i32::MIN has no positive twin; the magnitude check must not overflow on it.
+        assert!(matches!(
+            delta(i32::MIN, 0).validate(),
+            Err(AppError::Validation(_))
+        ));
+        assert!(
+            delta(MAX_CARD_QUANTITY, -MAX_CARD_QUANTITY)
+                .validate()
+                .is_ok()
+        );
+        // `null`/absent deltas default to zero.
+        assert_eq!(
+            HoldingDelta::from(AdjustQuantitiesRequest::default()),
+            delta(0, 0)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_result_over_the_maximum_is_422_and_writes_nothing() {
+        let db = migrated_memory_db().await;
+        let user = insert_user(&db, "x@example.com").await;
+        let card = insert_card(&db, "card-x").await;
+        insert_holding(&db, user, card, MAX_CARD_QUANTITY, 5).await;
+
+        // The regular bucket would overflow: the foil half of the same call is rolled back too.
+        let err = adjust(&db, user, card, delta(1, 1)).await.unwrap_err();
+        assert!(matches!(err, AppError::Validation(_)), "{err:?}");
+        assert_eq!(stored(&db, user, card).await, Some((MAX_CARD_QUANTITY, 5)));
+
+        // Landing exactly on the maximum is fine.
+        let fresh = insert_card(&db, "card-x2").await;
+        let out = adjust(&db, user, fresh, delta(MAX_CARD_QUANTITY, 0))
+            .await
+            .unwrap();
+        assert_eq!(pair(&out), (MAX_CARD_QUANTITY, 0));
+    }
+
+    #[tokio::test]
+    async fn rows_are_keyed_per_user_and_surfaces_are_independent() {
+        let db = migrated_memory_db().await;
+        let alice = insert_user(&db, "alice@example.com").await;
+        let bob = insert_user(&db, "bob@example.com").await;
+        let card = insert_card(&db, "card-u").await;
+        insert_holding(&db, bob, card, 4, 0).await;
+
+        adjust(&db, alice, card, delta(1, 0)).await.unwrap();
+        assert_eq!(stored(&db, alice, card).await, Some((1, 0)));
+        assert_eq!(stored(&db, bob, card).await, Some((4, 0)), "bob untouched");
+
+        // The wish-list table is its own: adjusting it leaves the collection alone.
+        let out = apply_delta::<wishlist_item::Entity>(&db, alice, "mtg", card, delta(0, 2))
+            .await
+            .unwrap();
+        assert_eq!(pair(&out), (0, 2));
+        assert_eq!(stored(&db, alice, card).await, Some((1, 0)));
+        let wanted = WishlistItem::find().all(&db).await.unwrap();
+        assert_eq!(wanted.len(), 1);
+        assert_eq!((wanted[0].quantity, wanted[0].foil_quantity), (0, 2));
+    }
 }

@@ -1,0 +1,394 @@
+//! The additive holdings write — `POST /api/{collection,wishlist}/{game}/cards/{id}/adjust` —
+//! driven through the real router on both surfaces: the auth gate (anonymous 401, read-only
+//! key 403), validation (422s), per-user isolation, the shared-core semantics end to end
+//! (saturate at zero, both-zero deletes, the `PUT` sees the same row), the analytics-cache
+//! bump each surface's breakdown depends on, and atomicity under concurrent `+1`s.
+
+use super::harness::*;
+
+use crate::analytics_cache::HoldingsSurface;
+use crate::error::AppError;
+use crate::handlers::shared::{HoldingDelta, adjust_card_holding};
+
+const SURFACES: [&str; 2] = ["collection", "wishlist"];
+
+/// Grab `n` real card external ids from the seeded catalog.
+async fn sample_card_ids(app: &Router, n: usize) -> Vec<String> {
+    let (status, _, body) = send(app, get("/api/games/mtg/cards?page_size=25")).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "listing seeded cards failed: {body:?}"
+    );
+    let data = body["data"].as_array().expect("cards data array");
+    assert!(data.len() >= n, "need >= {n} seeded cards");
+    data.iter()
+        .take(n)
+        .map(|c| c["id"].as_str().expect("card id").to_string())
+        .collect()
+}
+
+fn entry_path(surface: &str, id: &str) -> String {
+    format!("/api/{surface}/mtg/cards/{id}")
+}
+
+fn adjust_path(surface: &str, id: &str) -> String {
+    format!("/api/{surface}/mtg/cards/{id}/adjust")
+}
+
+async fn adjust(
+    app: &Router,
+    token: &str,
+    surface: &str,
+    id: &str,
+    body: Value,
+) -> (StatusCode, Value) {
+    let (status, _, body) = send(
+        app,
+        json_with_bearer("POST", &adjust_path(surface, id), token, body),
+    )
+    .await;
+    (status, body)
+}
+
+async fn counts(app: &Router, token: &str, surface: &str, id: &str) -> Value {
+    let (status, _, body) = send(app, get_with_bearer(&entry_path(surface, id), token)).await;
+    assert_eq!(status, StatusCode::OK, "{body:?}");
+    body
+}
+
+#[tokio::test]
+async fn adjust_requires_a_writable_credential() {
+    let app = test_app_with_catalog().await;
+    let id = sample_card_ids(&app, 1).await.remove(0);
+    let (access, _) = register(&app, "adjust-auth@example.com", "password123").await;
+
+    // A read-only API key may read but not adjust: 403 (valid credential, wrong scope).
+    let (status, _, body) = send(
+        &app,
+        json_with_bearer(
+            "POST",
+            "/api/auth/api-keys",
+            &access,
+            json!({ "name": "ro", "scope": "read" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body:?}");
+    let read_key = body["key"].as_str().expect("plaintext key").to_string();
+
+    for surface in SURFACES {
+        // Anonymous -> 401, and never shared-cached.
+        let (status, headers, _) = send(
+            &app,
+            json_post(&adjust_path(surface, &id), json!({ "quantity_delta": 1 })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{surface}");
+        assert_eq!(cache_control(&headers), Some("no-store"), "{surface}");
+
+        let (status, body) = adjust(
+            &app,
+            &read_key,
+            surface,
+            &id,
+            json!({ "quantity_delta": 1 }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{surface}: {body:?}");
+        assert_eq!(counts(&app, &access, surface, &id).await["quantity"], 0);
+    }
+
+    // A read_write key passes the gate.
+    let (status, _, body) = send(
+        &app,
+        json_with_bearer(
+            "POST",
+            "/api/auth/api-keys",
+            &access,
+            json!({ "name": "rw", "scope": "read_write" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body:?}");
+    let write_key = body["key"].as_str().expect("plaintext key").to_string();
+    for surface in SURFACES {
+        let (status, body) = adjust(
+            &app,
+            &write_key,
+            surface,
+            &id,
+            json!({ "quantity_delta": 1 }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{surface}: {body:?}");
+        assert_eq!(body, json!({ "quantity": 1, "foil_quantity": 0 }));
+    }
+}
+
+#[tokio::test]
+async fn adjust_round_trips_with_the_put_on_both_surfaces() {
+    let app = test_app_with_catalog().await;
+    let (token, _) = register(&app, "adjust-trip@example.com", "password123").await;
+    let id = sample_card_ids(&app, 1).await.remove(0);
+
+    for surface in SURFACES {
+        // Add from nothing.
+        let (status, body) =
+            adjust(&app, &token, surface, &id, json!({ "quantity_delta": 2 })).await;
+        assert_eq!(status, StatusCode::OK, "{body:?}");
+        assert_eq!(body, json!({ "quantity": 2, "foil_quantity": 0 }));
+
+        // A regular -> foil correction in one call.
+        let (status, body) = adjust(
+            &app,
+            &token,
+            surface,
+            &id,
+            json!({ "quantity_delta": -1, "foil_quantity_delta": 1 }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body:?}");
+        assert_eq!(body, json!({ "quantity": 1, "foil_quantity": 1 }));
+        assert_eq!(counts(&app, &token, surface, &id).await, body);
+
+        // The PUT and the adjust address the same row.
+        let (status, _, _) = send(
+            &app,
+            json_with_bearer(
+                "PUT",
+                &entry_path(surface, &id),
+                &token,
+                json!({ "quantity": 5, "foil_quantity": 0 }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, body) = adjust(&app, &token, surface, &id, json!({ "quantity_delta": 1 })).await;
+        assert_eq!(body, json!({ "quantity": 6, "foil_quantity": 0 }));
+
+        // Removing more than is held saturates at zero, and both-zero deletes the row.
+        let (status, body) = adjust(
+            &app,
+            &token,
+            surface,
+            &id,
+            json!({ "quantity_delta": -100 }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body:?}");
+        assert_eq!(body, json!({ "quantity": 0, "foil_quantity": 0 }));
+        let (_, _, list) = send(
+            &app,
+            get_with_bearer(&format!("/api/{surface}/mtg"), &token),
+        )
+        .await;
+        assert_eq!(list["total"], 0, "{surface}: the row is gone: {list:?}");
+
+        // A removal on an unheld card is a successful no-op.
+        let (status, body) = adjust(
+            &app,
+            &token,
+            surface,
+            &id,
+            json!({ "foil_quantity_delta": -1 }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body:?}");
+        assert_eq!(body, json!({ "quantity": 0, "foil_quantity": 0 }));
+    }
+}
+
+#[tokio::test]
+async fn adjust_validates_its_body_and_resolves_the_card_like_the_put() {
+    let app = test_app_with_catalog().await;
+    let (token, _) = register(&app, "adjust-422@example.com", "password123").await;
+    let id = sample_card_ids(&app, 1).await.remove(0);
+
+    for surface in SURFACES {
+        for body in [
+            json!({}),
+            json!({ "quantity_delta": 0, "foil_quantity_delta": 0 }),
+            json!({ "quantity_delta": 1_000_001 }),
+            json!({ "foil_quantity_delta": -1_000_001 }),
+            json!({ "quantity_delta": "one" }),
+        ] {
+            let (status, resp) = adjust(&app, &token, surface, &id, body.clone()).await;
+            assert_eq!(
+                status,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{surface} {body}: {resp:?}"
+            );
+        }
+
+        // A result over the per-finish maximum is refused with nothing written.
+        let (status, _) = adjust(
+            &app,
+            &token,
+            surface,
+            &id,
+            json!({ "quantity_delta": 1_000_000 }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, resp) = adjust(
+            &app,
+            &token,
+            surface,
+            &id,
+            json!({ "quantity_delta": 1, "foil_quantity_delta": 1 }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{resp:?}");
+        assert_eq!(
+            counts(&app, &token, surface, &id).await,
+            json!({ "quantity": 1_000_000, "foil_quantity": 0 })
+        );
+
+        // Unknown card / game -> 404, exactly as the PUT answers.
+        let (status, _) = adjust(
+            &app,
+            &token,
+            surface,
+            "no-such-card",
+            json!({ "quantity_delta": 1 }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _, _) = send(
+            &app,
+            json_with_bearer(
+                "POST",
+                &format!("/api/{surface}/nope/cards/{id}/adjust"),
+                &token,
+                json!({ "quantity_delta": 1 }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    // The in-process core answers the same: an unknown card is the PUT's 404.
+    let err = adjust_card_holding(
+        &app.state,
+        HoldingsSurface::Wishlist,
+        1,
+        "mtg",
+        "no-such-card",
+        HoldingDelta {
+            quantity: 1,
+            foil_quantity: 0,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, AppError::NotFound(_)), "{err:?}");
+}
+
+#[tokio::test]
+async fn adjust_never_touches_another_users_holdings() {
+    let app = test_app_with_catalog().await;
+    let (alice, _) = register(&app, "adjust-alice@example.com", "password123").await;
+    let (bob, _) = register(&app, "adjust-bob@example.com", "password123").await;
+    let id = sample_card_ids(&app, 1).await.remove(0);
+
+    for surface in SURFACES {
+        let (status, _, _) = send(
+            &app,
+            json_with_bearer(
+                "PUT",
+                &entry_path(surface, &id),
+                &bob,
+                json!({ "quantity": 3, "foil_quantity": 1 }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        let (_, body) = adjust(&app, &alice, surface, &id, json!({ "quantity_delta": 1 })).await;
+        assert_eq!(body, json!({ "quantity": 1, "foil_quantity": 0 }));
+        let (_, body) = adjust(
+            &app,
+            &alice,
+            surface,
+            &id,
+            json!({ "quantity_delta": -5, "foil_quantity_delta": -5 }),
+        )
+        .await;
+        assert_eq!(body, json!({ "quantity": 0, "foil_quantity": 0 }));
+
+        assert_eq!(
+            counts(&app, &bob, surface, &id).await,
+            json!({ "quantity": 3, "foil_quantity": 1 }),
+            "{surface}: bob's row is untouched"
+        );
+    }
+}
+
+/// Each surface's breakdown is analytics-cached under that surface's holdings version, so
+/// the adjust must bump it exactly as the `PUT` does — or the cached body outlives the edit.
+#[tokio::test]
+async fn adjust_invalidates_the_surfaces_cached_breakdown() {
+    let app = test_app_with_catalog().await;
+    let (token, _) = register(&app, "adjust-cache@example.com", "password123").await;
+    let id = sample_card_ids(&app, 1).await.remove(0);
+
+    for surface in SURFACES {
+        let breakdown = format!("/api/{surface}/mtg/breakdown");
+        let (status, _, empty) = send(&app, get_with_bearer(&breakdown, &token)).await;
+        assert_eq!(status, StatusCode::OK, "{empty:?}");
+        assert_eq!(empty["summary"]["total_cards"], 0);
+
+        adjust(&app, &token, surface, &id, json!({ "quantity_delta": 2 })).await;
+        let (_, _, after) = send(&app, get_with_bearer(&breakdown, &token)).await;
+        assert_eq!(after["summary"]["total_cards"], 2, "{surface}: {after:?}");
+
+        // A removal that deletes the row bumps too.
+        adjust(&app, &token, surface, &id, json!({ "quantity_delta": -2 })).await;
+        let (_, _, removed) = send(&app, get_with_bearer(&breakdown, &token)).await;
+        assert_eq!(
+            removed["summary"]["total_cards"], 0,
+            "{surface}: {removed:?}"
+        );
+    }
+}
+
+/// The point of the endpoint: concurrent `+1`s through the real router never lose an
+/// update (a client-side read-modify-write over the `PUT` would).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_adjusts_are_atomic() {
+    const N: i64 = 24;
+    let app = test_app_with_catalog().await;
+    let (token, _) = register(&app, "adjust-race@example.com", "password123").await;
+    let id = sample_card_ids(&app, 1).await.remove(0);
+
+    for surface in SURFACES {
+        let tasks: Vec<_> = (0..N)
+            .map(|i| {
+                let router = app.router.clone();
+                let token = token.clone();
+                let uri = adjust_path(surface, &id);
+                // Half add regular copies, half foil, so both upsert columns race.
+                let body = if i % 2 == 0 {
+                    json!({ "quantity_delta": 1 })
+                } else {
+                    json!({ "foil_quantity_delta": 1 })
+                };
+                tokio::spawn(async move {
+                    let (status, _, body) =
+                        send(&router, json_with_bearer("POST", &uri, &token, body)).await;
+                    assert_eq!(status, StatusCode::OK, "{body:?}");
+                })
+            })
+            .collect();
+        for task in tasks {
+            task.await.expect("adjust task");
+        }
+
+        assert_eq!(
+            counts(&app, &token, surface, &id).await,
+            json!({ "quantity": N / 2, "foil_quantity": N / 2 }),
+            "{surface}"
+        );
+    }
+}
