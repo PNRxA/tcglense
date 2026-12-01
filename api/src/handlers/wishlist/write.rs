@@ -1,5 +1,6 @@
-//! Wish-list write endpoint: set the absolute wanted counts for one card (both-zero
-//! deletes the row).
+//! Wish-list write endpoints: set the absolute wanted counts for one card (both-zero
+//! deletes the row), or adjust them by a signed delta (the shared additive core in
+//! [`crate::handlers::shared::holdings_adjust`]).
 
 use axum::{Json, extract::State};
 use chrono::Utc;
@@ -13,7 +14,8 @@ use crate::entities::wishlist_item;
 use crate::error::AppError;
 use crate::extract::{JsonBody, Path};
 use crate::handlers::shared::{
-    CollectionQuantities, SetQuantitiesRequest, load_card, require_game, validate_quantity,
+    AdjustQuantitiesRequest, CollectionQuantities, SetQuantitiesRequest, adjust_card_holding,
+    load_card, require_game, validate_quantity,
 };
 use crate::state::AppState;
 
@@ -111,4 +113,48 @@ pub async fn set_wishlist_entry(
         quantity,
         foil_quantity,
     }))
+}
+
+/// Adjust wish list card
+///
+/// `POST /api/wishlist/{game}/cards/{id}/adjust` -> change the wanted counts for one card
+/// **by** a signed delta (the additive twin of the `PUT`), atomically. `{"quantity_delta": 1}`
+/// wants one more copy; `{"foil_quantity_delta": -1}` wants one fewer foil. A removal
+/// saturates at zero; both counts reaching zero removes the card. Returns the resulting
+/// counts. `404` for an unknown game/card, `422` for a no-op or oversized delta or a result
+/// over the per-finish maximum (nothing written).
+#[utoipa::path(
+    post,
+    path = "/api/wishlist/{game}/cards/{id}/adjust",
+    tag = "Wish list",
+    security(("api_key" = [])),
+    params(
+        ("game" = String, Path, description = "Game id slug, e.g. `mtg`"),
+        ("id" = String, Path, description = "External card id"),
+    ),
+    request_body = AdjustQuantitiesRequest,
+    responses(
+        (status = 200, description = "The resulting wanted counts (both zero means the holding was removed, or never existed).", body = CollectionQuantities),
+        (status = 401, description = "Missing or invalid API key."),
+        (status = 403, description = "A read-scoped API key cannot write."),
+        (status = 404, description = "Unknown game or card."),
+        (status = 422, description = "Both deltas zero, a delta over the maximum, or a resulting count over the maximum."),
+    ),
+)]
+pub async fn adjust_wishlist_entry(
+    State(state): State<AppState>,
+    WritableUser(user): WritableUser,
+    Path((game, id)): Path<(String, String)>,
+    JsonBody(payload): JsonBody<AdjustQuantitiesRequest>,
+) -> Result<Json<CollectionQuantities>, AppError> {
+    adjust_card_holding(
+        &state,
+        HoldingsSurface::Wishlist,
+        user.id,
+        &game,
+        &id,
+        payload.into(),
+    )
+    .await
+    .map(Json)
 }

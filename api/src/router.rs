@@ -51,7 +51,7 @@ use crate::{
             get_collection_entry, get_collection_product_entry, get_import_job, import_collection,
             import_collection_csv, import_collection_text, list_collection,
             list_collection_product_sets, list_collection_products, owned_counts,
-            set_collection_entry, set_collection_product_entry,
+            set_collection_entry, set_collection_product_entry, adjust_collection_entry,
         },
         config::public_config,
         currency::currency_rates,
@@ -101,7 +101,7 @@ use crate::{
             room_socket, set_seat_ready,
         },
         wishlist::{
-            export_wishlist_cards, get_wishlist_entry, get_wishlist_product_entry, list_wishlist,
+            adjust_wishlist_entry, export_wishlist_cards, get_wishlist_entry, get_wishlist_product_entry, list_wishlist,
             list_wishlist_product_sets, list_wishlist_products, set_wishlist_entry,
             set_wishlist_product_entry, wishlist_breakdown, wishlist_buy_list, wishlist_counts,
             wishlist_product_counts, wishlist_product_summary, wishlist_set_drops,
@@ -313,6 +313,13 @@ pub fn build_router(state: AppState) -> Router {
             "/api/collection/{game}/cards/{id}",
             get(get_collection_entry).put(set_collection_entry),
         )
+        // The additive twin of the PUT above: move the counts *by* a signed delta,
+        // atomically (`handlers::shared::holdings_adjust`). Same group, same `WritableUser`
+        // gate, same General per-user rate class (`UserRoute::from_path` default).
+        .route(
+            "/api/collection/{game}/cards/{id}/adjust",
+            post(adjust_collection_entry),
+        )
         // Sealed-product holdings (#435): parallel to the wish-list product routes, but
         // backed by an independent collection table. `/owned` remains a read despite POST.
         .route(
@@ -383,6 +390,11 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/wishlist/{game}/cards/{id}",
             get(get_wishlist_entry).put(set_wishlist_entry),
+        )
+        // The wish-list twin of the collection's additive `/adjust` (same shared core).
+        .route(
+            "/api/wishlist/{game}/cards/{id}/adjust",
+            post(adjust_wishlist_entry),
         )
         // Sealed-product wants (issue #364): the wish list holds sealed products in its
         // own table and routes, independently from the collection product table (#435).

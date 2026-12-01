@@ -1,17 +1,21 @@
-//! Collection write endpoint: set the absolute owned counts for one card (both-zero
-//! deletes the holding).
+//! Collection write endpoints: set the absolute owned counts for one card (both-zero
+//! deletes the holding), or adjust them by a signed delta (the shared additive core in
+//! [`crate::handlers::shared::holdings_adjust`]).
 
 use axum::{Json, extract::State};
 use chrono::Utc;
 use sea_orm::sea_query::OnConflict;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, Set};
 
+use crate::analytics_cache::HoldingsSurface;
 use crate::auth::extractor::WritableUser;
 use crate::entities::collection_item;
 use crate::entities::prelude::CollectionItem;
 use crate::error::AppError;
 use crate::extract::{JsonBody, Path};
-use crate::handlers::shared::{load_card, require_game, validate_quantity};
+use crate::handlers::shared::{
+    AdjustQuantitiesRequest, adjust_card_holding, load_card, require_game, validate_quantity,
+};
 use crate::state::AppState;
 
 use super::{CollectionQuantities, SetQuantitiesRequest};
@@ -105,4 +109,48 @@ pub async fn set_collection_entry(
         quantity,
         foil_quantity,
     }))
+}
+
+/// Adjust collection card
+///
+/// `POST /api/collection/{game}/cards/{id}/adjust` -> change the owned counts for one card
+/// **by** a signed delta (the additive twin of the `PUT`), atomically. `{"quantity_delta": 1}`
+/// adds one copy; `{"foil_quantity_delta": -1}` removes one foil. A removal saturates at
+/// zero; both counts reaching zero removes the card. Returns the resulting counts. `404`
+/// for an unknown game/card, `422` for a no-op or oversized delta or a result over the
+/// per-finish maximum (nothing written).
+#[utoipa::path(
+    post,
+    path = "/api/collection/{game}/cards/{id}/adjust",
+    tag = "Collection",
+    security(("api_key" = [])),
+    params(
+        ("game" = String, Path, description = "Game id slug, e.g. `mtg`"),
+        ("id" = String, Path, description = "External card id"),
+    ),
+    request_body = AdjustQuantitiesRequest,
+    responses(
+        (status = 200, description = "The resulting owned counts (both zero means the holding was removed, or never existed).", body = CollectionQuantities),
+        (status = 401, description = "Missing or invalid API key."),
+        (status = 403, description = "A read-scoped API key cannot write."),
+        (status = 404, description = "Unknown game or card."),
+        (status = 422, description = "Both deltas zero, a delta over the maximum, or a resulting count over the maximum."),
+    ),
+)]
+pub async fn adjust_collection_entry(
+    State(state): State<AppState>,
+    WritableUser(user): WritableUser,
+    Path((game, id)): Path<(String, String)>,
+    JsonBody(payload): JsonBody<AdjustQuantitiesRequest>,
+) -> Result<Json<CollectionQuantities>, AppError> {
+    adjust_card_holding(
+        &state,
+        HoldingsSurface::Collection,
+        user.id,
+        &game,
+        &id,
+        payload.into(),
+    )
+    .await
+    .map(Json)
 }

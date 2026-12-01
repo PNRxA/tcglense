@@ -17,6 +17,7 @@ pub(crate) mod download;
 pub(crate) mod dto;
 pub(crate) mod grouping;
 pub(crate) mod holdings;
+pub(crate) mod holdings_adjust;
 pub(crate) mod lookup;
 pub(crate) mod pagination;
 pub(crate) mod pricing;
@@ -48,6 +49,9 @@ pub(crate) use holdings::{
     SetsParams, SummaryParams, build_collection_sets, copies_expr, dedupe_ids, holding_drop_page,
     holding_subtype_page, narrow_export_statement, narrow_summary_rows, resolve_holdings_list,
     resolve_set_scope, summarize_holdings, validate_quantity,
+};
+pub(crate) use holdings_adjust::{
+    AdjustQuantitiesRequest, HoldingDelta, adjust_card_holding,
 };
 pub(crate) use lookup::{
     identity_printing_ids, load_card, load_group_set_codes, load_set, require_game,
