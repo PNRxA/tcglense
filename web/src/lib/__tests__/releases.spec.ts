@@ -24,6 +24,7 @@ import {
   jumpToYear,
   monthAnchorId,
   monthCountLabel,
+  monthItems,
   monthKeysBetween,
   monthQuery,
   navigableMonths,
@@ -53,8 +54,12 @@ function set(code: string, released_at: string, extra: Partial<SetRelease> = {})
   }
 }
 
-function drop(slug: string, released_at: string): SecretLairDropRelease {
-  return { slug, title: `Drop ${slug}`, set_code: 'sld', released_at, products: [] }
+function drop(
+  slug: string,
+  released_at: string,
+  sale: SecretLairDropRelease['sale'] = null,
+): SecretLairDropRelease {
+  return { slug, title: `Drop ${slug}`, set_code: 'sld', released_at, products: [], sale }
 }
 
 function calendar(
@@ -448,6 +453,26 @@ describe('entry helpers', () => {
     expect(isUpcoming(setEntry, today)).toBe(false)
     expect(isUpcoming(dropEntry, today)).toBe(true)
   })
+
+  it('keeps a scheduled drop upcoming until its sale starts, not until local midnight', () => {
+    const scheduled = calendarMonths(
+      calendar(
+        '2026-09-01',
+        '2026-09-30',
+        [],
+        [
+          drop('monday', '2026-09-28', {
+            queue_opens_at: '2026-09-28T15:00:00Z',
+            starts_at: '2026-09-28T16:00:00Z',
+          }),
+        ],
+      ),
+      today,
+    )[0]!.entries[0]!
+    // Sale day, but before the start instant: still upcoming.
+    expect(isUpcoming(scheduled, new Date('2026-09-28T15:59:59Z'))).toBe(true)
+    expect(isUpcoming(scheduled, new Date('2026-09-28T16:00:00Z'))).toBe(false)
+  })
 })
 
 describe('setTypeLabel', () => {
@@ -623,5 +648,83 @@ describe('release-type filter', () => {
     expect(releaseCountLabel(3, 16, true)).toBe('3 of 16 releases match the type filter')
     expect(releaseCountLabel(1, 16, true)).toBe('1 of 16 releases matches the type filter')
     expect(releaseCountLabel(0, 1, true)).toBe('0 of 1 release match the type filter')
+  })
+})
+
+describe('monthItems', () => {
+  // A PST Monday superdrop (two drops, one sale), a set the same day, an unscheduled Friday
+  // convention drop, and a single-drop sale the Monday after.
+  const sale7 = { queue_opens_at: '2026-12-07T16:00:00Z', starts_at: '2026-12-07T17:00:00Z' }
+  const sale14 = { queue_opens_at: '2026-12-14T16:00:00Z', starts_at: '2026-12-14T17:00:00Z' }
+  const entries = calendarMonths(
+    calendar(
+      '2026-12-01',
+      '2026-12-31',
+      [set('xyz', '2026-12-07')],
+      [
+        drop('b-super', '2026-12-07', sale7),
+        drop('a-super', '2026-12-07', sale7),
+        drop('con', '2026-12-11'),
+        drop('next', '2026-12-14', sale14),
+      ],
+    ),
+    new Date(2026, 11, 1),
+  )[0]!.entries
+  const shape = (now: string) =>
+    monthItems(entries, Date.parse(now)).map((item) =>
+      item.kind === 'sale'
+        ? `sale(${item.sale.starts_at}): ${item.entries.map((e) => e.key).join(', ')}`
+        : item.key,
+    )
+
+  it('puts one sale group before the drops sharing a pending sale instant', () => {
+    // Latest first (the calendar's order); on the shared Monday the set leads, then the drops.
+    expect(shape('2026-12-01T00:00:00Z')).toEqual([
+      'sale(2026-12-14T17:00:00Z): drop:next',
+      'drop:con',
+      'set:xyz',
+      'sale(2026-12-07T17:00:00Z): drop:a-super, drop:b-super',
+    ])
+    const superdrop = monthItems(entries, Date.parse('2026-12-01T00:00:00Z'))[3]!
+    expect(superdrop.key).toBe('sale:drop:a-super')
+  })
+
+  it('dissolves a group once its sale has started, keeping the rows', () => {
+    expect(shape('2026-12-07T17:00:00Z')).toEqual([
+      'sale(2026-12-14T17:00:00Z): drop:next',
+      'drop:con',
+      'set:xyz',
+      'drop:a-super',
+      'drop:b-super',
+    ])
+  })
+
+  it('groups the same runs inside the Secret Lair group, after a Secret Lair set that day', () => {
+    // The month split and the type filter are order-preserving, so a superdrop stays one run:
+    // a Secret Lair set on the sale Monday sorts ahead of the day's drops, never between them.
+    const [month] = calendarMonths(
+      calendar(
+        '2026-12-01',
+        '2026-12-31',
+        [set('xyz', '2026-12-07'), set('slz', '2026-12-07', { secret_lair: true })],
+        [
+          drop('b-super', '2026-12-07', sale7),
+          drop('a-super', '2026-12-07', sale7),
+          drop('next', '2026-12-14', sale14),
+        ],
+      ),
+      new Date(2026, 11, 1),
+    )
+    const lair = month!.groups.find((g) => g.kind === 'secret-lair')!
+    const items = monthItems(lair.entries, Date.parse('2026-12-01T00:00:00Z'))
+    expect(
+      items.map((item) =>
+        item.kind === 'sale' ? item.entries.map((e) => e.key).join(', ') : item.key,
+      ),
+    ).toEqual(['drop:next', 'set:slz', 'drop:a-super, drop:b-super'])
+    // Counts stay per drop: the group counts 4 entries though it renders 3 items.
+    expect(monthCountLabel(month!)).toBe('1 set · 4 Secret Lair')
+    const filtered = filterCalendarMonths([month!], [SECRET_LAIR_TYPE])[0]!
+    expect(monthItems(filtered.entries, Date.parse('2026-12-01T00:00:00Z'))).toHaveLength(3)
   })
 })

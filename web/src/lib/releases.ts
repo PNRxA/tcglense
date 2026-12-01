@@ -3,9 +3,11 @@ import type {
   ReleaseCalendar,
   ReleaseWindow,
   SecretLairDropRelease,
+  SecretLairSale,
   SetRelease,
 } from '@/lib/api'
 import { parseReleaseDate } from '@/lib/releaseDate'
+import { hasSaleStarted } from '@/lib/saleCountdown'
 
 // The release calendar's pure half (issue #679): where the page lives, which window it asks
 // the API for (and how the reader moves that window back through the catalog's history), and
@@ -13,7 +15,9 @@ import { parseReleaseDate } from '@/lib/releaseDate'
 // the view renders — months newest first, each split into its Sets and its Secret Lair
 // releases, entries latest first within each — and how a `?type=` filter narrows them to the
 // release types the reader picked. Nothing here is reactive — the view marries these
-// to a query — and nothing here invents a date: every entry's `date` is the catalog's own.
+// to a query — and nothing here invents a date: every entry's `date` is the catalog's own. (A
+// drop's `sale` — Wizards' usual sale schedule, decided by the API — only moves the tense and
+// folds same-sale drops under one countdown; the countdown lives in `lib/saleCountdown.ts`.)
 
 /** Where a game's release calendar lives. The nav registry, the all-games hub and the sitemap
  *  all build it from here. */
@@ -351,6 +355,42 @@ export function calendarMonths(
     }))
 }
 
+/** One thing a month section renders: a lone entry, or a Secret Lair **sale group** — the
+ *  drops that share one still-ahead sale instant, under one countdown. */
+export type MonthItem =
+  | { kind: 'entry'; key: string; entry: CalendarEntry }
+  | { kind: 'sale'; key: string; sale: SecretLairSale; entries: CalendarEntry[] }
+
+/**
+ * Fold a list of entries (in `calendarMonths` order — a month's, or one of its groups') into
+ * what the view renders: each run of drops sharing one `sale.starts_at` that hasn't started by
+ * `now` (epoch ms) becomes one sale group — a superdrop lists many drops on one Monday, and they
+ * share one countdown rather than each repeating it. Same-sale drops are contiguous: one sale
+ * instant is one date, entries are latest first by date, and on a shared day every set — a
+ * Secret Lair set included, in the Secret Lair group — sorts before the day's drops, which then
+ * sort by name. So a run is grouped as it's walked, and splitting a month into its groups or
+ * narrowing it by type (both order-preserving filters) never breaks one. Anything else — a set,
+ * a drop with no schedule, a drop whose sale has started — stays a lone entry, and so does a
+ * whole group once its sale starts (the countdown is over, the rows stay).
+ */
+export function monthItems(entries: CalendarEntry[], now: number): MonthItem[] {
+  const items: MonthItem[] = []
+  for (const entry of entries) {
+    const sale = entry.kind === 'drop' ? entry.release.sale : null
+    if (!sale || hasSaleStarted(sale, now)) {
+      items.push({ kind: 'entry', key: entry.key, entry })
+      continue
+    }
+    const last = items[items.length - 1]
+    if (last?.kind === 'sale' && last.sale.starts_at === sale.starts_at) {
+      last.entries.push(entry)
+    } else {
+      items.push({ kind: 'sale', key: `sale:${entry.key}`, sale, entries: [entry] })
+    }
+  }
+  return items
+}
+
 function kindRank(entry: CalendarEntry): number {
   return entry.kind === 'set' ? 0 : 1
 }
@@ -360,9 +400,14 @@ export function entryName(entry: CalendarEntry): string {
   return entry.kind === 'set' ? entry.release.set.name : entry.release.title
 }
 
-/** Whether an entry's date is after today (a date-only compare, so release day itself reads
- *  as released). */
+/** Whether an entry is still ahead of `today`. A date-only compare, so release day itself
+ *  reads as released — except a drop with a sale schedule, which is upcoming until its sale
+ *  starts (the same instant its chip and countdown flip on). */
 export function isUpcoming(entry: CalendarEntry, today: Date): boolean {
+  if (entry.kind === 'drop' && entry.release.sale) {
+    const start = Date.parse(entry.release.sale.starts_at)
+    if (!Number.isNaN(start)) return today.getTime() < start
+  }
   return entry.date > isoDate(today)
 }
 

@@ -94,6 +94,191 @@ catalog) is planned but not implemented.
   hot path. A password reset revokes every one of the user's keys (see
   §Password-reset invalidation).
 
+## OAuth authorization server
+
+Hosted MCP clients (claude.ai, ChatGPT, Claude Code) can't paste a `tcgl_` API key: they
+speak OAuth 2.1 (the MCP authorization spec). The command-line client could paste one, but
+a browser sign-in that yields a scoped, revocable, refreshable token is a better default
+than either a pasted key or a full-session browser login. So `OAUTH_ENABLED` (or
+`MCP_ENABLED`) turns on a minimal authorization server (`api/src/oauth/`) issuing tokens
+for two protected resources: the MCP endpoint and the REST API.
+
+- **Two flags, OAuth implied by MCP.** `OAUTH_ENABLED` turns on the authorization server
+  alone (for the REST API resource); `MCP_ENABLED` turns on the MCP endpoint, which is
+  unusable without the authorization server, so it implies it (`Config::oauth_enabled`).
+  The alternative — requiring operators to set both — only creates a broken half-on state
+  to document. The MCP-specific pieces (its discovery documents and its resource as a
+  target) stay behind `MCP_ENABLED` alone, so an instance that only wants CLI sign-in
+  advertises no MCP endpoint it doesn't run.
+
+- **Dynamic registration (RFC 7591), not Client ID Metadata Documents — yet.** The newer
+  MCP spec prefers a client id that *is* an HTTPS URL to a metadata document the server
+  fetches. Supporting that means an outbound fetch of an attacker-chosen URL on an
+  unauthenticated path — it needs an SSRF-hardened client (private-range / link-local /
+  metadata-IP blocking after DNS resolution, redirect refusal, size and time caps, caching).
+  That is deferred; until it lands the metadata does **not** advertise
+  `client_id_metadata_document_supported`, and every current hosted client falls back to
+  dynamic registration. The cost of open registration is a table anyone can write to: it
+  is bounded by the per-IP quota, the small body limit, and the maintenance prune (a client
+  with no grant left that has been neither registered nor used for 30 days is deleted).
+  The horizon is long on purpose: some clients save their registration and reuse the
+  `client_id` on a later attempt, and a pruned id cannot be recovered by the client — the
+  RFC forbids redirecting an unknown client back, so the user lands on the consent page's
+  "invalid connection link" error, which tells them to remove and re-add the connection.
+  (claude.ai registers afresh on every new connection and never meets this.)
+- **Opaque hashed tokens, not JWTs.** Access tokens are `tcgo_<64 hex>` looked up by
+  SHA-256 hash, exactly like API keys. A JWT would save one indexed lookup per MCP call but
+  could not be revoked before expiry without a deny-list — and revocation (the grants list,
+  RFC 7009 revocation, code replay, refresh reuse, password reset) is the feature. One lookup per tool call is
+  cheap; the grant's `last_used_at` stamp is throttled to once a minute.
+- **Two audiences, not one token for everything.** A grant is consented to *for one
+  resource* — "an assistant talking to the MCP endpoint" or "an app calling the REST API" —
+  and the token is audience-bound to it (RFC 8707). A single all-purpose token would
+  silently widen every MCP grant to "everything an API key can do" (and every CLI grant to
+  the MCP tool surface), and give a leaked token two places to be replayed. So each grant
+  stores its resource, every consumer names the audience it serves, and a token for the
+  other one is a 401 — the consent screen and the connected-apps list show which resource
+  each grant is for (`resource_kind`). An absent `resource` keeps meaning the MCP endpoint
+  when MCP is on (hosted clients that omit RFC 8707's parameter keep working) and the REST
+  API otherwise.
+- **On REST, an OAuth token gets API-key semantics.** An API-audience token is exactly the
+  delegation an API key already is — a credential a user handed to a program — so it reuses
+  the API-key authorization model wholesale rather than inventing a third: its grant scope
+  maps onto the key scopes (`read` → read-only, `read write` → read-write), scope is the
+  extractor (`AuthUser` / `WritableUser`), and `SessionUser` refuses it, so a token can
+  never mint keys, approve another OAuth client, manage grants or reach alert channels.
+  It is a separate `AuthMethod::OAuth` variant rather than a reused `ApiKey`, so the error
+  messages can name the right fix and a future rule can tell the two apart; both ride the
+  same per-user rate-limit bucket as the session. The price is that a `read write` API grant
+  is broad — it can replace the collection, delete decks, rename the account's handle and
+  publish a private collection — so the consent page says so in a short list
+  (`web/src/lib/oauthConsent.ts`) rather than the one-line wording an assistant's narrow
+  tool surface gets; narrowing the grant (refusing OAuth on identity or publication routes)
+  would be a separate design change to this "wholesale" rule.
+- **Revocation by the client (RFC 7009).** A client ending its own grant on logout is
+  table stakes for a CLI. The endpoint revokes the **grant** (not just the presented
+  token), because a grant is the unit the user consented to and the one switch every other
+  revocation path flips; it answers every well-formed request identically (an empty 200), so
+  probing it reveals nothing. The token must be presented with its own grant's
+  `client_id`; beyond that it needs no further client authentication (public clients have
+  none), since anyone holding the token could already use it — ending it is no escalation.
+- **Consent lives in the SPA, not a server-rendered page.** The authorization endpoint the
+  metadata advertises is the SPA's `/oauth/authorize`: the user is (or signs in) there with
+  the normal session, and the page calls two `SessionUser` JSON endpoints (preview,
+  approve/deny). That reuses the whole sign-in surface (Turnstile, email verification,
+  session refresh) and the design system instead of a second login form on the API, keeps
+  the API JSON-only, and makes "an API key (or OAuth token) can't approve a grant" fall out
+  of the extractor.
+  The price: the API never 302s itself — it answers `redirect_to` for the page to follow —
+  so the "never redirect on a bad client / redirect URI" rule is enforced by answering an
+  HTTP error *without* any redirect target in those cases.
+- **Loose per-IP quotas (register 30/min, token + revoke 120/min).** Hosted clients egress from a
+  few shared IP ranges and register / refresh on behalf of *every* user of that platform, so
+  a quota sized for one human (like `/api/auth/register`'s 5/min) would lock out every
+  claude.ai user at once. Every credential these endpoints accept is 256-bit, so the quota
+  only bounds cost (rows written, hashes computed), not guessing.
+- **Refresh narrowing is refused, not implemented.** A refresh may restate the grant's scope
+  but not change it (`invalid_scope`): tokens carry no scope of their own (the grant does),
+  and a client wanting less can re-authorize. Simplest correct behaviour.
+- **The refresh race window is a timestamp, not a successor link.** `auth::refresh` decides
+  "benign double-submit" by following the consumed token's live successor; OAuth tokens have
+  no successor column, so a spent refresh token presented again within 5 s of its spend is
+  treated as the race (refused, grant kept) and anything later as reuse (grant revoked). A
+  real attacker replaying within 5 s of the legitimate rotation is not detected — accepted,
+  as the legitimate client's next refresh is unaffected and the window is tiny.
+- **Code replay revokes without the verifier.** A spent code presented again revokes its
+  grant whether or not the verifier is right (OAuth 2.1 §4.1.3's SHOULD). Someone who can
+  see a code mid-redirect could therefore disconnect that one client — a nuisance, never a
+  takeover, and preferable to letting a code leak go unanswered.
+
+## MCP server
+
+`MCP_ENABLED` turns on `/api/mcp`, a remote Model Context Protocol endpoint, so a user can
+tell an assistant "add these cards to my collection" and have it search, confirm with them,
+and write.
+
+- **In-process in the API binary, not a separate service.** Every tool is a thin wrapper
+  over a core the REST handlers already use (the search card leg, `/prints`, the batch
+  counts, the atomic `adjust`). A separate MCP service would either call the REST API over
+  HTTP (a second hop, a second auth translation, and a service that drifts from the API) or
+  duplicate the query logic. In-process, a tool gets the exact REST semantics for free, the
+  endpoint shares the API's auth seams, rate limiters, DB pool and deploy, and self-hosters
+  run nothing extra.
+- **The official `rmcp` SDK, not hand-rolled JSON-RPC.** MCP has had several revisions in
+  18 months (2024-11-05, 2025-03-26, 2025-06-18, 2025-11-25, 2026-07-28), and the current one
+  is a different wire era — stateless, no `initialize`, per-request `_meta`, mandatory
+  `server/discover`, `resultType`, mirrored `Mcp-Method`/`Mcp-Name` headers — while every
+  hosted client still speaks the legacy handshake. Serving both correctly (version
+  negotiation, header/`_meta` consistency checks, the right HTTP status per error class,
+  `Accept` and `Content-Type` rules, DNS-rebinding checks) is a lot of spec to track by hand;
+  the SDK tracks it, and an upgrade is a version bump. It is used with a minimal feature set
+  (`server` + `transport-streamable-http-server`) — its `auth*` features are client-side and
+  one of them would pull a second `jsonwebtoken`.
+- **Stateless JSON, not sessions or SSE.** Every request stands alone, so any instance can
+  answer it and nothing is held in memory per client; one `application/json` reply per
+  request suits the Cloudflare-fronted origin (no long-lived streams to buffer or time out).
+  No tool needs server-to-client messages, progress or subscriptions.
+- **Our own auth middleware, not the SDK's.** Authentication has to answer a real `401` with
+  the RFC 9728 `resource_metadata` challenge before any JSON-RPC is parsed (hosted clients
+  start OAuth only on that), and it has to reuse the API's credential seams (the per-user
+  limiter's stash, `OAuthAudience::Mcp`, API keys). A small axum middleware does exactly
+  that and hands the principal to tools through the request parts the SDK forwards.
+- **API keys are accepted too.** A hosted client uses OAuth, but Claude Code and scripts can
+  take a header; letting a `tcgl_` key work means "connect with an API key" needs no OAuth at
+  all. Session JWTs are refused: the endpoint is for delegated credentials, which keeps its
+  surface small and its scope model one thing (key scope / grant scope).
+- **Read-only → `isError`, not an HTTP step-up.** The MCP spec allows a `403
+  insufficient_scope` challenge to make a client re-authorize with more scope, but client
+  support is uneven, it would fail the whole JSON-RPC request rather than one tool call, and
+  an API key cannot step up at all. A tool result with `isError: true` and a message naming
+  the fix ("reconnect and allow changes", "use a read_write API key") reaches the user
+  through the assistant on every client, and nothing is written.
+- **Image URLs, not inline image blocks.** Inline images cost the assistant (and the user)
+  tokens on every search and most clients don't render them for the human anyway; an
+  absolute `image_url` (the existing CDN-cached image proxy) and a card-page `url` let the
+  assistant show a link the user can open to check the printing. Showing cards inline to the
+  human would need the MCP Apps UI extension — future work.
+- **Batch tools.** A user dictates a pile ("a Sol Ring, two Arcane Signets, the foil
+  Commander's Sphere…"); one `search_cards` call with every name and one `add_cards` call
+  with every item is two round-trips instead of dozens, which is what makes the flow usable
+  (and cheap) for an assistant. The caps (20 queries, 50 items, 100 copies per item) bound
+  each call's work.
+- **Deltas, not absolute counts.** The write tools go through the `adjust` core: an
+  assistant that means "add two" cannot accidentally overwrite a count it never read, two
+  concurrent calls cannot lose an update, and removal saturates at zero so "remove one" is a
+  safe undo. The tool returns the resulting counts for the assistant to report.
+- **"Newest printing" is the importers' rule, edge cases included.** A bare name resolves
+  through `resolve_newest_printing_by_name`, the seam the collection and deck importers
+  share, which excludes only foil-★ objects. So during a preview season the newest printing
+  can be a spoiled card with a future release date, and an oversized display printing can
+  tie with its precon twin (broken by ingest order). Filtering those here alone would make
+  the assistant and the importers disagree about what a bare name means; the tool
+  description already tells the assistant to show the set and confirm, and the user can name
+  a set code to pin it. A query word that is exactly a set code does pin that set, even when
+  it is also part of the name (`eld` / "Shi**eld**breaker"); a set-*name* word several sets
+  share keeps the card leg's pick among them.
+- **No CORS, so no browser-based clients.** Every client that matters calls server-side or
+  natively (claude.ai and ChatGPT from their servers, Claude Code and the MCP Inspector's CLI
+  mode or local proxy as native processes), and none of them sends cookies or needs a
+  preflight answered. Opening CORS on the MCP and OAuth endpoints would add a cross-origin
+  surface for one use case — an MCP client running in a web page — that nothing ships today.
+  The `Origin` validation still admits loopback origins (a local tool that forwards one must
+  not be refused), but that is not browser support: without `Access-Control-Allow-Origin`
+  the browser blocks the page regardless.
+- **No fuzzy name matching yet.** Search is the site's own every-word substring rule (plus
+  set codes and collector numbers). An assistant already repairs speech-to-text and
+  spelling errors before it calls, and can retry with a shorter query; a server-side fuzzy
+  resolver (trigram similarity ranking) is future work if transcripts show it is needed.
+- **A generous per-IP ceiling (600/min), checked before the per-user one.** Real calls are
+  authenticated and capped per user (the General bucket, shared with the user's session and
+  keys); the per-IP class only backstops unauthenticated floods. It runs outside the per-user
+  limiter on this route (the reverse of the `private` group's order) because the per-user
+  limiter costs a credential lookup for a delegated bearer: an over-quota flood of junk
+  bearers is refused before any query, and one under the quota costs a single lookup (the
+  limiter stashes the miss for the auth middleware). Hosted assistants (claude.ai, ChatGPT) reach the
+  endpoint from a small shared pool of egress addresses on behalf of all their users, so a
+  per-IP number sized for one person would throttle unrelated users together.
+
 ## Rate limiting & anti-abuse
 
 - **Auth anti-abuse (CAPTCHA + rate limiting):** the auth mutation endpoints are
@@ -391,6 +576,15 @@ catalog) is planned but not implemented.
   the page — an honest paste, never a link that silently lands on an empty box. Cardmarket
   (a logged-in "wants" import) and Card Kingdom (a POST-only deck builder) have no link-shaped
   bulk entry either, so they stay on the per-card buttons.
+- **The card `adjust` saturates at zero instead of refusing an over-removal.** The
+  additive endpoint (`POST …/cards/{id}/adjust`) exists for callers that can't safely
+  read-modify-write (a voice/LLM flow saying "remove one"), so "remove one" has to be a safe
+  undo whatever the current count: removing 3 of 1 leaves 0 and answers the resulting counts,
+  rather than a 422 that would force the very read-first the endpoint replaces. Adding past the
+  per-finish maximum still refuses (`422`, nothing written) — a silent clamp there would lose
+  copies the caller believes it recorded. Saturation is a SQL `CASE`, not `MAX`/`GREATEST`,
+  so one builder statement renders on both backends; a pure removal goes through an `UPDATE`
+  so it can never create a row, and both deltas zero is a caller bug (`422`).
 - **Sealed products use independent holding tables (issues #364/#435):** collection and
   wish list each track sealed products through matching route families and a shared lower
   engine (`handlers/shared/product_holdings.rs`, `lib/api/product-holdings.ts`, and
@@ -1127,6 +1321,33 @@ catalog) is planned but not implemented.
   fields and `/drops` endpoint read it from the loaded table, not stored as rows (the
   snapshot JSON itself is now persisted in `sld_drop_snapshot` and reseeded at boot). A unit
   test guards that the shipped seed JSON parses and covers `sld`.
+- **Secret Lair sale countdown (release calendar):** a drop's `sale` — when the pre-queue
+  opens and when the sale starts — is **Wizards' usual schedule, not catalog data**: online
+  drops go live at 9:00 a.m. Pacific and the Secret Lair Queue FAQ says the pre-queue is
+  "generally available one hour before the sale is live, usually at 8:00am PT" (spots taken
+  in it are randomized at the start). Decided **server-side, once**, in
+  `catalog::releases::secret_lair_sale_schedule` — beside the release definition (only the
+  calendar reads it; the heads-ups don't) — so every client (the SPA, API-key callers) reads
+  the same instants; the response stays a pure function of the catalog's card dates (no
+  clock), so the CDN/ETag entry is still shared. **Only on a drop's first date:** a drop
+  dates its listing by its earliest *in-window* card, so a window that starts after the real
+  sale but holds a straggler card would schedule a phantom sale; `sld_drops_releasing` also
+  reports `first_released_at` (earliest card up to `to`, no lower bound) and the handler
+  gives a `sale` only when the two agree. **`America/Los_Angeles` via `chrono-tz`**, not a fixed UTC−8: the
+  sale is 9 a.m. *local* Pacific, 17:00Z in winter and 16:00Z in summer. **Monday-gated:**
+  Scryfall's `released_at` on `sld` cards matched the sale day for every 2026 online
+  drop/superdrop checked, all Mondays; the off-Monday dates (MagicCon Fridays, e.g.
+  2026-07-17, sold at the event from 10:00 CEST) are convention/promo items that don't follow
+  the pattern, so the function declines (`sale: null`) rather than count down to a wrong
+  instant. **Never sets:** The Zeta Set (`slz`) sold from Tue 2026-09-01 9 a.m. PT but is
+  dated 2026-09-02 — a Secret Lair set's date is not its sale day. **Worded as a convention**
+  ("usual", the FAQ's own times shown beside the local ones) because sales have been paused or
+  delayed after opening; the countdown also hides at the start instead of claiming stock.
+  The SPA shows the countdown **once per sale instant**, heading a framed group of the drops
+  that share it (`lib/releases.ts` `monthItems`): a superdrop lists many drops on one Monday,
+  and a countdown repeated on every row is noise. The rows carry no clock — the view owns the
+  "started" moment (`tenseAt`) and the chips' tense follows it.
+  If Wizards moves the hour or the weekday, change the named constants beside the function.
 - **Sealed-product contents (MTGJSON):** the card-detail "which sealed products is this
   card in?" feature (`crate::mtgjson` → `sealed_contents`) is fed from MTGJSON's
   `AllPrintings.json` (MIT-licensed), the only open source that carries sealed-product

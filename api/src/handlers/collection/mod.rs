@@ -14,7 +14,7 @@
 //!
 //! The handlers are split across submodules by concern — [`read`] (list / summary /
 //! owned-count reads), [`sets`] (per-set landing + by-drop), [`write`] (the owned-count
-//! upsert), [`import`] (one-off external import), and the analytics quartet
+//! upsert and its additive `adjust` twin), [`import`] (one-off external import), and the analytics quartet
 //! [`value_history`] / [`value_change`] / [`price_movements`] / [`breakdown`] — with the
 //! import-specific DTOs kept here. The entity-agnostic wire DTOs, params, and helpers
 //! live in [`crate::handlers::shared::holdings`], shared with the wish list (its
@@ -60,7 +60,7 @@ pub use read::{collection_summary, get_collection_entry, list_collection, owned_
 pub use sets::{collection_set_drops, collection_set_subtypes, collection_sets};
 pub use value_change::collection_value_change;
 pub use value_history::collection_value_history;
-pub use write::set_collection_entry;
+pub use write::{adjust_collection_entry, set_collection_entry};
 
 // The `user_id`-parameterised read cores, reused by the public sharing handlers
 // (`crate::handlers::sharing::public`) so a public collection read shares the exact
@@ -93,7 +93,7 @@ pub use sets::{
 };
 pub use value_change::__path_collection_value_change;
 pub use value_history::__path_collection_value_history;
-pub use write::__path_set_collection_entry;
+pub use write::{__path_adjust_collection_entry, __path_set_collection_entry};
 
 // The entity-agnostic DTOs, params, and constants (shared with `handlers::wishlist`).
 pub(crate) use crate::handlers::shared::{

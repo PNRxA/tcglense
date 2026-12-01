@@ -29,6 +29,11 @@ services:
       # deliberately set BOTH flags true and keep the service on a trusted network.
       SIGNUPS_ENABLED: ${SIGNUPS_ENABLED:-false}
       ALLOW_INSECURE_DEV_AUTH: ${ALLOW_INSECURE_DEV_AUTH:-false}
+      # OAuth 2.1 sign-in for apps (the command-line client) and the remote MCP endpoint for
+      # AI assistants — both off by default; MCP_ENABLED implies OAUTH_ENABLED. Set them in
+      # .env and recreate the container (see docs/self-hosting.md § OAuth and remote MCP).
+      OAUTH_ENABLED: ${OAUTH_ENABLED:-false}
+      MCP_ENABLED: ${MCP_ENABLED:-false}
       # Required before opening signups on a public HTTPS origin. Blank values keep
       # the service safely closed. Configure ONE provider — Resend or the Cloudflare
       # Email Service pair; EMAIL_FROM must use a domain verified with that provider.

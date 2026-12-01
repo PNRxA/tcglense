@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, type Ref } from 'vue'
-import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import type { CardSet, PreconDeck, Product, ReleaseCalendar, ReleaseWindow } from '@/lib/api'
 import { RELEASE_HEADS_UP_PATH } from '@/lib/releases'
@@ -71,6 +71,10 @@ vi.mock('@/composables/useReleases', async (importOriginal) => {
 vi.mock('@/lib/seo', () => ({ usePageMeta: vi.fn<() => void>() }))
 
 import ReleaseCalendarView from '@/views/ReleaseCalendarView.vue'
+
+// A mounted countdown holds the module-level `useNow` interval; unmount after every test so a
+// failing one can't leak it into the next.
+enableAutoUnmount(afterEach)
 
 function calendarSet(code: string, name: string, released_at: string): CardSet {
   return {
@@ -170,6 +174,7 @@ describe('ReleaseCalendarView', () => {
           set_code: 'sld',
           released_at: '2026-09-25',
           products: [],
+          sale: null,
         },
       ],
     }
@@ -492,6 +497,7 @@ describe('ReleaseCalendarView', () => {
             set_code: 'sld',
             released_at: '2023-11-03',
             products: [],
+            sale: null,
           },
         ],
       }
@@ -640,5 +646,155 @@ describe('ReleaseCalendarView', () => {
       expect(wrapper.find('[data-test="release-type-clear"]').exists()).toBe(false)
       expect(document.activeElement).toBe(typeToggle(wrapper, 'core').element)
     })
+  })
+})
+
+describe('ReleaseCalendarView Secret Lair sales', () => {
+  // A superdrop Monday (two drops, one sale), a set the same day, an unscheduled Friday drop and
+  // a single-drop sale a week later: one countdown block per sale, none for the rest.
+  const sale7 = { queue_opens_at: '2026-12-07T16:00:00Z', starts_at: '2026-12-07T17:00:00Z' }
+  const sale14 = { queue_opens_at: '2026-12-14T16:00:00Z', starts_at: '2026-12-14T17:00:00Z' }
+  const drop = (slug: string, released_at: string, sale: typeof sale7 | null) => ({
+    slug,
+    title: `Drop ${slug}`,
+    set_code: 'sld',
+    released_at,
+    products: [] as Product[],
+    sale,
+  })
+
+  // The sale blocks, not the type filter's own `role="group"` row.
+  const SALE_GROUP = '[role="group"][aria-label^="Secret Lair sale"]'
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    // The queue hour of the first sale.
+    vi.setSystemTime(new Date('2026-12-07T16:47:55Z'))
+    state.isPending = false
+    state.isError = false
+    state.sets = undefined
+    state.setsQuery = undefined
+    state.window = undefined
+    state.enabled = undefined
+    state.pending = undefined
+    state.calendar = {
+      from: '2026-12-01',
+      to: '2026-12-31',
+      sets: [
+        {
+          set: calendarSet('xyz', 'Monday Set', '2026-12-07'),
+          released_at: '2026-12-07',
+          secret_lair: false,
+          precons: [],
+          products: [],
+        },
+      ],
+      secret_lair_drops: [
+        drop('super-a', '2026-12-07', sale7),
+        drop('super-b', '2026-12-07', sale7),
+        drop('con', '2026-12-11', null),
+        drop('next', '2026-12-14', sale14),
+      ],
+    }
+  })
+  afterEach(() => {
+    // `enableAutoUnmount` unmounts what these tests mounted.
+    mounted = []
+    vi.useRealTimers()
+  })
+
+  it('renders one countdown block per sale instant, with the drop count', async () => {
+    const wrapper = await mountView()
+    const groups = wrapper.findAll(SALE_GROUP)
+    expect(groups).toHaveLength(2)
+    expect(wrapper.findAll('[role="timer"]')).toHaveLength(2)
+
+    // Latest first: next week's sale, then the superdrop — one block covering both drops, in
+    // the queue hour.
+    const [next, superdrop] = groups
+    expect(superdrop!.text()).toContain('Secret Lair sale · 2 drops')
+    expect(superdrop!.text()).toContain('Queue open')
+    expect(superdrop!.get('[role="timer"]').text()).toBe('12m 05s')
+    expect(superdrop!.findAll('time').map((t) => t.attributes('datetime'))).toEqual([
+      sale7.queue_opens_at,
+      sale7.starts_at,
+    ])
+    expect(superdrop!.text()).toContain('Drop super-a')
+    expect(superdrop!.text()).toContain('Drop super-b')
+    // The set and the unscheduled drop stand outside any group.
+    expect(superdrop!.text()).not.toContain('Monday Set')
+    expect(wrapper.text()).toContain('Monday Set')
+    expect(groups.some((g) => g.text().includes('Drop con'))).toBe(false)
+
+    expect(next!.text()).toContain('Secret Lair sale · 1 drop')
+    expect(next!.text()).toContain('Queue opens in')
+    expect(next!.text()).toContain('Drop next')
+    // Unmounting releases the shared clock (it is module-level, so a leak would outlive the test).
+    wrapper.unmount()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('dissolves a group at its sale start, flipping its chips, and stops the clock last', async () => {
+    const wrapper = await mountView()
+    // Before the start the superdrop's rows are still due, though it's past local midnight.
+    const superRow = () =>
+      wrapper.findAll('article').find((a) => a.text().includes('Drop super-a'))!
+    expect(superRow().text()).toContain('Releases')
+    // The header counts the two pending superdrop rows, the Friday drop and next week's.
+    expect(wrapper.text()).toMatch(/5 releases\s*·\s*4 upcoming/)
+    vi.setSystemTime(new Date('2026-12-07T17:00:00Z'))
+    vi.advanceTimersByTime(1000)
+    await flushPromises()
+
+    const groups = wrapper.findAll(SALE_GROUP)
+    expect(groups).toHaveLength(1)
+    expect(groups[0]!.text()).toContain('Drop next')
+    // The header moves with the chips: the started superdrop is no longer upcoming.
+    expect(wrapper.text()).toMatch(/5 releases\s*·\s*2 upcoming/)
+    // The superdrop's rows remain, now released.
+    expect(superRow().text()).toContain('Released')
+    expect(superRow().text()).not.toContain('Releases')
+    expect(vi.getTimerCount()).toBe(1)
+    wrapper.unmount()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it("renders a sale group inside its month's Secret Lair group, and follows ?type=", async () => {
+    let wrapper = await mountView()
+    const [december] = wrapper.findAll('section')
+    expect(december!.attributes('id')).toBe('releases-2026-12')
+    // Counts are per drop: four Secret Lair drops though two of them share one block.
+    expect(december!.text()).toContain('1 set · 4 Secret Lair')
+    const sets = december!.get('[data-group="sets"]')
+    const lair = december!.get('[data-group="secret-lair"]')
+    expect(sets.findAll(SALE_GROUP)).toHaveLength(0)
+    expect(sets.text()).toContain('Monday Set')
+    expect(lair.text()).toMatch(/Secret Lair\s*· 4/)
+    // In the group, newest first: next week's block, the lone Friday drop, the superdrop block.
+    const lairRows = lair
+      .findAll(`${SALE_GROUP}, :scope > article`)
+      .map((el) => (el.attributes('role') === 'group' ? el.attributes('aria-label') : el.text()))
+    expect(lairRows).toHaveLength(3)
+    expect(lairRows[0]).toBe('Secret Lair sale, 1 drop')
+    expect(lairRows[1]).toContain('Drop con')
+    expect(lairRows[2]).toBe('Secret Lair sale, 2 drops')
+    wrapper.unmount()
+
+    // Filtered to Secret Lair: the blocks stay, the set goes.
+    wrapper = await mountView('/releases/mtg?type=secret_lair')
+    expect(wrapper.findAll(SALE_GROUP)).toHaveLength(2)
+    expect(wrapper.find('[data-group="sets"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('Monday Set')
+    expect(wrapper.get('[data-test="release-summary"]').text()).toMatch(
+      /4 of 5 releases match the type filter\s*·\s*4 upcoming/,
+    )
+    wrapper.unmount()
+
+    // Filtered to expansions: no block, no countdown, the set alone.
+    wrapper = await mountView('/releases/mtg?type=expansion')
+    expect(wrapper.findAll(SALE_GROUP)).toHaveLength(0)
+    expect(wrapper.find('[role="timer"]').exists()).toBe(false)
+    expect(wrapper.find('[data-group="secret-lair"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('Monday Set')
   })
 })

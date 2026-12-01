@@ -38,10 +38,22 @@ pub struct PublicConfig {
     /// hide the email-alert toggle. The `/api/alerts/channels` endpoint is the source of
     /// truth (its `email_available` mirrors this).
     pub alerts_email_enabled: bool,
+    /// Whether this deployment serves the remote MCP endpoint at `/api/mcp`
+    /// (`MCP_ENABLED`). The SPA uses this only to show or hide the MCP server URL and
+    /// custom-connector instructions on the profile's "Connected apps" card; OAuth can be
+    /// on (`OAUTH_ENABLED`) with MCP off. The endpoint itself is the source of truth.
+    pub mcp_enabled: bool,
+    /// The MCP server URL to give an assistant — `{PUBLIC_SITE_URL}/api/mcp`, exactly the
+    /// `resource` the MCP protected-resource metadata names (RFC 9728 requires the URL a
+    /// client is configured with to match it) — or `null` when `mcp_enabled` is `false`.
+    /// The SPA shows this rather than composing one from the origin it was loaded from,
+    /// which differs when the site answers on more than one host.
+    pub mcp_url: Option<String>,
 }
 
 /// `GET /api/config` -> `200 { "maintenance_mode": …, "turnstile_site_key": … ,
-/// "signups_enabled": …, "signups_disabled_message": … }`.
+/// "signups_enabled": …, "signups_disabled_message": …, "alerts_email_enabled": …,
+/// "mcp_enabled": …, "mcp_url": … }`.
 ///
 /// Registered in the private (no-store) router group: the value only changes on a
 /// redeploy and the payload is tiny, so there is nothing to cache. Panic-free.
@@ -63,5 +75,10 @@ pub async fn public_config(State(state): State<AppState>) -> impl IntoResponse {
         // The free Discord/Telegram channels are always on; only email is gated per
         // deployment (it costs money at scale) and needs a real email provider too.
         alerts_email_enabled: state.config.alerts_email_enabled && state.email.is_enabled(),
+        mcp_enabled: state.config.mcp_enabled,
+        mcp_url: state
+            .config
+            .mcp_enabled
+            .then(|| state.config.mcp_resource_url()),
     })
 }

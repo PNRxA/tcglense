@@ -142,6 +142,94 @@ async fn release_calendar_classifies_secret_lair_sets_and_drops() {
     assert_eq!(drops[0]["set_code"], "sld");
     assert_eq!(drops[0]["released_at"], "2026-09-25");
     assert!(drops[0]["products"].is_array());
+    // 2026-09-25 is a Friday — not the Monday online-sale pattern — so the drop carries no
+    // sale schedule: the key is present and `null`, never guessed. A set never has one.
+    assert!(drops[0]["sale"].is_null(), "{:?}", drops[0]);
+    assert!(drops[0].as_object().unwrap().contains_key("sale"));
+    assert!(
+        sets[0].get("sale").is_none(),
+        "a set never carries a sale schedule"
+    );
+}
+
+/// A drop dated on a Monday carries the usual Secret Lair sale schedule: the sale at 9:00 a.m.
+/// Pacific (PDT in late September, so 16:00Z) and the pre-queue an hour earlier — decided by
+/// `catalog::releases::secret_lair_sale_schedule`, the same for every visitor.
+#[tokio::test]
+async fn release_calendar_gives_a_monday_drop_its_sale_schedule() {
+    let app = test_app_with_catalog().await;
+    // Re-date the seed's Eldraine Wonderland cards (sld 1–5) onto a Monday.
+    crate::entities::prelude::Card::update_many()
+        .col_expr(
+            card::Column::ReleasedAt,
+            sea_orm::sea_query::Expr::value(Some("2026-09-28".to_string())),
+        )
+        .filter(card::Column::SetCode.eq("sld"))
+        .filter(card::Column::CollectorNumber.is_in(["1", "2", "3", "4", "5"]))
+        .exec(&app.state.db)
+        .await
+        .unwrap();
+
+    let (status, _, body) = send(
+        &app,
+        get("/api/games/mtg/releases?from=2026-09-01&to=2026-09-30"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let drops = body["secret_lair_drops"].as_array().expect("drops");
+    assert_eq!(drops.len(), 1, "{drops:?}");
+    assert_eq!(drops[0]["released_at"], "2026-09-28");
+    assert_eq!(drops[0]["sale"]["starts_at"], "2026-09-28T16:00:00Z");
+    assert_eq!(drops[0]["sale"]["queue_opens_at"], "2026-09-28T15:00:00Z");
+}
+
+/// A drop's sale is scheduled only on its **first** date. A drop that sold on Monday 2026-09-28
+/// and has straggler cards on Monday 2026-10-05 lists in an October window (dated 10-05, as
+/// before) but carries no sale there — that one already happened — while the September window,
+/// which holds the real first date, carries the real instant.
+#[tokio::test]
+async fn release_calendar_schedules_a_drop_only_on_its_first_date() {
+    let app = test_app_with_catalog().await;
+    for (numbers, date) in [
+        (["1", "2", "3"].as_slice(), "2026-09-28"),
+        (["4", "5"].as_slice(), "2026-10-05"),
+    ] {
+        crate::entities::prelude::Card::update_many()
+            .col_expr(
+                card::Column::ReleasedAt,
+                sea_orm::sea_query::Expr::value(Some(date.to_string())),
+            )
+            .filter(card::Column::SetCode.eq("sld"))
+            .filter(card::Column::CollectorNumber.is_in(numbers.iter().copied()))
+            .exec(&app.state.db)
+            .await
+            .unwrap();
+    }
+
+    let (_, _, body) = send(
+        &app,
+        get("/api/games/mtg/releases?from=2026-10-01&to=2026-10-31"),
+    )
+    .await;
+    let drops = body["secret_lair_drops"].as_array().expect("drops");
+    assert_eq!(drops.len(), 1, "{drops:?}");
+    assert_eq!(drops[0]["slug"], "eldraine-wonderland");
+    assert_eq!(drops[0]["released_at"], "2026-10-05");
+    assert!(
+        drops[0]["sale"].is_null(),
+        "a straggler date never gets a sale: {:?}",
+        drops[0]
+    );
+
+    let (_, _, body) = send(
+        &app,
+        get("/api/games/mtg/releases?from=2026-09-01&to=2026-09-30"),
+    )
+    .await;
+    let drops = body["secret_lair_drops"].as_array().expect("drops");
+    assert_eq!(drops.len(), 1, "{drops:?}");
+    assert_eq!(drops[0]["released_at"], "2026-09-28");
+    assert_eq!(drops[0]["sale"]["starts_at"], "2026-09-28T16:00:00Z");
 }
 
 #[tokio::test]

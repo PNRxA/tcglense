@@ -63,6 +63,26 @@ pub(super) enum IpRoute {
     /// one route that *writes a row per call* — without its own tighter quota, one IP
     /// could fill every table on the instance with junk seats at the read rate.
     PlayJoin,
+    /// OAuth dynamic client registration (`/api/oauth/register`, OAuth enabled): one row
+    /// per call. Deliberately loose — hosted MCP clients (claude.ai, ChatGPT) register from
+    /// a handful of shared egress IPs on behalf of *every* user, so a tight per-IP quota
+    /// would lock a whole platform out; the maintenance prune reaps never-used clients.
+    OAuthRegister,
+    /// The OAuth token endpoint (`/api/oauth/token`): code exchanges and refreshes — and
+    /// the RFC 7009 revocation endpoint (`/api/oauth/revoke`) beside it. Loose for the same
+    /// shared-egress reason; every credential they accept is 256-bit, so the quota caps
+    /// cost, not guessing.
+    OAuthToken,
+    /// The remote MCP endpoint (`/api/mcp`, `MCP_ENABLED`). Every real call is
+    /// authenticated and rides the per-user General bucket too; this is only the backstop
+    /// against unauthenticated floods. It runs **outside** the per-user limiter on this
+    /// route, so an over-quota request is a 429 before any credential lookup; one under the
+    /// quota with a junk delegated bearer costs a single lookup (the limiter's miss is
+    /// stashed for the MCP auth) before its 401.
+    /// Deliberately generous: hosted assistants (claude.ai, ChatGPT) reach the endpoint from a
+    /// small shared pool of egress addresses on behalf of *all* their users, so a per-IP number
+    /// sized for one person would throttle unrelated users together.
+    Mcp,
 }
 
 impl IpRoute {
@@ -80,6 +100,9 @@ impl IpRoute {
             | "/api/auth/reset-password"
             | "/api/auth/complete-registration"
             | "/api/auth/cli/token" => return Some(Self::Token),
+            "/api/oauth/register" => return Some(Self::OAuthRegister),
+            "/api/oauth/token" | "/api/oauth/revoke" => return Some(Self::OAuthToken),
+            "/api/mcp" => return Some(Self::Mcp),
             _ => {}
         }
 
@@ -156,6 +179,15 @@ impl IpRoute {
             // ~20/min: joining is a row per call, and nobody legitimately sits down
             // twenty times a minute.
             Self::PlayJoin => Quota::per_minute(nonzero!(20u32)),
+            // ~30/min per IP: a shared hosted-client egress registering for many users at
+            // once, still a wall for one script filling the clients table.
+            Self::OAuthRegister => Quota::per_minute(nonzero!(30u32)),
+            // ~120/min per IP: hourly refreshes for many users behind one egress, plus the
+            // code exchanges of fresh connections.
+            Self::OAuthToken => Quota::per_minute(nonzero!(120u32)),
+            // ~600/min per IP: a shared hosted-assistant egress carrying many users' tool
+            // calls (each user is also capped at 300/min by the per-user General bucket).
+            Self::Mcp => Quota::per_minute(nonzero!(600u32)),
         }
     }
 
@@ -171,6 +203,9 @@ impl IpRoute {
             Self::PublicHoldings => "public_holdings",
             Self::PlayPublic => "play_public",
             Self::PlayJoin => "play_join",
+            Self::OAuthRegister => "oauth_register",
+            Self::OAuthToken => "oauth_token",
+            Self::Mcp => "mcp",
         }
     }
 }
@@ -187,6 +222,9 @@ pub struct RateLimiters {
     public_holdings: KeyedLimiter,
     play_public: KeyedLimiter,
     play_join: KeyedLimiter,
+    oauth_register: KeyedLimiter,
+    oauth_token: KeyedLimiter,
+    mcp: KeyedLimiter,
     clock: DefaultClock,
 }
 
@@ -204,6 +242,9 @@ impl Default for RateLimiters {
             public_holdings: RateLimiter::keyed(IpRoute::PublicHoldings.quota()),
             play_public: RateLimiter::keyed(IpRoute::PlayPublic.quota()),
             play_join: RateLimiter::keyed(IpRoute::PlayJoin.quota()),
+            oauth_register: RateLimiter::keyed(IpRoute::OAuthRegister.quota()),
+            oauth_token: RateLimiter::keyed(IpRoute::OAuthToken.quota()),
+            mcp: RateLimiter::keyed(IpRoute::Mcp.quota()),
             clock: DefaultClock::default(),
         }
     }
@@ -220,6 +261,9 @@ impl RateLimiters {
             IpRoute::PublicHoldings => &self.public_holdings,
             IpRoute::PlayPublic => &self.play_public,
             IpRoute::PlayJoin => &self.play_join,
+            IpRoute::OAuthRegister => &self.oauth_register,
+            IpRoute::OAuthToken => &self.oauth_token,
+            IpRoute::Mcp => &self.mcp,
         }
     }
 
@@ -246,6 +290,9 @@ impl RateLimiters {
         self.public_holdings.retain_recent();
         self.play_public.retain_recent();
         self.play_join.retain_recent();
+        self.oauth_register.retain_recent();
+        self.oauth_token.retain_recent();
+        self.mcp.retain_recent();
     }
 }
 
@@ -364,6 +411,30 @@ mod tests {
             IpRoute::from_path("/api/auth/resend-verification"),
             Some(IpRoute::EmailSend)
         );
+
+        // The OAuth authorization server's two unauthenticated POSTs have their own
+        // (deliberately loose) classes; its session-only consent and grant routes are
+        // per-user limited instead, so they stay out of here.
+        assert_eq!(
+            IpRoute::from_path("/api/oauth/register"),
+            Some(IpRoute::OAuthRegister)
+        );
+        assert_eq!(
+            IpRoute::from_path("/api/oauth/token"),
+            Some(IpRoute::OAuthToken)
+        );
+        // RFC 7009 revocation rides the token endpoint's class.
+        assert_eq!(
+            IpRoute::from_path("/api/oauth/revoke"),
+            Some(IpRoute::OAuthToken)
+        );
+        assert_eq!(IpRoute::from_path("/api/oauth/authorize"), None);
+        assert_eq!(IpRoute::from_path("/api/oauth/authorize/preview"), None);
+        assert_eq!(IpRoute::from_path("/api/auth/oauth-grants"), None);
+
+        // The MCP endpoint has its own generous backstop class; only the exact path.
+        assert_eq!(IpRoute::from_path("/api/mcp"), Some(IpRoute::Mcp));
+        assert_eq!(IpRoute::from_path("/api/mcp/x"), None);
 
         // Session ops we deliberately don't per-IP limit fall through to `None`.
         assert_eq!(IpRoute::from_path("/api/auth/refresh"), None);

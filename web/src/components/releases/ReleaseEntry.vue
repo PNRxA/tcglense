@@ -19,14 +19,31 @@ import {
 // Secret Lair drop (with the products that are it). A fact card — the name links to the
 // entry's own page, the date reads "Releases …" / "Released …" by tense, and what ships is a
 // list of links to pages that already exist; nothing here words a preview or a spoiler,
-// because the catalog holds none.
-const props = defineProps<{ game: string; entry: CalendarEntry }>()
+// because the catalog holds none. A drop's sale countdown is not here: drops sharing a sale
+// share one block (`SaleGroup`), which owns the clock.
+const props = defineProps<{
+  game: string
+  entry: CalendarEntry
+  /** When (epoch ms) to judge the chip's tense — the view passes the moment it last checked,
+   *  bumped when a sale starts, so a scheduled drop flips with its countdown. Defaults to
+   *  mount time. */
+  tenseAt?: number
+}>()
 
 const name = computed(() => entryName(props.entry))
 const to = computed(() => entryPath(props.game, props.entry))
 const kindLabel = computed(() => entryKindLabel(props.entry))
 const set = computed(() => (props.entry.kind === 'set' ? props.entry.release.set : null))
-const released = computed(() => formatReleaseLabel(props.entry.date, 'short'))
+
+// A drop with a sale schedule reads "Releases" until its sale starts, not until local
+// midnight. No clock here: the tense moves only when `tenseAt` does.
+const mountedAt = Date.now()
+const released = computed(() =>
+  formatReleaseLabel(props.entry.date, 'short', {
+    upcomingUntil: props.entry.kind === 'drop' ? props.entry.release.sale?.starts_at : null,
+    now: props.tenseAt ?? mountedAt,
+  }),
+)
 
 // The day-of-month block on the left — the calendar's one bit of visual grammar, read off the
 // same local-midnight parse the label uses so the two never disagree on the day.
@@ -130,7 +147,6 @@ const showIcon = computed(() => !!set.value?.icon_svg_uri && !iconFailed.value)
         </span>
       </div>
       <p v-if="meta" class="text-muted-foreground mt-0.5 text-xs">{{ meta }}</p>
-
       <div v-if="precons.length" class="mt-3">
         <p class="text-muted-foreground flex items-center gap-1.5 text-xs font-medium">
           <Boxes class="size-3.5" />

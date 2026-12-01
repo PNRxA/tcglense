@@ -332,7 +332,7 @@ Both `web/scripts/*` require the Playwright browsers installed
 | `deploy/docker-compose.do.yml` + `deploy/do.Caddyfile` + `deploy/do.env.example` | Managed-cloud stack for the DigitalOcean + Upstash + Cloudflare deploy: one Droplet runs Caddy + the `combined` image, backed by DO Managed Postgres (private VPC, `?sslmode=require`) and Upstash Redis (`rediss://`), fronted by a free Cloudflare CDN. The Caddyfile terminates origin TLS (Cloudflare Origin cert) and rewrites `X-Forwarded-For` from `CF-Connecting-IP`. Full walkthrough: [`deploy-digitalocean.md`](./deploy-digitalocean.md) |
 | `.do/app.yaml` | DigitalOcean **App Platform** (PaaS) spec: one `combined`-image instance + DO Managed Postgres, **no Redis, single instance**. Ephemeral disk ⇒ `CDN_MODE=true` (Cloudflare holds the images). The release workflow's `deploy-app-platform` job auto-redeploys it on a published Release when `DIGITALOCEAN_ACCESS_TOKEN` + `DIGITALOCEAN_APP_ID` secrets are set. Walkthrough (incl. the per-IP rate-limit caveat): [`deploy-app-platform.md`](./deploy-app-platform.md) |
 | `deploy/web.Caddyfile` | Caddy config baked into the `tcglense-web` image: serve the built SPA + reverse-proxy `/api/*` to the API (upstream defaults to compose service `api:8080`, override with `API_UPSTREAM`). Terminate TLS in front of this container |
-| `deploy/edge.Caddyfile` | Edge reverse proxy for the prod compose stack: terminates TLS for required `SITE_ADDRESS`, sends `/api/*`, `/sitemap.xml`, and `/sitemaps/*` directly to the API, and sends the SPA to `web`. It **overwrites** (not appends) `X-Forwarded-For` on API requests so the API can safely key per-IP rate limiting on the real client (`TRUST_PROXY_HEADERS=true`) without spoofing |
+| `deploy/edge.Caddyfile` | Edge reverse proxy for the prod compose stack: terminates TLS for required `SITE_ADDRESS`, sends `/api/*`, `/sitemap.xml`, `/sitemaps/*` and the `/.well-known/oauth-*` + `/.well-known/openid-configuration*` discovery paths directly to the API, and sends the SPA to `web`. It **overwrites** (not appends) `X-Forwarded-For` on API requests so the API can safely key per-IP rate limiting on the real client (`TRUST_PROXY_HEADERS=true`) without spoofing |
 | `deploy/Caddyfile` | Standalone single-origin production reverse proxy (Caddy v2): serves the built SPA **and** forwards `/api/*` to the Rust API on the same origin (keeps the httpOnly refresh cookie first-party). Auto-provisions HTTPS for a real domain. `caddy run --config deploy/Caddyfile` |
 | `deploy/tcglense-api.service` | systemd unit for the API: copy to `/etc/systemd/system/`, adjust `User`/paths, `systemctl enable --now`. Production env (`JWT_SECRET`, `COOKIE_SECURE=true`, `HOST=127.0.0.1`, `DATABASE_URL`, …) supplied by the unit |
 
@@ -356,6 +356,46 @@ catalog. The interactive reference is an SPA route (`/docs`), served as static w
 assets — no API cache rule applies. The **API-key routes need no change** — they live
 under `/api/auth/*`, which the guide's **Rule 2** already bypasses (per-user, must never
 be edge-cached), alongside `/api/collection/*` and `/api/wishlist/*`.
+
+### Connecting an assistant (MCP)
+
+With `MCP_ENABLED=true` (see the entry below) the instance serves a remote MCP endpoint at
+**`{PUBLIC_SITE_URL}/api/mcp`**: an assistant can search the catalog and, after the user
+confirms, add or remove cards in their collection or wish list (tools and wire shapes:
+`docs/api-contracts.md` § *MCP server*).
+
+- **claude.ai / ChatGPT custom connectors:** add a custom connector with the URL
+  `{PUBLIC_SITE_URL}/api/mcp` and nothing else. The client discovers the authorization
+  server, registers itself and sends the user to the consent page; OAuth happens
+  automatically. Allowing "changes" on that page grants write access; a read-only
+  connection can search and read counts but not change them.
+- **Claude Code with an API key** (mint a `read_write` key on the profile page):
+
+  ```sh
+  claude mcp add --transport http tcglense {PUBLIC_SITE_URL}/api/mcp \
+    --header "Authorization: Bearer tcgl_…"
+  ```
+
+- **Claude Code with OAuth:** the same without the header —
+  `claude mcp add --transport http tcglense {PUBLIC_SITE_URL}/api/mcp` — then authenticate
+  from `/mcp` inside Claude Code.
+- **Browser-based clients are not supported.** The API sends no CORS headers for `/api/mcp`
+  or the OAuth endpoints, so an MCP client running in a web page that calls them directly
+  from another origin is blocked by the browser (the loopback-`Origin` allowance below does
+  not change that). To debug with the **MCP Inspector**, use its CLI mode or its local proxy
+  (which call the endpoint server-side), not a direct browser connection.
+
+The profile page's "Connected apps" card shows the exact URL to use (`mcp_url` from
+`GET /api/config`, built from `PUBLIC_SITE_URL`) — use that one even if the site also answers
+on another hostname: hosted clients require it to match the resource metadata exactly.
+
+The endpoint validates `Host` and `Origin` against `PUBLIC_SITE_URL` (DNS-rebinding
+protection), so the reverse proxy must forward the **public `Host` header** (Caddy does by
+default; with nginx, `proxy_set_header Host $host;`). A `403` from `/api/mcp` on an otherwise
+working instance usually means `PUBLIC_SITE_URL` does not match the host clients use. It is a
+`POST`-only, `Cache-Control: no-store` route, so no CDN cache rule is needed; a split deploy
+must route `/api/mcp` to the API like the rest of `/api/*` and also proxy the
+`/.well-known/oauth-*` documents (see `OAUTH_ENABLED`).
 
 ## Environment variables
 
@@ -460,6 +500,25 @@ be edge-cached), alongside `/api/collection/*` and `/api/wishlist/*`.
   8-way fetch cap is the only politeness bound). Off by default: an ordinary self-host
   imports the prebuilt index via the mirror and fetches **zero** images. Only the
   operator's index-building instance sets it),
+  `OAUTH_ENABLED` (`false`; turn on the OAuth 2.1 authorization server so apps — the
+  command-line client among them — can sign in through the browser and call the REST API
+  with a scoped, revocable `tcgo_` token: the `/.well-known/oauth-authorization-server` +
+  `/.well-known/oauth-protected-resource/api` discovery documents, dynamic client
+  registration at `/api/oauth/register`, the SPA consent page's
+  `/api/oauth/authorize{,/preview}` calls, the token endpoint `/api/oauth/token`, RFC 7009
+  revocation at `/api/oauth/revoke`, and the `/api/auth/oauth-grants` list/revoke. Off (and
+  `MCP_ENABLED` off) = none of those routes exist and a `tcgo_` bearer is a plain 401. The
+  issuer is `PUBLIC_SITE_URL` and the REST API resource `PUBLIC_SITE_URL/api`, so set that
+  to the real public origin first; a split deploy must also proxy the `/.well-known/oauth-*`
+  and `/.well-known/openid-configuration*` root paths to the API — see `docs/invariants.md` § OAuth authorization server),
+  `MCP_ENABLED` (`false`; turn on the remote MCP endpoint for hosted MCP clients (claude.ai,
+  ChatGPT, Claude Code). **Implies `OAUTH_ENABLED`** (the authorization server above), and
+  adds the MCP resource `PUBLIC_SITE_URL/api/mcp` as an authorization target (the default
+  when a client names no `resource`) plus its
+  `/.well-known/oauth-protected-resource[/api/mcp]` discovery documents, and serves the MCP
+  endpoint itself at `PUBLIC_SITE_URL/api/mcp` (stateless JSON; accepts an MCP-audience OAuth
+  token or a `tcgl_` API key; `Host`/`Origin` checked against `PUBLIC_SITE_URL`). How to
+  connect claude.ai, ChatGPT and Claude Code: § *Connecting an assistant (MCP)* above),
   `FINGERPRINT_IMPORT_ENABLED` (`true`; a self-host imports the prebuilt fingerprint index
   from the mirror at `DATASET_MIRROR_URL` (which must have `MIRROR_ENABLED=true`) so its
   scanner works with **zero** image fetches. On by default; ignored when

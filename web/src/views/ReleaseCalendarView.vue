@@ -4,7 +4,7 @@ import { Bell, CalendarDays } from '@lucide/vue'
 import { RouterLink } from 'vue-router'
 import LoadingRow from '@/components/cards/LoadingRow.vue'
 import PageBreadcrumbs from '@/components/PageBreadcrumbs.vue'
-import ReleaseEntry from '@/components/releases/ReleaseEntry.vue'
+import ReleaseGroupItems from '@/components/releases/ReleaseGroupItems.vue'
 import ReleaseMonthNav from '@/components/releases/ReleaseMonthNav.vue'
 import ReleaseTypeFilter from '@/components/releases/ReleaseTypeFilter.vue'
 import ReleaseWindowStepper from '@/components/releases/ReleaseWindowStepper.vue'
@@ -36,33 +36,40 @@ import { usePageMeta } from '@/lib/seo'
 //
 // A fact page: every date is the catalog's own (`card_sets.released_at`, a drop's cards, a
 // product's contents) and the API lists exactly what the heads-ups would notify about, so the
-// two can't disagree. Public, like the rest of the catalog — nothing per-user rides the read.
+// two can't disagree. The one thing that isn't a catalog date is a Secret Lair drop's sale
+// countdown — Wizards' *usual* queue and sale times, applied by the API and worded as such.
+// Public, like the rest of the catalog — nothing per-user rides the read.
 const props = defineProps<{ game: string }>()
 const game = toRef(props, 'game')
 const gameName = useGameName(game)
 
-// Today is read once, at setup: the window, the month sections and the upcoming count all key
-// on it, and a page that re-read the clock per render could flip an entry from "Releases" to
-// "Released" under the reader. Each window is month-aligned so its request URL is the same for
-// every visitor (see `calendarWindow`); `?month=` moves it, and the query follows.
+// Two clocks, both read at setup. `today` keys the window and the month sections and never
+// moves (each window is month-aligned so its request URL is the same for every visitor — see
+// `calendarWindow`; `?month=` moves it, and the query follows). `tenseAt` keys everything that
+// reads tense — the chips, the Secret Lair sale grouping and the header's upcoming count — and
+// moves only when a sale countdown reports its start, never per tick, so nothing flips or
+// re-flows under the reader except at the moment the countdown itself ends.
 const today = new Date()
 const nav = useReleaseCalendarNav(game, today)
 // Held for a `?month=` deep link until the set list settles (`nav.ready`), so the first
 // request is already the clamped window.
 const query = useReleaseCalendarQuery(game, nav.window, nav.ready)
+const tenseAt = ref(Date.now())
 
 const allMonths = computed(() =>
   query.data.value ? calendarMonths(query.data.value, today, nav.bounds.value.earliest) : [],
 )
 const allEntries = computed(() => allMonths.value.flatMap((month) => month.entries))
 // Everything below the filter — sections, groups, month counts, chips, the header — reads the
-// filtered months; only the type options count the whole window.
+// filtered months; only the type options count the whole window. Every count is of entries
+// (one per drop); the sale-group fold happens last, per group, in `ReleaseGroupItems`.
 const types = useReleaseTypeFilter(allEntries)
 const months = computed(() => filterCalendarMonths(allMonths.value, types.selected.value))
 const entries = computed(() => months.value.flatMap((month) => month.entries))
-const upcomingCount = computed(
-  () => entries.value.filter((entry) => isUpcoming(entry, today)).length,
-)
+const upcomingCount = computed(() => {
+  const at = new Date(tenseAt.value)
+  return entries.value.filter((entry) => isUpcoming(entry, at)).length
+})
 
 // Paging from the bottom of a long page would otherwise leave the reader staring at the new
 // window's oldest month: bring the navigator back into view whenever it has scrolled away.
@@ -110,7 +117,8 @@ usePageMeta({
         </h1>
         <p class="text-muted-foreground mt-2 max-w-prose">
           What's coming and what landed, month by month: sets with the decks and sealed products
-          they ship, and Secret Lair drops. Dates are the catalog's own.
+          they ship, and Secret Lair drops. Dates are the catalog's own; Secret Lair queue and sale
+          times follow Wizards' usual schedule.
         </p>
         <p
           v-if="query.data.value"
@@ -197,11 +205,11 @@ usePageMeta({
                 {{ group.label }}
                 <span class="tabular-nums">· {{ group.entries.length }}</span>
               </h3>
-              <ReleaseEntry
-                v-for="entry in group.entries"
-                :key="entry.key"
+              <ReleaseGroupItems
                 :game="game"
-                :entry="entry"
+                :entries="group.entries"
+                :tense-at="tenseAt"
+                @started="tenseAt = Date.now()"
               />
             </div>
           </div>

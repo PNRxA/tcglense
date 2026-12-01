@@ -826,6 +826,7 @@ async fn a_guest_route_takes_no_credential_but_still_refuses_a_bad_one() {
     let key = create_key(&app, &access, "read_write").await;
     let (status, _, body) = send(&app, empty_with_bearer("GET", &uri, &key)).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "an API key: {body:?}");
+    assert_eq!(body["code"], "session_required", "{body:?}");
 
     // And a real session on the same route is what fills in `viewer_seat`.
     let (status, _, body) = send(&app, empty_with_bearer("GET", &uri, &access)).await;

@@ -44,7 +44,7 @@ use crate::{
         },
         cli_auth::{cli_authorize, cli_token},
         collection::{
-            MAX_CSV_UPLOAD_BYTES, collection_breakdown, collection_movers,
+            MAX_CSV_UPLOAD_BYTES, adjust_collection_entry, collection_breakdown, collection_movers,
             collection_product_counts, collection_product_summary, collection_set_drops,
             collection_set_subtypes, collection_sets, collection_summary, collection_value_change,
             collection_value_history, export_collection, export_collection_cards,
@@ -69,6 +69,13 @@ use crate::{
         mirror::{
             currency_proxy, fingerprint_index, mtgjson_all_printings, scryfall_bulk_data,
             scryfall_file, scryfall_sets, scryfall_sld_drops, spellbook_combos, tcgcsv_proxy,
+        },
+        oauth::{
+            api_protected_resource_metadata, authorization_server_metadata, authorize,
+            authorize_preview, list_oauth_grants, protected_resource_metadata,
+            register::MAX_REGISTRATION_BYTES, register_client, revoke as oauth_revoke,
+            revoke::MAX_REVOKE_REQUEST_BYTES, revoke_oauth_grant, token as oauth_token,
+            token::MAX_TOKEN_REQUEST_BYTES,
         },
         openapi::openapi_json,
         precons::{
@@ -101,11 +108,12 @@ use crate::{
             room_socket, set_seat_ready,
         },
         wishlist::{
-            export_wishlist_cards, get_wishlist_entry, get_wishlist_product_entry, list_wishlist,
-            list_wishlist_product_sets, list_wishlist_products, set_wishlist_entry,
-            set_wishlist_product_entry, wishlist_breakdown, wishlist_buy_list, wishlist_counts,
-            wishlist_product_counts, wishlist_product_summary, wishlist_set_drops,
-            wishlist_set_subtypes, wishlist_sets, wishlist_summary,
+            adjust_wishlist_entry, export_wishlist_cards, get_wishlist_entry,
+            get_wishlist_product_entry, list_wishlist, list_wishlist_product_sets,
+            list_wishlist_products, set_wishlist_entry, set_wishlist_product_entry,
+            wishlist_breakdown, wishlist_buy_list, wishlist_counts, wishlist_product_counts,
+            wishlist_product_summary, wishlist_set_drops, wishlist_set_subtypes, wishlist_sets,
+            wishlist_summary,
         },
     },
     state::AppState,
@@ -313,6 +321,13 @@ pub fn build_router(state: AppState) -> Router {
             "/api/collection/{game}/cards/{id}",
             get(get_collection_entry).put(set_collection_entry),
         )
+        // The additive twin of the PUT above: move the counts *by* a signed delta,
+        // atomically (`handlers::shared::holdings_adjust`). Same group, same `WritableUser`
+        // gate, same General per-user rate class (`UserRoute::from_path` default).
+        .route(
+            "/api/collection/{game}/cards/{id}/adjust",
+            post(adjust_collection_entry),
+        )
         // Sealed-product holdings (#435): parallel to the wish-list product routes, but
         // backed by an independent collection table. `/owned` remains a read despite POST.
         .route(
@@ -383,6 +398,11 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/wishlist/{game}/cards/{id}",
             get(get_wishlist_entry).put(set_wishlist_entry),
+        )
+        // The wish-list twin of the collection's additive `/adjust` (same shared core).
+        .route(
+            "/api/wishlist/{game}/cards/{id}/adjust",
+            post(adjust_wishlist_entry),
         )
         // Sealed-product wants (issue #364): the wish list holds sealed products in its
         // own table and routes, independently from the collection product table (#435).
@@ -632,7 +652,25 @@ pub fn build_router(state: AppState) -> Router {
             get(get_alert_channels).put(set_alert_channels),
         )
         .route("/api/alerts/channels/test", post(test_alert_channels))
-        .route("/api/alerts/{id}", put(update_alert).delete(delete_alert))
+        .route("/api/alerts/{id}", put(update_alert).delete(delete_alert));
+
+    // The OAuth authorization server's session-only routes (`Config::oauth_enabled` —
+    // `OAUTH_ENABLED` or `MCP_ENABLED`; see `handlers::oauth`): the consent page's preview +
+    // approve/deny, and the user's list / revoke of the clients they approved.
+    // `SessionUser` throughout (neither an API key nor an OAuth token can approve a grant
+    // or enumerate them), so they join this group for the per-user limiter and `no-store`.
+    // Not registered at all when OAuth is off.
+    let private = if state.config.oauth_enabled() {
+        private
+            .route("/api/oauth/authorize/preview", post(authorize_preview))
+            .route("/api/oauth/authorize", post(authorize))
+            .route("/api/auth/oauth-grants", get(list_oauth_grants))
+            .route("/api/auth/oauth-grants/{id}", delete(revoke_oauth_grant))
+    } else {
+        private
+    };
+
+    let private = private
         // Rate limiting, two complementary middlewares (each picks a quota by path
         // and no-ops for the rest): per-IP for the unauthenticated auth endpoints,
         // and per-user (keyed by the access-token user id) for the authenticated
@@ -1029,6 +1067,101 @@ pub fn build_router(state: AppState) -> Router {
         .merge(public_holdings)
         .merge(public_holdings_owned);
 
+    // The OAuth 2.1 authorization server (`Config::oauth_enabled`: `OAUTH_ENABLED` or
+    // `MCP_ENABLED`, both off by default — like the mirror, nothing below exists unless an
+    // operator opts in).
+    if state.config.oauth_enabled() {
+        // Discovery: RFC 8414 + RFC 9728 metadata at the origin root. Like the root
+        // sitemaps, explicit routes (so they beat the combined image's SPA fallback) that
+        // split deploys must proxy to the API (deploy/*.Caddyfile + the Vite dev proxy).
+        // Each success sets its own public `Cache-Control`, which the layer preserves; the
+        // ETag layer makes a revalidation a 304. The REST API resource's document exists
+        // whenever OAuth does; the MCP resource's two only with `MCP_ENABLED`.
+        let oauth_discovery = Router::new()
+            .route(
+                "/.well-known/oauth-authorization-server",
+                get(authorization_server_metadata),
+            )
+            .route(
+                "/.well-known/oauth-protected-resource/api",
+                get(api_protected_resource_metadata),
+            );
+        let oauth_discovery = if state.config.mcp_enabled {
+            oauth_discovery
+                .route(
+                    "/.well-known/oauth-protected-resource",
+                    get(protected_resource_metadata),
+                )
+                .route(
+                    "/.well-known/oauth-protected-resource/api/mcp",
+                    get(protected_resource_metadata),
+                )
+        } else {
+            oauth_discovery
+        };
+        let oauth_discovery = oauth_discovery
+            .layer(map_response(public_cache_layer))
+            .layer(from_fn(conditional_request_layer));
+        // The three unauthenticated POSTs: dynamic client registration, the token endpoint
+        // and RFC 7009 revocation. Per-IP limited (their own loose classes — see
+        // `IpRoute::OAuthRegister`; revocation shares the token endpoint's), `no-store`
+        // (the token and revocation endpoints add `Pragma: no-cache` themselves), and
+        // small-bodied.
+        let oauth_endpoints = Router::new()
+            .route(
+                "/api/oauth/register",
+                post(register_client).layer(DefaultBodyLimit::max(MAX_REGISTRATION_BYTES)),
+            )
+            .route(
+                "/api/oauth/token",
+                post(oauth_token).layer(DefaultBodyLimit::max(MAX_TOKEN_REQUEST_BYTES)),
+            )
+            .route(
+                "/api/oauth/revoke",
+                post(oauth_revoke).layer(DefaultBodyLimit::max(MAX_REVOKE_REQUEST_BYTES)),
+            )
+            .layer(from_fn_with_state(
+                state.clone(),
+                crate::ratelimit::rate_limit,
+            ))
+            .layer(map_response(no_store_layer));
+        app = app.merge(oauth_discovery).merge(oauth_endpoints);
+    }
+
+    // The remote MCP server (`MCP_ENABLED`, off by default — `crate::mcp`): one route, the
+    // `rmcp` Streamable-HTTP service (stateless JSON; it answers GET/DELETE itself with 405).
+    // Layered outermost → innermost: `no-store`, then the per-IP limiter (`IpRoute::Mcp`, the
+    // unauthenticated-flood backstop — outside the per-user one on purpose, unlike
+    // `private`, so a flood of missing or junk bearers is metered per IP *before* it costs
+    // the per-user limiter's credential lookup), then the per-user limiter (resolves a
+    // delegated bearer and stashes the outcome — a live resolution or a miss marker — for
+    // the MCP auth), and innermost the MCP auth middleware, so a missing/bad credential is a
+    // real 401 challenge before any JSON-RPC is parsed. (`private` keeps the opposite order:
+    // its per-IP classes are the unauthenticated auth endpoints, which no client sends a
+    // delegated bearer to, so nothing there is looked up before that limiter runs.) `route_service`, not `.route(`: not a REST endpoint, so not in OpenAPI (see
+    // `openapi.rs`'s description). `route_layer`, never `layer`: a `layer` also wraps the
+    // group's fallback, which the merge keeps, so the auth middleware would answer every
+    // unmatched path in the app with the MCP 401 challenge instead of a 404
+    // (`security_tests::mcp::unmatched_paths_stay_404_with_mcp_on`).
+    if state.config.mcp_enabled {
+        let mcp = Router::new()
+            .route_service(crate::mcp::MCP_PATH, crate::mcp::service(&state))
+            .route_layer(from_fn_with_state(
+                state.clone(),
+                crate::mcp::auth::require_mcp_credential,
+            ))
+            .route_layer(from_fn_with_state(
+                state.clone(),
+                crate::ratelimit::user_rate_limit,
+            ))
+            .route_layer(from_fn_with_state(
+                state.clone(),
+                crate::ratelimit::rate_limit,
+            ))
+            .route_layer(map_response(no_store_layer));
+        app = app.merge(mcp);
+    }
+
     // Optional dataset mirror (see `Config::mirror_enabled` + `handlers::mirror`). When
     // enabled, this instance re-serves the raw provider datasets so other TCGLense
     // instances can pull them from here (offloading Scryfall / MTGJSON / TCGCSV and
@@ -1066,6 +1199,21 @@ pub fn build_router(state: AppState) -> Router {
         app = app.merge(mirror);
     }
 
+    // The answer to an unmatched path (when `WEB_ROOT` doesn't replace it below): axum's
+    // empty 404, per-IP limited and `no-store`, whichever optional groups are on. `merge`
+    // keeps the fallback of the router merged **last**, so without this the unmatched 404
+    // would silently change with the flags — the MCP group (route layers only) would
+    // contribute a bare one with no `Cache-Control`, the mirror its public-cache one. This
+    // empty group, merged after every other, pins it
+    // (`security_tests::mcp::unmatched_paths_stay_404_with_mcp_on`).
+    let unmatched = Router::new()
+        .layer(from_fn_with_state(
+            state.clone(),
+            crate::ratelimit::rate_limit,
+        ))
+        .layer(map_response(no_store_layer));
+    app = app.merge(unmatched);
+
     // Optional static-SPA fallback (see `Config::web_root`). When `WEB_ROOT` is set,
     // any request the `/api/...` routes above didn't match is served from that
     // directory: a real file (e.g. `/assets/index-abc.js`) is returned directly, and
@@ -1090,12 +1238,39 @@ pub fn build_router(state: AppState) -> Router {
             .fallback_service(serve_spa)
             .layer(from_fn(spa_headers_middleware));
 
+        let not_found = || async { AppError::NotFound("resource not found".to_string()) };
+        app = app.route("/api/{*rest}", any(not_found));
+
+        // OAuth / OIDC discovery probes must not fall through to the SPA either: a client
+        // probing an instance with OAuth (or MCP) off would otherwise read `index.html`
+        // with a 200 and fail with a parse error instead of concluding "no OAuth here".
+        // Every discovery family, bare and with a sub-path (RFC 8414 / RFC 9728 path
+        // insertion, plus the OIDC fallbacks this server never serves), is a real 404
+        // unless the flag-gated group above registered it. The sub-path catch-alls are
+        // wildcards, so the real static documents (`…/oauth-protected-resource/api`,
+        // `…/api/mcp`) still win; a bare path is added only when it is not already
+        // served (re-registering one would panic on overlapping methods).
+        let oauth_on = state.config.oauth_enabled();
+        let mcp_on = state.config.mcp_enabled; // implies `oauth_on`
         app = app
             .route(
-                "/api/{*rest}",
-                any(|| async { AppError::NotFound("resource not found".to_string()) }),
+                "/.well-known/oauth-authorization-server/{*rest}",
+                any(not_found),
             )
-            .fallback_service(serve_spa);
+            .route(
+                "/.well-known/oauth-protected-resource/{*rest}",
+                any(not_found),
+            )
+            .route("/.well-known/openid-configuration", any(not_found))
+            .route("/.well-known/openid-configuration/{*rest}", any(not_found));
+        if !oauth_on {
+            app = app.route("/.well-known/oauth-authorization-server", any(not_found));
+        }
+        if !mcp_on {
+            app = app.route("/.well-known/oauth-protected-resource", any(not_found));
+        }
+
+        app = app.fallback_service(serve_spa);
     }
 
     // Startup gate (innermost of the shared layers, so it wraps every merged route

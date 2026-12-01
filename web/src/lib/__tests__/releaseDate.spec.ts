@@ -33,6 +33,22 @@ describe('formatReleaseLabel', () => {
     expect(formatReleaseLabel('2026-08-01', 'long')?.label).toBe('Releases August 1, 2026')
   })
 
+  it('moves only the tense to an `upcomingUntil` instant, never the displayed day', () => {
+    // A sale day already past local midnight but before the sale start still reads "Releases".
+    const before = formatReleaseLabel('2026-07-20', 'long', {
+      upcomingUntil: '2026-07-20T16:00:00Z',
+    })
+    expect(before).toEqual({ label: 'Releases July 20, 2026', upcoming: true })
+    const after = formatReleaseLabel('2026-07-20', 'long', {
+      upcomingUntil: '2026-07-20T16:00:00Z',
+      now: Date.parse('2026-07-20T16:00:00Z'),
+    })
+    expect(after).toEqual({ label: 'Released July 20, 2026', upcoming: false })
+    // An absent or unparseable instant falls back to the date compare.
+    expect(formatReleaseLabel('2026-08-01', 'long', { upcomingUntil: null })?.upcoming).toBe(true)
+    expect(formatReleaseLabel('2026-08-01', 'long', { upcomingUntil: 'nope' })?.upcoming).toBe(true)
+  })
+
   it('returns null for a missing or unparseable date', () => {
     expect(formatReleaseLabel(null)).toBeNull()
     expect(formatReleaseLabel(undefined)).toBeNull()

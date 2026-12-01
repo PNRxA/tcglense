@@ -36,8 +36,12 @@ pub(super) use serde_json::{Value, json};
 /// Build an [`AppState`] backed by a fresh in-memory SQLite DB (migrated), a real
 /// validated config, and a real precomputed timing-equalizer hash. No card sync.
 pub(super) async fn test_state() -> AppState {
-    let db = crate::test_support::migrated_memory_db().await;
+    test_state_over(crate::test_support::migrated_memory_db().await)
+}
 
+/// [`test_state`] over a caller-supplied, already-migrated connection (e.g. a file-backed
+/// SQLite pool with several connections, for a test that needs real concurrency).
+pub(super) fn test_state_over(db: sea_orm::DatabaseConnection) -> AppState {
     let config = Config {
         data_dir: std::env::temp_dir().join("tcglense-security-tests"),
         // A distinctive origin so the sitemap tests can assert the <loc>s are built
@@ -112,6 +116,35 @@ pub(super) async fn test_app_trusting_proxy() -> TestApp {
         data_dir: std::env::temp_dir().join("tcglense-security-tests"),
         public_site_url: "https://sitemap.test".to_string(),
         trust_proxy_headers: true,
+        ..crate::test_support::test_config()
+    };
+    let http = reqwest::Client::builder()
+        .build()
+        .expect("build http client");
+    let image_http = reqwest::Client::builder()
+        .build()
+        .expect("build image client");
+    let state = AppState::new(config, db, http, image_http, None).expect("assemble test app state");
+    test_app_over(state)
+}
+
+/// An app with the OAuth authorization server and the remote MCP flag turned on
+/// (`MCP_ENABLED=true`, which implies OAuth), trusting `X-Forwarded-For` so a test can also
+/// drive its per-IP classes. The issuer is the harness's `https://sitemap.test` origin.
+pub(super) async fn test_app_with_mcp() -> TestApp {
+    test_app_with_oauth_flags(false, true).await
+}
+
+/// An app with the two OAuth flags set as given (`OAUTH_ENABLED`, `MCP_ENABLED`), trusting
+/// `X-Forwarded-For` like [`test_app_with_mcp`]. The issuer is `https://sitemap.test`.
+pub(super) async fn test_app_with_oauth_flags(oauth_enabled: bool, mcp_enabled: bool) -> TestApp {
+    let db = crate::test_support::migrated_memory_db().await;
+    let config = Config {
+        data_dir: std::env::temp_dir().join("tcglense-security-tests"),
+        public_site_url: "https://sitemap.test".to_string(),
+        trust_proxy_headers: true,
+        oauth_explicitly_enabled: oauth_enabled,
+        mcp_enabled,
         ..crate::test_support::test_config()
     };
     let http = reqwest::Client::builder()

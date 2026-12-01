@@ -2,10 +2,8 @@
 import { computed, ref, toRef } from 'vue'
 import type { ProductCardSection, ProductCardSectionKey } from '@/lib/api'
 import { useProductCardSectionsQuery } from '@/composables/useProducts'
-import {
-  useProductCardsSearch,
-  type ProductCardsSearchKeys,
-} from '@/composables/useProductCardsSearch'
+import { useProductCardsSearch } from '@/composables/useProductCardsSearch'
+import type { ProductCardsSearchKeys } from '@/lib/productQueryKeys'
 import { searchErrorMessage } from '@/composables/useCardSearch'
 import { boosterFamilyLabel } from '@/lib/productType'
 import { productCardCounts, productCardsHeading, visibleProductSections } from '@/lib/productCounts'
