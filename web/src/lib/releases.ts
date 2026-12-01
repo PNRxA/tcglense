@@ -202,9 +202,10 @@ export interface ReleaseGroup {
   entries: CalendarEntry[]
 }
 
-/** One month section of the calendar. Every month inside the window is present — an empty
- *  one renders as "nothing scheduled" rather than vanishing, so a gap reads as a fact — except
- *  the months before the game's first set, which are left out (see `calendarMonths`). */
+/** One month section of the calendar. `calendarMonths` returns every month inside the window,
+ *  an empty one included — except the months before the game's first set, which are left out.
+ *  Whether an empty month is then shown ("nothing scheduled", so a gap reads as a fact) or
+ *  dropped is the reader's display preference, applied last by `visibleCalendarMonths`. */
 export interface CalendarMonth {
   /** `YYYY-MM`, the section key. */
   key: string
@@ -302,7 +303,8 @@ export function monthKeysBetween(from: string, to: string): string[] {
  * Secret Lair groups (`releaseGroups`), each keeping that order. On a shared day a set precedes
  * a drop (a set is the bigger landmark), then by name. Every month of the window is present
  * even when empty — except, given `earliest` (the first set's month), the months before it:
- * nothing can be in the catalog before its first set, so they aren't shown as "not yet".
+ * nothing can be in the catalog before its first set, so they aren't shown as "not yet". (Hiding
+ * the empty ones is a later, optional step: `visibleCalendarMonths`.)
  */
 export function calendarMonths(
   calendar: ReleaseCalendar,
@@ -577,4 +579,14 @@ export function filterCalendarMonths(
       hidden: month.entries.length - entries.length + month.hidden,
     }
   })
+}
+
+/** The months the view renders — sections and navigator chips alike: all of them, or with
+ *  `hideEmpty` (the reader's preference, on by default) only those with an entry to show. Runs
+ *  after `filterCalendarMonths`, so a month the type filter emptied goes too. */
+export function visibleCalendarMonths(
+  months: readonly CalendarMonth[],
+  hideEmpty: boolean,
+): CalendarMonth[] {
+  return hideEmpty ? months.filter((month) => month.entries.length > 0) : [...months]
 }

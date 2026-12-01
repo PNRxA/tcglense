@@ -1359,6 +1359,15 @@ and write.
   and a countdown repeated on every row is noise. The rows carry no clock — the view owns the
   "started" moment (`tenseAt`) and the chips' tense follows it.
   If Wizards moves the hour or the weekday, change the named constants beside the function.
+- **Empty months hidden by default (release calendar):** a month with nothing to show — no
+  release at all, or none matching `?type=` — is dropped, section and chip, rather than
+  rendered as "nothing in the catalog yet": most windows paged back through history are
+  mostly gaps, and a column of empty headings buries the releases. The cost is that a gap no
+  longer reads as a fact on the page; the navigator's "Hide empty months" toggle says how
+  many it is hiding and turns them back on. A **per-viewer display preference** (localStorage,
+  `stores/releaseCalendar.ts`), not a URL param: it changes no data, so it stays out of the
+  shareable link and out of the calendar request (whose URL is shared CDN-wide).
+  `calendarMonths` still returns every month; hiding is `visibleCalendarMonths`, applied last.
 - **Sealed-product contents (MTGJSON):** the card-detail "which sealed products is this
   card in?" feature (`crate::mtgjson` → `sealed_contents`) is fed from MTGJSON's
   `AllPrintings.json` (MIT-licensed), the only open source that carries sealed-product

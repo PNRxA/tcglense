@@ -8,7 +8,7 @@ import ReleaseGroupItems from '@/components/releases/ReleaseGroupItems.vue'
 import ReleaseMonthNav from '@/components/releases/ReleaseMonthNav.vue'
 import ReleaseTypeFilter from '@/components/releases/ReleaseTypeFilter.vue'
 import ReleaseWindowStepper from '@/components/releases/ReleaseWindowStepper.vue'
-import { buttonVariants } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { useGameName } from '@/composables/useCatalog'
 import {
   useReleaseCalendarNav,
@@ -24,15 +24,20 @@ import {
   monthCountLabel,
   releaseCountLabel,
   releasesPath,
+  visibleCalendarMonths,
 } from '@/lib/releases'
 import { usePageMeta } from '@/lib/seo'
+import { useReleaseCalendarStore } from '@/stores/releaseCalendar'
 
 // The release calendar (issue #679): the page behind the release heads-ups. Month sections,
 // newest first, of what's coming and what landed — each split into its sets (with the decks
 // and sealed products they ship) and its Secret Lair releases — each entry linking to the page
 // it already has, with one button to the alert settings for anyone who'd rather be told the day
 // before. The reader can page the window back to the game's first set (`?month=`) and narrow
-// it to release types (`?type=`, filtered client-side over the loaded window).
+// it to release types (`?type=`, filtered client-side over the loaded window). Months with
+// nothing to show are hidden by default — a per-viewer display preference (the navigator's
+// "Hide empty months" toggle, kept in localStorage), so it never touches the URL or the request;
+// turned off, an empty month renders as a fact ("nothing in the catalog yet").
 //
 // A fact page: every date is the catalog's own (`card_sets.released_at`, a drop's cards, a
 // product's contents) and the API lists exactly what the heads-ups would notify about, so the
@@ -66,6 +71,28 @@ const allEntries = computed(() => allMonths.value.flatMap((month) => month.entri
 const types = useReleaseTypeFilter(allEntries)
 const months = computed(() => filterCalendarMonths(allMonths.value, types.selected.value))
 const entries = computed(() => months.value.flatMap((month) => month.entries))
+// Then, last, the reader's hide-empty preference: what the sections *and* the navigator's chips
+// render (a chip scrolls to a section, so a hidden one has none). The header counts above read
+// `months`, which hiding an empty month can't change anyway.
+const prefs = useReleaseCalendarStore()
+const hideEmpty = computed({
+  get: () => prefs.hideEmpty,
+  set: (value: boolean) => prefs.setHideEmpty(value),
+})
+const shownMonths = computed(() => visibleCalendarMonths(months.value, hideEmpty.value))
+const hiddenMonths = computed(() => months.value.length - shownMonths.value.length)
+
+// The all-hidden state's "Show empty months" unmounts itself; focus moves to the first section
+// it reveals rather than falling back to the page.
+async function showEmptyMonths() {
+  hideEmpty.value = false
+  await nextTick()
+  const first = shownMonths.value[0]
+  const section = first && document.getElementById(monthAnchorId(first.key))
+  if (!section) return
+  section.tabIndex = -1
+  section.focus({ preventScroll: true })
+}
 const upcomingCount = computed(() => {
   const at = new Date(tenseAt.value)
   return entries.value.filter((entry) => isUpcoming(entry, at)).length
@@ -147,8 +174,11 @@ usePageMeta({
         :bounds="nav.bounds.value"
         :steps="nav.steps.value"
         :is-default="nav.isDefault.value"
-        :months="months"
+        v-model:hide-empty="hideEmpty"
+        :months="shownMonths"
         :filtered="types.active.value"
+        :loaded="!!query.data.value"
+        :hidden-months="hiddenMonths"
         @go="navigate"
       >
         <ReleaseTypeFilter
@@ -165,9 +195,26 @@ usePageMeta({
     </p>
 
     <template v-else>
-      <div class="space-y-10">
+      <!-- Every month of the window hidden as empty: say so rather than leave a blank page. -->
+      <div
+        v-if="!shownMonths.length && hiddenMonths"
+        class="text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-2 py-12 text-sm"
+        data-test="release-all-hidden"
+      >
+        <p>
+          {{
+            types.active.value
+              ? 'No matching releases in these months.'
+              : 'No releases in these months.'
+          }}
+        </p>
+        <Button variant="outline" size="sm" data-test="release-show-empty" @click="showEmptyMonths">
+          Show empty months
+        </Button>
+      </div>
+      <div v-else class="space-y-10">
         <section
-          v-for="month in months"
+          v-for="month in shownMonths"
           :id="monthAnchorId(month.key)"
           :key="month.key"
           :aria-label="month.label"

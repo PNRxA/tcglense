@@ -41,6 +41,7 @@ import {
   serialiseTypeParam,
   windowSteps,
   setTypeLabel,
+  visibleCalendarMonths,
 } from '@/lib/releases'
 
 function set(code: string, released_at: string, extra: Partial<SetRelease> = {}): SetRelease {
@@ -640,6 +641,19 @@ describe('release-type filter', () => {
     ])
     expect(monthCountLabel(sets[0]!)).toBe('3 sets')
     expect(sets[1]!.entries.map((e) => e.key)).toEqual(['set:mh3'])
+  })
+
+  it('hides the months with nothing to show only when asked, after the filter', () => {
+    expect(visibleCalendarMonths(months, false)).toEqual(months)
+    expect(visibleCalendarMonths(months, true).map((m) => m.key)).toEqual(
+      months.filter((m) => m.entries.length).map((m) => m.key),
+    )
+    // A month the filter emptied goes the same as one with nothing in it at all.
+    const filtered = filterCalendarMonths(months, [SECRET_LAIR_TYPE])
+    expect(visibleCalendarMonths(filtered, true).map((m) => m.key)).toEqual(['2026-09'])
+    expect(visibleCalendarMonths(filtered, false)).toHaveLength(3)
+    // A new array either way — the caller's list is never handed back to be mutated.
+    expect(visibleCalendarMonths(months, false)).not.toBe(months)
   })
 
   it('words the header count, saying when it is filtered', () => {
