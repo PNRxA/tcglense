@@ -1,8 +1,9 @@
 import { describe, it, expect } from 'vitest'
 import { computed, defineComponent, h, inject, nextTick, ref, type Ref } from 'vue'
 import { mount } from '@vue/test-utils'
-import { createRouter, createWebHistory, useRoute } from 'vue-router'
+import { createRouter, createWebHistory, useRoute, type Router } from 'vue-router'
 import type { Card } from '@/lib/api'
+import { trackPageReferrer } from '@/router/pageReferrer'
 import { useCardBackLink } from '../useCardBackLink'
 
 // A minimal card in Bloomburrow (`blb`), enough for the back-link's set fallback/label.
@@ -62,6 +63,7 @@ const routes = [
   { path: '/wishlist/:game/sets/:code', name: 'wishlist-set', component: { template: '<div />' } },
   { path: '/sealed/:game/:id', name: 'sealed-product', component: { template: '<div />' } },
   { path: '/decks/:game/precons/:slug', name: 'precon', component: { template: '<div />' } },
+  { path: '/docs', name: 'docs', component: { template: '<div />' } },
   { path: '/cards/:game/cards/:id', name: 'card', component: Host() },
 ]
 
@@ -79,15 +81,14 @@ function Host() {
   })
 }
 
-// Navigate through `from` (the referrer, if any) then to the card page, mount the tree,
-// and return the rendered back link. Mounting *after* the pushes means the card page's
-// `history.state.back` is already the referrer, exactly as on a real "Open full page".
-// A neutral `/` base is pushed first so the card page's `state.back` depends only on the
-// last two entries — deterministic regardless of test order over the shared jsdom
-// history (memory history doesn't track `state.back`, so this uses web history).
-async function backLink(from?: string, card: Card | undefined = makeCard()) {
+// Start a fresh "tab" (jsdom's window.history is shared across tests, so its current entry is
+// wiped first), install the page-referrer tracker the app installs at router creation, navigate
+// through `from` (the referrer, if any) to the card page, and mount the tree. Without `from` the
+// card page is a direct load — no previous page.
+async function mountCardPage(from?: string, card: Card | undefined = makeCard()) {
+  window.history.replaceState(null, '', '/')
   const router = createRouter({ history: createWebHistory(), routes })
-  await router.push('/')
+  trackPageReferrer(router)
   if (from) await router.push(from)
   await router.push('/cards/mtg/cards/dummy-blb-0001')
   await router.isReady()
@@ -96,8 +97,24 @@ async function backLink(from?: string, card: Card | undefined = makeCard()) {
     { global: { plugins: [router], provide: { card: ref(card) } } },
   )
   await nextTick()
-  const a = wrapper.find('a')
-  return { to: a.attributes('href'), label: a.text() }
+  const read = () => {
+    const a = wrapper.find('a')
+    return { to: a.attributes('href'), label: a.text() }
+  }
+  return { router, read, wrapper }
+}
+
+async function backLink(from?: string, card: Card | undefined = makeCard()) {
+  const { router, read, wrapper } = await mountCardPage(from, card)
+  const link = read()
+  wrapper.unmount()
+  router.options.history.destroy()
+  return link
+}
+
+async function navigate(router: Router, to: Parameters<Router['push']>[0]) {
+  await router.push(to)
+  await nextTick()
 }
 
 describe('useCardBackLink', () => {
@@ -154,11 +171,44 @@ describe('useCardBackLink', () => {
     })
   })
 
-  it("ignores a referrer for a different game and falls back to the card's set", async () => {
+  // Changed with the "back goes to the last page" rework: a referrer for another game used to be
+  // ignored (falling through to the card's set); any previous in-app page now counts.
+  it('returns to a previous page for a different game', async () => {
     expect(await backLink('/collection/other/cards?card=dummy-blb-0001')).toEqual({
-      to: '/cards/mtg/sets/blb',
-      label: 'Bloomburrow',
+      to: '/collection/other/cards',
+      label: 'Collection',
     })
+  })
+
+  it('labels a set-scoped list for a different set generically', async () => {
+    expect(await backLink('/cards/mtg/sets/otj?card=dummy-blb-0001')).toEqual({
+      to: '/cards/mtg/sets/otj',
+      label: 'Set',
+    })
+  })
+
+  // Previously an unlisted route fell through to the card's set page.
+  it('returns to any previous page, with a generic label when the route is unnamed in the table', async () => {
+    expect(await backLink('/docs')).toEqual({ to: '/docs', label: 'Back' })
+  })
+
+  // The reported bug: page → open a modal → close it → the back link re-opened the modal (on the
+  // product page) or lost the real origin (here, degrading to the set page). It must keep pointing
+  // at the previous page with no modal state.
+  it('ignores opening and closing a modal on the card page', async () => {
+    const { router, read } = await mountCardPage('/cards/mtg/cards?q=bolt&card=dummy-blb-0001')
+    await navigate(router, { query: { card: 'dummy-blb-0002' } })
+    expect(read()).toEqual({ to: '/cards/mtg/cards?q=bolt', label: 'All cards' })
+    await navigate(router, { query: {} })
+    expect(read()).toEqual({ to: '/cards/mtg/cards?q=bolt', label: 'All cards' })
+    router.options.history.destroy()
+  })
+
+  it('points at the previous card after a card → card hop (issue #63)', async () => {
+    const { router, read } = await mountCardPage('/cards/mtg/sets/blb')
+    await navigate(router, '/cards/mtg/cards/dummy-blb-0002')
+    expect(read()).toEqual({ to: '/cards/mtg/cards/dummy-blb-0001', label: 'Card' })
+    router.options.history.destroy()
   })
 
   // A precon page's card tiles open the modal over the precon route, so this only bites when a

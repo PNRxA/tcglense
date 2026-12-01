@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory, type RouteLocationNormalized } from 'vue-router'
 import { safeInternalPath } from '@/lib/utils'
 import { reloadOnChunkError } from './reloadOnChunkError'
+import { trackPageReferrer } from './pageReferrer'
 import { useAuthStore } from '@/stores/auth'
 // HomeView stays eager (it's the landing page — lazy-loading it just adds a chunk RTT to
 // the most common first paint). The auth/profile/email views are lazy: they're reached
@@ -629,5 +630,9 @@ router.beforeEach(authGuard)
 // Recover from a lazy route chunk that went missing after a deploy: hard-navigate to the
 // intended URL so a stale tab lands on the latest build instead of a dead click.
 reloadOnChunkError(router)
+
+// Remember the previous *page* (ignoring in-page query changes such as the detail modal) for
+// the full-page back links — installed here so it sees the very first navigation.
+trackPageReferrer(router)
 
 export default router
