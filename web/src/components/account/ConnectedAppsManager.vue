@@ -109,8 +109,9 @@ function accessChip(scope: string): string {
       </CardTitle>
       <CardDescription class="mt-1 space-y-2">
         <span class="block">
-          Apps you approve to use your TCGLense account appear here, such as the command-line client
-          after <code class="font-mono text-xs">tcglense login --oauth</code>.
+          Apps you approve to use your TCGLense account appear here, such as the
+          <span class="whitespace-nowrap">command-line</span> client after
+          <code class="font-mono text-xs whitespace-nowrap">tcglense login --oauth</code>.
         </span>
         <span class="block">
           If this site has its assistant (MCP) server enabled, add this URL as a custom connector in
@@ -155,8 +156,10 @@ function accessChip(scope: string): string {
           class="flex flex-wrap items-center justify-between gap-3 py-3"
         >
           <div class="min-w-0 flex-1">
-            <div class="flex min-w-0 items-center gap-2">
-              <span class="truncate text-sm font-medium">{{ appName(grant) }}</span>
+            <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+              <span class="max-w-full min-w-0 truncate text-sm font-medium">{{
+                appName(grant)
+              }}</span>
               <span
                 class="rounded px-1.5 py-0.5 text-xs font-medium whitespace-nowrap"
                 :class="accessChip(grant.scope)"
