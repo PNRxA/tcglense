@@ -146,6 +146,7 @@ area**; rationale: `docs/tradeoffs.md`; wire shapes: `docs/api-contracts.md`.
 - Independent tables sharing the DTOs in `handlers/shared/holdings.rs`; external card ids; both counts zero deletes the row.
 - A filter on *what is held* is a `ListParams` field resolved in `resolve_holdings_list`, **never a `q:` leaf** — the search compiler is shared with the CDN-cached catalog.
 - The breakdown (`handlers/shared/breakdown.rs`) rides `analytics_cache` per surface — every wish-list card write must `bump_surface_holdings(Wishlist, …)`.
+- The additive `…/cards/{id}/adjust` is the PUT's twin in one core (`shared/holdings_adjust.rs`): saturates at zero, write-first transaction (never read-then-write), same side effects as the PUT.
 - Sealed-product holdings and public sharing ride the lower shared seams (`shared/product_holdings.rs`, `ProductHoldingSection`), gated by the same visibility flag.
 - A collection analytics read (`value-history`, `value-change`, `movers`, `breakdown`) rides `analytics_cache` under the Collection surface, joins `UserRoute::from_path`'s analytics rate class, starts from `collection/analytics_inputs.rs`, and gets its query key invalidated in **both** `holdingQueries.ts` and `productHoldingQueries.ts`.
 

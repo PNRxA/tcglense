@@ -2,6 +2,7 @@
 // (`cargo test` in api/ regenerates the sibling files; see api/.cargo/config.toml).
 // Hand-maintained: add a line when a new DTO is exported.
 export type { AdjustLifeRequest } from './AdjustLifeRequest'
+export type { AdjustQuantitiesRequest } from './AdjustQuantitiesRequest'
 export type { AlertChannels } from './AlertChannels'
 export type { AlertTarget } from './AlertTarget'
 export type { AlertTestResponse } from './AlertTestResponse'

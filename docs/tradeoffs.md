@@ -391,6 +391,15 @@ catalog) is planned but not implemented.
   the page — an honest paste, never a link that silently lands on an empty box. Cardmarket
   (a logged-in "wants" import) and Card Kingdom (a POST-only deck builder) have no link-shaped
   bulk entry either, so they stay on the per-card buttons.
+- **The card `adjust` saturates at zero instead of refusing an over-removal.** The
+  additive endpoint (`POST …/cards/{id}/adjust`) exists for callers that can't safely
+  read-modify-write (a voice/LLM flow saying "remove one"), so "remove one" has to be a safe
+  undo whatever the current count: removing 3 of 1 leaves 0 and answers the resulting counts,
+  rather than a 422 that would force the very read-first the endpoint replaces. Adding past the
+  per-finish maximum still refuses (`422`, nothing written) — a silent clamp there would lose
+  copies the caller believes it recorded. Saturation is a SQL `CASE`, not `MAX`/`GREATEST`,
+  so one builder statement renders on both backends; a pure removal goes through an `UPDATE`
+  so it can never create a row, and both deltas zero is a caller bug (`422`).
 - **Sealed products use independent holding tables (issues #364/#435):** collection and
   wish list each track sealed products through matching route families and a shared lower
   engine (`handlers/shared/product_holdings.rs`, `lib/api/product-holdings.ts`, and

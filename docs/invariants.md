@@ -73,6 +73,17 @@ and add the one-line summary to `AGENTS.md`.
   landing (`PublicCollectionView`) renders them through the shared `ProductHoldingSection`
   (public mode = a `handle` prop) and the read-only `PublicProductBrowseView` (a `readonly`
   `ProductGrid`, owner's counts as a static badge).
+- **The additive `adjust` is the PUT's twin, not a second write path.**
+  `POST /api/{collection,wishlist}/{game}/cards/{id}/adjust` moves a card's counts *by* signed
+  deltas through one core, `handlers::shared::holdings_adjust::adjust_card_holding` (the two
+  handlers are thin wrappers; an in-process caller calls the core). It keeps every PUT rule —
+  external ids via `load_card`, `MAX_CARD_QUANTITY` (over it = `422`, nothing written), both
+  zero deletes the row, `updated_at` moves, and the surface's `bump_surface_holdings` on every
+  write — and adds two of its own: a removal **saturates at zero** (never a 422), and the write
+  is atomic: one transaction whose **first statement is the write** (an `ON CONFLICT DO UPDATE`
+  reading the row's own column, or an `UPDATE` for a pure removal), so the row is locked before
+  it is read back. Never "read, add in Rust, write" here — that loses concurrent `+1`s on
+  Postgres. A new side effect of the card PUT lands in the core too.
 
 ## Sealed products and booster odds
 
