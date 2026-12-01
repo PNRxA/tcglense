@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { RotateCcw } from '@lucide/vue'
 import ReleaseWindowStepper from '@/components/releases/ReleaseWindowStepper.vue'
 import { Button } from '@/components/ui/button'
@@ -77,6 +77,24 @@ function scrollToMonth(key: string) {
 function chipLabel(key: string): string {
   return `${shortMonthLabel(key)} ${key.slice(0, 4)}`
 }
+
+// The chip's accessible name starts with exactly what it shows ("Sep 2026 3", WCAG 2.5.3's
+// label in name), then says what the number counts and whether it's this month.
+function chipName(m: CalendarMonth): string {
+  const n = m.entries.length
+  return `${chipLabel(m.key)} ${n} ${n === 1 ? 'release' : 'releases'}${
+    m.current ? ', this month' : ''
+  }`
+}
+
+// Where the view puts focus when the control that moved the window is gone or disabled
+// afterwards: the range label, which every window has (focusable by script only, as
+// `scrollToMonth` does for the sections).
+const rangeEl = ref<HTMLElement | null>(null)
+function focusRange() {
+  rangeEl.value?.focus({ preventScroll: true })
+}
+defineExpose({ focusRange })
 </script>
 
 <template>
@@ -88,7 +106,13 @@ function chipLabel(key: string): string {
           :newer="steps.newer"
           @go="(m) => emit('go', m)"
         />
-        <p class="text-sm font-medium" aria-live="polite" data-test="release-range">
+        <p
+          ref="rangeEl"
+          tabindex="-1"
+          class="text-sm font-medium outline-none"
+          aria-live="polite"
+          data-test="release-range"
+        >
           {{ rangeLabel }}
         </p>
       </div>
@@ -153,9 +177,7 @@ function chipLabel(key: string): string {
           class="hover:bg-accent inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs whitespace-nowrap transition-colors"
           :class="m.current ? 'border-info/40 bg-info/15 text-info' : 'text-muted-foreground'"
           :aria-current="m.current ? 'date' : undefined"
-          :aria-label="`${m.label}${m.current ? ' (this month)' : ''}: ${m.entries.length} ${
-            m.entries.length === 1 ? 'release' : 'releases'
-          }`"
+          :aria-label="chipName(m)"
           @click.prevent="scrollToMonth(m.key)"
         >
           <span class="font-medium" :class="m.current ? '' : 'text-foreground'">

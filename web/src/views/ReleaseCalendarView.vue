@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, toRef } from 'vue'
+import { computed, nextTick, ref, toRef } from 'vue'
 import { Bell, CalendarDays } from '@lucide/vue'
 import { RouterLink } from 'vue-router'
 import LoadingRow from '@/components/cards/LoadingRow.vue'
@@ -39,7 +39,9 @@ const gameName = useGameName(game)
 // every visitor (see `calendarWindow`); `?month=` moves it, and the query follows.
 const today = new Date()
 const nav = useReleaseCalendarNav(game, today)
-const query = useReleaseCalendarQuery(game, nav.window)
+// Held for a `?month=` deep link until the set list settles (`nav.ready`), so the first
+// request is already the clamped window.
+const query = useReleaseCalendarQuery(game, nav.window, nav.ready)
 
 const months = computed(() =>
   query.data.value ? calendarMonths(query.data.value, today, nav.bounds.value.earliest) : [],
@@ -51,12 +53,26 @@ const upcomingCount = computed(
 
 // Paging from the bottom of a long page would otherwise leave the reader staring at the new
 // window's oldest month: bring the navigator back into view whenever it has scrolled away.
+// And a keyboard reader's focus must survive the move: the bottom stepper unmounts while the
+// new window loads, the reset hides itself, and a top step can disable the very button pressed
+// — so when the control that fired is gone or disabled afterwards, focus moves to the
+// navigator's range label. A top button still present and enabled keeps it (press Older again).
 const navEl = ref<HTMLElement | null>(null)
-function navigate(month: string | null) {
-  nav.goTo(month)
+const monthNav = ref<InstanceType<typeof ReleaseMonthNav> | null>(null)
+async function navigate(month: string | null) {
+  const active = document.activeElement
+  const done = nav.goTo(month)
   if (navEl.value && navEl.value.getBoundingClientRect().top < 0) {
     navEl.value.scrollIntoView?.({ block: 'start' })
   }
+  await done
+  await nextTick()
+  if (!(active instanceof HTMLElement) || active === document.body) return
+  const lost =
+    !active.isConnected ||
+    (active instanceof HTMLButtonElement && active.disabled) ||
+    document.activeElement === document.body
+  if (lost) monthNav.value?.focusRange()
 }
 
 usePageMeta({
@@ -101,6 +117,7 @@ usePageMeta({
 
     <div ref="navEl" class="scroll-mt-4">
       <ReleaseMonthNav
+        ref="monthNav"
         :top="nav.top.value"
         :bounds="nav.bounds.value"
         :steps="nav.steps.value"

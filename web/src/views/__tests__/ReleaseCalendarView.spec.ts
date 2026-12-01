@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, type Ref } from 'vue'
-import { flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import type { CardSet, PreconDeck, Product, ReleaseCalendar, ReleaseWindow } from '@/lib/api'
 import { RELEASE_HEADS_UP_PATH } from '@/lib/releases'
@@ -15,7 +15,14 @@ const state = vi.hoisted(() => ({
   isPending: false,
   isError: false,
   sets: undefined as { released_at: string | null }[] | undefined,
+  // The set list's refs as the view got them, so a test can settle it after mount.
+  setsQuery: undefined as
+    | { data: Ref<{ data: { released_at: string | null }[] } | undefined>; isPending: Ref<boolean> }
+    | undefined,
   window: undefined as Ref<ReleaseWindow> | undefined,
+  enabled: undefined as Ref<boolean> | undefined,
+  // The calendar query's own pending flag, so a test can flip it when the route moves.
+  pending: undefined as Ref<boolean> | undefined,
 }))
 
 vi.mock('@/composables/useCatalog', async () => {
@@ -23,21 +30,37 @@ vi.mock('@/composables/useCatalog', async () => {
   return {
     useGamesQuery: () => ({ data: vueRef({ data: [{ id: 'mtg', name: 'Magic' }] }) }),
     useGameName: () => vueRef('Magic'),
-    useSetsQuery: () => ({ data: vueRef(state.sets ? { data: state.sets } : undefined) }),
+    // Pending until a test hands it sets (or settles it itself).
+    useSetsQuery: () => {
+      state.setsQuery = {
+        data: vueRef(state.sets ? { data: state.sets } : undefined),
+        isPending: vueRef(!state.sets),
+      }
+      return state.setsQuery
+    },
   }
 })
 
 vi.mock('@/composables/useReleases', async (importOriginal) => {
-  const { ref: vueRef } = await import('vue')
+  const { computed, ref: vueRef } = await import('vue')
   const actual = await importOriginal<typeof import('@/composables/useReleases')>()
   return {
     useReleaseCalendarNav: actual.useReleaseCalendarNav,
-    useReleaseCalendarQuery: (_game: unknown, window: Ref<ReleaseWindow>) => {
+    useReleaseCalendarQuery: (
+      _game: unknown,
+      window: Ref<ReleaseWindow>,
+      enabled?: Ref<boolean>,
+    ) => {
       state.window = window
+      state.enabled = enabled
+      const pending = vueRef(state.isPending)
+      state.pending = pending
+      // A held (disabled) query has no data yet and is pending, as vue-query's is.
+      const held = computed(() => enabled?.value === false)
       return {
-        data: vueRef(state.calendar),
-        isPending: vueRef(state.isPending),
-        isError: vueRef(state.isError),
+        data: computed(() => (held.value ? undefined : state.calendar)),
+        isPending: computed(() => held.value || pending.value),
+        isError: computed(() => !held.value && state.isError),
       }
     },
   }
@@ -65,8 +88,9 @@ function calendarSet(code: string, name: string, released_at: string): CardSet {
 const Stub = defineComponent({ template: '<div />' })
 
 let router: Router
+let mounted: VueWrapper[] = []
 
-async function mountView(path = '/releases/mtg') {
+async function mountView(path = '/releases/mtg', { attach = false } = {}) {
   router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -86,7 +110,9 @@ async function mountView(path = '/releases/mtg') {
   const wrapper = mount(ReleaseCalendarView, {
     props: { game: 'mtg' },
     global: { plugins: [router] },
+    ...(attach ? { attachTo: document.body } : {}),
   })
+  mounted.push(wrapper)
   await flushPromises()
   return wrapper
 }
@@ -100,9 +126,14 @@ describe('ReleaseCalendarView', () => {
     state.isPending = false
     state.isError = false
     state.sets = undefined
+    state.setsQuery = undefined
     state.window = undefined
+    state.enabled = undefined
+    state.pending = undefined
   })
   afterEach(() => {
+    for (const wrapper of mounted) wrapper.unmount()
+    mounted = []
     vi.useRealTimers()
   })
 
@@ -309,6 +340,55 @@ describe('ReleaseCalendarView', () => {
       const wrapper = await mountView()
       expect(wrapper.findAll('section')).toHaveLength(7)
       expect(wrapper.find('[data-test="release-year"]').exists()).toBe(false)
+      // The default window can't move, so it's fetched at once, without waiting for the sets.
+      expect(state.enabled?.value).toBe(true)
+      expect(state.window?.value).toEqual({ from: '2026-08-01', to: '2027-02-28' })
+    })
+
+    it('holds a ?month= deep link until the set list settles, then asks once', async () => {
+      state.sets = undefined
+      state.calendar = { from: '2027-03-01', to: '2027-09-30', sets: [], secret_lair_drops: [] }
+      // Later than the default top (2027-02), reachable because a set is listed further out.
+      const wrapper = await mountView('/releases/mtg?month=2027-09')
+
+      expect(state.enabled?.value).toBe(false)
+      expect(wrapper.text()).toContain('Loading releases')
+      expect(wrapper.text()).not.toContain("Couldn't load")
+      expect(wrapper.find('section').exists()).toBe(false)
+      // The deliberate loading-bounds behaviour: Older open, no jump picker yet.
+      expect(stepper(wrapper, 'older')[0]!.attributes('disabled')).toBeUndefined()
+      expect(wrapper.find('[data-test="release-year"]').exists()).toBe(false)
+
+      state.setsQuery!.data.value = { data: [...sets, { released_at: '2027-11-14' }] }
+      state.setsQuery!.isPending.value = false
+      await flushPromises()
+      expect(state.enabled?.value).toBe(true)
+      // Not pulled down to the default top: the first request is the window asked for.
+      expect(state.window?.value).toEqual({ from: '2027-03-01', to: '2027-09-30' })
+      expect(wrapper.findAll('section')).toHaveLength(7)
+    })
+
+    it('clamps a far-past deep link before its first request', async () => {
+      state.sets = undefined
+      await mountView('/releases/mtg?month=1901-01')
+      expect(state.enabled?.value).toBe(false)
+
+      state.setsQuery!.data.value = { data: sets }
+      state.setsQuery!.isPending.value = false
+      await flushPromises()
+      expect(state.enabled?.value).toBe(true)
+      expect(state.window?.value).toEqual({ from: '1993-02-01', to: '1993-08-31' })
+    })
+
+    it('uses the param as given once the set list fails (the bounds stay unknown)', async () => {
+      state.sets = undefined
+      await mountView('/releases/mtg?month=2099-12')
+      expect(state.enabled?.value).toBe(false)
+
+      state.setsQuery!.isPending.value = false
+      await flushPromises()
+      expect(state.enabled?.value).toBe(true)
+      expect(state.window?.value).toEqual({ from: '2099-06-01', to: '2099-12-31' })
     })
 
     it('jumps with the year and month pickers, the chosen month on top', async () => {
@@ -327,6 +407,56 @@ describe('ReleaseCalendarView', () => {
       await flushPromises()
       expect(router.currentRoute.value.query.month).toBe('2004-11')
       expect(state.window?.value.to).toBe('2004-11-30')
+    })
+    it('keeps keyboard focus in the navigator when the pressed control goes away', async () => {
+      state.sets = sets
+      state.calendar = { from: '2009-11-01', to: '2010-05-31', sets: [], secret_lair_drops: [] }
+      const wrapper = await mountView('/releases/mtg?month=2010-05', { attach: true })
+      const range = wrapper.get('[data-test="release-range"]').element
+
+      // A top step that stays enabled keeps focus, so Older can be pressed again.
+      const topOlder = stepper(wrapper, 'older')[0]!.element as HTMLButtonElement
+      topOlder.focus()
+      await stepper(wrapper, 'older')[0]!.trigger('click')
+      await flushPromises()
+      expect(document.activeElement).toBe(topOlder)
+
+      // The reset hides itself once it has done its job.
+      ;(wrapper.get('[data-test="release-reset"]').element as HTMLElement).focus()
+      await wrapper.get('[data-test="release-reset"]').trigger('click')
+      await flushPromises()
+      expect(router.currentRoute.value.query.month).toBeUndefined()
+      expect(document.activeElement).toBe(range)
+
+      // The bottom stepper unmounts while the new window loads.
+      router.afterEach(() => {
+        state.pending!.value = true
+      })
+      const bottomOlder = stepper(wrapper, 'older')[1]!
+      ;(bottomOlder.element as HTMLElement).focus()
+      await bottomOlder.trigger('click')
+      await flushPromises()
+      expect(wrapper.text()).toContain('Loading releases')
+      expect(stepper(wrapper, 'older')).toHaveLength(1)
+      expect(document.activeElement).toBe(range)
+    })
+
+    it('gives each month chip an accessible name that starts with what it shows', async () => {
+      state.sets = sets
+      state.calendar = { from: '2026-08-01', to: '2027-02-28', sets: [], secret_lair_drops: [] }
+      const wrapper = await mountView()
+      const chips = wrapper.findAll('nav[aria-label="Release calendar months"] li a')
+      expect(chips).toHaveLength(7)
+      for (const chip of chips) {
+        // What a sighted reader sees: the month, then (a flex gap apart) the count.
+        const visible = chip
+          .findAll('span')
+          .map((span) => span.text())
+          .join(' ')
+        expect(chip.attributes('aria-label')!.startsWith(visible)).toBe(true)
+      }
+      const current = chips.find((chip) => chip.attributes('aria-current') === 'date')!
+      expect(current.attributes('aria-label')).toMatch(/^\S+ 2026 0 releases, this month$/)
     })
   })
 })

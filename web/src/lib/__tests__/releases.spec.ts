@@ -107,6 +107,9 @@ describe('month keys', () => {
     }
     // A repeated param arrives as an array — ignored rather than guessed at.
     expect(parseMonthParam(['2019-04', '2020-01'])).toBeNull()
+    // Years 0–99 would be read as 1900–1999 by `Date` — refused like any malformed value.
+    for (const early of ['0050-03', '0000-01', '0999-12']) expect(parseMonthParam(early)).toBeNull()
+    expect(parseMonthParam('1000-01')).toBe('1000-01')
   })
 
   it('names the section anchor from the month key', () => {
@@ -131,8 +134,10 @@ describe('navigation bounds', () => {
     })
   })
 
-  it('has no lower bound while the set list loads', () => {
-    expect(calendarBounds(undefined, today)).toEqual({ earliest: null, latest: '2027-02' })
+  it('knows neither bound while the set list loads (or if it failed)', () => {
+    expect(calendarBounds(undefined, today)).toEqual({ earliest: null, latest: null })
+    // A loaded list with no dated set still has the default top as its latest bound.
+    expect(calendarBounds([], today)).toEqual({ earliest: null, latest: '2027-02' })
   })
 
   it('clamps a month into the bounds', () => {
@@ -150,6 +155,14 @@ describe('navigation bounds', () => {
     expect(resolveTopMonth('2010-05', today, bounds)).toBe('2010-05')
     expect(resolveTopMonth('1901-01', today, bounds)).toBe('1993-08')
     expect(resolveTopMonth('2099-12', today, bounds)).toBe('2027-02')
+  })
+
+  it('uses a parsed param as-is while the bounds are unknown, on either side', () => {
+    const unknown = calendarBounds(undefined, today)
+    expect(resolveTopMonth('2099-12', today, unknown)).toBe('2099-12')
+    expect(resolveTopMonth('1901-01', today, unknown)).toBe('1901-01')
+    expect(resolveTopMonth(undefined, today, unknown)).toBe('2027-02')
+    expect(resolveTopMonth('0050-03', today, unknown)).toBe('2027-02')
   })
 })
 
@@ -172,6 +185,11 @@ describe('window stepping and jumping', () => {
     expect(windowSteps('1993-08', bounds).older).toBeNull()
     // No lower bound known yet: Older stays open.
     expect(windowSteps('1993-08', { earliest: null, latest: '2027-02' }).older).toBe('1993-01')
+    // Neither bound known: both ways stay open.
+    expect(windowSteps('2027-02', { earliest: null, latest: null })).toEqual({
+      older: '2026-07',
+      newer: '2027-09',
+    })
   })
 
   it('reaches the first set by stepping back from the default window', () => {
@@ -199,6 +217,7 @@ describe('window stepping and jumping', () => {
     expect(years[years.length - 1]).toBe(1993)
     expect(years).toHaveLength(35)
     expect(navigableYears({ earliest: null, latest: '2027-02' })).toEqual([])
+    expect(navigableYears({ earliest: null, latest: null })).toEqual([])
     expect(navigableMonths(2027, bounds)).toEqual(['2027-02', '2027-01'])
     expect(navigableMonths(1993, bounds)).toEqual([
       '1993-12',

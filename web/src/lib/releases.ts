@@ -79,32 +79,38 @@ export function calendarWindow(today: Date, top: string = defaultTopMonth(today)
 }
 
 /** A `?month=` query value as a `YYYY-MM` month key, or `null` when it isn't one (absent,
- *  repeated, malformed, or a month outside 01–12). Never throws — a bad link is ignored. */
+ *  repeated, malformed, a month outside 01–12, or a year below 1000 — `Date` reads years 0–99
+ *  as 1900–1999, so such a key would window, label and link three different months). Never
+ *  throws — a bad link is ignored. */
 export function parseMonthParam(raw: unknown): string | null {
   if (typeof raw !== 'string') return null
   const match = /^(\d{4})-(\d{2})$/.exec(raw)
   if (!match) return null
   const month = Number(match[2])
-  return month >= 1 && month <= 12 ? raw : null
+  return Number(match[1]) >= 1000 && month >= 1 && month <= 12 ? raw : null
 }
 
 /** How far back and forward the reader can page. `earliest` is the month of the game's first
- *  dated set (`null` until the set list is known — no lower bound yet); `latest` is the default
- *  window's newest month, or a later dated set's month if the catalog already lists one. Only a
+ *  dated set (`null` when there is no lower bound: the set list isn't known, or lists no dated
+ *  set); `latest` is the default window's newest month, or a later dated set's month if the
+ *  catalog already lists one (`null` while the set list isn't known — an unknown bound is
+ *  unknown on both sides, so a `?month=` past the default top isn't pulled down to it). Only a
  *  navigation bound: the set list is wider than what the calendar admits, and that's fine. */
 export interface MonthBounds {
   earliest: string | null
-  latest: string
+  latest: string | null
 }
 
-/** The navigation bounds from the game's set list (absent while it loads). */
+/** The navigation bounds from the game's set list (absent while it loads, or if it failed:
+ *  both bounds unknown). */
 export function calendarBounds(
   sets: readonly Pick<CardSet, 'released_at'>[] | undefined,
   today: Date,
 ): MonthBounds {
+  if (!sets) return { earliest: null, latest: null }
   let earliest: string | null = null
   let latest = defaultTopMonth(today)
-  for (const set of sets ?? []) {
+  for (const set of sets) {
     if (!set.released_at || !parseReleaseDate(set.released_at)) continue
     const key = monthKey(set.released_at)
     if (earliest === null || key < earliest) earliest = key
@@ -113,9 +119,10 @@ export function calendarBounds(
   return { earliest, latest }
 }
 
-/** `key` pulled inside the bounds (`YYYY-MM` keys order as strings). */
+/** `key` pulled inside the bounds (`YYYY-MM` keys order as strings); an unknown bound
+ *  doesn't pull. */
 export function clampMonth(key: string, bounds: MonthBounds): string {
-  if (key > bounds.latest) return bounds.latest
+  if (bounds.latest !== null && key > bounds.latest) return bounds.latest
   if (bounds.earliest !== null && key < bounds.earliest) return bounds.earliest
   return key
 }
@@ -128,7 +135,8 @@ export function resolveTopMonth(raw: unknown, today: Date, bounds: MonthBounds):
 
 /** Where the Older / Newer buttons go from the window ending at `top` — one whole window per
  *  step — or `null` when that way is closed: Older once the window already reaches the first
- *  set's month, Newer once `top` is the latest bound (a step that would pass it lands on it). */
+ *  set's month, Newer once `top` is the latest bound (a step that would pass it lands on it).
+ *  An unknown bound leaves its way open. */
 export function windowSteps(
   top: string,
   bounds: MonthBounds,
@@ -136,7 +144,10 @@ export function windowSteps(
   const oldest = addMonths(top, -(WINDOW_MONTHS - 1))
   const older =
     bounds.earliest === null || oldest > bounds.earliest ? addMonths(top, -WINDOW_MONTHS) : null
-  const newer = top < bounds.latest ? clampMonth(addMonths(top, WINDOW_MONTHS), bounds) : null
+  const newer =
+    bounds.latest === null || top < bounds.latest
+      ? clampMonth(addMonths(top, WINDOW_MONTHS), bounds)
+      : null
   return { older, newer }
 }
 
@@ -146,9 +157,9 @@ export function monthQuery(top: string, today: Date): { month?: string } {
   return top === defaultTopMonth(today) ? {} : { month: top }
 }
 
-/** The years the jump picker offers, newest first (empty until the lower bound is known). */
+/** The years the jump picker offers, newest first (empty until both bounds are known). */
 export function navigableYears(bounds: MonthBounds): number[] {
-  if (bounds.earliest === null) return []
+  if (bounds.earliest === null || bounds.latest === null) return []
   const first = Number(bounds.earliest.slice(0, 4))
   const years: number[] = []
   for (let year = Number(bounds.latest.slice(0, 4)); year >= first; year--) years.push(year)
@@ -187,7 +198,8 @@ export interface ReleaseGroup {
 }
 
 /** One month section of the calendar. Every month inside the window is present — an empty
- *  one renders as "nothing scheduled" rather than vanishing, so a gap reads as a fact. */
+ *  one renders as "nothing scheduled" rather than vanishing, so a gap reads as a fact — except
+ *  the months before the game's first set, which are left out (see `calendarMonths`). */
 export interface CalendarMonth {
   /** `YYYY-MM`, the section key. */
   key: string
