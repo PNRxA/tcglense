@@ -175,9 +175,13 @@ pub struct MeResponse {
 
 /// Upper bound on a stored email (RFC 5321 caps an address at 254 octets).
 const MAX_EMAIL_LEN: usize = 254;
-/// Bound navigation context carried through an email URL. This is deliberately
-/// generous for an in-app path while preventing oversized links and mail bodies.
-const MAX_INTERNAL_REDIRECT_LEN: usize = 2048;
+/// Bound navigation context carried through an email URL: the same 8 KiB as the SPA's
+/// `MAX_INTERNAL_PATH_LENGTH` (`web/src/lib/utils.ts`), which is sized for the OAuth consent
+/// round-trip (`/oauth/authorize?…` with a long registered redirect URI and `state`) — so a
+/// path the SPA kept through sign-up is never silently dropped here. Keep the two equal.
+/// The open-redirect defence is the shape rules in `safe_internal_redirect`, which hold at
+/// any length; this only bounds the mail body.
+const MAX_INTERNAL_REDIRECT_LEN: usize = 8192;
 /// Upper bound on a password. Argon2 does not truncate, so an unbounded password
 /// is a cheap-to-send, expensive-to-hash DoS vector; cap it generously enough to
 /// still allow long passphrases.

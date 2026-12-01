@@ -11,7 +11,7 @@ use crate::{
     auth::extractor::SessionUser,
     error::AppError,
     extract::Path,
-    oauth::{OAuthAudience, clients, grants, redirect},
+    oauth::{OAuthAudience, grants},
     state::AppState,
 };
 
@@ -23,7 +23,9 @@ pub struct OAuthGrantInfo {
     pub id: i32,
     /// The client's self-declared name (sanitised; may be absent).
     pub client_name: Option<String>,
-    /// `host[:port]` of the client's (first) registered redirect URI.
+    /// `host[:port]` of the redirect URI this grant's authorization code was delivered to —
+    /// the host the consent page showed, not merely one the client registered (a client
+    /// may register several hosts).
     pub redirect_host: String,
     /// `"read"` or `"read write"`.
     pub scope: String,
@@ -51,21 +53,11 @@ pub async fn list_oauth_grants(
         // can't happen — only `OAuthAudience::canonical_url` writes the column).
         .filter_map(|row| Some((OAuthAudience::of_stored(&row.grant.resource)?, row)))
         .map(|(resource_kind, row)| {
-            let (client_name, redirect_host) = row
-                .client
-                .as_ref()
-                .map(|client| {
-                    let host = clients::redirect_uris(client)
-                        .first()
-                        .map(|uri| redirect::display_host(uri))
-                        .unwrap_or_default();
-                    (client.client_name.clone(), host)
-                })
-                .unwrap_or_default();
+            let client_name = row.client.and_then(|client| client.client_name);
             OAuthGrantInfo {
                 id: row.grant.id,
                 client_name,
-                redirect_host,
+                redirect_host: row.grant.redirect_host,
                 scope: row.grant.scope,
                 resource_kind,
                 created_at: row.grant.created_at,

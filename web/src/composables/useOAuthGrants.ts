@@ -4,8 +4,10 @@ import type { OAuthGrantList } from '@/lib/api/generated'
 import { useAuthedMutation, useAuthedQuery } from '@/lib/queries'
 
 // Server state for the profile's "Connected apps" card: the OAuth grants the user approved
-// for remote MCP clients. Session-only on the server; both endpoints 404 when the site has
-// the feature off (`MCP_ENABLED`), which the card reads as "render nothing".
+// (assistants over MCP and apps on the REST API, e.g. `tcglense login`). Session-only on the
+// server; both endpoints 404 when the site has OAuth off (`OAUTH_ENABLED`, which
+// `MCP_ENABLED` implies), which the card reads as "render nothing". MCP_ENABLED alone
+// controls only the card's MCP URL block (`mcp_enabled` / `mcp_url` on GET /api/config).
 
 const OAUTH_GRANTS_QUERY_KEY = ['oauth-grants'] as const
 

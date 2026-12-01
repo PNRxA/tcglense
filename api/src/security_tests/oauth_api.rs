@@ -434,21 +434,33 @@ async fn a_session_an_api_key_and_an_oauth_token_share_one_per_user_bucket() {
     let (_, tokens) = grant_for(&app, &session, "read", API_RESOURCE).await;
     let token = access_of(&tokens);
 
-    // The analytics class allows a burst of 30 per user: 10 from each credential spend it
-    // together...
+    // The analytics class allows a burst of 30 per user and refills one cell every 2 s.
+    // Rotate the three credentials: with a bucket each they would get 90 requests before a
+    // 429, so a first 429 soon after 30 proves they share one. Keep rotating until every
+    // credential has seen a 429 (a refilled cell may let the odd request through between
+    // them), bounding when the first lands instead of pinning it to request 31.
     const PATH: &str = "/api/collection/mtg/value-history";
-    for credential in [&session, &key, &token] {
-        for i in 0..10 {
-            let (status, _, body) = send(&app, get_with_bearer(PATH, credential)).await;
-            assert_eq!(status, StatusCode::OK, "request {i}: {body:?}");
+    let credentials = [&session, &key, &token];
+    let (mut sent, mut first_429, mut limited) = (0usize, None, [false; 3]);
+    while !limited.iter().all(|seen| *seen) {
+        let which = sent % credentials.len();
+        let (status, headers, body) = send(&app, get_with_bearer(PATH, credentials[which])).await;
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            assert!(headers.get("retry-after").is_some());
+            first_429.get_or_insert(sent);
+            limited[which] = true;
+        } else {
+            assert_eq!(status, StatusCode::OK, "request {sent}: {body:?}");
         }
+        sent += 1;
+        assert!(sent < 60, "the three credentials do not share a bucket");
     }
-    // ...so the next one is a 429 whichever credential carries it.
-    for credential in [&token, &session, &key] {
-        let (status, headers, _) = send(&app, get_with_bearer(PATH, credential)).await;
-        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
-        assert!(headers.get("retry-after").is_some());
-    }
+    let first_429 = first_429.expect("limited");
+    assert!(first_429 >= 30, "limited after only {first_429} requests");
+    assert!(
+        first_429 < 45,
+        "the three credentials do not share a bucket"
+    );
 
     // An MCP-shaped or unknown `tcgo_` token keys on no one: a 401, never a 429.
     let (status, _, _) = send(
@@ -461,8 +473,8 @@ async fn a_session_an_api_key_and_an_oauth_token_share_one_per_user_bucket() {
 
 #[tokio::test]
 async fn public_config_advertises_mcp_only_when_mcp_is_enabled() {
-    // The SPA's "Connected apps" card shows the MCP URL off this flag alone: OAuth on with
-    // MCP off must answer `false`, and the shipped default (both off) too.
+    // The SPA's "Connected apps" card shows the MCP URL off these fields alone: OAuth on
+    // with MCP off must answer `false` / `null`, and the shipped default (both off) too.
     for (oauth_enabled, mcp_enabled) in [(false, false), (true, false), (false, true), (true, true)]
     {
         let app = test_app_with_oauth_flags(oauth_enabled, mcp_enabled).await;
@@ -472,5 +484,12 @@ async fn public_config_advertises_mcp_only_when_mcp_is_enabled() {
             body["mcp_enabled"], mcp_enabled,
             "OAUTH_ENABLED={oauth_enabled} MCP_ENABLED={mcp_enabled}: {body}"
         );
+        // The canonical URL — the MCP resource metadata's `resource` — only with MCP on.
+        let expected = if mcp_enabled {
+            json!("https://sitemap.test/api/mcp")
+        } else {
+            Value::Null
+        };
+        assert_eq!(body["mcp_url"], expected, "{body}");
     }
 }

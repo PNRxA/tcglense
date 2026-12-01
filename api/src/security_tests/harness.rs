@@ -36,8 +36,12 @@ pub(super) use serde_json::{Value, json};
 /// Build an [`AppState`] backed by a fresh in-memory SQLite DB (migrated), a real
 /// validated config, and a real precomputed timing-equalizer hash. No card sync.
 pub(super) async fn test_state() -> AppState {
-    let db = crate::test_support::migrated_memory_db().await;
+    test_state_over(crate::test_support::migrated_memory_db().await)
+}
 
+/// [`test_state`] over a caller-supplied, already-migrated connection (e.g. a file-backed
+/// SQLite pool with several connections, for a test that needs real concurrency).
+pub(super) fn test_state_over(db: sea_orm::DatabaseConnection) -> AppState {
     let config = Config {
         data_dir: std::env::temp_dir().join("tcglense-security-tests"),
         // A distinctive origin so the sitemap tests can assert the <loc>s are built

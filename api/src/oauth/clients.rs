@@ -23,8 +23,14 @@ pub const CLIENT_ID_PREFIX: &str = "tcgc_";
 /// Longest stored client name, in characters.
 pub const MAX_CLIENT_NAME_CHARS: usize = 100;
 
-/// A registration that never led to a grant is pruned once it is this old.
-const UNUSED_CLIENT_TTL: Duration = Duration::hours(24);
+/// A client with no grant left is pruned once it has been registered **and** idle (no
+/// token exchange or refresh) this long. Generous on purpose: some clients (the MCP SDK's)
+/// save their registration and reuse the `client_id` on every later connection, and one
+/// that comes back with a pruned id is stuck on an error page until the user removes and
+/// re-adds the connection — so the id should outlive any plausible gap between a first
+/// abandoned attempt and a retry. The per-IP registration quota and body cap bound how
+/// fast the table can grow meanwhile.
+const UNUSED_CLIENT_TTL: Duration = Duration::days(30);
 
 /// A freshly registered client: the plaintext id (returned once) and the stored row.
 #[derive(Debug)]
@@ -97,14 +103,25 @@ pub async fn touch(db: &impl sea_orm::ConnectionTrait, client_id: i32) {
     }
 }
 
-/// Delete clients that hold no grant at all and were registered more than a day ago. Run
-/// **after** [`super::grants::prune_dead`]: a client whose every grant has been dead long
-/// enough to be pruned then has none left and goes too. A hosted client that comes back
-/// later just re-registers (it gets `invalid_client` and starts over).
+/// Delete clients that hold no grant at all and have been registered and unused for
+/// [`UNUSED_CLIENT_TTL`]. Run **after** [`super::grants::prune_dead`]: a client whose every
+/// grant has been dead long enough to be pruned then has none left and goes too.
+///
+/// What a client presenting a pruned id gets depends on where it presents it. At the token
+/// endpoint it is `invalid_client`, which a client can act on (re-register). At the
+/// authorization endpoint the RFC forbids redirecting to an unverified client, so the
+/// browser shows the consent page's "unknown app" error, which tells the user to remove and
+/// re-add the connection in their app — the client itself never hears about it. A client
+/// that registers afresh on every new connection (claude.ai does) never meets either.
 pub async fn prune_unused(db: &DatabaseConnection) -> Result<u64, AppError> {
     let cutoff = Utc::now() - UNUSED_CLIENT_TTL;
     let result = OauthClient::delete_many()
         .filter(oauth_client::Column::CreatedAt.lte(cutoff))
+        .filter(
+            oauth_client::Column::LastUsedAt
+                .is_null()
+                .or(oauth_client::Column::LastUsedAt.lte(cutoff)),
+        )
         .filter(
             oauth_client::Column::Id.not_in_subquery(
                 Query::select()

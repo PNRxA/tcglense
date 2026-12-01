@@ -233,7 +233,8 @@ pub async fn authorize(
         )?,
         OAuthDecision::Approve => {
             let scope = granted_scope(body.granted_scope.as_deref(), request.scope)?;
-            let code = codes::issue(&state.db, user.id, &request, scope).await?;
+            let code =
+                codes::issue(&state.db, user.id, user.session_version, &request, scope).await?;
             oauth::authorize::code_redirect(&request, &code, issuer)?
         }
     };

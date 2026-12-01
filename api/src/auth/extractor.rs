@@ -6,12 +6,13 @@ use sea_orm::EntityTrait;
 
 use crate::{
     auth::{
-        api_key::{self, ApiKeyScope, KEY_PLAINTEXT_PREFIX},
+        api_key::ApiKeyScope,
+        bearer::{DelegatedCredential, authenticate_delegated, bearer_token},
         jwt::decode_token,
     },
     entities::{prelude::User, user},
     error::{AppError, CredentialRefusal},
-    oauth::{self, OAuthAudience},
+    oauth::OAuthAudience,
     state::AppState,
 };
 
@@ -49,60 +50,35 @@ pub(crate) async fn resolve_principal(
     parts: &Parts,
     state: &AppState,
 ) -> Result<Principal, AppError> {
-    let header = parts
+    if parts
         .headers
         .get(AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
-        .ok_or_else(|| AppError::Unauthorized("missing authorization header".to_string()))?;
-
-    let token = header
-        .strip_prefix("Bearer ")
-        .map(str::trim)
-        .filter(|t| !t.is_empty())
+        .is_none()
+    {
+        return Err(AppError::Unauthorized(
+            "missing authorization header".to_string(),
+        ));
+    }
+    let token = bearer_token(&parts.headers)
         .ok_or_else(|| AppError::Unauthorized("malformed authorization header".to_string()))?;
 
-    if token.starts_with(KEY_PLAINTEXT_PREFIX) {
-        // The per-user rate-limit middleware already resolved this key (one
-        // key ⋈ user round-trip) and stashed the result in the request extensions;
-        // reuse it instead of repeating the lookup. The `matches` guard pins the
-        // resolution to this exact credential, and the fallback covers every path
-        // the middleware doesn't run on (rate limiting disabled, a route outside
-        // the limited group, extractor-level tests).
-        let resolved = match parts.extensions.get::<api_key::PreresolvedApiKey>() {
-            Some(pre) if pre.matches(token) => {
-                // Consuming the resolution is the authentication, so the
-                // (throttled, best-effort) last-used stamp lands here — never in
-                // the middleware, whose resolve also runs for requests the
-                // limiter then 429s or that no extractor ever authenticates.
-                pre.touch(&state.db).await;
-                pre.resolved.clone()
-            }
-            _ => api_key::resolve(&state.db, token).await?,
-        };
-        return Ok(Principal {
-            user: resolved.user,
-            method: AuthMethod::ApiKey(resolved.scope),
-        });
-    }
-
-    if token.starts_with(oauth::ACCESS_TOKEN_PREFIX) {
-        if !state.config.oauth_enabled() {
-            return Err(AppError::Unauthorized(
-                "invalid or expired access token".to_string(),
-            ));
-        }
-        // Same reuse-the-stash pattern as the API key above; `authenticate` is what
-        // checks the audience (and stamps `last_used_at`), so a stashed resolution of an
-        // MCP-audience token is refused exactly like a fresh one.
-        let resolved = match parts.extensions.get::<oauth::PreresolvedOAuthToken>() {
-            Some(pre) if pre.matches(token) => {
-                pre.authenticate(&state.db, OAuthAudience::Api).await?
-            }
-            _ => oauth::resolve_access_token(&state.db, token, OAuthAudience::Api).await?,
-        };
-        return Ok(Principal {
-            user: resolved.user,
-            method: AuthMethod::OAuth(resolved.scope),
+    // A delegated credential: the shared seam consumes the per-user limiter's stash for
+    // this exact credential (a live resolution, or the marker of a miss) and falls back to
+    // a fresh lookup only on paths the limiter doesn't run on. An OAuth token is accepted
+    // only at the REST API audience.
+    if let Some(delegated) =
+        authenticate_delegated(state, &parts.extensions, token, OAuthAudience::Api).await
+    {
+        return Ok(match delegated? {
+            DelegatedCredential::ApiKey(resolved) => Principal {
+                user: resolved.user,
+                method: AuthMethod::ApiKey(resolved.scope),
+            },
+            DelegatedCredential::OAuth(resolved) => Principal {
+                user: resolved.user,
+                method: AuthMethod::OAuth(resolved.scope),
+            },
         });
     }
 

@@ -85,6 +85,15 @@ impl MigrationTrait for Migration {
                     // `read` or `read write` (the OAuth spelling).
                     .col(ColumnDef::new(OauthGrants::Scope).string().not_null())
                     .col(ColumnDef::new(OauthGrants::Resource).string().not_null())
+                    // `host[:port]` of the redirect URI the approving code was actually
+                    // delivered to (stamped at the code exchange) — what the user's
+                    // connected-apps list shows, so it can never disagree with the host the
+                    // consent page displayed.
+                    .col(
+                        ColumnDef::new(OauthGrants::RedirectHost)
+                            .string()
+                            .not_null(),
+                    )
                     .col(
                         ColumnDef::new(OauthGrants::CreatedAt)
                             .timestamp_with_time_zone()
@@ -163,6 +172,14 @@ impl MigrationTrait for Migration {
                     )
                     .col(ColumnDef::new(OauthCodes::Scope).string().not_null())
                     .col(ColumnDef::new(OauthCodes::Resource).string().not_null())
+                    // The approving user's `session_version` when the code was minted (the
+                    // `cli_auth_codes` idiom): the exchange refuses the code once a password
+                    // reset has moved it on.
+                    .col(
+                        ColumnDef::new(OauthCodes::SessionVersion)
+                            .big_integer()
+                            .not_null(),
+                    )
                     .col(
                         ColumnDef::new(OauthCodes::ExpiresAt)
                             .timestamp_with_time_zone()
@@ -347,6 +364,7 @@ enum OauthGrants {
     ClientId,
     Scope,
     Resource,
+    RedirectHost,
     CreatedAt,
     LastUsedAt,
     RevokedAt,
@@ -363,6 +381,7 @@ enum OauthCodes {
     CodeChallenge,
     Scope,
     Resource,
+    SessionVersion,
     ExpiresAt,
     ConsumedAt,
     GrantId,

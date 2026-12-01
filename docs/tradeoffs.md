@@ -120,7 +120,12 @@ for two protected resources: the MCP endpoint and the REST API.
   `client_id_metadata_document_supported`, and every current hosted client falls back to
   dynamic registration. The cost of open registration is a table anyone can write to: it
   is bounded by the per-IP quota, the small body limit, and the maintenance prune (a client
-  that never obtained a grant within 24 h is deleted).
+  with no grant left that has been neither registered nor used for 30 days is deleted).
+  The horizon is long on purpose: some clients save their registration and reuse the
+  `client_id` on a later attempt, and a pruned id cannot be recovered by the client — the
+  RFC forbids redirecting an unknown client back, so the user lands on the consent page's
+  "invalid connection link" error, which tells them to remove and re-add the connection.
+  (claude.ai registers afresh on every new connection and never meets this.)
 - **Opaque hashed tokens, not JWTs.** Access tokens are `tcgo_<64 hex>` looked up by
   SHA-256 hash, exactly like API keys. A JWT would save one indexed lookup per MCP call but
   could not be revoked before expiry without a deny-list — and revocation (the grants list,
@@ -144,7 +149,12 @@ for two protected resources: the MCP endpoint and the REST API.
   never mint keys, approve another OAuth client, manage grants or reach alert channels.
   It is a separate `AuthMethod::OAuth` variant rather than a reused `ApiKey`, so the error
   messages can name the right fix and a future rule can tell the two apart; both ride the
-  same per-user rate-limit bucket as the session.
+  same per-user rate-limit bucket as the session. The price is that a `read write` API grant
+  is broad — it can replace the collection, delete decks, rename the account's handle and
+  publish a private collection — so the consent page says so in a short list
+  (`web/src/lib/oauthConsent.ts`) rather than the one-line wording an assistant's narrow
+  tool surface gets; narrowing the grant (refusing OAuth on identity or publication routes)
+  would be a separate design change to this "wholesale" rule.
 - **Revocation by the client (RFC 7009).** A client ending its own grant on logout is
   table stakes for a CLI. The endpoint revokes the **grant** (not just the presented
   token), because a grant is the unit the user consented to and the one switch every other
@@ -237,13 +247,35 @@ and write.
   assistant that means "add two" cannot accidentally overwrite a count it never read, two
   concurrent calls cannot lose an update, and removal saturates at zero so "remove one" is a
   safe undo. The tool returns the resulting counts for the assistant to report.
+- **"Newest printing" is the importers' rule, edge cases included.** A bare name resolves
+  through `resolve_newest_printing_by_name`, the seam the collection and deck importers
+  share, which excludes only foil-★ objects. So during a preview season the newest printing
+  can be a spoiled card with a future release date, and an oversized display printing can
+  tie with its precon twin (broken by ingest order). Filtering those here alone would make
+  the assistant and the importers disagree about what a bare name means; the tool
+  description already tells the assistant to show the set and confirm, and the user can name
+  a set code to pin it. A query word that is exactly a set code does pin that set, even when
+  it is also part of the name (`eld` / "Shi**eld**breaker"); a set-*name* word several sets
+  share keeps the card leg's pick among them.
+- **No CORS, so no browser-based clients.** Every client that matters calls server-side or
+  natively (claude.ai and ChatGPT from their servers, Claude Code and the MCP Inspector's CLI
+  mode or local proxy as native processes), and none of them sends cookies or needs a
+  preflight answered. Opening CORS on the MCP and OAuth endpoints would add a cross-origin
+  surface for one use case — an MCP client running in a web page — that nothing ships today.
+  The `Origin` validation still admits loopback origins (a local tool that forwards one must
+  not be refused), but that is not browser support: without `Access-Control-Allow-Origin`
+  the browser blocks the page regardless.
 - **No fuzzy name matching yet.** Search is the site's own every-word substring rule (plus
   set codes and collector numbers). An assistant already repairs speech-to-text and
   spelling errors before it calls, and can retry with a shorter query; a server-side fuzzy
   resolver (trigram similarity ranking) is future work if transcripts show it is needed.
-- **A generous per-IP ceiling (600/min).** Real calls are authenticated and capped per user
-  (the General bucket, shared with the user's session and keys); the per-IP class only
-  backstops unauthenticated floods. Hosted assistants (claude.ai, ChatGPT) reach the
+- **A generous per-IP ceiling (600/min), checked before the per-user one.** Real calls are
+  authenticated and capped per user (the General bucket, shared with the user's session and
+  keys); the per-IP class only backstops unauthenticated floods. It runs outside the per-user
+  limiter on this route (the reverse of the `private` group's order) because the per-user
+  limiter costs a credential lookup for a delegated bearer: an over-quota flood of junk
+  bearers is refused before any query, and one under the quota costs a single lookup (the
+  limiter stashes the miss for the auth middleware). Hosted assistants (claude.ai, ChatGPT) reach the
   endpoint from a small shared pool of egress addresses on behalf of all their users, so a
   per-IP number sized for one person would throttle unrelated users together.
 

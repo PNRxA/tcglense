@@ -5,7 +5,8 @@ use sea_orm::entity::prelude::*;
 /// Every token the approval leads to hangs off the grant (`oauth_tokens.grant_id`), so
 /// revoking the grant (`revoked_at`) kills every access and refresh token it issued in one
 /// stamp. `scope` is the OAuth spelling (`read` / `read write`); `resource` is the canonical
-/// protected-resource URL the tokens are audience-bound to. `last_used_at` is a throttled,
+/// protected-resource URL the tokens are audience-bound to; `redirect_host` is the
+/// `host[:port]` the approving code was delivered to. `last_used_at` is a throttled,
 /// best-effort record of the most recent access-token authentication.
 #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
 #[sea_orm(table_name = "oauth_grants")]
@@ -17,6 +18,8 @@ pub struct Model {
     pub client_id: i32,
     pub scope: String,
     pub resource: String,
+    /// `host[:port]` of the redirect URI the approving code was delivered to.
+    pub redirect_host: String,
     pub created_at: DateTimeUtc,
     pub last_used_at: Option<DateTimeUtc>,
     pub revoked_at: Option<DateTimeUtc>,

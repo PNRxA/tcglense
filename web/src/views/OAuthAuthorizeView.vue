@@ -46,16 +46,18 @@ const appName = computed(() => consent.value?.client.name ?? null)
 const kindLine = computed(() =>
   consent.value ? resourceKindConsentLine(consent.value.resource_kind) : '',
 )
+// What the app can see is granted either way, so it is shown once, above the choice; the
+// choice is only whether it may also change things (each level a lead + compact list).
 const descriptions = computed(() => accessDescriptions(consent.value?.resource_kind ?? 'mcp'))
 const choices = computed(
   () =>
     [
+      { value: 'read write', label: 'Allow changes', level: descriptions.value.write },
       {
-        value: 'read write',
-        label: 'Allow changes',
-        hint: `${descriptions.value.read} ${descriptions.value.write}`,
+        value: 'read',
+        label: 'Read-only',
+        level: { lead: 'It can view, but not change anything.', items: [] },
       },
-      { value: 'read', label: 'Read-only', hint: `${descriptions.value.read} No changes.` },
     ] as const,
 )
 </script>
@@ -94,6 +96,10 @@ const choices = computed(
           <p class="text-muted-foreground text-sm">
             This link can't be used to connect an app, and nothing was shared with it. Start the
             connection again from the app.
+          </p>
+          <p class="text-muted-foreground mt-2 text-sm" data-test="invalid-reconnect-hint">
+            If it keeps happening, remove the connection (or connector) in the app and add it again:
+            the app may be reusing an old registration this site no longer recognises.
           </p>
         </CardContent>
         <CardFooter>
@@ -167,8 +173,24 @@ const choices = computed(
             >.
           </p>
 
-          <fieldset v-if="wantsWrite" class="flex flex-col gap-2">
-            <legend class="mb-2 text-sm font-medium">What this app can do</legend>
+          <div data-test="access-read">
+            <p class="mb-2 text-sm font-medium">What this app can do</p>
+            <div class="text-muted-foreground flex items-start gap-2 text-sm">
+              <Check class="text-success mt-0.5 size-4 shrink-0" aria-hidden="true" />
+              <div class="min-w-0">
+                <p>{{ descriptions.read.lead }}</p>
+                <ul
+                  v-if="descriptions.read.items.length"
+                  class="mt-1 list-disc space-y-0.5 pl-4 text-xs"
+                >
+                  <li v-for="item in descriptions.read.items" :key="item">{{ item }}</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+
+          <fieldset v-if="wantsWrite" class="flex flex-col gap-2" data-test="access-write">
+            <legend class="mb-2 text-sm font-medium">Can it make changes?</legend>
             <label
               v-for="choice in choices"
               :key="choice.value"
@@ -184,17 +206,17 @@ const choices = computed(
               />
               <span class="min-w-0">
                 <span class="block text-sm font-medium">{{ choice.label }}</span>
-                <span class="text-muted-foreground block text-xs">{{ choice.hint }}</span>
+                <span class="text-muted-foreground block text-xs">{{ choice.level.lead }}</span>
+                <ul
+                  v-if="choice.level.items.length"
+                  class="text-muted-foreground mt-1 list-disc space-y-0.5 pl-4 text-xs"
+                >
+                  <li v-for="item in choice.level.items" :key="item">{{ item }}</li>
+                </ul>
               </span>
             </label>
           </fieldset>
-          <div v-else>
-            <p class="mb-2 text-sm font-medium">What this app can do</p>
-            <p class="text-muted-foreground flex items-start gap-2 text-sm">
-              <Check class="text-success mt-0.5 size-4 shrink-0" aria-hidden="true" />
-              <span>{{ descriptions.read }} No changes.</span>
-            </p>
-          </div>
+          <p v-else class="text-muted-foreground -mt-2 pl-6 text-sm">It can't change anything.</p>
 
           <p class="text-muted-foreground text-xs">
             You can disconnect it at any time from your

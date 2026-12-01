@@ -29,9 +29,14 @@ and add the one-line summary to `AGENTS.md`.
   branch on it, so the strings are a wire contract and every other error keeps the plain
   `{"error"}` body. A bad/expired/revoked key or token is **401**. Keep the per-user rate limiter aware of
   both delegated labels (`ratelimit/per_user.rs` resolves `tcgl_` and — when OAuth is on —
-  `tcgo_` → user, stashing the pre-resolution for the extractor) or delegated traffic
-  bypasses the quota; a user's session, keys and OAuth tokens share one bucket. Store only
-  the SHA-256 hash; the plaintext is shown **once**.
+  `tcgo_` → user, stashing the outcome for the consumer: the live pre-resolution, or an
+  `UnresolvedDelegated` marker for a definitive miss, so a junk delegated bearer costs one
+  lookup, not two — a lookup *error* stashes nothing) or delegated traffic bypasses the
+  quota; a user's session, keys and OAuth tokens share one bucket. Parsing the bearer and
+  consuming that stash is **one seam**, `auth/bearer.rs` (`bearer_token`,
+  `authenticate_delegated`), shared by the limiter, `resolve_principal` and the MCP
+  middleware — never re-implement either. Store only the SHA-256 hash; the plaintext is
+  shown **once**.
 - Rate limiting **fails open** (Redis outage, unresolvable IP); CAPTCHA fails
   **closed**. `TRUST_PROXY_HEADERS=true` only behind a proxy that overwrites
   `X-Forwarded-For` (else clients spoof their IP).
@@ -72,6 +77,17 @@ handlers `api/src/handlers/oauth/`, wire shapes in
   `SessionUser` and `MaybeUser` refuse it (**403**) — so a token can never manage API keys,
   approve a consent, list/revoke grants, touch alert channels or take a play seat. Any new
   `match` on `AuthMethod` must decide the `OAuth` arm deliberately.
+- **The consent wording covers everything the grant can do.** The consent page's text for
+  each resource kind (`web/src/lib/oauthConsent.ts` `OAUTH_ACCESS_DESCRIPTIONS`) is the
+  user's informed consent, so it must describe every power the token gets: for `mcp`, what
+  the five MCP tools can read and write; for `api`, **every `AuthUser` route** (read — the
+  account details including the email address, the collection / wish list / sealed
+  products, decks, the life counter, catalog search) and **every `WritableUser` route**
+  (write — including importing into or replacing the collection, creating and deleting
+  decks, changing the username and display settings, and making the collection, wish list
+  or decks public). So a new route on `AuthUser`/`WritableUser` (or a new MCP tool) means
+  revisiting that wording and its unit spec (`lib/__tests__/oauthConsent.spec.ts`); keep it
+  a short lead plus a compact list the card shows on a phone.
 - **Only hashes are stored.** Client ids, codes, access and refresh tokens are opaque
   256-bit values persisted as `secret::sha256_hex`; the plaintext leaves the server once
   (registration response / redirect / token response).
@@ -92,7 +108,10 @@ handlers `api/src/handlers/oauth/`, wire shapes in
   before the spend; the spend is an atomic conditional update of `consumed_at`; a spent
   code presented again revokes the grant its first exchange stamped in `grant_id`. Spent
   codes are kept 24 h past expiry for exactly that. Every code failure is the same
-  `invalid_grant`.
+  `invalid_grant`. The grant an exchange creates records `redirect_host` — the
+  `host[:port]` of the redirect URI that code was delivered to, which is what the
+  connected-apps list shows (never "the client's first registered URI": a client may
+  register several hosts, and the list must agree with what the consent page displayed).
 - **Refresh tokens rotate with reuse detection.** Every refresh spends the presented token
   atomically and issues a new pair in the same transaction; a spent token presented again
   within `REFRESH_REUSE_GRACE` (5 s) is a benign race (`invalid_grant`, grant kept), after
@@ -106,18 +125,29 @@ handlers `api/src/handlers/oauth/`, wire shapes in
   password reset all just stamp the grant. The revocation endpoint answers every
   well-formed request with the same empty `200` (unknown token, another client's, unknown
   client) — it must never become an oracle.
-- **Password reset revokes every grant.** `oauth::grants::revoke_all_for_user` runs in the
-  reset transaction beside the refresh-token and API-key sweeps, and also spends any code
-  still outstanding for the user. Account deletion is covered by the `ON DELETE CASCADE`
-  from `users` to `oauth_grants` / `oauth_codes` (and grants → tokens).
+- **Password reset revokes every grant — including one racing it.** `oauth::grants::revoke_all_for_user`
+  runs in the reset transaction beside the refresh-token and API-key sweeps, and also spends
+  any code still outstanding for the user. A code records the approving session's
+  `session_version` (from the `SessionUser` that approved it), and the exchange takes the
+  reset's per-user lock (`auth::refresh::lock_user_session_state`) before it claims the code
+  and re-checks that generation under it: an exchange that wins the lock creates a grant
+  the reset's later sweep sees and revokes; one that waits finds the code spent or its
+  generation moved on (`invalid_grant`) — so on Postgres's READ COMMITTED neither an
+  in-flight exchange nor a code minted between the approve's session check and the reset's
+  commit outlives the reset (`integration_pg::password_reset_and_code_exchange_are_serialized_on_pg`,
+  `oauth::tests::a_code_minted_before_a_password_reset_cannot_be_exchanged`). Account
+  deletion is covered by the `ON DELETE CASCADE` from `users` to `oauth_grants` /
+  `oauth_codes` (and grants → tokens).
 - **Rate limiting.** `/api/oauth/register` and `/api/oauth/token` have their own per-IP
   classes (`IpRoute::OAuthRegister` 30/min, `IpRoute::OAuthToken` 120/min — deliberately
   loose, see `tradeoffs.md`; `/api/oauth/revoke` shares the token endpoint's); the
   `SessionUser` routes live in the `private` group (per-user General + `no-store`).
-  Token- and revocation-endpoint responses — success or error — carry
-  `Cache-Control: no-store` and `Pragma: no-cache`; their errors are the RFC 6749 shape,
-  never the app's `{"error": message}` (the `OAuthForm` extractor maps a bad body to
-  `invalid_request`).
+  Every response the token and revocation **handlers** give — success or error — carries
+  `Cache-Control: no-store` and `Pragma: no-cache`, and their errors are the RFC 6749
+  shape, never the app's `{"error": message}` (the `OAuthForm` extractor maps a bad body
+  to `invalid_request`). Two answers come from outside the handlers and keep the app's
+  shape: the per-IP limiter's `429` (`{"error"}`, `Retry-After`, `no-store`, no `Pragma`)
+  and an internal failure's `500` — `api-contracts.md` documents both.
 - **`.well-known` routing in split deploys.** The discovery documents (the
   authorization-server metadata, `oauth-protected-resource/api`, and with `MCP_ENABLED` the
   bare and `/api/mcp` MCP forms) live at the origin root, so — exactly like `/sitemap.xml` — every split deploy must proxy
@@ -149,7 +179,10 @@ handlers `api/src/handlers/oauth/`, wire shapes in
   `safeInternalPath`'s length bound (`MAX_INTERNAL_PATH_LENGTH`, 8 KiB — the open-redirect
   rules are length-independent) is sized for it, and a longer path reaches login as
   `?redirect_dropped=1` (`loginRedirectQuery`), which the login page explains instead of
-  silently landing the user on `/`.
+  silently landing the user on `/`. Sign-up carries the same path through the emailed
+  completion link, so the server's bound (`MAX_INTERNAL_REDIRECT_LEN` in
+  `handlers/auth.rs`) is the same 8 KiB — keep the two equal, or a path the SPA kept is
+  silently dropped at registration.
 
 ## MCP server
 
@@ -171,8 +204,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
 - **Delegated credentials only.** Accepted: an OAuth access token whose grant is for the MCP
   resource (`oauth::resolve_access_token` / `PreresolvedOAuthToken::authenticate` with
   `OAuthAudience::Mcp`) and a `tcgl_` API key. A session JWT and an API-audience `tcgo_`
-  token are `401`. The middleware consumes the per-user limiter's stashed pre-resolution
-  (`PreresolvedApiKey` / `PreresolvedOAuthToken`) instead of a second lookup, and inserts an
+  token are `401`. The middleware consumes the per-user limiter's stash (`PreresolvedApiKey` /
+  `PreresolvedOAuthToken`, or the `UnresolvedDelegated` miss marker) through the shared
+  `auth::bearer::authenticate_delegated` seam instead of a second lookup, and inserts an
   `McpPrincipal { user, can_write, via }` that tools read from the request parts.
 - **Write scope lives in one seam.** `/api/mcp` is a single POST route, so scope cannot be
   the extractor. `mcp/server.rs`'s dispatch refuses every write tool (`is_write_tool`) for a
@@ -188,8 +222,11 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   universal search's card leg (`handlers::catalog::search_cards`), with each hit the query
   matched by name alone (every word in the card's name) swapped for the newest non-★
   printing of that name through the importers' own `resolve_newest_printing_by_name` (one
-  batched resolve per call) — a hit a set/number word picked keeps that printing, so "the
-  first result is the newest printing unless you named a set"; `list_printings` = the
+  batched resolve per call; no filter of its own beyond the importers' — see
+  `tradeoffs.md`) — a hit a set/number word picked keeps that printing, and a query word
+  that is **exactly a set code** pins that set even when it is also part of the name (the
+  name's printing there, by collector number if one is named, else the newest; one batched
+  fetch) — so "the first result is the newest printing unless you named a set"; `list_printings` = the
   `/prints` core (`handlers::catalog::other_printings`), `get_holdings` = the twins'
   batch-count cores (`owned_counts_map` / `wanted_counts_map`), `add_cards`/`remove_cards` =
   `handlers::shared::adjust_card_holding` — signed **deltas**, saturating at zero, never an
@@ -213,13 +250,27 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (`mcp::allowed_hosts` / `allowed_origins`: the public host + loopback; the public origin +
   any loopback origin; an absent `Origin` passes, a present untrusted one is `403`). So the
   reverse proxy must forward the public `Host`, and `PUBLIC_SITE_URL` must be the host
-  clients use.
-- **Both limiters apply.** Layering (outermost → innermost) is `no_store` → per-user →
-  per-IP → MCP auth → `rmcp`, as in `private`, all as `route_layer`s (a plain `layer` also
-  wraps the group's fallback, and the MCP auth would then answer every unmatched path in
-  the app with its 401): the per-user General bucket (300/min, shared
-  with the user's session, keys and REST tokens) and `IpRoute::Mcp` (600/min per IP, a
-  deliberately generous unauthenticated-flood backstop — hosted assistants share egress).
+  clients use (the profile shows that URL from `GET /api/config`'s `mcp_url`, never one
+  composed from the page's origin). There is **no CORS** for `/api/mcp` or the OAuth
+  endpoints, so browser-based clients calling them from a page are unsupported — the
+  loopback `Origin` allowance is for local tools, not browsers; don't describe it as
+  browser support (the MCP Inspector works in CLI mode or through its local proxy).
+- **Both limiters apply, per-IP first.** Layering (outermost → innermost) is `no_store` →
+  per-IP → per-user → MCP auth → `rmcp` — the per-IP backstop **outside** the per-user
+  limiter, unlike `private` (whose per-IP classes are the unauthenticated auth endpoints),
+  so a request over the per-IP quota is refused before the per-user limiter spends a
+  credential lookup on it (`security_tests::mcp::the_per_ip_backstop_runs_before_the_per_user_limiter`).
+  All are `route_layer`s (a plain `layer` also wraps the group's fallback, and the MCP auth
+  would then answer every unmatched path in the app with its 401). The limits: the per-user
+  General bucket (300/min, shared with the user's session, keys and REST tokens) and
+  `IpRoute::Mcp` (600/min per IP, a deliberately generous unauthenticated-flood backstop —
+  hosted assistants share egress).
+- **An unmatched path is the router's own 404, whatever is enabled.** `Router::merge` keeps
+  the fallback of the router merged **last**, so `build_router` merges an empty
+  `unmatched` group (per-IP limited, `no-store`) after every flag-gated group; without it
+  turning MCP (route layers only) or the mirror on would change every unknown path's 404
+  (`security_tests::mcp::unmatched_paths_stay_404_with_mcp_on`). Keep it last; `WEB_ROOT`'s
+  SPA fallback replaces it.
 
 ## Collection and wish list
 
@@ -274,7 +325,12 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   is atomic: one transaction whose **first statement is the write** (an `ON CONFLICT DO UPDATE`
   reading the row's own column, or an `UPDATE` for a pure removal), so the row is locked before
   it is read back. Never "read, add in Rust, write" here — that loses concurrent `+1`s on
-  Postgres. A new side effect of the card PUT lands in the core too.
+  Postgres (and fails under SQLite's write lock). Pinned on both backends:
+  `security_tests::holdings_adjust::concurrent_adjusts_are_atomic` runs over a file-backed
+  SQLite pool of several connections (the in-memory fixture's single connection would
+  serialise every transaction; a control test shows the pool catches the forbidden shape),
+  and `integration_pg::holdings_adjust_is_atomic_on_pg` in the Postgres CI job. A new side
+  effect of the card PUT lands in the core too.
 
 ## Sealed products and booster odds
 

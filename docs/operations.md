@@ -379,6 +379,15 @@ confirms, add or remove cards in their collection or wish list (tools and wire s
 - **Claude Code with OAuth:** the same without the header —
   `claude mcp add --transport http tcglense {PUBLIC_SITE_URL}/api/mcp` — then authenticate
   from `/mcp` inside Claude Code.
+- **Browser-based clients are not supported.** The API sends no CORS headers for `/api/mcp`
+  or the OAuth endpoints, so an MCP client running in a web page that calls them directly
+  from another origin is blocked by the browser (the loopback-`Origin` allowance below does
+  not change that). To debug with the **MCP Inspector**, use its CLI mode or its local proxy
+  (which call the endpoint server-side), not a direct browser connection.
+
+The profile page's "Connected apps" card shows the exact URL to use (`mcp_url` from
+`GET /api/config`, built from `PUBLIC_SITE_URL`) — use that one even if the site also answers
+on another hostname: hosted clients require it to match the resource metadata exactly.
 
 The endpoint validates `Host` and `Origin` against `PUBLIC_SITE_URL` (DNS-rebinding
 protection), so the reverse proxy must forward the **public `Host` header** (Caddy does by

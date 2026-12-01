@@ -51,4 +51,12 @@ alerts_email_enabled: boolean,
  * custom-connector instructions on the profile's "Connected apps" card; OAuth can be
  * on (`OAUTH_ENABLED`) with MCP off. The endpoint itself is the source of truth.
  */
-mcp_enabled: boolean, };
+mcp_enabled: boolean, 
+/**
+ * The MCP server URL to give an assistant — `{PUBLIC_SITE_URL}/api/mcp`, exactly the
+ * `resource` the MCP protected-resource metadata names (RFC 9728 requires the URL a
+ * client is configured with to match it) — or `null` when `mcp_enabled` is `false`.
+ * The SPA shows this rather than composing one from the origin it was loaded from,
+ * which differs when the site answers on more than one host.
+ */
+mcp_url: string | null, };

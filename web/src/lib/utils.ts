@@ -11,7 +11,9 @@ export function cn(...inputs: ClassValue[]) {
  * defence is the shape rules below (leading `/`, no `//`, no backslash, no control
  * characters), which hold at any length. Sized for the OAuth consent round-trip
  * (`/oauth/authorize?…`): an app's registered redirect URI alone may be 2000 bytes before
- * percent-encoding, plus its `state`, PKCE challenge, client id and resource.
+ * percent-encoding, plus its `state`, PKCE challenge, client id and resource. The server
+ * carries a sign-up's return path into the emailed completion link under the same bound
+ * (`MAX_INTERNAL_REDIRECT_LEN` in `api/src/handlers/auth.rs`) — keep the two equal.
  */
 export const MAX_INTERNAL_PATH_LENGTH = 8_192
 

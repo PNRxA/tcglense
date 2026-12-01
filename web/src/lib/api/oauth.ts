@@ -7,12 +7,14 @@ import type {
   OAuthGrantList,
 } from './generated'
 
-// ---------- OAuth authorization server (remote MCP clients) ----------
+// ---------- OAuth authorization server (MCP assistants and REST API apps) ----------
 //
-// The SPA side of the OAuth 2.1 server hosted MCP clients (Claude, ChatGPT, …) sign in
-// through. Every call here is session-only on the server (`SessionUser`) and goes through
-// the `useAuthed*` composables. The whole surface is behind `MCP_ENABLED`: with it off,
-// each endpoint answers 404 — callers treat that as "this site doesn't offer it".
+// The SPA side of the OAuth 2.1 server that hosted MCP clients (Claude, ChatGPT, …) and
+// REST API apps (the `tcglense login` command-line client) sign in through. Every call here
+// is session-only on the server (`SessionUser`) and goes through the `useAuthed*`
+// composables. The whole surface is on when OAuth is (`OAUTH_ENABLED`, which `MCP_ENABLED`
+// implies — `Config::oauth_enabled` on the server): with it off, each endpoint answers 404
+// — callers treat that as "this site doesn't offer it".
 //
 // The consent page relays the authorization request's raw query parameters verbatim; the
 // server validates them (and builds every redirect URL) — the client never normalises a

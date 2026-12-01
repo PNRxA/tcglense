@@ -49,7 +49,8 @@ pub const MCP_PATH: &str = "/api/mcp";
 /// or 20 search queries of 200 characters) is a few KiB.
 pub const MAX_REQUEST_BODY_BYTES: usize = 256 * 1024;
 
-/// Loopback host names always accepted in `Host` (local development, the MCP Inspector).
+/// Loopback host names always accepted in `Host` (local development, and tooling such as
+/// the MCP Inspector's CLI mode or its local proxy, which call the endpoint server-side).
 const LOOPBACK_HOSTS: [&str; 3] = ["localhost", "127.0.0.1", "::1"];
 
 /// The SDK service mounted at [`MCP_PATH`]. Built once per router; the per-request handler
@@ -99,8 +100,16 @@ pub fn allowed_hosts(config: &Config) -> Vec<String> {
 }
 
 /// `Origin` values accepted (a present, untrusted `Origin` is a 403; an absent one passes):
-/// the public site's exact origin, and any loopback origin on any port (the MCP Inspector's
-/// web UI runs on `http://localhost:<port>`).
+/// the public site's exact origin, and any loopback origin on any port — a local tool that
+/// forwards its page's `Origin` must not be refused here.
+///
+/// This is **not** browser support. The app has no CORS for this endpoint (the router's one
+/// `CorsLayer` allows only the Vite dev origin), so a web page calling `/api/mcp` — or the
+/// OAuth discovery, registration and token endpoints — directly from another origin is
+/// blocked by the browser whatever this list says. Browser-based MCP clients that call the
+/// endpoint from a page are unsupported; the MCP Inspector works in CLI mode or through its
+/// local proxy (which call server-side, with no `Origin`), and hosted clients (claude.ai,
+/// ChatGPT) and Claude Code call server-side or natively.
 pub fn allowed_origins(config: &Config) -> Vec<String> {
     let mut origins = Vec::new();
     if let Ok(url) = Url::parse(&config.public_site_url)

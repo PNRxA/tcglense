@@ -10,8 +10,16 @@
 //! `by_name_alone` rule, re-checked per card in Rust) is replaced by the newest non-foil-★
 //! printing of that exact name, through the bare-name rule the collection and deck
 //! importers share ([`resolve_newest_printing_by_name`]). A hit that needed a set or
-//! collector-number word keeps the printing that word picked. Bounded: one batched resolve
-//! and one batched fetch for the whole call, however many queries it carries.
+//! collector-number word keeps the printing that word picked.
+//!
+//! **A word that is exactly a set code pins that set**, even when it is also a substring of
+//! the card's name (`eld` is in "Shi*eld*breaker", `one` in "B*one*…"): the card leg can't
+//! tell those apart (every printing matches through the name, and its fold keeps an
+//! arbitrary one), so such a hit is resolved here to that name's printing in the named
+//! set(s) — the one with a named collector number when there is one, else the newest — and
+//! only a name with no printing in those sets falls back to the by-name rule above.
+//! Bounded: one batched resolve and at most two batched fetches for the whole call, however
+//! many queries it carries.
 
 use rmcp::model::Tool;
 use rmcp::schemars::JsonSchema;
@@ -19,13 +27,14 @@ use serde::{Deserialize, Serialize};
 
 use std::collections::{HashMap, HashSet};
 
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+use sea_orm::{ColumnTrait, EntityTrait, Order, QueryFilter, QueryOrder};
 
 use crate::collection_import::reconcile::resolve_newest_printing_by_name;
 use crate::entities::card;
 use crate::error::AppError;
 use crate::handlers::catalog::search_cards;
 use crate::handlers::shared::{CardResponse, set_name_map};
+use crate::scryfall::FOIL_STAR;
 
 use super::super::dto::CardSummary;
 use super::{ToolContext, ToolFailure, app_error_message, input_schema, read_only, resolve_game};
@@ -134,7 +143,11 @@ pub async fn run(
         hits.push((query, group.map(|group| group.data)));
     }
 
-    // Every name a query matched by name alone gets its newest printing — one batched
+    // A hit whose query named a set code is resolved within that set (see the module docs):
+    // one batched fetch of the candidate printings for the whole call.
+    let set_pinned = set_pinned_printings(ctx, &game, &hits, &set_names).await?;
+
+    // Every other name a query matched by name alone gets its newest printing — one batched
     // resolve for the whole call (at most 20 × 10 names).
     let unpinned: Vec<String> = hits
         .iter()
@@ -153,22 +166,29 @@ pub async fn run(
     let results = hits
         .into_iter()
         .map(|(query, cards)| match cards {
-            Ok(cards) => QueryResult {
-                cards: cards
-                    .into_iter()
-                    .map(|card| {
-                        let card = match newest.get(&card.name) {
-                            Some(newest) if matched_by_name_alone(&query, &card.name) => {
-                                newest.clone()
-                            }
-                            _ => card,
-                        };
-                        ctx.links.summary(&game, card)
-                    })
-                    .collect(),
-                query,
-                error: None,
-            },
+            Ok(cards) => {
+                let words = QueryWords::parse(&query, &set_names);
+                QueryResult {
+                    cards: cards
+                        .into_iter()
+                        .map(|card| {
+                            let card = match words.pick(&card, &set_pinned) {
+                                Pick::Keep => card,
+                                Pick::Printing(printing) => printing.clone(),
+                                Pick::NewestByName => match newest.get(&card.name) {
+                                    Some(newest) if matched_by_name_alone(&query, &card.name) => {
+                                        newest.clone()
+                                    }
+                                    _ => card,
+                                },
+                            };
+                            ctx.links.summary(&game, card)
+                        })
+                        .collect(),
+                    query,
+                    error: None,
+                }
+            }
             Err(error) => QueryResult {
                 query,
                 cards: Vec::new(),
@@ -177,6 +197,141 @@ pub async fn run(
         })
         .collect();
     Ok(SearchCardsOutput { results })
+}
+
+/// One query's words, split the way the card leg splits them (whitespace, ASCII case fold),
+/// with the ones that are exactly a set code in the catalog picked out.
+struct QueryWords {
+    /// Lower-cased words that are exactly a known set code.
+    set_codes: Vec<String>,
+    /// Every lower-cased word.
+    words: Vec<String>,
+}
+
+/// What [`QueryWords::pick`] decided for one hit.
+enum Pick<'a> {
+    /// The card leg's printing is the one the query named.
+    Keep,
+    /// The named set's printing of this name.
+    Printing(&'a CardResponse),
+    /// No set code in the query (or no printing of this name in the named sets): the
+    /// by-name rule decides.
+    NewestByName,
+}
+
+impl QueryWords {
+    fn parse(query: &str, set_names: &HashMap<String, String>) -> Self {
+        let words: Vec<String> = query
+            .split_whitespace()
+            .map(str::to_ascii_lowercase)
+            .collect();
+        let set_codes = words
+            .iter()
+            .filter(|word| set_names.contains_key(word.as_str()))
+            .cloned()
+            .collect();
+        Self { set_codes, words }
+    }
+
+    /// Words that are neither a set code nor part of `name`: collector-number candidates.
+    fn number_words(&self, name: &str) -> Vec<&str> {
+        let name = name.to_ascii_lowercase();
+        self.words
+            .iter()
+            .filter(|word| !self.set_codes.contains(word) && !name.contains(word.as_str()))
+            .map(String::as_str)
+            .collect()
+    }
+
+    /// Whether `printing` is in a named set and, when the query carries a collector
+    /// number, is that number.
+    fn names_printing(&self, printing: &CardResponse) -> bool {
+        let numbers = self.number_words(&printing.name);
+        self.set_codes
+            .contains(&printing.set_code.to_ascii_lowercase())
+            && (numbers.is_empty()
+                || numbers.contains(&printing.collector_number.to_ascii_lowercase().as_str()))
+    }
+
+    fn pick<'a>(
+        &self,
+        hit: &CardResponse,
+        candidates: &'a HashMap<String, Vec<CardResponse>>,
+    ) -> Pick<'a> {
+        if self.set_codes.is_empty() {
+            return Pick::NewestByName;
+        }
+        if self.names_printing(hit) {
+            return Pick::Keep;
+        }
+        // The candidates come newest first: the named number if there is one, else the
+        // newest printing in a named set.
+        let in_sets: Vec<&CardResponse> = candidates
+            .get(&hit.name)
+            .into_iter()
+            .flatten()
+            .filter(|printing| {
+                self.set_codes
+                    .contains(&printing.set_code.to_ascii_lowercase())
+            })
+            .collect();
+        match in_sets
+            .iter()
+            .find(|printing| self.names_printing(printing))
+            .or_else(|| in_sets.first())
+        {
+            Some(printing) => Pick::Printing(printing),
+            None => Pick::NewestByName,
+        }
+    }
+}
+
+/// Every printing of each hit's name in the set codes its query named (non-foil-★, newest
+/// first, as the importers' rule orders them), keyed by name — one batched fetch for the
+/// whole call. Empty when no query names a set code.
+async fn set_pinned_printings(
+    ctx: &ToolContext<'_>,
+    game: &str,
+    hits: &[(String, Result<Vec<CardResponse>, AppError>)],
+    set_names: &HashMap<String, String>,
+) -> Result<HashMap<String, Vec<CardResponse>>, AppError> {
+    let mut names = HashSet::new();
+    let mut codes = HashSet::new();
+    for (query, cards) in hits {
+        let Ok(cards) = cards else { continue };
+        let words = QueryWords::parse(query, set_names);
+        if words.set_codes.is_empty() {
+            continue;
+        }
+        for card in cards.iter().filter(|card| !words.names_printing(card)) {
+            names.insert(card.name.clone());
+            codes.extend(words.set_codes.iter().cloned());
+        }
+    }
+    if names.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows = card::Entity::find()
+        .filter(card::Column::Game.eq(game))
+        .filter(card::Column::Name.is_in(names))
+        .filter(card::Column::SetCode.is_in(codes))
+        .filter(card::Column::CollectorNumber.not_like(format!("%{FOIL_STAR}")))
+        .order_by_with_nulls(
+            card::Column::ReleasedAt,
+            Order::Desc,
+            sea_orm::sea_query::NullOrdering::Last,
+        )
+        .order_by_desc(card::Column::Id)
+        .all(&ctx.state.db)
+        .await?;
+    let mut by_name: HashMap<String, Vec<CardResponse>> = HashMap::new();
+    for row in rows {
+        by_name
+            .entry(row.name.clone())
+            .or_default()
+            .push(CardResponse::from(row));
+    }
+    Ok(by_name)
 }
 
 /// Whether every word of `query` is in `name` — the card leg's `by_name_alone` rule (the
@@ -216,7 +371,59 @@ async fn newest_printings(
 
 #[cfg(test)]
 mod tests {
-    use super::matched_by_name_alone;
+    use super::*;
+
+    fn printing(name: &str, set_code: &str, number: &str) -> CardResponse {
+        CardResponse::from(card::Model {
+            name: name.to_string(),
+            set_code: set_code.to_string(),
+            collector_number: number.to_string(),
+            ..crate::test_support::card_model(1)
+        })
+    }
+
+    fn sets() -> HashMap<String, String> {
+        [("eld", "Throne of Eldraine"), ("cmr", "Commander Legends")]
+            .into_iter()
+            .map(|(code, name)| (code.to_string(), name.to_string()))
+            .collect()
+    }
+
+    /// `eld` is both ELD's code and a substring of "Shieldbreaker": the set wins, so the
+    /// hit becomes the ELD printing (the named number when there is one, else the newest).
+    #[test]
+    fn a_set_code_word_pins_its_set_even_inside_the_name() {
+        const NAME: &str = "Embereth Shieldbreaker";
+        let candidates: HashMap<String, Vec<CardResponse>> = [(
+            NAME.to_string(),
+            vec![printing(NAME, "eld", "300"), printing(NAME, "eld", "122")],
+        )]
+        .into_iter()
+        .collect();
+        let hit = printing(NAME, "tst", "1");
+
+        let words = QueryWords::parse("embereth shieldbreaker ELD", &sets());
+        assert!(matches!(
+            words.pick(&hit, &candidates),
+            Pick::Printing(p) if p.set_code == "eld" && p.collector_number == "300"
+        ));
+        let words = QueryWords::parse("embereth shieldbreaker eld 122", &sets());
+        assert!(matches!(
+            words.pick(&hit, &candidates),
+            Pick::Printing(p) if p.collector_number == "122"
+        ));
+        // A hit already in the named set is kept; no set word is the by-name rule.
+        let words = QueryWords::parse("shieldbreaker eld", &sets());
+        assert!(matches!(
+            words.pick(&printing(NAME, "eld", "122"), &candidates),
+            Pick::Keep
+        ));
+        let words = QueryWords::parse("embereth shieldbreaker", &sets());
+        assert!(matches!(words.pick(&hit, &candidates), Pick::NewestByName));
+        // A set-code word the name has no printing in was a name word after all.
+        let words = QueryWords::parse("embereth shieldbreaker cmr", &sets());
+        assert!(matches!(words.pick(&hit, &candidates), Pick::NewestByName));
+    }
 
     #[test]
     fn a_word_outside_the_name_pins_the_printing() {

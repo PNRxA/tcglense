@@ -1130,11 +1130,15 @@ pub fn build_router(state: AppState) -> Router {
 
     // The remote MCP server (`MCP_ENABLED`, off by default — `crate::mcp`): one route, the
     // `rmcp` Streamable-HTTP service (stateless JSON; it answers GET/DELETE itself with 405).
-    // Layered like the `private` group — `no-store` outermost, then the per-user and per-IP
-    // limiters in `private`'s order (the per-user one resolves a delegated bearer and stashes
-    // it; `IpRoute::Mcp` is the unauthenticated-flood backstop) — and innermost the MCP auth
-    // middleware, so a missing/bad credential is a real 401 challenge before any JSON-RPC is
-    // parsed. `route_service`, not `.route(`: not a REST endpoint, so not in OpenAPI (see
+    // Layered outermost → innermost: `no-store`, then the per-IP limiter (`IpRoute::Mcp`, the
+    // unauthenticated-flood backstop — outside the per-user one on purpose, unlike
+    // `private`, so a flood of missing or junk bearers is metered per IP *before* it costs
+    // the per-user limiter's credential lookup), then the per-user limiter (resolves a
+    // delegated bearer and stashes the outcome — a live resolution or a miss marker — for
+    // the MCP auth), and innermost the MCP auth middleware, so a missing/bad credential is a
+    // real 401 challenge before any JSON-RPC is parsed. (`private` keeps the opposite order:
+    // its per-IP classes are the unauthenticated auth endpoints, which no client sends a
+    // delegated bearer to, so nothing there is looked up before that limiter runs.) `route_service`, not `.route(`: not a REST endpoint, so not in OpenAPI (see
     // `openapi.rs`'s description). `route_layer`, never `layer`: a `layer` also wraps the
     // group's fallback, which the merge keeps, so the auth middleware would answer every
     // unmatched path in the app with the MCP 401 challenge instead of a 404
@@ -1148,11 +1152,11 @@ pub fn build_router(state: AppState) -> Router {
             ))
             .route_layer(from_fn_with_state(
                 state.clone(),
-                crate::ratelimit::rate_limit,
+                crate::ratelimit::user_rate_limit,
             ))
             .route_layer(from_fn_with_state(
                 state.clone(),
-                crate::ratelimit::user_rate_limit,
+                crate::ratelimit::rate_limit,
             ))
             .route_layer(map_response(no_store_layer));
         app = app.merge(mcp);
@@ -1194,6 +1198,21 @@ pub fn build_router(state: AppState) -> Router {
             .layer(map_response(public_cache_layer));
         app = app.merge(mirror);
     }
+
+    // The answer to an unmatched path (when `WEB_ROOT` doesn't replace it below): axum's
+    // empty 404, per-IP limited and `no-store`, whichever optional groups are on. `merge`
+    // keeps the fallback of the router merged **last**, so without this the unmatched 404
+    // would silently change with the flags — the MCP group (route layers only) would
+    // contribute a bare one with no `Cache-Control`, the mirror its public-cache one. This
+    // empty group, merged after every other, pins it
+    // (`security_tests::mcp::unmatched_paths_stay_404_with_mcp_on`).
+    let unmatched = Router::new()
+        .layer(from_fn_with_state(
+            state.clone(),
+            crate::ratelimit::rate_limit,
+        ))
+        .layer(map_response(no_store_layer));
+    app = app.merge(unmatched);
 
     // Optional static-SPA fallback (see `Config::web_root`). When `WEB_ROOT` is set,
     // any request the `/api/...` routes above didn't match is served from that

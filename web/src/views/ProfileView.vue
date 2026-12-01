@@ -83,7 +83,7 @@ const usernameDialogOpen = ref(false)
       <ApiKeysManager />
     </div>
 
-    <!-- Renders nothing when the site has connecting apps (MCP) switched off. -->
+    <!-- Renders nothing when the site has OAuth (connecting apps) switched off. -->
     <div class="mt-6 empty:hidden">
       <ConnectedAppsManager />
     </div>

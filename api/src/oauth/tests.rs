@@ -12,7 +12,8 @@ use crate::{
     auth::{api_key::ApiKeyScope, secret::sha256_hex},
     entities::{
         oauth_client, oauth_code, oauth_grant, oauth_token,
-        prelude::{OauthClient, OauthCode, OauthGrant, OauthToken},
+        prelude::{OauthClient, OauthCode, OauthGrant, OauthToken, User},
+        user,
     },
     test_support::{insert_user, migrated_memory_db},
 };
@@ -44,9 +45,16 @@ async fn client(db: &DatabaseConnection) -> oauth_client::Model {
 }
 
 async fn grant(db: &DatabaseConnection, user_id: i32, client_id: i32) -> oauth_grant::Model {
-    grants::create(db, user_id, client_id, GrantedScope::ReadWrite, RESOURCE)
-        .await
-        .expect("grant")
+    grants::create(
+        db,
+        user_id,
+        client_id,
+        GrantedScope::ReadWrite,
+        RESOURCE,
+        "app.example",
+    )
+    .await
+    .expect("grant")
 }
 
 async fn token_row(db: &DatabaseConnection, plaintext: &str) -> oauth_token::Model {
@@ -133,9 +141,16 @@ async fn a_token_is_refused_at_the_other_audience_even_from_a_stashed_resolution
     let user_id = insert_user(&db, "audience@example.com").await;
     let c = client(&db).await;
     let mcp_grant = grant(&db, user_id, c.id).await;
-    let api_grant = grants::create(&db, user_id, c.id, GrantedScope::Read, API_RESOURCE)
-        .await
-        .expect("grant");
+    let api_grant = grants::create(
+        &db,
+        user_id,
+        c.id,
+        GrantedScope::Read,
+        API_RESOURCE,
+        "app.example",
+    )
+    .await
+    .expect("grant");
     let mcp = tokens::issue_pair(&db, &mcp_grant).await.expect("issue");
     let api = tokens::issue_pair(&db, &api_grant).await.expect("issue");
 
@@ -180,6 +195,7 @@ async fn a_token_is_refused_at_the_other_audience_even_from_a_stashed_resolution
         c.id,
         GrantedScope::Read,
         "https://tcglense.example/elsewhere",
+        "app.example",
     )
     .await
     .expect("grant");
@@ -359,7 +375,7 @@ async fn password_reset_sweep_revokes_grants_and_spends_pending_codes() {
     let issued = tokens::issue_pair(&db, &g).await.expect("issue");
     let other_issued = tokens::issue_pair(&db, &theirs).await.expect("issue");
     let request = validated(&c);
-    let pending = codes::issue(&db, victim, &request, GrantedScope::Read)
+    let pending = codes::issue(&db, victim, 0, &request, GrantedScope::Read)
         .await
         .expect("code");
 
@@ -388,19 +404,79 @@ async fn password_reset_sweep_revokes_grants_and_spends_pending_codes() {
     assert!(codes::exchange(&db, &c, exchange).await.is_err());
 }
 
+/// A code minted at a session generation a password reset has since moved on — the
+/// approval raced the reset (the `SessionUser` check passed, the reset's sweep committed,
+/// then the code was inserted) — is refused at the exchange, and no grant is created.
+#[tokio::test]
+async fn a_code_minted_before_a_password_reset_cannot_be_exchanged() {
+    let db = migrated_memory_db().await;
+    let user_id = insert_user(&db, "raced@example.com").await;
+    let c = client(&db).await;
+    let request = validated(&c);
+    let code = codes::issue(&db, user_id, 0, &request, GrantedScope::ReadWrite)
+        .await
+        .expect("code");
+    // The reset's generation bump (its sweep ran before the code existed, so the code is
+    // still unspent).
+    User::update_many()
+        .col_expr(user::Column::SessionVersion, Expr::value(1i64))
+        .filter(user::Column::Id.eq(user_id))
+        .exec(&db)
+        .await
+        .expect("bump");
+
+    let exchange = CodeExchange {
+        code: &code,
+        redirect_uri: "https://app.example/cb",
+        code_verifier: VERIFIER,
+        resource: None,
+    };
+    match codes::exchange(&db, &c, exchange).await {
+        Err(OAuthFailure::OAuth(err)) => assert_eq!(err.code, OAuthErrorCode::InvalidGrant),
+        other => panic!("expected invalid_grant, got {:?}", other.map(|_| ())),
+    }
+    assert_eq!(OauthGrant::find().count(&db).await.expect("count"), 0);
+
+    // A code minted at the current generation still exchanges, and the grant records the
+    // host the code was delivered to.
+    let fresh = codes::issue(&db, user_id, 1, &request, GrantedScope::ReadWrite)
+        .await
+        .expect("code");
+    let exchange = CodeExchange {
+        code: &fresh,
+        ..exchange
+    };
+    assert!(codes::exchange(&db, &c, exchange).await.is_ok());
+    let grant = OauthGrant::find()
+        .one(&db)
+        .await
+        .expect("query")
+        .expect("grant");
+    assert_eq!(grant.redirect_host, "app.example");
+}
+
 #[tokio::test]
 async fn prunes_reap_dead_rows_and_keep_live_ones() {
     let db = migrated_memory_db().await;
     let user_id = insert_user(&db, "prune@example.com").await;
     let now = Utc::now();
 
-    // A client with a live grant survives; a never-used one registered two days ago goes;
-    // a never-used one registered just now stays (it may be mid-authorization).
+    // A client with a live grant survives; a never-used one registered 31 days ago goes;
+    // one registered two days ago stays (a client may reuse its saved registration on a
+    // later attempt), and so does a grantless old one used recently.
     let kept = client(&db).await;
     let stale = client(&db).await;
     let fresh = client(&db).await;
+    let recent = client(&db).await;
     let mut active: oauth_client::ActiveModel = stale.clone().into();
+    active.created_at = Set(now - Duration::days(31));
+    active.update(&db).await.expect("backdate client");
+    let mut active: oauth_client::ActiveModel = fresh.clone().into();
     active.created_at = Set(now - Duration::days(2));
+    active.update(&db).await.expect("backdate client");
+    let mut active: oauth_client::ActiveModel = recent.clone().into();
+    active.created_at = Set(now - Duration::days(90));
+    active.last_used_at = Set(Some(now - Duration::days(2)));
     active.update(&db).await.expect("backdate client");
     let mut active: oauth_client::ActiveModel = kept.clone().into();
     active.created_at = Set(now - Duration::days(90));
@@ -436,10 +512,10 @@ async fn prunes_reap_dead_rows_and_keep_live_ones() {
 
     // A code that expired two days ago goes; a just-issued one stays.
     let request = validated(&kept);
-    codes::issue(&db, user_id, &request, GrantedScope::Read)
+    codes::issue(&db, user_id, 0, &request, GrantedScope::Read)
         .await
         .expect("code");
-    let old = codes::issue(&db, user_id, &request, GrantedScope::Read)
+    let old = codes::issue(&db, user_id, 0, &request, GrantedScope::Read)
         .await
         .expect("code");
     OauthCode::update_many()
@@ -476,6 +552,7 @@ async fn prunes_reap_dead_rows_and_keep_live_ones() {
         .collect();
     assert!(remaining_clients.contains(&kept.id));
     assert!(remaining_clients.contains(&fresh.id));
+    assert!(remaining_clients.contains(&recent.id));
     assert!(!remaining_clients.contains(&stale.id));
     assert_eq!(OauthCode::find().count(&db).await.expect("count"), 1);
     assert!(

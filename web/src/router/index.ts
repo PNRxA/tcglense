@@ -493,7 +493,7 @@ const router = createRouter({
       component: () => import('@/views/CliLoginView.vue'),
       meta: { requiresAuth: true },
     },
-    // OAuth consent for remote MCP clients (Claude, ChatGPT, …): the authorization
+    // OAuth consent for MCP assistants (Claude, ChatGPT, …) and REST API apps: the authorization
     // server's `authorization_endpoint`. requiresAuth bounces a signed-out user through
     // login and back with the full authorization query (see `loginRedirectQuery`).
     {

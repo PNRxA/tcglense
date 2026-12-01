@@ -61,22 +61,64 @@ export function requestsWrite(scopes: readonly string[]): boolean {
 /** What the user grants: the full `read write` request, or a downgrade to `read`. */
 export type OAuthAccessChoice = 'read write' | 'read'
 
+/**
+ * One access level in plain language: a short lead sentence, and — when the level reaches
+ * more than one line can honestly say — a compact list of what it covers.
+ */
+export type OAuthAccessLevel = { readonly lead: string; readonly items: readonly string[] }
+
 /** What each access level means, in plain language. */
-export type OAuthAccessDescriptions = { readonly read: string; readonly write: string }
+export type OAuthAccessDescriptions = {
+  readonly read: OAuthAccessLevel
+  readonly write: OAuthAccessLevel
+}
 
 /**
- * Plain-language description of each access level, per resource kind. An assistant (MCP)
- * sees only the MCP server's tools — the collection, wish list and catalog; an API app
- * reaches every REST route an API key does, decks included, so it is described wider.
+ * Plain-language description of each access level, per resource kind. **This is the user's
+ * informed consent, so it must cover everything the grant can do** (docs/invariants.md §
+ * OAuth authorization server):
+ *
+ * - `mcp`: the MCP server's five tools — `search_cards` / `list_printings` (catalog),
+ *   `get_holdings` (counts in the collection and wish list) and `add_cards` / `remove_cards`
+ *   (card counts in the collection or wish list). Nothing else.
+ * - `api`: an API-audience token has API-key semantics wholesale — every `AuthUser` route
+ *   (read) and, with write, every `WritableUser` route in `api/src/router.rs`. The lists
+ *   below group those routes: account (`/api/auth/me` returns the email; username,
+ *   currency and accent), collection / wish list / sealed products (incl. analytics, exports,
+ *   imports — replace mode included — and the visibility toggles that make them public),
+ *   decks, folders and deck analysis (incl. copying precons and public decks, adding a deck
+ *   to the collection, deck visibility), the life counter, and catalog search / photo scan.
+ *   A new delegated-credential route means revisiting these lists.
  */
 export const OAUTH_ACCESS_DESCRIPTIONS = {
   mcp: {
-    read: 'View your collection and wish list, and search the card catalog.',
-    write: 'Add and remove cards in your collection and wish list.',
+    read: {
+      lead: 'View your collection and wish list, and search the card catalog.',
+      items: [],
+    },
+    write: { lead: 'Add and remove cards in your collection and wish list.', items: [] },
   },
   api: {
-    read: 'View your collection, wish list and decks, and search the card catalog.',
-    write: 'Add, change and remove cards in your collection, wish list and decks.',
+    read: {
+      lead: 'View everything in your account and search the card catalog:',
+      items: [
+        'Your email address, username and display settings',
+        'Your collection, wish list and sealed products, with value history and sharing settings',
+        'Your decks and deck folders, with their analysis',
+        'Your life-counter games',
+      ],
+    },
+    write: {
+      lead: 'Make changes to your account, including:',
+      items: [
+        'Add, change and remove cards and sealed products in your collection and wish list',
+        'Import into your collection, or replace it entirely',
+        'Create, edit, copy and delete decks and deck folders',
+        'Change your username and display settings',
+        'Make your collection, wish list or decks public',
+        'Record and delete life-counter games',
+      ],
+    },
   },
 } as const satisfies Record<OAuthResourceKind, OAuthAccessDescriptions>
 

@@ -272,7 +272,13 @@ With `OAUTH_ENABLED=true` the API also serves an OAuth 2.1 authorization server,
 such as the command-line client can sign in with a scoped, revocable token for the REST
 API; `MCP_ENABLED=true` implies it and adds the resource hosted MCP clients (claude.ai,
 ChatGPT, Claude Code) use — see
-[`api-contracts.md`](./api-contracts.md#oauth-authorization-server). Its
+[`api-contracts.md`](./api-contracts.md#oauth-authorization-server). Both are off by
+default. The reference compose stacks (`deploy/docker-compose.{do,prod,homelab}.yml`) list
+the API's environment explicitly and pass both flags through from your `.env` (default
+`false`), as does the App Platform spec (`.do/app.yaml`, as `RUN_TIME` values); with a
+compose file of your own, add them to the api service's `environment:` yourself — a value
+only in `.env` is used for interpolation and never reaches the container. Confirm with
+`GET /api/config` (`mcp_enabled`, `mcp_url`). Its
 discovery documents live at the **origin root**, so a split deploy must route them to the
 API exactly like `/sitemap.xml`: `/.well-known/oauth-authorization-server*`,
 `/.well-known/oauth-protected-resource*` and `/.well-known/openid-configuration*` (the last

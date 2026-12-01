@@ -68,6 +68,11 @@ services:
       # stack stays closed until the operator deliberately sets this to true.
       SIGNUPS_ENABLED: ${SIGNUPS_ENABLED:-false}
       SIGNUPS_DISABLED_MESSAGE: ${SIGNUPS_DISABLED_MESSAGE:-New registrations are not open yet.}
+      # OAuth 2.1 sign-in for apps (the command-line client) and the remote MCP endpoint for
+      # AI assistants — both off by default; MCP_ENABLED implies OAUTH_ENABLED. Set them in
+      # .env and recreate the container (see docs/self-hosting.md § OAuth and remote MCP).
+      OAUTH_ENABLED: ${OAUTH_ENABLED:-false}
+      MCP_ENABLED: ${MCP_ENABLED:-false}
       # Production signups must prove mailbox ownership. Configure ONE provider —
       # Resend or the Cloudflare Email Service pair — instead of falling back to the
       # local-development token bypass; the API refuses to open signups without one.

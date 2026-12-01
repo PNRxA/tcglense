@@ -70,6 +70,7 @@ beforeEach(() => {
     signups_disabled_message: null,
     alerts_email_enabled: false,
     mcp_enabled: false,
+    mcp_url: null,
   })
   mocks.register.mockReset()
 })

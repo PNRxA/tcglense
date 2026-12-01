@@ -75,7 +75,10 @@ pub(super) enum IpRoute {
     OAuthToken,
     /// The remote MCP endpoint (`/api/mcp`, `MCP_ENABLED`). Every real call is
     /// authenticated and rides the per-user General bucket too; this is only the backstop
-    /// against unauthenticated floods (each one costs a bearer lookup before its 401).
+    /// against unauthenticated floods. It runs **outside** the per-user limiter on this
+    /// route, so an over-quota request is a 429 before any credential lookup; one under the
+    /// quota with a junk delegated bearer costs a single lookup (the limiter's miss is
+    /// stashed for the MCP auth) before its 401.
     /// Deliberately generous: hosted assistants (claude.ai, ChatGPT) reach the endpoint from a
     /// small shared pool of egress addresses on behalf of *all* their users, so a per-IP number
     /// sized for one person would throttle unrelated users together.

@@ -14,24 +14,25 @@
 //! [`McpPrincipal::from_parts`] reads it back there.
 //!
 //! The per-user rate limiter runs first (layered outside this middleware) and has already
-//! resolved a delegated credential to its user — without stamping `last_used_at` — and
-//! stashed the resolution in the extensions; this middleware consumes it instead of a
-//! second DB round-trip (the same pattern as `auth::extractor::resolve_principal`).
+//! resolved a delegated credential — to its user, without stamping `last_used_at`, or to a
+//! miss — and stashed the outcome in the extensions; this middleware consumes it through
+//! the same seam as `auth::extractor::resolve_principal` (`auth::bearer`) instead of a
+//! second DB round-trip.
 
 use axum::{
     Json,
     extract::{Request, State},
-    http::{HeaderValue, StatusCode, header},
+    http::{Extensions, HeaderValue, StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Response},
 };
 use serde_json::json;
 
-use crate::auth::api_key::{self, KEY_PLAINTEXT_PREFIX, PreresolvedApiKey};
+use crate::auth::bearer::{DelegatedCredential, authenticate_delegated, bearer_token};
 use crate::config::Config;
 use crate::entities::user;
 use crate::error::AppError;
-use crate::oauth::{self, OAuthAudience, PreresolvedOAuthToken};
+use crate::oauth::OAuthAudience;
 use crate::state::AppState;
 
 /// The scopes the MCP resource advertises (and a client should ask for).
@@ -103,67 +104,33 @@ fn unauthorized(config: &Config, invalid_token: bool) -> Response {
     response
 }
 
-/// The presented bearer credential, owned (so no `&Request` is held across an await).
-/// `None` when there is no `Authorization: Bearer <non-empty>` header at all.
-fn bearer(request: &Request) -> Option<String> {
-    let value = request
-        .headers()
-        .get(header::AUTHORIZATION)?
-        .to_str()
-        .ok()?;
-    value
-        .strip_prefix("Bearer ")
-        .map(str::trim)
-        .filter(|t| !t.is_empty())
-        .map(str::to_owned)
-}
-
-/// Resolve a presented credential to an [`McpPrincipal`], reusing the per-user limiter's
-/// stashed pre-resolution when it was made for this exact credential. Every rejection is
-/// `AppError::Unauthorized`; a DB failure propagates as itself.
+/// Resolve a presented credential to an [`McpPrincipal`] through the shared delegated
+/// seam at [`OAuthAudience::Mcp`] — which consumes the per-user limiter's stash for this
+/// exact credential (a live resolution, or the marker of a miss) instead of a second
+/// lookup. Every rejection is `AppError::Unauthorized`; a DB failure propagates as itself.
 async fn authenticate(
     state: &AppState,
+    extensions: &Extensions,
     token: &str,
-    stashed_key: Option<PreresolvedApiKey>,
-    stashed_token: Option<PreresolvedOAuthToken>,
 ) -> Result<McpPrincipal, AppError> {
-    if token.starts_with(KEY_PLAINTEXT_PREFIX) {
-        let resolved = match stashed_key {
-            Some(pre) if pre.matches(token) => {
-                // Consuming the resolution is the authentication: stamp here, never in the
-                // limiter (whose resolve also runs for requests it then 429s).
-                pre.touch(&state.db).await;
-                pre.resolved
-            }
-            _ => api_key::resolve(&state.db, token).await?,
-        };
-        return Ok(McpPrincipal {
-            user: resolved.user,
-            can_write: resolved.scope.permits_write(),
-            via: CredentialKind::ApiKey,
-        });
+    match authenticate_delegated(state, extensions, token, OAuthAudience::Mcp).await {
+        Some(delegated) => Ok(match delegated? {
+            DelegatedCredential::ApiKey(resolved) => McpPrincipal {
+                user: resolved.user,
+                can_write: resolved.scope.permits_write(),
+                via: CredentialKind::ApiKey,
+            },
+            DelegatedCredential::OAuth(resolved) => McpPrincipal {
+                user: resolved.user,
+                can_write: resolved.scope.permits_write(),
+                via: CredentialKind::OAuth,
+            },
+        }),
+        // A session JWT (or anything else): this endpoint takes delegated credentials only.
+        None => Err(AppError::Unauthorized(
+            "the MCP endpoint accepts an OAuth access token or an API key".to_string(),
+        )),
     }
-
-    if token.starts_with(oauth::ACCESS_TOKEN_PREFIX) && state.config.oauth_enabled() {
-        // `authenticate` is the audience check (and the last-used stamp): a token approved
-        // for the REST API resource is the same generic 401 as an unknown one.
-        let resolved = match stashed_token {
-            Some(pre) if pre.matches(token) => {
-                pre.authenticate(&state.db, OAuthAudience::Mcp).await?
-            }
-            _ => oauth::resolve_access_token(&state.db, token, OAuthAudience::Mcp).await?,
-        };
-        return Ok(McpPrincipal {
-            user: resolved.user,
-            can_write: resolved.scope.permits_write(),
-            via: CredentialKind::OAuth,
-        });
-    }
-
-    // A session JWT (or anything else): this endpoint takes delegated credentials only.
-    Err(AppError::Unauthorized(
-        "the MCP endpoint accepts an OAuth access token or an API key".to_string(),
-    ))
 }
 
 /// Axum middleware: authenticate the request or answer the `401` challenge. Runs before the
@@ -173,12 +140,11 @@ pub async fn require_mcp_credential(
     mut request: Request,
     next: Next,
 ) -> Response {
-    let Some(token) = bearer(&request) else {
+    // Owned, so no borrow of the headers is held across the await below.
+    let Some(token) = bearer_token(request.headers()).map(str::to_owned) else {
         return unauthorized(&state.config, false);
     };
-    let stashed_key = request.extensions_mut().remove::<PreresolvedApiKey>();
-    let stashed_token = request.extensions_mut().remove::<PreresolvedOAuthToken>();
-    match authenticate(&state, &token, stashed_key, stashed_token).await {
+    match authenticate(&state, request.extensions(), &token).await {
         Ok(principal) => {
             request.extensions_mut().insert(principal);
             next.run(request).await

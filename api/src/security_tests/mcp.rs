@@ -189,18 +189,25 @@ fn www_authenticate(headers: &HeaderMap) -> &str {
 /// The MCP group's middleware covers `/api/mcp` only: an unmatched path elsewhere is still
 /// the router's plain 404, never the MCP 401 challenge (a `Router::layer` on the group would
 /// also wrap the fallback, and its auth middleware would then answer every unknown path).
+/// And the 404 is the same whichever optional groups are merged: the router's own
+/// `no-store` fallback answers it, never a flag-gated group's (axum keeps the fallback of
+/// the router merged last, so without that the MCP group's unlayered one would win).
 #[tokio::test]
 async fn unmatched_paths_stay_404_with_mcp_on() {
-    let app = mcp_app().await;
-    for path in [
-        "/api/does-not-exist",
-        "/nope",
-        "/.well-known/openid-configuration",
-        "/.well-known/oauth-authorization-server/api/mcp",
-    ] {
-        let (status, headers, _) = send(&app, get(path)).await;
-        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
-        assert!(headers.get("www-authenticate").is_none(), "{path}");
+    for (oauth, mcp) in [(false, false), (true, false), (false, true)] {
+        let app = test_app_with_oauth_flags(oauth, mcp).await;
+        for path in [
+            "/api/does-not-exist",
+            "/nope",
+            "/.well-known/openid-configuration",
+            "/.well-known/oauth-authorization-server/api/mcp",
+        ] {
+            let (status, headers, _) = send(&app, get(path)).await;
+            let flags = format!("oauth={oauth} mcp={mcp} {path}");
+            assert_eq!(status, StatusCode::NOT_FOUND, "{flags}");
+            assert!(headers.get("www-authenticate").is_none(), "{flags}");
+            assert_eq!(cache_control(&headers), Some("no-store"), "{flags}");
+        }
     }
 }
 
@@ -507,7 +514,10 @@ async fn foreign_origins_and_hosts_are_refused() {
     let request = mcp_request(Some(&key), &list, &[("origin", "https://evil.example")]);
     assert_eq!(status_of(&app, request).await, StatusCode::FORBIDDEN);
 
-    // No Origin, the site's own origin and a loopback origin (the MCP Inspector) pass.
+    // No Origin, the site's own origin and a loopback origin pass the Origin check. (A
+    // loopback origin passing here is not browser support — there is no CORS for this
+    // endpoint, so a page on another origin is still blocked by the browser; see
+    // `mcp::allowed_origins`.)
     for origin in [
         None,
         Some("https://sitemap.test"),
@@ -905,6 +915,51 @@ async fn unauthenticated_floods_hit_the_per_ip_backstop() {
     // Another address is unaffected.
     let request = mcp_request(None, &list, &[("x-forwarded-for", "203.0.113.51")]);
     assert_eq!(status_of(&app, request).await, StatusCode::UNAUTHORIZED);
+}
+
+/// On `/api/mcp` the per-IP backstop runs **outside** the per-user limiter: a request the
+/// IP limiter refuses never reaches the per-user one, so it neither costs that limiter's
+/// credential lookup nor draws from the user's bucket. With the opposite order the 300
+/// keyed requests from the exhausted address below would drain the user's General bucket
+/// (burst 300), and the same key would then be limited from a fresh address too.
+#[tokio::test]
+async fn the_per_ip_backstop_runs_before_the_per_user_limiter() {
+    let app = mcp_app().await;
+    let (_, key) = user_with_key(&app, "mcp-order@example.com", "read").await;
+    let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
+    let from = |ip: &'static str, token: Option<&str>| {
+        mcp_request(
+            token,
+            &list,
+            &[("x-forwarded-for", ip), ("mcp-protocol-version", LEGACY)],
+        )
+    };
+
+    // Exhaust one address's `Mcp` class with credential-less requests.
+    let mut sent = 0;
+    while status_of(&app, from("203.0.113.60", None)).await != StatusCode::TOO_MANY_REQUESTS {
+        sent += 1;
+        assert!(sent < 900, "the per-IP class never limited the flood");
+    }
+    // A burst of keyed requests from it is refused there — and by the IP limiter, before
+    // the per-user one (a refilled IP cell may let the odd one through).
+    let mut limited = 0;
+    for _ in 0..300 {
+        if status_of(&app, from("203.0.113.60", Some(&key))).await == StatusCode::TOO_MANY_REQUESTS
+        {
+            limited += 1;
+        }
+    }
+    assert!(limited >= 250, "only {limited} of 300 were IP-limited");
+    // The user's bucket is untouched: the same key from another address goes straight through.
+    for i in 0..50 {
+        assert_eq!(
+            status_of(&app, from("203.0.113.61", Some(&key))).await,
+            StatusCode::OK,
+            "request {i} from a fresh address was limited — the IP-limited burst drew from \
+             the user's bucket"
+        );
+    }
 }
 
 #[tokio::test]

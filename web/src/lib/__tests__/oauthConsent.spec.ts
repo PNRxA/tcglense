@@ -113,12 +113,47 @@ describe('resource-kind wording', () => {
     expect(resourceKindLabel('api')).toBe('API app')
   })
 
-  it('describes access by what each resource reaches', () => {
-    // The MCP server's tools cover the collection, wish list and catalog only.
-    expect(accessDescriptions('mcp').read).not.toContain('decks')
-    expect(accessDescriptions('mcp').write).not.toContain('decks')
-    // An API app reaches every route an API key does, decks included.
-    expect(accessDescriptions('api').read).toContain('decks')
-    expect(accessDescriptions('api').write).toContain('decks')
+  const levelText = (level: { lead: string; items: readonly string[] }) =>
+    [level.lead, ...level.items].join(' ')
+
+  it('describes an assistant (MCP) by its five tools: collection, wish list and catalog', () => {
+    const mcp = accessDescriptions('mcp')
+    expect(mcp.read.lead).toBe('View your collection and wish list, and search the card catalog.')
+    expect(mcp.write.lead).toBe('Add and remove cards in your collection and wish list.')
+    expect(mcp.read.items).toEqual([])
+    expect(mcp.write.items).toEqual([])
+    expect(levelText(mcp.read)).not.toContain('decks')
+    expect(levelText(mcp.write)).not.toContain('decks')
+  })
+
+  it('describes an API app by every power an API key has (AuthUser / WritableUser)', () => {
+    const api = accessDescriptions('api')
+    const read = levelText(api.read)
+    // GET /api/auth/me returns the email; collection, wish list, sealed, decks, life counter.
+    for (const covered of [
+      'email address',
+      'username and display settings',
+      'collection, wish list and sealed products',
+      'sharing settings',
+      'decks and deck folders',
+      'life-counter games',
+      'search the card catalog',
+    ]) {
+      expect(read).toContain(covered)
+    }
+    const write = levelText(api.write)
+    for (const covered of [
+      'cards and sealed products in your collection and wish list',
+      'replace it entirely',
+      'Create, edit, copy and delete decks',
+      'Change your username and display settings',
+      'Make your collection, wish list or decks public',
+      'life-counter games',
+    ]) {
+      expect(write).toContain(covered)
+    }
+    // Short enough for the consent card on a phone.
+    expect(api.read.items.length).toBeLessThanOrEqual(5)
+    expect(api.write.items.length).toBeLessThanOrEqual(6)
   })
 })

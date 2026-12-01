@@ -7,10 +7,14 @@ the on-demand detail** — read it when you're adding or changing an endpoint, w
 client call, or need the exact wire shape, status codes, params, or ordering of a route.
 
 Base URL `http://localhost:8080`, all routes under `/api`. Every response — success or
-error — is JSON. Errors are always `{ "error": string }` — except the OAuth
-authorization server's registration and token endpoints, which speak the RFC
-`{ "error": code, "error_description": string }` shape (see
-[OAuth authorization server](#oauth-authorization-server)). A malformed JSON body is `400`,
+error — is JSON. Errors are always `{ "error": string }`, with two exceptions: the OAuth
+authorization server's registration, token and revocation endpoints answer their own
+errors in the RFC `{ "error": code, "error_description": string }` shape (see
+[OAuth authorization server](#oauth-authorization-server) — a `429` from their rate
+limiter and an internal `500` are still `{ "error": string }`), and a delegated
+credential's `403` refusal adds a stable `code` beside `error` (`read_only_credential` /
+`session_required` — see [machine-readable refusals](#public-api--api-keys-issue-284)).
+A malformed JSON body is `400`,
 a missing/wrong `Content-Type` is `415`, and a schema/validation failure is `422` (the
 `JsonBody` extractor maps each kind to its correct status; the client message is fixed and
 the parser detail is logged only).
@@ -82,7 +86,7 @@ email bypass is active.
 | `POST /api/auth/cli/token` | `{ code, code_verifier }` | `200 { access_token, user }` + refresh cookie — exchanges the one-time code + its PKCE verifier for a session, identical to `login` (so the CLI holds a refreshable session) | unauthenticated (the code + verifier **are** the credential) · `401 "invalid or expired code"` for an unknown/expired/already-spent code or a verifier that doesn't match the challenge (generic — no oracle); a wrong verifier does **not** burn the code · a password reset landing after the code was minted invalidates it (session-generation check) |
 | `GET /api/health` | — | `200 { status: "ok" }` (including maintenance mode) | — |
 | `GET /api/ready` | — | `200 { status: "ready" }` after a database round-trip | `503 { status: "unavailable" }` without internal details when storage is unavailable · `503 { status: "maintenance" }` when `MAINTENANCE_MODE=true` **or** while the boot migrations are still running (the listener binds first so `/api/health` stays 200; the site presents as maintenance until the schema is ready) |
-| `GET /api/config` | — | `200 { maintenance_mode: bool, turnstile_site_key: string \| null, signups_enabled: bool, signups_disabled_message: string \| null, alerts_email_enabled: bool, mcp_enabled: bool }` — public runtime config the SPA reads on boot and before rendering the auth forms; remains available during maintenance so a cached SPA can switch to its maintenance screen (`maintenance_mode` is `true` when `MAINTENANCE_MODE=true` **or** while the boot migrations are still running); `signups_disabled_message` is non-null only when `signups_enabled` is `false`; `alerts_email_enabled` is `ALERTS_EMAIL_ENABLED` **and** an email provider configured (shows/hides the email-alert toggle; `/api/alerts/channels`' `email_available` is the source of truth); `mcp_enabled` mirrors `MCP_ENABLED` (shows/hides the MCP URL + connector instructions on the profile's "Connected apps" card — `OAUTH_ENABLED` alone leaves it `false`); `no-store` | — |
+| `GET /api/config` | — | `200 { maintenance_mode: bool, turnstile_site_key: string \| null, signups_enabled: bool, signups_disabled_message: string \| null, alerts_email_enabled: bool, mcp_enabled: bool, mcp_url: string \| null }` — public runtime config the SPA reads on boot and before rendering the auth forms; remains available during maintenance so a cached SPA can switch to its maintenance screen (`maintenance_mode` is `true` when `MAINTENANCE_MODE=true` **or** while the boot migrations are still running); `signups_disabled_message` is non-null only when `signups_enabled` is `false`; `alerts_email_enabled` is `ALERTS_EMAIL_ENABLED` **and** an email provider configured (shows/hides the email-alert toggle; `/api/alerts/channels`' `email_available` is the source of truth); `mcp_enabled` mirrors `MCP_ENABLED` (shows/hides the MCP URL + connector instructions on the profile's "Connected apps" card — `OAUTH_ENABLED` alone leaves it `false`); `mcp_url` is the MCP server URL to configure an assistant with, `{PUBLIC_SITE_URL}/api/mcp` — exactly the `resource` the MCP protected-resource metadata names — when `mcp_enabled`, else `null` (the card shows it rather than composing one from the page's own origin); `no-store` | — |
 | `GET /api/currencies` | — | `200 { base: "USD", as_of: "YYYY-MM-DD", rates: Record<string, number> }` — daily display rates; `rates.USD` is `1`; after 12h the last-good snapshot is returned immediately while one background refresh runs, with a hard seven-day stale limit | `502` when no snapshot exists or the last-good snapshot is over seven days old and refresh is unavailable |
 
 With `MAINTENANCE_MODE=true`, startup still applies database migrations but does not
@@ -273,7 +277,7 @@ Public clients only (`token_endpoint_auth_method: "none"`, never a client secret
 
 | Credential | Shape | Lifetime |
 |------------|-------|----------|
-| client id | `tcgc_` + 64 hex | until pruned (never obtained a grant within 24 h, or every grant dead 30+ days) |
+| client id | `tcgc_` + 64 hex | until pruned: no grant left (none obtained, or every one dead 30+ days and pruned) and neither registered nor used for 30 days. A pruned id is `invalid_client` at the token endpoint; at the consent page it is an "invalid connection link" error telling the user to remove and re-add the connection in the app (the RFC forbids redirecting to an unknown client, so the client itself never hears of it) |
 | authorization code | 64 hex | 120 s, single use |
 | access token | `tcgo_` + 64 hex | 1 hour (`expires_in: 3600`) |
 | refresh token | `tcgr_` + 64 hex | 60 days from its own issue; rotated on every use |
@@ -441,19 +445,26 @@ registered URI already carries.
 ### `POST /api/oauth/token` — the token endpoint
 
 Unauthenticated, `application/x-www-form-urlencoded`, body ≤ 16 KiB, per-IP
-`oauth_token` class (120/min, shared with `/api/oauth/revoke`). **Every** response carries `Cache-Control: no-store` and
-`Pragma: no-cache`. Errors are RFC 6749 §5.2: `400 {"error", "error_description"}` with
-`invalid_request` (missing parameter, repeated parameter, wrong content type, malformed
-body), `invalid_client` (unknown `client_id`), `invalid_grant`, `unsupported_grant_type`,
-`invalid_scope`, `invalid_target`.
+`oauth_token` class (120/min, shared with `/api/oauth/revoke`). Every response the
+endpoint itself gives carries `Cache-Control: no-store` and `Pragma: no-cache`, and its
+errors are RFC 6749 §5.2: `400 {"error", "error_description"}` with `invalid_request`
+(missing parameter, repeated parameter, wrong content type, malformed body),
+`invalid_client` (unknown `client_id`), `invalid_grant`, `unsupported_grant_type`,
+`invalid_scope`, `invalid_target`. Two answers come from outside the handler and use the
+app's shape instead: a `429` from the per-IP limiter (`{"error": "…"}`, `Retry-After`,
+`Cache-Control: no-store`, no `Pragma`) and an internal failure's `500` (`{"error": "…"}`).
 
 - `grant_type=authorization_code`: `code`, `redirect_uri`, `client_id`, `code_verifier`,
   `resource?`. Unknown / spent / expired code, another client's code, a `redirect_uri` not
   byte-identical to the one stored, or a verifier that isn't 43–128 chars of
   `[A-Za-z0-9-._~]` hashing (`BASE64URL-NOPAD(SHA256)`) to the challenge → the same generic
-  `invalid_grant`; a `resource` other than the code's → `invalid_target`. The verifier is
-  checked **before** the code is spent (a wrong verifier can't burn it); the spend is an
-  atomic conditional update. Success creates the grant and its first token pair.
+  `invalid_grant`; a `resource` other than the code's → `invalid_target`. A code minted
+  before the user's latest password reset (it records the session generation it was
+  approved at) is `invalid_grant` too. The verifier is checked **before** the code is
+  spent (a wrong verifier can't burn it); the spend is an atomic conditional update, made
+  under the same per-user lock a password reset takes. Success creates the grant (recording
+  the `host[:port]` of the redirect URI the code was delivered to) and its first token
+  pair.
   **Presenting an already-spent code is `invalid_grant` and revokes the grant its first
   exchange created** (OAuth 2.1).
 - `grant_type=refresh_token`: `refresh_token`, `client_id`, `scope?`, `resource?`. The
@@ -489,8 +500,10 @@ belongs to that client, **the grant is revoked**, which kills every access and r
 it issued. Every well-formed request answers **`200` with an empty body** — including an
 unknown token, another client's token and an unknown `client_id` (never an oracle). A
 missing/empty `token` or `client_id`, a repeated parameter or a non-form body is
-`400 {"error": "invalid_request", "error_description": "…"}`. Every response carries
-`Cache-Control: no-store` and `Pragma: no-cache`.
+`400 {"error": "invalid_request", "error_description": "…"}`. Every response the endpoint
+itself gives carries `Cache-Control: no-store` and `Pragma: no-cache`; a `429` from the
+shared per-IP class and an internal `500` are the app's `{"error": "…"}` (the `429` with
+`Retry-After` and `no-store`, no `Pragma`).
 
 ### Grant management: `/api/auth/oauth-grants`
 
@@ -499,7 +512,7 @@ management.
 
 | Method & path | Success | Notes |
 |---------------|---------|-------|
-| `GET /api/auth/oauth-grants` | `200 OAuthGrantList` `{ data: OAuthGrantInfo[] }`, newest first | `OAuthGrantInfo = { id, client_name, redirect_host, scope, resource_kind, created_at, last_used_at }`. Only **live** grants (not revoked, still holding an unspent unexpired refresh token). `redirect_host` is the client's first registered redirect URI's `host[:port]`; `scope` is `"read"` / `"read write"`; `resource_kind` is `"mcp"` / `"api"`; `last_used_at` is the last access-token authentication (throttled ≤ once/60 s) |
+| `GET /api/auth/oauth-grants` | `200 OAuthGrantList` `{ data: OAuthGrantInfo[] }`, newest first | `OAuthGrantInfo = { id, client_name, redirect_host, scope, resource_kind, created_at, last_used_at }`. Only **live** grants (not revoked, still holding an unspent unexpired refresh token). `redirect_host` is the `host[:port]` of the redirect URI the grant's authorization code was delivered to — the host the consent page showed (a client may register several hosts; this is never just the first one registered); `scope` is `"read"` / `"read write"`; `resource_kind` is `"mcp"` / `"api"`; `last_used_at` is the last access-token authentication (throttled ≤ once/60 s) |
 | `DELETE /api/auth/oauth-grants/{id}` | `204` (idempotent) | Revokes the grant and thereby every access and refresh token it issued. `404` for an unknown id or another user's grant |
 
 ### Access tokens are bound to one resource
@@ -562,8 +575,16 @@ Content-Type: application/json
 - `Host` must be the host of `PUBLIC_SITE_URL` (any port) or a loopback name, else `403`. A
   present `Origin` must be `PUBLIC_SITE_URL`'s origin or a loopback origin (any port), else
   `403`; no `Origin` passes. Request body ≤ 256 KiB (`413`).
-- Rate limits: the user's per-user General bucket (300/min, shared with their session, keys
-  and REST tokens) and a per-IP class (600/min). A limited request is `429` with
+- **No CORS: browser-based clients are not supported.** Neither this endpoint nor the OAuth
+  discovery, registration, token and revocation endpoints send
+  `Access-Control-Allow-Origin` for any origin but the Vite dev server's, so a web page that
+  calls them directly from another origin is blocked by the browser — the loopback `Origin`
+  allowance above does not change that. Hosted clients (claude.ai, ChatGPT) and Claude Code
+  call server-side or natively; the MCP Inspector works in CLI mode or through its local
+  proxy, not by calling the endpoint from its web page.
+- Rate limits: a per-IP class (600/min), checked **first**, then the user's per-user General
+  bucket (300/min, shared with their session, keys and REST tokens) — so a request over the
+  per-IP quota is refused before any credential lookup. A limited request is `429` with
   `Retry-After`. Every response is `Cache-Control: no-store`.
 
 **Server.** `serverInfo.name` `"tcglense"`, capability `tools`, and `instructions` telling the
@@ -592,7 +613,7 @@ JSON-RPC `-32602`.
 
 | Tool | Annotations | Input | Output |
 |------|-------------|-------|--------|
-| `search_cards` | read-only | `queries: string[]` (1–20, each trimmed 1–200 chars), `limit?: 1–10` (default 5) | `{ results: [{ query, cards: CardSummary[], error? }] }` — per query, up to `limit` distinct names (the universal search's card leg, in its order), each as one printing: the **newest non-foil-★ printing of that exact name** (the importers' bare-name rule, `resolve_newest_printing_by_name`) when every query word is in the card's name, otherwise — a set code / set-name word / collector number in the query matched — the printing that word picked. One batched resolve + one batched fetch per call |
+| `search_cards` | read-only | `queries: string[]` (1–20, each trimmed 1–200 chars), `limit?: 1–10` (default 5) | `{ results: [{ query, cards: CardSummary[], error? }] }` — per query, up to `limit` distinct names (the universal search's card leg, in its order), each as one printing: a query word that is **exactly a set code** pins that set even when it is also part of the name (`eld` in "Shieldbreaker") — the name's printing in that set, the one with a collector number the query names if any, else the newest non-foil-★ one there; otherwise the **newest non-foil-★ printing of that exact name** (the importers' bare-name rule, `resolve_newest_printing_by_name` — no other filter, so during a preview season it can be a spoiled, not-yet-released printing) when every query word is in the card's name, otherwise — a set-name word / collector number in the query matched — the printing that word picked (for a set-name word that several sets share, the card leg's pick among them). One batched resolve + at most two batched fetches per call |
 | `list_printings` | read-only | `card_id` | `{ printings: CardSummary[], truncated }` — the requested printing first, then its other printings newest first; at most 60 |
 | `get_holdings` | read-only | `card_ids: string[]` (1–100) | `{ holdings: [{ card_id, collection: { quantity, foil_quantity }, wishlist: { quantity, foil_quantity } }] }` — deduplicated, in input order; unheld or unknown ids read as zeros |
 | `add_cards` | not read-only, not destructive, not idempotent | `list?: "collection" \| "wishlist"` (default collection), `items: [{ card_id, quantity?: 1–100 (default 1), foil?: bool }]` (1–50) | `{ list, items: [{ card_id, card: CardSummary \| null, quantity, foil_quantity, error? }] }` — the **resulting** absolute counts; an unknown `card_id` is that item's `error` (counts `null`) and the others still apply |

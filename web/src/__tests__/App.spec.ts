@@ -40,6 +40,7 @@ describe('App', () => {
       signups_disabled_message: null,
       alerts_email_enabled: false,
       mcp_enabled: false,
+      mcp_url: null,
     })
   })
 
@@ -140,6 +141,7 @@ describe('App', () => {
       signups_disabled_message: null,
       alerts_email_enabled: false,
       mcp_enabled: false,
+      mcp_url: null,
     })
     const router = makeRouter()
     await router.push('/')

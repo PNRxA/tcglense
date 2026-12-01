@@ -120,6 +120,7 @@ struct PgTestDb {
     admin: DatabaseConnection,
     conn: DatabaseConnection,
     name: String,
+    url: String,
 }
 
 impl PgTestDb {
@@ -147,11 +148,25 @@ impl PgTestDb {
             .await
             .expect("connect test db");
         Migrator::up(&conn, None).await.expect("migrate");
-        Self { admin, conn, name }
+        Self {
+            admin,
+            conn,
+            name,
+            url,
+        }
     }
 
     fn conn(&self) -> &DatabaseConnection {
         &self.conn
+    }
+
+    /// A second pool on the same database with `connections` connections, for a test that
+    /// needs more concurrent transactions than [`it_connect_options`]' two. Close it before
+    /// [`Self::teardown`].
+    async fn wide_pool(&self, connections: u32) -> DatabaseConnection {
+        let mut opts = crate::db::connect_options(&self.url);
+        opts.max_connections(connections).min_connections(0);
+        Database::connect(opts).await.expect("connect wide pool")
     }
 
     /// Best-effort teardown: close the test pool, terminate any lingering backends on
@@ -1550,6 +1565,401 @@ async fn keyword_trgm_index_serves_kw_on_pg() {
     assert_eq!(page["total"], 2);
     assert_eq!(preview["has_more"], false);
     assert!(preview.get("total").is_none());
+
+    db.teardown().await;
+}
+
+// ---------------------------------------------------------------------------
+// Atomicity claims (holdings adjust, OAuth codes / refresh / password reset)
+// ---------------------------------------------------------------------------
+
+/// `apply_delta`'s "the first statement is the write" on Postgres's READ COMMITTED: N
+/// concurrent `+1`s over a pool wide enough for them all to be in flight end at exactly N
+/// (an in-transaction read-then-write would lose some), and a concurrent removal storm
+/// saturates at zero. Also runs the adjust upsert's table-qualified `ON CONFLICT DO UPDATE`
+/// + `CASE` on the real dialect.
+#[tokio::test]
+#[ignore = "requires a live Postgres; set TCGLENSE_TEST_POSTGRES_URL, run with --ignored"]
+async fn holdings_adjust_is_atomic_on_pg() {
+    use crate::entities::wishlist_item;
+    use crate::handlers::shared::HoldingDelta;
+    use crate::handlers::shared::holdings_adjust::apply_delta;
+
+    let Some(base) = test_pg_url() else {
+        return;
+    };
+    let db = PgTestDb::create(&base).await;
+    let uid = insert_user(db.conn(), "adjust-pg@x.test").await;
+    let card_id = insert_card(db.conn(), "adjust-pg-1").await;
+    let wide = db.wide_pool(8).await;
+
+    const N: i32 = 40;
+    let add = |delta: HoldingDelta| {
+        let wide = wide.clone();
+        tokio::spawn(async move {
+            apply_delta::<collection_item::Entity>(&wide, uid, GAME, card_id, delta).await
+        })
+    };
+    let tasks: Vec<_> = (0..N)
+        .map(|i| {
+            add(if i % 2 == 0 {
+                HoldingDelta {
+                    quantity: 1,
+                    foil_quantity: 0,
+                }
+            } else {
+                HoldingDelta {
+                    quantity: 0,
+                    foil_quantity: 1,
+                }
+            })
+        })
+        .collect();
+    for task in tasks {
+        task.await.expect("task").expect("adjust");
+    }
+    assert_eq!(
+        owned_counts(db.conn(), uid, card_id).await,
+        Some((N / 2, N / 2)),
+        "concurrent +1s lost an update"
+    );
+
+    // More removals than copies: every one succeeds, the counts floor at zero and the
+    // row goes.
+    let tasks: Vec<_> = (0..N + 10)
+        .map(|_| {
+            add(HoldingDelta {
+                quantity: -1,
+                foil_quantity: -1,
+            })
+        })
+        .collect();
+    for task in tasks {
+        task.await.expect("task").expect("remove");
+    }
+    assert_eq!(owned_counts(db.conn(), uid, card_id).await, None);
+
+    // The wish-list table renders from the same statement.
+    let tasks: Vec<_> = (0..N)
+        .map(|_| {
+            let wide = wide.clone();
+            tokio::spawn(async move {
+                apply_delta::<wishlist_item::Entity>(
+                    &wide,
+                    uid,
+                    GAME,
+                    card_id,
+                    HoldingDelta {
+                        quantity: 1,
+                        foil_quantity: 0,
+                    },
+                )
+                .await
+            })
+        })
+        .collect();
+    for task in tasks {
+        task.await.expect("task").expect("adjust");
+    }
+    let wanted = crate::entities::prelude::WishlistItem::find()
+        .filter(wishlist_item::Column::UserId.eq(uid))
+        .one(db.conn())
+        .await
+        .expect("query")
+        .expect("row");
+    assert_eq!(wanted.quantity, N);
+
+    wide.close().await.expect("close");
+    db.teardown().await;
+}
+
+/// The OAuth fixtures these tests share: a client, its validated request, a PKCE verifier.
+mod oauth_fixture {
+    use super::*;
+    use crate::oauth::{
+        OAuthAudience, authorize::ValidatedAuthorization, clients, pkce, scope::GrantedScope,
+    };
+
+    pub const REDIRECT: &str = "https://app.example/cb";
+    pub const RESOURCE: &str = "https://tcglense.example/api/mcp";
+    pub const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+
+    pub async fn client(db: &DatabaseConnection) -> crate::entities::oauth_client::Model {
+        clients::register(db, Some("Test".into()), &[REDIRECT.to_string()])
+            .await
+            .expect("register")
+            .model
+    }
+
+    pub fn request(client: &crate::entities::oauth_client::Model) -> ValidatedAuthorization {
+        ValidatedAuthorization {
+            client: client.clone(),
+            redirect_uri: REDIRECT.to_string(),
+            scope: GrantedScope::ReadWrite,
+            audience: OAuthAudience::Mcp,
+            resource: RESOURCE.to_string(),
+            code_challenge: pkce::challenge_for(VERIFIER),
+            state: None,
+        }
+    }
+
+    pub fn exchange_params(code: &str) -> crate::oauth::codes::CodeExchange<'_> {
+        crate::oauth::codes::CodeExchange {
+            code,
+            redirect_uri: REDIRECT,
+            code_verifier: VERIFIER,
+            resource: None,
+        }
+    }
+
+    /// The user's grants that are still live (not revoked).
+    pub async fn live_grants(db: &DatabaseConnection, user_id: i32) -> u64 {
+        use crate::entities::{oauth_grant, prelude::OauthGrant};
+        OauthGrant::find()
+            .filter(oauth_grant::Column::UserId.eq(user_id))
+            .filter(oauth_grant::Column::RevokedAt.is_null())
+            .count(db)
+            .await
+            .expect("count grants")
+    }
+}
+
+/// Two concurrent exchanges of one code: exactly one mints tokens, and the loser — a code
+/// used twice — revokes the grant the winner created.
+#[tokio::test]
+#[ignore = "requires a live Postgres; set TCGLENSE_TEST_POSTGRES_URL, run with --ignored"]
+async fn oauth_code_exchange_is_single_use_on_pg() {
+    use crate::oauth::{codes, scope::GrantedScope};
+    use oauth_fixture::*;
+
+    let Some(base) = test_pg_url() else {
+        return;
+    };
+    let db = PgTestDb::create(&base).await;
+    let uid = insert_user(db.conn(), "code-race@x.test").await;
+    let client = client(db.conn()).await;
+    let wide = db.wide_pool(4).await;
+    let code = codes::issue(
+        db.conn(),
+        uid,
+        0,
+        &request(&client),
+        GrantedScope::ReadWrite,
+    )
+    .await
+    .expect("code");
+
+    let (first, second) = tokio::join!(
+        codes::exchange(&wide, &client, exchange_params(&code)),
+        codes::exchange(&wide, &client, exchange_params(&code)),
+    );
+    assert_eq!(
+        usize::from(first.is_ok()) + usize::from(second.is_ok()),
+        1,
+        "exactly one concurrent exchange of a code may succeed"
+    );
+    assert_eq!(
+        live_grants(db.conn(), uid).await,
+        0,
+        "the replayed code's grant must be revoked"
+    );
+
+    wide.close().await.expect("close");
+    db.teardown().await;
+}
+
+/// A password reset racing a code exchange never leaves a live grant behind, whichever
+/// takes the user-row lock first. (1) The reset holds the lock while an exchange starts:
+/// the exchange waits, then finds the code spent / its generation moved on. (2) Both
+/// started together, many times: whatever the interleaving, no grant survives.
+#[tokio::test]
+#[ignore = "requires a live Postgres; set TCGLENSE_TEST_POSTGRES_URL, run with --ignored"]
+async fn password_reset_and_code_exchange_are_serialized_on_pg() {
+    use crate::oauth::{codes, grants, scope::GrantedScope};
+    use oauth_fixture::*;
+    use sea_orm::{TransactionTrait, sea_query::Expr};
+
+    /// The reset transaction's OAuth-relevant statements, in its order: lock the user row,
+    /// bump the session generation, sweep grants and outstanding codes.
+    async fn reset_in<C: ConnectionTrait>(txn: &C, uid: i32) {
+        assert!(
+            refresh::lock_user_session_state(txn, uid)
+                .await
+                .expect("lock")
+        );
+        crate::entities::prelude::User::update_many()
+            .col_expr(
+                user::Column::SessionVersion,
+                Expr::col(user::Column::SessionVersion).add(1),
+            )
+            .filter(user::Column::Id.eq(uid))
+            .exec(txn)
+            .await
+            .expect("bump");
+        grants::revoke_all_for_user(txn, uid).await.expect("sweep");
+    }
+
+    let Some(base) = test_pg_url() else {
+        return;
+    };
+    let db = PgTestDb::create(&base).await;
+    let uid = insert_user(db.conn(), "reset-race@x.test").await;
+    let client = client(db.conn()).await;
+    let wide = db.wide_pool(4).await;
+
+    // (1) Deterministic order: the reset holds the lock across the exchange's start.
+    let code = codes::issue(
+        db.conn(),
+        uid,
+        0,
+        &request(&client),
+        GrantedScope::ReadWrite,
+    )
+    .await
+    .expect("code");
+    let txn = wide.begin().await.expect("begin reset");
+    reset_in(&txn, uid).await;
+    let exchange = {
+        let wide = wide.clone();
+        let client = client.clone();
+        let code = code.clone();
+        tokio::spawn(async move {
+            codes::exchange(&wide, &client, exchange_params(&code))
+                .await
+                .is_ok()
+        })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    txn.commit().await.expect("commit reset");
+    assert!(
+        !exchange.await.expect("exchange task"),
+        "an exchange that waited on a reset must fail"
+    );
+    assert_eq!(live_grants(db.conn(), uid).await, 0);
+
+    // (2) Free-running races at the current generation.
+    for round in 0..20 {
+        let version = crate::entities::prelude::User::find_by_id(uid)
+            .one(db.conn())
+            .await
+            .expect("query")
+            .expect("user")
+            .session_version;
+        let code = codes::issue(
+            db.conn(),
+            uid,
+            version,
+            &request(&client),
+            GrantedScope::ReadWrite,
+        )
+        .await
+        .expect("code");
+        let reset = async {
+            let txn = wide.begin().await.expect("begin reset");
+            reset_in(&txn, uid).await;
+            txn.commit().await.expect("commit reset");
+        };
+        let (_, _) = tokio::join!(
+            reset,
+            codes::exchange(&wide, &client, exchange_params(&code))
+        );
+        assert_eq!(
+            live_grants(db.conn(), uid).await,
+            0,
+            "round {round}: a grant outlived the password reset"
+        );
+    }
+
+    wide.close().await.expect("close");
+    db.teardown().await;
+}
+
+/// Two concurrent refreshes of one token: exactly one rotates, and the loser — inside the
+/// reuse grace window — is the benign race that keeps the grant alive.
+#[tokio::test]
+#[ignore = "requires a live Postgres; set TCGLENSE_TEST_POSTGRES_URL, run with --ignored"]
+async fn oauth_refresh_rotation_race_keeps_the_grant_on_pg() {
+    use crate::oauth::{codes, scope::GrantedScope, tokens};
+    use oauth_fixture::*;
+
+    let Some(base) = test_pg_url() else {
+        return;
+    };
+    let db = PgTestDb::create(&base).await;
+    let uid = insert_user(db.conn(), "refresh-race@x.test").await;
+    let client = client(db.conn()).await;
+    let wide = db.wide_pool(4).await;
+    let code = codes::issue(
+        db.conn(),
+        uid,
+        0,
+        &request(&client),
+        GrantedScope::ReadWrite,
+    )
+    .await
+    .expect("code");
+    let issued = codes::exchange(db.conn(), &client, exchange_params(&code))
+        .await
+        .map_err(|_| "exchange failed")
+        .expect("exchange");
+
+    let (first, second) = tokio::join!(
+        tokens::rotate_refresh(&wide, &issued.refresh_token, &client, None, None),
+        tokens::rotate_refresh(&wide, &issued.refresh_token, &client, None, None),
+    );
+    let winner = match (first, second) {
+        (Ok(tokens), Err(_)) | (Err(_), Ok(tokens)) => tokens,
+        _ => panic!("exactly one concurrent refresh may rotate"),
+    };
+    assert_eq!(
+        live_grants(db.conn(), uid).await,
+        1,
+        "the benign race kept the grant"
+    );
+    assert!(
+        tokens::rotate_refresh(db.conn(), &winner.refresh_token, &client, None, None)
+            .await
+            .is_ok(),
+        "the winner's successor still rotates"
+    );
+
+    wide.close().await.expect("close");
+    db.teardown().await;
+}
+
+/// The maintenance prunes' `NOT IN` / join-shaped deletes run on the real dialect (the
+/// SQLite unit test `oauth::tests::prunes_reap_dead_rows_and_keep_live_ones` pins what each
+/// one keeps and reaps).
+#[tokio::test]
+#[ignore = "requires a live Postgres; set TCGLENSE_TEST_POSTGRES_URL, run with --ignored"]
+async fn oauth_prunes_run_on_pg() {
+    use crate::oauth::{clients, codes, grants, scope::GrantedScope, tokens};
+    use oauth_fixture::*;
+
+    let Some(base) = test_pg_url() else {
+        return;
+    };
+    let db = PgTestDb::create(&base).await;
+    let conn = db.conn();
+    let uid = insert_user(conn, "prune@x.test").await;
+    let client = client(conn).await;
+    let code = codes::issue(conn, uid, 0, &request(&client), GrantedScope::ReadWrite)
+        .await
+        .expect("code");
+    codes::exchange(conn, &client, exchange_params(&code))
+        .await
+        .map_err(|_| "exchange failed")
+        .expect("exchange");
+
+    codes::prune_dead(conn).await.expect("codes");
+    tokens::prune_dead(conn).await.expect("tokens");
+    grants::prune_dead(conn).await.expect("grants");
+    clients::prune_unused(conn).await.expect("clients");
+    assert_eq!(
+        live_grants(conn, uid).await,
+        1,
+        "a fresh, live grant survives every prune"
+    );
 
     db.teardown().await;
 }

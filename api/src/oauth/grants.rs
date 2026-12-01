@@ -29,19 +29,23 @@ const LAST_USED_THROTTLE_SECONDS: i64 = 60;
 /// the maintenance prune deletes it (and, by cascade, its tokens).
 const DEAD_GRANT_RETENTION: Duration = Duration::days(30);
 
-/// Insert a grant for an approved, just-exchanged code.
+/// Insert a grant for an approved, just-exchanged code. `redirect_host` is the
+/// `host[:port]` of the redirect URI that code was delivered to (what the connected-apps
+/// list shows — the same host the consent page displayed).
 pub async fn create<C: ConnectionTrait>(
     db: &C,
     user_id: i32,
     client_id: i32,
     scope: GrantedScope,
     resource: &str,
+    redirect_host: &str,
 ) -> Result<oauth_grant::Model, AppError> {
     Ok(oauth_grant::ActiveModel {
         user_id: Set(user_id),
         client_id: Set(client_id),
         scope: Set(scope.as_oauth_str().to_string()),
         resource: Set(resource.to_string()),
+        redirect_host: Set(redirect_host.to_string()),
         created_at: Set(Utc::now()),
         last_used_at: Set(None),
         revoked_at: Set(None),

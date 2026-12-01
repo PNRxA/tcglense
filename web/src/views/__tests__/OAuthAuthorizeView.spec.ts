@@ -106,6 +106,9 @@ describe('OAuthAuthorizeView', () => {
       'It will connect as an AI assistant (MCP).',
     )
     expect(text).toContain('View your collection and wish list, and search the card catalog.')
+    expect(text).toContain('Add and remove cards in your collection and wish list.')
+    // An assistant's levels are one line each — no lists.
+    expect(wrapper.findAll('li')).toHaveLength(0)
     expect(text).toContain('Allow changes')
     expect(text).toContain('Read-only')
     expect(approveBtn(wrapper).exists()).toBe(true)
@@ -132,8 +135,18 @@ describe('OAuthAuthorizeView', () => {
     )
     const text = wrapper.text()
     expect(text).not.toContain('AI assistant')
-    expect(text).toContain('View your collection, wish list and decks')
-    expect(text).toContain('Add, change and remove cards in your collection, wish list and decks.')
+    // The read level is granted either way and listed once; it names the email address.
+    const read = wrapper.find('[data-test="access-read"]')
+    expect(read.text()).toContain('View everything in your account and search the card catalog')
+    expect(read.text()).toContain('Your email address, username and display settings')
+    expect(read.findAll('li')).toHaveLength(4)
+    // The write level lists the powers an API-key-equivalent token really has.
+    const write = wrapper.find('[data-test="access-write"]')
+    expect(write.text()).toContain('Import into your collection, or replace it entirely')
+    expect(write.text()).toContain('Create, edit, copy and delete decks and deck folders')
+    expect(write.text()).toContain('Change your username and display settings')
+    expect(write.text()).toContain('Make your collection, wish list or decks public')
+    expect(write.text()).toContain('It can view, but not change anything.')
     expect(mocks.decide).not.toHaveBeenCalled()
   })
 

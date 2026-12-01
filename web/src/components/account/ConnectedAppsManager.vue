@@ -37,23 +37,27 @@ const visible = computed(
   () => grantsQuery.data.value !== undefined || (grantsQuery.isError.value && !disabled.value),
 )
 
-// Off until the config answers `true`: a loading, failed or older (field-less) config
-// never flashes the MCP block.
-const mcpEnabled = ref(false)
+// Off until the config answers: a loading, failed or older (field-less) config never
+// flashes the MCP block. The URL is the server's canonical one (`PUBLIC_SITE_URL`, the
+// `resource` its MCP metadata names) — never composed from this page's origin, which
+// differs when the site answers on a second host and would then not match.
+const mcpUrl = ref<string | null>(null)
+const mcpEnabled = computed(() => mcpUrl.value !== null)
 onMounted(async () => {
   try {
-    mcpEnabled.value = (await publicConfig()).mcp_enabled === true
+    const config = await publicConfig()
+    mcpUrl.value = config.mcp_enabled === true && config.mcp_url ? config.mcp_url : null
   } catch {
     // Leave the MCP block hidden; the rest of the card doesn't depend on the config.
   }
 })
 
-const mcpUrl = `${window.location.origin}/api/mcp`
 const copied = ref(false)
 
 async function copyUrl() {
+  if (!mcpUrl.value) return
   try {
-    await navigator.clipboard.writeText(mcpUrl)
+    await navigator.clipboard.writeText(mcpUrl.value)
     copied.value = true
     setTimeout(() => {
       copied.value = false

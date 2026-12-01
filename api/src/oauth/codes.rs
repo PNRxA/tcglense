@@ -6,6 +6,13 @@
 //! verifier can't burn a legitimate code), and an atomic conditional `UPDATE` on
 //! `consumed_at` making the spend single-use. On top of that, OAuth 2.1 §4.1.3: presenting
 //! an already-spent code revokes the grant its first exchange created.
+//!
+//! A password reset must cut off every OAuth client, including one racing it. A code
+//! records the approving user's `session_version` (the `cli_auth` idiom), and the exchange
+//! takes the reset's per-user lock (`auth::refresh::lock_user_session_state`) before it
+//! claims the code and re-checks that generation under it. So whichever of the two commits
+//! first, the other sees it: an exchange that wins the lock creates a grant the reset's
+//! later sweep revokes; one that waits finds the code spent or its generation moved on.
 
 use chrono::{Duration, Utc};
 use sea_orm::{
@@ -14,8 +21,14 @@ use sea_orm::{
 };
 
 use crate::{
-    auth::secret::{generate_secret, sha256_hex},
-    entities::{oauth_client, oauth_code, prelude::OauthCode},
+    auth::{
+        refresh::lock_user_session_state,
+        secret::{generate_secret, sha256_hex},
+    },
+    entities::{
+        oauth_client, oauth_code,
+        prelude::{OauthCode, User},
+    },
     error::AppError,
 };
 
@@ -23,6 +36,7 @@ use super::{
     authorize::{ValidatedAuthorization, resource_matches},
     error::{OAuthError, OAuthErrorCode, OAuthFailure},
     grants, pkce,
+    redirect::display_host,
     scope::GrantedScope,
     tokens::{self, IssuedTokens},
 };
@@ -36,10 +50,14 @@ pub const CODE_TTL: Duration = Duration::seconds(120);
 const CODE_RETENTION: Duration = Duration::hours(24);
 
 /// Mint a code for `user_id` approving `request` with `scope` (possibly narrower than
-/// requested). Returns the plaintext — the only time it exists outside the redirect.
+/// requested). `session_version` is the generation the approving session was validated
+/// at (the `SessionUser` extractor checked it), so a reset that commits between that check
+/// and this insert still makes the code unexchangeable. Returns the plaintext — the only
+/// time it exists outside the redirect.
 pub async fn issue(
     db: &DatabaseConnection,
     user_id: i32,
+    session_version: i64,
     request: &ValidatedAuthorization,
     scope: GrantedScope,
 ) -> Result<String, AppError> {
@@ -53,6 +71,7 @@ pub async fn issue(
         code_challenge: Set(request.code_challenge.clone()),
         scope: Set(scope.as_oauth_str().to_string()),
         resource: Set(request.resource.clone()),
+        session_version: Set(session_version),
         expires_at: Set(now + CODE_TTL),
         consumed_at: Set(None),
         grant_id: Set(None),
@@ -84,7 +103,8 @@ enum ExchangeDecision {
 /// different `redirect_uri` string, a wrong verifier — is the same `invalid_grant`; a
 /// `resource` that differs from the code's is `invalid_target` (checked last, so it reveals
 /// nothing about a code the caller couldn't redeem anyway). A spent code additionally
-/// revokes the grant its first exchange created. The verifier is checked before the spend.
+/// revokes the grant its first exchange created. The verifier is checked before the spend,
+/// and a code minted before the user's latest password reset is `invalid_grant` too.
 pub async fn exchange(
     db: &DatabaseConnection,
     client: &oauth_client::Model,
@@ -151,6 +171,21 @@ async fn exchange_in_transaction<C: ConnectionTrait>(
         )));
     }
 
+    // Serialise with a password reset on the user row (see the module docs): take the
+    // reset's lock, then re-read the session generation under it. A reset that committed
+    // first has moved the generation on (and spent the code); one still waiting will see
+    // the grant created below and revoke it. The lock is held until the caller commits.
+    if !lock_user_session_state(db, code.user_id).await? {
+        return reject();
+    }
+    let current_version = User::find_by_id(code.user_id)
+        .one(db)
+        .await?
+        .map(|user| user.session_version);
+    if current_version != Some(code.session_version) {
+        return reject();
+    }
+
     // Atomic single-use claim (`cli_auth::consume_code`'s idiom). Losing it means a
     // concurrent redemption of the same code won — a code used twice, so its grant goes.
     let claimed = OauthCode::update_many()
@@ -167,7 +202,15 @@ async fn exchange_in_transaction<C: ConnectionTrait>(
     }
 
     let scope = GrantedScope::from_stored(&code.scope);
-    let grant = grants::create(db, code.user_id, client.id, scope, &code.resource).await?;
+    let grant = grants::create(
+        db,
+        code.user_id,
+        client.id,
+        scope,
+        &code.resource,
+        &display_host(&code.redirect_uri),
+    )
+    .await?;
     OauthCode::update_many()
         .col_expr(oauth_code::Column::GrantId, Expr::value(grant.id))
         .filter(oauth_code::Column::Id.eq(code.id))

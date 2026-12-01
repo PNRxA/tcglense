@@ -60,6 +60,35 @@ async fn safe_registration_redirect_is_encoded_and_preserved_in_the_completion_l
     );
 }
 
+/// The SPA keeps a return path of up to 8 KiB through sign-in and sign-up (sized for an
+/// OAuth consent URL); registration carries the same into the completion link rather than
+/// silently dropping a long one.
+#[tokio::test]
+async fn a_long_oauth_consent_redirect_survives_registration() {
+    let app = test_app().await;
+    let redirect = format!(
+        "/oauth/authorize?client_id=tcgc_x&state={}&redirect_uri=https%3A%2F%2Fapp.example%2Fcb",
+        "s".repeat(5000)
+    );
+    assert!(redirect.len() > 2048 && redirect.len() <= 8192);
+    let (status, _, body) = send(
+        &app,
+        json_post(
+            "/api/auth/register",
+            json!({ "email": "long-redirect@example.com", "redirect": redirect }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body:?}");
+    let link = latest_registration_link(&app, "long-redirect@example.com").await;
+    assert_eq!(
+        link.query_pairs()
+            .find(|(key, _)| key == "redirect")
+            .map(|(_, value)| value.into_owned()),
+        Some(redirect)
+    );
+}
+
 #[tokio::test]
 async fn unsafe_registration_redirects_are_silently_omitted() {
     let app = test_app().await;
@@ -68,7 +97,7 @@ async fn unsafe_registration_redirects_are_silently_omitted() {
         ("protocol-relative", "//evil.example/phish".to_string()),
         ("backslash", "/safe\\evil.example".to_string()),
         ("control", "/safe\nheader".to_string()),
-        ("oversized", format!("/{}", "a".repeat(4096))),
+        ("oversized", format!("/{}", "a".repeat(8192))),
     ];
 
     for (label, redirect) in cases {

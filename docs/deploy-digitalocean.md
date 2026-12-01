@@ -146,7 +146,12 @@ state or plan to scale to more than one replica.
    `GET /api/config` is `no-store` at the origin, so Cloudflare never caches it — the
    SPA always reads a fresh Turnstile site key.
 
-   **OAuth / remote MCP (`OAUTH_ENABLED=true` / `MCP_ENABLED=true`).** The combined image and `do.Caddyfile` already send
+   **OAuth / remote MCP (`OAUTH_ENABLED=true` / `MCP_ENABLED=true`).** To turn either on, set
+   it in your `.env` and recreate the api container (`docker compose -f
+   deploy/docker-compose.do.yml --env-file .env up -d`) — `docker-compose.do.yml` passes both
+   through to the container (default `false`); a variable the compose file doesn't list would
+   never reach it. Check with `curl https://<your-domain>/api/config`: `mcp_enabled` (and
+   `mcp_url`) show MCP is live. The combined image and `do.Caddyfile` already send
    the root `/.well-known/oauth-*` discovery documents to the API (and answer every unserved
    discovery probe, `openid-configuration` included, with a 404 rather than the SPA), so no
    routing change is needed. Cache-wise: `/api/oauth/*` and `/api/mcp` match **no** rule (Cloudflare never

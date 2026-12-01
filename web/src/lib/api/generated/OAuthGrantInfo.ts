@@ -11,7 +11,9 @@ export type OAuthGrantInfo = { id: number,
  */
 client_name: string | null, 
 /**
- * `host[:port]` of the client's (first) registered redirect URI.
+ * `host[:port]` of the redirect URI this grant's authorization code was delivered to —
+ * the host the consent page showed, not merely one the client registered (a client
+ * may register several hosts).
  */
 redirect_host: string, 
 /**

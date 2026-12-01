@@ -410,38 +410,33 @@ async fn registration_refuses_bad_redirect_uris_with_rfc_7591_errors() {
 #[tokio::test]
 async fn registration_is_per_ip_rate_limited() {
     let app = test_app_with_mcp().await;
-    for i in 0..30 {
-        let (status, _, body) = send(
-            &app,
-            json_post_from(
-                "/api/oauth/register",
-                "198.51.100.7",
-                json!({ "redirect_uris": [REDIRECT] }),
-            ),
+    let register_from = |ip: &'static str| {
+        json_post_from(
+            "/api/oauth/register",
+            ip,
+            json!({ "redirect_uris": [REDIRECT] }),
         )
-        .await;
-        assert_eq!(status, StatusCode::CREATED, "registration {i}: {body:?}");
+    };
+    // The class allows a burst of 30 per IP and refills one cell every 2 s, so a slow run
+    // can earn a cell or two back mid-burst: send until the first 429 and bound when it
+    // lands, rather than pinning it to exactly request 31 (as `security_tests::mcp` does).
+    let mut created = 0;
+    loop {
+        let (status, _, body) = send(&app, register_from("198.51.100.7")).await;
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            break;
+        }
+        assert_eq!(
+            status,
+            StatusCode::CREATED,
+            "registration {created}: {body:?}"
+        );
+        created += 1;
+        assert!(created < 40, "the per-IP class never limited registration");
     }
-    let (status, _, _) = send(
-        &app,
-        json_post_from(
-            "/api/oauth/register",
-            "198.51.100.7",
-            json!({ "redirect_uris": [REDIRECT] }),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(created >= 30, "limited after only {created} registrations");
     // Another IP still has its own budget.
-    let (status, _, _) = send(
-        &app,
-        json_post_from(
-            "/api/oauth/register",
-            "198.51.100.8",
-            json!({ "redirect_uris": [REDIRECT] }),
-        ),
-    )
-    .await;
+    let (status, _, _) = send(&app, register_from("198.51.100.8")).await;
     assert_eq!(status, StatusCode::CREATED);
 }
 
@@ -1029,6 +1024,43 @@ async fn malformed_token_requests_answer_rfc_6749_errors() {
 }
 
 // ---------- grants ----------
+
+/// A client may register several hosts (and names itself). The connected-apps list shows
+/// the host the grant's code was actually delivered to — the one the consent page showed —
+/// never merely the first one registered, so a self-named "Claude" whose code went to
+/// another host can't pass for the real connector afterwards.
+#[tokio::test]
+async fn a_grant_lists_the_host_its_code_was_delivered_to() {
+    const OTHER: &str = "https://elsewhere.example/cb";
+    let app = test_app_with_mcp().await;
+    let (session, _) = register(&app, "two-hosts@example.com", PW).await;
+    let (status, body) = register_client_with(&app, json!([REDIRECT, OTHER])).await;
+    assert_eq!(status, StatusCode::CREATED, "{body:?}");
+    let client_id = body["client_id"].as_str().expect("client_id").to_string();
+
+    let request = with(params(&client_id), "redirect_uri", json!(OTHER));
+    let code = approve(&app, &session, request).await;
+    let (status, _, tokens) = send(
+        &app,
+        form_post(
+            "/api/oauth/token",
+            &form(&[
+                ("grant_type", "authorization_code"),
+                ("client_id", &client_id),
+                ("code", &code),
+                ("redirect_uri", OTHER),
+                ("code_verifier", VERIFIER),
+                ("resource", RESOURCE),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{tokens:?}");
+
+    let (_, _, body) = send(&app, get_with_bearer("/api/auth/oauth-grants", &session)).await;
+    assert_eq!(body["data"][0]["client_name"], "Claude");
+    assert_eq!(body["data"][0]["redirect_host"], "elsewhere.example");
+}
 
 #[tokio::test]
 async fn grants_are_listed_and_revocable_only_by_their_owner() {

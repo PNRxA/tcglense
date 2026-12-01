@@ -380,14 +380,120 @@ async fn verified_account_token(app: &TestApp, email: &str) -> String {
     login(app, email, "password123").await.0
 }
 
+/// A fresh **file-backed** SQLite database (WAL, the app's own pragmas) behind a pool of
+/// several connections, migrated. The shared in-memory fixture pins its pool to one
+/// connection, and an open transaction holds that connection — so there every transaction
+/// runs alone and an in-transaction read-modify-write can never interleave. Here they can.
+async fn concurrent_sqlite_db(tag: &str) -> (sea_orm::DatabaseConnection, std::path::PathBuf) {
+    use sea_orm_migration::MigratorTrait;
+    let path = std::env::temp_dir().join(format!(
+        "tcglense-adjust-{tag}-{}-{}.db",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    ));
+    let url = format!("sqlite://{}?mode=rwc", path.display());
+    // Migrate over one connection (as the app's SQLite pool is), then reopen it wide.
+    let mut opts = crate::db::connect_options(url.clone());
+    opts.max_connections(1).min_connections(1);
+    let migrating = sea_orm::Database::connect(opts)
+        .await
+        .expect("connect file-backed sqlite");
+    crate::migrator::Migrator::up(&migrating, None)
+        .await
+        .expect("migrate");
+    migrating.close().await.expect("close");
+    let mut opts = crate::db::connect_options(url);
+    opts.max_connections(8).min_connections(0);
+    let db = sea_orm::Database::connect(opts)
+        .await
+        .expect("connect file-backed sqlite");
+    (db, path)
+}
+
+fn remove_sqlite_files(path: &std::path::Path) {
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+    }
+}
+
+/// The control for [`concurrent_adjusts_are_atomic`]: on the same kind of pool, the
+/// forbidden shape — read the count in a transaction, add in Rust, write it back — does go
+/// wrong when transactions overlap (forced here with a barrier between the read and the
+/// write): SQLite refuses the stale writers (`SQLITE_BUSY_SNAPSHOT`) or an update is lost.
+/// So a regression of `apply_delta` to that shape can't pass the test below unnoticed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_concurrency_fixture_catches_a_read_modify_write() {
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, TransactionTrait};
+    use std::sync::Arc;
+
+    use crate::entities::{collection_item, prelude::CollectionItem};
+
+    const N: usize = 4;
+    let (db, path) = concurrent_sqlite_db("control").await;
+    let user_id = crate::test_support::insert_user(&db, "control@example.com").await;
+    let card_id = crate::test_support::insert_card(&db, "control-card").await;
+    crate::test_support::insert_holding(&db, user_id, card_id, 0, 1).await;
+
+    let barrier = Arc::new(tokio::sync::Barrier::new(N));
+    let tasks: Vec<_> = (0..N)
+        .map(|_| {
+            let db = db.clone();
+            let barrier = barrier.clone();
+            tokio::spawn(async move {
+                let txn = db.begin().await?;
+                let row = CollectionItem::find()
+                    .filter(collection_item::Column::UserId.eq(user_id))
+                    .filter(collection_item::Column::CardId.eq(card_id))
+                    .one(&txn)
+                    .await?
+                    .expect("row");
+                barrier.wait().await;
+                CollectionItem::update_many()
+                    .col_expr(
+                        collection_item::Column::Quantity,
+                        sea_orm::sea_query::Expr::value(row.quantity + 1),
+                    )
+                    .filter(collection_item::Column::Id.eq(row.id))
+                    .exec(&txn)
+                    .await?;
+                txn.commit().await?;
+                Ok::<(), sea_orm::DbErr>(())
+            })
+        })
+        .collect();
+    let mut succeeded = 0;
+    for task in tasks {
+        if task.await.expect("task").is_ok() {
+            succeeded += 1;
+        }
+    }
+    let (quantity, _) = crate::test_support::owned_counts(&db, user_id, card_id)
+        .await
+        .expect("held");
+    assert!(
+        succeeded < N || quantity < N as i32,
+        "{succeeded} overlapping read-modify-writes all committed and summed to {quantity}: \
+         the fixture no longer runs transactions concurrently"
+    );
+    db.close().await.expect("close");
+    remove_sqlite_files(&path);
+}
+
 /// The point of the endpoint: concurrent `+1`s through the real router never lose an
-/// update (a client-side read-modify-write over the `PUT` would).
+/// update — neither the client-side read-modify-write over the `PUT` would, nor a
+/// read-then-write inside the server's transaction. The app runs over
+/// [`concurrent_sqlite_db`] (several connections), so the requests' transactions really
+/// overlap; the control test above shows that this pool catches the in-transaction shape.
+/// The same property on Postgres is `integration_pg::holdings_adjust_is_atomic_on_pg`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_adjusts_are_atomic() {
-    const N: i64 = 24;
-    let app = test_app_with_catalog().await;
+    const N: i64 = 32;
+    let (db, path) = concurrent_sqlite_db("race").await;
+    let card_id = "adjust-race-card";
+    crate::test_support::insert_card(&db, card_id).await;
+    let app = test_app_over(test_state_over(db.clone()));
     let token = verified_account_token(&app, "adjust-race@example.com").await;
-    let id = sample_card_ids(&app, 1).await.remove(0);
+    let id = card_id.to_string();
 
     for surface in SURFACES {
         let tasks: Vec<_> = (0..N)
@@ -418,4 +524,6 @@ async fn concurrent_adjusts_are_atomic() {
             "{surface}"
         );
     }
+    db.close().await.expect("close");
+    remove_sqlite_files(&path);
 }

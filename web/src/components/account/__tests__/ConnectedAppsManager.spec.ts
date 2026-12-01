@@ -18,6 +18,7 @@ function config(mcpEnabled: boolean): PublicConfig {
     signups_disabled_message: null,
     alerts_email_enabled: false,
     mcp_enabled: mcpEnabled,
+    mcp_url: mcpEnabled ? 'https://cards.example/api/mcp' : null,
   }
 }
 
@@ -120,9 +121,9 @@ describe('ConnectedAppsManager', () => {
     expect(wrapper.find('[data-test="mcp-instructions"]').text()).toContain(
       'add this URL as a custom connector in Claude or ChatGPT',
     )
-    expect(wrapper.find('[data-test="mcp-url"]').text()).toContain(
-      `${window.location.origin}/api/mcp`,
-    )
+    // The server's canonical URL, not one composed from the page's own origin.
+    expect(wrapper.find('[data-test="mcp-url"]').text()).toContain('https://cards.example/api/mcp')
+    expect(wrapper.find('[data-test="mcp-url"]').text()).not.toContain(window.location.origin)
     expect(wrapper.text()).not.toContain('If this site')
   })
 
