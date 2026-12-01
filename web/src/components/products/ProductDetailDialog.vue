@@ -1,10 +1,8 @@
 <script setup lang="ts">
 import DetailDialogShell from '@/components/shared/DetailDialogShell.vue'
 import ProductDetailContent from '@/components/products/ProductDetailContent.vue'
-import {
-  PRODUCT_CARDS_MODAL_SEARCH_KEYS,
-  PRODUCT_OPENER_MODAL_KEYS,
-} from '@/composables/useProductCardsSearch'
+import { PRODUCT_CARDS_MODAL_SEARCH_KEYS, PRODUCT_OPENER_MODAL_KEYS } from '@/lib/productQueryKeys'
+import { PRODUCT_MODAL_OWNED_KEYS } from '@/lib/detailModalQuery'
 import { useProductNavStore } from '@/stores/productNav'
 
 // The sealed-product detail modal (issue #438): the shared shell, opened on `?product=<id>`,
@@ -23,10 +21,9 @@ const canonical = (game: string, id: string) => `/sealed/${game}/${id}`
 // to a neighbour and on close alike. The opener's pair MUST be listed here: a seed left behind
 // in the browse URL is not inert the way a stale search string is — the next product opened
 // would read it, auto-deal, and fire an `/open` request for up to 36 packs nobody asked for.
-const ownedKeys = [
-  ...Object.values(PRODUCT_CARDS_MODAL_SEARCH_KEYS),
-  ...Object.values(PRODUCT_OPENER_MODAL_KEYS),
-]
+// The list is defined once in lib/detailModalQuery.ts, which also strips it from the full-page
+// back link's referrer.
+const ownedKeys = [...PRODUCT_MODAL_OWNED_KEYS]
 </script>
 
 <template>

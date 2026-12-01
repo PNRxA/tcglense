@@ -17,7 +17,8 @@ singles + sealed-product price history (TCGCSV, MTGJSON), per-user collections a
 wish list (Archidekt/Moxfield/CSV import), decks with server-side analysis, preconstructed
 decks, price alerts, play-aid tools (a life counter and an online manual table),
 email-first auth (Turnstile + rate limiting), and a public API with scoped `tcgl_` API keys
-(OpenAPI at `/api/openapi.json`, Scalar UI at the SPA's `/docs`).
+(OpenAPI at `/api/openapi.json`, Scalar UI at the SPA's `/docs`) — or, opt-in, `tcgo_` OAuth
+2.1 tokens for apps and remote MCP clients.
 
 | Dir    | App                     | Stack |
 |--------|-------------------------|-------|
@@ -68,8 +69,8 @@ Skeleton only — the full annotated map is [`docs/architecture.md`](./docs/arch
 - `api/src/`: `router.rs` (every route + middleware) · `handlers/` (incl. `shared/` seams
   and `tools/`) · `entities/` + `migrator/` · `auth/` · `catalog/` (GAMES registry +
   per-game dispatch) · providers (`scryfall/`, `tcgcsv/`, `mtgjson/`, `spellbook/`) ·
-  `collection_import/` · `deck_import/` · `security_tests/` (HTTP-level suites driving the
-  real router).
+  `collection_import/` · `deck_import/` · `oauth/` (authorization server) · `mcp/` (the
+  remote MCP endpoint) · `security_tests/` (HTTP-level suites driving the real router).
 - `web/src/`: `views/` + `router/` · `components/` · `composables/` (query hooks) ·
   `stores/` (Pinia) · `lib/api/` (typed client; `generated/` = ts-rs wire types).
 
@@ -139,13 +140,26 @@ area**; rationale: `docs/tradeoffs.md`; wire shapes: `docs/api-contracts.md`.
 **[Auth, email, API keys, rate limiting](./docs/invariants.md#auth-email-api-keys-and-rate-limiting)**
 - Auth answers generically; password rules are validated before an email token is consumed; a missing/bad CAPTCHA token is **400**.
 - No email provider = the local dev bypass; internet-facing configs refuse signups without a provider, a non-default `EMAIL_FROM` and Turnstile.
-- API-key scope is the **extractor** (`AuthUser` reads, `WritableUser` writes → read-only key 403, `SessionUser` key management), never the HTTP method; bad key = 401; store only the hash; keep the per-user limiter `tcgl_`-aware.
+- API-key scope is the **extractor** (`AuthUser` reads, `WritableUser` writes → read-only key 403, `SessionUser` key management), never the HTTP method; bad key = 401; store only the hash; keep the per-user limiter `tcgl_`- and `tcgo_`-aware (session, keys and OAuth tokens share one bucket; it stashes a hit *or* a miss, consumed through the one `auth/bearer.rs` seam); those 403s carry a stable `code` (`read_only_credential` / `session_required`).
 - Rate limiting **fails open**, CAPTCHA **fails closed**; `TRUST_PROXY_HEADERS` only behind a proxy that overwrites `X-Forwarded-For`.
+
+**[OAuth authorization server](./docs/invariants.md#oauth-authorization-server)**
+- On iff `Config::oauth_enabled()` (`OAUTH_ENABLED` or `MCP_ENABLED`; MCP-only pieces stay behind `MCP_ENABLED`); off = no routes and a `tcgo_` bearer is a plain 401; only hashes stored; prefixes never `tcgl_`.
+- A token is bound to the resource its grant approved (`OAuthAudience::Mcp` `/api/mcp` or `Api` `/api`) and is 401 at the other — every consumer names its audience (`resolve_access_token` / `PreresolvedOAuthToken::authenticate`); on REST it is `AuthMethod::OAuth(scope)` with API-key semantics (scope is the extractor, `SessionUser`/`MaybeUser` refuse it).
+- The consent wording (`lib/oauthConsent.ts`) must cover every power the grant gets — for an API grant every `AuthUser`/`WritableUser` route (email, replace-import, deck deletion, username, publishing) — so a new such route means revisiting it.
+- Consent + grant management are `SessionUser`; preview and approve share one validation; a bad client/redirect_uri is an HTTP error, **never** a redirect; redirect URIs are https-or-loopback (loopback ignores the port).
+- Codes are single-use (replay revokes the grant); refresh tokens rotate (reuse past a 5 s grace revokes the grant); RFC 7009 `/api/oauth/revoke` revokes the grant and always answers an empty 200; password reset revokes every grant, even one racing it (codes carry `session_version`; the exchange takes the reset's user lock); a grant lists the host its code went to; split deploys proxy `/.well-known/oauth-*` like `/sitemap.xml`.
+
+**[MCP server](./docs/invariants.md#mcp-server)**
+- `/api/mcp` exists only with `MCP_ENABLED`; auth runs **before** JSON-RPC and every rejection is a real 401 with `WWW-Authenticate: Bearer resource_metadata="…"`; it takes MCP-audience `tcgo_` tokens and `tcgl_` keys only (session JWTs and API-audience tokens are 401).
+- Write scope is enforced in the one dispatch seam (`mcp/server.rs`) → `isError`, nothing written; the server instructions and both write-tool descriptions always require the user's explicit confirmation before a change.
+- Tools call the in-process cores (search card leg — a bare name answers its newest non-★ printing via the importers' resolver, `/prints`, batch counts, `adjust_card_holding` — deltas, never absolute sets) and keep their caps; stateless JSON only; `Host`/`Origin` validation stays on, derived from `PUBLIC_SITE_URL`; both limiters apply, per-IP (`IpRoute::Mcp`) **before** the per-user General bucket; no CORS — browser-based clients are unsupported; an unmatched path keeps the router's own `no-store` 404 (the `unmatched` group merged last).
 
 **[Collection & wish list](./docs/invariants.md#collection-and-wish-list)**
 - Independent tables sharing the DTOs in `handlers/shared/holdings.rs`; external card ids; both counts zero deletes the row.
 - A filter on *what is held* is a `ListParams` field resolved in `resolve_holdings_list`, **never a `q:` leaf** — the search compiler is shared with the CDN-cached catalog.
 - The breakdown (`handlers/shared/breakdown.rs`) rides `analytics_cache` per surface — every wish-list card write must `bump_surface_holdings(Wishlist, …)`.
+- The additive `…/cards/{id}/adjust` is the PUT's twin in one core (`shared/holdings_adjust.rs`): saturates at zero, write-first transaction (never read-then-write), same side effects as the PUT.
 - Sealed-product holdings and public sharing ride the lower shared seams (`shared/product_holdings.rs`, `ProductHoldingSection`), gated by the same visibility flag.
 - A collection analytics read (`value-history`, `value-change`, `movers`, `breakdown`) rides `analytics_cache` under the Collection surface, joins `UserRoute::from_path`'s analytics rate class, starts from `collection/analytics_inputs.rs`, and gets its query key invalidated in **both** `holdingQueries.ts` and `productHoldingQueries.ts`.
 

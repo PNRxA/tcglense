@@ -126,6 +126,15 @@ services:
       - key: SIGNUPS_DISABLED_MESSAGE
         scope: RUN_TIME
         value: New registrations are not open yet.
+      # OAuth sign-in for apps (the command-line client) and the remote MCP endpoint for AI
+      # assistants. Off by default; MCP_ENABLED=true implies OAUTH_ENABLED. See
+      # docs/self-hosting.md § OAuth and remote MCP before turning either on.
+      - key: OAUTH_ENABLED
+        scope: RUN_TIME
+        value: "false"
+      - key: MCP_ENABLED
+        scope: RUN_TIME
+        value: "false"
 
 # Single service ⇒ everything routes to it; this block is explicit but optional.
 ingress:

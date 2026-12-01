@@ -5,7 +5,7 @@ import { ChevronLeft, ChevronRight, Expand, X } from '@lucide/vue'
 import { Dialog, DialogClose, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import DetailOriginCrumb from '@/components/shared/DetailOriginCrumb.vue'
 import { useHoldingListFreeze } from '@/composables/holdingListFreeze'
-import { DETAIL_ORIGIN_KEY, parseDetailOrigin } from '@/lib/detailOrigin'
+import { DETAIL_ORIGIN_KEY, parseDetailOrigin, type DetailOriginKind } from '@/lib/detailOrigin'
 import type { NavStoreApi } from '@/stores/nav'
 
 // The frame both detail modals share (issues #275, #438). Clicking an item in any browse grid
@@ -23,8 +23,10 @@ import type { NavStoreApi } from '@/stores/nav'
 // arrow keys, the escape hatches, and the close rules are identical, so they live here.
 const props = defineProps<{
   // The URL query key holding the open item's id ('card' / 'product') — read to open, rewritten
-  // to step, removed on close. The same key App.vue latches the lazy chunk mount on.
-  queryKey: string
+  // to step, removed on close. The same key App.vue latches the lazy chunk mount on. Typed as the
+  // modal-kind union so a renamed/added key is a type error here and in lib/detailModalQuery.ts,
+  // which strips these keys for the full-page back link's referrer.
+  queryKey: DetailOriginKind
   // This modal's item kind, lower-case ('card' / 'sealed product'). Every label is built from
   // it, so the two surfaces can't drift into half-renamed wording.
   noun: string

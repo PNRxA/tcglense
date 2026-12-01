@@ -15,7 +15,9 @@
 //! [`SecurityAddon`] registers two bearer schemes: `api_key` (a long-lived
 //! `Authorization: Bearer tcgl_...` key — authenticates the collection/wish-list/decks reads
 //! and writes) and `session` (a short-lived sign-in JWT — required to *manage* keys, since a
-//! key cannot manage keys).
+//! key cannot manage keys). An OAuth access token for the `{origin}/api` resource is
+//! accepted wherever an API key is; the `info.description` says so in prose rather than as
+//! a third scheme.
 
 use utoipa::{
     Modify, OpenApi,
@@ -77,7 +79,24 @@ collection and wish-list holdings (the wish list also tracks wanted sealed produ
 Read endpoints are unauthenticated and CDN-cacheable; \
 the collection, wish-list, and API-key endpoints authenticate with a personal API key \
 (`Authorization: Bearer tcgl_...`). Sign in and create a key from your profile page \
-(Profile → API keys) — the token is shown only once, so copy it when it's created.",
+(Profile → API keys) — the token is shown only once, so copy it when it's created.\n\n\
+**Errors.** Every error body is `{\"error\": \"<message>\"}`. A valid key or OAuth token that \
+a route refuses is a `403` that also carries a stable `code`: `read_only_credential` (a \
+read-only key or `read` grant on a write endpoint) or `session_required` (a session-only \
+endpoint such as API-key management, which no key or token may call); branch on `code`, \
+never on the message.\n\n\
+**OAuth.** When the instance enables its OAuth 2.1 authorization server, an OAuth access \
+token (`tcgo_...`) issued for the resource `{origin}/api` is accepted wherever an API key \
+is, presented the same way (`Authorization: Bearer tcgo_...`): a grant of scope `read` \
+acts as a read-only key and `read write` as a read-write key, and like any key it cannot \
+manage API keys or other session-only settings. A token issued for a different resource \
+is rejected. Discover the authorization server at \
+`{origin}/.well-known/oauth-authorization-server`.\n\n\
+**MCP.** When the instance enables its remote MCP server, AI assistants can search the \
+catalog and (with the user's confirmation) add or remove collection and wish-list cards \
+through the Model Context Protocol endpoint `{origin}/api/mcp` (Streamable HTTP, \
+stateless). It is not a REST endpoint and is not described here; it accepts an API key or \
+an OAuth access token issued for the resource `{origin}/api/mcp`.",
         license(name = "See repository")
     ),
     paths(
@@ -127,6 +146,7 @@ the collection, wish-list, and API-key endpoints authenticate with a personal AP
         crate::handlers::collection::collection_summary,
         crate::handlers::collection::get_collection_entry,
         crate::handlers::collection::set_collection_entry,
+        crate::handlers::collection::adjust_collection_entry,
         crate::handlers::collection::list_collection_products,
         crate::handlers::collection::list_collection_product_sets,
         crate::handlers::collection::get_collection_product_entry,
@@ -137,6 +157,7 @@ the collection, wish-list, and API-key endpoints authenticate with a personal AP
         crate::handlers::wishlist::wishlist_summary,
         crate::handlers::wishlist::get_wishlist_entry,
         crate::handlers::wishlist::set_wishlist_entry,
+        crate::handlers::wishlist::adjust_wishlist_entry,
         crate::handlers::wishlist::list_wishlist_products,
         crate::handlers::wishlist::list_wishlist_product_sets,
         crate::handlers::wishlist::get_wishlist_product_entry,
@@ -296,6 +317,7 @@ the collection, wish-list, and API-key endpoints authenticate with a personal AP
         crate::handlers::shared::BuyListCard,
         crate::handlers::shared::BuyListProduct,
         crate::handlers::shared::SetQuantitiesRequest,
+        crate::handlers::shared::AdjustQuantitiesRequest,
         crate::handlers::api_keys::CreateApiKeyRequest,
         crate::handlers::api_keys::CreatedApiKey,
         crate::handlers::api_keys::ApiKeyInfo,
@@ -599,10 +621,76 @@ mod coverage_drift {
             "/api/mirror/currency",
             "opt-in dataset mirror (currency rate feed passthrough)",
         ),
+        // --- The OAuth 2.1 authorization server (`OAUTH_ENABLED` or `MCP_ENABLED`, off by
+        //     default). OAuth protocol plumbing with its own RFC-defined shapes and its own
+        //     discovery documents, not the public JSON API (the description above says an
+        //     API-resource access token is accepted wherever an API key is). ---
+        (
+            "/.well-known/oauth-authorization-server",
+            "OAuth (RFC 8414) discovery document; opt-in",
+        ),
+        (
+            "/.well-known/oauth-protected-resource",
+            "OAuth (RFC 9728) protected-resource metadata for the MCP resource; opt-in",
+        ),
+        (
+            "/.well-known/oauth-protected-resource/api/mcp",
+            "OAuth (RFC 9728) MCP resource metadata, path-suffixed form; opt-in",
+        ),
+        (
+            "/.well-known/oauth-protected-resource/api",
+            "OAuth (RFC 9728) protected-resource metadata for the REST API resource; opt-in",
+        ),
+        (
+            "/api/oauth/register",
+            "OAuth (RFC 7591) dynamic client registration; opt-in",
+        ),
+        (
+            "/api/oauth/token",
+            "OAuth token endpoint (form-encoded, RFC 6749 errors); opt-in",
+        ),
+        (
+            "/api/oauth/revoke",
+            "OAuth (RFC 7009) token revocation (form-encoded, RFC 6749 errors); opt-in",
+        ),
+        (
+            "/api/oauth/authorize/preview",
+            "the SPA consent page's validation call; SPA session flow",
+        ),
+        (
+            "/api/oauth/authorize",
+            "the SPA consent page's approve/deny call; SPA session flow",
+        ),
+        (
+            "/api/auth/oauth-grants",
+            "the SPA's list of approved OAuth clients; SPA session flow",
+        ),
+        (
+            "/api/auth/oauth-grants/{id}",
+            "revoke one approved OAuth client; SPA session flow",
+        ),
         // --- The WEB_ROOT catch-all turning an unmatched `/api/*` into a JSON 404. ---
         (
             "/api/{*rest}",
             "combined-image 404 catch-all, not a real endpoint",
+        ),
+        // --- The WEB_ROOT catch-alls keeping unserved OAuth/OIDC discovery probes a 404
+        // instead of the SPA's index.html (the real documents are listed above). ---
+        (
+            "/.well-known/oauth-authorization-server/{*rest}",
+            "combined-image 404 catch-all for discovery probes, not a real endpoint",
+        ),
+        (
+            "/.well-known/oauth-protected-resource/{*rest}",
+            "combined-image 404 catch-all for discovery probes, not a real endpoint",
+        ),
+        (
+            "/.well-known/openid-configuration",
+            "combined-image 404 for OIDC discovery probes (never served), not a real endpoint",
+        ),
+        (
+            "/.well-known/openid-configuration/{*rest}",
+            "combined-image 404 for OIDC discovery probes (never served), not a real endpoint",
         ),
     ];
 

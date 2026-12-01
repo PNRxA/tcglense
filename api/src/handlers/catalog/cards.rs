@@ -281,16 +281,26 @@ pub async fn card_prints(
 ) -> Result<Json<DataBody<Vec<CardResponse>>>, AppError> {
     require_game(&game)?;
     let card = load_card(&state, &game, &id).await?;
-    // Without an oracle_id there's no key to find sibling printings by, so the
-    // card has no listable other printings.
-    let data: Vec<CardResponse> = match card.oracle_id.as_deref().filter(|s| !s.is_empty()) {
+    let data = other_printings(&state, &game, &card).await?;
+    Ok(Json(DataBody { data }))
+}
+
+/// The `/prints` core: `card`'s **other** printings in `game` (newest first, capped at
+/// `MAX_PAGE_SIZE`), shared by [`card_prints`] and the MCP `list_printings` tool. Without
+/// an `oracle_id` there's no key to find sibling printings by, so the card has no listable
+/// other printings.
+pub(crate) async fn other_printings(
+    state: &AppState,
+    game: &str,
+    card: &card::Model,
+) -> Result<Vec<CardResponse>, AppError> {
+    Ok(match card.oracle_id.as_deref().filter(|s| !s.is_empty()) {
         None => Vec::new(),
-        Some(oracle_id) => prints_query(&game, oracle_id, card.id)
+        Some(oracle_id) => prints_query(game, oracle_id, card.id)
             .all(&state.db)
             .await?
             .into_iter()
             .map(CardResponse::from)
             .collect(),
-    };
-    Ok(Json(DataBody { data }))
+    })
 }

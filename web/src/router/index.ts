@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory, type RouteLocationNormalized } from 'vue-router'
-import { safeInternalPath } from '@/lib/utils'
+import { loginRedirectQuery, safeInternalPath } from '@/lib/utils'
 import { reloadOnChunkError } from './reloadOnChunkError'
+import { trackPageReferrer } from './pageReferrer'
 import { useAuthStore } from '@/stores/auth'
 // HomeView stays eager (it's the landing page — lazy-loading it just adds a chunk RTT to
 // the most common first paint). The auth/profile/email views are lazy: they're reached
@@ -11,6 +12,10 @@ declare module 'vue-router' {
   interface RouteMeta {
     requiresAuth?: boolean
     requiresGuest?: boolean
+    // An auth-flow page (sign-in, sign-up, password recovery, the emailed one-time-token links):
+    // a detour, never a "previous page". router/pageReferrer.ts looks through it, so a back link
+    // reached after signing in points where it would have without the detour.
+    authFlow?: boolean
   }
 }
 
@@ -481,7 +486,7 @@ const router = createRouter({
       path: '/login',
       name: 'login',
       component: () => import('@/views/LoginView.vue'),
-      meta: { requiresGuest: true },
+      meta: { requiresGuest: true, authFlow: true },
     },
     // CLI browser (loopback) sign-in consent page (RFC 8252 + PKCE). `tcglense
     // login` opens this with the loopback redirect + PKCE challenge in the query;
@@ -493,11 +498,20 @@ const router = createRouter({
       component: () => import('@/views/CliLoginView.vue'),
       meta: { requiresAuth: true },
     },
+    // OAuth consent for MCP assistants (Claude, ChatGPT, …) and REST API apps: the authorization
+    // server's `authorization_endpoint`. requiresAuth bounces a signed-out user through
+    // login and back with the full authorization query (see `loginRedirectQuery`).
+    {
+      path: '/oauth/authorize',
+      name: 'oauth-authorize',
+      component: () => import('@/views/OAuthAuthorizeView.vue'),
+      meta: { requiresAuth: true },
+    },
     {
       path: '/register',
       name: 'register',
       component: () => import('@/views/RegisterView.vue'),
-      meta: { requiresGuest: true },
+      meta: { requiresGuest: true, authFlow: true },
     },
     // Emailed-link + recovery routes. Deliberately public (no requiresGuest): a
     // signed-in user clicking an emailed complete-registration / verify / reset
@@ -509,21 +523,25 @@ const router = createRouter({
       path: '/complete-registration',
       name: 'complete-registration',
       component: () => import('@/views/CompleteRegistrationView.vue'),
+      meta: { authFlow: true },
     },
     {
       path: '/forgot-password',
       name: 'forgot-password',
       component: () => import('@/views/ForgotPasswordView.vue'),
+      meta: { authFlow: true },
     },
     {
       path: '/reset-password',
       name: 'reset-password',
       component: () => import('@/views/ResetPasswordView.vue'),
+      meta: { authFlow: true },
     },
     {
       path: '/verify-email',
       name: 'verify-email',
       component: () => import('@/views/VerifyEmailView.vue'),
+      meta: { authFlow: true },
     },
     // Catch-all 404. Kept last so every explicit route above wins first; the greedy
     // `/:pathMatch(.*)*` matches any otherwise-unrouted path (its param holds the
@@ -612,8 +630,9 @@ export async function authGuard(to: RouteLocationNormalized) {
   }
 
   if (to.meta.requiresAuth && !auth.isAuthenticated) {
-    // Remember where they were headed so login can send them back there.
-    return { name: 'login', query: { redirect: to.fullPath } }
+    // Remember where they were headed so login can send them back there (or, past
+    // `safeInternalPath`'s length bound, say so explicitly — `loginRedirectQuery`).
+    return { name: 'login', query: loginRedirectQuery(to.fullPath) }
   }
 
   if (to.meta.requiresGuest && auth.isAuthenticated) {
@@ -629,5 +648,9 @@ router.beforeEach(authGuard)
 // Recover from a lazy route chunk that went missing after a deploy: hard-navigate to the
 // intended URL so a stale tab lands on the latest build instead of a dead click.
 reloadOnChunkError(router)
+
+// Remember the previous *page* (ignoring in-page query changes such as the detail modal) for
+// the full-page back links — installed here so it sees the very first navigation.
+trackPageReferrer(router)
 
 export default router

@@ -1,6 +1,6 @@
 # Edge reverse proxy for the production compose stack (deploy/docker-compose.prod.yml).
 #
-# Terminates TLS for your domain, sends API/sitemap requests straight to `api`, and
+# Terminates TLS for your domain, sends API/sitemap/OAuth-discovery requests straight to `api`, and
 # sends everything else to the `web` SPA container. Keeping the trusted edge as the
 # API's immediate proxy preserves the real client IP for rate limiting. Set
 # SITE_ADDRESS to your domain and Caddy provisions HTTPS automatically (ports 80+443
@@ -17,7 +17,13 @@
 		Permissions-Policy "geolocation=(), microphone=(), camera=(self)"
 	}
 
-	@backend path /api/* /sitemap.xml /sitemaps/*
+	# The OAuth discovery documents (OAUTH_ENABLED / MCP_ENABLED; the
+	# `oauth-protected-resource*` matcher covers its /api and /api/mcp forms) live at the
+	# origin root (RFC 8414 / RFC 9728), so they go to the API like the root sitemaps.
+	# Every discovery probe — including the path-suffixed and `openid-configuration`
+	# variants this server never serves — goes there too, so it gets the API's 404
+	# rather than the SPA's index.html.
+	@backend path /api/* /sitemap.xml /sitemaps/* /.well-known/oauth-authorization-server* /.well-known/oauth-protected-resource* /.well-known/openid-configuration*
 	handle @backend {
 		reverse_proxy api:8080 {
 			# Overwrite (not append) X-Forwarded-For with the real client IP,

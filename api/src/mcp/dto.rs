@@ -1,0 +1,131 @@
+//! The compact shapes the MCP tools answer with. Assistants pay per token, so these carry
+//! what an assistant needs to identify a printing, show it to the user and act on it — not
+//! the full `Card` payload the REST listings use.
+
+use serde::Serialize;
+
+use crate::handlers::shared::{CardResponse, CollectionQuantities};
+
+/// One printing of a card, as every MCP tool reports it.
+#[derive(Debug, Clone, Serialize)]
+pub struct CardSummary {
+    /// The card's external id — the `card_id` every other tool takes.
+    pub id: String,
+    pub name: String,
+    pub set_code: String,
+    pub set_name: String,
+    pub collector_number: String,
+    pub rarity: Option<String>,
+    /// Market price of a regular copy, USD, as a decimal string.
+    pub usd: Option<String>,
+    /// Market price of a foil copy, USD, as a decimal string.
+    pub usd_foil: Option<String>,
+    /// An absolute link to the card's image (`null` when it has none).
+    pub image_url: Option<String>,
+    /// An absolute link to the card's page on the site.
+    pub url: String,
+}
+
+/// Builds the absolute links a [`CardSummary`] carries, from `PUBLIC_SITE_URL` (a bare
+/// origin — config load normalises it to no trailing slash).
+#[derive(Debug, Clone)]
+pub struct Links {
+    base: String,
+}
+
+impl Links {
+    pub fn new(public_site_url: &str) -> Self {
+        Self {
+            base: public_site_url.trim_end_matches('/').to_string(),
+        }
+    }
+
+    /// The image proxy: `GET /api/games/{game}/cards/{id}/image?size=normal`.
+    pub fn image(&self, game: &str, id: &str) -> String {
+        format!(
+            "{}/api/games/{}/cards/{}/image?size=normal",
+            self.base,
+            encode_segment(game),
+            encode_segment(id)
+        )
+    }
+
+    /// The SPA's card page: `/cards/{game}/cards/{id}` (`web/src/router/index.ts`).
+    pub fn card_page(&self, game: &str, id: &str) -> String {
+        format!(
+            "{}/cards/{}/cards/{}",
+            self.base,
+            encode_segment(game),
+            encode_segment(id)
+        )
+    }
+
+    /// Summarise one catalog card.
+    pub fn summary(&self, game: &str, card: CardResponse) -> CardSummary {
+        let image_url = card.has_image.then(|| self.image(game, &card.id));
+        let url = self.card_page(game, &card.id);
+        CardSummary {
+            id: card.id,
+            name: card.name,
+            set_code: card.set_code,
+            set_name: card.set_name,
+            collector_number: card.collector_number,
+            rarity: card.rarity,
+            usd: card.prices.usd,
+            usd_foil: card.prices.usd_foil,
+            image_url,
+            url,
+        }
+    }
+}
+
+/// Percent-encode one URL path segment: RFC 3986 unreserved characters pass, everything
+/// else becomes `%XX` (card ids are UUIDs or slugs in practice; this keeps an odd one from
+/// breaking the link).
+fn encode_segment(segment: &str) -> String {
+    let mut out = String::with_capacity(segment.len());
+    for byte in segment.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// Held counts of one card on one list.
+#[derive(Debug, Clone, Copy, Default, Serialize)]
+pub struct Counts {
+    /// Regular (non-foil) copies.
+    pub quantity: i32,
+    /// Foil copies.
+    pub foil_quantity: i32,
+}
+
+impl From<&CollectionQuantities> for Counts {
+    fn from(q: &CollectionQuantities) -> Self {
+        Self {
+            quantity: q.quantity,
+            foil_quantity: q.foil_quantity,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn links_are_absolute_and_encoded() {
+        let links = Links::new("https://cards.example");
+        assert_eq!(
+            links.image("mtg", "abc-123"),
+            "https://cards.example/api/games/mtg/cards/abc-123/image?size=normal"
+        );
+        assert_eq!(
+            links.card_page("mtg", "a b/c"),
+            "https://cards.example/cards/mtg/cards/a%20b%2Fc"
+        );
+    }
+}

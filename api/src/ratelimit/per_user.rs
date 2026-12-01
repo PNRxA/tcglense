@@ -18,7 +18,11 @@ use governor::{
 use nonzero_ext::nonzero;
 use serde_json::json;
 
-use crate::{auth::jwt::decode_token, config::Config, state::AppState};
+use crate::{
+    auth::{bearer::UnresolvedDelegated, jwt::decode_token},
+    config::Config,
+    state::AppState,
+};
 
 use super::retry_after_from_wait;
 
@@ -237,17 +241,10 @@ impl UserRateLimiters {
 }
 
 /// Pull the raw `Authorization: Bearer <token>` value out of a request, if present
-/// and non-empty. Shared by the JWT and API-key user-id resolvers below.
+/// and non-empty (the shared `auth::bearer` parse). Used by the JWT and delegated-credential
+/// resolvers below.
 fn bearer_token(request: &Request) -> Option<&str> {
-    let value = request
-        .headers()
-        .get(header::AUTHORIZATION)?
-        .to_str()
-        .ok()?;
-    value
-        .strip_prefix("Bearer ")
-        .map(str::trim)
-        .filter(|t| !t.is_empty())
+    crate::auth::bearer::bearer_token(request.headers())
 }
 
 /// Pull the authenticated user id out of a request's `Authorization: Bearer` access
@@ -260,15 +257,76 @@ fn bearer_user_id(request: &Request, config: &Config) -> Option<i32> {
     decode_token(token, config).ok()?.sub.parse::<i32>().ok()
 }
 
-/// Extract an **owned** API-key bearer credential (a `tcgl_`-prefixed token), if the
-/// request carries one. Returning an owned `String` — rather than a borrow of the
-/// request — is deliberate: the caller resolves it against the DB across an `.await`,
-/// and holding a `&Request` across that await would make the middleware future
-/// non-`Send` (axum's `Body` isn't `Sync`). `None` for a missing / non-key token.
-fn bearer_api_key_token(request: &Request) -> Option<String> {
-    bearer_token(request)
-        .filter(|t| t.starts_with(crate::auth::api_key::KEY_PLAINTEXT_PREFIX))
-        .map(str::to_owned)
+/// A delegated bearer credential the per-user limiter must resolve against the DB to find
+/// its user: an API key (`tcgl_`) or an OAuth access token (`tcgo_`). Owned — rather than a
+/// borrow of the request — deliberately: the caller resolves it across an `.await`, and
+/// holding a `&Request` across that await would make the middleware future non-`Send`
+/// (axum's `Body` isn't `Sync`).
+enum DelegatedBearer {
+    ApiKey(String),
+    OAuth(String),
+}
+
+/// Extract a [`DelegatedBearer`], if the request carries one. A `tcgo_` token counts only
+/// while OAuth is enabled — otherwise it is just an invalid credential, never a DB lookup
+/// (the extractor 401s it the same way). `None` for a missing / JWT / unknown-label token.
+fn bearer_delegated_token(request: &Request, config: &Config) -> Option<DelegatedBearer> {
+    let token = bearer_token(request)?;
+    if token.starts_with(crate::auth::api_key::KEY_PLAINTEXT_PREFIX) {
+        Some(DelegatedBearer::ApiKey(token.to_owned()))
+    } else if config.oauth_enabled() && token.starts_with(crate::oauth::ACCESS_TOKEN_PREFIX) {
+        Some(DelegatedBearer::OAuth(token.to_owned()))
+    } else {
+        None
+    }
+}
+
+/// Resolve a delegated credential to its user id, stashing the (no-stamp) resolution in the
+/// request extensions for the auth extractor / MCP middleware to consume (`auth::bearer`).
+/// An OAuth token resolves for **any** audience here — the limiter only keys on the user;
+/// the consumer's `authenticate` is what refuses a token for the other resource. `None` =
+/// no user to key on: a definitive miss (unknown / expired / revoked) also stashes an
+/// [`UnresolvedDelegated`] marker so the consumer answers its `401` without a second
+/// lookup; a lookup *error* stashes nothing, so the consumer retries it.
+async fn resolve_delegated(
+    state: &AppState,
+    request: &mut Request,
+    bearer: DelegatedBearer,
+) -> Option<i32> {
+    let (token, resolved) = match bearer {
+        DelegatedBearer::ApiKey(token) => {
+            let found = crate::auth::api_key::resolve_for_rate_limit(&state.db, &token).await;
+            let found = found.map(|pre| {
+                pre.map(|pre| {
+                    let user_id = pre.resolved.user.id;
+                    request.extensions_mut().insert(pre);
+                    user_id
+                })
+            });
+            (token, found)
+        }
+        DelegatedBearer::OAuth(token) => {
+            let found = crate::oauth::resolve_for_rate_limit(&state.db, &token).await;
+            let found = found.map(|pre| {
+                pre.map(|pre| {
+                    let user_id = pre.resolved.user.id;
+                    request.extensions_mut().insert(pre);
+                    user_id
+                })
+            });
+            (token, found)
+        }
+    };
+    match resolved {
+        Ok(Some(user_id)) => Some(user_id),
+        Ok(None) => {
+            request
+                .extensions_mut()
+                .insert(UnresolvedDelegated::for_token(&token));
+            None
+        }
+        Err(_) => None,
+    }
 }
 
 /// Axum middleware: enforce the per-user limit for an authenticated request's class.
@@ -284,28 +342,21 @@ pub async fn user_rate_limit(
     if !state.config.rate_limit_enabled {
         return next.run(request).await;
     }
-    // A session JWT resolves without a DB hit; fall back to an API-key lookup so
-    // key-authenticated traffic is throttled per user rather than bypassing the cap.
-    // The API-key token is extracted (owned) before the await so no `&request` borrow
-    // is held across it (which would make this future non-`Send`). The resolution is
-    // the full one (key ⋈ user in one round-trip) and is stashed in the request
-    // extensions so the auth extractor consumes it instead of re-querying — one point
-    // SELECT per keyed request where there used to be three (issue #413).
+    // A session JWT resolves without a DB hit; fall back to an API-key / OAuth-token
+    // lookup so delegated traffic is throttled per user rather than bypassing the cap —
+    // landing in the **same** bucket as the user's session. The token is extracted (owned)
+    // before the await so no `&request` borrow is held across it (which would make this
+    // future non-`Send`). The resolution is the full one (credential ⋈ user) and is
+    // stashed in the request extensions so the auth extractor consumes it instead of
+    // re-querying — one point SELECT per keyed request where there used to be three
+    // (issue #413).
     let user_id = match bearer_user_id(&request, &state.config) {
         Some(id) => id,
-        None => match bearer_api_key_token(&request) {
-            Some(token) => {
-                match crate::auth::api_key::resolve_for_rate_limit(&state.db, &token).await {
-                    Ok(Some(pre)) => {
-                        let user_id = pre.resolved.user.id;
-                        request.extensions_mut().insert(pre);
-                        user_id
-                    }
-                    // Not a valid key (unknown/revoked/expired) or a lookup error: no
-                    // user to key on — the extractor rejects it downstream.
-                    _ => return next.run(request).await,
-                }
-            }
+        None => match bearer_delegated_token(&request, &state.config) {
+            Some(bearer) => match resolve_delegated(&state, &mut request, bearer).await {
+                Some(user_id) => user_id,
+                None => return next.run(request).await,
+            },
             // No authenticated user to key on: nothing to limit here.
             None => return next.run(request).await,
         },
@@ -527,5 +578,63 @@ mod tests {
                 "{general} should be the general class"
             );
         }
+    }
+
+    /// A delegated bearer the lookup finds dead leaves a miss marker for exactly that
+    /// credential (so the consumer answers 401 without a second lookup); a live one leaves
+    /// its resolution and no marker.
+    #[tokio::test]
+    async fn a_dead_delegated_bearer_stashes_a_miss_marker() {
+        let config = Config {
+            oauth_explicitly_enabled: true,
+            ..crate::test_support::test_config()
+        };
+        let db = crate::test_support::migrated_memory_db().await;
+        let http = reqwest::Client::builder().build().expect("http");
+        let state = AppState::new(config, db, http.clone(), http, None).expect("state");
+
+        for junk in ["tcgo_not_a_token", "tcgl_not_a_key"] {
+            let mut request = Request::builder()
+                .uri("/api/collection/mtg")
+                .header(header::AUTHORIZATION, format!("Bearer {junk}"))
+                .body(axum::body::Body::empty())
+                .expect("request");
+            let bearer = bearer_delegated_token(&request, &state.config).expect("delegated");
+            assert_eq!(resolve_delegated(&state, &mut request, bearer).await, None);
+            let miss = request
+                .extensions()
+                .get::<UnresolvedDelegated>()
+                .expect("miss marker");
+            assert!(miss.matches(junk));
+        }
+
+        let user_id = crate::test_support::insert_user(&state.db, "live@example.com").await;
+        let key = crate::auth::api_key::issue_api_key(
+            &state.db,
+            user_id,
+            "k",
+            crate::auth::api_key::ApiKeyScope::Read,
+            None,
+        )
+        .await
+        .expect("key")
+        .plaintext;
+        let mut request = Request::builder()
+            .uri("/api/collection/mtg")
+            .header(header::AUTHORIZATION, format!("Bearer {key}"))
+            .body(axum::body::Body::empty())
+            .expect("request");
+        let bearer = bearer_delegated_token(&request, &state.config).expect("delegated");
+        assert_eq!(
+            resolve_delegated(&state, &mut request, bearer).await,
+            Some(user_id)
+        );
+        assert!(request.extensions().get::<UnresolvedDelegated>().is_none());
+        assert!(
+            request
+                .extensions()
+                .get::<crate::auth::api_key::PreresolvedApiKey>()
+                .is_some()
+        );
     }
 }

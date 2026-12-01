@@ -6,7 +6,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import type { Ref } from 'vue'
 import { ApiError } from '@/lib/api'
 import type { Card, OpenedPack, PackEv, PackOpening, Product, ProductEv } from '@/lib/api'
-import { PRODUCT_OPENER_MODAL_KEYS, type PackOpenerKeys } from '@/composables/useProductCardsSearch'
+import { PRODUCT_OPENER_MODAL_KEYS, type PackOpenerKeys } from '@/lib/productQueryKeys'
 import PackOpener from '../PackOpener.vue'
 
 // Drive the opener off controlled query state, stubbing both composables so no API is

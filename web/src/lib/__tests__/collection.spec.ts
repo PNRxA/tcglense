@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 
 import {
+  adjustCollectionEntry,
+  collectionAdjustPath,
   ApiError,
   collectionEntryPath,
   collectionExportPath,
@@ -275,6 +277,41 @@ describe('getCollectionValueHistory', () => {
       { date: '2024-01-01', usd: null, usd_foil: '50.00' },
       { date: '2024-01-02', usd: '123.45', usd_foil: '75.00' },
     ])
+  })
+})
+
+describe('collectionAdjustPath', () => {
+  it('builds the per-card adjust path', () => {
+    expect(collectionAdjustPath('mtg', 'a/b')).toBe('/api/collection/mtg/cards/a%2Fb/adjust')
+  })
+})
+
+describe('adjustCollectionEntry', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('POSTs the signed deltas and resolves to the resulting counts', async () => {
+    const fetchMock = vi.fn<
+      (url: string, init: { method?: string; body?: string }) => Promise<Response>
+    >(
+      async () =>
+        ({
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ quantity: 0, foil_quantity: 1 }),
+        }) as Response,
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const counts = await adjustCollectionEntry('tok', 'mtg', 'abc', {
+      quantity_delta: -1,
+      foil_quantity_delta: 1,
+    })
+
+    expect(counts).toEqual({ quantity: 0, foil_quantity: 1 })
+    const [url, init] = fetchMock.mock.calls[0]!
+    expect(url).toBe('/api/collection/mtg/cards/abc/adjust')
+    expect(init.method).toBe('POST')
+    expect(JSON.parse(init.body ?? '{}')).toEqual({ quantity_delta: -1, foil_quantity_delta: 1 })
   })
 })
 

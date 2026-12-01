@@ -10,7 +10,7 @@ import { ApiError, MAX_OPENING_COPIES, MAX_OPENING_PACKS, type Product } from '@
 import { usePackOpeningQuery, useProductEvQuery } from '@/composables/useProducts'
 import { useCurrency } from '@/composables/useCurrency'
 import { useDetailModalLink } from '@/composables/useDetailModalLink'
-import { PRODUCT_OPENER_KEYS, type PackOpenerKeys } from '@/composables/useProductCardsSearch'
+import { PRODUCT_OPENER_KEYS, type PackOpenerKeys } from '@/lib/productQueryKeys'
 import { boosterLabel, openingSummary, openingVersusPrice } from '@/lib/productCounts'
 
 // "Open a pack": a seeded simulation of opening this product (issue #682), dealt by the API

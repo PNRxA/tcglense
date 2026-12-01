@@ -208,6 +208,12 @@ async fn read_only_key_can_read_but_not_write() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body:?}");
+    // ...with a stable machine-readable reason beside the (unchanged) message.
+    assert_eq!(body["code"], "read_only_credential", "{body:?}");
+    assert_eq!(
+        body["error"],
+        "this api key is read-only; a read_write key is required to modify data"
+    );
 
     // Account display preferences are writes too: a read-only key cannot change the
     // server-persisted currency used by the signed-in UI.
@@ -328,9 +334,15 @@ async fn api_keys_cannot_manage_api_keys() {
     let (access, _) = register(&app, "mgmt@example.com", PW).await;
     let key = create_key(&app, &access, "k", "read_write").await;
 
-    // Presenting the KEY (not the session JWT) to any management verb is 403.
-    let (status, _, _) = send(&app, get_with_bearer("/api/auth/api-keys", &key)).await;
+    // Presenting the KEY (not the session JWT) to any management verb is 403, with the
+    // stable `session_required` reason beside the (unchanged) message.
+    let (status, _, body) = send(&app, get_with_bearer("/api/auth/api-keys", &key)).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "session_required", "{body:?}");
+    assert_eq!(
+        body["error"],
+        "api keys cannot manage api keys; sign in to manage keys"
+    );
 
     let (status, _, _) = send(
         &app,
