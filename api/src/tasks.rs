@@ -148,6 +148,7 @@ fn spawn_maintenance(
                     tracing::warn!(error = %err, "failed to prune dead cli auth codes")
                 }
             }
+            prune_oauth(&db).await;
             match prune_stale_pending_users(&db).await {
                 Ok(n) if n > 0 => {
                     tracing::info!("pruned {n} stale pending (never-completed) accounts")
@@ -161,6 +162,37 @@ fn spawn_maintenance(
             user_rate_limiters.retain_recent();
         }
     });
+}
+
+/// Bound the OAuth authorization server's tables (a no-op when OAuth is off and
+/// they are empty). Order matters: tokens, then grants (whose "lapsed" test looks at the
+/// surviving refresh tokens), then clients (deleted once they hold no grant at all).
+async fn prune_oauth(db: &DatabaseConnection) {
+    let passes: [(&str, Result<u64, crate::error::AppError>); 4] = [
+        (
+            "dead oauth codes",
+            crate::oauth::codes::prune_dead(db).await,
+        ),
+        (
+            "dead oauth tokens",
+            crate::oauth::tokens::prune_dead(db).await,
+        ),
+        (
+            "dead oauth grants",
+            crate::oauth::grants::prune_dead(db).await,
+        ),
+        (
+            "unused oauth clients",
+            crate::oauth::clients::prune_unused(db).await,
+        ),
+    ];
+    for (what, result) in passes {
+        match result {
+            Ok(n) if n > 0 => tracing::info!("pruned {n} {what}"),
+            Ok(_) => {}
+            Err(err) => tracing::warn!(error = %err, "failed to prune {what}"),
+        }
+    }
 }
 
 /// Run the derived-price passes once, off the startup path. Normally

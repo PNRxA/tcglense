@@ -110,6 +110,18 @@ describe('router auth guard', () => {
     expect(router.currentRoute.value.query.redirect).toBe('/profile')
   })
 
+  it('flags a requiresAuth path too long to carry through login instead of dropping it', async () => {
+    mockAuth.isAuthenticated = false
+    mockAuth.tryRestore.mockResolvedValue(false)
+    const router = makeRouter(await freshGuard())
+
+    await router.push(`/profile?state=${'s'.repeat(9_000)}`)
+
+    expect(router.currentRoute.value.name).toBe('login')
+    expect(router.currentRoute.value.query.redirect).toBeUndefined()
+    expect(router.currentRoute.value.query.redirect_dropped).toBe('1')
+  })
+
   it('awaits restore on a requiresGuest route and bounces a signed-in user home', async () => {
     mockAuth.isAuthenticated = true
     mockAuth.tryRestore.mockResolvedValue(true)

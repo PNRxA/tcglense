@@ -17,13 +17,16 @@ import { useAuthSubmit } from '@/composables/useAuthSubmit'
 import { useTurnstile } from '@/composables/useTurnstile'
 import { ApiError, resendVerification } from '@/lib/api'
 import { usePageMeta } from '@/lib/seo'
-import { safeInternalPath } from '@/lib/utils'
+import { REDIRECT_DROPPED_QUERY, safeInternalPath } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth'
 
 const auth = useAuthStore()
 const route = useRoute()
 const { error, errorStatus, loading, submit } = useAuthSubmit()
 const redirect = computed(() => safeInternalPath(route.query.redirect))
+// The page that sent the user here had a link too long to carry through sign-in
+// (`loginRedirectQuery`) — say so rather than silently dropping them on `/` afterwards.
+const redirectDropped = computed(() => route.query[REDIRECT_DROPPED_QUERY] === '1')
 const registerTo = computed(() => ({
   path: '/register',
   ...(redirect.value ? { query: { redirect: redirect.value } } : {}),
@@ -74,6 +77,14 @@ async function onResend() {
         <CardDescription>Sign in to your TCGLense account</CardDescription>
       </CardHeader>
       <CardContent>
+        <p
+          v-if="redirectDropped"
+          class="bg-warning/15 text-warning mb-4 rounded-md px-3 py-2 text-sm"
+          role="status"
+        >
+          The page you were opening had a link too long to return to after signing in. Once you're
+          signed in, start again from where you came from (for example, reconnect the app).
+        </p>
         <form
           class="flex flex-col gap-4"
           :aria-busy="loading || resendLoading || undefined"

@@ -7,18 +7,51 @@ export function cn(...inputs: ClassValue[]) {
 }
 
 /**
+ * The longest path `safeInternalPath` accepts. A sanity bound only — the open-redirect
+ * defence is the shape rules below (leading `/`, no `//`, no backslash, no control
+ * characters), which hold at any length. Sized for the OAuth consent round-trip
+ * (`/oauth/authorize?…`): an app's registered redirect URI alone may be 2000 bytes before
+ * percent-encoding, plus its `state`, PKCE challenge, client id and resource. The server
+ * carries a sign-up's return path into the emailed completion link under the same bound
+ * (`MAX_INTERNAL_REDIRECT_LEN` in `api/src/handlers/auth.rs`) — keep the two equal.
+ */
+export const MAX_INTERNAL_PATH_LENGTH = 8_192
+
+/**
  * Return `target` only if it is a safe same-origin path, else null. Guards the
  * post-login `?redirect=` query against open redirects (protocol-relative `//host`
  * or backslash tricks `/\host`).
  */
 export function safeInternalPath(target: unknown): string | null {
-  if (typeof target !== 'string' || target.length > 2_048 || !target.startsWith('/')) return null
+  if (
+    typeof target !== 'string' ||
+    target.length > MAX_INTERNAL_PATH_LENGTH ||
+    !target.startsWith('/')
+  ) {
+    return null
+  }
   if (target.startsWith('//') || target.includes('\\')) return null
   for (const char of target) {
     const codepoint = char.codePointAt(0) ?? 0
     if (codepoint <= 0x1f || (codepoint >= 0x7f && codepoint <= 0x9f)) return null
   }
   return target
+}
+
+/** Query flag the login page reads to say a too-long return path could not be kept. */
+export const REDIRECT_DROPPED_QUERY = 'redirect_dropped'
+
+/**
+ * The login route's query for a signed-out visit to an auth-gated `fullPath`: carry it as
+ * `?redirect=` when `safeInternalPath` will accept it back after sign-in, else say
+ * explicitly that it was dropped (the login page then tells the user to start over),
+ * rather than silently landing them on `/` mid-flow — e.g. an OAuth consent link whose
+ * app sent an enormous `state`.
+ */
+export function loginRedirectQuery(fullPath: string): Record<string, string> {
+  return safeInternalPath(fullPath) === null
+    ? { [REDIRECT_DROPPED_QUERY]: '1' }
+    : { redirect: fullPath }
 }
 
 /**

@@ -10,6 +10,7 @@ pub mod currency;
 pub mod decks;
 pub mod health;
 pub mod mirror;
+pub mod oauth;
 pub mod openapi;
 pub mod precons;
 pub mod search;
