@@ -20,38 +20,61 @@ and add the one-line summary to `AGENTS.md`.
   Internet-facing configurations refuse to enable signups without a provider, a
   non-default `EMAIL_FROM`, and Turnstile; keep those bypasses local only.
 - **API-key scope is enforced by extractor choice, not HTTP method:** reads take
-  `AuthUser` (session JWT or any `tcgl_` key), writes take `WritableUser` (read-only
-  key = **403**), key management (`/api/auth/api-keys`) takes `SessionUser` (JWT
-  only — a key can't mint/list/revoke keys). A bad/expired/revoked key is **401**.
-  Keep the per-user rate limiter key-aware (`ratelimit/per_user.rs` resolves `tcgl_` → user)
-  or keyed traffic bypasses the quota. Store only the SHA-256 hash; the plaintext is
-  shown **once**.
+  `AuthUser` (session JWT, any `tcgl_` key, or an API-audience `tcgo_` OAuth token), writes
+  take `WritableUser` (read-only key / `read` grant = **403**), key management
+  (`/api/auth/api-keys`) and every other session-only route take `SessionUser` (JWT
+  only — neither a key nor an OAuth token can mint/list/revoke keys or approve consents).
+  A bad/expired/revoked key or token is **401**. Keep the per-user rate limiter aware of
+  both delegated labels (`ratelimit/per_user.rs` resolves `tcgl_` and — when OAuth is on —
+  `tcgo_` → user, stashing the pre-resolution for the extractor) or delegated traffic
+  bypasses the quota; a user's session, keys and OAuth tokens share one bucket. Store only
+  the SHA-256 hash; the plaintext is shown **once**.
 - Rate limiting **fails open** (Redis outage, unresolvable IP); CAPTCHA fails
   **closed**. `TRUST_PROXY_HEADERS=true` only behind a proxy that overwrites
   `X-Forwarded-For` (else clients spoof their IP).
 
 ## OAuth authorization server
 
-The OAuth 2.1 server hosted MCP clients use (`MCP_ENABLED`, off by default; domain
-`api/src/oauth/`, handlers `api/src/handlers/oauth/`, wire shapes in
-[`api-contracts.md`](./api-contracts.md#oauth-authorization-server-remote-mcp-clients)).
+The OAuth 2.1 server that hosted MCP clients and the command-line client use
+(`OAUTH_ENABLED`, implied by `MCP_ENABLED`, both off by default; domain `api/src/oauth/`,
+handlers `api/src/handlers/oauth/`, wire shapes in
+[`api-contracts.md`](./api-contracts.md#oauth-authorization-server)).
 
-- **Off means absent.** With `MCP_ENABLED=false` none of its routes is registered (all
-  404) — the `mirror` group's conditional-registration precedent. The routes still need
+- **Off means absent; one gate.** The authorization server is on iff
+  `Config::oauth_enabled()` (`OAUTH_ENABLED || MCP_ENABLED`) — never read the raw
+  `oauth_explicitly_enabled` field to gate anything. Off, none of its routes is registered
+  (all 404 — the `mirror` group's conditional-registration precedent) and a `tcgo_` bearer
+  is a plain **401** with no DB lookup (in `resolve_principal` and the per-user limiter).
+  `MCP_ENABLED` gates only MCP-specific pieces: the MCP resource's two discovery documents
+  and the MCP resource as an authorization target. The routes still need
   `INTENTIONALLY_UNDOCUMENTED` entries (the OpenAPI drift test regex-scans `router.rs`).
-- **Access tokens are audience-bound to `/api/mcp` and rejected everywhere else.** The
-  `tcgo_` access token is resolved **only** by `oauth::resolve_access_token` /
-  `oauth::resolve_for_rate_limit` (+ `PreresolvedOAuthToken::{matches, touch}`, the
-  `api_key` seam's mirror). Never teach `resolve_principal`, `AuthUser`, `WritableUser`,
-  `SessionUser` or `MaybeUser` the `tcgo_` label: a token presented to an ordinary REST
-  route must stay a **401** (it fails as a malformed JWT). Prefixes (`tcgc_` client id,
-  `tcgo_` access, `tcgr_` refresh) must never start with `tcgl_`, the API-key label.
+- **A token is bound to the resource its grant was approved for, and rejected at the
+  other.** Two audiences (`oauth::OAuthAudience`): `Mcp` = `{PUBLIC_SITE_URL}/api/mcp`
+  (a target only with `MCP_ENABLED`) and `Api` = `{PUBLIC_SITE_URL}/api`.
+  `OAuthAudience::from_requested` is the one mapping from a requested `resource`
+  (absent → `Mcp` when `MCP_ENABLED`, else `Api`; anything else → `invalid_target`); codes
+  and grants store the canonical URL and `OAuthAudience::of_stored` reads it back by path.
+  Every consumer names its audience: `oauth::resolve_access_token(db, token, audience)`, or
+  — reusing the per-user limiter's stash — `PreresolvedOAuthToken::authenticate(db,
+  audience)`, the only way a pre-resolution becomes a principal (so a stashed MCP token is
+  still refused on REST). The REST extractors use `OAuthAudience::Api`; the MCP endpoint
+  must use `OAuthAudience::Mcp`. A wrong-audience token is the same generic **401** as an
+  unknown one. Token and refresh requests that name a `resource` must match the
+  code's/grant's (`invalid_target`). Prefixes (`tcgc_` client id, `tcgo_` access, `tcgr_`
+  refresh) must never start with `tcgl_`, the API-key label.
+- **On REST routes an OAuth token is a delegated credential with API-key semantics.**
+  `resolve_principal` turns an API-audience token into `AuthMethod::OAuth(scope)` (its own
+  variant, never `ApiKey`, so messages and future rules can tell them apart): `AuthUser`
+  accepts it, `WritableUser` needs a `read write` grant (`read` = **403** naming the fix),
+  `SessionUser` and `MaybeUser` refuse it (**403**) — so a token can never manage API keys,
+  approve a consent, list/revoke grants, touch alert channels or take a play seat. Any new
+  `match` on `AuthMethod` must decide the `OAuth` arm deliberately.
 - **Only hashes are stored.** Client ids, codes, access and refresh tokens are opaque
   256-bit values persisted as `secret::sha256_hex`; the plaintext leaves the server once
   (registration response / redirect / token response).
 - **Consent is `SessionUser`.** `POST /api/oauth/authorize{,/preview}` and
-  `/api/auth/oauth-grants{,/{id}}` take `SessionUser`: an API key (403) must never be able
-  to approve a grant or enumerate/revoke them. Preview and approve share **one**
+  `/api/auth/oauth-grants{,/{id}}` take `SessionUser`: neither an API key nor an OAuth
+  token (403) may ever approve a grant or enumerate/revoke them. Preview and approve share **one**
   validation (`oauth::authorize::validate`) — approve never trusts that a preview ran.
 - **Never redirect on a bad client or redirect URI.** An unknown `client_id` or a
   missing/unregistered `redirect_uri` is an ordinary HTTP 400 with **no** redirect target;
@@ -74,26 +97,33 @@ The OAuth 2.1 server hosted MCP clients use (`MCP_ENABLED`, off by default; doma
   revocation is never rolled back by the error answer (the `auth::refresh` pattern).
   Spent refresh tokens are kept until 30 days past expiry.
 - **Revocation is the grant.** Every token resolution joins its grant and requires
-  `revoked_at IS NULL`; the list's revoke, a code replay, a refresh reuse and a password
-  reset all just stamp the grant.
+  `revoked_at IS NULL`; the list's revoke, RFC 7009 `POST /api/oauth/revoke`
+  (`oauth::tokens::revoke_by_token` — any token of the grant still on record, live or
+  rotated out, presented with **its own** client's id), a code replay, a refresh reuse and a
+  password reset all just stamp the grant. The revocation endpoint answers every
+  well-formed request with the same empty `200` (unknown token, another client's, unknown
+  client) — it must never become an oracle.
 - **Password reset revokes every grant.** `oauth::grants::revoke_all_for_user` runs in the
   reset transaction beside the refresh-token and API-key sweeps, and also spends any code
   still outstanding for the user. Account deletion is covered by the `ON DELETE CASCADE`
   from `users` to `oauth_grants` / `oauth_codes` (and grants → tokens).
 - **Rate limiting.** `/api/oauth/register` and `/api/oauth/token` have their own per-IP
   classes (`IpRoute::OAuthRegister` 30/min, `IpRoute::OAuthToken` 120/min — deliberately
-  loose, see `tradeoffs.md`); the `SessionUser` routes live in the `private` group (per-user
-  General + `no-store`). Token-endpoint responses — success or error — carry
-  `Cache-Control: no-store` and `Pragma: no-cache`; its errors are the RFC 6749 shape, never
-  the app's `{"error": message}` (the `OAuthForm` extractor maps a bad body to
+  loose, see `tradeoffs.md`; `/api/oauth/revoke` shares the token endpoint's); the
+  `SessionUser` routes live in the `private` group (per-user General + `no-store`).
+  Token- and revocation-endpoint responses — success or error — carry
+  `Cache-Control: no-store` and `Pragma: no-cache`; their errors are the RFC 6749 shape,
+  never the app's `{"error": message}` (the `OAuthForm` extractor maps a bad body to
   `invalid_request`).
-- **`.well-known` routing in split deploys.** The three discovery documents live at the
-  origin root, so — exactly like `/sitemap.xml` — every split deploy must proxy
+- **`.well-known` routing in split deploys.** The discovery documents (the
+  authorization-server metadata, `oauth-protected-resource/api`, and with `MCP_ENABLED` the
+  bare and `/api/mcp` MCP forms) live at the origin root, so — exactly like `/sitemap.xml` — every split deploy must proxy
   `/.well-known/oauth-authorization-server` and `/.well-known/oauth-protected-resource*` to
   the API: `deploy/Caddyfile`, `deploy/edge.Caddyfile`, `deploy/web.Caddyfile` and the Vite
   dev proxy (`web/vite.config.ts`). `deploy/do.Caddyfile` and the combined image send
   everything to the API already. Their bodies are built from `PUBLIC_SITE_URL`
-  (`Config::oauth_issuer` / `mcp_resource_url`), so that must be the real public origin.
+  (`Config::oauth_issuer` / `mcp_resource_url` / `api_resource_url`), so that must be the
+  real public origin.
 - **The consent page only relays; the server decides.** `/oauth/authorize`
   (`web/src/views/OAuthAuthorizeView.vue`, engine `composables/useOAuthAuthorize.ts`)
   passes the eight query parameters through verbatim (`lib/oauthConsent.ts`

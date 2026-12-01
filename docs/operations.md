@@ -460,15 +460,22 @@ be edge-cached), alongside `/api/collection/*` and `/api/wishlist/*`.
   8-way fetch cap is the only politeness bound). Off by default: an ordinary self-host
   imports the prebuilt index via the mirror and fetches **zero** images. Only the
   operator's index-building instance sets it),
-  `MCP_ENABLED` (`false`; turn on the OAuth 2.1 authorization server hosted MCP clients
-  (claude.ai, ChatGPT, Claude Code) use: the `/.well-known/oauth-authorization-server` +
-  `/.well-known/oauth-protected-resource[/api/mcp]` discovery documents, dynamic client
+  `OAUTH_ENABLED` (`false`; turn on the OAuth 2.1 authorization server so apps — the
+  command-line client among them — can sign in through the browser and call the REST API
+  with a scoped, revocable `tcgo_` token: the `/.well-known/oauth-authorization-server` +
+  `/.well-known/oauth-protected-resource/api` discovery documents, dynamic client
   registration at `/api/oauth/register`, the SPA consent page's
-  `/api/oauth/authorize{,/preview}` calls, the token endpoint `/api/oauth/token`, and the
-  `/api/auth/oauth-grants` list/revoke. Off = none of those routes exist. The issuer is
-  `PUBLIC_SITE_URL` and the protected resource `PUBLIC_SITE_URL/api/mcp`, so set that to the
-  real public origin first; a split deploy must also proxy the `/.well-known/oauth-*` root
-  paths to the API — see `docs/invariants.md` § OAuth authorization server),
+  `/api/oauth/authorize{,/preview}` calls, the token endpoint `/api/oauth/token`, RFC 7009
+  revocation at `/api/oauth/revoke`, and the `/api/auth/oauth-grants` list/revoke. Off (and
+  `MCP_ENABLED` off) = none of those routes exist and a `tcgo_` bearer is a plain 401. The
+  issuer is `PUBLIC_SITE_URL` and the REST API resource `PUBLIC_SITE_URL/api`, so set that
+  to the real public origin first; a split deploy must also proxy the `/.well-known/oauth-*`
+  root paths to the API — see `docs/invariants.md` § OAuth authorization server),
+  `MCP_ENABLED` (`false`; turn on the remote MCP endpoint for hosted MCP clients (claude.ai,
+  ChatGPT, Claude Code). **Implies `OAUTH_ENABLED`** (the authorization server above), and
+  adds the MCP resource `PUBLIC_SITE_URL/api/mcp` as an authorization target (the default
+  when a client names no `resource`) plus its
+  `/.well-known/oauth-protected-resource[/api/mcp]` discovery documents),
   `FINGERPRINT_IMPORT_ENABLED` (`true`; a self-host imports the prebuilt fingerprint index
   from the mirror at `DATASET_MIRROR_URL` (which must have `MIRROR_ENABLED=true`) so its
   scanner works with **zero** image fetches. On by default; ignored when

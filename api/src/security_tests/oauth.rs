@@ -1,5 +1,5 @@
-//! HTTP-level tests for the OAuth 2.1 authorization server behind the remote MCP endpoint
-//! (`MCP_ENABLED`), driving the real router: discovery documents, dynamic registration,
+//! HTTP-level tests for the OAuth 2.1 authorization server, run with `MCP_ENABLED`
+//! (which implies OAuth), driving the real router: discovery documents, dynamic registration,
 //! the consent preview/approve calls, the token endpoint (code exchange, refresh rotation,
 //! replay/reuse revocation), grant management, password-reset revocation, and the audience
 //! rule — an MCP-resource access token is a 401 on every ordinary REST route. The REST API

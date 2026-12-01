@@ -146,7 +146,7 @@ state or plan to scale to more than one replica.
    `GET /api/config` is `no-store` at the origin, so Cloudflare never caches it — the
    SPA always reads a fresh Turnstile site key.
 
-   **Remote MCP (`MCP_ENABLED=true`).** The combined image and `do.Caddyfile` already send
+   **OAuth / remote MCP (`OAUTH_ENABLED=true` / `MCP_ENABLED=true`).** The combined image and `do.Caddyfile` already send
    the root `/.well-known/oauth-*` discovery documents to the API, so no routing change is
    needed. Cache-wise: `/api/oauth/*` and `/api/mcp` match **no** rule (Cloudflare never
    caches `/api/*` without one, and both are `no-store` at the origin) — so no new bypass
@@ -157,7 +157,7 @@ state or plan to scale to more than one replica.
    the assistant platforms call them server-to-server with no browser, so a managed/JS
    challenge, *Under Attack* mode or Bot Fight Mode breaks the connection — turn Bot Fight
    Mode off on Free (it can't be scoped), or use a WAF **Skip** rule for those paths on
-   Pro+. See the [self-hosting guide](./self-hosting.md#remote-mcp--oauth-mcp_enabled).
+   Pro+. See the [self-hosting guide](./self-hosting.md#oauth-and-remote-mcp-oauth_enabled--mcp_enabled).
 
 ## 5. DigitalOcean cloud firewall
 

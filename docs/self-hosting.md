@@ -266,17 +266,19 @@ pull — and especially the ~900-day first-run archive walk of the price backfil
 your origin, which then re-fetches each file from the upstream under *your* User-Agent and
 IP. Cached, the edge absorbs those repeats and the upstream is hit about once per file.
 
-#### Remote MCP / OAuth (`MCP_ENABLED`)
+#### OAuth and remote MCP (`OAUTH_ENABLED` / `MCP_ENABLED`)
 
-With `MCP_ENABLED=true` the API also serves an OAuth 2.1 authorization server for hosted
-MCP clients (claude.ai, ChatGPT, Claude Code — see
-[`api-contracts.md`](./api-contracts.md#oauth-authorization-server-remote-mcp-clients)). Its
+With `OAUTH_ENABLED=true` the API also serves an OAuth 2.1 authorization server, so apps
+such as the command-line client can sign in with a scoped, revocable token for the REST
+API; `MCP_ENABLED=true` implies it and adds the resource hosted MCP clients (claude.ai,
+ChatGPT, Claude Code) use — see
+[`api-contracts.md`](./api-contracts.md#oauth-authorization-server). Its
 discovery documents live at the **origin root**, so a split deploy must route them to the
 API exactly like `/sitemap.xml`: `/.well-known/oauth-authorization-server` and
 `/.well-known/oauth-protected-resource*` (already in `deploy/Caddyfile`,
 `deploy/edge.Caddyfile` and `deploy/web.Caddyfile`; the combined image and
 `deploy/do.Caddyfile` send everything to the API). Set `PUBLIC_SITE_URL` to the real public
-origin — the issuer and the MCP resource URL are built from it.
+origin — the issuer and the resource URLs are built from it.
 
 Against the three Cache Rules above, precisely:
 
@@ -293,7 +295,7 @@ Against the three Cache Rules above, precisely:
   called **server-to-server** by the assistant platforms (no browser, no cookies, no
   JavaScript): a managed/JS challenge, *Under Attack* mode, a WAF rule that challenges
   "automated" traffic, or Bot Fight Mode breaks the connection flow outright. On Free, Bot
-  Fight Mode cannot be scoped (see the box above) — turn it off if you enable MCP; on Pro+,
+  Fight Mode cannot be scoped (see the box above) — turn it off if you enable OAuth; on Pro+,
   add a WAF custom rule with the **Skip** action for those three path prefixes.
 
 > **Real client IP (important).** With Cloudflare in front, the edge Caddy's immediate

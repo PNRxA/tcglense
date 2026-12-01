@@ -17,7 +17,8 @@
 		Permissions-Policy "geolocation=(), microphone=(), camera=(self)"
 	}
 
-	# The OAuth discovery documents for the remote MCP endpoint (MCP_ENABLED) live at the
+	# The OAuth discovery documents (OAUTH_ENABLED / MCP_ENABLED; the
+	# `oauth-protected-resource*` matcher covers its /api and /api/mcp forms) live at the
 	# origin root (RFC 8414 / RFC 9728), so they go to the API like the root sitemaps.
 	@backend path /api/* /sitemap.xml /sitemaps/* /.well-known/oauth-authorization-server /.well-known/oauth-protected-resource*
 	handle @backend {

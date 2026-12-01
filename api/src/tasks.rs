@@ -164,7 +164,7 @@ fn spawn_maintenance(
     });
 }
 
-/// Bound the OAuth authorization server's tables (a no-op when `MCP_ENABLED` is off and
+/// Bound the OAuth authorization server's tables (a no-op when OAuth is off and
 /// they are empty). Order matters: tokens, then grants (whose "lapsed" test looks at the
 /// surviving refresh tokens), then clients (deleted once they hold no grant at all).
 async fn prune_oauth(db: &DatabaseConnection) {

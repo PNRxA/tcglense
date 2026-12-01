@@ -1006,10 +1006,10 @@ pub async fn reset_password(
     // key minted during a compromise would outlive the reset. Same transaction, so a
     // rollback leaves all credentials intact together.
     crate::auth::api_key::revoke_all_for_user(&txn, user_id).await?;
-    // …and every OAuth grant (remote MCP clients): an access/refresh token resolves only on
-    // its grant's `revoked_at`, so — exactly like a key — a grant approved during the
-    // compromise must not outlive the reset. Also spends any code minted but not yet
-    // exchanged. Same transaction, so recovery is all-or-nothing.
+    // …and every OAuth grant (MCP clients and apps alike): an access/refresh token
+    // resolves only on its grant's `revoked_at`, so — exactly like a key — a grant
+    // approved during the compromise must not outlive the reset. Also spends any code
+    // minted but not yet exchanged. Same transaction, so recovery is all-or-nothing.
     crate::oauth::grants::revoke_all_for_user(&txn, user_id).await?;
     txn.commit().await?;
 

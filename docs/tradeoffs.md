@@ -94,11 +94,22 @@ catalog) is planned but not implemented.
   hot path. A password reset revokes every one of the user's keys (see
   §Password-reset invalidation).
 
-## OAuth authorization server (remote MCP)
+## OAuth authorization server
 
 Hosted MCP clients (claude.ai, ChatGPT, Claude Code) can't paste a `tcgl_` API key: they
-speak OAuth 2.1 (the MCP authorization spec), so `MCP_ENABLED` turns on a minimal
-authorization server (`api/src/oauth/`).
+speak OAuth 2.1 (the MCP authorization spec). The command-line client could paste one, but
+a browser sign-in that yields a scoped, revocable, refreshable token is a better default
+than either a pasted key or a full-session browser login. So `OAUTH_ENABLED` (or
+`MCP_ENABLED`) turns on a minimal authorization server (`api/src/oauth/`) issuing tokens
+for two protected resources: the MCP endpoint and the REST API.
+
+- **Two flags, OAuth implied by MCP.** `OAUTH_ENABLED` turns on the authorization server
+  alone (for the REST API resource); `MCP_ENABLED` turns on the MCP endpoint, which is
+  unusable without the authorization server, so it implies it (`Config::oauth_enabled`).
+  The alternative — requiring operators to set both — only creates a broken half-on state
+  to document. The MCP-specific pieces (its discovery documents and its resource as a
+  target) stay behind `MCP_ENABLED` alone, so an instance that only wants CLI sign-in
+  advertises no MCP endpoint it doesn't run.
 
 - **Dynamic registration (RFC 7591), not Client ID Metadata Documents — yet.** The newer
   MCP spec prefers a client id that *is* an HTTPS URL to a metadata document the server
@@ -113,23 +124,45 @@ authorization server (`api/src/oauth/`).
 - **Opaque hashed tokens, not JWTs.** Access tokens are `tcgo_<64 hex>` looked up by
   SHA-256 hash, exactly like API keys. A JWT would save one indexed lookup per MCP call but
   could not be revoked before expiry without a deny-list — and revocation (the grants list,
-  code replay, refresh reuse, password reset) is the feature. One lookup per tool call is
+  RFC 7009 revocation, code replay, refresh reuse, password reset) is the feature. One lookup per tool call is
   cheap; the grant's `last_used_at` stamp is throttled to once a minute.
-- **Tokens are MCP-only.** An OAuth grant is consented to *for an assistant talking to the
-  MCP endpoint*, and the token is audience-bound to that resource (RFC 8707). Letting it
-  also authenticate the REST surface would silently widen every grant to "everything an API
-  key can do" and give a token two places to be replayed. So the REST extractors never learn
-  the `tcgo_` label (a token is a 401 there), and only the MCP endpoint resolves it.
+- **Two audiences, not one token for everything.** A grant is consented to *for one
+  resource* — "an assistant talking to the MCP endpoint" or "an app calling the REST API" —
+  and the token is audience-bound to it (RFC 8707). A single all-purpose token would
+  silently widen every MCP grant to "everything an API key can do" (and every CLI grant to
+  the MCP tool surface), and give a leaked token two places to be replayed. So each grant
+  stores its resource, every consumer names the audience it serves, and a token for the
+  other one is a 401 — the consent screen and the connected-apps list show which resource
+  each grant is for (`resource_kind`). An absent `resource` keeps meaning the MCP endpoint
+  when MCP is on (hosted clients that omit RFC 8707's parameter keep working) and the REST
+  API otherwise.
+- **On REST, an OAuth token gets API-key semantics.** An API-audience token is exactly the
+  delegation an API key already is — a credential a user handed to a program — so it reuses
+  the API-key authorization model wholesale rather than inventing a third: its grant scope
+  maps onto the key scopes (`read` → read-only, `read write` → read-write), scope is the
+  extractor (`AuthUser` / `WritableUser`), and `SessionUser` refuses it, so a token can
+  never mint keys, approve another OAuth client, manage grants or reach alert channels.
+  It is a separate `AuthMethod::OAuth` variant rather than a reused `ApiKey`, so the error
+  messages can name the right fix and a future rule can tell the two apart; both ride the
+  same per-user rate-limit bucket as the session.
+- **Revocation by the client (RFC 7009).** A client ending its own grant on logout is
+  table stakes for a CLI. The endpoint revokes the **grant** (not just the presented
+  token), because a grant is the unit the user consented to and the one switch every other
+  revocation path flips; it answers every well-formed request identically (an empty 200), so
+  probing it reveals nothing. The token must be presented with its own grant's
+  `client_id`; beyond that it needs no further client authentication (public clients have
+  none), since anyone holding the token could already use it — ending it is no escalation.
 - **Consent lives in the SPA, not a server-rendered page.** The authorization endpoint the
   metadata advertises is the SPA's `/oauth/authorize`: the user is (or signs in) there with
   the normal session, and the page calls two `SessionUser` JSON endpoints (preview,
   approve/deny). That reuses the whole sign-in surface (Turnstile, email verification,
   session refresh) and the design system instead of a second login form on the API, keeps
-  the API JSON-only, and makes "an API key can't approve a grant" fall out of the extractor.
+  the API JSON-only, and makes "an API key (or OAuth token) can't approve a grant" fall out
+  of the extractor.
   The price: the API never 302s itself — it answers `redirect_to` for the page to follow —
   so the "never redirect on a bad client / redirect URI" rule is enforced by answering an
   HTTP error *without* any redirect target in those cases.
-- **Loose per-IP quotas (register 30/min, token 120/min).** Hosted clients egress from a
+- **Loose per-IP quotas (register 30/min, token + revoke 120/min).** Hosted clients egress from a
   few shared IP ranges and register / refresh on behalf of *every* user of that platform, so
   a quota sized for one human (like `/api/auth/register`'s 5/min) would lock out every
   claude.ai user at once. Every credential these endpoints accept is 256-bit, so the quota

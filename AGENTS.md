@@ -17,7 +17,8 @@ singles + sealed-product price history (TCGCSV, MTGJSON), per-user collections a
 wish list (Archidekt/Moxfield/CSV import), decks with server-side analysis, preconstructed
 decks, price alerts, play-aid tools (a life counter and an online manual table),
 email-first auth (Turnstile + rate limiting), and a public API with scoped `tcgl_` API keys
-(OpenAPI at `/api/openapi.json`, Scalar UI at the SPA's `/docs`).
+(OpenAPI at `/api/openapi.json`, Scalar UI at the SPA's `/docs`) — or, opt-in, `tcgo_` OAuth
+2.1 tokens for apps and remote MCP clients.
 
 | Dir    | App                     | Stack |
 |--------|-------------------------|-------|
@@ -139,13 +140,14 @@ area**; rationale: `docs/tradeoffs.md`; wire shapes: `docs/api-contracts.md`.
 **[Auth, email, API keys, rate limiting](./docs/invariants.md#auth-email-api-keys-and-rate-limiting)**
 - Auth answers generically; password rules are validated before an email token is consumed; a missing/bad CAPTCHA token is **400**.
 - No email provider = the local dev bypass; internet-facing configs refuse signups without a provider, a non-default `EMAIL_FROM` and Turnstile.
-- API-key scope is the **extractor** (`AuthUser` reads, `WritableUser` writes → read-only key 403, `SessionUser` key management), never the HTTP method; bad key = 401; store only the hash; keep the per-user limiter `tcgl_`-aware.
+- API-key scope is the **extractor** (`AuthUser` reads, `WritableUser` writes → read-only key 403, `SessionUser` key management), never the HTTP method; bad key = 401; store only the hash; keep the per-user limiter `tcgl_`- and `tcgo_`-aware (session, keys and OAuth tokens share one bucket).
 - Rate limiting **fails open**, CAPTCHA **fails closed**; `TRUST_PROXY_HEADERS` only behind a proxy that overwrites `X-Forwarded-For`.
 
-**[OAuth authorization server (remote MCP)](./docs/invariants.md#oauth-authorization-server)**
-- `MCP_ENABLED` off = no routes; `tcgo_` access tokens are audience-bound to `/api/mcp` — resolved only by `oauth::resolve_access_token`, never by the REST extractors (401 there); only hashes stored; prefixes never `tcgl_`.
+**[OAuth authorization server](./docs/invariants.md#oauth-authorization-server)**
+- On iff `Config::oauth_enabled()` (`OAUTH_ENABLED` or `MCP_ENABLED`; MCP-only pieces stay behind `MCP_ENABLED`); off = no routes and a `tcgo_` bearer is a plain 401; only hashes stored; prefixes never `tcgl_`.
+- A token is bound to the resource its grant approved (`OAuthAudience::Mcp` `/api/mcp` or `Api` `/api`) and is 401 at the other — every consumer names its audience (`resolve_access_token` / `PreresolvedOAuthToken::authenticate`); on REST it is `AuthMethod::OAuth(scope)` with API-key semantics (scope is the extractor, `SessionUser`/`MaybeUser` refuse it).
 - Consent + grant management are `SessionUser`; preview and approve share one validation; a bad client/redirect_uri is an HTTP error, **never** a redirect; redirect URIs are https-or-loopback (loopback ignores the port).
-- Codes are single-use (replay revokes the grant); refresh tokens rotate (reuse past a 5 s grace revokes the grant); password reset revokes every grant; split deploys proxy `/.well-known/oauth-*` like `/sitemap.xml`.
+- Codes are single-use (replay revokes the grant); refresh tokens rotate (reuse past a 5 s grace revokes the grant); RFC 7009 `/api/oauth/revoke` revokes the grant and always answers an empty 200; password reset revokes every grant; split deploys proxy `/.well-known/oauth-*` like `/sitemap.xml`.
 
 **[Collection & wish list](./docs/invariants.md#collection-and-wish-list)**
 - Independent tables sharing the DTOs in `handlers/shared/holdings.rs`; external card ids; both counts zero deletes the row.
