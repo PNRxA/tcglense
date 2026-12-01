@@ -1,0 +1,74 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { defineComponent } from 'vue'
+import { enableAutoUnmount, mount } from '@vue/test-utils'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import ReleaseEntry from '@/components/releases/ReleaseEntry.vue'
+import type { SecretLairDropRelease, SecretLairSale } from '@/lib/api'
+import type { CalendarEntry } from '@/lib/releases'
+
+// A row carries no countdown and no clock of its own (drops sharing a sale share one block in
+// `SaleGroup`); its chip's tense follows `tenseAt`, and a scheduled drop flips at its sale
+// start rather than at local midnight.
+enableAutoUnmount(afterEach)
+
+const Stub = defineComponent({ template: '<div />' })
+const router = createRouter({
+  history: createMemoryHistory(),
+  routes: [{ path: '/:any(.*)*', component: Stub }],
+})
+
+// A PST Monday: queue 8 a.m. PT (16:00Z), sale 9 a.m. PT (17:00Z).
+const SALE: SecretLairSale = {
+  queue_opens_at: '2026-12-07T16:00:00Z',
+  starts_at: '2026-12-07T17:00:00Z',
+}
+
+function dropEntry(sale: SecretLairSale | null, date = '2026-12-07'): CalendarEntry {
+  const release: SecretLairDropRelease = {
+    slug: 'monday-drop',
+    title: 'Monday Drop',
+    set_code: 'sld',
+    released_at: date,
+    products: [],
+    sale,
+  }
+  return { kind: 'drop', key: 'drop:monday-drop', date, release }
+}
+
+function mountEntry(entry: CalendarEntry, tenseAt?: number) {
+  return mount(ReleaseEntry, {
+    props: { game: 'mtg', entry, tenseAt },
+    global: { plugins: [router] },
+  })
+}
+
+describe('ReleaseEntry', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    // Sale day, past local midnight everywhere west of UTC+7, before the 17:00Z start.
+    vi.setSystemTime(new Date('2026-12-07T16:30:00Z'))
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('keeps a scheduled drop "Releases" until the sale starts, then flips with tenseAt', async () => {
+    const wrapper = mountEntry(dropEntry(SALE))
+    expect(wrapper.text()).toContain('Releases')
+    // No countdown and no timer of its own.
+    expect(wrapper.find('[role="timer"]').exists()).toBe(false)
+    expect(vi.getTimerCount()).toBe(0)
+
+    await wrapper.setProps({ tenseAt: Date.parse('2026-12-07T17:00:00Z') })
+    expect(wrapper.text()).toContain('Released')
+    expect(wrapper.text()).not.toContain('Releases')
+  })
+
+  it('reads an unscheduled drop by its date alone', () => {
+    const past = mountEntry(dropEntry(null, '2026-12-01'))
+    expect(past.text()).toContain('Released')
+    const ahead = mountEntry(dropEntry(null, '2026-12-11'))
+    expect(ahead.text()).toContain('Releases')
+    expect(ahead.text()).not.toContain('Queue')
+  })
+})

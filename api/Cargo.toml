@@ -76,6 +76,7 @@ tracing-indicatif = "0.3"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 utoipa = { version = "5.5.0", features = ["chrono"] }
 url = "2.5.8"
+chrono-tz = "0.10.4"
 base64 = "0.22"
 rmcp = { version = "3.12.0", default-features = false, features = ["server", "transport-streamable-http-server"] }
 

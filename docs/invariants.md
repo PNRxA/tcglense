@@ -876,7 +876,19 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (`GET /api/games/{game}/releases?from&to`, `handlers/catalog/releases.rs`; the SPA's
   `/releases/{game}`, a month view). The calendar is the page behind the heads-ups, so it must
   list exactly what they would notify about — a second filter on either side is the bug. It is
-  a *fact page*: every date is the catalog's own, nothing per-user rides the read (CDN/ETag
+  a *fact page*: every date is the catalog's own — with one qualified exception, a drop's
+  `sale` (the **usual** Secret Lair pre-queue and sale-start instants: 9 a.m.
+  `America/Los_Angeles`, the queue an hour earlier), Wizards' convention applied to the
+  drop's **first** catalog date by `catalog::releases::secret_lair_sale_schedule` (it lives
+  beside the release definition and only the calendar reads it — the heads-ups don't),
+  **Monday-gated** (any other day is `null` — declines when unsure), given only when the
+  listed `released_at` is the drop's `first_released_at` (a window holding only a drop's
+  later straggler cards gets `null`, never a countdown to a sale that already happened —
+  so `sld_drops_releasing` reads a drop's cards up to `to` with no lower bound, judging
+  membership and `released_at` on the in-window ones alone), drops only (never a set, `slz`
+  included), computed without the clock, and worded as "usual" wherever shown (the SPA shows one
+  countdown per sale instant over the drops sharing it — `monthItems` — and it hides at the
+  start; it never claims stock) — nothing per-user rides the read (CDN/ETag
   cached in the public group; the SPA asks for a **month-aligned** window so one URL serves a
   whole month), a set nests the precons and sealed products of its whole catalog **group**
   (root + `parent_set_code` children — a Commander precon lives in the `…c` child), a drop's

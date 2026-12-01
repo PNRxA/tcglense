@@ -13,7 +13,12 @@ import type { ReleaseCalendar } from './generated'
 // rest of the catalog. The nested rows are the shapes their own listings publish (`CardSet`,
 // `PreconDeck`, `Product`), so the tiles already built for those render an entry unchanged.
 
-export type { ReleaseCalendar, SecretLairDropRelease, SetRelease } from './generated'
+export type {
+  ReleaseCalendar,
+  SecretLairDropRelease,
+  SecretLairSale,
+  SetRelease,
+} from './generated'
 
 /** The inclusive `YYYY-MM-DD` bounds of a calendar read. Both are sent explicitly — the API
  * defaults to "today + 90 days" when they're absent, but a URL that depends on the clock is a
