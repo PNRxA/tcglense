@@ -147,8 +147,9 @@ state or plan to scale to more than one replica.
    SPA always reads a fresh Turnstile site key.
 
    **OAuth / remote MCP (`OAUTH_ENABLED=true` / `MCP_ENABLED=true`).** The combined image and `do.Caddyfile` already send
-   the root `/.well-known/oauth-*` discovery documents to the API, so no routing change is
-   needed. Cache-wise: `/api/oauth/*` and `/api/mcp` match **no** rule (Cloudflare never
+   the root `/.well-known/oauth-*` discovery documents to the API (and answer every unserved
+   discovery probe, `openid-configuration` included, with a 404 rather than the SPA), so no
+   routing change is needed. Cache-wise: `/api/oauth/*` and `/api/mcp` match **no** rule (Cloudflare never
    caches `/api/*` without one, and both are `no-store` at the origin) — so no new bypass
    entry is required (adding both prefixes to Rule 2 is optional, to document intent);
    `/api/auth/oauth-grants` is already under Rule 2; `/.well-known/oauth-*` falls under

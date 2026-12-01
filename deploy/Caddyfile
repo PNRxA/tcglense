@@ -36,10 +36,15 @@ tcglense.example.com {
 	handle /sitemaps/* {
 		reverse_proxy 127.0.0.1:8080
 	}
-	handle /.well-known/oauth-authorization-server {
+	handle /.well-known/oauth-authorization-server* {
 		reverse_proxy 127.0.0.1:8080
 	}
 	handle /.well-known/oauth-protected-resource* {
+		reverse_proxy 127.0.0.1:8080
+	}
+	# Never served, but OAuth clients probe it as a fallback: the API's 404 beats the
+	# SPA's index.html (a 200 of HTML reads as a broken document, not "no OAuth here").
+	handle /.well-known/openid-configuration* {
 		reverse_proxy 127.0.0.1:8080
 	}
 

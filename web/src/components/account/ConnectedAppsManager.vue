@@ -19,7 +19,7 @@ import { grantAccessLabel, resourceKindLabel } from '@/lib/oauthConsent'
 
 // The profile's "Connected apps" card: the OAuth clients the user approved on the consent
 // page — assistants over MCP (Claude, ChatGPT, …) and apps on the REST API (the
-// `tcglense login --oauth` command-line client) — each labelled with its kind and
+// `tcglense login` command-line client) — each labelled with its kind and
 // revocable. ApiKeysManager's card / list / revoke-confirm shape. When the site has OAuth
 // off the list endpoint 404s and the card renders nothing at all. OAuth can be on with
 // MCP off, so the MCP URL + connector instructions show only when GET /api/config says
@@ -124,7 +124,7 @@ function accessChip(scope: string): string {
         <span class="block">
           Apps you approve to use your TCGLense account appear here, such as the
           <span class="whitespace-nowrap">command-line</span> client after
-          <code class="font-mono text-xs whitespace-nowrap">tcglense login --oauth</code>.
+          <code class="font-mono text-xs whitespace-nowrap">tcglense login</code>.
         </span>
         <template v-if="mcpEnabled">
           <span class="block" data-test="mcp-instructions">

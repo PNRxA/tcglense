@@ -321,7 +321,11 @@ bodies — **`MCP_ENABLED` only**, 404 otherwise):
 
 These are explicit routes (they win over the combined image's SPA fallback); split
 deploys must proxy them to the API exactly like `/sitemap.xml` (see `deploy/*.Caddyfile`
-and the Vite dev proxy).
+and the Vite dev proxy). Every discovery path that is **not** served — any of these with
+its flag off, a path-suffixed variant (`/.well-known/oauth-authorization-server/api/mcp`),
+and `/.well-known/openid-configuration[/…]`, which this server never serves — is a 404,
+never the SPA's `index.html` (the combined image has explicit catch-alls; split deploys
+proxy all three `.well-known` families to the API).
 
 ### `POST /api/oauth/register` — dynamic client registration (RFC 7591)
 

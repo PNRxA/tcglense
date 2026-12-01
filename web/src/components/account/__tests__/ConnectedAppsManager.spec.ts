@@ -115,7 +115,8 @@ describe('ConnectedAppsManager', () => {
     expect(rows[1]?.find('[data-test="resource-kind"]').text()).toBe('API app')
 
     // How to connect: the command-line client, and — with MCP on — this site's MCP endpoint.
-    expect(wrapper.text()).toContain('tcglense login --oauth')
+    expect(wrapper.text()).toContain('after tcglense login.')
+    expect(wrapper.text()).not.toContain('--oauth')
     expect(wrapper.find('[data-test="mcp-instructions"]').text()).toContain(
       'add this URL as a custom connector in Claude or ChatGPT',
     )
@@ -137,7 +138,8 @@ describe('ConnectedAppsManager', () => {
     mocks.list.mockResolvedValue({ data: [grant({ resource_kind: 'api' })] })
     const wrapper = await mountManager()
     expect(wrapper.find('[data-test="connected-apps"]').exists()).toBe(true)
-    expect(wrapper.text()).toContain('tcglense login --oauth')
+    expect(wrapper.text()).toContain('after tcglense login.')
+    expect(wrapper.text()).not.toContain('--oauth')
     expect(wrapper.find('[data-test="mcp-instructions"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="mcp-url"]').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('/api/mcp')

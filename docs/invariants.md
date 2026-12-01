@@ -123,7 +123,12 @@ handlers `api/src/handlers/oauth/`, wire shapes in
   dev proxy (`web/vite.config.ts`). `deploy/do.Caddyfile` and the combined image send
   everything to the API already. Their bodies are built from `PUBLIC_SITE_URL`
   (`Config::oauth_issuer` / `mcp_resource_url` / `api_resource_url`), so that must be the
-  real public origin.
+  real public origin. The split-deploy matchers are `oauth-authorization-server*`,
+  `oauth-protected-resource*` and `openid-configuration*`, so every discovery probe (the
+  never-served OIDC and path-suffixed variants too) reaches the API's 404; with `WEB_ROOT`
+  set, `build_router` adds 404 catch-alls for those three families (bare + `/{*rest}`, the
+  bare one only when no real route serves it) so a probe never gets the SPA's `index.html`
+  with a 200 — `security_tests/web_root.rs` pins it.
 - **The consent page only relays; the server decides.** `/oauth/authorize`
   (`web/src/views/OAuthAuthorizeView.vue`, engine `composables/useOAuthAuthorize.ts`)
   passes the eight query parameters through verbatim (`lib/oauthConsent.ts`

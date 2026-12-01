@@ -32,9 +32,14 @@ const apiProxy = {
     target: 'http://localhost:8080',
     changeOrigin: true,
   },
-  // `/.well-known/oauth-authorization-server` and `/.well-known/oauth-protected-resource*`
-  // (a prefix match covers both).
+  // `/.well-known/oauth-authorization-server*` and `/.well-known/oauth-protected-resource*`
+  // (a prefix match covers both, sub-paths included).
   '/.well-known/oauth-': {
+    target: 'http://localhost:8080',
+    changeOrigin: true,
+  },
+  // Never served, but OAuth clients probe it: the API's 404, not the SPA's index.html.
+  '/.well-known/openid-configuration': {
     target: 'http://localhost:8080',
     changeOrigin: true,
   },

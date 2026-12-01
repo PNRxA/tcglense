@@ -17,7 +17,7 @@ import { usePageMeta } from '@/lib/seo'
 import { useAuthStore } from '@/stores/auth'
 
 // The OAuth consent page OAuth clients send the user to — remote MCP clients (Claude,
-// ChatGPT, …) and apps on the REST API (the `tcglense login --oauth` command-line client). The
+// ChatGPT, …) and apps on the REST API (the `tcglense login` command-line client). The
 // engine — and every rule about when this page may navigate — is useOAuthAuthorize; this
 // file only renders its phases. Every server-supplied string (the app's self-reported
 // name, the host, an error message) is interpolated as text, never as HTML.

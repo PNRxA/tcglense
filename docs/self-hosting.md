@@ -274,8 +274,10 @@ API; `MCP_ENABLED=true` implies it and adds the resource hosted MCP clients (cla
 ChatGPT, Claude Code) use — see
 [`api-contracts.md`](./api-contracts.md#oauth-authorization-server). Its
 discovery documents live at the **origin root**, so a split deploy must route them to the
-API exactly like `/sitemap.xml`: `/.well-known/oauth-authorization-server` and
-`/.well-known/oauth-protected-resource*` (already in `deploy/Caddyfile`,
+API exactly like `/sitemap.xml`: `/.well-known/oauth-authorization-server*`,
+`/.well-known/oauth-protected-resource*` and `/.well-known/openid-configuration*` (the last
+is never served — it is routed so a client's probe gets the API's 404, not the SPA's
+`index.html`; all three already in `deploy/Caddyfile`,
 `deploy/edge.Caddyfile` and `deploy/web.Caddyfile`; the combined image and
 `deploy/do.Caddyfile` send everything to the API). Set `PUBLIC_SITE_URL` to the real public
 origin — the issuer and the resource URLs are built from it.
@@ -307,7 +309,7 @@ Against the three Cache Rules above, precisely:
 > origin directly:
 >
 > ```caddyfile
-> @backend path /api/* /sitemap.xml /sitemaps/* /.well-known/oauth-authorization-server /.well-known/oauth-protected-resource*
+> @backend path /api/* /sitemap.xml /sitemaps/* /.well-known/oauth-authorization-server* /.well-known/oauth-protected-resource* /.well-known/openid-configuration*
 > handle @backend {
 > 	reverse_proxy api:8080 {
 > 		header_up X-Forwarded-For {http.request.header.CF-Connecting-IP}

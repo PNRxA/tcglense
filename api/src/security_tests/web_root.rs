@@ -193,7 +193,7 @@ async fn assert_discovery(app: &Router, served: &[&str]) {
 async fn discovery_probes_404_when_oauth_is_off() {
     let app = app_with_web_root(Some(make_web_root("oauth-off-discovery"))).await;
     assert_discovery(&app, &[]).await;
-    // An ordinary SPA path — and another `.well-known` file — still reach the SPA.
+    // An ordinary SPA path still reaches the SPA.
     let (status, _headers, body) = send_text(&app, get("/account")).await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("id=\"app\""));
@@ -202,15 +202,13 @@ async fn discovery_probes_404_when_oauth_is_off() {
 #[tokio::test]
 async fn discovery_serves_the_api_documents_and_404s_the_rest_with_oauth_only() {
     let app =
-        app_with_web_root_and_oauth(Some(make_web_root("oauth-only-discovery")), true, false)
-            .await;
+        app_with_web_root_and_oauth(Some(make_web_root("oauth-only-discovery")), true, false).await;
     assert_discovery(&app, SERVED_OAUTH_ONLY).await;
 }
 
 #[tokio::test]
 async fn discovery_serves_every_document_and_404s_the_rest_with_mcp() {
-    let app =
-        app_with_web_root_and_oauth(Some(make_web_root("mcp-discovery")), false, true).await;
+    let app = app_with_web_root_and_oauth(Some(make_web_root("mcp-discovery")), false, true).await;
     assert_discovery(&app, SERVED_WITH_MCP).await;
     let (status, _headers, body) = send_text(&app, get("/collection/mtg")).await;
     assert_eq!(status, StatusCode::OK);
@@ -223,8 +221,11 @@ async fn other_well_known_files_are_still_served_from_the_web_root() {
     // file the SPA build ships (e.g. `security.txt`) is still served from disk.
     let root = make_web_root("well-known-static");
     fs::create_dir_all(root.join(".well-known")).expect("create .well-known");
-    fs::write(root.join(".well-known/security.txt"), "Contact: mailto:x@example.test")
-        .expect("write security.txt");
+    fs::write(
+        root.join(".well-known/security.txt"),
+        "Contact: mailto:x@example.test",
+    )
+    .expect("write security.txt");
     let app = app_with_web_root(Some(root)).await;
     let (status, _headers, body) = send_text(&app, get("/.well-known/security.txt")).await;
     assert_eq!(status, StatusCode::OK);
