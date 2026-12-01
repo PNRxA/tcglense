@@ -1,11 +1,18 @@
-import type { ReleaseCalendar, ReleaseWindow, SecretLairDropRelease, SetRelease } from '@/lib/api'
+import type {
+  CardSet,
+  ReleaseCalendar,
+  ReleaseWindow,
+  SecretLairDropRelease,
+  SetRelease,
+} from '@/lib/api'
 import { parseReleaseDate } from '@/lib/releaseDate'
 
 // The release calendar's pure half (issue #679): where the page lives, which window it asks
-// the API for, and how the API's two date-ascending lists (sets, Secret Lair drops) fold into
-// the month sections the view renders (months oldest first, entries latest first within each).
-// Nothing here is reactive — the view marries these to a query — and nothing here invents a
-// date: every entry's `date` is the catalog's own.
+// the API for (and how the reader moves that window back through the catalog's history), and
+// how the API's two date-ascending lists (sets, Secret Lair drops) fold into the month sections
+// the view renders — months newest first, each split into its Sets and its Secret Lair
+// releases, entries latest first within each. Nothing here is reactive — the view marries these
+// to a query — and nothing here invents a date: every entry's `date` is the catalog's own.
 
 /** Where a game's release calendar lives. The nav registry, the all-games hub and the sitemap
  *  all build it from here. */
@@ -37,23 +44,147 @@ export function isoDate(date: Date): string {
   return `${y}-${m}-${d}`
 }
 
+/** How many calendar months one window spans: `MONTHS_BACK` + this month + `MONTHS_AHEAD`.
+ *  Every window is this long — the default one and every one the reader pages or jumps to —
+ *  so stepping by a whole window never overlaps or skips a month. */
+export const WINDOW_MONTHS = MONTHS_BACK + MONTHS_AHEAD + 1
+
+/** The `YYYY-MM` that is `delta` months after (or, negative, before) `key`. */
+export function addMonths(key: string, delta: number): string {
+  const [y, m] = key.split('-').map(Number)
+  return monthKey(isoDate(new Date(y ?? 0, (m ?? 1) - 1 + delta, 1)))
+}
+
+/** The newest month of the default window: `MONTHS_AHEAD` months after today's. */
+export function defaultTopMonth(today: Date): string {
+  return addMonths(monthKey(isoDate(today)), MONTHS_AHEAD)
+}
+
 /**
- * The window the calendar asks for, **month-aligned**: the first day of the month
- * `MONTHS_BACK` months ago through the last day of the month `MONTHS_AHEAD` months ahead.
- * Aligned to month boundaries — rather than "today ± N days" — so the request URL, and the
- * CDN entry behind it, is the same for every visitor for a whole calendar month.
+ * The window the calendar asks for, **month-aligned**: the `WINDOW_MONTHS` calendar months
+ * ending with `top` (the newest month shown), first day of the oldest through last day of
+ * `top`. By default `top` is `MONTHS_AHEAD` months ahead, so the window runs from the start of
+ * the month `MONTHS_BACK` ago. Aligned to month boundaries — rather than "today ± N days" — so
+ * the request URL, and the CDN entry behind it, is the same for every visitor for a whole
+ * calendar month, and a paged-back window is one shareable URL per `top`.
  */
-export function calendarWindow(today: Date): ReleaseWindow {
-  const from = new Date(today.getFullYear(), today.getMonth() - MONTHS_BACK, 1)
+export function calendarWindow(today: Date, top: string = defaultTopMonth(today)): ReleaseWindow {
+  const [y, m] = top.split('-').map(Number)
+  const year = y ?? today.getFullYear()
+  const month = (m ?? 1) - 1
+  const from = new Date(year, month - (WINDOW_MONTHS - 1), 1)
   // Day 0 of the month after the last one is that last month's final day.
-  const to = new Date(today.getFullYear(), today.getMonth() + MONTHS_AHEAD + 1, 0)
+  const to = new Date(year, month + 1, 0)
   return { from: isoDate(from), to: isoDate(to) }
+}
+
+/** A `?month=` query value as a `YYYY-MM` month key, or `null` when it isn't one (absent,
+ *  repeated, malformed, or a month outside 01–12). Never throws — a bad link is ignored. */
+export function parseMonthParam(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const match = /^(\d{4})-(\d{2})$/.exec(raw)
+  if (!match) return null
+  const month = Number(match[2])
+  return month >= 1 && month <= 12 ? raw : null
+}
+
+/** How far back and forward the reader can page. `earliest` is the month of the game's first
+ *  dated set (`null` until the set list is known — no lower bound yet); `latest` is the default
+ *  window's newest month, or a later dated set's month if the catalog already lists one. Only a
+ *  navigation bound: the set list is wider than what the calendar admits, and that's fine. */
+export interface MonthBounds {
+  earliest: string | null
+  latest: string
+}
+
+/** The navigation bounds from the game's set list (absent while it loads). */
+export function calendarBounds(
+  sets: readonly Pick<CardSet, 'released_at'>[] | undefined,
+  today: Date,
+): MonthBounds {
+  let earliest: string | null = null
+  let latest = defaultTopMonth(today)
+  for (const set of sets ?? []) {
+    if (!set.released_at || !parseReleaseDate(set.released_at)) continue
+    const key = monthKey(set.released_at)
+    if (earliest === null || key < earliest) earliest = key
+    if (key > latest) latest = key
+  }
+  return { earliest, latest }
+}
+
+/** `key` pulled inside the bounds (`YYYY-MM` keys order as strings). */
+export function clampMonth(key: string, bounds: MonthBounds): string {
+  if (key > bounds.latest) return bounds.latest
+  if (bounds.earliest !== null && key < bounds.earliest) return bounds.earliest
+  return key
+}
+
+/** The newest month to show for a `?month=` value: the param when it parses, else the default,
+ *  clamped into the bounds either way. */
+export function resolveTopMonth(raw: unknown, today: Date, bounds: MonthBounds): string {
+  return clampMonth(parseMonthParam(raw) ?? defaultTopMonth(today), bounds)
+}
+
+/** Where the Older / Newer buttons go from the window ending at `top` — one whole window per
+ *  step — or `null` when that way is closed: Older once the window already reaches the first
+ *  set's month, Newer once `top` is the latest bound (a step that would pass it lands on it). */
+export function windowSteps(
+  top: string,
+  bounds: MonthBounds,
+): { older: string | null; newer: string | null } {
+  const oldest = addMonths(top, -(WINDOW_MONTHS - 1))
+  const older =
+    bounds.earliest === null || oldest > bounds.earliest ? addMonths(top, -WINDOW_MONTHS) : null
+  const newer = top < bounds.latest ? clampMonth(addMonths(top, WINDOW_MONTHS), bounds) : null
+  return { older, newer }
+}
+
+/** The route query for a window ending at `top`: none at all for the default window, so the
+ *  plain `/releases/{game}` stays the one URL for "what's coming". */
+export function monthQuery(top: string, today: Date): { month?: string } {
+  return top === defaultTopMonth(today) ? {} : { month: top }
+}
+
+/** The years the jump picker offers, newest first (empty until the lower bound is known). */
+export function navigableYears(bounds: MonthBounds): number[] {
+  if (bounds.earliest === null) return []
+  const first = Number(bounds.earliest.slice(0, 4))
+  const years: number[] = []
+  for (let year = Number(bounds.latest.slice(0, 4)); year >= first; year--) years.push(year)
+  return years
+}
+
+/** The months of `year` inside the bounds, newest first, as `YYYY-MM` keys. */
+export function navigableMonths(year: number, bounds: MonthBounds): string[] {
+  const keys: string[] = []
+  for (let month = 12; month >= 1; month--) {
+    const key = `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}`
+    if (clampMonth(key, bounds) === key) keys.push(key)
+  }
+  return keys
+}
+
+/** Jumping to another year keeps the month of the year the reader is on, pulled into bounds
+ *  (the first set's year starts late; the latest bound's year ends early). */
+export function jumpToYear(year: number, top: string, bounds: MonthBounds): string {
+  return clampMonth(`${String(year).padStart(4, '0')}${top.slice(4)}`, bounds)
 }
 
 /** One calendar entry: a set (with what it ships) or a Secret Lair drop, dated. */
 export type CalendarEntry =
   | { kind: 'set'; key: string; date: string; release: SetRelease }
   | { kind: 'drop'; key: string; date: string; release: SecretLairDropRelease }
+
+/** Which of a month's two groups an entry sits in: regular sets, or the Secret Lair line. */
+export type ReleaseGroupKind = 'sets' | 'secret-lair'
+
+/** One labelled group inside a month section, entries latest first. */
+export interface ReleaseGroup {
+  kind: ReleaseGroupKind
+  label: string
+  entries: CalendarEntry[]
+}
 
 /** One month section of the calendar. Every month inside the window is present — an empty
  *  one renders as "nothing scheduled" rather than vanishing, so a gap reads as a fact. */
@@ -64,7 +195,43 @@ export interface CalendarMonth {
   label: string
   /** Whether this is the viewer's current month. */
   current: boolean
+  /** Every entry of the month, latest first. */
   entries: CalendarEntry[]
+  /** The same entries split Sets → Secret Lair; an empty group is left out. */
+  groups: ReleaseGroup[]
+}
+
+/** Whether an entry belongs to the Secret Lair group: every drop, plus a set the API itself
+ *  flags as a Secret Lair release (an `sl`-coded set such as The Zeta Set). Read off the API's
+ *  own fields only — what counts as which kind of release is decided once, server-side. */
+export function isSecretLairEntry(entry: CalendarEntry): boolean {
+  return entry.kind === 'drop' || entry.release.secret_lair
+}
+
+const GROUP_LABEL: Readonly<Record<ReleaseGroupKind, string>> = {
+  sets: 'Sets',
+  'secret-lair': 'Secret Lair',
+}
+
+/** Split a month's (already ordered) entries into its non-empty groups, Sets first. */
+export function releaseGroups(entries: readonly CalendarEntry[]): ReleaseGroup[] {
+  const groups: ReleaseGroup[] = (['sets', 'secret-lair'] as const).map((kind) => ({
+    kind,
+    label: GROUP_LABEL[kind],
+    entries: entries.filter((entry) => isSecretLairEntry(entry) === (kind === 'secret-lair')),
+  }))
+  return groups.filter((group) => group.entries.length > 0)
+}
+
+/** A month's split count for its header, e.g. "2 sets · 9 Secret Lair" (empty for a month
+ *  with nothing — its body already says so). */
+export function monthCountLabel(month: CalendarMonth): string {
+  return month.groups
+    .map((group) => {
+      const n = group.entries.length
+      return group.kind === 'sets' ? `${n} ${n === 1 ? 'set' : 'sets'}` : `${n} Secret Lair`
+    })
+    .join(' · ')
 }
 
 /** The `YYYY-MM` of a `YYYY-MM-DD`. */
@@ -79,6 +246,18 @@ export function monthLabel(key: string): string {
     month: 'long',
     year: 'numeric',
   })
+}
+
+/** The short locale name of a `YYYY-MM` month's month alone, e.g. "Sep" — the jump picker's
+ *  options and the in-view chips, where the year is already said. */
+export function shortMonthLabel(key: string): string {
+  const [y, m] = key.split('-').map(Number)
+  return new Date(y ?? 0, (m ?? 1) - 1, 1).toLocaleDateString(undefined, { month: 'short' })
+}
+
+/** The element id of a month's section — what the in-view chips scroll to. */
+export function monthAnchorId(key: string): string {
+  return `releases-${key}`
 }
 
 /** Every `YYYY-MM` from the month of `from` through the month of `to`, inclusive. */
@@ -97,12 +276,19 @@ export function monthKeysBetween(from: string, to: string): string[] {
 }
 
 /**
- * Fold the API's two lists into month sections, oldest month first, but entries **latest
- * first** within a month — the end of the month sits at the top of its section, so the newest
- * release in each month is the first thing read. On a shared day a set precedes a drop (a set
- * is the bigger landmark), then by name. Every month of the window is present even when empty.
+ * Fold the API's two lists into month sections, **newest month first** and entries **latest
+ * first** within a month — the calendar reads top-down from its latest release, so the newest
+ * release in each month is the first thing read. Each month is then split into its Sets and
+ * Secret Lair groups (`releaseGroups`), each keeping that order. On a shared day a set precedes
+ * a drop (a set is the bigger landmark), then by name. Every month of the window is present
+ * even when empty — except, given `earliest` (the first set's month), the months before it:
+ * nothing can be in the catalog before its first set, so they aren't shown as "not yet".
  */
-export function calendarMonths(calendar: ReleaseCalendar, today: Date): CalendarMonth[] {
+export function calendarMonths(
+  calendar: ReleaseCalendar,
+  today: Date,
+  earliest: string | null = null,
+): CalendarMonth[] {
   const entries: CalendarEntry[] = [
     ...calendar.sets.map<CalendarEntry>((release) => ({
       kind: 'set',
@@ -137,12 +323,14 @@ export function calendarMonths(calendar: ReleaseCalendar, today: Date): Calendar
 
   const currentKey = monthKey(isoDate(today))
   return [...byMonth.entries()]
-    .sort(([a], [b]) => a.localeCompare(b))
+    .filter(([key, monthEntries]) => earliest === null || key >= earliest || monthEntries.length)
+    .sort(([a], [b]) => b.localeCompare(a))
     .map(([key, monthEntries]) => ({
       key,
       label: monthLabel(key),
       current: key === currentKey,
       entries: monthEntries,
+      groups: releaseGroups(monthEntries),
     }))
 }
 

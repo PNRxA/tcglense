@@ -1,16 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent } from 'vue'
+import { defineComponent, type Ref } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
-import { createMemoryHistory, createRouter } from 'vue-router'
-import type { CardSet, PreconDeck, Product, ReleaseCalendar } from '@/lib/api'
+import { createMemoryHistory, createRouter, type Router } from 'vue-router'
+import type { CardSet, PreconDeck, Product, ReleaseCalendar, ReleaseWindow } from '@/lib/api'
 import { RELEASE_HEADS_UP_PATH } from '@/lib/releases'
+import { Select } from '@/components/ui/select'
 
 // The month sections, the entries inside them and the links they carry are what the page is
-// for; the query is mocked at the composable seam so the test pins the rendering, not fetch.
+// for; the calendar query is mocked at the composable seam so the test pins the rendering, not
+// fetch — the window navigation (`useReleaseCalendarNav`) is the real one, over a mocked set
+// list, so the param → window → request chain is exercised end to end.
 const state = vi.hoisted(() => ({
   calendar: undefined as ReleaseCalendar | undefined,
   isPending: false,
   isError: false,
+  sets: undefined as { released_at: string | null }[] | undefined,
+  window: undefined as Ref<ReleaseWindow> | undefined,
 }))
 
 vi.mock('@/composables/useCatalog', async () => {
@@ -18,17 +23,23 @@ vi.mock('@/composables/useCatalog', async () => {
   return {
     useGamesQuery: () => ({ data: vueRef({ data: [{ id: 'mtg', name: 'Magic' }] }) }),
     useGameName: () => vueRef('Magic'),
+    useSetsQuery: () => ({ data: vueRef(state.sets ? { data: state.sets } : undefined) }),
   }
 })
 
-vi.mock('@/composables/useReleases', async () => {
+vi.mock('@/composables/useReleases', async (importOriginal) => {
   const { ref: vueRef } = await import('vue')
+  const actual = await importOriginal<typeof import('@/composables/useReleases')>()
   return {
-    useReleaseCalendarQuery: () => ({
-      data: vueRef(state.calendar),
-      isPending: vueRef(state.isPending),
-      isError: vueRef(state.isError),
-    }),
+    useReleaseCalendarNav: actual.useReleaseCalendarNav,
+    useReleaseCalendarQuery: (_game: unknown, window: Ref<ReleaseWindow>) => {
+      state.window = window
+      return {
+        data: vueRef(state.calendar),
+        isPending: vueRef(state.isPending),
+        isError: vueRef(state.isError),
+      }
+    },
   }
 })
 
@@ -53,8 +64,10 @@ function calendarSet(code: string, name: string, released_at: string): CardSet {
 
 const Stub = defineComponent({ template: '<div />' })
 
-async function mountView() {
-  const router = createRouter({
+let router: Router
+
+async function mountView(path = '/releases/mtg') {
+  router = createRouter({
     history: createMemoryHistory(),
     routes: [
       { path: '/', component: Stub },
@@ -68,7 +81,7 @@ async function mountView() {
       { path: '/alerts', component: Stub },
     ],
   })
-  await router.push('/releases/mtg')
+  await router.push(path)
   await router.isReady()
   const wrapper = mount(ReleaseCalendarView, {
     props: { game: 'mtg' },
@@ -86,6 +99,8 @@ describe('ReleaseCalendarView', () => {
     state.calendar = undefined
     state.isPending = false
     state.isError = false
+    state.sets = undefined
+    state.window = undefined
   })
   afterEach(() => {
     vi.useRealTimers()
@@ -128,12 +143,30 @@ describe('ReleaseCalendarView', () => {
     const wrapper = await mountView()
 
     expect(wrapper.find('h1').text()).toContain('Magic release calendar')
-    // Three months of window, all present — October has nothing and says so.
+    // Three months of window, all present and newest first — October has nothing and says so.
     const sections = wrapper.findAll('section')
     expect(sections).toHaveLength(3)
-    expect(sections[2]!.text()).toContain('Nothing in the catalog for this month yet')
+    expect(sections.map((section) => section.attributes('id'))).toEqual([
+      'releases-2026-10',
+      'releases-2026-09',
+      'releases-2026-08',
+    ])
+    expect(sections[0]!.text()).toContain('Nothing in the catalog for this month yet')
     expect(sections[1]!.text()).toContain('This month')
-    expect(sections[0]!.text()).not.toContain('This month')
+    expect(sections[2]!.text()).not.toContain('This month')
+
+    // September splits into its two groups — The Zeta Set is the API's own Secret Lair set, so
+    // it sits with the drop; August has sets only, so it has no Secret Lair group at all.
+    const september = sections[1]!
+    expect(september.find('[data-group="sets"]').exists()).toBe(false)
+    const secretLair = september.get('[data-group="secret-lair"]')
+    expect(secretLair.find('h3').text()).toContain('Secret Lair')
+    expect(secretLair.findAll('article')).toHaveLength(2)
+    expect(september.text()).toContain('2 Secret Lair')
+    const august = sections[2]!
+    expect(august.get('[data-group="sets"]').text()).toContain('Bloomburrow')
+    expect(august.find('[data-group="secret-lair"]').exists()).toBe(false)
+    expect(august.text()).toContain('1 set')
 
     // Entries link to the pages they already have, and are classified as the heads-ups would.
     expect(wrapper.find('a[href="/cards/mtg/sets/blb"]').text()).toBe('Bloomburrow')
@@ -151,8 +184,17 @@ describe('ReleaseCalendarView', () => {
     expect(wrapper.find('a[href="/sealed/mtg/5551"]').text()).toContain('Bloomburrow Bundle')
 
     // Tense follows the pinned clock: August landed, the drop is still due.
-    expect(sections[0]!.text()).toContain('Released')
+    expect(sections[2]!.text()).toContain('Released')
     expect(sections[1]!.text()).toContain('Releases')
+
+    // The navigator's chips jump to the sections in view, newest first, marking this month.
+    const chips = wrapper.findAll('nav[aria-label="Release calendar months"] li a')
+    expect(chips.map((chip) => chip.attributes('href'))).toEqual([
+      '#releases-2026-10',
+      '#releases-2026-09',
+      '#releases-2026-08',
+    ])
+    expect(chips[1]!.attributes('aria-current')).toBe('date')
 
     // The header counts and the bridge to the subscription.
     expect(wrapper.text()).toContain('3 releases')
@@ -174,5 +216,117 @@ describe('ReleaseCalendarView', () => {
     state.isError = true
     wrapper = await mountView()
     expect(wrapper.text()).toContain("Couldn't load the release calendar")
+  })
+
+  describe('month navigation', () => {
+    const sets = [{ released_at: '1993-08-05' }, { released_at: '2026-09-25' }]
+
+    function stepper(wrapper: Awaited<ReturnType<typeof mountView>>, which: 'older' | 'newer') {
+      return wrapper.findAll(`[data-test="release-${which}"]`)
+    }
+
+    it('asks for the default window without a param, unchanged from before', async () => {
+      state.sets = sets
+      state.calendar = { from: '2026-08-01', to: '2027-02-28', sets: [], secret_lair_drops: [] }
+      const wrapper = await mountView()
+
+      expect(state.window?.value).toEqual({ from: '2026-08-01', to: '2027-02-28' })
+      // Newest bound reached; older open. Both the top and the bottom pair agree.
+      expect(stepper(wrapper, 'newer').map((b) => b.attributes('disabled'))).toEqual(['', ''])
+      expect(stepper(wrapper, 'older').map((b) => b.attributes('disabled'))).toEqual([
+        undefined,
+        undefined,
+      ])
+      expect(wrapper.find('[data-test="release-reset"]').exists()).toBe(false)
+      // Seven month sections, newest first.
+      expect(wrapper.findAll('section')).toHaveLength(7)
+      expect(wrapper.findAll('section')[0]!.attributes('id')).toBe('releases-2027-02')
+    })
+
+    it('windows on ?month= and pages a whole window with Older / Newer', async () => {
+      state.sets = sets
+      state.calendar = { from: '2009-11-01', to: '2010-05-31', sets: [], secret_lair_drops: [] }
+      const wrapper = await mountView('/releases/mtg?month=2010-05')
+
+      expect(state.window?.value).toEqual({ from: '2009-11-01', to: '2010-05-31' })
+      expect(wrapper.get('[data-test="release-range"]').text()).toMatch(/2009.*2010/)
+      expect(wrapper.find('[data-test="release-reset"]').exists()).toBe(true)
+
+      await stepper(wrapper, 'older')[0]!.trigger('click')
+      await flushPromises()
+      expect(router.currentRoute.value.query.month).toBe('2009-10')
+      expect(state.window?.value).toEqual({ from: '2009-04-01', to: '2009-10-31' })
+
+      await stepper(wrapper, 'newer')[1]!.trigger('click')
+      await flushPromises()
+      expect(router.currentRoute.value.query.month).toBe('2010-05')
+
+      // Back to the default window drops the param altogether.
+      await wrapper.get('[data-test="release-reset"]').trigger('click')
+      await flushPromises()
+      expect(router.currentRoute.value.query.month).toBeUndefined()
+      expect(state.window?.value).toEqual({ from: '2026-08-01', to: '2027-02-28' })
+    })
+
+    it('closes Older at the first set and leaves out the months before it', async () => {
+      state.sets = sets
+      state.calendar = {
+        from: '1993-02-01',
+        to: '1993-08-31',
+        sets: [
+          {
+            set: calendarSet('lea', 'Limited Edition Alpha', '1993-08-05'),
+            released_at: '1993-08-05',
+            secret_lair: false,
+            precons: [],
+            products: [],
+          },
+        ],
+        secret_lair_drops: [],
+      }
+      const wrapper = await mountView('/releases/mtg?month=1993-08')
+
+      expect(state.window?.value).toEqual({ from: '1993-02-01', to: '1993-08-31' })
+      expect(stepper(wrapper, 'older').map((b) => b.attributes('disabled'))).toEqual(['', ''])
+      expect(stepper(wrapper, 'newer')[0]!.attributes('disabled')).toBeUndefined()
+      expect(wrapper.findAll('section')).toHaveLength(1)
+      expect(wrapper.get('section').text()).toContain('Limited Edition Alpha')
+    })
+
+    it('clamps an out-of-range param and ignores a malformed one', async () => {
+      state.sets = sets
+      state.calendar = { from: '1993-02-01', to: '1993-08-31', sets: [], secret_lair_drops: [] }
+      await mountView('/releases/mtg?month=1901-01')
+      expect(state.window?.value).toEqual({ from: '1993-02-01', to: '1993-08-31' })
+
+      await mountView('/releases/mtg?month=not-a-month')
+      expect(state.window?.value).toEqual({ from: '2026-08-01', to: '2027-02-28' })
+    })
+
+    it('still renders while the set list (the bounds) loads, with no jump picker yet', async () => {
+      state.sets = undefined
+      state.calendar = { from: '2026-08-01', to: '2027-02-28', sets: [], secret_lair_drops: [] }
+      const wrapper = await mountView()
+      expect(wrapper.findAll('section')).toHaveLength(7)
+      expect(wrapper.find('[data-test="release-year"]').exists()).toBe(false)
+    })
+
+    it('jumps with the year and month pickers, the chosen month on top', async () => {
+      state.sets = sets
+      state.calendar = { from: '2026-08-01', to: '2027-02-28', sets: [], secret_lair_drops: [] }
+      const wrapper = await mountView()
+
+      const [yearSelect, monthSelect] = wrapper.findAllComponents(Select)
+      // A new year keeps the month the reader is on (February).
+      yearSelect!.vm.$emit('update:modelValue', '2004')
+      await flushPromises()
+      expect(router.currentRoute.value.query.month).toBe('2004-02')
+      expect(state.window?.value).toEqual({ from: '2003-08-01', to: '2004-02-29' })
+
+      monthSelect!.vm.$emit('update:modelValue', '2004-11')
+      await flushPromises()
+      expect(router.currentRoute.value.query.month).toBe('2004-11')
+      expect(state.window?.value.to).toBe('2004-11-30')
+    })
   })
 })
