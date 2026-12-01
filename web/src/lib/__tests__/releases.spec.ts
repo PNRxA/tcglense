@@ -10,6 +10,7 @@ import {
   entryPath,
   isUpcoming,
   isoDate,
+  monthItems,
   monthKeysBetween,
   releasesPath,
   setTypeLabel,
@@ -216,5 +217,53 @@ describe('paths', () => {
     expect(releasesPath('mtg')).toBe('/releases/mtg')
     expect(releasesPath('a b')).toBe('/releases/a%20b')
     expect(RELEASE_HEADS_UP_PATH).toBe(`/alerts#${RELEASE_HEADS_UP_ANCHOR}`)
+  })
+})
+
+describe('monthItems', () => {
+  // A PST Monday superdrop (two drops, one sale), a set the same day, an unscheduled Friday
+  // convention drop, and a single-drop sale the Monday after.
+  const sale7 = { queue_opens_at: '2026-12-07T16:00:00Z', starts_at: '2026-12-07T17:00:00Z' }
+  const sale14 = { queue_opens_at: '2026-12-14T16:00:00Z', starts_at: '2026-12-14T17:00:00Z' }
+  const entries = calendarMonths(
+    calendar(
+      '2026-12-01',
+      '2026-12-31',
+      [set('xyz', '2026-12-07')],
+      [
+        drop('b-super', '2026-12-07', sale7),
+        drop('a-super', '2026-12-07', sale7),
+        drop('con', '2026-12-11'),
+        drop('next', '2026-12-14', sale14),
+      ],
+    ),
+    new Date(2026, 11, 1),
+  )[0]!.entries
+  const shape = (now: string) =>
+    monthItems(entries, Date.parse(now)).map((item) =>
+      item.kind === 'sale'
+        ? `sale(${item.sale.starts_at}): ${item.entries.map((e) => e.key).join(', ')}`
+        : item.key,
+    )
+
+  it('puts one sale group before the drops sharing a pending sale instant', () => {
+    expect(shape('2026-12-01T00:00:00Z')).toEqual([
+      'set:xyz',
+      'sale(2026-12-07T17:00:00Z): drop:a-super, drop:b-super',
+      'drop:con',
+      'sale(2026-12-14T17:00:00Z): drop:next',
+    ])
+    const first = monthItems(entries, Date.parse('2026-12-01T00:00:00Z'))[1]!
+    expect(first.key).toBe('sale:drop:a-super')
+  })
+
+  it('dissolves a group once its sale has started, keeping the rows', () => {
+    expect(shape('2026-12-07T17:00:00Z')).toEqual([
+      'set:xyz',
+      'drop:a-super',
+      'drop:b-super',
+      'drop:con',
+      'sale(2026-12-14T17:00:00Z): drop:next',
+    ])
   })
 })

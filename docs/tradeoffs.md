@@ -1145,6 +1145,10 @@ catalog) is planned but not implemented.
   dated 2026-09-02 — a Secret Lair set's date is not its sale day. **Worded as a convention**
   ("usual", the FAQ's own times shown beside the local ones) because sales have been paused or
   delayed after opening; the countdown also hides at the start instead of claiming stock.
+  The SPA shows the countdown **once per sale instant**, heading a framed group of the drops
+  that share it (`lib/releases.ts` `monthItems`): a superdrop lists many drops on one Monday,
+  and a countdown repeated on every row is noise. The rows carry no clock — the view owns the
+  "started" moment (`tenseAt`) and the chips' tense follows it.
   If Wizards moves the hour or the weekday, change the named constants beside the function.
 - **Sealed-product contents (MTGJSON):** the card-detail "which sealed products is this
   card in?" feature (`crate::mtgjson` → `sealed_contents`) is fed from MTGJSON's

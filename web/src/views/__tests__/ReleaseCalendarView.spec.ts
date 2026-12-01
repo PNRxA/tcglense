@@ -177,3 +177,99 @@ describe('ReleaseCalendarView', () => {
     expect(wrapper.text()).toContain("Couldn't load the release calendar")
   })
 })
+
+describe('ReleaseCalendarView Secret Lair sales', () => {
+  // A superdrop Monday (two drops, one sale), a set the same day, an unscheduled Friday drop and
+  // a single-drop sale a week later: one countdown block per sale, none for the rest.
+  const sale7 = { queue_opens_at: '2026-12-07T16:00:00Z', starts_at: '2026-12-07T17:00:00Z' }
+  const sale14 = { queue_opens_at: '2026-12-14T16:00:00Z', starts_at: '2026-12-14T17:00:00Z' }
+  const drop = (slug: string, released_at: string, sale: typeof sale7 | null) => ({
+    slug,
+    title: `Drop ${slug}`,
+    set_code: 'sld',
+    released_at,
+    products: [] as Product[],
+    sale,
+  })
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    // The queue hour of the first sale.
+    vi.setSystemTime(new Date('2026-12-07T16:47:55Z'))
+    state.isPending = false
+    state.isError = false
+    state.calendar = {
+      from: '2026-12-01',
+      to: '2026-12-31',
+      sets: [
+        {
+          set: calendarSet('xyz', 'Monday Set', '2026-12-07'),
+          released_at: '2026-12-07',
+          secret_lair: false,
+          precons: [],
+          products: [],
+        },
+      ],
+      secret_lair_drops: [
+        drop('super-a', '2026-12-07', sale7),
+        drop('super-b', '2026-12-07', sale7),
+        drop('con', '2026-12-11', null),
+        drop('next', '2026-12-14', sale14),
+      ],
+    }
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('renders one countdown block per sale instant, with the drop count', async () => {
+    const wrapper = await mountView()
+    const groups = wrapper.findAll('[role="group"]')
+    expect(groups).toHaveLength(2)
+    expect(wrapper.findAll('[role="timer"]')).toHaveLength(2)
+
+    // The superdrop: one block covering both drops, in the queue hour.
+    const [superdrop, next] = groups
+    expect(superdrop!.text()).toContain('Secret Lair sale · 2 drops')
+    expect(superdrop!.text()).toContain('Queue open')
+    expect(superdrop!.get('[role="timer"]').text()).toBe('12m 05s')
+    expect(superdrop!.findAll('time').map((t) => t.attributes('datetime'))).toEqual([
+      sale7.queue_opens_at,
+      sale7.starts_at,
+    ])
+    expect(superdrop!.text()).toContain('Drop super-a')
+    expect(superdrop!.text()).toContain('Drop super-b')
+    // The set and the unscheduled drop stand outside any group.
+    expect(superdrop!.text()).not.toContain('Monday Set')
+    expect(wrapper.text()).toContain('Monday Set')
+    expect(groups.some((g) => g.text().includes('Drop con'))).toBe(false)
+
+    expect(next!.text()).toContain('Secret Lair sale · 1 drop')
+    expect(next!.text()).toContain('Queue opens in')
+    expect(next!.text()).toContain('Drop next')
+    // Unmounting releases the shared clock (it is module-level, so a leak would outlive the test).
+    wrapper.unmount()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('dissolves a group at its sale start, flipping its chips, and stops the clock last', async () => {
+    const wrapper = await mountView()
+    // Before the start the superdrop's rows are still due, though it's past local midnight.
+    const superRow = () =>
+      wrapper.findAll('article').find((a) => a.text().includes('Drop super-a'))!
+    expect(superRow().text()).toContain('Releases')
+    vi.setSystemTime(new Date('2026-12-07T17:00:00Z'))
+    vi.advanceTimersByTime(1000)
+    await flushPromises()
+
+    const groups = wrapper.findAll('[role="group"]')
+    expect(groups).toHaveLength(1)
+    expect(groups[0]!.text()).toContain('Drop next')
+    // The superdrop's rows remain, now released.
+    expect(superRow().text()).toContain('Released')
+    expect(superRow().text()).not.toContain('Releases')
+    expect(vi.getTimerCount()).toBe(1)
+    wrapper.unmount()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+})

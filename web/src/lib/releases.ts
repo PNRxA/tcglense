@@ -1,5 +1,12 @@
-import type { ReleaseCalendar, ReleaseWindow, SecretLairDropRelease, SetRelease } from '@/lib/api'
+import type {
+  ReleaseCalendar,
+  ReleaseWindow,
+  SecretLairDropRelease,
+  SecretLairSale,
+  SetRelease,
+} from '@/lib/api'
 import { parseReleaseDate } from '@/lib/releaseDate'
+import { hasSaleStarted } from '@/lib/saleCountdown'
 
 // The release calendar's pure half (issue #679): where the page lives, which window it asks
 // the API for, and how the API's two date-ascending lists (sets, Secret Lair drops) fold into
@@ -144,6 +151,39 @@ export function calendarMonths(calendar: ReleaseCalendar, today: Date): Calendar
       current: key === currentKey,
       entries: monthEntries,
     }))
+}
+
+/** One thing a month section renders: a lone entry, or a Secret Lair **sale group** — the
+ *  drops that share one still-ahead sale instant, under one countdown. */
+export type MonthItem =
+  | { kind: 'entry'; key: string; entry: CalendarEntry }
+  | { kind: 'sale'; key: string; sale: SecretLairSale; entries: CalendarEntry[] }
+
+/**
+ * Fold a month's entries (in `calendarMonths` order) into what the section renders: each run of
+ * drops sharing one `sale.starts_at` that hasn't started by `now` (epoch ms) becomes one sale
+ * group — a superdrop lists many drops on one Monday, and they share one countdown rather than
+ * each repeating it. Same-sale drops are contiguous (one sale instant is one date, and a day's
+ * sets sort before its drops), so a run is grouped as it's walked; anything else — a set, a
+ * drop with no schedule, a drop whose sale has started — stays a lone entry, and so does a
+ * whole group once its sale starts (the countdown is over, the rows stay).
+ */
+export function monthItems(entries: CalendarEntry[], now: number): MonthItem[] {
+  const items: MonthItem[] = []
+  for (const entry of entries) {
+    const sale = entry.kind === 'drop' ? entry.release.sale : null
+    if (!sale || hasSaleStarted(sale, now)) {
+      items.push({ kind: 'entry', key: entry.key, entry })
+      continue
+    }
+    const last = items[items.length - 1]
+    if (last?.kind === 'sale' && last.sale.starts_at === sale.starts_at) {
+      last.entries.push(entry)
+    } else {
+      items.push({ kind: 'sale', key: `sale:${entry.key}`, sale, entries: [entry] })
+    }
+  }
+  return items
 }
 
 function kindRank(entry: CalendarEntry): number {

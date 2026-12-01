@@ -623,7 +623,8 @@ and add the one-line summary to `AGENTS.md`.
   `America/Los_Angeles`, the queue an hour earlier), Wizards' convention applied to the
   catalog date, decided once in `catalog::releases::secret_lair_sale_schedule`, **Monday-gated**
   (any other day is `null` — declines when unsure), drops only (never a set, `slz` included),
-  computed without the clock, and worded as "usual" wherever shown (the countdown hides at the
+  computed without the clock, and worded as "usual" wherever shown (the SPA shows one
+  countdown per sale instant over the drops sharing it — `monthItems` — and it hides at the
   start; it never claims stock) — nothing per-user rides the read (CDN/ETag
   cached in the public group; the SPA asks for a **month-aligned** window so one URL serves a
   whole month), a set nests the precons and sealed products of its whole catalog **group**

@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, toRef } from 'vue'
+import { computed, ref, toRef } from 'vue'
 import { Bell, CalendarDays } from '@lucide/vue'
 import { RouterLink } from 'vue-router'
 import LoadingRow from '@/components/cards/LoadingRow.vue'
 import PageBreadcrumbs from '@/components/PageBreadcrumbs.vue'
 import ReleaseEntry from '@/components/releases/ReleaseEntry.vue'
+import SaleGroup from '@/components/releases/SaleGroup.vue'
 import { buttonVariants } from '@/components/ui/button'
 import { useGameName } from '@/composables/useCatalog'
 import { useReleaseCalendarQuery } from '@/composables/useReleases'
@@ -13,6 +14,7 @@ import {
   calendarMonths,
   calendarWindow,
   isUpcoming,
+  monthItems,
   releasesPath,
 } from '@/lib/releases'
 import { usePageMeta } from '@/lib/seo'
@@ -40,6 +42,13 @@ const range = calendarWindow(today)
 const query = useReleaseCalendarQuery(game, range)
 
 const months = computed(() => (query.data.value ? calendarMonths(query.data.value, today) : []))
+// The one clock-dependent bit of the page: which drops still share a pending Secret Lair sale
+// countdown, and the tense of their chips. Judged at setup and re-judged only when a countdown
+// reports its start — never per tick, so the sections don't re-flow under the reader.
+const tenseAt = ref(Date.now())
+const sections = computed(() =>
+  months.value.map((month) => ({ ...month, items: monthItems(month.entries, tenseAt.value) })),
+)
 const entries = computed(() => months.value.flatMap((month) => month.entries))
 const upcomingCount = computed(
   () => entries.value.filter((entry) => isUpcoming(entry, today)).length,
@@ -92,7 +101,7 @@ usePageMeta({
     </p>
 
     <div v-else class="space-y-10">
-      <section v-for="month in months" :key="month.key" :aria-label="month.label">
+      <section v-for="month in sections" :key="month.key" :aria-label="month.label">
         <div class="mb-3 flex items-baseline gap-2 border-b pb-2">
           <h2 class="text-xl font-semibold tracking-tight">{{ month.label }}</h2>
           <span v-if="month.current" class="bg-info/15 text-info rounded-md px-1.5 py-0.5 text-xs">
@@ -106,12 +115,17 @@ usePageMeta({
           Nothing in the catalog for this month yet.
         </p>
         <div v-else class="space-y-3">
-          <ReleaseEntry
-            v-for="entry in month.entries"
-            :key="entry.key"
-            :game="game"
-            :entry="entry"
-          />
+          <template v-for="item in month.items" :key="item.key">
+            <SaleGroup
+              v-if="item.kind === 'sale'"
+              :game="game"
+              :sale="item.sale"
+              :entries="item.entries"
+              :tense-at="tenseAt"
+              @started="tenseAt = Date.now()"
+            />
+            <ReleaseEntry v-else :game="game" :entry="item.entry" :tense-at="tenseAt" />
+          </template>
         </div>
       </section>
     </div>

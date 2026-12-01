@@ -10,16 +10,20 @@ import {
   saleCountdown,
 } from '@/lib/saleCountdown'
 
-// A Secret Lair drop's usual sale schedule, live: when the pre-queue opens, when the sale
-// starts (both in the viewer's own time zone), and a countdown to whichever comes next. The
-// schedule is Wizards' convention, decided once by the API — this only renders it. Mounted
-// only while the sale is still ahead, so the shared clock runs only while something counts
-// down; once the start passes it tells the parent (`started`) and the parent unmounts it.
-const props = defineProps<{ sale: SecretLairSale }>()
+// One Secret Lair sale's usual schedule, live: what it covers ("Secret Lair sale · 3 drops"),
+// when the pre-queue opens, when the sale starts (both in the viewer's own time zone), and a
+// countdown to whichever comes next. The schedule is Wizards' convention, decided once by the
+// API — this only renders it. Mounted only while the sale is still ahead (by `SaleGroup`), so
+// the shared clock runs only while something counts down; once the start passes it tells the
+// parent (`started`) and the group dissolves.
+const props = defineProps<{ sale: SecretLairSale; dropCount: number }>()
 const emit = defineEmits<{ started: [] }>()
 
 const now = useNow()
 const state = computed(() => saleCountdown(props.sale, now.value))
+const heading = computed(
+  () => `Secret Lair sale · ${props.dropCount} ${props.dropCount === 1 ? 'drop' : 'drops'}`,
+)
 const countdown = computed(() => (state.value ? formatCountdown(state.value.remainingMs) : ''))
 
 watch(
@@ -32,8 +36,9 @@ watch(
 </script>
 
 <template>
-  <div v-if="state && state.phase !== 'live'" class="bg-muted/40 mt-3 rounded-lg border p-3">
-    <p class="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+  <div v-if="state && state.phase !== 'live'" class="px-2 pt-1 sm:px-1">
+    <p class="text-info text-xs font-semibold tracking-wide uppercase">{{ heading }}</p>
+    <p class="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
       <template v-if="state.phase === 'before-queue'">
         <span class="inline-flex items-center gap-2 whitespace-nowrap">
           <Timer class="text-muted-foreground size-4 shrink-0" />
