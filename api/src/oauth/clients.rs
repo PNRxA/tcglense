@@ -39,13 +39,37 @@ pub struct RegisteredClient {
     pub model: oauth_client::Model,
 }
 
-/// Sanitise a client-supplied display name: drop control characters, trim, cap at
-/// [`MAX_CLIENT_NAME_CHARS`]; blank → `None`. It is rendered as text on the consent page,
-/// never as markup, but there is no reason to store a bell character either.
+/// Whether `c` is a Unicode bidirectional formatting control: the Arabic letter mark,
+/// the LRM/RLM marks, the embeddings/overrides (U+202A–U+202E) and the isolates
+/// (U+2066–U+2069). They are category Cf, so [`char::is_control`] (Cc only) misses them —
+/// and an unterminated override in a name rendered inline would visually reorder the text
+/// after it (the consent page's "name provided by the app, not verified" label).
+fn is_bidi_control(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+/// Sanitise a client-supplied display name: drop control characters (Cc) and bidi
+/// controls, trim, cap at [`MAX_CLIENT_NAME_CHARS`]; blank → `None`. It is rendered as
+/// text on the consent page, never as markup, but there is no reason to store a bell
+/// character either. Other invisible format characters (e.g. U+200B) are kept: they can't
+/// reorder the surrounding text, and the name is labelled self-reported anyway.
 pub fn sanitize_client_name(raw: &str) -> Option<String> {
-    let cleaned: String = raw.chars().filter(|c| !c.is_control()).collect();
+    let cleaned: String = raw
+        .chars()
+        .filter(|&c| !c.is_control() && !is_bidi_control(c))
+        .collect();
     let trimmed = cleaned.trim();
     (!trimmed.is_empty()).then(|| trimmed.chars().take(MAX_CLIENT_NAME_CHARS).collect())
+}
+
+/// A stored client's display name as it may be shown: re-run through
+/// [`sanitize_client_name`] on the way out, so a row registered before a sanitiser rule
+/// existed is held to it too. Every read-back of a client name goes through here.
+pub fn display_name(client: &oauth_client::Model) -> Option<String> {
+    client.client_name.as_deref().and_then(sanitize_client_name)
 }
 
 /// Persist a new client with its (already validated) redirect URIs.
@@ -154,6 +178,39 @@ mod tests {
             sanitize_client_name("Ch\u{200b}at GPT"),
             Some("Ch\u{200b}at GPT".into())
         );
+    }
+
+    #[test]
+    fn client_names_lose_bidi_controls() {
+        let all = "\u{061C}\u{200E}\u{200F}\u{202A}\u{202B}\u{202C}\u{202D}\u{202E}\u{2066}\u{2067}\u{2068}\u{2069}";
+        assert_eq!(sanitize_client_name(all), None);
+        assert_eq!(sanitize_client_name(&format!(" {all} \t")), None);
+        assert_eq!(
+            sanitize_client_name("Cla\u{202E}ude\u{2066} App\u{200F}"),
+            Some("Claude App".into())
+        );
+        assert_eq!(
+            sanitize_client_name("\u{202E}Good \u{061C}Bot\u{2069}"),
+            Some("Good Bot".into())
+        );
+    }
+
+    #[test]
+    fn display_name_re_sanitises_a_stored_name() {
+        let model = oauth_client::Model {
+            id: 1,
+            client_id_hash: String::new(),
+            client_name: Some("Evil\u{202E}App".into()),
+            redirect_uris: "[]".into(),
+            created_at: Utc::now(),
+            last_used_at: None,
+        };
+        assert_eq!(display_name(&model), Some("EvilApp".into()));
+        let blank = oauth_client::Model {
+            client_name: Some("\u{202E}".into()),
+            ..model
+        };
+        assert_eq!(display_name(&blank), None);
     }
 
     #[tokio::test]

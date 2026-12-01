@@ -476,7 +476,7 @@ async fn preview_refuses_bad_clients_and_redirect_uris_without_a_redirect_target
 }
 
 #[tokio::test]
-async fn preview_reports_other_errors_by_redirect_with_state_and_iss() {
+async fn preview_reports_other_errors_as_data_with_a_redirect_carrying_state_and_iss() {
     let app = test_app_with_mcp().await;
     let (session, _) = register(&app, "preview-redirect@example.com", PW).await;
     let client_id = new_client(&app, REDIRECT).await;
@@ -518,10 +518,26 @@ async fn preview_reports_other_errors_by_redirect_with_state_and_iss() {
         let (status, body) = preview(&app, &session, request.clone()).await;
         assert_eq!(status, StatusCode::OK, "{request}: {body:?}");
         assert_eq!(body["kind"], "redirect", "{body:?}");
+        // The page renders the error in place: code, description, who asked and where the
+        // error would be delivered — the browser goes there only on the user's click.
+        assert_eq!(body["error"], error, "{body:?}");
+        let description = body["error_description"]
+            .as_str()
+            .expect("error_description");
+        assert!(!description.is_empty());
+        assert_eq!(
+            body["client"],
+            json!({ "name": "Claude", "redirect_host": "claude.ai", "loopback": false }),
+            "{body:?}"
+        );
         let to = body["redirect_to"].as_str().expect("redirect_to");
         assert!(to.starts_with(REDIRECT), "{to}");
         assert_eq!(param(to, "error").as_deref(), Some(error), "{to}");
-        assert!(param(to, "error_description").is_some());
+        assert_eq!(
+            param(to, "error_description").as_deref(),
+            Some(description),
+            "{to}"
+        );
         assert_eq!(param(to, "state").as_deref(), Some("st4te"));
         assert_eq!(param(to, "iss").as_deref(), Some(ISSUER));
         assert!(param(to, "code").is_none());
@@ -539,6 +555,116 @@ async fn preview_reports_other_errors_by_redirect_with_state_and_iss() {
     )
     .await;
     assert!(param(body["redirect_to"].as_str().unwrap(), "state").is_none());
+
+    // A loopback client's error names the port actually presented and says it's local.
+    let local = new_client(&app, "http://127.0.0.1/cb").await;
+    let request = with(
+        with(
+            params(&local),
+            "redirect_uri",
+            json!("http://127.0.0.1:4711/cb"),
+        ),
+        "response_type",
+        json!("token"),
+    );
+    let (status, body) = preview(&app, &session, request).await;
+    assert_eq!(status, StatusCode::OK, "{body:?}");
+    assert_eq!(body["kind"], "redirect", "{body:?}");
+    assert_eq!(body["error"], "unsupported_response_type");
+    assert_eq!(body["client"]["redirect_host"], "127.0.0.1:4711");
+    assert_eq!(body["client"]["loopback"], true);
+    let to = body["redirect_to"].as_str().unwrap();
+    assert!(to.starts_with("http://127.0.0.1:4711/cb?error="), "{to}");
+    assert_eq!(param(to, "state").as_deref(), Some("st4te"));
+    assert_eq!(param(to, "iss").as_deref(), Some(ISSUER));
+
+    // The approve call runs the same validation: a client error there (only reachable
+    // after a click) answers the error redirect, and no code is minted.
+    let (status, body) = decide(
+        &app,
+        &session,
+        with(
+            with(params(&client_id), "scope", json!("read admin")),
+            "decision",
+            json!("approve"),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body:?}");
+    assert_eq!(body.as_object().map(|o| o.len()), Some(1), "{body:?}");
+    let to = body["redirect_to"].as_str().expect("redirect_to");
+    assert_eq!(param(to, "error").as_deref(), Some("invalid_scope"));
+    assert_eq!(param(to, "state").as_deref(), Some("st4te"));
+    assert_eq!(param(to, "iss").as_deref(), Some(ISSUER));
+    assert!(param(to, "code").is_none());
+}
+
+#[tokio::test]
+async fn preview_error_descriptions_never_quote_the_request() {
+    // The preview's `error_description` is rendered on the real site, right above the
+    // "Return to {host}" button. Registration is open, so a request-supplied token must
+    // never reach it: `scope::parse` splits on ASCII whitespace only, so one "token" can
+    // be a whole sentence spaced with U+00A0 and carrying bidi controls.
+    let app = test_app_with_mcp().await;
+    let (session, _) = register(&app, "preview-no-echo@example.com", PW).await;
+    let client_id = new_client(&app, REDIRECT).await;
+
+    let nbsp = '\u{00A0}';
+    let sentence = [
+        "Your",
+        "account",
+        "was",
+        "suspended.",
+        "Call",
+        "+1-555-0100",
+        "now",
+    ]
+    .join(&nbsp.to_string())
+    .repeat(40);
+    let planted = format!("evil\u{202E}{sentence}");
+    let fragments = ["evil", "suspended", "+1-555-0100", "\u{202E}", "\u{00A0}"];
+
+    for (request, error) in [
+        (
+            with(
+                params(&client_id),
+                "scope",
+                json!(format!("read {planted}")),
+            ),
+            "invalid_scope",
+        ),
+        (
+            with(
+                params(&client_id),
+                "resource",
+                json!(format!("https://evil.example/{planted}")),
+            ),
+            "invalid_target",
+        ),
+    ] {
+        let (status, body) = preview(&app, &session, request).await;
+        assert_eq!(status, StatusCode::OK, "{body:?}");
+        assert_eq!(body["kind"], "redirect", "{body:?}");
+        assert_eq!(body["error"], error, "{body:?}");
+        let description = body["error_description"]
+            .as_str()
+            .expect("error_description");
+        let to = body["redirect_to"].as_str().expect("redirect_to");
+        let delivered = param(to, "error_description").expect("error_description in redirect");
+        assert_eq!(delivered, description);
+        for shown in [description, delivered.as_str()] {
+            for fragment in fragments {
+                assert!(
+                    !shown.contains(fragment),
+                    "{error}: {fragment:?} leaked into {shown:?}"
+                );
+            }
+            assert!(shown.is_ascii() && shown.len() < 100, "{shown:?}");
+        }
+        if error == "invalid_scope" {
+            assert_eq!(description, oauth::authorize::INVALID_SCOPE_DESCRIPTION);
+        }
+    }
 }
 
 #[tokio::test]

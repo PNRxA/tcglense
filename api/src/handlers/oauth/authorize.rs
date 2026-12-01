@@ -10,7 +10,11 @@
 //!
 //! Neither call ever redirects the browser itself: each answers JSON naming where the page
 //! should send it (`redirect_to`), or an HTTP error the page renders in place (an unknown
-//! client or an unregistered redirect URI — the cases that must never redirect).
+//! client or an unregistered redirect URI — the cases that must never redirect). A client
+//! error the preview finds after verifying both is data for the page to render — the
+//! error, its description, the host — with the error redirect offered behind an explicit
+//! click: client registration is open, so a registered redirect URI proves nothing, and a
+//! preview that navigated by itself would be an open redirector (RFC 9700 §4.11.2).
 
 use axum::{Json, extract::State};
 use serde::{Deserialize, Serialize};
@@ -22,8 +26,10 @@ use crate::{
     oauth::{
         self,
         audience::OAuthAudience,
-        authorize::{AuthorizationRequest, CheckedAuthorization, ValidatedAuthorization},
-        codes, redirect,
+        authorize::{
+            AuthorizationError, AuthorizationRequest, CheckedAuthorization, ValidatedAuthorization,
+        },
+        clients, codes, redirect,
         scope::GrantedScope,
     },
     state::AppState,
@@ -117,7 +123,8 @@ pub struct OAuthClientSummary {
 }
 
 /// Response of `POST /api/oauth/authorize/preview`: either the consent screen's contents,
-/// or (for a request the client got wrong) where to send the browser with the error.
+/// or (for a request the client got wrong) the error to show in place, with where the
+/// browser *may* go to report it — only on the user's explicit click, never by itself.
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -133,6 +140,18 @@ pub enum OAuthAuthorizePreview {
         resource_kind: OAuthAudience,
     },
     Redirect {
+        /// Who asked and where the error would be delivered — the same summary the
+        /// consent variant carries (`name` self-reported and sanitised, possibly null).
+        client: OAuthClientSummary,
+        /// The RFC 6749 §4.1.2.1 error code (e.g. `unsupported_response_type`,
+        /// `invalid_request`, `invalid_scope`, `invalid_target`).
+        error: String,
+        /// Human-readable detail of `error`: a fixed, server-authored string that never
+        /// quotes the request. Still rendered as text, never markup.
+        error_description: String,
+        /// The client's redirect URI carrying `error`, `error_description`, `state` and
+        /// `iss` — the target of an explicit "return to the app" click, never followed
+        /// automatically.
         redirect_to: String,
     },
 }
@@ -147,16 +166,33 @@ pub struct OAuthAuthorizeResponse {
 
 // ---------- Handlers ----------
 
+/// The consent page's "who is asking" card for `client` delivering to `redirect_uri`.
+fn client_summary(
+    client: &crate::entities::oauth_client::Model,
+    redirect_uri: &str,
+) -> OAuthClientSummary {
+    OAuthClientSummary {
+        name: clients::display_name(client),
+        redirect_host: redirect::display_host(redirect_uri),
+        loopback: redirect::is_loopback_uri(redirect_uri),
+    }
+}
+
 fn consent(request: &ValidatedAuthorization) -> OAuthAuthorizePreview {
     OAuthAuthorizePreview::Consent {
-        client: OAuthClientSummary {
-            name: request.client.client_name.clone(),
-            redirect_host: redirect::display_host(&request.redirect_uri),
-            loopback: redirect::is_loopback_uri(&request.redirect_uri),
-        },
+        client: client_summary(&request.client, &request.redirect_uri),
         scopes: request.scope.tokens(),
         resource: request.resource.clone(),
         resource_kind: request.audience,
+    }
+}
+
+fn client_error(err: AuthorizationError) -> OAuthAuthorizePreview {
+    OAuthAuthorizePreview::Redirect {
+        client: client_summary(&err.client, &err.redirect_uri),
+        error: err.error.to_string(),
+        error_description: err.description,
+        redirect_to: err.redirect_to,
     }
 }
 
@@ -164,8 +200,9 @@ fn consent(request: &ValidatedAuthorization) -> OAuthAuthorizePreview {
 ///
 /// Validate the authorization request for the signed-in user and describe the consent
 /// screen. `400` (no redirect target) for an unknown client or an unregistered redirect
-/// URI; `200 {kind: "redirect"}` for any other client error; `200 {kind: "consent"}` when
-/// the request is good.
+/// URI; `200 {kind: "redirect"}` for any other client error (shown in place; its
+/// `redirect_to` is followed only on the user's click); `200 {kind: "consent"}` when the
+/// request is good.
 pub async fn authorize_preview(
     State(state): State<AppState>,
     SessionUser(_user): SessionUser,
@@ -174,9 +211,7 @@ pub async fn authorize_preview(
     let checked = oauth::authorize::validate(&state.db, &state.config, params.as_request()).await?;
     Ok(Json(match checked {
         CheckedAuthorization::Valid(request) => consent(&request),
-        CheckedAuthorization::Redirect(redirect_to) => {
-            OAuthAuthorizePreview::Redirect { redirect_to }
-        }
+        CheckedAuthorization::Redirect(err) => client_error(err),
     }))
 }
 
@@ -206,8 +241,9 @@ fn granted_scope(raw: Option<&str>, requested: GrantedScope) -> Result<GrantedSc
 /// Re-validate the request, then record the signed-in user's decision. Deny → the client's
 /// redirect URI with `error=access_denied`; approve → a single-use code (bound to this
 /// user, the client, the exact redirect URI, the PKCE challenge, the granted scope and the
-/// resource). Validation failures answer exactly as the preview does (an HTTP error, or a
-/// `redirect_to` carrying the error).
+/// resource). Validation runs the preview's same `validate`: an HTTP error, or — for a
+/// client error, reachable only after the user clicked Allow/Deny — a `redirect_to`
+/// carrying the error.
 pub async fn authorize(
     State(state): State<AppState>,
     SessionUser(user): SessionUser,
@@ -218,8 +254,10 @@ pub async fn authorize(
         oauth::authorize::validate(&state.db, &state.config, body.params.as_request()).await?;
     let request = match checked {
         CheckedAuthorization::Valid(request) => request,
-        CheckedAuthorization::Redirect(redirect_to) => {
-            return Ok(Json(OAuthAuthorizeResponse { redirect_to }));
+        CheckedAuthorization::Redirect(err) => {
+            return Ok(Json(OAuthAuthorizeResponse {
+                redirect_to: err.redirect_to,
+            }));
         }
     };
 

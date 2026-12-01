@@ -171,6 +171,21 @@ async fn password_reset_revokes_the_users_api_keys() {
         StatusCode::UNAUTHORIZED,
         "the API key must be revoked by the password reset"
     );
+
+    // And the pre-reset session can't mint a replacement (the extractor's generation
+    // check; `auth::api_key::issue_for_session` re-checks it under the reset's lock for a
+    // create already past the extractor).
+    let (status, _, _) = send(
+        &app,
+        json_with_bearer(
+            "POST",
+            "/api/auth/api-keys",
+            &access,
+            json!({ "name": "after-reset", "scope": "read_write" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
@@ -522,4 +537,9 @@ async fn per_user_active_key_cap_is_enforced() {
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
+
+    // …and wrote nothing: the list still holds exactly the 25.
+    let (status, _, body) = send(&app, get_with_bearer("/api/auth/api-keys", &access)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["data"].as_array().map(Vec::len), Some(25), "{body:?}");
 }

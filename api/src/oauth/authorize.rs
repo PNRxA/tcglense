@@ -6,7 +6,10 @@
 //! ordinary HTTP error and **never** a redirect — redirecting there would turn the server
 //! into an open redirector carrying an error to an unverified URI. Every later problem
 //! (response type, PKCE, scope, resource) is reported *to the client* by redirecting to the
-//! now-verified URI with `error`, `error_description`, `state` and `iss` (RFC 9207).
+//! now-verified URI with `error`, `error_description`, `state` and `iss` (RFC 9207) — but
+//! only once the user has clicked through: registration is open, so a registered redirect
+//! URI is not a trusted one, and the preview hands the error to the consent page as data
+//! ([`AuthorizationError`]) instead of a URL to follow on its own (RFC 9700 §4.11.2).
 
 use url::Url;
 
@@ -48,14 +51,30 @@ pub struct ValidatedAuthorization {
     pub state: Option<String>,
 }
 
-/// The outcome of [`validate`] for a request whose client and redirect URI are trusted.
+/// A client error found after the client and its redirect URI were verified: what the
+/// consent page shows in place, and the error redirect it offers behind an explicit click.
+#[derive(Debug, Clone)]
+pub struct AuthorizationError {
+    /// The verified client (for its self-reported, sanitised display name).
+    pub client: oauth_client::Model,
+    /// The exact redirect URI presented (and verified as registered).
+    pub redirect_uri: String,
+    /// The RFC 6749 §4.1.2.1 `error` code.
+    pub error: &'static str,
+    /// The human-readable `error_description`.
+    pub description: String,
+    /// `redirect_uri` carrying `error`, `error_description`, `state` and `iss`.
+    pub redirect_to: String,
+}
+
+/// The outcome of [`validate`] for a request whose client and redirect URI are verified.
 #[derive(Debug, Clone)]
 pub enum CheckedAuthorization {
     /// Everything holds: show the consent screen / mint the code.
     Valid(ValidatedAuthorization),
-    /// A client-side error to report by redirecting the browser here (the URI already
-    /// carries `error`, `error_description`, `state` and `iss`).
-    Redirect(String),
+    /// A client-side error to report to the client's redirect URI — never by itself: the
+    /// preview renders it and the user chooses to go back.
+    Redirect(AuthorizationError),
 }
 
 /// Whether `presented` names the protected resource `canonical`: same scheme, host
@@ -113,7 +132,15 @@ pub fn code_redirect(
         .ok_or_else(|| AppError::Internal("failed to build oauth redirect".to_string()))
 }
 
+/// The `error_description` for `invalid_scope`. Every description `validate` reports is a
+/// fixed, server-authored string that never quotes request input (see `validate`).
+pub const INVALID_SCOPE_DESCRIPTION: &str =
+    "unknown scope; supported scopes are read, write and offline_access";
+
 /// Validate an authorization request (see the module docs for the order and outcomes).
+///
+/// Every `error_description` it reports — in the preview's data and the redirect URL alike —
+/// is a fixed, server-authored string that never embeds request-supplied content.
 pub async fn validate(
     db: &sea_orm::DatabaseConnection,
     config: &Config,
@@ -142,9 +169,15 @@ pub async fn validate(
     // 2. Everything else is reported to the (now trusted) redirect URI.
     let issuer = config.oauth_issuer();
     let state = request.state;
-    let redirect_error = |error: &str, description: &str| {
-        error_redirect(redirect_uri, error, description, state, issuer)
-            .map(CheckedAuthorization::Redirect)
+    let redirect_error = |error: &'static str, description: &str| {
+        let redirect_to = error_redirect(redirect_uri, error, description, state, issuer)?;
+        Ok(CheckedAuthorization::Redirect(AuthorizationError {
+            client: client.clone(),
+            redirect_uri: redirect_uri.to_string(),
+            error,
+            description: description.to_string(),
+            redirect_to,
+        }))
     };
 
     if request.response_type != Some("code") {
@@ -167,8 +200,11 @@ pub async fn validate(
     }
     let scope = match scope::parse(request.scope) {
         Ok(scope) => scope,
-        Err(scope::UnknownScope(token)) => {
-            return redirect_error("invalid_scope", &format!("unknown scope '{token}'"));
+        // A fixed, server-authored description — never the offending token: the preview
+        // renders it on the real site beside the "Return to {host}" button, so an echo would
+        // let an (openly registered) client put its own prose in the site's mouth.
+        Err(scope::UnknownScope(_)) => {
+            return redirect_error("invalid_scope", INVALID_SCOPE_DESCRIPTION);
         }
     };
     let audience = match OAuthAudience::from_requested(config, request.resource) {
@@ -223,7 +259,7 @@ mod tests {
         let url = error_redirect(
             "https://claude.ai/cb?app=1",
             "invalid_scope",
-            "unknown scope 'admin'",
+            INVALID_SCOPE_DESCRIPTION,
             Some("xyz"),
             "https://tcglense.example",
         )
@@ -235,7 +271,7 @@ mod tests {
             vec![
                 ("app".into(), "1".into()),
                 ("error".into(), "invalid_scope".into()),
-                ("error_description".into(), "unknown scope 'admin'".into()),
+                ("error_description".into(), INVALID_SCOPE_DESCRIPTION.into()),
                 ("state".into(), "xyz".into()),
                 ("iss".into(), "https://tcglense.example".into()),
             ]

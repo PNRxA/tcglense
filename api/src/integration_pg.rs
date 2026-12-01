@@ -1874,6 +1874,101 @@ async fn password_reset_and_code_exchange_are_serialized_on_pg() {
     db.teardown().await;
 }
 
+/// A password reset racing an API-key create never leaves a live key behind, whichever
+/// takes the user-row lock first — the key twin of
+/// `password_reset_and_code_exchange_are_serialized_on_pg`. (1) The reset holds the lock
+/// while a create starts: the create waits, then finds the generation moved on. (2) Both
+/// started together, many times: whatever the interleaving, no key survives.
+#[tokio::test]
+#[ignore = "requires a live Postgres; set TCGLENSE_TEST_POSTGRES_URL, run with --ignored"]
+async fn password_reset_and_api_key_create_are_serialized_on_pg() {
+    use crate::auth::api_key::{self, ApiKeyScope};
+    use crate::entities::{api_key as api_key_entity, prelude::ApiKey};
+    use sea_orm::{TransactionTrait, sea_query::Expr};
+
+    /// The reset transaction's key-relevant statements, in its order: lock the user row,
+    /// bump the session generation, sweep the keys.
+    async fn reset_in<C: ConnectionTrait>(txn: &C, uid: i32) {
+        assert!(
+            refresh::lock_user_session_state(txn, uid)
+                .await
+                .expect("lock")
+        );
+        crate::entities::prelude::User::update_many()
+            .col_expr(
+                user::Column::SessionVersion,
+                Expr::col(user::Column::SessionVersion).add(1),
+            )
+            .filter(user::Column::Id.eq(uid))
+            .exec(txn)
+            .await
+            .expect("bump");
+        api_key::revoke_all_for_user(txn, uid).await.expect("sweep");
+    }
+
+    async fn live_keys(db: &DatabaseConnection, uid: i32) -> u64 {
+        ApiKey::find()
+            .filter(api_key_entity::Column::UserId.eq(uid))
+            .filter(api_key_entity::Column::RevokedAt.is_null())
+            .count(db)
+            .await
+            .expect("count keys")
+    }
+
+    async fn create(db: &DatabaseConnection, uid: i32, version: i64) -> bool {
+        matches!(
+            api_key::issue_for_session(db, uid, version, 25, "k", ApiKeyScope::Read, None).await,
+            Ok(api_key::SessionKeyIssue::Issued(_))
+        )
+    }
+
+    let Some(base) = test_pg_url() else {
+        return;
+    };
+    let db = PgTestDb::create(&base).await;
+    let uid = insert_user(db.conn(), "key-reset-race@x.test").await;
+    let wide = db.wide_pool(4).await;
+
+    // (1) Deterministic order: the reset holds the lock across the create's start.
+    let txn = wide.begin().await.expect("begin reset");
+    reset_in(&txn, uid).await;
+    let created = {
+        let wide = wide.clone();
+        tokio::spawn(async move { create(&wide, uid, 0).await })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    txn.commit().await.expect("commit reset");
+    assert!(
+        !created.await.expect("create task"),
+        "a create that waited on a reset must fail"
+    );
+    assert_eq!(live_keys(db.conn(), uid).await, 0);
+
+    // (2) Free-running races at the current generation.
+    for round in 0..20 {
+        let version = crate::entities::prelude::User::find_by_id(uid)
+            .one(db.conn())
+            .await
+            .expect("query")
+            .expect("user")
+            .session_version;
+        let reset = async {
+            let txn = wide.begin().await.expect("begin reset");
+            reset_in(&txn, uid).await;
+            txn.commit().await.expect("commit reset");
+        };
+        let (_, _) = tokio::join!(reset, create(&wide, uid, version));
+        assert_eq!(
+            live_keys(db.conn(), uid).await,
+            0,
+            "round {round}: a key outlived the password reset"
+        );
+    }
+
+    wide.close().await.expect("close");
+    db.teardown().await;
+}
+
 /// Two concurrent refreshes of one token: exactly one rotates, and the loser — inside the
 /// reuse grace window — is the benign race that keeps the grant alive.
 #[tokio::test]

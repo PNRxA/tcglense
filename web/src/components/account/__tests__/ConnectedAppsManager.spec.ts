@@ -201,4 +201,14 @@ describe('ConnectedAppsManager', () => {
     expect(wrapper.find('.dialog').exists()).toBe(false)
     expect(wrapper.text()).toContain('No apps connected yet.')
   })
+
+  it('isolates each self-reported app name in <bdi>, in the list and the revoke dialog', async () => {
+    mocks.list.mockResolvedValueOnce({ data: [grant({ client_name: 'Evil\u202Eppa' })] })
+    const wrapper = await mountManager()
+    expect(wrapper.find('bdi').text()).toBe('Evil\u202Eppa')
+
+    const revoke = wrapper.findAll('button').find((b) => b.text() === 'Revoke')
+    await revoke?.trigger('click')
+    expect(wrapper.find('.dialog bdi').text()).toBe('Evil\u202Eppa')
+  })
 })

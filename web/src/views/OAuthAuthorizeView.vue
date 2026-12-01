@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Check, Globe, Laptop, LoaderCircle, TriangleAlert } from '@lucide/vue'
+import { Check, LoaderCircle, TriangleAlert } from '@lucide/vue'
 import { RouterLink } from 'vue-router'
 import { Button, buttonVariants } from '@/components/ui/button'
 import {
@@ -11,6 +11,8 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
+import OAuthClientHost from '@/components/oauth/OAuthClientHost.vue'
+import OAuthClientName from '@/components/oauth/OAuthClientName.vue'
 import { useOAuthAuthorize } from '@/composables/useOAuthAuthorize'
 import { accessDescriptions, resourceKindConsentLine } from '@/lib/oauthConsent'
 import { usePageMeta } from '@/lib/seo'
@@ -20,7 +22,8 @@ import { useAuthStore } from '@/stores/auth'
 // ChatGPT, …) and apps on the REST API (the `tcglense login` command-line client). The
 // engine — and every rule about when this page may navigate — is useOAuthAuthorize; this
 // file only renders its phases. Every server-supplied string (the app's self-reported
-// name, the host, an error message) is interpolated as text, never as HTML.
+// name, the host, an error message) is interpolated as text, never as HTML, and nothing
+// here navigates without a click.
 
 usePageMeta({ title: 'Connect an app', canonicalPath: '/oauth/authorize', noindex: true })
 
@@ -28,6 +31,7 @@ const auth = useAuthStore()
 const {
   phase,
   consent,
+  clientError,
   errorMessage,
   wantsWrite,
   access,
@@ -36,10 +40,9 @@ const {
   decisionError,
   approve,
   deny,
+  returnToApp,
   retry,
 } = useOAuthAuthorize()
-
-const appName = computed(() => consent.value?.client.name ?? null)
 
 // The wording follows the resource the grant is for (an assistant over MCP or an app on
 // the REST API) — every string lives in lib/oauthConsent.
@@ -130,42 +133,83 @@ const choices = computed(
         </CardFooter>
       </template>
 
+      <template v-else-if="phase === 'client-error' && clientError">
+        <CardHeader>
+          <CardTitle class="text-2xl">This app's request can't be completed</CardTitle>
+          <CardDescription class="break-words">
+            <OAuthClientName :name="clientError.client.name" />
+            sent a connection request TCGLense can't complete. Nothing was shared and no access was
+            granted.
+          </CardDescription>
+        </CardHeader>
+
+        <CardContent class="flex flex-col gap-4">
+          <div>
+            <p class="text-sm font-medium">What was wrong with the request</p>
+            <p
+              class="text-muted-foreground mt-1 text-sm break-words"
+              data-test="client-error-description"
+            >
+              {{ clientError.error_description }}
+            </p>
+          </div>
+
+          <OAuthClientHost
+            v-slot="{ loopback }"
+            :client="clientError.client"
+            label="The app asked for errors to be sent to"
+          >
+            <template v-if="loopback">
+              An app running on this device. Going back only tells it the request failed.
+            </template>
+            <template v-else>
+              Going back only tells the app the request failed. Only go back if you recognise this
+              address and just started connecting the app.
+            </template>
+          </OAuthClientHost>
+
+          <p class="text-muted-foreground text-sm">
+            You don't have to go back — you can simply close this page.
+          </p>
+        </CardContent>
+
+        <CardFooter>
+          <Button
+            type="button"
+            variant="outline"
+            class="w-full min-w-0"
+            :disabled="busy"
+            data-test="return-to-app"
+            @click="returnToApp"
+          >
+            <span class="truncate">Return to {{ clientError.client.redirect_host }}</span>
+          </Button>
+        </CardFooter>
+      </template>
+
       <template v-else-if="consent">
         <CardHeader>
           <CardTitle class="text-2xl">Connect an app to TCGLense</CardTitle>
           <CardDescription class="break-words">
-            <template v-if="appName">
-              <strong class="text-foreground">“{{ appName }}”</strong>
-              <span> (name provided by the app, not verified)</span>
-            </template>
-            <template v-else>An app that didn't give its name</template>
+            <OAuthClientName :name="consent.client.name" />
             wants to access your TCGLense account.
             <span class="mt-1 block" data-test="resource-kind">{{ kindLine }}</span>
           </CardDescription>
         </CardHeader>
 
         <CardContent class="flex flex-col gap-4">
-          <div class="bg-muted/50 rounded-lg border p-3">
-            <p class="text-muted-foreground text-xs font-medium">You'll be sent back to</p>
-            <p class="mt-1 flex items-start gap-2">
-              <component
-                :is="consent.client.loopback ? Laptop : Globe"
-                class="text-muted-foreground mt-0.5 size-4 shrink-0"
-                aria-hidden="true"
-              />
-              <span class="min-w-0 font-mono text-sm font-semibold break-all">
-                {{ consent.client.redirect_host }}
-              </span>
-            </p>
-            <p class="text-muted-foreground mt-1 text-xs">
-              <template v-if="consent.client.loopback">
-                An app running on this device. Only continue if you just started connecting it.
-              </template>
-              <template v-else>
-                Only continue if you recognise this address and just started connecting the app.
-              </template>
-            </p>
-          </div>
+          <OAuthClientHost
+            v-slot="{ loopback }"
+            :client="consent.client"
+            label="You'll be sent back to"
+          >
+            <template v-if="loopback">
+              An app running on this device. Only continue if you just started connecting it.
+            </template>
+            <template v-else>
+              Only continue if you recognise this address and just started connecting the app.
+            </template>
+          </OAuthClientHost>
 
           <p v-if="auth.user" class="text-muted-foreground text-sm">
             Signed in as

@@ -11,7 +11,7 @@ use crate::{
     auth::extractor::SessionUser,
     error::AppError,
     extract::Path,
-    oauth::{OAuthAudience, grants},
+    oauth::{OAuthAudience, clients, grants},
     state::AppState,
 };
 
@@ -53,7 +53,7 @@ pub async fn list_oauth_grants(
         // can't happen — only `OAuthAudience::canonical_url` writes the column).
         .filter_map(|row| Some((OAuthAudience::of_stored(&row.grant.resource)?, row)))
         .map(|(resource_kind, row)| {
-            let client_name = row.client.and_then(|client| client.client_name);
+            let client_name = row.client.as_ref().and_then(clients::display_name);
             OAuthGrantInfo {
                 id: row.grant.id,
                 client_name,

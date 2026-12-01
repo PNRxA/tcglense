@@ -379,9 +379,10 @@ confirms, add or remove cards in their collection or wish list (tools and wire s
 - **Claude Code with OAuth:** the same without the header —
   `claude mcp add --transport http tcglense {PUBLIC_SITE_URL}/api/mcp` — then authenticate
   from `/mcp` inside Claude Code.
-- **Browser-based clients are not supported.** The API sends no CORS headers for `/api/mcp`
-  or the OAuth endpoints, so an MCP client running in a web page that calls them directly
-  from another origin is blocked by the browser (the loopback-`Origin` allowance below does
+- **Browser-based clients are not supported.** There is no CORS for `/api/mcp` or the OAuth
+  endpoints beyond the app-wide Vite dev-origin allowance (`router::cors_layer`, which admits
+  only `http://localhost:5173`, on every route), so an MCP client running in a web page on
+  any real origin that calls them directly is blocked by the browser (the loopback-`Origin` allowance below does
   not change that). To debug with the **MCP Inspector**, use its CLI mode or its local proxy
   (which call the endpoint server-side), not a direct browser connection.
 
