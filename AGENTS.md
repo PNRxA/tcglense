@@ -140,7 +140,7 @@ area**; rationale: `docs/tradeoffs.md`; wire shapes: `docs/api-contracts.md`.
 **[Auth, email, API keys, rate limiting](./docs/invariants.md#auth-email-api-keys-and-rate-limiting)**
 - Auth answers generically; password rules are validated before an email token is consumed; a missing/bad CAPTCHA token is **400**.
 - No email provider = the local dev bypass; internet-facing configs refuse signups without a provider, a non-default `EMAIL_FROM` and Turnstile.
-- API-key scope is the **extractor** (`AuthUser` reads, `WritableUser` writes → read-only key 403, `SessionUser` key management), never the HTTP method; bad key = 401; store only the hash; keep the per-user limiter `tcgl_`- and `tcgo_`-aware (session, keys and OAuth tokens share one bucket).
+- API-key scope is the **extractor** (`AuthUser` reads, `WritableUser` writes → read-only key 403, `SessionUser` key management), never the HTTP method; bad key = 401; store only the hash; keep the per-user limiter `tcgl_`- and `tcgo_`-aware (session, keys and OAuth tokens share one bucket); those 403s carry a stable `code` (`read_only_credential` / `session_required`).
 - Rate limiting **fails open**, CAPTCHA **fails closed**; `TRUST_PROXY_HEADERS` only behind a proxy that overwrites `X-Forwarded-For`.
 
 **[OAuth authorization server](./docs/invariants.md#oauth-authorization-server)**
@@ -152,7 +152,7 @@ area**; rationale: `docs/tradeoffs.md`; wire shapes: `docs/api-contracts.md`.
 **[MCP server](./docs/invariants.md#mcp-server)**
 - `/api/mcp` exists only with `MCP_ENABLED`; auth runs **before** JSON-RPC and every rejection is a real 401 with `WWW-Authenticate: Bearer resource_metadata="…"`; it takes MCP-audience `tcgo_` tokens and `tcgl_` keys only (session JWTs and API-audience tokens are 401).
 - Write scope is enforced in the one dispatch seam (`mcp/server.rs`) → `isError`, nothing written; the server instructions and both write-tool descriptions always require the user's explicit confirmation before a change.
-- Tools call the in-process cores (search card leg, `/prints`, batch counts, `adjust_card_holding` — deltas, never absolute sets) and keep their caps; stateless JSON only; `Host`/`Origin` validation stays on, derived from `PUBLIC_SITE_URL`; both limiters apply (`IpRoute::Mcp` + the per-user General bucket).
+- Tools call the in-process cores (search card leg — a bare name answers its newest non-★ printing via the importers' resolver, `/prints`, batch counts, `adjust_card_holding` — deltas, never absolute sets) and keep their caps; stateless JSON only; `Host`/`Origin` validation stays on, derived from `PUBLIC_SITE_URL`; both limiters apply (`IpRoute::Mcp` + the per-user General bucket).
 
 **[Collection & wish list](./docs/invariants.md#collection-and-wish-list)**
 - Independent tables sharing the DTOs in `handlers/shared/holdings.rs`; external card ids; both counts zero deletes the row.

@@ -52,10 +52,8 @@ pub mod tokens;
 
 // The token consumers' seam (see the module docs), re-exported at the domain root.
 pub use audience::OAuthAudience;
-#[allow(unused_imports)] // `ResolvedOAuthToken` is named by the MCP endpoint (a later change)
 pub use tokens::{
-    ACCESS_TOKEN_PREFIX, PreresolvedOAuthToken, ResolvedOAuthToken, resolve_access_token,
-    resolve_for_rate_limit,
+    ACCESS_TOKEN_PREFIX, PreresolvedOAuthToken, resolve_access_token, resolve_for_rate_limit,
 };
 
 #[cfg(test)]

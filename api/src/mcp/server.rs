@@ -28,9 +28,9 @@ use super::tools::{
 
 /// Shown to the assistant at connect (`initialize` / `server/discover`).
 pub const INSTRUCTIONS: &str = "TCGLense is a trading-card collection tracker. To add cards, \
-call search_cards once with all the names the user gave and pick the best match per name (the \
-first result unless the user named a set, in which case use list_printings or put the set code \
-in the query). Always show the user the exact cards you intend to change — name, set, \
+call search_cards once with all the names the user gave and pick the best match per name: the \
+first result is the newest printing unless you named a set, so when the user wants a particular \
+printing put its set code (and collector number) in the query or use list_printings. Always show the user the exact cards you intend to change — name, set, \
 collector number, quantity, foil or not, and the image link — and get their explicit \
 confirmation before every add_cards or remove_cards call. Quantities are deltas, never absolute \
 counts; foil goes in `foil: true`; after a change, report the resulting counts the tool \

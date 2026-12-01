@@ -89,7 +89,6 @@ async fn resolve_stamps_and_the_rate_limit_variant_does_not() {
         .expect("live");
     assert_eq!(pre.resolved.user.id, user_id);
     assert_eq!(pre.resolved.scope, ApiKeyScope::ReadWrite);
-    assert_eq!(pre.resolved.grant_id, g.id);
     assert!(pre.matches(&issued.access_token));
     assert!(!pre.matches(&issued.refresh_token));
     assert!(grant_row(&db, g.id).await.last_used_at.is_none());

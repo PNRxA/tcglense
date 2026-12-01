@@ -204,6 +204,19 @@ invalid), while a valid read-only key on a write is `403` (valid but unauthorize
 extractor rejects an API-key credential with `403`, so a leaked key can neither
 mint more keys nor enumerate/revoke its siblings.
 
+**Machine-readable refusals.** These two `403`s — a valid delegated credential (API key or
+OAuth access token) that the route refuses — carry a stable `code` beside the human
+`error` message (the maintenance response's `{ error, code }` shape), so a client branches
+on `code`, never on the English text (`AppError::CredentialRefused`, raised only by the
+extractors in `auth/extractor.rs`):
+
+| `code` | When | Example body |
+|--------|------|--------------|
+| `read_only_credential` | a `read` key or a `read`-only OAuth grant on a `WritableUser` write | `{"error": "this api key is read-only; a read_write key is required to modify data", "code": "read_only_credential"}` |
+| `session_required` | an API key or OAuth token on a `SessionUser` route (key management, consent, grant management, alerts, …) or a `MaybeUser` play route | `{"error": "api keys cannot manage api keys; sign in to manage keys", "code": "session_required"}` |
+
+Every other error body is unchanged (`{"error": "…"}` only).
+
 | Method & path | Body | Success | Notes |
 |---------------|------|---------|-------|
 | `POST /api/auth/api-keys` | `{ name, scope, expires_in_days? }` | `201 CreatedApiKey` `{ id, name, scope, key, key_prefix, created_at, expires_at }` — `key` is the **plaintext**, returned **once** (never again) | `scope` ∈ `read`/`read_write` (else `422`); `expires_in_days` optional (omit/null = never; `0` or `> 3650` = `422`); a blank/over-100-char `name` = `422`; exceeding the per-user cap (**25** active keys) = `409`. Session-only (an API-key credential = `403`) |
@@ -500,8 +513,10 @@ resource its grant was approved for; at the other it is the same `401` as an unk
   delegated credential (`AuthMethod::OAuth(scope)`): every `AuthUser` read; every
   `WritableUser` write only for a `read write` grant (a `read` grant is `403 {"error":
   "this app was granted read-only access; re-authorise it with write access to modify
-  data"}`); every `SessionUser` route — API-key management, the consent calls, grant
-  management, alert settings, … — and the play table's `MaybeUser` routes are `403`. It
+  data", "code": "read_only_credential"}`); every `SessionUser` route — API-key
+  management, the consent calls, grant management, alert settings, … — and the play
+  table's `MaybeUser` routes are `403` with `"code": "session_required"` (see
+  [machine-readable refusals](#public-api--api-keys-issue-284)). It
   rides the same per-user rate-limit bucket as the user's session and API keys. An
   unknown, expired or revoked token is `401`.
 - **MCP resource (`"mcp"`).** Accepted only by the MCP endpoint; `401` on every REST route.
@@ -552,7 +567,8 @@ Content-Type: application/json
   `Retry-After`. Every response is `Cache-Control: no-store`.
 
 **Server.** `serverInfo.name` `"tcglense"`, capability `tools`, and `instructions` telling the
-assistant to search once for every name, show the user the exact cards (name, set, collector
+assistant to search once for every name (the first result is the newest printing unless the
+query named a set), show the user the exact cards (name, set, collector
 number, quantity, foil, image link) and get explicit confirmation before every change, treat
 quantities as deltas, and report the resulting counts.
 
@@ -576,7 +592,7 @@ JSON-RPC `-32602`.
 
 | Tool | Annotations | Input | Output |
 |------|-------------|-------|--------|
-| `search_cards` | read-only | `queries: string[]` (1–20, each trimmed 1–200 chars), `limit?: 1–10` (default 5) | `{ results: [{ query, cards: CardSummary[], error? }] }` — per query, up to `limit` distinct names, each as one representative printing (a set code / collector number in the query picks that set's printing): the universal search's card leg |
+| `search_cards` | read-only | `queries: string[]` (1–20, each trimmed 1–200 chars), `limit?: 1–10` (default 5) | `{ results: [{ query, cards: CardSummary[], error? }] }` — per query, up to `limit` distinct names (the universal search's card leg, in its order), each as one printing: the **newest non-foil-★ printing of that exact name** (the importers' bare-name rule, `resolve_newest_printing_by_name`) when every query word is in the card's name, otherwise — a set code / set-name word / collector number in the query matched — the printing that word picked. One batched resolve + one batched fetch per call |
 | `list_printings` | read-only | `card_id` | `{ printings: CardSummary[], truncated }` — the requested printing first, then its other printings newest first; at most 60 |
 | `get_holdings` | read-only | `card_ids: string[]` (1–100) | `{ holdings: [{ card_id, collection: { quantity, foil_quantity }, wishlist: { quantity, foil_quantity } }] }` — deduplicated, in input order; unheld or unknown ids read as zeros |
 | `add_cards` | not read-only, not destructive, not idempotent | `list?: "collection" \| "wishlist"` (default collection), `items: [{ card_id, quantity?: 1–100 (default 1), foil?: bool }]` (1–50) | `{ list, items: [{ card_id, card: CardSummary \| null, quantity, foil_quantity, error? }] }` — the **resulting** absolute counts; an unknown `card_id` is that item's `error` (counts `null`) and the others still apply |

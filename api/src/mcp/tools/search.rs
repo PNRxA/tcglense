@@ -1,15 +1,31 @@
 //! `search_cards`: resolve several card names at once through the universal search's card
 //! leg ([`crate::handlers::catalog::search_cards`]) — every word an order-independent name
 //! substring, where a word the name lacks may name the printing's set or be its collector
-//! number ("sol ring cmr", "cmr 129"). One distinct name per hit, each as one representative
-//! printing (the fold's representative, or the named set's printing when a set word picked one).
+//! number ("sol ring cmr", "cmr 129"). One distinct name per hit.
+//!
+//! **Which printing represents a name** follows the importers, not the search box: the card
+//! leg's own representative is the fold's pick (lowest id — usually the oldest printing),
+//! which is right for a suggestion list but wrong for "add a Sol Ring". So a hit the query
+//! matched **by name alone** (every word is in the card's name — the card leg's
+//! `by_name_alone` rule, re-checked per card in Rust) is replaced by the newest non-foil-★
+//! printing of that exact name, through the bare-name rule the collection and deck
+//! importers share ([`resolve_newest_printing_by_name`]). A hit that needed a set or
+//! collector-number word keeps the printing that word picked. Bounded: one batched resolve
+//! and one batched fetch for the whole call, however many queries it carries.
 
 use rmcp::model::Tool;
 use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use std::collections::{HashMap, HashSet};
+
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+
+use crate::collection_import::reconcile::resolve_newest_printing_by_name;
+use crate::entities::card;
+use crate::error::AppError;
 use crate::handlers::catalog::search_cards;
-use crate::handlers::shared::set_name_map;
+use crate::handlers::shared::{CardResponse, set_name_map};
 
 use super::super::dto::CardSummary;
 use super::{ToolContext, ToolFailure, app_error_message, input_schema, read_only, resolve_game};
@@ -63,8 +79,9 @@ pub fn tool() -> Tool {
         NAME,
         "Find cards in the TCGLense catalog by name. Pass every card the user mentioned in \
          one call (up to 20 queries); each query returns up to `limit` distinct cards, each \
-         as one representative printing — put a set code (and optionally a collector \
-         number) in the query to get that set's printing. Use the returned `id` as `card_id` in the other tools. To see every \
+         as one printing: the newest printing of that name unless the query named a set — \
+         put a set code (and optionally a collector number) in the query to get that set's \
+         printing. Use the returned `id` as `card_id` in the other tools. To see every \
          printing of a card, call list_printings.",
         input_schema::<SearchCardsInput>(),
     )
@@ -110,16 +127,46 @@ pub async fn run(
 
     // Sequential on purpose: each query is one bounded, indexed read, and a pile of 20
     // should not take 20 pool connections at once.
-    let mut results = Vec::with_capacity(queries.len());
+    let mut hits: Vec<(String, Result<Vec<CardResponse>, AppError>)> =
+        Vec::with_capacity(queries.len());
     for query in queries {
-        let result = match search_cards(ctx.state, &game, &query, limit, &set_names).await {
-            Ok(group) => QueryResult {
-                query,
-                cards: group
-                    .data
+        let group = search_cards(ctx.state, &game, &query, limit, &set_names).await;
+        hits.push((query, group.map(|group| group.data)));
+    }
+
+    // Every name a query matched by name alone gets its newest printing — one batched
+    // resolve for the whole call (at most 20 × 10 names).
+    let unpinned: Vec<String> = hits
+        .iter()
+        .filter_map(|(query, cards)| Some((query, cards.as_ref().ok()?)))
+        .flat_map(|(query, cards)| {
+            cards
+                .iter()
+                .filter(|card| matched_by_name_alone(query, &card.name))
+                .map(|card| card.name.clone())
+        })
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    let newest = newest_printings(ctx, &game, &unpinned).await?;
+
+    let results = hits
+        .into_iter()
+        .map(|(query, cards)| match cards {
+            Ok(cards) => QueryResult {
+                cards: cards
                     .into_iter()
-                    .map(|card| ctx.links.summary(&game, card))
+                    .map(|card| {
+                        let card = match newest.get(&card.name) {
+                            Some(newest) if matched_by_name_alone(&query, &card.name) => {
+                                newest.clone()
+                            }
+                            _ => card,
+                        };
+                        ctx.links.summary(&game, card)
+                    })
                     .collect(),
+                query,
                 error: None,
             },
             Err(error) => QueryResult {
@@ -127,8 +174,56 @@ pub async fn run(
                 cards: Vec::new(),
                 error: Some(app_error_message(&error)),
             },
-        };
-        results.push(result);
-    }
+        })
+        .collect();
     Ok(SearchCardsOutput { results })
+}
+
+/// Whether every word of `query` is in `name` — the card leg's `by_name_alone` rule (the
+/// same whitespace split and ASCII case fold as its `LIKE '%word%'` leaves). True means the
+/// query named the card, not a printing of it; false means some word matched the card
+/// through its set or collector number, so the printing is the one the user asked for.
+fn matched_by_name_alone(query: &str, name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    query
+        .split_whitespace()
+        .all(|word| name.contains(&word.to_ascii_lowercase()))
+}
+
+/// The newest non-foil-★ printing of each name, as a full card payload: the importers'
+/// bare-name rule ([`resolve_newest_printing_by_name`]) and then one fetch of the rows it
+/// picked. A name with no printing (impossible for a name the search just returned) is
+/// absent, and the caller keeps the search's own pick.
+async fn newest_printings(
+    ctx: &ToolContext<'_>,
+    game: &str,
+    names: &[String],
+) -> Result<HashMap<String, CardResponse>, AppError> {
+    if names.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let picked = resolve_newest_printing_by_name(&ctx.state.db, game, names).await?;
+    let ids: Vec<i32> = picked.values().map(|(id, _)| *id).collect();
+    let rows = card::Entity::find()
+        .filter(card::Column::Id.is_in(ids))
+        .all(&ctx.state.db)
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| (row.name.clone(), CardResponse::from(row)))
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::matched_by_name_alone;
+
+    #[test]
+    fn a_word_outside_the_name_pins_the_printing() {
+        assert!(matched_by_name_alone("sol ring", "Sol Ring"));
+        assert!(matched_by_name_alone("RING sol", "Sol Ring"));
+        assert!(matched_by_name_alone("  sol  ", "Sol Ring"));
+        assert!(!matched_by_name_alone("sol ring cmr", "Sol Ring"));
+        assert!(!matched_by_name_alone("cmr 129", "Sol Ring"));
+    }
 }

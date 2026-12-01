@@ -41,6 +41,17 @@ pub enum AppError {
     #[error("{0}")]
     Forbidden(String),
 
+    /// A real, valid **delegated** credential (an API key or an OAuth access token) that this
+    /// route refuses -> 403 Forbidden with a stable machine-readable `code` beside the
+    /// message (`{"error": "...", "code": "..."}`, the maintenance response's shape), so a
+    /// client can tell "sign in instead" from "needs write access" without matching English.
+    /// Raised only by the auth extractors.
+    #[error("{message}")]
+    CredentialRefused {
+        reason: CredentialRefusal,
+        message: String,
+    },
+
     /// Resource not found -> 404. Used by the card-catalog endpoints (unknown
     /// game/set/card) and available to future collection endpoints.
     #[error("{0}")]
@@ -68,8 +79,37 @@ pub enum AppError {
     Internal(String),
 }
 
+/// Why an otherwise-valid delegated credential was refused — the `code` of an
+/// [`AppError::CredentialRefused`] body. The strings are a wire contract.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CredentialRefusal {
+    /// A session-only route (`SessionUser`, or `MaybeUser` with a credential present) was
+    /// called with an API key or an OAuth token: sign in to the site instead.
+    SessionRequired,
+    /// A write route (`WritableUser`) was called with a read-only API key or a `read`-only
+    /// OAuth grant.
+    ReadOnlyCredential,
+}
+
+impl CredentialRefusal {
+    /// The stable `code` string on the wire.
+    pub fn code(self) -> &'static str {
+        match self {
+            CredentialRefusal::SessionRequired => "session_required",
+            CredentialRefusal::ReadOnlyCredential => "read_only_credential",
+        }
+    }
+}
+
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
+        if let AppError::CredentialRefused { reason, message } = &self {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "error": message, "code": reason.code() })),
+            )
+                .into_response();
+        }
         let (status, message) = match &self {
             AppError::BadRequest(msg) => (StatusCode::BAD_REQUEST, msg.clone()),
             AppError::UnsupportedMediaType(msg) => {
@@ -83,6 +123,7 @@ impl IntoResponse for AppError {
             ),
             AppError::Unauthorized(msg) => (StatusCode::UNAUTHORIZED, msg.clone()),
             AppError::Forbidden(msg) => (StatusCode::FORBIDDEN, msg.clone()),
+            AppError::CredentialRefused { message, .. } => (StatusCode::FORBIDDEN, message.clone()),
             AppError::NotFound(msg) => (StatusCode::NOT_FOUND, msg.clone()),
             AppError::BadGateway(msg) => (StatusCode::BAD_GATEWAY, msg.clone()),
             AppError::TooManyRequests(msg) => (StatusCode::TOO_MANY_REQUESTS, msg.clone()),

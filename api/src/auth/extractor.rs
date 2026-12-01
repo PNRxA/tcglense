@@ -10,7 +10,7 @@ use crate::{
         jwt::decode_token,
     },
     entities::{prelude::User, user},
-    error::AppError,
+    error::{AppError, CredentialRefusal},
     oauth::{self, OAuthAudience},
     state::AppState,
 };
@@ -165,16 +165,16 @@ impl FromRequestParts<AppState> for WritableUser {
         let principal = resolve_principal(parts, state).await?;
         match principal.method {
             AuthMethod::ApiKey(scope) if !scope.permits_write() => {
-                return Err(AppError::Forbidden(
-                    "this api key is read-only; a read_write key is required to modify data"
-                        .to_string(),
+                return Err(refused(
+                    CredentialRefusal::ReadOnlyCredential,
+                    "this api key is read-only; a read_write key is required to modify data",
                 ));
             }
             AuthMethod::OAuth(scope) if !scope.permits_write() => {
-                return Err(AppError::Forbidden(
+                return Err(refused(
+                    CredentialRefusal::ReadOnlyCredential,
                     "this app was granted read-only access; re-authorise it with write \
-                     access to modify data"
-                        .to_string(),
+                     access to modify data",
                 ));
             }
             AuthMethod::Session | AuthMethod::ApiKey(_) | AuthMethod::OAuth(_) => {}
@@ -201,13 +201,14 @@ impl FromRequestParts<AppState> for SessionUser {
         let principal = resolve_principal(parts, state).await?;
         match principal.method {
             AuthMethod::Session => Ok(SessionUser(principal.user)),
-            AuthMethod::ApiKey(_) => Err(AppError::Forbidden(
-                "api keys cannot manage api keys; sign in to manage keys".to_string(),
+            AuthMethod::ApiKey(_) => Err(refused(
+                CredentialRefusal::SessionRequired,
+                "api keys cannot manage api keys; sign in to manage keys",
             )),
-            AuthMethod::OAuth(_) => Err(AppError::Forbidden(
+            AuthMethod::OAuth(_) => Err(refused(
+                CredentialRefusal::SessionRequired,
                 "an app's oauth access token cannot use this route; sign in to TCGLense \
-                 to do this yourself"
-                    .to_string(),
+                 to do this yourself",
             )),
         }
     }
@@ -241,13 +242,22 @@ impl FromRequestParts<AppState> for MaybeUser {
         let principal = resolve_principal(parts, state).await?;
         match principal.method {
             AuthMethod::Session => Ok(MaybeUser(Some(principal.user))),
-            AuthMethod::ApiKey(_) => Err(AppError::Forbidden(
-                "api keys cannot join a play table; sign in to take a seat".to_string(),
+            AuthMethod::ApiKey(_) => Err(refused(
+                CredentialRefusal::SessionRequired,
+                "api keys cannot join a play table; sign in to take a seat",
             )),
-            AuthMethod::OAuth(_) => Err(AppError::Forbidden(
-                "an app's oauth access token cannot join a play table; sign in to take a seat"
-                    .to_string(),
+            AuthMethod::OAuth(_) => Err(refused(
+                CredentialRefusal::SessionRequired,
+                "an app's oauth access token cannot join a play table; sign in to take a seat",
             )),
         }
+    }
+}
+
+/// A delegated credential's `403`, carrying the stable `code` clients branch on.
+fn refused(reason: CredentialRefusal, message: &str) -> AppError {
+    AppError::CredentialRefused {
+        reason,
+        message: message.to_string(),
     }
 }

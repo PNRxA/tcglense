@@ -80,6 +80,11 @@ Read endpoints are unauthenticated and CDN-cacheable; \
 the collection, wish-list, and API-key endpoints authenticate with a personal API key \
 (`Authorization: Bearer tcgl_...`). Sign in and create a key from your profile page \
 (Profile → API keys) — the token is shown only once, so copy it when it's created.\n\n\
+**Errors.** Every error body is `{\"error\": \"<message>\"}`. A valid key or OAuth token that \
+a route refuses is a `403` that also carries a stable `code`: `read_only_credential` (a \
+read-only key or `read` grant on a write endpoint) or `session_required` (a session-only \
+endpoint such as API-key management, which no key or token may call); branch on `code`, \
+never on the message.\n\n\
 **OAuth.** When the instance enables its OAuth 2.1 authorization server, an OAuth access \
 token (`tcgo_...`) issued for the resource `{origin}/api` is accepted wherever an API key \
 is, presented the same way (`Authorization: Bearer tcgo_...`): a grant of scope `read` \

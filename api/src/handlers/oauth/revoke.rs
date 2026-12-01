@@ -36,10 +36,8 @@ pub const MAX_REVOKE_REQUEST_BYTES: usize = 4 * 1024;
 #[derive(Debug, Default, Deserialize)]
 pub struct RevokeRequest {
     pub token: Option<String>,
-    /// `access_token` / `refresh_token` — only a hint (RFC 7009 §2.1), so never trusted
-    /// and not even required to be one of those two.
-    #[allow(dead_code)]
-    pub token_type_hint: Option<String>,
+    // `token_type_hint` is deliberately not a field: it is only a hint (RFC 7009 §2.1),
+    // never trusted, so serde's default of ignoring unknown fields drops it.
     pub client_id: Option<String>,
 }
 

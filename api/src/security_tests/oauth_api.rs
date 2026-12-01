@@ -239,6 +239,7 @@ async fn an_api_token_reads_and_writes_per_its_grant_scope() {
         body["error"].as_str().unwrap().contains("re-authorise"),
         "{body:?}"
     );
+    assert_eq!(body["code"], "read_only_credential", "{body:?}");
     // ...while a `read write` grant writes, and the write is the user's own.
     let (status, _, body) = send(&app, write_card(&rw)).await;
     assert_eq!(status, StatusCode::OK, "{body:?}");
@@ -286,6 +287,7 @@ async fn an_api_token_is_refused_by_every_session_only_route() {
         let label = format!("{} {}", request.method(), request.uri());
         let (status, _, body) = send(&app, request).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{label}: {body:?}");
+        assert_eq!(body["code"], "session_required", "{label}: {body:?}");
         assert!(body.get("redirect_to").is_none(), "{label}");
     }
 

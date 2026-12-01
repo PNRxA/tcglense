@@ -186,6 +186,24 @@ fn www_authenticate(headers: &HeaderMap) -> &str {
 
 // ---------- authentication ----------
 
+/// The MCP group's middleware covers `/api/mcp` only: an unmatched path elsewhere is still
+/// the router's plain 404, never the MCP 401 challenge (a `Router::layer` on the group would
+/// also wrap the fallback, and its auth middleware would then answer every unknown path).
+#[tokio::test]
+async fn unmatched_paths_stay_404_with_mcp_on() {
+    let app = mcp_app().await;
+    for path in [
+        "/api/does-not-exist",
+        "/nope",
+        "/.well-known/openid-configuration",
+        "/.well-known/oauth-authorization-server/api/mcp",
+    ] {
+        let (status, headers, _) = send(&app, get(path)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+        assert!(headers.get("www-authenticate").is_none(), "{path}");
+    }
+}
+
 #[tokio::test]
 async fn no_credential_is_a_401_carrying_the_resource_metadata_challenge() {
     let app = mcp_app().await;
@@ -538,11 +556,12 @@ async fn search_cards_resolves_several_queries_with_absolute_links() {
             "reprinted relic dmb",
             "zzzz no such card",
             "white sentinel",
+            "reprinted relic",
         ] }),
     )
     .await;
     let results = structured(&result)["results"].clone();
-    assert_eq!(results.as_array().unwrap().len(), 4);
+    assert_eq!(results.as_array().unwrap().len(), 5);
 
     // A set code and collector number in the query pick the exact printing.
     assert_eq!(results[0]["query"], "white sentinel dmb 1");
@@ -564,8 +583,9 @@ async fn search_cards_resolves_several_queries_with_absolute_links() {
         assert!(sentinel.get(key).is_some(), "{key}");
     }
 
-    // A set word picks the printing.
+    // A set word picks the printing — here the older one, which a bare name would not.
     assert_eq!(results[1]["cards"][0]["id"], RELIC_DMB);
+    assert_eq!(results[1]["cards"][0]["set_code"], "dmb");
     assert!(results[1]["cards"][0]["image_url"].is_null());
     assert_eq!(results[2]["cards"], json!([]));
     // A bare name is one distinct card (one representative printing), not every printing
@@ -577,6 +597,11 @@ async fn search_cards_resolves_several_queries_with_absolute_links() {
         .filter(|c| c["name"] == "Dummy White Sentinel")
         .count();
     assert_eq!(sentinels, 1);
+    // A bare name is represented by its **newest** printing (the importers' bare-name
+    // rule), not the search fold's lowest-id pick: the relic is printed in `dmb` and the
+    // later `dmu`.
+    assert_eq!(results[4]["cards"][0]["name"], "Dummy Reprinted Relic");
+    assert_eq!(results[4]["cards"][0]["id"], RELIC_DMU);
 
     // An unknown game is a tool error, not a protocol error.
     let result = call(

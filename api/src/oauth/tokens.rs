@@ -88,14 +88,12 @@ pub struct IssuedTokens {
 }
 
 /// The result of authenticating a presented access token: the owning user, the granted
-/// scope (as the API-key scope the REST surface already authorizes with), the grant and
-/// the audience it was approved for.
+/// scope (as the API-key scope the REST surface already authorizes with) and the audience
+/// its grant was approved for.
 #[derive(Debug, Clone)]
 pub struct ResolvedOAuthToken {
     pub user: user::Model,
     pub scope: ApiKeyScope,
-    #[cfg_attr(not(test), allow(dead_code))] // read by the MCP endpoint (a later change)
-    pub grant_id: i32,
     pub audience: OAuthAudience,
 }
 
@@ -221,14 +219,12 @@ pub async fn resolve_for_rate_limit(
         return Ok(None);
     };
     let scope = GrantedScope::from_stored(&grant.scope).to_api_key_scope();
-    let grant_id = grant.id;
     Ok(Some(PreresolvedOAuthToken {
         token_hash,
         grant,
         resolved: ResolvedOAuthToken {
             user,
             scope,
-            grant_id,
             audience,
         },
     }))

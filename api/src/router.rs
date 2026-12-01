@@ -1135,23 +1135,26 @@ pub fn build_router(state: AppState) -> Router {
     // it; `IpRoute::Mcp` is the unauthenticated-flood backstop) — and innermost the MCP auth
     // middleware, so a missing/bad credential is a real 401 challenge before any JSON-RPC is
     // parsed. `route_service`, not `.route(`: not a REST endpoint, so not in OpenAPI (see
-    // `openapi.rs`'s description).
+    // `openapi.rs`'s description). `route_layer`, never `layer`: a `layer` also wraps the
+    // group's fallback, which the merge keeps, so the auth middleware would answer every
+    // unmatched path in the app with the MCP 401 challenge instead of a 404
+    // (`security_tests::mcp::unmatched_paths_stay_404_with_mcp_on`).
     if state.config.mcp_enabled {
         let mcp = Router::new()
             .route_service(crate::mcp::MCP_PATH, crate::mcp::service(&state))
-            .layer(from_fn_with_state(
+            .route_layer(from_fn_with_state(
                 state.clone(),
                 crate::mcp::auth::require_mcp_credential,
             ))
-            .layer(from_fn_with_state(
+            .route_layer(from_fn_with_state(
                 state.clone(),
                 crate::ratelimit::rate_limit,
             ))
-            .layer(from_fn_with_state(
+            .route_layer(from_fn_with_state(
                 state.clone(),
                 crate::ratelimit::user_rate_limit,
             ))
-            .layer(map_response(no_store_layer));
+            .route_layer(map_response(no_store_layer));
         app = app.merge(mcp);
     }
 

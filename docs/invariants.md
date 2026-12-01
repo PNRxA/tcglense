@@ -24,7 +24,10 @@ and add the one-line summary to `AGENTS.md`.
   take `WritableUser` (read-only key / `read` grant = **403**), key management
   (`/api/auth/api-keys`) and every other session-only route take `SessionUser` (JWT
   only — neither a key nor an OAuth token can mint/list/revoke keys or approve consents).
-  A bad/expired/revoked key or token is **401**. Keep the per-user rate limiter aware of
+  Those two refusals are `AppError::CredentialRefused`, whose body adds a stable `code`
+  (`read_only_credential` / `session_required`) beside the unchanged message — clients
+  branch on it, so the strings are a wire contract and every other error keeps the plain
+  `{"error"}` body. A bad/expired/revoked key or token is **401**. Keep the per-user rate limiter aware of
   both delegated labels (`ratelimit/per_user.rs` resolves `tcgl_` and — when OAuth is on —
   `tcgo_` → user, stashing the pre-resolution for the extractor) or delegated traffic
   bypasses the quota; a user's session, keys and OAuth tokens share one bucket. Store only
@@ -182,7 +185,11 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   write call (`server::INSTRUCTIONS`, `tools::adjust::CONFIRMATION`; a unit test pins both).
   Never soften that wording.
 - **Tools call the in-process cores, never HTTP and never a copy.** `search_cards` = the
-  universal search's card leg (`handlers::catalog::search_cards`), `list_printings` = the
+  universal search's card leg (`handlers::catalog::search_cards`), with each hit the query
+  matched by name alone (every word in the card's name) swapped for the newest non-★
+  printing of that name through the importers' own `resolve_newest_printing_by_name` (one
+  batched resolve per call) — a hit a set/number word picked keeps that printing, so "the
+  first result is the newest printing unless you named a set"; `list_printings` = the
   `/prints` core (`handlers::catalog::other_printings`), `get_holdings` = the twins'
   batch-count cores (`owned_counts_map` / `wanted_counts_map`), `add_cards`/`remove_cards` =
   `handlers::shared::adjust_card_holding` — signed **deltas**, saturating at zero, never an
@@ -208,7 +215,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   reverse proxy must forward the public `Host`, and `PUBLIC_SITE_URL` must be the host
   clients use.
 - **Both limiters apply.** Layering (outermost → innermost) is `no_store` → per-user →
-  per-IP → MCP auth → `rmcp`, as in `private`: the per-user General bucket (300/min, shared
+  per-IP → MCP auth → `rmcp`, as in `private`, all as `route_layer`s (a plain `layer` also
+  wraps the group's fallback, and the MCP auth would then answer every unmatched path in
+  the app with its 401): the per-user General bucket (300/min, shared
   with the user's session, keys and REST tokens) and `IpRoute::Mcp` (600/min per IP, a
   deliberately generous unauthenticated-flood backstop — hosted assistants share egress).
 
