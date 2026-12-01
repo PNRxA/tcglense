@@ -23,7 +23,8 @@ import { grantAccessLabel, resourceKindLabel } from '@/lib/oauthConsent'
 // revocable. ApiKeysManager's card / list / revoke-confirm shape. When the site has OAuth
 // off the list endpoint 404s and the card renders nothing at all. OAuth can be on with
 // MCP off, so the MCP URL + connector instructions show only when GET /api/config says
-// `mcp_enabled`.
+// `mcp_enabled`. The app's self-reported name is untrusted text, wrapped in `<bdi>` so a
+// direction override in it can't reorder the text around it.
 
 const grantsQuery = useOAuthGrantsQuery()
 const revokeMutation = useRevokeOAuthGrantMutation()
@@ -176,9 +177,9 @@ function accessChip(scope: string): string {
         >
           <div class="min-w-0 flex-1">
             <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-              <span class="max-w-full min-w-0 truncate text-sm font-medium">{{
-                appName(grant)
-              }}</span>
+              <span class="max-w-full min-w-0 truncate text-sm font-medium"
+                ><bdi>{{ appName(grant) }}</bdi></span
+              >
               <span
                 class="rounded px-1.5 py-0.5 text-xs font-medium whitespace-nowrap"
                 :class="accessChip(grant.scope)"
@@ -220,8 +221,9 @@ function accessChip(scope: string): string {
       <DialogContent class="bg-background w-[min(92vw,26rem)] rounded-xl border p-6 shadow-xl">
         <DialogTitle class="text-lg font-semibold">Disconnect this app?</DialogTitle>
         <DialogDescription class="text-muted-foreground mt-1 text-sm break-words">
-          “{{ revokeName }}” will immediately lose access to your account. To use it again you'll
-          need to reconnect it and approve it again.
+          “<bdi>{{ revokeName }}</bdi
+          >” will immediately lose access to your account. To use it again you'll need to reconnect
+          it and approve it again.
         </DialogDescription>
         <p
           v-if="revokeError"

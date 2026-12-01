@@ -11,8 +11,8 @@ import type {
 } from '@/lib/api/generated'
 
 // The consent page's contract (docs/invariants.md § "OAuth authorization server"): it never
-// decides by itself, never redirects on a 400, only ever leaves for an http(s) URL the
-// server returned, and sends at most one decision. The API and the one navigation seam are
+// decides by itself, never redirects on a 400, never navigates without a click, only ever
+// leaves for an http(s) URL the server returned, and sends at most one decision. The API and the one navigation seam are
 // mocked; the composable, the query cache and the view are real.
 
 const mocks = vi.hoisted(() => ({
@@ -59,6 +59,18 @@ function consent(over: Partial<Extract<OAuthAuthorizePreview, { kind: 'consent' 
   }
 }
 
+function clientError(over: Partial<Extract<OAuthAuthorizePreview, { kind: 'redirect' }>> = {}) {
+  return {
+    kind: 'redirect' as const,
+    client: { name: 'Claude', redirect_host: 'claude.ai', loopback: false },
+    error: 'invalid_scope',
+    error_description: 'unknown scope; supported scopes are read, write and offline_access',
+    redirect_to:
+      'https://claude.ai/cb?error=invalid_scope&error_description=unknown+scope%3B+supported+scopes+are+read%2C+write+and+offline_access&state=xyz',
+    ...over,
+  }
+}
+
 async function mountView(query: Record<string, string> = QUERY) {
   const router = createRouter({
     history: createMemoryHistory(),
@@ -79,6 +91,8 @@ async function mountView(query: Record<string, string> = QUERY) {
 
 const approveBtn = (w: Awaited<ReturnType<typeof mountView>>) => w.find('[data-test="approve"]')
 const denyBtn = (w: Awaited<ReturnType<typeof mountView>>) => w.find('[data-test="deny"]')
+const returnBtn = (w: Awaited<ReturnType<typeof mountView>>) =>
+  w.find('[data-test="return-to-app"]')
 
 beforeEach(() => {
   mocks.preview.mockReset()
@@ -159,6 +173,8 @@ describe('OAuthAuthorizeView', () => {
     const wrapper = await mountView()
     expect(wrapper.find('img').exists()).toBe(false)
     expect(wrapper.text()).toContain('<img src=x onerror=alert(1)>')
+    // Isolated, so a direction override can't reorder the "not verified" label beside it.
+    expect(wrapper.find('bdi').text()).toBe('<img src=x onerror=alert(1)>')
   })
 
   it('describes a loopback app as running on this device and offers no write choice for read', async () => {
@@ -246,23 +262,89 @@ describe('OAuthAuthorizeView', () => {
     expect(mocks.leaveSite).toHaveBeenCalledTimes(1)
   })
 
-  it('follows a preview redirect (an error for the app) immediately', async () => {
-    mocks.preview.mockResolvedValue({
-      kind: 'redirect',
-      redirect_to: 'https://claude.ai/cb?error=invalid_scope&state=xyz',
-    })
+  it('shows a client error in place and never navigates on load', async () => {
+    mocks.preview.mockResolvedValue(clientError())
     const wrapper = await mountView()
-    expect(mocks.leaveSite).toHaveBeenCalledWith(
-      'https://claude.ai/cb?error=invalid_scope&state=xyz',
+
+    expect(mocks.leaveSite).not.toHaveBeenCalled()
+    expect(mocks.decide).not.toHaveBeenCalled()
+    const text = wrapper.text()
+    expect(text).toContain("This app's request can't be completed")
+    expect(text).toContain('“Claude”')
+    expect(text).toContain('name provided by the app, not verified')
+    expect(text).toContain('Nothing was shared and no access was granted.')
+    expect(wrapper.find('[data-test="client-error-description"]').text()).toBe(
+      'unknown scope; supported scopes are read, write and offline_access',
     )
+    expect(wrapper.find('[data-test="redirect-host"]').text()).toBe('claude.ai')
+    expect(text).toContain('you can simply close this page')
+    // No decision is offered — only the one explicit way back.
+    expect(approveBtn(wrapper).exists()).toBe(false)
+    expect(denyBtn(wrapper).exists()).toBe(false)
+    expect(wrapper.findAll('button')).toHaveLength(1)
+    expect(returnBtn(wrapper).text()).toBe('Return to claude.ai')
+    expect(returnBtn(wrapper).attributes('disabled')).toBeUndefined()
+  })
+
+  it('returns to the app once, through the gate, only on a click', async () => {
+    mocks.preview.mockResolvedValue(clientError())
+    const wrapper = await mountView()
+
+    await returnBtn(wrapper).trigger('click')
+    await flushPromises()
+    // The page moves to "Returning…" at once: there is nothing left to click a second time.
+    expect(returnBtn(wrapper).exists()).toBe(false)
+    expect(mocks.leaveSite).toHaveBeenCalledTimes(1)
+    expect(mocks.leaveSite).toHaveBeenCalledWith(
+      'https://claude.ai/cb?error=invalid_scope&error_description=unknown+scope%3B+supported+scopes+are+read%2C+write+and+offline_access&state=xyz',
+    )
+    expect(mocks.decide).not.toHaveBeenCalled()
     expect(wrapper.text()).toContain('Returning to the app')
   })
 
-  it('refuses to follow a non-http(s) redirect from the server', async () => {
-    mocks.preview.mockResolvedValue({ kind: 'redirect', redirect_to: 'javascript:alert(1)' })
+  it('words a client error for an app on this device, and a nameless app', async () => {
+    mocks.preview.mockResolvedValue(
+      clientError({
+        client: { name: null, redirect_host: '127.0.0.1:53682', loopback: true },
+        redirect_to: 'http://127.0.0.1:53682/cb?error=invalid_request',
+      }),
+    )
+    const wrapper = await mountView()
+    const text = wrapper.text()
+    expect(text).toContain("An app that didn't give its name")
+    expect(text).toContain('An app running on this device.')
+    expect(returnBtn(wrapper).text()).toBe('Return to 127.0.0.1:53682')
+    expect(mocks.leaveSite).not.toHaveBeenCalled()
+
+    await returnBtn(wrapper).trigger('click')
+    expect(mocks.leaveSite).toHaveBeenCalledWith('http://127.0.0.1:53682/cb?error=invalid_request')
+  })
+
+  it("renders a client error's untrusted strings as text, the name isolated in <bdi>", async () => {
+    mocks.preview.mockResolvedValue(
+      // Defence in depth: the server's descriptions are fixed strings that never quote the
+      // request, but the page must render whatever it gets as text all the same.
+      clientError({
+        client: { name: '<b>Evil</b>', redirect_host: 'x.io', loopback: false },
+        error_description: '<img src=x onerror=alert(1)>',
+      }),
+    )
+    const wrapper = await mountView()
+    expect(wrapper.find('img').exists()).toBe(false)
+    expect(wrapper.find('b').exists()).toBe(false)
+    expect(wrapper.find('bdi').text()).toBe('<b>Evil</b>')
+    expect(wrapper.text()).toContain('<img src=x onerror=alert(1)>')
+  })
+
+  it('refuses to follow a non-http(s) client-error return address, even on a click', async () => {
+    mocks.preview.mockResolvedValue(clientError({ redirect_to: 'javascript:alert(1)' }))
     const wrapper = await mountView()
     expect(mocks.leaveSite).not.toHaveBeenCalled()
+
+    await returnBtn(wrapper).trigger('click')
+    expect(mocks.leaveSite).not.toHaveBeenCalled()
     expect(wrapper.text()).toContain('Invalid connection link')
+    expect(wrapper.text()).toContain("The app's return address isn't a web address")
   })
 
   it('refuses a non-http(s) decision redirect too', async () => {

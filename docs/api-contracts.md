@@ -354,8 +354,9 @@ Unauthenticated, JSON (`Content-Type: application/json`), body ≤ 32 KiB, per-I
   userinfo, no whitespace/control characters. Anything else — `javascript:`, `data:`,
   custom schemes, `http://` to a real host — is `invalid_redirect_uri`. Stored verbatim
   (duplicates collapsed).
-- `client_name` (optional): control characters stripped, trimmed, capped at 100 chars;
-  blank → `null`. A non-string is `invalid_client_metadata`.
+- `client_name` (optional): control characters and bidi controls (U+061C, U+200E/F,
+  U+202A–E, U+2066–9) stripped, trimmed, capped at 100 chars; blank → `null` (the same
+  sanitiser re-runs whenever a stored name is read back). A non-string is `invalid_client_metadata`.
 - Every other standard field (`grant_types`, `response_types`,
   `token_endpoint_auth_method`, `scope`, `client_uri`, `logo_uri`, `contacts`,
   `software_id`, …) is tolerated and **ignored** — a logo or client URI is never stored or
@@ -400,8 +401,11 @@ Validation order (RFC 6749 §4.1.2.1):
    Matching is exact string comparison, except a loopback redirect URI ignores the port
    (RFC 8252 §7.3): `http://localhost/callback` registered matches
    `http://localhost:51234/callback`; scheme, host, path and query must still agree.
-2. Anything else → `200 { "kind": "redirect", "redirect_to": "<redirect_uri>?…&error=…&error_description=…&state=…&iss=<issuer>" }`
-   (`state` only when one was given): `response_type ≠ code` →
+2. Anything else → `200 { "kind": "redirect", … }` (shape below) — the error as data for
+   the page to show in place, plus the `redirect_to` it offers behind an explicit click
+   (`<redirect_uri>?…&error=…&error_description=…&state=…&iss=<issuer>`, `state` only when
+   one was given). The preview **never** causes navigation by itself: registration is
+   open, so a registered redirect URI is not a trusted one (RFC 9700 §4.11.2). `response_type ≠ code` →
    `unsupported_response_type`; missing `code_challenge`, `code_challenge_method ≠ S256`,
    or a challenge that isn't 43 base64url chars → `invalid_request`; a bad scope →
    `invalid_scope`; a `resource` that is neither the MCP resource (only with `MCP_ENABLED`)
@@ -427,6 +431,25 @@ to; `loopback` flags a loopback URI (an app on the user's machine). `scopes` is 
 normalised requested set. `resource` is the canonical URL the token will be bound to and
 `resource_kind` (TS `OAuthResourceKind`) says which it is: `"mcp"` or `"api"`.
 
+A client error (validation step 2):
+
+```json
+{
+  "kind": "redirect",
+  "client": { "name": "Claude", "redirect_host": "claude.ai", "loopback": false },
+  "error": "unsupported_response_type",
+  "error_description": "only response_type=code is supported",
+  "redirect_to": "https://claude.ai/cb?error=unsupported_response_type&error_description=only+response_type%3Dcode+is+supported&state=xyz&iss=https%3A%2F%2Ftcglense.com"
+}
+```
+
+`client` is the same summary as the consent variant's (where the error would be delivered;
+`name` self-reported, possibly `null`); `error` is the RFC 6749 code; `error_description`
+is a fixed, server-authored string that never quotes the request (for `invalid_scope`:
+`unknown scope; supported scopes are read, write and offline_access`) — still rendered as
+text, never markup. The page renders these and follows
+`redirect_to` only on the user's click.
+
 **Authorize** body (TS `OAuthAuthorizeRequest`): the same parameters plus
 `"decision": "approve" | "deny"` (TS `OAuthDecision`) and optional
 `"granted_scope": "read" | "read write"` (a downgrade; wider than requested, or any other
@@ -436,8 +459,9 @@ spelling, is `422`). Answers `200 { "redirect_to": "…" }` (TS `OAuthAuthorizeR
 - approve → a single-use code (TTL 120 s) bound to the user, the client, the **exact**
   `redirect_uri` string presented, the `code_challenge`, the granted scope and the resource
   → `redirect_uri` + `code`, `state`, `iss`;
-- a validation failure answers exactly as the preview does (an HTTP error, or a
-  `redirect_to` carrying the error).
+- a validation failure runs the preview's same validation: an HTTP error, or (for a step-2
+  client error — reachable only after the user clicked) just `{ "redirect_to": "…" }`
+  carrying the error.
 
 Redirect URLs are built server-side with the `url` crate, appending to any query the
 registered URI already carries.

@@ -516,7 +516,8 @@ async fn foreign_origins_and_hosts_are_refused() {
 
     // No Origin, the site's own origin and a loopback origin pass the Origin check. (A
     // loopback origin passing here is not browser support — there is no CORS for this
-    // endpoint, so a page on another origin is still blocked by the browser; see
+    // endpoint beyond the app-wide Vite dev-origin allowance, so a page on any real origin
+    // is still blocked by the browser; see
     // `mcp::allowed_origins`.)
     for origin in [
         None,

@@ -1,4 +1,4 @@
-import { computed, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { ApiError, decideOAuthAuthorize, previewOAuthAuthorize } from '@/lib/api'
 import type {
@@ -22,15 +22,20 @@ import { useAuthedMutation, useAuthedQuery } from '@/lib/queries'
 //
 // - it never decides on its own — no auto-approve, not even for an app approved before;
 // - a 400 (unknown app / unregistered redirect URI) is an error page, never a redirect;
+// - nothing navigates without a click: a client error the server reports to the app
+//   (`kind: "redirect"` — bad scope, PKCE, …) is the `client-error` phase, shown in place,
+//   and its `redirect_to` is followed only when the user clicks "Return to …" (client
+//   registration is open, so an automatic hop would make this page an open redirector);
 // - every navigation goes through `safeClientRedirect` (http/https only) to a URL the
 //   server returned — nothing is ever composed here;
 // - one decision per page: a second click while one is in flight (or after it landed)
-//   is ignored, so a double click can't mint two codes.
+//   is ignored, so a double click can't mint two codes (the "Return to …" click shares it).
 
 /** Which screen the consent page shows. */
 export type OAuthConsentPhase =
   | 'loading'
   | 'consent'
+  | 'client-error' // the app's request is wrong: shown in place, return only on a click
   | 'leaving'
   | 'invalid' // 400: bad client / redirect URI (or an unusable redirect) — no redirect
   | 'disabled' // 404: the feature is off on this instance
@@ -72,6 +77,11 @@ export function useOAuthAuthorize() {
     const data = preview.data.value
     return data?.kind === 'consent' ? data : null
   })
+  /** A client error the server would report to the app (untrusted text — render as text). */
+  const clientError = computed(() => {
+    const data = preview.data.value
+    return data?.kind === 'redirect' ? data : null
+  })
   const wantsWrite = computed(() => requestsWrite(consent.value?.scopes ?? []))
   /** The access level granted on approve, when the app asked for write (default: all). */
   const access = ref<OAuthAccessChoice>('read write')
@@ -88,16 +98,11 @@ export function useOAuthAuthorize() {
     leaveSite(safe)
   }
 
-  // The server found an error it reports to the app by redirect (bad scope, PKCE, …).
-  watch(
-    () => preview.data.value,
-    (data) => {
-      if (data?.kind === 'redirect' && !leaving.value && failure.value === null) {
-        leaveFor(data.redirect_to)
-      }
-    },
-    { immediate: true },
-  )
+  /** The user's explicit choice to report a client error back to the app. */
+  function returnToApp() {
+    if (busy.value || clientError.value === null) return
+    leaveFor(clientError.value.redirect_to)
+  }
 
   const previewStatus = computed(() => {
     const err = preview.error.value
@@ -107,7 +112,8 @@ export function useOAuthAuthorize() {
   const phase = computed<OAuthConsentPhase>(() => {
     if (failure.value) return failure.value.phase
     if (leaving.value) return 'leaving'
-    if (preview.data.value) return preview.data.value.kind === 'consent' ? 'consent' : 'leaving'
+    if (preview.data.value)
+      return preview.data.value.kind === 'consent' ? 'consent' : 'client-error'
     if (preview.isError.value) {
       if (previewStatus.value === 400) return 'invalid'
       if (previewStatus.value === 404) return 'disabled'
@@ -153,6 +159,7 @@ export function useOAuthAuthorize() {
   return {
     phase,
     consent,
+    clientError,
     errorMessage,
     wantsWrite,
     access,
@@ -161,6 +168,7 @@ export function useOAuthAuthorize() {
     decisionError,
     approve: () => decide('approve'),
     deny: () => decide('deny'),
+    returnToApp,
     retry: () => preview.refetch(),
   }
 }

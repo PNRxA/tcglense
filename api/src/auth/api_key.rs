@@ -21,7 +21,8 @@
 use chrono::{DateTime, Duration, Utc};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait,
-    PaginatorTrait, QueryFilter, QueryOrder, Set, prelude::DateTimeUtc, sea_query::Expr,
+    PaginatorTrait, QueryFilter, QueryOrder, Set, TransactionTrait, prelude::DateTimeUtc,
+    sea_query::Expr,
 };
 
 use crate::{
@@ -156,8 +157,12 @@ impl PreresolvedApiKey {
 
 /// Mint a new key for `user_id`, persisting only its hash. Returns the plaintext
 /// exactly once (the only time it ever leaves this module).
-pub async fn issue_api_key(
-    db: &DatabaseConnection,
+///
+/// This is the bare insert, for callers with no session to check (seeding, tests). The
+/// `POST /api/auth/api-keys` handler goes through [`issue_for_session`], which serialises
+/// with a password reset.
+pub async fn issue_api_key<C: ConnectionTrait>(
+    db: &C,
     user_id: i32,
     name: &str,
     scope: ApiKeyScope,
@@ -182,6 +187,59 @@ pub async fn issue_api_key(
     .await?;
 
     Ok(IssuedApiKey { plaintext, model })
+}
+
+/// The outcome of [`issue_for_session`] for a session that is still current.
+#[derive(Debug)]
+pub enum SessionKeyIssue {
+    Issued(IssuedApiKey),
+    /// The user already holds `max_active` live keys; nothing was written.
+    AtCap,
+}
+
+/// Mint a key for the signed-in session `(user_id, session_version)` — the
+/// `POST /api/auth/api-keys` core.
+///
+/// A `tcgl_` key carries no session generation, so a key minted after a password reset
+/// swept the user's keys would outlive the reset. This therefore runs in one transaction
+/// that first takes the reset's per-user lock
+/// ([`super::refresh::lock_user_session_state`]) and re-reads the generation under it,
+/// exactly like [`super::refresh::issue_refresh_token`] and the OAuth code exchange: a
+/// create that wins the lock inserts a key the reset's later sweep revokes; one that waits
+/// finds the generation moved on and is refused (`401 session has expired`, nothing
+/// written). The same lock serialises a user's creates, so the active-key cap check and
+/// the insert inside it are atomic (on Postgres the blocked `UPDATE` releases only after
+/// the winner commits, and the `COUNT` that follows — a fresh READ COMMITTED snapshot —
+/// sees its row; SQLite has a single writer).
+pub async fn issue_for_session(
+    db: &DatabaseConnection,
+    user_id: i32,
+    session_version: i64,
+    max_active: u64,
+    name: &str,
+    scope: ApiKeyScope,
+    expires_at: Option<DateTimeUtc>,
+) -> Result<SessionKeyIssue, AppError> {
+    let txn = db.begin().await?;
+    if !super::refresh::lock_user_session_state(&txn, user_id).await? {
+        txn.rollback().await?;
+        return Err(AppError::Unauthorized("user no longer exists".to_string()));
+    }
+    let current = User::find_by_id(user_id)
+        .one(&txn)
+        .await?
+        .map(|user| user.session_version);
+    if current != Some(session_version) {
+        txn.rollback().await?;
+        return Err(AppError::Unauthorized("session has expired".to_string()));
+    }
+    if count_active_for_user(&txn, user_id).await? >= max_active {
+        txn.rollback().await?;
+        return Ok(SessionKeyIssue::AtCap);
+    }
+    let issued = issue_api_key(&txn, user_id, name, scope, expires_at).await?;
+    txn.commit().await?;
+    Ok(SessionKeyIssue::Issued(issued))
 }
 
 /// Look up the live (non-revoked, non-expired) key row matching `presented` together
@@ -348,7 +406,10 @@ pub async fn list_active_for_user(
 /// How many live (usable) keys the user currently holds — the per-user cap check.
 /// Counts only keys that still work (not revoked, not expired), matching the list, so
 /// an already-dead key never blocks a new one; pruning hard-deletes it shortly after.
-pub async fn count_active_for_user(db: &DatabaseConnection, user_id: i32) -> Result<u64, AppError> {
+pub async fn count_active_for_user<C: ConnectionTrait>(
+    db: &C,
+    user_id: i32,
+) -> Result<u64, AppError> {
     Ok(ApiKey::find()
         .filter(api_key::Column::UserId.eq(user_id))
         .filter(live_filter(Utc::now()))
@@ -574,6 +635,91 @@ mod tests {
             revoke_all_for_user(&db, victim).await.expect("revoke all"),
             0
         );
+    }
+
+    /// The password-reset race, made deterministic: a create whose `SessionUser` was
+    /// extracted before a reset bumped the generation (and swept the keys) must not land a
+    /// key that outlives the reset.
+    #[tokio::test]
+    async fn a_create_with_a_stale_session_generation_mints_nothing() {
+        let db = setup_db().await;
+        let user_id = insert_user(&db, "raced-key@example.com").await;
+        let stale = User::find_by_id(user_id)
+            .one(&db)
+            .await
+            .expect("query")
+            .expect("user")
+            .session_version;
+        // The reset's generation bump (its sweep already ran — there was nothing to sweep).
+        User::update_many()
+            .col_expr(user::Column::SessionVersion, Expr::value(stale + 1))
+            .filter(user::Column::Id.eq(user_id))
+            .exec(&db)
+            .await
+            .expect("bump");
+
+        match issue_for_session(
+            &db,
+            user_id,
+            stale,
+            25,
+            "late",
+            ApiKeyScope::ReadWrite,
+            None,
+        )
+        .await
+        {
+            Err(AppError::Unauthorized(msg)) => assert_eq!(msg, "session has expired"),
+            other => panic!("expected 401, got {other:?}"),
+        }
+        assert_eq!(ApiKey::find().count(&db).await.expect("count"), 0);
+
+        // At the current generation the key is minted.
+        match issue_for_session(&db, user_id, stale + 1, 25, "ok", ApiKeyScope::Read, None)
+            .await
+            .expect("issue")
+        {
+            SessionKeyIssue::Issued(issued) => {
+                assert_eq!(issued.model.user_id, user_id);
+                assert!(resolve(&db, &issued.plaintext).await.is_ok());
+            }
+            SessionKeyIssue::AtCap => panic!("unexpected cap"),
+        }
+
+        // A user that no longer exists is refused too.
+        assert!(matches!(
+            issue_for_session(&db, 999_999, 0, 25, "gone", ApiKeyScope::Read, None).await,
+            Err(AppError::Unauthorized(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_session_create_at_the_cap_writes_nothing() {
+        let db = setup_db().await;
+        let user_id = insert_user(&db, "cap-key@example.com").await;
+        for i in 0..2 {
+            assert!(matches!(
+                issue_for_session(
+                    &db,
+                    user_id,
+                    0,
+                    2,
+                    &format!("k{i}"),
+                    ApiKeyScope::Read,
+                    None
+                )
+                .await
+                .expect("issue"),
+                SessionKeyIssue::Issued(_)
+            ));
+        }
+        assert!(matches!(
+            issue_for_session(&db, user_id, 0, 2, "over", ApiKeyScope::Read, None)
+                .await
+                .expect("issue"),
+            SessionKeyIssue::AtCap
+        ));
+        assert_eq!(ApiKey::find().count(&db).await.expect("count"), 2);
     }
 
     #[tokio::test]

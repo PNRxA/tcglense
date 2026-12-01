@@ -36,7 +36,11 @@ and add the one-line summary to `AGENTS.md`.
   consuming that stash is **one seam**, `auth/bearer.rs` (`bearer_token`,
   `authenticate_delegated`), shared by the limiter, `resolve_principal` and the MCP
   middleware — never re-implement either. Store only the SHA-256 hash; the plaintext is
-  shown **once**.
+  shown **once**. Key creation (`auth::api_key::issue_for_session`) takes the reset's
+  per-user lock (`auth::refresh::lock_user_session_state`) and re-checks the session
+  generation under it before the cap count and the insert — like refresh issuance and the
+  OAuth code exchange — so a key minted while a password reset commits never outlives it
+  (a key carries no generation of its own).
 - Rate limiting **fails open** (Redis outage, unresolvable IP); CAPTCHA fails
   **closed**. `TRUST_PROXY_HEADERS=true` only behind a proxy that overwrites
   `X-Forwarded-For` (else clients spoof their IP).
@@ -95,15 +99,28 @@ handlers `api/src/handlers/oauth/`, wire shapes in
   `/api/auth/oauth-grants{,/{id}}` take `SessionUser`: neither an API key nor an OAuth
   token (403) may ever approve a grant or enumerate/revoke them. Preview and approve share **one**
   validation (`oauth::authorize::validate`) — approve never trusts that a preview ran.
-- **Never redirect on a bad client or redirect URI.** An unknown `client_id` or a
-  missing/unregistered `redirect_uri` is an ordinary HTTP 400 with **no** redirect target;
-  only after both are verified are other errors reported by redirect (with `state` and
-  `iss`). Redirect URLs are built server-side (`oauth::redirect::build`, the `url` crate).
+- **Never redirect on a bad client or redirect URI — and never without a click.** An
+  unknown `client_id` or a missing/unregistered `redirect_uri` is an ordinary HTTP 400 with
+  **no** redirect target. Only after both are verified are other errors reported to the
+  client, and even then the preview hands them to the page as **data**
+  (`{kind: "redirect", client, error, error_description, redirect_to}` — the host is the
+  consent card's) and the error redirect (with `state` and `iss`) is delivered only after
+  an explicit click: registration is open, so a registered redirect URI is not a trusted
+  one, and a preview that navigated by itself would be an open redirector (RFC 9700
+  §4.11.2). `validate` returns that error as structured data (`AuthorizationError`) for
+  both callers. Its `error_description`s are fixed, **server-authored** strings that
+  **never quote request input** (an unknown `scope` token, a `resource`, …): the page shows
+  them on the real site beside the **Return to {host}** button, and an echo would let an
+  openly registered client put its own prose there (the same string rides the redirect URL). Redirect URLs are built server-side (`oauth::redirect::build`, the `url`
+  crate).
 - **Redirect URIs are https-or-loopback only.** Registration accepts `https://`, or
   `http://` on `localhost` / `127.0.0.1` / `[::1]`; no fragment, no userinfo, no
   whitespace (`redirect::validate_for_registration`). Matching is exact string comparison
   except that a loopback URI ignores the port (RFC 8252 §7.3). A client's `logo_uri` /
-  `client_uri` is never stored or rendered.
+  `client_uri` is never stored or rendered. The self-reported `client_name` goes through
+  `clients::sanitize_client_name` (control **and** bidi-control characters stripped, so an
+  override can't reorder the page's "not verified" label) at registration, and again on
+  every read-back (`clients::display_name`).
 - **Codes are single-use; a replay revokes the grant.** The PKCE verifier is checked
   before the spend; the spend is an atomic conditional update of `consumed_at`; a spent
   code presented again revokes the grant its first exchange stamped in `grant_id`. Spent
@@ -173,7 +190,14 @@ handlers `api/src/handlers/oauth/`, wire shapes in
   the server returned**, through the one gate `safeClientRedirect` (and the
   `lib/externalNavigation.ts` `leaveSite` seam) — it never composes a redirect URL. The
   client's name, host and error messages are **untrusted text**: interpolated, never
-  `v-html`, and the name is labelled self-reported. The profile's "Connected apps" card
+  `v-html`, and the name is labelled self-reported and wrapped in `<bdi>` wherever it is
+  rendered inline (consent card, client-error card, the profile's connected-apps list and
+  revoke dialog — the shared markup is `components/oauth/OAuthClientName.vue` /
+  `OAuthClientHost.vue`). **Nothing navigates without a click:** a `kind: "redirect"`
+  preview is the `client-error` phase, rendered in place (the name, the server-authored
+  `error_description` — still as text, the server-computed host, "nothing was shared"), and its
+  `redirect_to` is followed only through the one **Return to {host}** button — the same
+  gate, disabled from the click on like the decision buttons. The profile's "Connected apps" card
   (`components/account/ConnectedAppsManager.vue`) renders nothing when the grants list
   404s. The sign-in round-trip carries the full authorize URL as `?redirect=`;
   `safeInternalPath`'s length bound (`MAX_INTERNAL_PATH_LENGTH`, 8 KiB — the open-redirect
@@ -252,7 +276,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   reverse proxy must forward the public `Host`, and `PUBLIC_SITE_URL` must be the host
   clients use (the profile shows that URL from `GET /api/config`'s `mcp_url`, never one
   composed from the page's origin). There is **no CORS** for `/api/mcp` or the OAuth
-  endpoints, so browser-based clients calling them from a page are unsupported — the
+  endpoints beyond the app-wide Vite dev-origin allowance (`router::cors_layer`, which
+  admits only `http://localhost:5173` and wraps every route in every build), so
+  browser-based clients calling them from a page on any real origin are unsupported — the
   loopback `Origin` allowance is for local tools, not browsers; don't describe it as
   browser support (the MCP Inspector works in CLI mode or through its local proxy).
 - **Both limiters apply, per-IP first.** Layering (outermost → innermost) is `no_store` →
