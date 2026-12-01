@@ -43,7 +43,10 @@ catalog) is planned but not implemented.
   programmatic `tcgl_` API key** the user holds (`api_key::revoke_all_for_user`): a key
   carries no session generation — it resolves purely on `revoked_at`/`expires_at` — so
   without this, a key an attacker minted while holding a compromised session (key
-  creation only needs a live `SessionUser`) would outlive the victim's recovery. Account
+  creation only needs a live `SessionUser`) would outlive the victim's recovery. Since the
+  sweep only sees rows that exist, key creation takes the same per-user lock and re-checks
+  the generation, so a create racing the reset either lands before the sweep or is refused.
+  Account
   recovery therefore invalidates *all* credential classes together, not just the browser
   session.
 - **Refresh-token pruning:** a background task deletes rows past `expires_at` every
@@ -87,12 +90,13 @@ catalog) is planned but not implemented.
   stamp (audit trail; an in-flight request sees it), expiry is optional per key, and
   dead (expired/revoked) rows are pruned by the same 6h maintenance loop as the other
   token tables. `last_used_at` is a best-effort, ≤once/60s throttled write so a busy
-  key doesn't pay a DB write per request. The cap is **best-effort**: creation counts
-  live keys, inserts, then re-counts and rolls back (soft-revokes the just-minted key,
-  before its plaintext is returned) if the insert raced past the cap — so a concurrent
-  burst converges to 25 rather than being hard-blocked by a transaction/row-lock on the
-  hot path. A password reset revokes every one of the user's keys (see
-  §Password-reset invalidation).
+  key doesn't pay a DB write per request. The cap is **exact**: creation runs in one
+  transaction under the password reset's per-user lock (`auth::api_key::issue_for_session`
+  — taken anyway, so a key minted while a reset commits can't outlive it), which also
+  serialises one user's creates, so the count and the insert can't race. Key creation is
+  rare, so the user-row lock costs nothing that matters (it used to be a count, insert,
+  re-count-and-roll-back dance to avoid one). A password reset revokes every one of the
+  user's keys (see §Password-reset invalidation).
 
 ## OAuth authorization server
 
@@ -171,7 +175,11 @@ for two protected resources: the MCP endpoint and the REST API.
   of the extractor.
   The price: the API never 302s itself — it answers `redirect_to` for the page to follow —
   so the "never redirect on a bad client / redirect URI" rule is enforced by answering an
-  HTTP error *without* any redirect target in those cases.
+  HTTP error *without* any redirect target in those cases. A client error found after both
+  are verified is answered as data (error, description, host) with the error redirect
+  offered behind a click, never followed by the preview's page on its own: registration is
+  open, so a registered URI is anyone's, and an automatic hop would make the site an open
+  redirector (RFC 9700 §4.11.2). The cost is one extra click for a genuinely broken client.
 - **Loose per-IP quotas (register 30/min, token + revoke 120/min).** Hosted clients egress from a
   few shared IP ranges and register / refresh on behalf of *every* user of that platform, so
   a quota sized for one human (like `/api/auth/register`'s 5/min) would lock out every
@@ -257,7 +265,10 @@ and write.
   a set code to pin it. A query word that is exactly a set code does pin that set, even when
   it is also part of the name (`eld` / "Shi**eld**breaker"); a set-*name* word several sets
   share keeps the card leg's pick among them.
-- **No CORS, so no browser-based clients.** Every client that matters calls server-side or
+- **No CORS, so no browser-based clients.** Beyond the app-wide Vite dev-origin allowance
+  (`router::cors_layer` admits only `http://localhost:5173`, on every route), nothing sends
+  `Access-Control-Allow-Origin`, so a page on any real origin can't call the MCP or OAuth
+  endpoints. Every client that matters calls server-side or
   natively (claude.ai and ChatGPT from their servers, Claude Code and the MCP Inspector's CLI
   mode or local proxy as native processes), and none of them sends cookies or needs a
   preflight answered. Opening CORS on the MCP and OAuth endpoints would add a cross-origin
