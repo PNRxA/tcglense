@@ -1,5 +1,5 @@
 import { createRouter, createWebHistory, type RouteLocationNormalized } from 'vue-router'
-import { safeInternalPath } from '@/lib/utils'
+import { loginRedirectQuery, safeInternalPath } from '@/lib/utils'
 import { reloadOnChunkError } from './reloadOnChunkError'
 import { useAuthStore } from '@/stores/auth'
 // HomeView stays eager (it's the landing page — lazy-loading it just adds a chunk RTT to
@@ -493,6 +493,15 @@ const router = createRouter({
       component: () => import('@/views/CliLoginView.vue'),
       meta: { requiresAuth: true },
     },
+    // OAuth consent for remote MCP clients (Claude, ChatGPT, …): the authorization
+    // server's `authorization_endpoint`. requiresAuth bounces a signed-out user through
+    // login and back with the full authorization query (see `loginRedirectQuery`).
+    {
+      path: '/oauth/authorize',
+      name: 'oauth-authorize',
+      component: () => import('@/views/OAuthAuthorizeView.vue'),
+      meta: { requiresAuth: true },
+    },
     {
       path: '/register',
       name: 'register',
@@ -612,8 +621,9 @@ export async function authGuard(to: RouteLocationNormalized) {
   }
 
   if (to.meta.requiresAuth && !auth.isAuthenticated) {
-    // Remember where they were headed so login can send them back there.
-    return { name: 'login', query: { redirect: to.fullPath } }
+    // Remember where they were headed so login can send them back there (or, past
+    // `safeInternalPath`'s length bound, say so explicitly — `loginRedirectQuery`).
+    return { name: 'login', query: loginRedirectQuery(to.fullPath) }
   }
 
   if (to.meta.requiresGuest && auth.isAuthenticated) {

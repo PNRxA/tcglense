@@ -1,0 +1,30 @@
+import { useQueryClient } from '@tanstack/vue-query'
+import { listOAuthGrants, revokeOAuthGrant } from '@/lib/api'
+import type { OAuthGrantList } from '@/lib/api/generated'
+import { useAuthedMutation, useAuthedQuery } from '@/lib/queries'
+
+// Server state for the profile's "Connected apps" card: the OAuth grants the user approved
+// for remote MCP clients. Session-only on the server; both endpoints 404 when the site has
+// the feature off (`MCP_ENABLED`), which the card reads as "render nothing".
+
+const OAUTH_GRANTS_QUERY_KEY = ['oauth-grants'] as const
+
+/** The signed-in user's approved apps (metadata only). */
+export function useOAuthGrantsQuery() {
+  return useAuthedQuery<OAuthGrantList>({
+    queryKey: OAUTH_GRANTS_QUERY_KEY,
+    queryFn: (token) => listOAuthGrants(token),
+    // Grants change when the user approves an app (another page) or revokes one here
+    // (invalidated below) — the API-key list's window.
+    staleTime: 60_000,
+  })
+}
+
+/** Revoke an app's grant by id; invalidates the list. */
+export function useRevokeOAuthGrantMutation() {
+  const qc = useQueryClient()
+  return useAuthedMutation<void, number>({
+    mutationFn: (token, id) => revokeOAuthGrant(token, id),
+    onSettled: () => qc.invalidateQueries({ queryKey: OAUTH_GRANTS_QUERY_KEY }),
+  })
+}
