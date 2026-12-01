@@ -445,7 +445,9 @@ A client error (validation step 2):
 
 `client` is the same summary as the consent variant's (where the error would be delivered;
 `name` self-reported, possibly `null`); `error` is the RFC 6749 code; `error_description`
-is untrusted text (it may quote the request). The page renders these and follows
+is a fixed, server-authored string that never quotes the request (for `invalid_scope`:
+`unknown scope; supported scopes are read, write and offline_access`) — still rendered as
+text, never markup. The page renders these and follows
 `redirect_to` only on the user's click.
 
 **Authorize** body (TS `OAuthAuthorizeRequest`): the same parameters plus

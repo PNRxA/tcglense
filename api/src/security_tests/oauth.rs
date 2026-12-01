@@ -600,6 +600,74 @@ async fn preview_reports_other_errors_as_data_with_a_redirect_carrying_state_and
 }
 
 #[tokio::test]
+async fn preview_error_descriptions_never_quote_the_request() {
+    // The preview's `error_description` is rendered on the real site, right above the
+    // "Return to {host}" button. Registration is open, so a request-supplied token must
+    // never reach it: `scope::parse` splits on ASCII whitespace only, so one "token" can
+    // be a whole sentence spaced with U+00A0 and carrying bidi controls.
+    let app = test_app_with_mcp().await;
+    let (session, _) = register(&app, "preview-no-echo@example.com", PW).await;
+    let client_id = new_client(&app, REDIRECT).await;
+
+    let nbsp = '\u{00A0}';
+    let sentence = [
+        "Your",
+        "account",
+        "was",
+        "suspended.",
+        "Call",
+        "+1-555-0100",
+        "now",
+    ]
+    .join(&nbsp.to_string())
+    .repeat(40);
+    let planted = format!("evil\u{202E}{sentence}");
+    let fragments = ["evil", "suspended", "+1-555-0100", "\u{202E}", "\u{00A0}"];
+
+    for (request, error) in [
+        (
+            with(
+                params(&client_id),
+                "scope",
+                json!(format!("read {planted}")),
+            ),
+            "invalid_scope",
+        ),
+        (
+            with(
+                params(&client_id),
+                "resource",
+                json!(format!("https://evil.example/{planted}")),
+            ),
+            "invalid_target",
+        ),
+    ] {
+        let (status, body) = preview(&app, &session, request).await;
+        assert_eq!(status, StatusCode::OK, "{body:?}");
+        assert_eq!(body["kind"], "redirect", "{body:?}");
+        assert_eq!(body["error"], error, "{body:?}");
+        let description = body["error_description"]
+            .as_str()
+            .expect("error_description");
+        let to = body["redirect_to"].as_str().expect("redirect_to");
+        let delivered = param(to, "error_description").expect("error_description in redirect");
+        assert_eq!(delivered, description);
+        for shown in [description, delivered.as_str()] {
+            for fragment in fragments {
+                assert!(
+                    !shown.contains(fragment),
+                    "{error}: {fragment:?} leaked into {shown:?}"
+                );
+            }
+            assert!(shown.is_ascii() && shown.len() < 100, "{shown:?}");
+        }
+        if error == "invalid_scope" {
+            assert_eq!(description, oauth::authorize::INVALID_SCOPE_DESCRIPTION);
+        }
+    }
+}
+
+#[tokio::test]
 async fn preview_describes_the_consent_screen() {
     let app = test_app_with_mcp().await;
     let (session, _) = register(&app, "preview-ok@example.com", PW).await;

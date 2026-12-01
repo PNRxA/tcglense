@@ -146,8 +146,8 @@ pub enum OAuthAuthorizePreview {
         /// The RFC 6749 §4.1.2.1 error code (e.g. `unsupported_response_type`,
         /// `invalid_request`, `invalid_scope`, `invalid_target`).
         error: String,
-        /// Human-readable detail of `error`, server-written but it may quote the request
-        /// (an unknown scope token) — untrusted text, never markup.
+        /// Human-readable detail of `error`: a fixed, server-authored string that never
+        /// quotes the request. Still rendered as text, never markup.
         error_description: String,
         /// The client's redirect URI carrying `error`, `error_description`, `state` and
         /// `iss` — the target of an explicit "return to the app" click, never followed

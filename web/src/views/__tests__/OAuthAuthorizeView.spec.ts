@@ -64,9 +64,9 @@ function clientError(over: Partial<Extract<OAuthAuthorizePreview, { kind: 'redir
     kind: 'redirect' as const,
     client: { name: 'Claude', redirect_host: 'claude.ai', loopback: false },
     error: 'invalid_scope',
-    error_description: 'unknown scope: admin',
+    error_description: 'unknown scope; supported scopes are read, write and offline_access',
     redirect_to:
-      'https://claude.ai/cb?error=invalid_scope&error_description=unknown+scope%3A+admin&state=xyz',
+      'https://claude.ai/cb?error=invalid_scope&error_description=unknown+scope%3B+supported+scopes+are+read%2C+write+and+offline_access&state=xyz',
     ...over,
   }
 }
@@ -274,7 +274,7 @@ describe('OAuthAuthorizeView', () => {
     expect(text).toContain('name provided by the app, not verified')
     expect(text).toContain('Nothing was shared and no access was granted.')
     expect(wrapper.find('[data-test="client-error-description"]').text()).toBe(
-      'unknown scope: admin',
+      'unknown scope; supported scopes are read, write and offline_access',
     )
     expect(wrapper.find('[data-test="redirect-host"]').text()).toBe('claude.ai')
     expect(text).toContain('you can simply close this page')
@@ -296,7 +296,7 @@ describe('OAuthAuthorizeView', () => {
     expect(returnBtn(wrapper).exists()).toBe(false)
     expect(mocks.leaveSite).toHaveBeenCalledTimes(1)
     expect(mocks.leaveSite).toHaveBeenCalledWith(
-      'https://claude.ai/cb?error=invalid_scope&error_description=unknown+scope%3A+admin&state=xyz',
+      'https://claude.ai/cb?error=invalid_scope&error_description=unknown+scope%3B+supported+scopes+are+read%2C+write+and+offline_access&state=xyz',
     )
     expect(mocks.decide).not.toHaveBeenCalled()
     expect(wrapper.text()).toContain('Returning to the app')
@@ -322,16 +322,18 @@ describe('OAuthAuthorizeView', () => {
 
   it("renders a client error's untrusted strings as text, the name isolated in <bdi>", async () => {
     mocks.preview.mockResolvedValue(
+      // Defence in depth: the server's descriptions are fixed strings that never quote the
+      // request, but the page must render whatever it gets as text all the same.
       clientError({
         client: { name: '<b>Evil</b>', redirect_host: 'x.io', loopback: false },
-        error_description: 'unknown scope: <img src=x onerror=alert(1)>',
+        error_description: '<img src=x onerror=alert(1)>',
       }),
     )
     const wrapper = await mountView()
     expect(wrapper.find('img').exists()).toBe(false)
     expect(wrapper.find('b').exists()).toBe(false)
     expect(wrapper.find('bdi').text()).toBe('<b>Evil</b>')
-    expect(wrapper.text()).toContain('unknown scope: <img src=x onerror=alert(1)>')
+    expect(wrapper.text()).toContain('<img src=x onerror=alert(1)>')
   })
 
   it('refuses to follow a non-http(s) client-error return address, even on a click', async () => {

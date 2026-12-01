@@ -108,7 +108,10 @@ handlers `api/src/handlers/oauth/`, wire shapes in
   an explicit click: registration is open, so a registered redirect URI is not a trusted
   one, and a preview that navigated by itself would be an open redirector (RFC 9700
   §4.11.2). `validate` returns that error as structured data (`AuthorizationError`) for
-  both callers. Redirect URLs are built server-side (`oauth::redirect::build`, the `url`
+  both callers. Its `error_description`s are fixed, **server-authored** strings that
+  **never quote request input** (an unknown `scope` token, a `resource`, …): the page shows
+  them on the real site beside the **Return to {host}** button, and an echo would let an
+  openly registered client put its own prose there (the same string rides the redirect URL). Redirect URLs are built server-side (`oauth::redirect::build`, the `url`
   crate).
 - **Redirect URIs are https-or-loopback only.** Registration accepts `https://`, or
   `http://` on `localhost` / `127.0.0.1` / `[::1]`; no fragment, no userinfo, no
@@ -191,8 +194,8 @@ handlers `api/src/handlers/oauth/`, wire shapes in
   rendered inline (consent card, client-error card, the profile's connected-apps list and
   revoke dialog — the shared markup is `components/oauth/OAuthClientName.vue` /
   `OAuthClientHost.vue`). **Nothing navigates without a click:** a `kind: "redirect"`
-  preview is the `client-error` phase, rendered in place (the name, the untrusted
-  `error_description` as text, the server-computed host, "nothing was shared"), and its
+  preview is the `client-error` phase, rendered in place (the name, the server-authored
+  `error_description` — still as text, the server-computed host, "nothing was shared"), and its
   `redirect_to` is followed only through the one **Return to {host}** button — the same
   gate, disabled from the click on like the decision buttons. The profile's "Connected apps" card
   (`components/account/ConnectedAppsManager.vue`) renders nothing when the grants list

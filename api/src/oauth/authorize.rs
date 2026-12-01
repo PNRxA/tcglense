@@ -132,7 +132,15 @@ pub fn code_redirect(
         .ok_or_else(|| AppError::Internal("failed to build oauth redirect".to_string()))
 }
 
+/// The `error_description` for `invalid_scope`. Every description `validate` reports is a
+/// fixed, server-authored string that never quotes request input (see `validate`).
+pub const INVALID_SCOPE_DESCRIPTION: &str =
+    "unknown scope; supported scopes are read, write and offline_access";
+
 /// Validate an authorization request (see the module docs for the order and outcomes).
+///
+/// Every `error_description` it reports — in the preview's data and the redirect URL alike —
+/// is a fixed, server-authored string that never embeds request-supplied content.
 pub async fn validate(
     db: &sea_orm::DatabaseConnection,
     config: &Config,
@@ -192,8 +200,11 @@ pub async fn validate(
     }
     let scope = match scope::parse(request.scope) {
         Ok(scope) => scope,
-        Err(scope::UnknownScope(token)) => {
-            return redirect_error("invalid_scope", &format!("unknown scope '{token}'"));
+        // A fixed, server-authored description — never the offending token: the preview
+        // renders it on the real site beside the "Return to {host}" button, so an echo would
+        // let an (openly registered) client put its own prose in the site's mouth.
+        Err(scope::UnknownScope(_)) => {
+            return redirect_error("invalid_scope", INVALID_SCOPE_DESCRIPTION);
         }
     };
     let audience = match OAuthAudience::from_requested(config, request.resource) {
@@ -248,7 +259,7 @@ mod tests {
         let url = error_redirect(
             "https://claude.ai/cb?app=1",
             "invalid_scope",
-            "unknown scope 'admin'",
+            INVALID_SCOPE_DESCRIPTION,
             Some("xyz"),
             "https://tcglense.example",
         )
@@ -260,7 +271,7 @@ mod tests {
             vec![
                 ("app".into(), "1".into()),
                 ("error".into(), "invalid_scope".into()),
-                ("error_description".into(), "unknown scope 'admin'".into()),
+                ("error_description".into(), INVALID_SCOPE_DESCRIPTION.into()),
                 ("state".into(), "xyz".into()),
                 ("iss".into(), "https://tcglense.example".into()),
             ]

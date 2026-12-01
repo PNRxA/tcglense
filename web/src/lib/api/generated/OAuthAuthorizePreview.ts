@@ -32,8 +32,8 @@ client: OAuthClientSummary,
  */
 error: string, 
 /**
- * Human-readable detail of `error`, server-written but it may quote the request
- * (an unknown scope token) — untrusted text, never markup.
+ * Human-readable detail of `error`: a fixed, server-authored string that never
+ * quotes the request. Still rendered as text, never markup.
  */
 error_description: string, 
 /**
