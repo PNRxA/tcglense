@@ -42,9 +42,9 @@ export function useOAuthAuthorize() {
   const route = useRoute()
   const params = computed(() => authorizeParamsFromQuery(route.query))
 
-  const preview = useAuthedQuery<OAuthAuthorizePreview>({
+  const previewOptions = {
     queryKey: ['oauth-authorize-preview', params],
-    queryFn: (token) => previewOAuthAuthorize(token, params.value),
+    queryFn: (token: string) => previewOAuthAuthorize(token, params.value),
     // A consent screen must not change under the user: fetch once, never in the
     // background, and don't keep the answer around after the page is gone. (The
     // global retry policy already skips 4xx.)
@@ -52,7 +52,8 @@ export function useOAuthAuthorize() {
     gcTime: 0,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
-  })
+  }
+  const preview = useAuthedQuery<OAuthAuthorizePreview>(previewOptions)
 
   const decideMutation = useAuthedMutation<OAuthAuthorizeResponse, OAuthAuthorizeRequest>({
     mutationFn: (token, body) => decideOAuthAuthorize(token, body),

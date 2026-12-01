@@ -94,6 +94,24 @@ The OAuth 2.1 server hosted MCP clients use (`MCP_ENABLED`, off by default; doma
   dev proxy (`web/vite.config.ts`). `deploy/do.Caddyfile` and the combined image send
   everything to the API already. Their bodies are built from `PUBLIC_SITE_URL`
   (`Config::oauth_issuer` / `mcp_resource_url`), so that must be the real public origin.
+- **The consent page only relays; the server decides.** `/oauth/authorize`
+  (`web/src/views/OAuthAuthorizeView.vue`, engine `composables/useOAuthAuthorize.ts`)
+  passes the eight query parameters through verbatim (`lib/oauthConsent.ts`
+  `authorizeParamsFromQuery` — first value of a repeat, nothing normalised) and **never
+  auto-approves**, not even an app approved before: every grant is an explicit **Allow**
+  click, and one decision per page load (both buttons disabled from the click on, so a
+  double click can't mint two codes). A **400 is an error page, never a redirect**; a 404
+  means the feature is off. The page **only ever navigates to an `http(s)` `redirect_to`
+  the server returned**, through the one gate `safeClientRedirect` (and the
+  `lib/externalNavigation.ts` `leaveSite` seam) — it never composes a redirect URL. The
+  client's name, host and error messages are **untrusted text**: interpolated, never
+  `v-html`, and the name is labelled self-reported. The profile's "Connected apps" card
+  (`components/account/ConnectedAppsManager.vue`) renders nothing when the grants list
+  404s. The sign-in round-trip carries the full authorize URL as `?redirect=`;
+  `safeInternalPath`'s length bound (`MAX_INTERNAL_PATH_LENGTH`, 8 KiB — the open-redirect
+  rules are length-independent) is sized for it, and a longer path reaches login as
+  `?redirect_dropped=1` (`loginRedirectQuery`), which the login page explains instead of
+  silently landing the user on `/`.
 
 ## Collection and wish list
 

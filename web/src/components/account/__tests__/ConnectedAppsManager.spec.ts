@@ -1,0 +1,144 @@
+import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
+import { flushPromises, mount } from '@vue/test-utils'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { ApiError } from '@/lib/api'
+import type { OAuthGrantInfo, OAuthGrantList } from '@/lib/api/generated'
+
+const mocks = vi.hoisted(() => ({
+  list: vi.fn<(token: string) => Promise<OAuthGrantList>>(),
+  revoke: vi.fn<(token: string, id: number) => Promise<void>>(),
+}))
+
+vi.mock('@/lib/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/api')>()),
+  listOAuthGrants: mocks.list,
+  revokeOAuthGrant: mocks.revoke,
+}))
+vi.mock('@/stores/auth', () => ({
+  useAuthStore: () => ({
+    isAuthenticated: true,
+    authFetch: <T>(fn: (token: string) => Promise<T>) => fn('session-token'),
+  }),
+}))
+
+import ConnectedAppsManager from '../ConnectedAppsManager.vue'
+
+// The dialog renders through a portal in the real app; stub it down to its slot so the
+// confirmation is in the wrapper (mirrors QuickAddPrintDialog.spec).
+const DialogRootStub = {
+  props: ['open'],
+  emits: ['update:open'],
+  template: '<div v-if="open" class="dialog"><slot /></div>',
+}
+const PassThrough = { template: '<div><slot /></div>' }
+
+function grant(over: Partial<OAuthGrantInfo> = {}): OAuthGrantInfo {
+  return {
+    id: 1,
+    client_name: 'Claude',
+    redirect_host: 'claude.ai',
+    scope: 'read write',
+    created_at: '2026-11-02T10:00:00Z',
+    last_used_at: '2026-11-30T10:00:00Z',
+    ...over,
+  }
+}
+
+async function mountManager() {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const wrapper = mount(ConnectedAppsManager, {
+    global: {
+      plugins: [[VueQueryPlugin, { queryClient }]],
+      stubs: {
+        Dialog: DialogRootStub,
+        DialogContent: PassThrough,
+        DialogTitle: PassThrough,
+        DialogDescription: PassThrough,
+        DialogClose: PassThrough,
+        StaleNotice: true,
+      },
+    },
+  })
+  await flushPromises()
+  return wrapper
+}
+
+beforeEach(() => {
+  mocks.list.mockReset()
+  mocks.revoke.mockReset()
+})
+
+describe('ConnectedAppsManager', () => {
+  it('lists each approved app with its host, access level and usage', async () => {
+    mocks.list.mockResolvedValue({
+      data: [
+        grant(),
+        grant({
+          id: 2,
+          client_name: null,
+          redirect_host: '127.0.0.1:43123',
+          scope: 'read',
+          last_used_at: null,
+        }),
+      ],
+    })
+    const wrapper = await mountManager()
+    const rows = wrapper.findAll('li')
+    expect(rows).toHaveLength(2)
+
+    expect(rows[0]?.text()).toContain('Claude')
+    expect(rows[0]?.text()).toContain('claude.ai')
+    expect(rows[0]?.text()).toContain('Read and modify')
+    expect(rows[0]?.text()).toContain('Last used')
+
+    expect(rows[1]?.text()).toContain('Unnamed app')
+    expect(rows[1]?.text()).toContain('127.0.0.1:43123')
+    expect(rows[1]?.text()).toContain('Read-only')
+    expect(rows[1]?.text()).toContain('Never used')
+
+    // How to connect: this site's MCP endpoint.
+    expect(wrapper.text()).toContain(`${window.location.origin}/api/mcp`)
+  })
+
+  it('shows the empty state', async () => {
+    mocks.list.mockResolvedValue({ data: [] })
+    const wrapper = await mountManager()
+    expect(wrapper.text()).toContain('No apps connected yet.')
+    expect(wrapper.text()).toContain('/api/mcp')
+  })
+
+  it('renders nothing at all when the feature is disabled (404)', async () => {
+    mocks.list.mockRejectedValue(new ApiError('Not Found', 404))
+    const wrapper = await mountManager()
+    expect(wrapper.find('[data-test="connected-apps"]').exists()).toBe(false)
+    expect(wrapper.text()).toBe('')
+  })
+
+  it('shows a load error for anything other than a 404', async () => {
+    mocks.list.mockRejectedValue(new ApiError('boom', 500))
+    const wrapper = await mountManager()
+    expect(wrapper.find('[role="alert"]').text()).toContain("Couldn't load your connected apps")
+  })
+
+  it('revokes after confirmation and refetches the list', async () => {
+    mocks.list.mockResolvedValueOnce({ data: [grant()] })
+    mocks.revoke.mockResolvedValue(undefined)
+    const wrapper = await mountManager()
+
+    const revoke = wrapper.findAll('button').find((b) => b.text() === 'Revoke')
+    await revoke?.trigger('click')
+    expect(mocks.revoke).not.toHaveBeenCalled()
+    const dialog = wrapper.find('.dialog')
+    expect(dialog.text()).toContain('“Claude” will immediately lose access')
+
+    mocks.list.mockResolvedValueOnce({ data: [] })
+    const confirm = dialog.findAll('button').find((b) => b.text().includes('Revoke access'))
+    await confirm?.trigger('click')
+    await flushPromises()
+
+    expect(mocks.revoke).toHaveBeenCalledWith('session-token', 1)
+    expect(mocks.list).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('.dialog').exists()).toBe(false)
+    expect(wrapper.text()).toContain('No apps connected yet.')
+  })
+})

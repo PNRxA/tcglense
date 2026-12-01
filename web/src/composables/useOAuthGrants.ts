@@ -11,20 +11,24 @@ const OAUTH_GRANTS_QUERY_KEY = ['oauth-grants'] as const
 
 /** The signed-in user's approved apps (metadata only). */
 export function useOAuthGrantsQuery() {
-  return useAuthedQuery<OAuthGrantList>({
+  // Bound first, as the neighbours do: vue-query's deep option types reject the key in
+  // an inline literal through `useAuthedQuery`'s Omit<> signature.
+  const options = {
     queryKey: OAUTH_GRANTS_QUERY_KEY,
-    queryFn: (token) => listOAuthGrants(token),
+    queryFn: (token: string) => listOAuthGrants(token),
     // Grants change when the user approves an app (another page) or revokes one here
     // (invalidated below) — the API-key list's window.
     staleTime: 60_000,
-  })
+  }
+  return useAuthedQuery<OAuthGrantList>(options)
 }
 
 /** Revoke an app's grant by id; invalidates the list. */
 export function useRevokeOAuthGrantMutation() {
   const qc = useQueryClient()
-  return useAuthedMutation<void, number>({
-    mutationFn: (token, id) => revokeOAuthGrant(token, id),
+  const options = {
+    mutationFn: (token: string, id: number) => revokeOAuthGrant(token, id),
     onSettled: () => qc.invalidateQueries({ queryKey: OAUTH_GRANTS_QUERY_KEY }),
-  })
+  }
+  return useAuthedMutation<void, number>(options)
 }
