@@ -148,6 +148,70 @@ handlers `api/src/handlers/oauth/`, wire shapes in
   `?redirect_dropped=1` (`loginRedirectQuery`), which the login page explains instead of
   silently landing the user on `/`.
 
+## MCP server
+
+The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/api/mcp`
+(`MCP_ENABLED`, off by default; domain `api/src/mcp/`, wire shapes in
+[`api-contracts.md`](./api-contracts.md#mcp-server), rationale in
+[`tradeoffs.md`](./tradeoffs.md#mcp-server)).
+
+- **Off means absent.** Registered only when `Config::mcp_enabled` (the router's flag-gated
+  group, like the OAuth and mirror groups); off, `/api/mcp` is a 404. It is mounted with
+  `route_service` (not a REST endpoint), so it is not in OpenAPI and needs no
+  `INTENTIONALLY_UNDOCUMENTED` entry — the OpenAPI `info.description` mentions it in prose.
+- **Authentication runs before JSON-RPC, and a rejection is always a real 401 challenge.**
+  `mcp::auth::require_mcp_credential` sits in front of the `rmcp` service; a missing,
+  malformed, unknown, expired, revoked or wrong-audience credential is `401` with
+  `WWW-Authenticate: Bearer resource_metadata="{PUBLIC_SITE_URL}/.well-known/oauth-protected-resource/api/mcp", scope="read write"`
+  (plus `error="invalid_token"` when a bearer was presented) — hosted clients only start
+  OAuth on exactly that. Never answer an auth failure as a JSON-RPC error or a 200.
+- **Delegated credentials only.** Accepted: an OAuth access token whose grant is for the MCP
+  resource (`oauth::resolve_access_token` / `PreresolvedOAuthToken::authenticate` with
+  `OAuthAudience::Mcp`) and a `tcgl_` API key. A session JWT and an API-audience `tcgo_`
+  token are `401`. The middleware consumes the per-user limiter's stashed pre-resolution
+  (`PreresolvedApiKey` / `PreresolvedOAuthToken`) instead of a second lookup, and inserts an
+  `McpPrincipal { user, can_write, via }` that tools read from the request parts.
+- **Write scope lives in one seam.** `/api/mcp` is a single POST route, so scope cannot be
+  the extractor. `mcp/server.rs`'s dispatch refuses every write tool (`is_write_tool`) for a
+  read-only credential (a `read` key or `read` grant) **before** its arguments are read,
+  answering `isError: true` with a message that names the fix — nothing is written. A new
+  write tool must be added to `is_write_tool`.
+- **The user confirms every change.** The server `instructions` and the `add_cards` /
+  `remove_cards` descriptions require the assistant to show the exact cards (name, set,
+  collector number, quantity, foil, image link) and get explicit confirmation before each
+  write call (`server::INSTRUCTIONS`, `tools::adjust::CONFIRMATION`; a unit test pins both).
+  Never soften that wording.
+- **Tools call the in-process cores, never HTTP and never a copy.** `search_cards` = the
+  universal search's card leg (`handlers::catalog::search_cards`), `list_printings` = the
+  `/prints` core (`handlers::catalog::other_printings`), `get_holdings` = the twins'
+  batch-count cores (`owned_counts_map` / `wanted_counts_map`), `add_cards`/`remove_cards` =
+  `handlers::shared::adjust_card_holding` — signed **deltas**, saturating at zero, never an
+  absolute set (no tool may "set" a count). Validation happens before anything is written:
+  an out-of-range call is refused whole; an unknown card id is a per-item error and the other
+  items still apply.
+- **Errors.** A tool failure (validation, unknown card, a core's `AppError`) is a result with
+  `isError: true` and the message (an `AppError::Internal` is logged and reported
+  generically); JSON-RPC errors only for an unknown tool or arguments that do not
+  deserialise (`-32602`). No `unwrap`/`expect`/`panic!` on these paths.
+- **Caps.** `search_cards` 1–20 queries of 1–200 characters, `limit` 1–10;
+  `list_printings` at most 60 printings (`truncated`); `get_holdings` 1–100 ids;
+  `add_cards`/`remove_cards` 1–50 items, quantity 1–100 per item; a 256 KiB request body.
+- **Stateless JSON only.** `with_legacy_session_mode(false)` + `with_json_response(true)`:
+  no `Mcp-Session-Id`, one `application/json` body per request (the production origin sits
+  behind Cloudflare — no long-lived streams), notifications `202`, GET/DELETE `405`. Both
+  protocol eras are served (legacy `initialize` 2024-11-05…2025-11-25, stateless
+  2026-07-28 with per-request `_meta` + `server/discover`) — don't narrow
+  `supported_protocol_versions`.
+- **Host and Origin validation stay on**, derived from `PUBLIC_SITE_URL` at router build
+  (`mcp::allowed_hosts` / `allowed_origins`: the public host + loopback; the public origin +
+  any loopback origin; an absent `Origin` passes, a present untrusted one is `403`). So the
+  reverse proxy must forward the public `Host`, and `PUBLIC_SITE_URL` must be the host
+  clients use.
+- **Both limiters apply.** Layering (outermost → innermost) is `no_store` → per-user →
+  per-IP → MCP auth → `rmcp`, as in `private`: the per-user General bucket (300/min, shared
+  with the user's session, keys and REST tokens) and `IpRoute::Mcp` (600/min per IP, a
+  deliberately generous unauthenticated-flood backstop — hosted assistants share egress).
+
 ## Collection and wish list
 
 - Collection and wish list are **independent tables** that share the ts-rs DTOs in

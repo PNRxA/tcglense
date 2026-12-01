@@ -1128,6 +1128,33 @@ pub fn build_router(state: AppState) -> Router {
         app = app.merge(oauth_discovery).merge(oauth_endpoints);
     }
 
+    // The remote MCP server (`MCP_ENABLED`, off by default — `crate::mcp`): one route, the
+    // `rmcp` Streamable-HTTP service (stateless JSON; it answers GET/DELETE itself with 405).
+    // Layered like the `private` group — `no-store` outermost, then the per-user and per-IP
+    // limiters in `private`'s order (the per-user one resolves a delegated bearer and stashes
+    // it; `IpRoute::Mcp` is the unauthenticated-flood backstop) — and innermost the MCP auth
+    // middleware, so a missing/bad credential is a real 401 challenge before any JSON-RPC is
+    // parsed. `route_service`, not `.route(`: not a REST endpoint, so not in OpenAPI (see
+    // `openapi.rs`'s description).
+    if state.config.mcp_enabled {
+        let mcp = Router::new()
+            .route_service(crate::mcp::MCP_PATH, crate::mcp::service(&state))
+            .layer(from_fn_with_state(
+                state.clone(),
+                crate::mcp::auth::require_mcp_credential,
+            ))
+            .layer(from_fn_with_state(
+                state.clone(),
+                crate::ratelimit::rate_limit,
+            ))
+            .layer(from_fn_with_state(
+                state.clone(),
+                crate::ratelimit::user_rate_limit,
+            ))
+            .layer(map_response(no_store_layer));
+        app = app.merge(mcp);
+    }
+
     // Optional dataset mirror (see `Config::mirror_enabled` + `handlers::mirror`). When
     // enabled, this instance re-serves the raw provider datasets so other TCGLense
     // instances can pull them from here (offloading Scryfall / MTGJSON / TCGCSV and

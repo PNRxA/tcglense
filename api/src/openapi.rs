@@ -86,7 +86,12 @@ is, presented the same way (`Authorization: Bearer tcgo_...`): a grant of scope 
 acts as a read-only key and `read write` as a read-write key, and like any key it cannot \
 manage API keys or other session-only settings. A token issued for a different resource \
 is rejected. Discover the authorization server at \
-`{origin}/.well-known/oauth-authorization-server`.",
+`{origin}/.well-known/oauth-authorization-server`.\n\n\
+**MCP.** When the instance enables its remote MCP server, AI assistants can search the \
+catalog and (with the user's confirmation) add or remove collection and wish-list cards \
+through the Model Context Protocol endpoint `{origin}/api/mcp` (Streamable HTTP, \
+stateless). It is not a REST endpoint and is not described here; it accepts an API key or \
+an OAuth access token issued for the resource `{origin}/api/mcp`.",
         license(name = "See repository")
     ),
     paths(

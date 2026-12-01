@@ -73,6 +73,13 @@ pub(super) enum IpRoute {
     /// shared-egress reason; every credential they accept is 256-bit, so the quota caps
     /// cost, not guessing.
     OAuthToken,
+    /// The remote MCP endpoint (`/api/mcp`, `MCP_ENABLED`). Every real call is
+    /// authenticated and rides the per-user General bucket too; this is only the backstop
+    /// against unauthenticated floods (each one costs a bearer lookup before its 401).
+    /// Deliberately generous: hosted assistants (claude.ai, ChatGPT) reach the endpoint from a
+    /// small shared pool of egress addresses on behalf of *all* their users, so a per-IP number
+    /// sized for one person would throttle unrelated users together.
+    Mcp,
 }
 
 impl IpRoute {
@@ -92,6 +99,7 @@ impl IpRoute {
             | "/api/auth/cli/token" => return Some(Self::Token),
             "/api/oauth/register" => return Some(Self::OAuthRegister),
             "/api/oauth/token" | "/api/oauth/revoke" => return Some(Self::OAuthToken),
+            "/api/mcp" => return Some(Self::Mcp),
             _ => {}
         }
 
@@ -174,6 +182,9 @@ impl IpRoute {
             // ~120/min per IP: hourly refreshes for many users behind one egress, plus the
             // code exchanges of fresh connections.
             Self::OAuthToken => Quota::per_minute(nonzero!(120u32)),
+            // ~600/min per IP: a shared hosted-assistant egress carrying many users' tool
+            // calls (each user is also capped at 300/min by the per-user General bucket).
+            Self::Mcp => Quota::per_minute(nonzero!(600u32)),
         }
     }
 
@@ -191,6 +202,7 @@ impl IpRoute {
             Self::PlayJoin => "play_join",
             Self::OAuthRegister => "oauth_register",
             Self::OAuthToken => "oauth_token",
+            Self::Mcp => "mcp",
         }
     }
 }
@@ -209,6 +221,7 @@ pub struct RateLimiters {
     play_join: KeyedLimiter,
     oauth_register: KeyedLimiter,
     oauth_token: KeyedLimiter,
+    mcp: KeyedLimiter,
     clock: DefaultClock,
 }
 
@@ -228,6 +241,7 @@ impl Default for RateLimiters {
             play_join: RateLimiter::keyed(IpRoute::PlayJoin.quota()),
             oauth_register: RateLimiter::keyed(IpRoute::OAuthRegister.quota()),
             oauth_token: RateLimiter::keyed(IpRoute::OAuthToken.quota()),
+            mcp: RateLimiter::keyed(IpRoute::Mcp.quota()),
             clock: DefaultClock::default(),
         }
     }
@@ -246,6 +260,7 @@ impl RateLimiters {
             IpRoute::PlayJoin => &self.play_join,
             IpRoute::OAuthRegister => &self.oauth_register,
             IpRoute::OAuthToken => &self.oauth_token,
+            IpRoute::Mcp => &self.mcp,
         }
     }
 
@@ -274,6 +289,7 @@ impl RateLimiters {
         self.play_join.retain_recent();
         self.oauth_register.retain_recent();
         self.oauth_token.retain_recent();
+        self.mcp.retain_recent();
     }
 }
 
@@ -412,6 +428,10 @@ mod tests {
         assert_eq!(IpRoute::from_path("/api/oauth/authorize"), None);
         assert_eq!(IpRoute::from_path("/api/oauth/authorize/preview"), None);
         assert_eq!(IpRoute::from_path("/api/auth/oauth-grants"), None);
+
+        // The MCP endpoint has its own generous backstop class; only the exact path.
+        assert_eq!(IpRoute::from_path("/api/mcp"), Some(IpRoute::Mcp));
+        assert_eq!(IpRoute::from_path("/api/mcp/x"), None);
 
         // Session ops we deliberately don't per-IP limit fall through to `None`.
         assert_eq!(IpRoute::from_path("/api/auth/refresh"), None);

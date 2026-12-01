@@ -506,6 +506,86 @@ resource its grant was approved for; at the other it is the same `401` as an unk
   unknown, expired or revoked token is `401`.
 - **MCP resource (`"mcp"`).** Accepted only by the MCP endpoint; `401` on every REST route.
 
+## MCP server
+
+`POST /api/mcp` — a [Model Context Protocol](https://modelcontextprotocol.io) server over
+Streamable HTTP, on only when `MCP_ENABLED` (otherwise `404`). Domain: `api/src/mcp/`; the
+protocol layer is the official `rmcp` SDK. Not part of the OpenAPI document.
+
+**Credentials.** `Authorization: Bearer` with either an OAuth access token issued for the
+resource `{PUBLIC_SITE_URL}/api/mcp` (`tcgo_…`, obtained by the client through the
+[authorization server](#oauth-authorization-server)) or an API key (`tcgl_…`). A session
+JWT, a token issued for the REST API resource, or a missing / unknown / expired / revoked
+credential is answered before any JSON-RPC with:
+
+```http
+HTTP/1.1 401 Unauthorized
+WWW-Authenticate: Bearer resource_metadata="{PUBLIC_SITE_URL}/.well-known/oauth-protected-resource/api/mcp", scope="read write"
+Cache-Control: no-store
+Content-Type: application/json
+
+{"error":"authentication required: …"}
+```
+
+(`, error="invalid_token"` is appended when a credential was presented but rejected.) A
+`read` key / `read` grant may call the read tools; the write tools answer it with
+`isError: true` ("this connection is read-only …") and write nothing.
+
+**Transport.**
+
+- Stateless: no `Mcp-Session-Id` is issued or read. `POST` only; `GET`/`DELETE` are `405`.
+- Every request is answered with one `application/json` body (no SSE). A notification
+  (e.g. `notifications/initialized`) is `202` with no body.
+- Both protocol eras: the legacy handshake (`initialize` with `2024-11-05`, `2025-03-26`,
+  `2025-06-18` or `2025-11-25`, then `tools/list`, `tools/call`, `ping`), and the stateless
+  `2026-07-28` revision (`server/discover`; every request carries
+  `_meta["io.modelcontextprotocol/protocolVersion" | "/clientInfo" | "/clientCapabilities"]`
+  and the `MCP-Protocol-Version`, `Mcp-Method` and — for `tools/call` — `Mcp-Name` headers;
+  results carry `resultType: "complete"`). The client must send
+  `Accept: application/json, text/event-stream` and `Content-Type: application/json` (`406` /
+  `415` otherwise).
+- `Host` must be the host of `PUBLIC_SITE_URL` (any port) or a loopback name, else `403`. A
+  present `Origin` must be `PUBLIC_SITE_URL`'s origin or a loopback origin (any port), else
+  `403`; no `Origin` passes. Request body ≤ 256 KiB (`413`).
+- Rate limits: the user's per-user General bucket (300/min, shared with their session, keys
+  and REST tokens) and a per-IP class (600/min). A limited request is `429` with
+  `Retry-After`. Every response is `Cache-Control: no-store`.
+
+**Server.** `serverInfo.name` `"tcglense"`, capability `tools`, and `instructions` telling the
+assistant to search once for every name, show the user the exact cards (name, set, collector
+number, quantity, foil, image link) and get explicit confirmation before every change, treat
+quantities as deltas, and report the resulting counts.
+
+**Tools.** Every tool takes an optional `game` (default `"mtg"`). A result carries the output
+below as `structuredContent` and the same JSON as one text block. A validation failure (a
+cap exceeded, an unknown game, an empty query) or a core error is a result with
+`isError: true` and a message; arguments that do not deserialise, or an unknown tool, are a
+JSON-RPC `-32602`.
+
+`CardSummary` (every tool's card shape):
+
+```json
+{ "id": "…external card id…", "name": "Sol Ring", "set_code": "cmr", "set_name": "Commander Legends",
+  "collector_number": "472", "rarity": "uncommon", "usd": "1.25", "usd_foil": null,
+  "image_url": "{PUBLIC_SITE_URL}/api/games/mtg/cards/{id}/image?size=normal",
+  "url": "{PUBLIC_SITE_URL}/cards/mtg/cards/{id}" }
+```
+
+`image_url` is `null` when the card has no image. `usd`/`usd_foil` are decimal strings or
+`null`.
+
+| Tool | Annotations | Input | Output |
+|------|-------------|-------|--------|
+| `search_cards` | read-only | `queries: string[]` (1–20, each trimmed 1–200 chars), `limit?: 1–10` (default 5) | `{ results: [{ query, cards: CardSummary[], error? }] }` — per query, up to `limit` distinct names, each as one representative printing (a set code / collector number in the query picks that set's printing): the universal search's card leg |
+| `list_printings` | read-only | `card_id` | `{ printings: CardSummary[], truncated }` — the requested printing first, then its other printings newest first; at most 60 |
+| `get_holdings` | read-only | `card_ids: string[]` (1–100) | `{ holdings: [{ card_id, collection: { quantity, foil_quantity }, wishlist: { quantity, foil_quantity } }] }` — deduplicated, in input order; unheld or unknown ids read as zeros |
+| `add_cards` | not read-only, not destructive, not idempotent | `list?: "collection" \| "wishlist"` (default collection), `items: [{ card_id, quantity?: 1–100 (default 1), foil?: bool }]` (1–50) | `{ list, items: [{ card_id, card: CardSummary \| null, quantity, foil_quantity, error? }] }` — the **resulting** absolute counts; an unknown `card_id` is that item's `error` (counts `null`) and the others still apply |
+| `remove_cards` | not read-only, destructive, not idempotent | same as `add_cards` | same; a count saturates at zero and a card with both counts zero leaves the list |
+
+All `openWorldHint: false`. Quantities are deltas applied through the holdings `adjust`
+core (atomic, saturating, both-zero deletes the row, analytics caches bumped). An input over
+a cap rejects the whole call and writes nothing.
+
 ## Card catalog API contract
 
 Public (no auth), game-agnostic reads under `/api/games`. `{game}` is a slug like

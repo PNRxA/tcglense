@@ -1,0 +1,922 @@
+//! HTTP-level tests for the remote MCP server (`/api/mcp`, `MCP_ENABLED`), driving the real
+//! router: authentication (delegated credentials only, the RFC 9728 `401` challenge, OAuth
+//! audience separation, revocation, the flags), both protocol eras (the legacy `initialize`
+//! handshake and the stateless 2026-07-28 revision), `Host` / `Origin` validation, every tool
+//! against the seeded dummy catalog, the write-scope seam, the input caps, and both rate
+//! limiters.
+
+use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter};
+
+use super::harness::*;
+use super::oauth::{
+    PW, REDIRECT, VERIFIER, access_of, approve, connected, form, form_post, new_client, params,
+    with,
+};
+use crate::entities::{card, collection_item, prelude::CollectionItem};
+
+const MCP: &str = "/api/mcp";
+const HOST: &str = "sitemap.test";
+const CHALLENGE: &str = "Bearer resource_metadata=\"https://sitemap.test/.well-known/oauth-protected-resource/api/mcp\", scope=\"read write\"";
+const LEGACY: &str = "2025-06-18";
+const MODERN: &str = "2026-07-28";
+const API_RESOURCE: &str = "https://sitemap.test/api";
+const WHITE_SENTINEL: &str = "dummy-dmb-0001";
+const BLUE_DRAKE: &str = "dummy-dmb-0002";
+const RELIC_DMB: &str = "dummy-dmb-0080";
+const RELIC_DMU: &str = "dummy-dmu-0013";
+
+// ---------- helpers ----------
+
+/// An MCP POST as a client sends it: JSON body, the two-type `Accept`, the public `Host`,
+/// an optional bearer, and any extra headers.
+fn mcp_request(token: Option<&str>, body: &Value, extra: &[(&str, &str)]) -> Request<Body> {
+    let mut builder = Request::builder()
+        .method("POST")
+        .uri(MCP)
+        .header("host", HOST)
+        .header(CONTENT_TYPE, "application/json")
+        .header("accept", "application/json, text/event-stream");
+    if let Some(token) = token {
+        builder = builder.header(AUTHORIZATION, format!("Bearer {token}"));
+    }
+    for (name, value) in extra {
+        builder = builder.header(*name, *value);
+    }
+    builder.body(Body::from(body.to_string())).unwrap()
+}
+
+/// A legacy-era request (after `initialize`, a client sends `MCP-Protocol-Version`).
+fn legacy(token: &str, method: &str, params: Value) -> Request<Body> {
+    mcp_request(
+        Some(token),
+        &json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }),
+        &[("mcp-protocol-version", LEGACY)],
+    )
+}
+
+/// The request `_meta` every 2026-07-28 request carries.
+fn modern_meta() -> Value {
+    json!({
+        "io.modelcontextprotocol/protocolVersion": MODERN,
+        "io.modelcontextprotocol/clientInfo": { "name": "test-client", "version": "1.0.0" },
+        "io.modelcontextprotocol/clientCapabilities": {}
+    })
+}
+
+/// A 2026-07-28 request: per-request `_meta` plus the matching standard headers.
+fn modern(token: &str, method: &str, mut params: Value, name: Option<&str>) -> Request<Body> {
+    params["_meta"] = modern_meta();
+    let mut headers = vec![("mcp-protocol-version", MODERN), ("mcp-method", method)];
+    if let Some(name) = name {
+        headers.push(("mcp-name", name));
+    }
+    mcp_request(
+        Some(token),
+        &json!({ "jsonrpc": "2.0", "id": 7, "method": method, "params": params }),
+        &headers,
+    )
+}
+
+/// Call a tool (legacy era) and return the JSON-RPC `result`.
+async fn call(app: &TestApp, token: &str, tool: &str, arguments: Value) -> Value {
+    let (status, _, body) = send(
+        app,
+        legacy(
+            token,
+            "tools/call",
+            json!({ "name": tool, "arguments": arguments }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{tool}: {body:?}");
+    assert!(body.get("error").is_none(), "{tool}: {body:?}");
+    body["result"].clone()
+}
+
+/// A successful tool result's structured content (asserting the text block mirrors it).
+fn structured(result: &Value) -> Value {
+    assert_eq!(result["isError"], json!(false), "{result:?}");
+    let structured = result["structuredContent"].clone();
+    let text = result["content"][0]["text"].as_str().expect("text block");
+    assert_eq!(serde_json::from_str::<Value>(text).unwrap(), structured);
+    structured
+}
+
+/// A failed tool result's message.
+fn tool_error(result: &Value) -> String {
+    assert_eq!(result["isError"], json!(true), "{result:?}");
+    result["content"][0]["text"]
+        .as_str()
+        .expect("message")
+        .to_string()
+}
+
+async fn mcp_app() -> TestApp {
+    let app = test_app_with_mcp().await;
+    crate::catalog::seed_all(&app.state.db).await;
+    app
+}
+
+/// Sign up and mint an API key of `scope`: `(session, key)`.
+async fn user_with_key(app: &TestApp, email: &str, scope: &str) -> (String, String) {
+    let (session, _) = register(app, email, PW).await;
+    let key = api_key(app, &session, scope).await;
+    (session, key)
+}
+
+async fn api_key(app: &TestApp, session: &str, scope: &str) -> String {
+    let (status, _, body) = send(
+        app,
+        json_with_bearer(
+            "POST",
+            "/api/auth/api-keys",
+            session,
+            json!({ "name": "mcp", "scope": scope }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body:?}");
+    body["key"].as_str().expect("key").to_string()
+}
+
+/// Approve a grant of `scope` for `resource` as `session` and exchange it:
+/// `(client_id, access_token)`.
+async fn token_for(app: &TestApp, session: &str, scope: &str, resource: &str) -> (String, String) {
+    let client_id = new_client(app, REDIRECT).await;
+    let request = with(
+        with(params(&client_id), "scope", json!(scope)),
+        "resource",
+        json!(resource),
+    );
+    let code = approve(app, session, request).await;
+    let (status, _, tokens) = send(
+        app,
+        form_post(
+            "/api/oauth/token",
+            &form(&[
+                ("grant_type", "authorization_code"),
+                ("client_id", &client_id),
+                ("code", &code),
+                ("redirect_uri", REDIRECT),
+                ("code_verifier", VERIFIER),
+                ("resource", resource),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{tokens:?}");
+    (client_id, access_of(&tokens))
+}
+
+async fn holdings(app: &TestApp, token: &str, ids: &[&str]) -> Value {
+    let result = call(app, token, "get_holdings", json!({ "card_ids": ids })).await;
+    structured(&result)["holdings"].clone()
+}
+
+async fn status_of(app: &TestApp, request: Request<Body>) -> StatusCode {
+    send(app, request).await.0
+}
+
+fn www_authenticate(headers: &HeaderMap) -> &str {
+    headers
+        .get("www-authenticate")
+        .and_then(|v| v.to_str().ok())
+        .expect("WWW-Authenticate")
+}
+
+// ---------- authentication ----------
+
+#[tokio::test]
+async fn no_credential_is_a_401_carrying_the_resource_metadata_challenge() {
+    let app = mcp_app().await;
+    let (status, headers, body) = send(
+        &app,
+        mcp_request(
+            None,
+            &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+            &[],
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(www_authenticate(&headers), CHALLENGE);
+    assert!(body["error"].is_string(), "{body:?}");
+    assert_eq!(cache_control(&headers), Some("no-store"));
+
+    // A non-bearer scheme is the same: no token was presented.
+    let (status, headers, _) = send(
+        &app,
+        mcp_request(None, &json!({}), &[("authorization", "Basic dXNlcjpwdw==")]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(www_authenticate(&headers), CHALLENGE);
+}
+
+#[tokio::test]
+async fn a_rejected_credential_is_a_401_with_invalid_token() {
+    let app = mcp_app().await;
+    let (session, _) = register(&app, "mcp-jwt@example.com", PW).await;
+    let invalid = format!("{CHALLENGE}, error=\"invalid_token\"");
+    for token in [
+        "garbage".to_string(),
+        format!("tcgo_{}", "0".repeat(64)),
+        format!("tcgl_{}", "0".repeat(64)),
+        // A session JWT is a real credential, but not one this endpoint takes.
+        session,
+    ] {
+        let (status, headers, _) = send(&app, legacy(&token, "tools/list", json!({}))).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{token}");
+        assert_eq!(www_authenticate(&headers), invalid, "{token}");
+    }
+}
+
+#[tokio::test]
+async fn an_api_key_and_an_mcp_token_work_but_an_api_audience_token_does_not() {
+    let app = mcp_app().await;
+    let (session, key) = user_with_key(&app, "mcp-auth@example.com", "read_write").await;
+    assert_eq!(
+        status_of(&app, legacy(&key, "tools/list", json!({}))).await,
+        StatusCode::OK
+    );
+
+    // A token for the MCP resource, through the real authorize → token flow.
+    let (_, _, tokens) = connected(&app, "mcp-oauth@example.com").await;
+    let mcp_token = access_of(&tokens);
+    assert_eq!(
+        status_of(&app, legacy(&mcp_token, "tools/list", json!({}))).await,
+        StatusCode::OK
+    );
+
+    // A token approved for the REST API resource is refused here (audience separation)…
+    let (_, api_token) = token_for(&app, &session, "read write", API_RESOURCE).await;
+    let (status, headers, _) = send(&app, legacy(&api_token, "tools/list", json!({}))).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(www_authenticate(&headers).contains("error=\"invalid_token\""));
+    // …while the MCP token is refused on REST.
+    assert_eq!(
+        status_of(&app, get_with_bearer("/api/collection/mtg", &mcp_token)).await,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn a_revoked_grants_token_is_refused() {
+    let app = mcp_app().await;
+    let (_, client_id, tokens) = connected(&app, "mcp-revoke@example.com").await;
+    let token = access_of(&tokens);
+    assert_eq!(
+        status_of(&app, legacy(&token, "tools/list", json!({}))).await,
+        StatusCode::OK
+    );
+    let (status, _, _) = send(
+        &app,
+        form_post(
+            "/api/oauth/revoke",
+            &form(&[("token", &token), ("client_id", &client_id)]),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        status_of(&app, legacy(&token, "tools/list", json!({}))).await,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn without_mcp_enabled_the_endpoint_does_not_exist() {
+    for (oauth, mcp) in [(true, false), (false, false)] {
+        let app = test_app_with_oauth_flags(oauth, mcp).await;
+        let (_, key) = user_with_key(&app, "mcp-off@example.com", "read_write").await;
+        assert_eq!(
+            status_of(&app, legacy(&key, "tools/list", json!({}))).await,
+            StatusCode::NOT_FOUND,
+            "OAUTH_ENABLED={oauth}"
+        );
+    }
+}
+
+// ---------- protocol: the legacy (initialize) era ----------
+
+#[tokio::test]
+async fn the_legacy_handshake_is_served_statelessly_as_json() {
+    let app = mcp_app().await;
+    let (_, key) = user_with_key(&app, "mcp-legacy@example.com", "read_write").await;
+
+    for version in ["2025-06-18", "2025-11-25"] {
+        let (status, headers, body) = send(
+            &app,
+            mcp_request(
+                Some(&key),
+                &json!({
+                    "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                    "params": {
+                        "protocolVersion": version,
+                        "capabilities": {},
+                        "clientInfo": { "name": "test-client", "version": "1.0.0" }
+                    }
+                }),
+                &[],
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body:?}");
+        assert!(headers.get("mcp-session-id").is_none(), "stateless");
+        assert_eq!(content_type(&headers), Some("application/json"));
+        let result = &body["result"];
+        assert_eq!(result["protocolVersion"], version);
+        assert_eq!(result["serverInfo"]["name"], "tcglense");
+        assert!(result["capabilities"]["tools"].is_object(), "{result:?}");
+        assert!(
+            result["instructions"]
+                .as_str()
+                .is_some_and(|i| i.contains("explicit confirmation")),
+            "{result:?}"
+        );
+    }
+
+    // The initialized notification is accepted with no body.
+    let (status, headers, _) = send(
+        &app,
+        mcp_request(
+            Some(&key),
+            &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+            &[("mcp-protocol-version", LEGACY)],
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert!(headers.get("mcp-session-id").is_none());
+
+    // ping
+    let (status, _, body) = send(&app, legacy(&key, "ping", json!({}))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body["result"].is_object(), "{body:?}");
+
+    // GET (the legacy server→client stream) and DELETE (session end) do not exist.
+    for method in ["GET", "DELETE"] {
+        let request = Request::builder()
+            .method(method)
+            .uri(MCP)
+            .header("host", HOST)
+            .header("accept", "text/event-stream")
+            .header(AUTHORIZATION, format!("Bearer {key}"))
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            status_of(&app, request).await,
+            StatusCode::METHOD_NOT_ALLOWED,
+            "{method}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn tools_list_names_exactly_the_five_tools_with_schemas_and_annotations() {
+    let app = mcp_app().await;
+    let (_, key) = user_with_key(&app, "mcp-list@example.com", "read").await;
+    let (status, headers, body) = send(&app, legacy(&key, "tools/list", json!({}))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(headers.get("mcp-session-id").is_none());
+    let tools = body["result"]["tools"].as_array().expect("tools");
+    let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(
+        names,
+        [
+            "search_cards",
+            "list_printings",
+            "get_holdings",
+            "add_cards",
+            "remove_cards"
+        ]
+    );
+    for tool in tools {
+        let name = tool["name"].as_str().unwrap();
+        assert!(tool["title"].is_string(), "{name}");
+        assert!(tool["description"].is_string(), "{name}");
+        assert_eq!(tool["inputSchema"]["type"], "object", "{name}");
+        assert!(
+            tool["inputSchema"]["properties"]["game"].is_object(),
+            "{name}"
+        );
+        let annotations = &tool["annotations"];
+        assert_eq!(annotations["openWorldHint"], false, "{name}");
+        let writes = name.ends_with("_cards") && name != "search_cards";
+        assert_eq!(annotations["readOnlyHint"], !writes, "{name}");
+        if writes {
+            assert_eq!(annotations["idempotentHint"], false, "{name}");
+            assert_eq!(
+                annotations["destructiveHint"],
+                name == "remove_cards",
+                "{name}"
+            );
+            assert!(
+                tool["description"]
+                    .as_str()
+                    .unwrap()
+                    .contains("explicit confirmation"),
+                "{name}"
+            );
+        }
+    }
+    let search = &tools[0]["inputSchema"]["properties"];
+    assert_eq!(search["queries"]["maxItems"], 20);
+    assert_eq!(search["queries"]["items"]["maxLength"], 200);
+    assert_eq!(search["limit"]["maximum"], 10);
+    let add = &tools[3]["inputSchema"];
+    assert_eq!(add["properties"]["items"]["maxItems"], 50);
+    assert_eq!(add["required"], json!(["items"]));
+}
+
+// ---------- protocol: the modern (2026-07-28, stateless) era ----------
+
+#[tokio::test]
+async fn the_2026_07_28_era_discovers_lists_and_calls_statelessly() {
+    let app = mcp_app().await;
+    let (_, key) = user_with_key(&app, "mcp-modern@example.com", "read_write").await;
+
+    let (status, headers, body) =
+        send(&app, modern(&key, "server/discover", json!({}), None)).await;
+    assert_eq!(status, StatusCode::OK, "{body:?}");
+    assert_eq!(content_type(&headers), Some("application/json"));
+    assert!(headers.get("mcp-session-id").is_none());
+    let result = &body["result"];
+    assert_eq!(result["resultType"], "complete");
+    let versions = result["supportedVersions"].as_array().expect("versions");
+    for version in ["2025-03-26", "2025-06-18", "2025-11-25", MODERN] {
+        assert!(
+            versions.contains(&json!(version)),
+            "{version}: {versions:?}"
+        );
+    }
+    assert!(result["capabilities"]["tools"].is_object());
+    assert!(result["instructions"].is_string());
+
+    let (status, _, body) = send(&app, modern(&key, "tools/list", json!({}), None)).await;
+    assert_eq!(status, StatusCode::OK, "{body:?}");
+    assert_eq!(body["result"]["resultType"], "complete");
+    assert_eq!(body["result"]["tools"].as_array().unwrap().len(), 5);
+
+    let (status, _, body) = send(
+        &app,
+        modern(
+            &key,
+            "tools/call",
+            json!({ "name": "search_cards", "arguments": { "queries": ["white sentinel dmb 1"] } }),
+            Some("search_cards"),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body:?}");
+    let result = &body["result"];
+    assert_eq!(result["resultType"], "complete");
+    assert_eq!(
+        structured(result)["results"][0]["cards"][0]["id"],
+        WHITE_SENTINEL
+    );
+}
+
+// ---------- Host / Origin validation ----------
+
+#[tokio::test]
+async fn foreign_origins_and_hosts_are_refused() {
+    let app = mcp_app().await;
+    let (_, key) = user_with_key(&app, "mcp-origin@example.com", "read").await;
+    let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
+
+    // A present, untrusted Origin is a 403.
+    let request = mcp_request(Some(&key), &list, &[("origin", "https://evil.example")]);
+    assert_eq!(status_of(&app, request).await, StatusCode::FORBIDDEN);
+
+    // No Origin, the site's own origin and a loopback origin (the MCP Inspector) pass.
+    for origin in [
+        None,
+        Some("https://sitemap.test"),
+        Some("http://localhost:6274"),
+    ] {
+        let extra: Vec<(&str, &str)> = origin.map(|o| ("origin", o)).into_iter().collect();
+        let request = mcp_request(Some(&key), &list, &extra);
+        assert_eq!(status_of(&app, request).await, StatusCode::OK, "{origin:?}");
+    }
+
+    // DNS-rebinding protection: a foreign Host is refused; the public host and loopback pass.
+    for (host, expected) in [
+        ("evil.example", StatusCode::FORBIDDEN),
+        ("sitemap.test", StatusCode::OK),
+        ("127.0.0.1:8080", StatusCode::OK),
+    ] {
+        let mut request = mcp_request(Some(&key), &list, &[]);
+        request.headers_mut().insert("host", host.parse().unwrap());
+        assert_eq!(status_of(&app, request).await, expected, "{host}");
+    }
+}
+
+// ---------- tools ----------
+
+#[tokio::test]
+async fn search_cards_resolves_several_queries_with_absolute_links() {
+    let app = mcp_app().await;
+    // Give one card an image so its `image_url` is populated (the dummy seed has none).
+    card::Entity::update_many()
+        .col_expr(
+            card::Column::ImageNormal,
+            sea_orm::sea_query::Expr::value("https://img.example/x.jpg"),
+        )
+        .filter(card::Column::ExternalId.eq(WHITE_SENTINEL))
+        .exec(&app.state.db)
+        .await
+        .unwrap();
+    let (_, key) = user_with_key(&app, "mcp-search@example.com", "read").await;
+
+    let result = call(
+        &app,
+        &key,
+        "search_cards",
+        json!({ "queries": [
+            "  white sentinel dmb 1 ",
+            "reprinted relic dmb",
+            "zzzz no such card",
+            "white sentinel",
+        ] }),
+    )
+    .await;
+    let results = structured(&result)["results"].clone();
+    assert_eq!(results.as_array().unwrap().len(), 4);
+
+    // A set code and collector number in the query pick the exact printing.
+    assert_eq!(results[0]["query"], "white sentinel dmb 1");
+    let sentinel = &results[0]["cards"][0];
+    assert_eq!(sentinel["id"], WHITE_SENTINEL);
+    assert_eq!(sentinel["name"], "Dummy White Sentinel");
+    assert_eq!(sentinel["set_code"], "dmb");
+    assert_eq!(sentinel["set_name"], "Dummy Base Set");
+    assert_eq!(sentinel["collector_number"], "1");
+    assert_eq!(
+        sentinel["image_url"],
+        "https://sitemap.test/api/games/mtg/cards/dummy-dmb-0001/image?size=normal"
+    );
+    assert_eq!(
+        sentinel["url"],
+        "https://sitemap.test/cards/mtg/cards/dummy-dmb-0001"
+    );
+    for key in ["rarity", "usd", "usd_foil"] {
+        assert!(sentinel.get(key).is_some(), "{key}");
+    }
+
+    // A set word picks the printing.
+    assert_eq!(results[1]["cards"][0]["id"], RELIC_DMB);
+    assert!(results[1]["cards"][0]["image_url"].is_null());
+    assert_eq!(results[2]["cards"], json!([]));
+    // A bare name is one distinct card (one representative printing), not every printing
+    // (the seed prints "Dummy White Sentinel" several times; its token is another name).
+    let sentinels = results[3]["cards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["name"] == "Dummy White Sentinel")
+        .count();
+    assert_eq!(sentinels, 1);
+
+    // An unknown game is a tool error, not a protocol error.
+    let result = call(
+        &app,
+        &key,
+        "search_cards",
+        json!({ "queries": ["x"], "game": "pokemon" }),
+    )
+    .await;
+    assert!(tool_error(&result).contains("unknown game"));
+}
+
+#[tokio::test]
+async fn list_printings_lists_the_card_then_its_other_printings() {
+    let app = mcp_app().await;
+    let (_, key) = user_with_key(&app, "mcp-prints@example.com", "read").await;
+    let result = call(
+        &app,
+        &key,
+        "list_printings",
+        json!({ "card_id": RELIC_DMU }),
+    )
+    .await;
+    let out = structured(&result);
+    let ids: Vec<&str> = out["printings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, [RELIC_DMU, RELIC_DMB]);
+    assert_eq!(out["truncated"], false);
+
+    let result = call(&app, &key, "list_printings", json!({ "card_id": "nope" })).await;
+    assert!(tool_error(&result).contains("not found"));
+}
+
+#[tokio::test]
+async fn add_remove_and_get_holdings_move_the_right_list_and_bucket() {
+    let app = mcp_app().await;
+    let (_, key) = user_with_key(&app, "mcp-adjust@example.com", "read_write").await;
+
+    // Two regular copies of one card and a foil of another, to the collection (default).
+    let result = call(
+        &app,
+        &key,
+        "add_cards",
+        json!({ "items": [
+            { "card_id": WHITE_SENTINEL, "quantity": 2 },
+            { "card_id": BLUE_DRAKE, "foil": true },
+        ] }),
+    )
+    .await;
+    let out = structured(&result);
+    assert_eq!(out["list"], "collection");
+    assert_eq!(out["items"][0]["quantity"], 2);
+    assert_eq!(out["items"][0]["foil_quantity"], 0);
+    assert_eq!(out["items"][0]["card"]["name"], "Dummy White Sentinel");
+    assert_eq!(out["items"][1]["quantity"], 0);
+    assert_eq!(out["items"][1]["foil_quantity"], 1);
+
+    // Adding again accumulates (a delta, not a set).
+    let result = call(
+        &app,
+        &key,
+        "add_cards",
+        json!({ "items": [{ "card_id": WHITE_SENTINEL, "quantity": 3 }] }),
+    )
+    .await;
+    assert_eq!(structured(&result)["items"][0]["quantity"], 5);
+
+    // The wish list is a separate list.
+    let result = call(
+        &app,
+        &key,
+        "add_cards",
+        json!({ "list": "wishlist", "items": [{ "card_id": WHITE_SENTINEL, "quantity": 4, "foil": true }] }),
+    )
+    .await;
+    assert_eq!(structured(&result)["list"], "wishlist");
+
+    let held = holdings(&app, &key, &[WHITE_SENTINEL, BLUE_DRAKE, "dummy-dmb-0003"]).await;
+    assert_eq!(
+        held,
+        json!([
+            { "card_id": WHITE_SENTINEL,
+              "collection": { "quantity": 5, "foil_quantity": 0 },
+              "wishlist": { "quantity": 0, "foil_quantity": 4 } },
+            { "card_id": BLUE_DRAKE,
+              "collection": { "quantity": 0, "foil_quantity": 1 },
+              "wishlist": { "quantity": 0, "foil_quantity": 0 } },
+            { "card_id": "dummy-dmb-0003",
+              "collection": { "quantity": 0, "foil_quantity": 0 },
+              "wishlist": { "quantity": 0, "foil_quantity": 0 } },
+        ])
+    );
+
+    // Removal saturates at zero, and a card with nothing left leaves the list.
+    let result = call(
+        &app,
+        &key,
+        "remove_cards",
+        json!({ "items": [
+            { "card_id": WHITE_SENTINEL, "quantity": 100 },
+            { "card_id": BLUE_DRAKE, "foil": true },
+        ] }),
+    )
+    .await;
+    let out = structured(&result);
+    for item in out["items"].as_array().unwrap() {
+        assert_eq!(item["quantity"], 0, "{item:?}");
+        assert_eq!(item["foil_quantity"], 0, "{item:?}");
+    }
+    let rows = CollectionItem::find()
+        .filter(collection_item::Column::Game.eq("mtg"))
+        .count(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0, "both rows deleted");
+    // The wish list was untouched by a collection removal.
+    let held = holdings(&app, &key, &[WHITE_SENTINEL]).await;
+    assert_eq!(held[0]["wishlist"]["foil_quantity"], 4);
+}
+
+#[tokio::test]
+async fn one_unknown_card_is_a_per_item_error_and_the_rest_apply() {
+    let app = mcp_app().await;
+    let (_, key) = user_with_key(&app, "mcp-unknown@example.com", "read_write").await;
+    let result = call(
+        &app,
+        &key,
+        "add_cards",
+        json!({ "items": [
+            { "card_id": "dummy-nope-9999" },
+            { "card_id": WHITE_SENTINEL },
+        ] }),
+    )
+    .await;
+    let out = structured(&result);
+    let bad = &out["items"][0];
+    assert!(bad["card"].is_null());
+    assert!(bad["quantity"].is_null());
+    assert!(bad["error"].as_str().unwrap().contains("unknown card_id"));
+    assert_eq!(out["items"][1]["quantity"], 1);
+    assert!(out["items"][1].get("error").is_none());
+}
+
+#[tokio::test]
+async fn read_only_credentials_can_read_but_never_write() {
+    let app = mcp_app().await;
+    let (session, key) = user_with_key(&app, "mcp-ro@example.com", "read").await;
+    let (_, token) = token_for(&app, &session, "read", "https://sitemap.test/api/mcp").await;
+
+    for (credential, hint) in [(&key, "read_write API key"), (&token, "reconnect")] {
+        let result = call(
+            &app,
+            credential,
+            "search_cards",
+            json!({ "queries": ["sentinel"] }),
+        )
+        .await;
+        structured(&result);
+        for tool in ["add_cards", "remove_cards"] {
+            let result = call(
+                &app,
+                credential,
+                tool,
+                json!({ "items": [{ "card_id": WHITE_SENTINEL }] }),
+            )
+            .await;
+            let message = tool_error(&result);
+            assert!(message.contains("read-only"), "{message}");
+            assert!(message.contains(hint), "{message}");
+        }
+    }
+    let held = holdings(&app, &key, &[WHITE_SENTINEL]).await;
+    assert_eq!(held[0]["collection"]["quantity"], 0);
+    assert_eq!(
+        CollectionItem::find().count(&app.state.db).await.unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn input_caps_are_enforced_and_nothing_is_written() {
+    let app = mcp_app().await;
+    let (_, key) = user_with_key(&app, "mcp-caps@example.com", "read_write").await;
+
+    let queries: Vec<String> = (0..21).map(|i| format!("q{i}")).collect();
+    let result = call(&app, &key, "search_cards", json!({ "queries": queries })).await;
+    assert!(tool_error(&result).contains("between 1 and 20"));
+    let result = call(
+        &app,
+        &key,
+        "search_cards",
+        json!({ "queries": ["a".repeat(201)] }),
+    )
+    .await;
+    assert!(tool_error(&result).contains("200 characters"));
+    let result = call(
+        &app,
+        &key,
+        "search_cards",
+        json!({ "queries": ["x"], "limit": 11 }),
+    )
+    .await;
+    assert!(tool_error(&result).contains("limit"));
+
+    let items: Vec<Value> = (0..51)
+        .map(|_| json!({ "card_id": WHITE_SENTINEL }))
+        .collect();
+    let result = call(&app, &key, "add_cards", json!({ "items": items })).await;
+    assert!(tool_error(&result).contains("between 1 and 50"));
+    let result = call(
+        &app,
+        &key,
+        "add_cards",
+        json!({ "items": [
+            { "card_id": BLUE_DRAKE },
+            { "card_id": WHITE_SENTINEL, "quantity": 101 },
+        ] }),
+    )
+    .await;
+    assert!(tool_error(&result).contains("quantity"));
+    let ids: Vec<String> = (0..101).map(|i| format!("id{i}")).collect();
+    let result = call(&app, &key, "get_holdings", json!({ "card_ids": ids })).await;
+    assert!(tool_error(&result).contains("between 1 and 100"));
+    assert_eq!(
+        CollectionItem::find().count(&app.state.db).await.unwrap(),
+        0,
+        "a rejected call writes nothing, not even its valid items"
+    );
+
+    // Arguments of the wrong shape are a protocol-level invalid-params error.
+    let (status, _, body) = send(
+        &app,
+        legacy(
+            &key,
+            "tools/call",
+            json!({ "name": "add_cards", "arguments": { "items": "lots" } }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["error"]["code"], -32602, "{body:?}");
+}
+
+#[tokio::test]
+async fn another_users_holdings_are_untouched() {
+    let app = mcp_app().await;
+    let (_, alice) = user_with_key(&app, "mcp-alice@example.com", "read_write").await;
+    let (_, bob) = user_with_key(&app, "mcp-bob@example.com", "read_write").await;
+
+    call(
+        &app,
+        &bob,
+        "add_cards",
+        json!({ "items": [{ "card_id": WHITE_SENTINEL, "quantity": 3 }] }),
+    )
+    .await;
+    let held = holdings(&app, &alice, &[WHITE_SENTINEL]).await;
+    assert_eq!(held[0]["collection"]["quantity"], 0);
+
+    // Alice removing "her" copies cannot reach Bob's.
+    call(
+        &app,
+        &alice,
+        "remove_cards",
+        json!({ "items": [{ "card_id": WHITE_SENTINEL, "quantity": 3 }] }),
+    )
+    .await;
+    let held = holdings(&app, &bob, &[WHITE_SENTINEL]).await;
+    assert_eq!(held[0]["collection"]["quantity"], 3);
+}
+
+// ---------- rate limiting ----------
+//
+// Both classes refill continuously (governor's GCRA: one cell every `60s / quota`), and an
+// in-process request takes milliseconds, so a few cells come back while a burst is being
+// spent. The tests therefore send until the first 429 and bound *when* it arrives, rather
+// than pinning it to exactly request `quota + 1`.
+
+#[tokio::test]
+async fn unauthenticated_floods_hit_the_per_ip_backstop() {
+    let app = mcp_app().await;
+    let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
+    let flood = || mcp_request(None, &list, &[("x-forwarded-for", "203.0.113.50")]);
+    // The `Mcp` class allows a burst of 600 per IP; every one of them is a plain 401.
+    let mut passed = 0;
+    let headers = loop {
+        let (status, headers, _) = send(&app, flood()).await;
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            break headers;
+        }
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "request {passed}");
+        passed += 1;
+        assert!(passed < 900, "the per-IP class never limited the flood");
+    };
+    assert!(passed >= 600, "limited after only {passed} requests");
+    assert!(headers.get("retry-after").is_some());
+    // Another address is unaffected.
+    let request = mcp_request(None, &list, &[("x-forwarded-for", "203.0.113.51")]);
+    assert_eq!(status_of(&app, request).await, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn an_mcp_token_shares_the_users_per_user_bucket() {
+    let app = mcp_app().await;
+    let (session, _, tokens) = connected(&app, "mcp-rl@example.com").await;
+    let token = access_of(&tokens);
+
+    // The General class allows a burst of 300 per user. Alternate the session (on a REST
+    // read) and the MCP token (on the MCP endpoint): with separate buckets each would get
+    // 300 before a 429, so a first 429 well before 600 requests proves they share one. Keep
+    // alternating past it: from then on both credentials draw from the same empty bucket,
+    // so each sees a 429 (a refilled cell may let the odd request through in between).
+    let (mut sent, mut first_429, mut session_429, mut mcp_429) = (0, None, false, false);
+    while !(session_429 && mcp_429) {
+        let via_mcp = sent % 2 == 1;
+        let (status, headers, body) = if via_mcp {
+            send(&app, legacy(&token, "ping", json!({}))).await
+        } else {
+            send(&app, get_with_bearer("/api/auth/me", &session)).await
+        };
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            assert!(headers.get("retry-after").is_some());
+            assert_eq!(cache_control(&headers), Some("no-store"));
+            first_429.get_or_insert(sent);
+            if via_mcp {
+                mcp_429 = true;
+            } else {
+                session_429 = true;
+            }
+        } else {
+            assert_eq!(status, StatusCode::OK, "request {sent}: {body:?}");
+        }
+        sent += 1;
+        assert!(sent < 500, "the two credentials do not share a bucket");
+    }
+    let first_429 = first_429.expect("limited");
+    assert!(first_429 >= 300, "limited after only {first_429} requests");
+    assert!(first_429 < 450, "the two credentials do not share a bucket");
+}

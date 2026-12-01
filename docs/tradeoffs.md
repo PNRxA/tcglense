@@ -181,6 +181,72 @@ for two protected resources: the MCP endpoint and the REST API.
   see a code mid-redirect could therefore disconnect that one client — a nuisance, never a
   takeover, and preferable to letting a code leak go unanswered.
 
+## MCP server
+
+`MCP_ENABLED` turns on `/api/mcp`, a remote Model Context Protocol endpoint, so a user can
+tell an assistant "add these cards to my collection" and have it search, confirm with them,
+and write.
+
+- **In-process in the API binary, not a separate service.** Every tool is a thin wrapper
+  over a core the REST handlers already use (the search card leg, `/prints`, the batch
+  counts, the atomic `adjust`). A separate MCP service would either call the REST API over
+  HTTP (a second hop, a second auth translation, and a service that drifts from the API) or
+  duplicate the query logic. In-process, a tool gets the exact REST semantics for free, the
+  endpoint shares the API's auth seams, rate limiters, DB pool and deploy, and self-hosters
+  run nothing extra.
+- **The official `rmcp` SDK, not hand-rolled JSON-RPC.** MCP has had several revisions in
+  18 months (2024-11-05, 2025-03-26, 2025-06-18, 2025-11-25, 2026-07-28), and the current one
+  is a different wire era — stateless, no `initialize`, per-request `_meta`, mandatory
+  `server/discover`, `resultType`, mirrored `Mcp-Method`/`Mcp-Name` headers — while every
+  hosted client still speaks the legacy handshake. Serving both correctly (version
+  negotiation, header/`_meta` consistency checks, the right HTTP status per error class,
+  `Accept` and `Content-Type` rules, DNS-rebinding checks) is a lot of spec to track by hand;
+  the SDK tracks it, and an upgrade is a version bump. It is used with a minimal feature set
+  (`server` + `transport-streamable-http-server`) — its `auth*` features are client-side and
+  one of them would pull a second `jsonwebtoken`.
+- **Stateless JSON, not sessions or SSE.** Every request stands alone, so any instance can
+  answer it and nothing is held in memory per client; one `application/json` reply per
+  request suits the Cloudflare-fronted origin (no long-lived streams to buffer or time out).
+  No tool needs server-to-client messages, progress or subscriptions.
+- **Our own auth middleware, not the SDK's.** Authentication has to answer a real `401` with
+  the RFC 9728 `resource_metadata` challenge before any JSON-RPC is parsed (hosted clients
+  start OAuth only on that), and it has to reuse the API's credential seams (the per-user
+  limiter's stash, `OAuthAudience::Mcp`, API keys). A small axum middleware does exactly
+  that and hands the principal to tools through the request parts the SDK forwards.
+- **API keys are accepted too.** A hosted client uses OAuth, but Claude Code and scripts can
+  take a header; letting a `tcgl_` key work means "connect with an API key" needs no OAuth at
+  all. Session JWTs are refused: the endpoint is for delegated credentials, which keeps its
+  surface small and its scope model one thing (key scope / grant scope).
+- **Read-only → `isError`, not an HTTP step-up.** The MCP spec allows a `403
+  insufficient_scope` challenge to make a client re-authorize with more scope, but client
+  support is uneven, it would fail the whole JSON-RPC request rather than one tool call, and
+  an API key cannot step up at all. A tool result with `isError: true` and a message naming
+  the fix ("reconnect and allow changes", "use a read_write API key") reaches the user
+  through the assistant on every client, and nothing is written.
+- **Image URLs, not inline image blocks.** Inline images cost the assistant (and the user)
+  tokens on every search and most clients don't render them for the human anyway; an
+  absolute `image_url` (the existing CDN-cached image proxy) and a card-page `url` let the
+  assistant show a link the user can open to check the printing. Showing cards inline to the
+  human would need the MCP Apps UI extension — future work.
+- **Batch tools.** A user dictates a pile ("a Sol Ring, two Arcane Signets, the foil
+  Commander's Sphere…"); one `search_cards` call with every name and one `add_cards` call
+  with every item is two round-trips instead of dozens, which is what makes the flow usable
+  (and cheap) for an assistant. The caps (20 queries, 50 items, 100 copies per item) bound
+  each call's work.
+- **Deltas, not absolute counts.** The write tools go through the `adjust` core: an
+  assistant that means "add two" cannot accidentally overwrite a count it never read, two
+  concurrent calls cannot lose an update, and removal saturates at zero so "remove one" is a
+  safe undo. The tool returns the resulting counts for the assistant to report.
+- **No fuzzy name matching yet.** Search is the site's own every-word substring rule (plus
+  set codes and collector numbers). An assistant already repairs speech-to-text and
+  spelling errors before it calls, and can retry with a shorter query; a server-side fuzzy
+  resolver (trigram similarity ranking) is future work if transcripts show it is needed.
+- **A generous per-IP ceiling (600/min).** Real calls are authenticated and capped per user
+  (the General bucket, shared with the user's session and keys); the per-IP class only
+  backstops unauthenticated floods. Hosted assistants (claude.ai, ChatGPT) reach the
+  endpoint from a small shared pool of egress addresses on behalf of all their users, so a
+  per-IP number sized for one person would throttle unrelated users together.
+
 ## Rate limiting & anti-abuse
 
 - **Auth anti-abuse (CAPTCHA + rate limiting):** the auth mutation endpoints are

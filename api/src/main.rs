@@ -17,6 +17,7 @@ mod entities;
 mod error;
 mod extract;
 mod handlers;
+mod mcp;
 mod migrator;
 mod mtgjson;
 mod notifications;

@@ -38,6 +38,7 @@ mod holdings_card_export;
 mod keywords;
 mod life_counter;
 mod login;
+mod mcp;
 mod mirror;
 mod oauth;
 mod oauth_api;

@@ -69,8 +69,8 @@ Skeleton only — the full annotated map is [`docs/architecture.md`](./docs/arch
 - `api/src/`: `router.rs` (every route + middleware) · `handlers/` (incl. `shared/` seams
   and `tools/`) · `entities/` + `migrator/` · `auth/` · `catalog/` (GAMES registry +
   per-game dispatch) · providers (`scryfall/`, `tcgcsv/`, `mtgjson/`, `spellbook/`) ·
-  `collection_import/` · `deck_import/` · `security_tests/` (HTTP-level suites driving the
-  real router).
+  `collection_import/` · `deck_import/` · `oauth/` (authorization server) · `mcp/` (the
+  remote MCP endpoint) · `security_tests/` (HTTP-level suites driving the real router).
 - `web/src/`: `views/` + `router/` · `components/` · `composables/` (query hooks) ·
   `stores/` (Pinia) · `lib/api/` (typed client; `generated/` = ts-rs wire types).
 
@@ -148,6 +148,11 @@ area**; rationale: `docs/tradeoffs.md`; wire shapes: `docs/api-contracts.md`.
 - A token is bound to the resource its grant approved (`OAuthAudience::Mcp` `/api/mcp` or `Api` `/api`) and is 401 at the other — every consumer names its audience (`resolve_access_token` / `PreresolvedOAuthToken::authenticate`); on REST it is `AuthMethod::OAuth(scope)` with API-key semantics (scope is the extractor, `SessionUser`/`MaybeUser` refuse it).
 - Consent + grant management are `SessionUser`; preview and approve share one validation; a bad client/redirect_uri is an HTTP error, **never** a redirect; redirect URIs are https-or-loopback (loopback ignores the port).
 - Codes are single-use (replay revokes the grant); refresh tokens rotate (reuse past a 5 s grace revokes the grant); RFC 7009 `/api/oauth/revoke` revokes the grant and always answers an empty 200; password reset revokes every grant; split deploys proxy `/.well-known/oauth-*` like `/sitemap.xml`.
+
+**[MCP server](./docs/invariants.md#mcp-server)**
+- `/api/mcp` exists only with `MCP_ENABLED`; auth runs **before** JSON-RPC and every rejection is a real 401 with `WWW-Authenticate: Bearer resource_metadata="…"`; it takes MCP-audience `tcgo_` tokens and `tcgl_` keys only (session JWTs and API-audience tokens are 401).
+- Write scope is enforced in the one dispatch seam (`mcp/server.rs`) → `isError`, nothing written; the server instructions and both write-tool descriptions always require the user's explicit confirmation before a change.
+- Tools call the in-process cores (search card leg, `/prints`, batch counts, `adjust_card_holding` — deltas, never absolute sets) and keep their caps; stateless JSON only; `Host`/`Origin` validation stays on, derived from `PUBLIC_SITE_URL`; both limiters apply (`IpRoute::Mcp` + the per-user General bucket).
 
 **[Collection & wish list](./docs/invariants.md#collection-and-wish-list)**
 - Independent tables sharing the DTOs in `handlers/shared/holdings.rs`; external card ids; both counts zero deletes the row.

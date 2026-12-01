@@ -357,6 +357,37 @@ assets — no API cache rule applies. The **API-key routes need no change** — 
 under `/api/auth/*`, which the guide's **Rule 2** already bypasses (per-user, must never
 be edge-cached), alongside `/api/collection/*` and `/api/wishlist/*`.
 
+### Connecting an assistant (MCP)
+
+With `MCP_ENABLED=true` (see the entry below) the instance serves a remote MCP endpoint at
+**`{PUBLIC_SITE_URL}/api/mcp`**: an assistant can search the catalog and, after the user
+confirms, add or remove cards in their collection or wish list (tools and wire shapes:
+`docs/api-contracts.md` § *MCP server*).
+
+- **claude.ai / ChatGPT custom connectors:** add a custom connector with the URL
+  `{PUBLIC_SITE_URL}/api/mcp` and nothing else. The client discovers the authorization
+  server, registers itself and sends the user to the consent page; OAuth happens
+  automatically. Allowing "changes" on that page grants write access; a read-only
+  connection can search and read counts but not change them.
+- **Claude Code with an API key** (mint a `read_write` key on the profile page):
+
+  ```sh
+  claude mcp add --transport http tcglense {PUBLIC_SITE_URL}/api/mcp \
+    --header "Authorization: Bearer tcgl_…"
+  ```
+
+- **Claude Code with OAuth:** the same without the header —
+  `claude mcp add --transport http tcglense {PUBLIC_SITE_URL}/api/mcp` — then authenticate
+  from `/mcp` inside Claude Code.
+
+The endpoint validates `Host` and `Origin` against `PUBLIC_SITE_URL` (DNS-rebinding
+protection), so the reverse proxy must forward the **public `Host` header** (Caddy does by
+default; with nginx, `proxy_set_header Host $host;`). A `403` from `/api/mcp` on an otherwise
+working instance usually means `PUBLIC_SITE_URL` does not match the host clients use. It is a
+`POST`-only, `Cache-Control: no-store` route, so no CDN cache rule is needed; a split deploy
+must route `/api/mcp` to the API like the rest of `/api/*` and also proxy the
+`/.well-known/oauth-*` documents (see `OAUTH_ENABLED`).
+
 ## Environment variables
 
 - **API:** `DATABASE_URL` (default `sqlite://tcglense.db?mode=rwc`; the scheme selects
@@ -475,7 +506,10 @@ be edge-cached), alongside `/api/collection/*` and `/api/wishlist/*`.
   ChatGPT, Claude Code). **Implies `OAUTH_ENABLED`** (the authorization server above), and
   adds the MCP resource `PUBLIC_SITE_URL/api/mcp` as an authorization target (the default
   when a client names no `resource`) plus its
-  `/.well-known/oauth-protected-resource[/api/mcp]` discovery documents),
+  `/.well-known/oauth-protected-resource[/api/mcp]` discovery documents, and serves the MCP
+  endpoint itself at `PUBLIC_SITE_URL/api/mcp` (stateless JSON; accepts an MCP-audience OAuth
+  token or a `tcgl_` API key; `Host`/`Origin` checked against `PUBLIC_SITE_URL`). How to
+  connect claude.ai, ChatGPT and Claude Code: § *Connecting an assistant (MCP)* above),
   `FINGERPRINT_IMPORT_ENABLED` (`true`; a self-host imports the prebuilt fingerprint index
   from the mirror at `DATASET_MIRROR_URL` (which must have `MIRROR_ENABLED=true`) so its
   scanner works with **zero** image fetches. On by default; ignored when
