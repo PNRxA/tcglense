@@ -3,8 +3,9 @@ import { parseReleaseDate } from '@/lib/releaseDate'
 
 // The release calendar's pure half (issue #679): where the page lives, which window it asks
 // the API for, and how the API's two date-ascending lists (sets, Secret Lair drops) fold into
-// the month sections the view renders. Nothing here is reactive — the view marries these to a
-// query — and nothing here invents a date: every entry's `date` is the catalog's own.
+// the month sections the view renders (months oldest first, entries latest first within each).
+// Nothing here is reactive — the view marries these to a query — and nothing here invents a
+// date: every entry's `date` is the catalog's own.
 
 /** Where a game's release calendar lives. The nav registry, the all-games hub and the sitemap
  *  all build it from here. */
@@ -96,9 +97,10 @@ export function monthKeysBetween(from: string, to: string): string[] {
 }
 
 /**
- * Fold the API's two lists into month sections, oldest month first, entries date-ascending
- * within a month. On a shared day a set precedes a drop (a set is the bigger landmark), then
- * by name. Every month of the window is present even when empty.
+ * Fold the API's two lists into month sections, oldest month first, but entries **latest
+ * first** within a month — the end of the month sits at the top of its section, so the newest
+ * release in each month is the first thing read. On a shared day a set precedes a drop (a set
+ * is the bigger landmark), then by name. Every month of the window is present even when empty.
  */
 export function calendarMonths(calendar: ReleaseCalendar, today: Date): CalendarMonth[] {
   const entries: CalendarEntry[] = [
@@ -117,7 +119,7 @@ export function calendarMonths(calendar: ReleaseCalendar, today: Date): Calendar
   ]
   entries.sort(
     (a, b) =>
-      a.date.localeCompare(b.date) ||
+      b.date.localeCompare(a.date) ||
       kindRank(a) - kindRank(b) ||
       entryName(a).localeCompare(entryName(b)),
   )

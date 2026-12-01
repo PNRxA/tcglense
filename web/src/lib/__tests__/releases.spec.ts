@@ -88,7 +88,7 @@ describe('monthKeysBetween', () => {
 describe('calendarMonths', () => {
   const today = new Date(2026, 8, 8)
 
-  it('folds sets and drops into every month of the window, date ascending', () => {
+  it('folds sets and drops into every month of the window, oldest month first', () => {
     const months = calendarMonths(
       calendar(
         '2026-08-01',
@@ -114,6 +114,26 @@ describe('calendarMonths', () => {
     expect(months.map((m) => [m.key, m.entries.length])).toEqual([
       ['2026-08', 0],
       ['2026-09', 0],
+    ])
+  })
+
+  it('lists entries latest first within a month, a shared day still set → drop → name', () => {
+    const months = calendarMonths(
+      calendar(
+        '2026-09-01',
+        '2026-09-30',
+        [set('early', '2026-09-02'), set('zzz', '2026-09-25'), set('aaa', '2026-09-25')],
+        [drop('mid', '2026-09-12'), drop('b', '2026-09-25'), drop('a', '2026-09-25')],
+      ),
+      today,
+    )
+    expect(months[0]?.entries.map((e) => e.key)).toEqual([
+      'set:aaa',
+      'set:zzz',
+      'drop:a',
+      'drop:b',
+      'drop:mid',
+      'set:early',
     ])
   })
 
