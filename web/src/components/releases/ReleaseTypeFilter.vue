@@ -24,11 +24,12 @@ function toggle(key: string) {
 }
 
 // The accessible name starts with exactly what the chip shows (WCAG 2.5.3), then says what the
-// number counts.
+// number counts: that type's releases across the loaded months, before any filter — so "in
+// view" would be false for an unselected type while a filter hides its releases.
 function optionName(option: ReleaseTypeOption): string {
   if (!props.counted) return option.label
   const n = option.count
-  return `${option.label} ${n} ${n === 1 ? 'release' : 'releases'} in view`
+  return `${option.label} ${n} ${n === 1 ? 'release' : 'releases'} in these months`
 }
 
 // Clearing hides the Clear button itself, so focus moves to the first toggle rather than

@@ -528,7 +528,7 @@ describe('ReleaseCalendarView', () => {
       ])
       expect(toggles.every((t) => t.attributes('aria-pressed') === 'false')).toBe(true)
       expect(typeToggle(wrapper, 'secret_lair').attributes('aria-label')).toBe(
-        'Secret Lair 1 release in view',
+        'Secret Lair 1 release in these months',
       )
       expect(wrapper.find('[data-test="release-type-clear"]').exists()).toBe(false)
       expect(wrapper.get('[data-test="release-summary"]').text()).toBe('3 releases')
@@ -540,6 +540,11 @@ describe('ReleaseCalendarView', () => {
       const wrapper = await mountView('/releases/mtg?month=2023-11&type=secret_lair')
 
       expect(typeToggle(wrapper, 'secret_lair').attributes('aria-pressed')).toBe('true')
+      // An unselected type's count is the whole window's, its releases hidden — so its name
+      // says "in these months", never "in view".
+      expect(typeToggle(wrapper, 'expansion').attributes('aria-label')).toMatch(
+        /^Expansion [1-9]\d* releases? in these months$/,
+      )
       const [november, october, september] = wrapper.findAll('section')
       expect(november!.find('[data-group="sets"]').exists()).toBe(false)
       expect(november!.get('[data-group="secret-lair"]').text()).toContain('Tomb Raider')
