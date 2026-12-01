@@ -1127,6 +1127,25 @@ catalog) is planned but not implemented.
   fields and `/drops` endpoint read it from the loaded table, not stored as rows (the
   snapshot JSON itself is now persisted in `sld_drop_snapshot` and reseeded at boot). A unit
   test guards that the shipped seed JSON parses and covers `sld`.
+- **Secret Lair sale countdown (release calendar):** a drop's `sale` — when the pre-queue
+  opens and when the sale starts — is **Wizards' usual schedule, not catalog data**: online
+  drops go live at 9:00 a.m. Pacific and the Secret Lair Queue FAQ says the pre-queue is
+  "generally available one hour before the sale is live, usually at 8:00am PT" (spots taken
+  in it are randomized at the start). Decided **server-side, once**, in
+  `catalog::releases::secret_lair_sale_schedule`, so "what is a release" and "when does it
+  usually sell" share the seam and every client (the SPA, API-key callers) reads the same
+  instants; the response stays a pure function of the catalog date (no clock), so the CDN/ETag
+  entry is still shared. **`America/Los_Angeles` via `chrono-tz`**, not a fixed UTC−8: the
+  sale is 9 a.m. *local* Pacific, 17:00Z in winter and 16:00Z in summer. **Monday-gated:**
+  Scryfall's `released_at` on `sld` cards matched the sale day for every 2026 online
+  drop/superdrop checked, all Mondays; the off-Monday dates (MagicCon Fridays, e.g.
+  2026-07-17, sold at the event from 10:00 CEST) are convention/promo items that don't follow
+  the pattern, so the function declines (`sale: null`) rather than count down to a wrong
+  instant. **Never sets:** The Zeta Set (`slz`) sold from Tue 2026-09-01 9 a.m. PT but is
+  dated 2026-09-02 — a Secret Lair set's date is not its sale day. **Worded as a convention**
+  ("usual", the FAQ's own times shown beside the local ones) because sales have been paused or
+  delayed after opening; the countdown also hides at the start instead of claiming stock.
+  If Wizards moves the hour or the weekday, change the named constants beside the function.
 - **Sealed-product contents (MTGJSON):** the card-detail "which sealed products is this
   card in?" feature (`crate::mtgjson` → `sealed_contents`) is fed from MTGJSON's
   `AllPrintings.json` (MIT-licensed), the only open source that carries sealed-product

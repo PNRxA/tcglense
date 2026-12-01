@@ -35,16 +35,20 @@
 //! alone, since a superdrop releases many drops on one day.
 //!
 //! This is a **fact page**, not a spoiler feed: the catalog holds no preview data, and nothing
-//! here (or in the SPA) words one.
+//! here (or in the SPA) words one. Every date is the catalog's own, with one qualified
+//! exception: a drop's `sale` — the *usual* Secret Lair pre-queue and sale-start times —
+//! is Wizards' sale convention applied to the catalog date, decided once in
+//! [`crate::catalog::releases::secret_lair_sale_schedule`] (Monday-dated drops only, never
+//! sets), and worded as "usual" wherever it is shown.
 
 use std::collections::{HashMap, HashSet};
 
 use axum::{Json, extract::State};
-use chrono::{Duration, NaiveDate, Utc};
+use chrono::{DateTime, Duration, NaiveDate, Utc};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 use serde::{Deserialize, Serialize};
 
-use crate::catalog::releases::{self, SLD_SET_CODE, SldDropRelease};
+use crate::catalog::releases::{self, SLD_SET_CODE, SecretLairSale, SldDropRelease};
 use crate::entities::prelude::{Card, CardSet, PreconDeck, Product, SealedContent};
 use crate::entities::sealed_content::Membership;
 use crate::entities::{card, card_set, precon_deck, product, sealed_content};
@@ -134,6 +138,32 @@ pub struct SecretLairDropReleaseResponse {
     /// includes it), attributed through the cards they contain; empty when the catalog holds
     /// none yet.
     pub products: Vec<ProductResponse>,
+    /// The drop's **usual** online sale schedule — when the pre-queue opens and when the sale
+    /// starts (9:00 a.m. Pacific on the sale day, the queue an hour earlier) — or `null` when
+    /// the convention can't be trusted to apply (a drop not dated on a Monday, e.g. a
+    /// convention item). Decided once in
+    /// `catalog::releases`; a convention, not a promise.
+    pub sale: Option<SecretLairSaleResponse>,
+}
+
+/// A Secret Lair drop's usual online sale schedule, as UTC instants (RFC 3339).
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, rename = "SecretLairSale"))]
+pub struct SecretLairSaleResponse {
+    /// When the pre-queue usually opens — an hour before the sale (8:00 a.m. Pacific). Queue
+    /// spots taken before the start are randomized when the sale goes live.
+    pub queue_opens_at: DateTime<Utc>,
+    /// When the sale usually goes live (9:00 a.m. Pacific on the drop's sale day).
+    pub starts_at: DateTime<Utc>,
+}
+
+impl From<SecretLairSale> for SecretLairSaleResponse {
+    fn from(sale: SecretLairSale) -> Self {
+        Self {
+            queue_opens_at: sale.queue_opens_at,
+            starts_at: sale.starts_at,
+        }
+    }
 }
 
 /// Resolve `?from`/`?to` into an inclusive `(from, to)` window: absent `from` is `today`,
@@ -345,6 +375,7 @@ async fn drop_releases(
         .into_iter()
         .map(|drop: SldDropRelease| SecretLairDropReleaseResponse {
             products: products.remove(&drop.slug).unwrap_or_default(),
+            sale: releases::secret_lair_sale_schedule(&drop.released_at).map(Into::into),
             slug: drop.slug,
             title: drop.title,
             set_code: SLD_SET_CODE.to_string(),

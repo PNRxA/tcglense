@@ -26,8 +26,12 @@ function set(code: string, released_at: string, extra: Partial<SetRelease> = {})
   }
 }
 
-function drop(slug: string, released_at: string): SecretLairDropRelease {
-  return { slug, title: `Drop ${slug}`, set_code: 'sld', released_at, products: [] }
+function drop(
+  slug: string,
+  released_at: string,
+  sale: SecretLairDropRelease['sale'] = null,
+): SecretLairDropRelease {
+  return { slug, title: `Drop ${slug}`, set_code: 'sld', released_at, products: [], sale }
 }
 
 function calendar(
@@ -172,6 +176,26 @@ describe('entry helpers', () => {
   it('reads release day itself as released, tomorrow as upcoming', () => {
     expect(isUpcoming(setEntry, today)).toBe(false)
     expect(isUpcoming(dropEntry, today)).toBe(true)
+  })
+
+  it('keeps a scheduled drop upcoming until its sale starts, not until local midnight', () => {
+    const scheduled = calendarMonths(
+      calendar(
+        '2026-09-01',
+        '2026-09-30',
+        [],
+        [
+          drop('monday', '2026-09-28', {
+            queue_opens_at: '2026-09-28T15:00:00Z',
+            starts_at: '2026-09-28T16:00:00Z',
+          }),
+        ],
+      ),
+      today,
+    )[0]!.entries[0]!
+    // Sale day, but before the start instant: still upcoming.
+    expect(isUpcoming(scheduled, new Date('2026-09-28T15:59:59Z'))).toBe(true)
+    expect(isUpcoming(scheduled, new Date('2026-09-28T16:00:00Z'))).toBe(false)
   })
 })
 

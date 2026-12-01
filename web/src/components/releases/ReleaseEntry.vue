@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { Boxes, Layers, Package, Sparkles } from '@lucide/vue'
 import { RouterLink } from 'vue-router'
 import { setIconUrl } from '@/lib/api'
 import type { PreconDeck, Product } from '@/lib/api'
 import { useImageLoad } from '@/composables/useImageLoad'
 import { productTypeLabel } from '@/lib/productType'
+import SaleCountdown from '@/components/releases/SaleCountdown.vue'
 import { formatReleaseLabel } from '@/lib/releaseDate'
+import { hasSaleStarted } from '@/lib/saleCountdown'
 import {
   entryKindLabel,
   entryName,
@@ -19,14 +21,27 @@ import {
 // Secret Lair drop (with the products that are it). A fact card — the name links to the
 // entry's own page, the date reads "Releases …" / "Released …" by tense, and what ships is a
 // list of links to pages that already exist; nothing here words a preview or a spoiler,
-// because the catalog holds none.
+// because the catalog holds none. A drop the API gave a sale schedule (Wizards' usual Secret
+// Lair times — not a catalog date) also shows a live countdown until its sale starts.
 const props = defineProps<{ game: string; entry: CalendarEntry }>()
 
 const name = computed(() => entryName(props.entry))
 const to = computed(() => entryPath(props.game, props.entry))
 const kindLabel = computed(() => entryKindLabel(props.entry))
 const set = computed(() => (props.entry.kind === 'set' ? props.entry.release.set : null))
-const released = computed(() => formatReleaseLabel(props.entry.date, 'short'))
+
+// The drop's usual sale schedule, if the API gave it one. The tense is read at setup (like the
+// rest of the page) and once more when the countdown reports the start, so the chip flips to
+// "Released" with it rather than at local midnight.
+const sale = computed(() => (props.entry.kind === 'drop' ? props.entry.release.sale : null))
+const checkedAt = ref(Date.now())
+const counting = computed(() => !!sale.value && !hasSaleStarted(sale.value, checkedAt.value))
+const released = computed(() =>
+  formatReleaseLabel(props.entry.date, 'short', {
+    upcomingUntil: sale.value?.starts_at,
+    now: checkedAt.value,
+  }),
+)
 
 // The day-of-month block on the left — the calendar's one bit of visual grammar, read off the
 // same local-midnight parse the label uses so the two never disagree on the day.
@@ -130,6 +145,7 @@ const showIcon = computed(() => !!set.value?.icon_svg_uri && !iconFailed.value)
         </span>
       </div>
       <p v-if="meta" class="text-muted-foreground mt-0.5 text-xs">{{ meta }}</p>
+      <SaleCountdown v-if="sale && counting" :sale="sale" @started="checkedAt = Date.now()" />
 
       <div v-if="precons.length" class="mt-3">
         <p class="text-muted-foreground flex items-center gap-1.5 text-xs font-medium">

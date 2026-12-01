@@ -4,7 +4,9 @@ import { parseReleaseDate } from '@/lib/releaseDate'
 // The release calendar's pure half (issue #679): where the page lives, which window it asks
 // the API for, and how the API's two date-ascending lists (sets, Secret Lair drops) fold into
 // the month sections the view renders. Nothing here is reactive — the view marries these to a
-// query — and nothing here invents a date: every entry's `date` is the catalog's own.
+// query — and nothing here invents a date: every entry's `date` is the catalog's own. (A
+// drop's `sale` — Wizards' usual sale schedule, decided by the API — only moves the tense; its
+// countdown lives in `lib/saleCountdown.ts`.)
 
 /** Where a game's release calendar lives. The nav registry, the all-games hub and the sitemap
  *  all build it from here. */
@@ -153,9 +155,14 @@ export function entryName(entry: CalendarEntry): string {
   return entry.kind === 'set' ? entry.release.set.name : entry.release.title
 }
 
-/** Whether an entry's date is after today (a date-only compare, so release day itself reads
- *  as released). */
+/** Whether an entry is still ahead of `today`. A date-only compare, so release day itself
+ *  reads as released — except a drop with a sale schedule, which is upcoming until its sale
+ *  starts (the same instant its chip and countdown flip on). */
 export function isUpcoming(entry: CalendarEntry, today: Date): boolean {
+  if (entry.kind === 'drop' && entry.release.sale) {
+    const start = Date.parse(entry.release.sale.starts_at)
+    if (!Number.isNaN(start)) return today.getTime() < start
+  }
   return entry.date > isoDate(today)
 }
 

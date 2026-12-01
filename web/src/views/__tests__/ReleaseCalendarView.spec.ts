@@ -122,6 +122,7 @@ describe('ReleaseCalendarView', () => {
           set_code: 'sld',
           released_at: '2026-09-25',
           products: [],
+          sale: null,
         },
       ],
     }

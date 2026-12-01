@@ -618,7 +618,13 @@ and add the one-line summary to `AGENTS.md`.
   (`GET /api/games/{game}/releases?from&to`, `handlers/catalog/releases.rs`; the SPA's
   `/releases/{game}`, a month view). The calendar is the page behind the heads-ups, so it must
   list exactly what they would notify about — a second filter on either side is the bug. It is
-  a *fact page*: every date is the catalog's own, nothing per-user rides the read (CDN/ETag
+  a *fact page*: every date is the catalog's own — with one qualified exception, a drop's
+  `sale` (the **usual** Secret Lair pre-queue and sale-start instants: 9 a.m.
+  `America/Los_Angeles`, the queue an hour earlier), Wizards' convention applied to the
+  catalog date, decided once in `catalog::releases::secret_lair_sale_schedule`, **Monday-gated**
+  (any other day is `null` — declines when unsure), drops only (never a set, `slz` included),
+  computed without the clock, and worded as "usual" wherever shown (the countdown hides at the
+  start; it never claims stock) — nothing per-user rides the read (CDN/ETag
   cached in the public group; the SPA asks for a **month-aligned** window so one URL serves a
   whole month), a set nests the precons and sealed products of its whole catalog **group**
   (root + `parent_set_code` children — a Commander precon lives in the `…c` child), a drop's

@@ -24,7 +24,9 @@ import { usePageMeta } from '@/lib/seo'
 //
 // A fact page: every date is the catalog's own (`card_sets.released_at`, a drop's cards, a
 // product's contents) and the API lists exactly what the heads-ups would notify about, so the
-// two can't disagree. Public, like the rest of the catalog — nothing per-user rides the read.
+// two can't disagree. The one thing that isn't a catalog date is a Secret Lair drop's sale
+// countdown — Wizards' *usual* queue and sale times, applied by the API and worded as such.
+// Public, like the rest of the catalog — nothing per-user rides the read.
 const props = defineProps<{ game: string }>()
 const game = toRef(props, 'game')
 const gameName = useGameName(game)
@@ -65,7 +67,8 @@ usePageMeta({
         </h1>
         <p class="text-muted-foreground mt-2 max-w-prose">
           What's coming and what just landed, month by month: sets with the decks and sealed
-          products they ship, and Secret Lair drops. Dates are the catalog's own.
+          products they ship, and Secret Lair drops. Dates are the catalog's own; Secret Lair queue
+          and sale times follow Wizards' usual schedule.
         </p>
         <p v-if="query.data.value" class="text-muted-foreground mt-1 text-sm">
           {{ entries.length }} {{ entries.length === 1 ? 'release' : 'releases' }}
