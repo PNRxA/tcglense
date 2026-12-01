@@ -1,28 +1,38 @@
 <script setup lang="ts">
-import { computed, ref, toRef } from 'vue'
+import { computed, nextTick, ref, toRef } from 'vue'
 import { Bell, CalendarDays } from '@lucide/vue'
 import { RouterLink } from 'vue-router'
 import LoadingRow from '@/components/cards/LoadingRow.vue'
 import PageBreadcrumbs from '@/components/PageBreadcrumbs.vue'
-import ReleaseEntry from '@/components/releases/ReleaseEntry.vue'
-import SaleGroup from '@/components/releases/SaleGroup.vue'
+import ReleaseGroupItems from '@/components/releases/ReleaseGroupItems.vue'
+import ReleaseMonthNav from '@/components/releases/ReleaseMonthNav.vue'
+import ReleaseTypeFilter from '@/components/releases/ReleaseTypeFilter.vue'
+import ReleaseWindowStepper from '@/components/releases/ReleaseWindowStepper.vue'
 import { buttonVariants } from '@/components/ui/button'
 import { useGameName } from '@/composables/useCatalog'
-import { useReleaseCalendarQuery } from '@/composables/useReleases'
+import {
+  useReleaseCalendarNav,
+  useReleaseCalendarQuery,
+  useReleaseTypeFilter,
+} from '@/composables/useReleases'
 import {
   RELEASE_HEADS_UP_PATH,
   calendarMonths,
-  calendarWindow,
+  filterCalendarMonths,
   isUpcoming,
-  monthItems,
+  monthAnchorId,
+  monthCountLabel,
+  releaseCountLabel,
   releasesPath,
 } from '@/lib/releases'
 import { usePageMeta } from '@/lib/seo'
 
-// The release calendar (issue #679): the page behind the release heads-ups. Month sections of
-// what's coming and what just landed — sets (with the decks and sealed products they ship)
-// and Secret Lair drops — each entry linking to the page it already has, with one button to
-// the alert settings for anyone who'd rather be told the day before.
+// The release calendar (issue #679): the page behind the release heads-ups. Month sections,
+// newest first, of what's coming and what landed — each split into its sets (with the decks
+// and sealed products they ship) and its Secret Lair releases — each entry linking to the page
+// it already has, with one button to the alert settings for anyone who'd rather be told the day
+// before. The reader can page the window back to the game's first set (`?month=`) and narrow
+// it to release types (`?type=`, filtered client-side over the loaded window).
 //
 // A fact page: every date is the catalog's own (`card_sets.released_at`, a drop's cards, a
 // product's contents) and the API lists exactly what the heads-ups would notify about, so the
@@ -34,25 +44,56 @@ const game = toRef(props, 'game')
 const gameName = useGameName(game)
 
 // Two clocks, both read at setup. `today` keys the window and the month sections and never
-// moves (the window is month-aligned so the request URL is the same for every visitor all
-// month — see `calendarWindow`). `tenseAt` keys everything that reads tense — the chips, the
-// Secret Lair sale grouping and the header's upcoming count — and moves only when a sale
-// countdown reports its start, never per tick, so nothing flips or re-flows under the reader
-// except at the moment the countdown itself ends.
+// moves (each window is month-aligned so its request URL is the same for every visitor — see
+// `calendarWindow`; `?month=` moves it, and the query follows). `tenseAt` keys everything that
+// reads tense — the chips, the Secret Lair sale grouping and the header's upcoming count — and
+// moves only when a sale countdown reports its start, never per tick, so nothing flips or
+// re-flows under the reader except at the moment the countdown itself ends.
 const today = new Date()
-const range = calendarWindow(today)
-const query = useReleaseCalendarQuery(game, range)
+const nav = useReleaseCalendarNav(game, today)
+// Held for a `?month=` deep link until the set list settles (`nav.ready`), so the first
+// request is already the clamped window.
+const query = useReleaseCalendarQuery(game, nav.window, nav.ready)
 const tenseAt = ref(Date.now())
 
-const months = computed(() => (query.data.value ? calendarMonths(query.data.value, today) : []))
-const sections = computed(() =>
-  months.value.map((month) => ({ ...month, items: monthItems(month.entries, tenseAt.value) })),
+const allMonths = computed(() =>
+  query.data.value ? calendarMonths(query.data.value, today, nav.bounds.value.earliest) : [],
 )
+const allEntries = computed(() => allMonths.value.flatMap((month) => month.entries))
+// Everything below the filter — sections, groups, month counts, chips, the header — reads the
+// filtered months; only the type options count the whole window. Every count is of entries
+// (one per drop); the sale-group fold happens last, per group, in `ReleaseGroupItems`.
+const types = useReleaseTypeFilter(allEntries)
+const months = computed(() => filterCalendarMonths(allMonths.value, types.selected.value))
 const entries = computed(() => months.value.flatMap((month) => month.entries))
 const upcomingCount = computed(() => {
   const at = new Date(tenseAt.value)
   return entries.value.filter((entry) => isUpcoming(entry, at)).length
 })
+
+// Paging from the bottom of a long page would otherwise leave the reader staring at the new
+// window's oldest month: bring the navigator back into view whenever it has scrolled away.
+// And a keyboard reader's focus must survive the move: the bottom stepper unmounts while the
+// new window loads, the reset hides itself, and a top step can disable the very button pressed
+// — so when the control that fired is gone or disabled afterwards, focus moves to the
+// navigator's range label. A top button still present and enabled keeps it (press Older again).
+const navEl = ref<HTMLElement | null>(null)
+const monthNav = ref<InstanceType<typeof ReleaseMonthNav> | null>(null)
+async function navigate(month: string | null) {
+  const active = document.activeElement
+  const done = nav.goTo(month)
+  if (navEl.value && navEl.value.getBoundingClientRect().top < 0) {
+    navEl.value.scrollIntoView?.({ block: 'start' })
+  }
+  await done
+  await nextTick()
+  if (!(active instanceof HTMLElement) || active === document.body) return
+  const lost =
+    !active.isConnected ||
+    (active instanceof HTMLButtonElement && active.disabled) ||
+    document.activeElement === document.body
+  if (lost) monthNav.value?.focusRange()
+}
 
 usePageMeta({
   title: () => `${gameName.value} release calendar`,
@@ -75,12 +116,16 @@ usePageMeta({
           {{ gameName }} release calendar
         </h1>
         <p class="text-muted-foreground mt-2 max-w-prose">
-          What's coming and what just landed, month by month: sets with the decks and sealed
-          products they ship, and Secret Lair drops. Dates are the catalog's own; Secret Lair queue
-          and sale times follow Wizards' usual schedule.
+          What's coming and what landed, month by month: sets with the decks and sealed products
+          they ship, and Secret Lair drops. Dates are the catalog's own; Secret Lair queue and sale
+          times follow Wizards' usual schedule.
         </p>
-        <p v-if="query.data.value" class="text-muted-foreground mt-1 text-sm">
-          {{ entries.length }} {{ entries.length === 1 ? 'release' : 'releases' }}
+        <p
+          v-if="query.data.value"
+          class="text-muted-foreground mt-1 text-sm"
+          data-test="release-summary"
+        >
+          {{ releaseCountLabel(entries.length, allEntries.length, types.active.value) }}
           <template v-if="upcomingCount"> · {{ upcomingCount }} upcoming</template>
         </p>
       </div>
@@ -95,39 +140,89 @@ usePageMeta({
       </div>
     </header>
 
+    <div ref="navEl" class="scroll-mt-4">
+      <ReleaseMonthNav
+        ref="monthNav"
+        :top="nav.top.value"
+        :bounds="nav.bounds.value"
+        :steps="nav.steps.value"
+        :is-default="nav.isDefault.value"
+        :months="months"
+        :filtered="types.active.value"
+        @go="navigate"
+      >
+        <ReleaseTypeFilter
+          v-model="types.selected.value"
+          :options="types.options.value"
+          :counted="!!query.data.value"
+        />
+      </ReleaseMonthNav>
+    </div>
+
     <LoadingRow v-if="query.isPending.value" label="Loading releases…" />
     <p v-else-if="query.isError.value" class="text-destructive py-12">
       Couldn't load the release calendar. Please retry.
     </p>
 
-    <div v-else class="space-y-10">
-      <section v-for="month in sections" :key="month.key" :aria-label="month.label">
-        <div class="mb-3 flex items-baseline gap-2 border-b pb-2">
-          <h2 class="text-xl font-semibold tracking-tight">{{ month.label }}</h2>
-          <span v-if="month.current" class="bg-info/15 text-info rounded-md px-1.5 py-0.5 text-xs">
-            This month
-          </span>
-          <span class="text-muted-foreground text-sm">
-            {{ month.entries.length }} {{ month.entries.length === 1 ? 'release' : 'releases' }}
-          </span>
-        </div>
-        <p v-if="!month.entries.length" class="text-muted-foreground py-2 text-sm">
-          Nothing in the catalog for this month yet.
-        </p>
-        <div v-else class="space-y-3">
-          <template v-for="item in month.items" :key="item.key">
-            <SaleGroup
-              v-if="item.kind === 'sale'"
-              :game="game"
-              :sale="item.sale"
-              :entries="item.entries"
-              :tense-at="tenseAt"
-              @started="tenseAt = Date.now()"
-            />
-            <ReleaseEntry v-else :game="game" :entry="item.entry" :tense-at="tenseAt" />
-          </template>
-        </div>
-      </section>
-    </div>
+    <template v-else>
+      <div class="space-y-10">
+        <section
+          v-for="month in months"
+          :id="monthAnchorId(month.key)"
+          :key="month.key"
+          :aria-label="month.label"
+          class="scroll-mt-4 outline-none"
+        >
+          <div class="mb-3 flex flex-wrap items-baseline gap-x-2 gap-y-1 border-b pb-2">
+            <h2 class="text-xl font-semibold tracking-tight">{{ month.label }}</h2>
+            <span
+              v-if="month.current"
+              class="bg-info/15 text-info rounded-md px-1.5 py-0.5 text-xs"
+            >
+              This month
+            </span>
+            <span v-if="month.entries.length" class="text-muted-foreground text-sm">
+              {{ monthCountLabel(month) }}
+            </span>
+          </div>
+          <p
+            v-if="!month.entries.length && month.hidden"
+            class="text-muted-foreground py-2 text-sm"
+          >
+            No matching releases this month.
+          </p>
+          <p v-else-if="!month.entries.length" class="text-muted-foreground py-2 text-sm">
+            Nothing in the catalog for this month yet.
+          </p>
+          <div v-else class="space-y-6">
+            <div
+              v-for="group in month.groups"
+              :key="group.kind"
+              :data-group="group.kind"
+              class="space-y-3"
+            >
+              <h3 class="text-muted-foreground text-xs font-medium tracking-wide uppercase">
+                {{ group.label }}
+                <span class="tabular-nums">· {{ group.entries.length }}</span>
+              </h3>
+              <ReleaseGroupItems
+                :game="game"
+                :entries="group.entries"
+                :tense-at="tenseAt"
+                @started="tenseAt = Date.now()"
+              />
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <div class="mt-10 flex justify-center border-t pt-6">
+        <ReleaseWindowStepper
+          :older="nav.steps.value.older"
+          :newer="nav.steps.value.newer"
+          @go="navigate"
+        />
+      </div>
+    </template>
   </div>
 </template>

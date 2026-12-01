@@ -153,13 +153,13 @@ const showIcon = computed(() => !!set.value?.icon_svg_uri && !iconFailed.value)
           {{ precons.length === 1 ? 'Preconstructed deck' : 'Preconstructed decks' }}
         </p>
         <ul class="mt-1.5 flex flex-wrap gap-1.5">
-          <li v-for="precon in shownPrecons" :key="precon.slug">
+          <li class="max-w-full" v-for="precon in shownPrecons" :key="precon.slug">
             <RouterLink
               :to="`/decks/${game}/precons/${precon.slug}`"
-              class="hover:bg-accent inline-flex items-center gap-1 rounded-md border px-2 py-1 text-sm transition-colors"
+              class="hover:bg-accent inline-flex max-w-full items-center gap-1 rounded-md border px-2 py-1 text-sm transition-colors"
             >
               <span class="truncate">{{ precon.name }}</span>
-              <span class="text-muted-foreground text-xs">· {{ precon.deck_type }}</span>
+              <span class="text-muted-foreground shrink-0 text-xs">· {{ precon.deck_type }}</span>
             </RouterLink>
           </li>
           <li v-if="precons.length > shownPrecons.length && morePreconsTo">
@@ -179,13 +179,13 @@ const showIcon = computed(() => !!set.value?.icon_svg_uri && !iconFailed.value)
           {{ products.length === 1 ? 'Sealed product' : 'Sealed products' }}
         </p>
         <ul class="mt-1.5 flex flex-wrap gap-1.5">
-          <li v-for="product in shownProducts" :key="product.id">
+          <li class="max-w-full" v-for="product in shownProducts" :key="product.id">
             <RouterLink
               :to="`/sealed/${game}/${product.id}`"
-              class="hover:bg-accent inline-flex items-center gap-1 rounded-md border px-2 py-1 text-sm transition-colors"
+              class="hover:bg-accent inline-flex max-w-full items-center gap-1 rounded-md border px-2 py-1 text-sm transition-colors"
             >
               <span class="truncate">{{ product.name }}</span>
-              <span class="text-muted-foreground text-xs">
+              <span class="text-muted-foreground shrink-0 text-xs">
                 · {{ productTypeLabel(product.product_type) }}
               </span>
             </RouterLink>
