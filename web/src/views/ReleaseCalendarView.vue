@@ -6,16 +6,23 @@ import LoadingRow from '@/components/cards/LoadingRow.vue'
 import PageBreadcrumbs from '@/components/PageBreadcrumbs.vue'
 import ReleaseEntry from '@/components/releases/ReleaseEntry.vue'
 import ReleaseMonthNav from '@/components/releases/ReleaseMonthNav.vue'
+import ReleaseTypeFilter from '@/components/releases/ReleaseTypeFilter.vue'
 import ReleaseWindowStepper from '@/components/releases/ReleaseWindowStepper.vue'
 import { buttonVariants } from '@/components/ui/button'
 import { useGameName } from '@/composables/useCatalog'
-import { useReleaseCalendarNav, useReleaseCalendarQuery } from '@/composables/useReleases'
+import {
+  useReleaseCalendarNav,
+  useReleaseCalendarQuery,
+  useReleaseTypeFilter,
+} from '@/composables/useReleases'
 import {
   RELEASE_HEADS_UP_PATH,
   calendarMonths,
+  filterCalendarMonths,
   isUpcoming,
   monthAnchorId,
   monthCountLabel,
+  releaseCountLabel,
   releasesPath,
 } from '@/lib/releases'
 import { usePageMeta } from '@/lib/seo'
@@ -24,7 +31,8 @@ import { usePageMeta } from '@/lib/seo'
 // newest first, of what's coming and what landed — each split into its sets (with the decks
 // and sealed products they ship) and its Secret Lair releases — each entry linking to the page
 // it already has, with one button to the alert settings for anyone who'd rather be told the day
-// before. The reader can page the window back to the game's first set (`?month=`).
+// before. The reader can page the window back to the game's first set (`?month=`) and narrow
+// it to release types (`?type=`, filtered client-side over the loaded window).
 //
 // A fact page: every date is the catalog's own (`card_sets.released_at`, a drop's cards, a
 // product's contents) and the API lists exactly what the heads-ups would notify about, so the
@@ -43,9 +51,14 @@ const nav = useReleaseCalendarNav(game, today)
 // request is already the clamped window.
 const query = useReleaseCalendarQuery(game, nav.window, nav.ready)
 
-const months = computed(() =>
+const allMonths = computed(() =>
   query.data.value ? calendarMonths(query.data.value, today, nav.bounds.value.earliest) : [],
 )
+const allEntries = computed(() => allMonths.value.flatMap((month) => month.entries))
+// Everything below the filter — sections, groups, month counts, chips, the header — reads the
+// filtered months; only the type options count the whole window.
+const types = useReleaseTypeFilter(allEntries)
+const months = computed(() => filterCalendarMonths(allMonths.value, types.selected.value))
 const entries = computed(() => months.value.flatMap((month) => month.entries))
 const upcomingCount = computed(
   () => entries.value.filter((entry) => isUpcoming(entry, today)).length,
@@ -99,8 +112,12 @@ usePageMeta({
           What's coming and what landed, month by month: sets with the decks and sealed products
           they ship, and Secret Lair drops. Dates are the catalog's own.
         </p>
-        <p v-if="query.data.value" class="text-muted-foreground mt-1 text-sm">
-          {{ entries.length }} {{ entries.length === 1 ? 'release' : 'releases' }}
+        <p
+          v-if="query.data.value"
+          class="text-muted-foreground mt-1 text-sm"
+          data-test="release-summary"
+        >
+          {{ releaseCountLabel(entries.length, allEntries.length, types.active.value) }}
           <template v-if="upcomingCount"> · {{ upcomingCount }} upcoming</template>
         </p>
       </div>
@@ -123,8 +140,15 @@ usePageMeta({
         :steps="nav.steps.value"
         :is-default="nav.isDefault.value"
         :months="months"
+        :filtered="types.active.value"
         @go="navigate"
-      />
+      >
+        <ReleaseTypeFilter
+          v-model="types.selected.value"
+          :options="types.options.value"
+          :counted="!!query.data.value"
+        />
+      </ReleaseMonthNav>
     </div>
 
     <LoadingRow v-if="query.isPending.value" label="Loading releases…" />
@@ -153,7 +177,13 @@ usePageMeta({
               {{ monthCountLabel(month) }}
             </span>
           </div>
-          <p v-if="!month.entries.length" class="text-muted-foreground py-2 text-sm">
+          <p
+            v-if="!month.entries.length && month.hidden"
+            class="text-muted-foreground py-2 text-sm"
+          >
+            No matching releases this month.
+          </p>
+          <p v-else-if="!month.entries.length" class="text-muted-foreground py-2 text-sm">
             Nothing in the catalog for this month yet.
           </p>
           <div v-else class="space-y-6">

@@ -27,7 +27,8 @@ import {
 // history (Older / Newer), jump straight to any month between the first set and the latest
 // bound (year + month; the chosen month becomes the top section), return to the default
 // window, and hop between the month sections in view. Purely presentational over the
-// `lib/releases.ts` helpers — the view owns the route; this only emits where to go.
+// `lib/releases.ts` helpers — the view owns the route; this only emits where to go. The default
+// slot sits between the window controls and the month chips: the view's type filter.
 const props = defineProps<{
   /** The newest month shown. */
   top: string
@@ -37,6 +38,8 @@ const props = defineProps<{
   isDefault: boolean
   /** The month sections in view, newest first (empty while they load). */
   months: CalendarMonth[]
+  /** Whether a type filter narrows the months' counts (the chips then count matches). */
+  filtered?: boolean
 }>()
 
 const emit = defineEmits<{ go: [month: string | null] }>()
@@ -82,7 +85,8 @@ function chipLabel(key: string): string {
 // label in name), then says what the number counts and whether it's this month.
 function chipName(m: CalendarMonth): string {
   const n = m.entries.length
-  return `${chipLabel(m.key)} ${n} ${n === 1 ? 'release' : 'releases'}${
+  const noun = n === 1 ? 'release' : 'releases'
+  return `${chipLabel(m.key)} ${n} ${props.filtered ? `matching ${noun}` : noun}${
     m.current ? ', this month' : ''
   }`
 }
@@ -164,28 +168,34 @@ defineExpose({ focusRange })
       </div>
     </div>
 
+    <slot />
+
     <!-- The months in view, newest first: an in-page jump to each section. Scrolls sideways
          inside itself at phone width rather than widening the page. -->
-    <ul
-      v-if="months.length"
-      class="-mx-1 flex gap-1.5 overflow-x-auto px-1 pb-1"
-      aria-label="Months in view"
-    >
-      <li v-for="m in months" :key="m.key" class="shrink-0">
-        <a
-          :href="`#${monthAnchorId(m.key)}`"
-          class="hover:bg-accent inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs whitespace-nowrap transition-colors"
-          :class="m.current ? 'border-info/40 bg-info/15 text-info' : 'text-muted-foreground'"
-          :aria-current="m.current ? 'date' : undefined"
-          :aria-label="chipName(m)"
-          @click.prevent="scrollToMonth(m.key)"
-        >
-          <span class="font-medium" :class="m.current ? '' : 'text-foreground'">
-            {{ chipLabel(m.key) }}
-          </span>
-          <span class="tabular-nums">{{ m.entries.length }}</span>
-        </a>
-      </li>
-    </ul>
+    <div v-if="months.length" class="flex items-start gap-2">
+      <span class="text-muted-foreground w-14 shrink-0 pt-1 text-xs font-medium" aria-hidden="true">
+        Months
+      </span>
+      <ul
+        class="-mx-1 flex min-w-0 flex-1 gap-1.5 overflow-x-auto px-1 pb-1"
+        aria-label="Months in view"
+      >
+        <li v-for="m in months" :key="m.key" class="shrink-0">
+          <a
+            :href="`#${monthAnchorId(m.key)}`"
+            class="hover:bg-accent inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs whitespace-nowrap transition-colors"
+            :class="m.current ? 'border-info/40 bg-info/15 text-info' : 'text-muted-foreground'"
+            :aria-current="m.current ? 'date' : undefined"
+            :aria-label="chipName(m)"
+            @click.prevent="scrollToMonth(m.key)"
+          >
+            <span class="font-medium" :class="m.current ? '' : 'text-foreground'">
+              {{ chipLabel(m.key) }}
+            </span>
+            <span class="tabular-nums">{{ m.entries.length }}</span>
+          </a>
+        </li>
+      </ul>
+    </div>
   </nav>
 </template>

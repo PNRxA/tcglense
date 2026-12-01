@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import type { CardSet, ReleaseCalendar, SecretLairDropRelease, SetRelease } from '@/lib/api'
 import {
+  OTHER_TYPE,
   RELEASE_HEADS_UP_ANCHOR,
   RELEASE_HEADS_UP_PATH,
+  RELEASE_TYPE_ORDER,
+  SECRET_LAIR_TYPE,
   WINDOW_MONTHS,
   addMonths,
   calendarBounds,
@@ -13,6 +16,8 @@ import {
   entryKindLabel,
   entryName,
   entryPath,
+  entryTypeKey,
+  filterCalendarMonths,
   isUpcoming,
   isSecretLairEntry,
   isoDate,
@@ -24,9 +29,15 @@ import {
   navigableMonths,
   navigableYears,
   parseMonthParam,
+  parseTypeParam,
+  releaseCountLabel,
   releaseGroups,
+  releaseTypeLabel,
+  releaseTypeOptions,
   releasesPath,
   resolveTopMonth,
+  selectedReleaseTypes,
+  serialiseTypeParam,
   windowSteps,
   setTypeLabel,
 } from '@/lib/releases'
@@ -456,5 +467,161 @@ describe('paths', () => {
     expect(releasesPath('mtg')).toBe('/releases/mtg')
     expect(releasesPath('a b')).toBe('/releases/a%20b')
     expect(RELEASE_HEADS_UP_PATH).toBe(`/alerts#${RELEASE_HEADS_UP_ANCHOR}`)
+  })
+})
+
+describe('release-type filter', () => {
+  const today = new Date(2026, 8, 8)
+  const typed = (code: string, released_at: string, set_type: string | null) =>
+    set(code, released_at, {
+      set: { code, name: code.toUpperCase(), released_at, set_type } as CardSet,
+    })
+
+  // September: two expansions, a commander set, the API's own Secret Lair set (a `box`) and a
+  // drop; August: one expansion; July: nothing at all.
+  const months = calendarMonths(
+    calendar(
+      '2026-07-01',
+      '2026-09-30',
+      [
+        typed('blb', '2026-09-02', 'expansion'),
+        typed('dsk', '2026-09-20', 'expansion'),
+        typed('blc', '2026-09-10', 'commander'),
+        { ...typed('slz', '2026-09-12', 'box'), secret_lair: true },
+        typed('mh3', '2026-08-02', 'expansion'),
+      ],
+      [drop('wild', '2026-09-25')],
+    ),
+    today,
+  )
+  const entries = months.flatMap((m) => m.entries)
+  const byKey = (key: string) => entries.find((e) => e.key === key)!
+
+  it('keys an entry off the API fields: drops and flagged sets are Secret Lair', () => {
+    expect(entryTypeKey(byKey('drop:wild'))).toBe(SECRET_LAIR_TYPE)
+    expect(entryTypeKey(byKey('set:slz'))).toBe(SECRET_LAIR_TYPE)
+    expect(entryTypeKey(byKey('set:blb'))).toBe('expansion')
+    expect(entryTypeKey(byKey('set:blc'))).toBe('commander')
+    // Every admitted set type is its own slug; a set without one is "other".
+    for (const slug of RELEASE_TYPE_ORDER.filter((k) => k !== SECRET_LAIR_TYPE)) {
+      const [m] = calendarMonths(
+        calendar('2026-09-01', '2026-09-30', [typed('x', '2026-09-02', slug)]),
+        today,
+      )
+      expect(entryTypeKey(m!.entries[0]!)).toBe(slug)
+    }
+    const [bare] = calendarMonths(
+      calendar('2026-09-01', '2026-09-30', [typed('x', '2026-09-02', null)]),
+      today,
+    )
+    expect(entryTypeKey(bare!.entries[0]!)).toBe(OTHER_TYPE)
+    // An `sl`-looking code the API didn't flag is still just its set type.
+    const [slx] = calendarMonths(
+      calendar('2026-09-01', '2026-09-30', [typed('slx', '2026-09-02', 'box')]),
+      today,
+    )
+    expect(entryTypeKey(slx!.entries[0]!)).toBe('box')
+  })
+
+  it('labels the types, Secret Lair included', () => {
+    expect(releaseTypeLabel(SECRET_LAIR_TYPE)).toBe('Secret Lair')
+    expect(releaseTypeLabel('expansion')).toBe('Expansion')
+    expect(releaseTypeLabel('funny')).toBe('Un-set')
+    expect(releaseTypeLabel('duel_deck')).toBe('Duel deck')
+    expect(releaseTypeLabel(OTHER_TYPE)).toBe('Other')
+  })
+
+  it('offers the whole known vocabulary in order, counted, Secret Lair last', () => {
+    const options = releaseTypeOptions(entries)
+    expect(options.map((o) => o.key)).toEqual(RELEASE_TYPE_ORDER)
+    expect(Object.fromEntries(options.map((o) => [o.key, o.count]))).toEqual({
+      core: 0,
+      expansion: 3,
+      commander: 1,
+      draft_innovation: 0,
+      masters: 0,
+      funny: 0,
+      box: 0,
+      secret_lair: 2,
+    })
+    // Stable while paging: an empty window offers the same row.
+    expect(releaseTypeOptions([]).map((o) => o.key)).toEqual(RELEASE_TYPE_ORDER)
+  })
+
+  it('adds an unexpected slug the window holds, before Secret Lair', () => {
+    const [m] = calendarMonths(
+      calendar('2026-09-01', '2026-09-30', [
+        typed('x', '2026-09-02', 'starter'),
+        typed('y', '2026-09-03', null),
+      ]),
+      today,
+    )
+    const options = releaseTypeOptions(m!.entries)
+    expect(options.slice(-3).map((o) => [o.key, o.label, o.count])).toEqual([
+      ['other', 'Other', 1],
+      ['starter', 'Starter', 1],
+      ['secret_lair', 'Secret Lair', 0],
+    ])
+  })
+
+  it('parses the param leniently and never throws', () => {
+    expect(parseTypeParam('expansion,secret_lair')).toEqual(['expansion', 'secret_lair'])
+    expect(parseTypeParam(' Expansion , ,expansion,x-y,<b>,9a ')).toEqual(['expansion'])
+    expect(parseTypeParam(['core', 'masters,core'])).toEqual(['core', 'masters'])
+    expect(parseTypeParam(undefined)).toEqual([])
+    expect(parseTypeParam(null)).toEqual([])
+    expect(parseTypeParam('')).toEqual([])
+    expect(parseTypeParam(42)).toEqual([])
+  })
+
+  it('selects only what the options offer, and round-trips through the param', () => {
+    const options = releaseTypeOptions(entries)
+    expect(selectedReleaseTypes('secret_lair,bogus,expansion', options)).toEqual([
+      'expansion',
+      'secret_lair',
+    ])
+    expect(selectedReleaseTypes('bogus', options)).toEqual([])
+    expect(serialiseTypeParam(['secret_lair', 'expansion', 'expansion'], options)).toBe(
+      'expansion,secret_lair',
+    )
+    expect(serialiseTypeParam([], options)).toBeUndefined()
+    expect(serialiseTypeParam(['bogus'], options)).toBeUndefined()
+    const value = serialiseTypeParam(['commander', 'core'], options)
+    expect(selectedReleaseTypes(value, options)).toEqual(['core', 'commander'])
+  })
+
+  it('leaves the months alone with nothing selected', () => {
+    const same = filterCalendarMonths(months, [])
+    expect(same).toEqual(months)
+    expect(same.every((m) => m.hidden === 0)).toBe(true)
+  })
+
+  it('filters entries and groups, keeps every month, and counts what it hid', () => {
+    const filtered = filterCalendarMonths(months, [SECRET_LAIR_TYPE])
+    expect(filtered.map((m) => [m.key, m.entries.map((e) => e.key), m.hidden])).toEqual([
+      ['2026-09', ['drop:wild', 'set:slz'], 3],
+      ['2026-08', [], 1],
+      ['2026-07', [], 0],
+    ])
+    expect(filtered[0]!.groups.map((g) => g.kind)).toEqual(['secret-lair'])
+    expect(monthCountLabel(filtered[0]!)).toBe('2 Secret Lair')
+    // August had releases, none matching; July had nothing at all — the view words them apart.
+    expect(filtered[1]!.entries.length === 0 && filtered[1]!.hidden > 0).toBe(true)
+    expect(filtered[2]!.entries.length === 0 && filtered[2]!.hidden === 0).toBe(true)
+
+    const sets = filterCalendarMonths(months, ['expansion', 'commander'])
+    expect(sets[0]!.groups.map((g) => [g.kind, g.entries.map((e) => e.key)])).toEqual([
+      ['sets', ['set:dsk', 'set:blc', 'set:blb']],
+    ])
+    expect(monthCountLabel(sets[0]!)).toBe('3 sets')
+    expect(sets[1]!.entries.map((e) => e.key)).toEqual(['set:mh3'])
+  })
+
+  it('words the header count, saying when it is filtered', () => {
+    expect(releaseCountLabel(16, 16, false)).toBe('16 releases')
+    expect(releaseCountLabel(1, 1, false)).toBe('1 release')
+    expect(releaseCountLabel(3, 16, true)).toBe('3 of 16 releases match the type filter')
+    expect(releaseCountLabel(1, 16, true)).toBe('1 of 16 releases matches the type filter')
+    expect(releaseCountLabel(0, 1, true)).toBe('0 of 1 release match the type filter')
   })
 })

@@ -8,8 +8,9 @@ import { Select } from '@/components/ui/select'
 
 // The month sections, the entries inside them and the links they carry are what the page is
 // for; the calendar query is mocked at the composable seam so the test pins the rendering, not
-// fetch — the window navigation (`useReleaseCalendarNav`) is the real one, over a mocked set
-// list, so the param → window → request chain is exercised end to end.
+// fetch — the window navigation (`useReleaseCalendarNav`) and the type filter
+// (`useReleaseTypeFilter`) are the real ones, over a mocked set list, so the param → window →
+// request chain and the `?type=` → rendered sections chain are exercised end to end.
 const state = vi.hoisted(() => ({
   calendar: undefined as ReleaseCalendar | undefined,
   isPending: false,
@@ -46,6 +47,7 @@ vi.mock('@/composables/useReleases', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/composables/useReleases')>()
   return {
     useReleaseCalendarNav: actual.useReleaseCalendarNav,
+    useReleaseTypeFilter: actual.useReleaseTypeFilter,
     useReleaseCalendarQuery: (
       _game: unknown,
       window: Ref<ReleaseWindow>,
@@ -457,6 +459,181 @@ describe('ReleaseCalendarView', () => {
       }
       const current = chips.find((chip) => chip.attributes('aria-current') === 'date')!
       expect(current.attributes('aria-label')).toMatch(/^\S+ 2026 0 releases, this month$/)
+    })
+  })
+
+  describe('type filter', () => {
+    const sets = [{ released_at: '1993-08-05' }, { released_at: '2026-09-25' }]
+
+    function release(code: string, name: string, released_at: string, set_type: string) {
+      return {
+        set: { ...calendarSet(code, name, released_at), set_type },
+        released_at,
+        secret_lair: false,
+        precons: [],
+        products: [],
+      }
+    }
+
+    // A November 2023 window: an expansion and a Secret Lair drop in November, a commander set
+    // in October, and nothing at all in the months before.
+    function busyWindow(): ReleaseCalendar {
+      return {
+        from: '2023-05-01',
+        to: '2023-11-30',
+        sets: [
+          release('woc', 'Wilds of Eldraine Commander', '2023-10-06', 'commander'),
+          release('lci', 'The Lost Caverns of Ixalan', '2023-11-17', 'expansion'),
+        ],
+        secret_lair_drops: [
+          {
+            slug: 'tomb',
+            title: 'Tomb Raider',
+            set_code: 'sld',
+            released_at: '2023-11-03',
+            products: [],
+          },
+        ],
+      }
+    }
+
+    function typeToggle(wrapper: VueWrapper, key: string) {
+      return wrapper.get(`[data-test="release-type"][data-type="${key}"]`)
+    }
+
+    function chipCounts(wrapper: VueWrapper) {
+      return wrapper
+        .findAll('nav[aria-label="Release calendar months"] li a')
+        .slice(0, 2)
+        .map((chip) => chip.findAll('span')[1]!.text())
+    }
+
+    it('offers every type, unpressed, with the window unfiltered', async () => {
+      state.sets = sets
+      state.calendar = busyWindow()
+      const wrapper = await mountView('/releases/mtg?month=2023-11')
+
+      const group = wrapper.get('[role="group"][aria-labelledby="release-type-label"]')
+      expect(wrapper.get('#release-type-label').text()).toBe('Type')
+      const toggles = group.findAll('[data-test="release-type"]')
+      expect(toggles.map((t) => t.attributes('data-type'))).toEqual([
+        'core',
+        'expansion',
+        'commander',
+        'draft_innovation',
+        'masters',
+        'funny',
+        'box',
+        'secret_lair',
+      ])
+      expect(toggles.every((t) => t.attributes('aria-pressed') === 'false')).toBe(true)
+      expect(typeToggle(wrapper, 'secret_lair').attributes('aria-label')).toBe(
+        'Secret Lair 1 release in view',
+      )
+      expect(wrapper.find('[data-test="release-type-clear"]').exists()).toBe(false)
+      expect(wrapper.get('[data-test="release-summary"]').text()).toBe('3 releases')
+    })
+
+    it('filters what renders from ?type=, counts included', async () => {
+      state.sets = sets
+      state.calendar = busyWindow()
+      const wrapper = await mountView('/releases/mtg?month=2023-11&type=secret_lair')
+
+      expect(typeToggle(wrapper, 'secret_lair').attributes('aria-pressed')).toBe('true')
+      const [november, october, september] = wrapper.findAll('section')
+      expect(november!.find('[data-group="sets"]').exists()).toBe(false)
+      expect(november!.get('[data-group="secret-lair"]').text()).toContain('Tomb Raider')
+      expect(november!.text()).not.toContain('Lost Caverns')
+      expect(november!.text()).toContain('1 Secret Lair')
+      // October had a release, just not a matching one; September had nothing at all.
+      expect(october!.text()).toContain('No matching releases this month.')
+      expect(october!.text()).not.toContain('Wilds of Eldraine')
+      expect(september!.text()).toContain('Nothing in the catalog for this month yet.')
+      // The header and the month chips follow the filter, and say so.
+      expect(wrapper.get('[data-test="release-summary"]').text()).toBe(
+        '1 of 3 releases matches the type filter',
+      )
+      expect(chipCounts(wrapper)).toEqual(['1', '0'])
+      const chip = wrapper.find('nav[aria-label="Release calendar months"] li a')
+      expect(chip.attributes('aria-label')).toMatch(/1 matching release$/)
+      // The request is the same window either way: the filter is client-side.
+      expect(state.window?.value).toEqual({ from: '2023-05-01', to: '2023-11-30' })
+    })
+
+    it('ignores an unknown or malformed value', async () => {
+      state.sets = sets
+      state.calendar = busyWindow()
+      const wrapper = await mountView('/releases/mtg?month=2023-11&type=bogus,<x>')
+      expect(wrapper.findAll('article')).toHaveLength(3)
+      expect(wrapper.get('[data-test="release-summary"]').text()).toBe('3 releases')
+      expect(wrapper.find('[data-test="release-type"][aria-pressed="true"]').exists()).toBe(false)
+    })
+
+    it('toggles into the route (keeping ?month=), replacing rather than pushing', async () => {
+      state.sets = sets
+      state.calendar = busyWindow()
+      const wrapper = await mountView('/releases/mtg?month=2023-11')
+      const replace = vi.spyOn(router, 'replace')
+      const push = vi.spyOn(router, 'push')
+
+      await typeToggle(wrapper, 'expansion').trigger('click')
+      await flushPromises()
+      expect(router.currentRoute.value.query).toEqual({ month: '2023-11', type: 'expansion' })
+      await typeToggle(wrapper, 'secret_lair').trigger('click')
+      await flushPromises()
+      expect(router.currentRoute.value.query.type).toBe('expansion,secret_lair')
+      expect(replace).toHaveBeenCalledTimes(2)
+      expect(push).not.toHaveBeenCalled()
+      expect(wrapper.findAll('article')).toHaveLength(2)
+      expect(chipCounts(wrapper)).toEqual(['2', '0'])
+
+      // Untoggling the last type drops the param altogether.
+      await typeToggle(wrapper, 'expansion').trigger('click')
+      await flushPromises()
+      await typeToggle(wrapper, 'secret_lair').trigger('click')
+      await flushPromises()
+      expect(router.currentRoute.value.query).toEqual({ month: '2023-11' })
+      expect(wrapper.findAll('article')).toHaveLength(3)
+    })
+
+    it('keeps ?type= through Older, Newer, a jump and the Upcoming reset', async () => {
+      state.sets = sets
+      state.calendar = busyWindow()
+      const wrapper = await mountView('/releases/mtg?month=2023-11&type=commander')
+
+      await wrapper.findAll('[data-test="release-older"]')[0]!.trigger('click')
+      await flushPromises()
+      expect(router.currentRoute.value.query).toEqual({ month: '2023-04', type: 'commander' })
+      await wrapper.findAll('[data-test="release-newer"]')[0]!.trigger('click')
+      await flushPromises()
+      expect(router.currentRoute.value.query).toEqual({ month: '2023-11', type: 'commander' })
+      wrapper.findAllComponents(Select)[0]!.vm.$emit('update:modelValue', '2010')
+      await flushPromises()
+      expect(router.currentRoute.value.query).toEqual({ month: '2010-11', type: 'commander' })
+      // The reset returns the window to "what's coming"; the filter is the reader's own.
+      await wrapper.get('[data-test="release-reset"]').trigger('click')
+      await flushPromises()
+      expect(router.currentRoute.value.query).toEqual({ type: 'commander' })
+      expect(typeToggle(wrapper, 'commander').attributes('aria-pressed')).toBe('true')
+    })
+
+    it('clears the filter and keeps focus in the row', async () => {
+      state.sets = sets
+      state.calendar = busyWindow()
+      const wrapper = await mountView('/releases/mtg?month=2023-11&type=expansion,commander', {
+        attach: true,
+      })
+      expect(wrapper.findAll('article')).toHaveLength(2)
+
+      const clear = wrapper.get('[data-test="release-type-clear"]')
+      expect(clear.text()).toBe('Clear')
+      ;(clear.element as HTMLElement).focus()
+      await clear.trigger('click')
+      await flushPromises()
+      expect(router.currentRoute.value.query).toEqual({ month: '2023-11' })
+      expect(wrapper.findAll('article')).toHaveLength(3)
+      expect(wrapper.find('[data-test="release-type-clear"]').exists()).toBe(false)
+      expect(document.activeElement).toBe(typeToggle(wrapper, 'core').element)
     })
   })
 })

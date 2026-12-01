@@ -5,12 +5,16 @@ import { getReleaseCalendar, type ReleaseWindow } from '@/lib/api'
 import { PRICED_CATALOG_STALE_MS } from '@/lib/queryClient'
 import { useSetsQuery } from '@/composables/useCatalog'
 import {
+  type CalendarEntry,
   calendarBounds,
   calendarWindow,
   defaultTopMonth,
   monthQuery,
   parseMonthParam,
+  releaseTypeOptions,
   resolveTopMonth,
+  selectedReleaseTypes,
+  serialiseTypeParam,
   windowSteps,
 } from '@/lib/releases'
 
@@ -78,4 +82,34 @@ export function useReleaseCalendarNav(game: Ref<string>, today: Date) {
   }
 
   return { bounds, top, window, steps, isDefault, ready, goTo }
+}
+
+/**
+ * The calendar's release-type filter: `?type=` (comma-separated type keys, absent = every
+ * type) read reactively, against the options the loaded window's entries make
+ * (`releaseTypeOptions` — the known vocabulary always, so the row is stable while paging).
+ * Client-side only: the calendar request, and the CDN entry behind it, never sees the filter.
+ *
+ * `selected` is writable (a `v-model` target). A write **replaces** the history entry rather
+ * than pushing one, so back/forward walk the reader's windows, not every chip they toggled;
+ * every other query key — `?month=` included — is kept. The window navigation's `goTo` keeps
+ * `?type=` the same way, so the filter survives Older / Newer / jump / the "Upcoming" reset.
+ */
+export function useReleaseTypeFilter(entries: Ref<readonly CalendarEntry[]>) {
+  const route = useRoute()
+  const router = useRouter()
+
+  const options = computed(() => releaseTypeOptions(entries.value))
+  const selected = computed<string[]>({
+    get: () => selectedReleaseTypes(route.query.type, options.value),
+    set: (keys) => {
+      const query = { ...route.query }
+      delete query.type
+      const type = serialiseTypeParam(keys, options.value)
+      void router.replace({ query: { ...query, ...(type ? { type } : {}) } })
+    },
+  })
+  const active = computed(() => selected.value.length > 0)
+
+  return { options, selected, active }
 }

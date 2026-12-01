@@ -11,7 +11,8 @@ import { parseReleaseDate } from '@/lib/releaseDate'
 // the API for (and how the reader moves that window back through the catalog's history), and
 // how the API's two date-ascending lists (sets, Secret Lair drops) fold into the month sections
 // the view renders — months newest first, each split into its Sets and its Secret Lair
-// releases, entries latest first within each. Nothing here is reactive — the view marries these
+// releases, entries latest first within each — and how a `?type=` filter narrows them to the
+// release types the reader picked. Nothing here is reactive — the view marries these
 // to a query — and nothing here invents a date: every entry's `date` is the catalog's own.
 
 /** Where a game's release calendar lives. The nav registry, the all-games hub and the sitemap
@@ -211,6 +212,9 @@ export interface CalendarMonth {
   entries: CalendarEntry[]
   /** The same entries split Sets → Secret Lair; an empty group is left out. */
   groups: ReleaseGroup[]
+  /** How many of the month's releases a type filter is hiding (0 unfiltered) — what tells a
+   *  month with no *matching* release apart from a month with nothing in it at all. */
+  hidden: number
 }
 
 /** Whether an entry belongs to the Secret Lair group: every drop, plus a set the API itself
@@ -343,6 +347,7 @@ export function calendarMonths(
       current: key === currentKey,
       entries: monthEntries,
       groups: releaseGroups(monthEntries),
+      hidden: 0,
     }))
 }
 
@@ -395,4 +400,136 @@ export function setTypeLabel(slug: string | null | undefined): string | null {
   if (known) return known
   const words = slug.replace(/_/g, ' ').trim()
   return words ? words.charAt(0).toUpperCase() + words.slice(1) : null
+}
+
+// The release-type filter (the navigator's "Type" row): one key per entry, read off the API's
+// own fields only — `secret_lair` for a drop or a set the API flags as a Secret Lair release
+// (the same split the month groups make), else the set's `set_type` slug. Never a name or code.
+
+/** The type key of every Secret Lair release, drop or set. */
+export const SECRET_LAIR_TYPE = 'secret_lair'
+
+/** The key of a set the API sent without a `set_type` (the calendar's allow-list never does). */
+export const OTHER_TYPE = 'other'
+
+/** The filter's known vocabulary, in the order it's offered: the set types the calendar admits
+ *  (the server's `ANNOUNCEABLE_SET_TYPES`, in its order), then Secret Lair. Offered whether or
+ *  not the loaded window holds one, so the row doesn't reshuffle while the reader pages. */
+export const RELEASE_TYPE_ORDER: readonly string[] = [
+  'core',
+  'expansion',
+  'commander',
+  'draft_innovation',
+  'masters',
+  'funny',
+  'box',
+  SECRET_LAIR_TYPE,
+]
+
+/** An entry's type key. */
+export function entryTypeKey(entry: CalendarEntry): string {
+  if (entry.kind === 'drop' || entry.release.secret_lair) return SECRET_LAIR_TYPE
+  return entry.release.set.set_type || OTHER_TYPE
+}
+
+/** A type key as the filter labels it. */
+export function releaseTypeLabel(key: string): string {
+  if (key === SECRET_LAIR_TYPE) return 'Secret Lair'
+  return setTypeLabel(key) ?? key
+}
+
+/** One option of the type filter: its key, its label and how many of the loaded window's
+ *  releases are of that type (unfiltered — what selecting it would show). */
+export interface ReleaseTypeOption {
+  key: string
+  label: string
+  count: number
+}
+
+/** The filter's options for the loaded window's entries: the known vocabulary in its order,
+ *  then any other slug that actually appears (humanised, by label) — so an unexpected set type
+ *  is still reachable — with Secret Lair kept last. */
+export function releaseTypeOptions(entries: readonly CalendarEntry[]): ReleaseTypeOption[] {
+  const counts = new Map<string, number>()
+  for (const entry of entries) {
+    const key = entryTypeKey(entry)
+    counts.set(key, (counts.get(key) ?? 0) + 1)
+  }
+  const option = (key: string) => ({
+    key,
+    label: releaseTypeLabel(key),
+    count: counts.get(key) ?? 0,
+  })
+  const extra = [...counts.keys()]
+    .filter((key) => !RELEASE_TYPE_ORDER.includes(key))
+    .map(option)
+    .sort((a, b) => a.label.localeCompare(b.label))
+  const known = RELEASE_TYPE_ORDER.filter((key) => key !== SECRET_LAIR_TYPE).map(option)
+  return [...known, ...extra, option(SECRET_LAIR_TYPE)]
+}
+
+const TYPE_SLUG = /^[a-z][a-z0-9_]*$/
+
+/** A `?type=` query value as its slugs: comma-separated, trimmed, lowercased, de-duplicated; a
+ *  repeated key is read as one list. Anything that isn't a slug is dropped — never throws. */
+export function parseTypeParam(raw: unknown): string[] {
+  const parts = (Array.isArray(raw) ? raw : [raw])
+    .filter((value): value is string => typeof value === 'string')
+    .flatMap((value) => value.split(','))
+    .map((value) => value.trim().toLowerCase())
+    .filter((value) => TYPE_SLUG.test(value))
+  return [...new Set(parts)]
+}
+
+/** The selection a `?type=` value makes against the filter's options, in their order: a slug
+ *  no option offers (a typo, or a type the window doesn't hold) is ignored rather than
+ *  filtering everything away behind a chip the reader can't see to clear. */
+export function selectedReleaseTypes(
+  raw: unknown,
+  options: readonly ReleaseTypeOption[],
+): string[] {
+  const parsed = new Set(parseTypeParam(raw))
+  return options.filter((option) => parsed.has(option.key)).map((option) => option.key)
+}
+
+/** The `?type=` value for a selection, in the options' order (`undefined` — no param — when
+ *  nothing is selected, which means every type). */
+export function serialiseTypeParam(
+  keys: readonly string[],
+  options: readonly ReleaseTypeOption[],
+): string | undefined {
+  const chosen = new Set(keys)
+  const value = options
+    .filter((option) => chosen.has(option.key))
+    .map((option) => option.key)
+    .join(',')
+  return value || undefined
+}
+
+/** The page header's release count: "16 releases", or with a type filter on, "3 of 16
+ *  releases match the type filter" — so a filtered number never reads as the whole window. */
+export function releaseCountLabel(shown: number, total: number, filtered: boolean): string {
+  const noun = total === 1 ? 'release' : 'releases'
+  if (!filtered) return `${total} ${noun}`
+  return `${shown} of ${total} ${noun} ${shown === 1 ? 'matches' : 'match'} the type filter`
+}
+
+/** The month sections narrowed to the selected types (all of them when nothing is selected):
+ *  every month stays, its entries and groups filtered, and `hidden` counts what the filter
+ *  took out. */
+export function filterCalendarMonths(
+  months: readonly CalendarMonth[],
+  selected: readonly string[],
+): CalendarMonth[] {
+  if (!selected.length) return [...months]
+  const keep = new Set(selected)
+  return months.map((month) => {
+    const entries = month.entries.filter((entry) => keep.has(entryTypeKey(entry)))
+    return {
+      ...month,
+      entries,
+      groups: releaseGroups(entries),
+      hidden: month.entries.length - entries.length + month.hidden,
+    }
+  })
 }
