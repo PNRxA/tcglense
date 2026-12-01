@@ -456,3 +456,19 @@ async fn a_session_an_api_key_and_an_oauth_token_share_one_per_user_bucket() {
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn public_config_advertises_mcp_only_when_mcp_is_enabled() {
+    // The SPA's "Connected apps" card shows the MCP URL off this flag alone: OAuth on with
+    // MCP off must answer `false`, and the shipped default (both off) too.
+    for (oauth_enabled, mcp_enabled) in [(false, false), (true, false), (false, true), (true, true)]
+    {
+        let app = test_app_with_oauth_flags(oauth_enabled, mcp_enabled).await;
+        let (status, _, body) = send(&app, get("/api/config")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body["mcp_enabled"], mcp_enabled,
+            "OAUTH_ENABLED={oauth_enabled} MCP_ENABLED={mcp_enabled}: {body}"
+        );
+    }
+}
