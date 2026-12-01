@@ -76,6 +76,7 @@ tracing-indicatif = "0.3"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 utoipa = { version = "5.5.0", features = ["chrono"] }
 url = "2.5.8"
+base64 = "0.22"
 
 [dev-dependencies]
 # `util` brings `tower::ServiceExt::oneshot`, used by the HTTP security tests to

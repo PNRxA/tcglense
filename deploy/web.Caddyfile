@@ -20,7 +20,9 @@
 	# Forward the API to the backend, preserving the /api prefix the API expects
 	# (`handle`, not `handle_path`). The root sitemap paths are API-served too
 	# (issue #294): the sitemap index must live at the site root for the
-	# sitemap-protocol scope rule to cover the whole site.
+	# sitemap-protocol scope rule to cover the whole site. So are the OAuth
+	# discovery documents behind the remote MCP endpoint (MCP_ENABLED): RFC 8414 /
+	# RFC 9728 put them at the origin root.
 	handle /api/* {
 		reverse_proxy {$API_UPSTREAM:api:8080}
 	}
@@ -28,6 +30,12 @@
 		reverse_proxy {$API_UPSTREAM:api:8080}
 	}
 	handle /sitemaps/* {
+		reverse_proxy {$API_UPSTREAM:api:8080}
+	}
+	handle /.well-known/oauth-authorization-server {
+		reverse_proxy {$API_UPSTREAM:api:8080}
+	}
+	handle /.well-known/oauth-protected-resource* {
 		reverse_proxy {$API_UPSTREAM:api:8080}
 	}
 

@@ -332,7 +332,7 @@ Both `web/scripts/*` require the Playwright browsers installed
 | `deploy/docker-compose.do.yml` + `deploy/do.Caddyfile` + `deploy/do.env.example` | Managed-cloud stack for the DigitalOcean + Upstash + Cloudflare deploy: one Droplet runs Caddy + the `combined` image, backed by DO Managed Postgres (private VPC, `?sslmode=require`) and Upstash Redis (`rediss://`), fronted by a free Cloudflare CDN. The Caddyfile terminates origin TLS (Cloudflare Origin cert) and rewrites `X-Forwarded-For` from `CF-Connecting-IP`. Full walkthrough: [`deploy-digitalocean.md`](./deploy-digitalocean.md) |
 | `.do/app.yaml` | DigitalOcean **App Platform** (PaaS) spec: one `combined`-image instance + DO Managed Postgres, **no Redis, single instance**. Ephemeral disk ⇒ `CDN_MODE=true` (Cloudflare holds the images). The release workflow's `deploy-app-platform` job auto-redeploys it on a published Release when `DIGITALOCEAN_ACCESS_TOKEN` + `DIGITALOCEAN_APP_ID` secrets are set. Walkthrough (incl. the per-IP rate-limit caveat): [`deploy-app-platform.md`](./deploy-app-platform.md) |
 | `deploy/web.Caddyfile` | Caddy config baked into the `tcglense-web` image: serve the built SPA + reverse-proxy `/api/*` to the API (upstream defaults to compose service `api:8080`, override with `API_UPSTREAM`). Terminate TLS in front of this container |
-| `deploy/edge.Caddyfile` | Edge reverse proxy for the prod compose stack: terminates TLS for required `SITE_ADDRESS`, sends `/api/*`, `/sitemap.xml`, and `/sitemaps/*` directly to the API, and sends the SPA to `web`. It **overwrites** (not appends) `X-Forwarded-For` on API requests so the API can safely key per-IP rate limiting on the real client (`TRUST_PROXY_HEADERS=true`) without spoofing |
+| `deploy/edge.Caddyfile` | Edge reverse proxy for the prod compose stack: terminates TLS for required `SITE_ADDRESS`, sends `/api/*`, `/sitemap.xml`, `/sitemaps/*` and the `/.well-known/oauth-*` discovery documents directly to the API, and sends the SPA to `web`. It **overwrites** (not appends) `X-Forwarded-For` on API requests so the API can safely key per-IP rate limiting on the real client (`TRUST_PROXY_HEADERS=true`) without spoofing |
 | `deploy/Caddyfile` | Standalone single-origin production reverse proxy (Caddy v2): serves the built SPA **and** forwards `/api/*` to the Rust API on the same origin (keeps the httpOnly refresh cookie first-party). Auto-provisions HTTPS for a real domain. `caddy run --config deploy/Caddyfile` |
 | `deploy/tcglense-api.service` | systemd unit for the API: copy to `/etc/systemd/system/`, adjust `User`/paths, `systemctl enable --now`. Production env (`JWT_SECRET`, `COOKIE_SECURE=true`, `HOST=127.0.0.1`, `DATABASE_URL`, …) supplied by the unit |
 
@@ -460,6 +460,15 @@ be edge-cached), alongside `/api/collection/*` and `/api/wishlist/*`.
   8-way fetch cap is the only politeness bound). Off by default: an ordinary self-host
   imports the prebuilt index via the mirror and fetches **zero** images. Only the
   operator's index-building instance sets it),
+  `MCP_ENABLED` (`false`; turn on the OAuth 2.1 authorization server hosted MCP clients
+  (claude.ai, ChatGPT, Claude Code) use: the `/.well-known/oauth-authorization-server` +
+  `/.well-known/oauth-protected-resource[/api/mcp]` discovery documents, dynamic client
+  registration at `/api/oauth/register`, the SPA consent page's
+  `/api/oauth/authorize{,/preview}` calls, the token endpoint `/api/oauth/token`, and the
+  `/api/auth/oauth-grants` list/revoke. Off = none of those routes exist. The issuer is
+  `PUBLIC_SITE_URL` and the protected resource `PUBLIC_SITE_URL/api/mcp`, so set that to the
+  real public origin first; a split deploy must also proxy the `/.well-known/oauth-*` root
+  paths to the API — see `docs/invariants.md` § OAuth authorization server),
   `FINGERPRINT_IMPORT_ENABLED` (`true`; a self-host imports the prebuilt fingerprint index
   from the mirror at `DATASET_MIRROR_URL` (which must have `MIRROR_ENABLED=true`) so its
   scanner works with **zero** image fetches. On by default; ignored when

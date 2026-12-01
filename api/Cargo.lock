@@ -3580,6 +3580,7 @@ dependencies = [
  "async-compression",
  "axum",
  "axum-extra",
+ "base64",
  "bytes",
  "chrono",
  "csv",

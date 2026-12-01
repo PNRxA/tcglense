@@ -10,7 +10,9 @@ import tailwindcss from '@tailwindcss/vite'
 
 // Proxy /api to the backend so the browser stays same-origin (the httpOnly
 // refresh cookie is first-party). The root sitemap paths are served by the API
-// too (issue #294), mirroring the production proxies (deploy/*.Caddyfile).
+// too (issue #294), as are the OAuth discovery documents behind the remote MCP
+// endpoint (RFC 8414 / RFC 9728 put them at the origin root), mirroring the
+// production proxies (deploy/*.Caddyfile).
 // Shared by the dev server and the preview server — the latter backs the
 // production-like e2e run on CI.
 const apiProxy = {
@@ -27,6 +29,12 @@ const apiProxy = {
     changeOrigin: true,
   },
   '/sitemaps': {
+    target: 'http://localhost:8080',
+    changeOrigin: true,
+  },
+  // `/.well-known/oauth-authorization-server` and `/.well-known/oauth-protected-resource*`
+  // (a prefix match covers both).
+  '/.well-known/oauth-': {
     target: 'http://localhost:8080',
     changeOrigin: true,
   },

@@ -602,6 +602,45 @@ mod coverage_drift {
             "/api/mirror/currency",
             "opt-in dataset mirror (currency rate feed passthrough)",
         ),
+        // --- The OAuth 2.1 authorization server for remote MCP clients (`MCP_ENABLED`, off
+        //     by default). OAuth protocol plumbing with its own RFC-defined shapes and its
+        //     own discovery documents, not the public JSON API. ---
+        (
+            "/.well-known/oauth-authorization-server",
+            "OAuth (RFC 8414) discovery document for MCP clients; opt-in",
+        ),
+        (
+            "/.well-known/oauth-protected-resource",
+            "OAuth (RFC 9728) protected-resource metadata for MCP clients; opt-in",
+        ),
+        (
+            "/.well-known/oauth-protected-resource/api/mcp",
+            "OAuth (RFC 9728) protected-resource metadata, path-suffixed form; opt-in",
+        ),
+        (
+            "/api/oauth/register",
+            "OAuth (RFC 7591) dynamic client registration for MCP clients; opt-in",
+        ),
+        (
+            "/api/oauth/token",
+            "OAuth token endpoint (form-encoded, RFC 6749 errors) for MCP clients; opt-in",
+        ),
+        (
+            "/api/oauth/authorize/preview",
+            "the SPA consent page's validation call; SPA session flow",
+        ),
+        (
+            "/api/oauth/authorize",
+            "the SPA consent page's approve/deny call; SPA session flow",
+        ),
+        (
+            "/api/auth/oauth-grants",
+            "the SPA's list of approved OAuth clients; SPA session flow",
+        ),
+        (
+            "/api/auth/oauth-grants/{id}",
+            "revoke one approved OAuth client; SPA session flow",
+        ),
         // --- The WEB_ROOT catch-all turning an unmatched `/api/*` into a JSON 404. ---
         (
             "/api/{*rest}",

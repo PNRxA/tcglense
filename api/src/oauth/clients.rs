@@ -1,0 +1,167 @@
+//! Dynamically registered public clients (RFC 7591): issue, look up, prune.
+//!
+//! A client id is an opaque `tcgc_<64 hex>` value stored only as its SHA-256 hex, like
+//! every other credential here. It is not a secret for a public client — PKCE is what
+//! protects the code — but hashing it costs nothing and keeps the table free of anything a
+//! database read could replay.
+
+use chrono::{Duration, Utc};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set,
+    sea_query::{Expr, Query},
+};
+
+use crate::{
+    auth::secret::{generate_secret, sha256_hex},
+    entities::{oauth_client, oauth_grant, prelude::OauthClient},
+    error::AppError,
+};
+
+/// The label prefixing every issued client id.
+pub const CLIENT_ID_PREFIX: &str = "tcgc_";
+
+/// Longest stored client name, in characters.
+pub const MAX_CLIENT_NAME_CHARS: usize = 100;
+
+/// A registration that never led to a grant is pruned once it is this old.
+const UNUSED_CLIENT_TTL: Duration = Duration::hours(24);
+
+/// A freshly registered client: the plaintext id (returned once) and the stored row.
+#[derive(Debug)]
+pub struct RegisteredClient {
+    pub client_id: String,
+    pub model: oauth_client::Model,
+}
+
+/// Sanitise a client-supplied display name: drop control characters, trim, cap at
+/// [`MAX_CLIENT_NAME_CHARS`]; blank → `None`. It is rendered as text on the consent page,
+/// never as markup, but there is no reason to store a bell character either.
+pub fn sanitize_client_name(raw: &str) -> Option<String> {
+    let cleaned: String = raw.chars().filter(|c| !c.is_control()).collect();
+    let trimmed = cleaned.trim();
+    (!trimmed.is_empty()).then(|| trimmed.chars().take(MAX_CLIENT_NAME_CHARS).collect())
+}
+
+/// Persist a new client with its (already validated) redirect URIs.
+pub async fn register(
+    db: &DatabaseConnection,
+    client_name: Option<String>,
+    redirect_uris: &[String],
+) -> Result<RegisteredClient, AppError> {
+    let client_id = format!("{CLIENT_ID_PREFIX}{}", generate_secret());
+    let redirect_json = serde_json::to_string(redirect_uris)
+        .map_err(|err| AppError::Internal(format!("serialise redirect uris: {err}")))?;
+    let model = oauth_client::ActiveModel {
+        client_id_hash: Set(sha256_hex(&client_id)),
+        client_name: Set(client_name),
+        redirect_uris: Set(redirect_json),
+        created_at: Set(Utc::now()),
+        last_used_at: Set(None),
+        ..Default::default()
+    }
+    .insert(db)
+    .await?;
+    Ok(RegisteredClient { client_id, model })
+}
+
+/// Look a presented client id up. `None` for anything unknown (including a value that
+/// isn't even `tcgc_`-shaped — no query is spent on it).
+pub async fn find<C: sea_orm::ConnectionTrait>(
+    db: &C,
+    presented: &str,
+) -> Result<Option<oauth_client::Model>, AppError> {
+    if !presented.starts_with(CLIENT_ID_PREFIX) || presented.len() > 128 {
+        return Ok(None);
+    }
+    Ok(OauthClient::find()
+        .filter(oauth_client::Column::ClientIdHash.eq(sha256_hex(presented)))
+        .one(db)
+        .await?)
+}
+
+/// The client's registered redirect URIs. A corrupt row decodes to none — which matches
+/// nothing, so the client simply can't be authorized.
+pub fn redirect_uris(client: &oauth_client::Model) -> Vec<String> {
+    serde_json::from_str(&client.redirect_uris).unwrap_or_default()
+}
+
+/// Best-effort `last_used_at` stamp on a successful token exchange or refresh.
+pub async fn touch(db: &impl sea_orm::ConnectionTrait, client_id: i32) {
+    let result = OauthClient::update_many()
+        .col_expr(oauth_client::Column::LastUsedAt, Expr::value(Utc::now()))
+        .filter(oauth_client::Column::Id.eq(client_id))
+        .exec(db)
+        .await;
+    if let Err(err) = result {
+        tracing::debug!(error = %err, "failed to stamp oauth_clients.last_used_at (non-fatal)");
+    }
+}
+
+/// Delete clients that hold no grant at all and were registered more than a day ago. Run
+/// **after** [`super::grants::prune_dead`]: a client whose every grant has been dead long
+/// enough to be pruned then has none left and goes too. A hosted client that comes back
+/// later just re-registers (it gets `invalid_client` and starts over).
+pub async fn prune_unused(db: &DatabaseConnection) -> Result<u64, AppError> {
+    let cutoff = Utc::now() - UNUSED_CLIENT_TTL;
+    let result = OauthClient::delete_many()
+        .filter(oauth_client::Column::CreatedAt.lte(cutoff))
+        .filter(
+            oauth_client::Column::Id.not_in_subquery(
+                Query::select()
+                    .column(oauth_grant::Column::ClientId)
+                    .from(oauth_grant::Entity)
+                    .to_owned(),
+            ),
+        )
+        .exec(db)
+        .await?;
+    Ok(result.rows_affected)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn client_names_are_sanitised() {
+        assert_eq!(
+            sanitize_client_name("  Claude\u{7}  "),
+            Some("Claude".into())
+        );
+        assert_eq!(sanitize_client_name(" \n\t "), None);
+        assert_eq!(
+            sanitize_client_name(&"x".repeat(500)).map(|s| s.chars().count()),
+            Some(MAX_CLIENT_NAME_CHARS)
+        );
+        assert_eq!(
+            sanitize_client_name("Ch\u{200b}at GPT"),
+            Some("Ch\u{200b}at GPT".into())
+        );
+    }
+
+    #[tokio::test]
+    async fn register_then_find_by_the_plaintext_id_only() {
+        let db = crate::test_support::migrated_memory_db().await;
+        let uris = vec!["https://claude.ai/cb".to_string()];
+        let issued = register(&db, Some("Claude".into()), &uris)
+            .await
+            .expect("register");
+        assert!(issued.client_id.starts_with("tcgc_"));
+        assert_ne!(issued.model.client_id_hash, issued.client_id);
+
+        let found = find(&db, &issued.client_id)
+            .await
+            .expect("query")
+            .expect("found");
+        assert_eq!(found.id, issued.model.id);
+        assert_eq!(redirect_uris(&found), uris);
+        assert!(find(&db, "tcgc_nope").await.expect("query").is_none());
+        assert!(
+            find(&db, &issued.model.client_id_hash)
+                .await
+                .expect("query")
+                .is_none(),
+            "the stored hash is not itself a client id"
+        );
+    }
+}

@@ -63,6 +63,15 @@ pub(super) enum IpRoute {
     /// one route that *writes a row per call* — without its own tighter quota, one IP
     /// could fill every table on the instance with junk seats at the read rate.
     PlayJoin,
+    /// OAuth dynamic client registration (`/api/oauth/register`, `MCP_ENABLED`): one row
+    /// per call. Deliberately loose — hosted MCP clients (claude.ai, ChatGPT) register from
+    /// a handful of shared egress IPs on behalf of *every* user, so a tight per-IP quota
+    /// would lock a whole platform out; the maintenance prune reaps never-used clients.
+    OAuthRegister,
+    /// The OAuth token endpoint (`/api/oauth/token`): code exchanges and refreshes. Loose
+    /// for the same shared-egress reason; every credential it accepts is 256-bit, so the
+    /// quota caps cost, not guessing.
+    OAuthToken,
 }
 
 impl IpRoute {
@@ -80,6 +89,8 @@ impl IpRoute {
             | "/api/auth/reset-password"
             | "/api/auth/complete-registration"
             | "/api/auth/cli/token" => return Some(Self::Token),
+            "/api/oauth/register" => return Some(Self::OAuthRegister),
+            "/api/oauth/token" => return Some(Self::OAuthToken),
             _ => {}
         }
 
@@ -156,6 +167,12 @@ impl IpRoute {
             // ~20/min: joining is a row per call, and nobody legitimately sits down
             // twenty times a minute.
             Self::PlayJoin => Quota::per_minute(nonzero!(20u32)),
+            // ~30/min per IP: a shared hosted-client egress registering for many users at
+            // once, still a wall for one script filling the clients table.
+            Self::OAuthRegister => Quota::per_minute(nonzero!(30u32)),
+            // ~120/min per IP: hourly refreshes for many users behind one egress, plus the
+            // code exchanges of fresh connections.
+            Self::OAuthToken => Quota::per_minute(nonzero!(120u32)),
         }
     }
 
@@ -171,6 +188,8 @@ impl IpRoute {
             Self::PublicHoldings => "public_holdings",
             Self::PlayPublic => "play_public",
             Self::PlayJoin => "play_join",
+            Self::OAuthRegister => "oauth_register",
+            Self::OAuthToken => "oauth_token",
         }
     }
 }
@@ -187,6 +206,8 @@ pub struct RateLimiters {
     public_holdings: KeyedLimiter,
     play_public: KeyedLimiter,
     play_join: KeyedLimiter,
+    oauth_register: KeyedLimiter,
+    oauth_token: KeyedLimiter,
     clock: DefaultClock,
 }
 
@@ -204,6 +225,8 @@ impl Default for RateLimiters {
             public_holdings: RateLimiter::keyed(IpRoute::PublicHoldings.quota()),
             play_public: RateLimiter::keyed(IpRoute::PlayPublic.quota()),
             play_join: RateLimiter::keyed(IpRoute::PlayJoin.quota()),
+            oauth_register: RateLimiter::keyed(IpRoute::OAuthRegister.quota()),
+            oauth_token: RateLimiter::keyed(IpRoute::OAuthToken.quota()),
             clock: DefaultClock::default(),
         }
     }
@@ -220,6 +243,8 @@ impl RateLimiters {
             IpRoute::PublicHoldings => &self.public_holdings,
             IpRoute::PlayPublic => &self.play_public,
             IpRoute::PlayJoin => &self.play_join,
+            IpRoute::OAuthRegister => &self.oauth_register,
+            IpRoute::OAuthToken => &self.oauth_token,
         }
     }
 
@@ -246,6 +271,8 @@ impl RateLimiters {
         self.public_holdings.retain_recent();
         self.play_public.retain_recent();
         self.play_join.retain_recent();
+        self.oauth_register.retain_recent();
+        self.oauth_token.retain_recent();
     }
 }
 
@@ -364,6 +391,21 @@ mod tests {
             IpRoute::from_path("/api/auth/resend-verification"),
             Some(IpRoute::EmailSend)
         );
+
+        // The OAuth authorization server's two unauthenticated POSTs have their own
+        // (deliberately loose) classes; its session-only consent and grant routes are
+        // per-user limited instead, so they stay out of here.
+        assert_eq!(
+            IpRoute::from_path("/api/oauth/register"),
+            Some(IpRoute::OAuthRegister)
+        );
+        assert_eq!(
+            IpRoute::from_path("/api/oauth/token"),
+            Some(IpRoute::OAuthToken)
+        );
+        assert_eq!(IpRoute::from_path("/api/oauth/authorize"), None);
+        assert_eq!(IpRoute::from_path("/api/oauth/authorize/preview"), None);
+        assert_eq!(IpRoute::from_path("/api/auth/oauth-grants"), None);
 
         // Session ops we deliberately don't per-IP limit fall through to `None`.
         assert_eq!(IpRoute::from_path("/api/auth/refresh"), None);

@@ -146,6 +146,19 @@ state or plan to scale to more than one replica.
    `GET /api/config` is `no-store` at the origin, so Cloudflare never caches it — the
    SPA always reads a fresh Turnstile site key.
 
+   **Remote MCP (`MCP_ENABLED=true`).** The combined image and `do.Caddyfile` already send
+   the root `/.well-known/oauth-*` discovery documents to the API, so no routing change is
+   needed. Cache-wise: `/api/oauth/*` and `/api/mcp` match **no** rule (Cloudflare never
+   caches `/api/*` without one, and both are `no-store` at the origin) — so no new bypass
+   entry is required (adding both prefixes to Rule 2 is optional, to document intent);
+   `/api/auth/oauth-grants` is already under Rule 2; `/.well-known/oauth-*` falls under
+   Rule 3 and caches for the origin's hour, which is correct for these public documents.
+   **Do not let Cloudflare challenge** `/api/mcp`, `/api/oauth/*` or `/.well-known/oauth-*`:
+   the assistant platforms call them server-to-server with no browser, so a managed/JS
+   challenge, *Under Attack* mode or Bot Fight Mode breaks the connection — turn Bot Fight
+   Mode off on Free (it can't be scoped), or use a WAF **Skip** rule for those paths on
+   Pro+. See the [self-hosting guide](./self-hosting.md#remote-mcp--oauth-mcp_enabled).
+
 ## 5. DigitalOcean cloud firewall
 
 The origin trusts `CF-Connecting-IP` for rate-limiting (see the Caddyfile), so the

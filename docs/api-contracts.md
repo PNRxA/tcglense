@@ -7,7 +7,10 @@ the on-demand detail** — read it when you're adding or changing an endpoint, w
 client call, or need the exact wire shape, status codes, params, or ordering of a route.
 
 Base URL `http://localhost:8080`, all routes under `/api`. Every response — success or
-error — is JSON. Errors are always `{ "error": string }`. A malformed JSON body is `400`,
+error — is JSON. Errors are always `{ "error": string }` — except the OAuth
+authorization server's registration and token endpoints, which speak the RFC
+`{ "error": code, "error_description": string }` shape (see
+[OAuth authorization server](#oauth-authorization-server-remote-mcp-clients)). A malformed JSON body is `400`,
 a missing/wrong `Content-Type` is `415`, and a schema/validation failure is `422` (the
 `JsonBody` extractor maps each kind to its correct status; the client message is fixed and
 the parser detail is logged only).
@@ -222,6 +225,223 @@ quota** as session traffic: the per-user limiter (`ratelimit::user_rate_limit`) 
 the JWT fast-path first and, on a `tcgl_` token, resolves the key to its user id (one
 indexed lookup) so keyed requests can't bypass the cap. Key *creation* rides the
 generous `general` per-user quota (session-authed).
+
+## OAuth authorization server (remote MCP clients)
+
+Behind `MCP_ENABLED` (default **off** — when off, **none** of the routes below exist and
+each 404s). Hosted MCP clients (claude.ai, ChatGPT, Claude Code) authenticate to the MCP
+endpoint with OAuth 2.1: discover this server from the `.well-known` documents, register
+themselves dynamically (RFC 7591), send the user's browser to the SPA's consent page, and
+exchange a PKCE-protected code for tokens. Domain: `api/src/oauth/`; handlers:
+`api/src/handlers/oauth/`. None of these routes is in the OpenAPI document (each sits in
+`INTENTIONALLY_UNDOCUMENTED` with a reason).
+
+**Identifiers.** Issuer = `PUBLIC_SITE_URL` exactly (`Config::oauth_issuer`). Protected
+resource = `{PUBLIC_SITE_URL}/api/mcp` (`Config::mcp_resource_url`). Scopes: `read`,
+`write` (space-delimited; `write` implies `read`), `offline_access` accepted and ignored;
+an authorization request with no scope (or only `offline_access`) means `read write`; any
+other token is `invalid_scope`. A grant's scope maps onto `ApiKeyScope::{Read, ReadWrite}`.
+Public clients only (`token_endpoint_auth_method: "none"`, never a client secret).
+
+**Credentials** — all opaque, random, stored only as SHA-256 hex:
+
+| Credential | Shape | Lifetime |
+|------------|-------|----------|
+| client id | `tcgc_` + 64 hex | until pruned (never obtained a grant within 24 h, or every grant dead 30+ days) |
+| authorization code | 64 hex | 120 s, single use |
+| access token | `tcgo_` + 64 hex | 1 hour (`expires_in: 3600`) |
+| refresh token | `tcgr_` + 64 hex | 60 days from its own issue; rotated on every use |
+
+None starts with `tcgl_` (the API-key label the REST extractors branch on).
+
+### Discovery (root-level, public, `Cache-Control: public, max-age=3600`, ETag'd)
+
+`GET /.well-known/oauth-authorization-server` (RFC 8414):
+
+```json
+{
+  "issuer": "https://tcglense.com",
+  "authorization_endpoint": "https://tcglense.com/oauth/authorize",
+  "token_endpoint": "https://tcglense.com/api/oauth/token",
+  "registration_endpoint": "https://tcglense.com/api/oauth/register",
+  "response_types_supported": ["code"],
+  "grant_types_supported": ["authorization_code", "refresh_token"],
+  "code_challenge_methods_supported": ["S256"],
+  "token_endpoint_auth_methods_supported": ["none"],
+  "scopes_supported": ["read", "write", "offline_access"],
+  "authorization_response_iss_parameter_supported": true
+}
+```
+
+`authorization_endpoint` is an **SPA page**, not an API route. `client_id_metadata_document_supported`
+is deliberately not advertised (not implemented).
+
+`GET /.well-known/oauth-protected-resource` **and**
+`GET /.well-known/oauth-protected-resource/api/mcp` (RFC 9728, identical bodies):
+
+```json
+{
+  "resource": "https://tcglense.com/api/mcp",
+  "authorization_servers": ["https://tcglense.com"],
+  "scopes_supported": ["read", "write"],
+  "bearer_methods_supported": ["header"],
+  "resource_name": "TCGLense"
+}
+```
+
+These are explicit routes (they win over the combined image's SPA fallback); split
+deploys must proxy them to the API exactly like `/sitemap.xml` (see `deploy/*.Caddyfile`
+and the Vite dev proxy).
+
+### `POST /api/oauth/register` — dynamic client registration (RFC 7591)
+
+Unauthenticated, JSON (`Content-Type: application/json`), body ≤ 32 KiB, per-IP
+`oauth_register` class (30/min), `no-store`.
+
+- `redirect_uris` (required): 1–10 strings, each ≤ 2000 bytes, an absolute `https://` URL
+  or `http://` on a loopback host (`localhost`, `127.0.0.1`, `[::1]`); no fragment, no
+  userinfo, no whitespace/control characters. Anything else — `javascript:`, `data:`,
+  custom schemes, `http://` to a real host — is `invalid_redirect_uri`. Stored verbatim
+  (duplicates collapsed).
+- `client_name` (optional): control characters stripped, trimmed, capped at 100 chars;
+  blank → `null`. A non-string is `invalid_client_metadata`.
+- Every other standard field (`grant_types`, `response_types`,
+  `token_endpoint_auth_method`, `scope`, `client_uri`, `logo_uri`, `contacts`,
+  `software_id`, …) is tolerated and **ignored** — a logo or client URI is never stored or
+  rendered.
+
+`201`:
+
+```json
+{
+  "client_id": "tcgc_…",
+  "client_id_issued_at": 1764547200,
+  "redirect_uris": ["https://claude.ai/api/mcp/auth_callback"],
+  "client_name": "Claude",
+  "grant_types": ["authorization_code", "refresh_token"],
+  "response_types": ["code"],
+  "token_endpoint_auth_method": "none"
+}
+```
+
+Errors: `400 {"error": "invalid_redirect_uri" | "invalid_client_metadata",
+"error_description": "…"}` (wrong content type / non-object body / unreadable body →
+`invalid_client_metadata`; missing/empty/oversized/invalid `redirect_uris` →
+`invalid_redirect_uri`).
+
+### The consent page: `POST /api/oauth/authorize/preview` and `POST /api/oauth/authorize`
+
+The browser lands on the SPA's `/oauth/authorize?…` with the raw authorization request;
+the page relays those query parameters as JSON. Both calls are **`SessionUser`** (an API
+key is `403`, anonymous `401`), sit in the private group (per-user General quota,
+`no-store`), and run the **same** validation (`oauth::authorize::validate`) — approve never
+trusts that a preview happened. Neither redirects the browser itself.
+
+Request body (every field optional on the wire; TS `OAuthAuthorizeParams`):
+`{ client_id?, redirect_uri?, response_type?, scope?, state?, code_challenge?,
+code_challenge_method?, resource? }`.
+
+Validation order (RFC 6749 §4.1.2.1):
+
+1. Unknown/missing `client_id`, or a `redirect_uri` that is missing or not registered for
+   that client → **`400 {"error": "…"}`** (the app's normal shape) with **no redirect
+   target** — the page shows an error and must not redirect.
+   Matching is exact string comparison, except a loopback redirect URI ignores the port
+   (RFC 8252 §7.3): `http://localhost/callback` registered matches
+   `http://localhost:51234/callback`; scheme, host, path and query must still agree.
+2. Anything else → `200 { "kind": "redirect", "redirect_to": "<redirect_uri>?…&error=…&error_description=…&state=…&iss=<issuer>" }`
+   (`state` only when one was given): `response_type ≠ code` →
+   `unsupported_response_type`; missing `code_challenge`, `code_challenge_method ≠ S256`,
+   or a challenge that isn't 43 base64url chars → `invalid_request`; a bad scope →
+   `invalid_scope`; a `resource` other than the MCP resource (compared ignoring
+   scheme/host case and one trailing slash; absent = the MCP resource) → `invalid_target`.
+
+**Preview** success (TS `OAuthAuthorizePreview`, a discriminated union on `kind`):
+
+```json
+{
+  "kind": "consent",
+  "client": { "name": "Claude", "redirect_host": "claude.ai", "loopback": false },
+  "scopes": ["read", "write"],
+  "resource": "https://tcglense.com/api/mcp"
+}
+```
+
+`client.name` is the client's self-declared (sanitised) name, possibly `null`;
+`redirect_host` is `host[:port]` of the redirect URI this request will deliver the code
+to; `loopback` flags a loopback URI (an app on the user's machine). `scopes` is the
+normalised requested set.
+
+**Authorize** body (TS `OAuthAuthorizeRequest`): the same parameters plus
+`"decision": "approve" | "deny"` (TS `OAuthDecision`) and optional
+`"granted_scope": "read" | "read write"` (a downgrade; wider than requested, or any other
+spelling, is `422`). Answers `200 { "redirect_to": "…" }` (TS `OAuthAuthorizeResponse`):
+
+- deny → `redirect_uri` + `error=access_denied`, `error_description`, `state`, `iss`;
+- approve → a single-use code (TTL 120 s) bound to the user, the client, the **exact**
+  `redirect_uri` string presented, the `code_challenge`, the granted scope and the resource
+  → `redirect_uri` + `code`, `state`, `iss`;
+- a validation failure answers exactly as the preview does (an HTTP error, or a
+  `redirect_to` carrying the error).
+
+Redirect URLs are built server-side with the `url` crate, appending to any query the
+registered URI already carries.
+
+### `POST /api/oauth/token` — the token endpoint
+
+Unauthenticated, `application/x-www-form-urlencoded`, body ≤ 16 KiB, per-IP
+`oauth_token` class (120/min). **Every** response carries `Cache-Control: no-store` and
+`Pragma: no-cache`. Errors are RFC 6749 §5.2: `400 {"error", "error_description"}` with
+`invalid_request` (missing parameter, repeated parameter, wrong content type, malformed
+body), `invalid_client` (unknown `client_id`), `invalid_grant`, `unsupported_grant_type`,
+`invalid_scope`, `invalid_target`.
+
+- `grant_type=authorization_code`: `code`, `redirect_uri`, `client_id`, `code_verifier`,
+  `resource?`. Unknown / spent / expired code, another client's code, a `redirect_uri` not
+  byte-identical to the one stored, or a verifier that isn't 43–128 chars of
+  `[A-Za-z0-9-._~]` hashing (`BASE64URL-NOPAD(SHA256)`) to the challenge → the same generic
+  `invalid_grant`; a `resource` other than the code's → `invalid_target`. The verifier is
+  checked **before** the code is spent (a wrong verifier can't burn it); the spend is an
+  atomic conditional update. Success creates the grant and its first token pair.
+  **Presenting an already-spent code is `invalid_grant` and revokes the grant its first
+  exchange created** (OAuth 2.1).
+- `grant_type=refresh_token`: `refresh_token`, `client_id`, `scope?`, `resource?`. The
+  presented token is spent atomically and a new access + refresh pair returned. `scope`
+  may restate the grant's scope (or name only `offline_access`) but **not change it** —
+  narrowing on refresh is unsupported and answers `invalid_scope` (re-authorize for a
+  narrower grant). Revoked grant, expired token, another client's token → `invalid_grant`.
+  A spent refresh token presented again within **5 seconds** of its spend is a benign
+  race (`invalid_grant`, grant untouched); after that it is reuse and **revokes the whole
+  grant**.
+
+Success:
+
+```json
+{
+  "access_token": "tcgo_…",
+  "token_type": "Bearer",
+  "expires_in": 3600,
+  "refresh_token": "tcgr_…",
+  "scope": "read write"
+}
+```
+
+### Grant management: `/api/auth/oauth-grants`
+
+`SessionUser` (an API key is `403`), private group, mirroring API-key management.
+
+| Method & path | Success | Notes |
+|---------------|---------|-------|
+| `GET /api/auth/oauth-grants` | `200 OAuthGrantList` `{ data: OAuthGrantInfo[] }`, newest first | `OAuthGrantInfo = { id, client_name, redirect_host, scope, created_at, last_used_at }`. Only **live** grants (not revoked, still holding an unspent unexpired refresh token). `redirect_host` is the client's first registered redirect URI's `host[:port]`; `scope` is `"read"` / `"read write"`; `last_used_at` is the last access-token authentication (throttled ≤ once/60 s) |
+| `DELETE /api/auth/oauth-grants/{id}` | `204` (idempotent) | Revokes the grant and thereby every access and refresh token it issued. `404` for an unknown id or another user's grant |
+
+### Access tokens are MCP-only
+
+An access token is audience-bound to `{PUBLIC_SITE_URL}/api/mcp`. The general REST
+extractors (`AuthUser`, `WritableUser`, `SessionUser`, `MaybeUser`) never learn the `tcgo_`
+label, so a presented access token is decoded as a JWT and fails — **401 on every ordinary
+route**. The MCP endpoint resolves it through `oauth::resolve_access_token` (or the
+no-stamp `oauth::resolve_for_rate_limit` + `PreresolvedOAuthToken::{matches, touch}`).
 
 ## Card catalog API contract
 

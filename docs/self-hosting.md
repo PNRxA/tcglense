@@ -266,6 +266,36 @@ pull — and especially the ~900-day first-run archive walk of the price backfil
 your origin, which then re-fetches each file from the upstream under *your* User-Agent and
 IP. Cached, the edge absorbs those repeats and the upstream is hit about once per file.
 
+#### Remote MCP / OAuth (`MCP_ENABLED`)
+
+With `MCP_ENABLED=true` the API also serves an OAuth 2.1 authorization server for hosted
+MCP clients (claude.ai, ChatGPT, Claude Code — see
+[`api-contracts.md`](./api-contracts.md#oauth-authorization-server-remote-mcp-clients)). Its
+discovery documents live at the **origin root**, so a split deploy must route them to the
+API exactly like `/sitemap.xml`: `/.well-known/oauth-authorization-server` and
+`/.well-known/oauth-protected-resource*` (already in `deploy/Caddyfile`,
+`deploy/edge.Caddyfile` and `deploy/web.Caddyfile`; the combined image and
+`deploy/do.Caddyfile` send everything to the API). Set `PUBLIC_SITE_URL` to the real public
+origin — the issuer and the MCP resource URL are built from it.
+
+Against the three Cache Rules above, precisely:
+
+- **`/api/oauth/*` and `/api/mcp` need no new rule.** Neither rule 1 nor rule 2 matches them,
+  and Cloudflare never caches `/api/*` without a matching rule (`cf-cache-status: DYNAMIC`);
+  every response from them is `no-store` at the origin anyway. If you want the intent
+  documented, add `or starts_with(http.request.uri.path, "/api/oauth/") or
+  starts_with(http.request.uri.path, "/api/mcp")` to rule 2 — optional, belt-and-braces.
+  `/api/auth/oauth-grants` is already under rule 2's `/api/auth/` clause.
+- **`/.well-known/oauth-*` is covered by rule 3** (`not starts_with(…, "/api/")`), which
+  honors the origin's `public, max-age=3600` — the documents are public and identical for
+  every visitor, so edge-caching them is correct and no new rule is needed.
+- **Never challenge these paths.** `/api/mcp`, `/api/oauth/*` and `/.well-known/oauth-*` are
+  called **server-to-server** by the assistant platforms (no browser, no cookies, no
+  JavaScript): a managed/JS challenge, *Under Attack* mode, a WAF rule that challenges
+  "automated" traffic, or Bot Fight Mode breaks the connection flow outright. On Free, Bot
+  Fight Mode cannot be scoped (see the box above) — turn it off if you enable MCP; on Pro+,
+  add a WAF custom rule with the **Skip** action for those three path prefixes.
+
 > **Real client IP (important).** With Cloudflare in front, the edge Caddy's immediate
 > peer is *Cloudflare*, so the default `edge.Caddyfile` line
 > `header_up X-Forwarded-For {http.request.remote.host}` makes **every** request key to
@@ -275,7 +305,7 @@ IP. Cached, the edge absorbs those repeats and the upstream is hit about once pe
 > origin directly:
 >
 > ```caddyfile
-> @backend path /api/* /sitemap.xml /sitemaps/*
+> @backend path /api/* /sitemap.xml /sitemaps/* /.well-known/oauth-authorization-server /.well-known/oauth-protected-resource*
 > handle @backend {
 > 	reverse_proxy api:8080 {
 > 		header_up X-Forwarded-For {http.request.header.CF-Connecting-IP}

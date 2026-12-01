@@ -94,6 +94,60 @@ catalog) is planned but not implemented.
   hot path. A password reset revokes every one of the user's keys (see
   §Password-reset invalidation).
 
+## OAuth authorization server (remote MCP)
+
+Hosted MCP clients (claude.ai, ChatGPT, Claude Code) can't paste a `tcgl_` API key: they
+speak OAuth 2.1 (the MCP authorization spec), so `MCP_ENABLED` turns on a minimal
+authorization server (`api/src/oauth/`).
+
+- **Dynamic registration (RFC 7591), not Client ID Metadata Documents — yet.** The newer
+  MCP spec prefers a client id that *is* an HTTPS URL to a metadata document the server
+  fetches. Supporting that means an outbound fetch of an attacker-chosen URL on an
+  unauthenticated path — it needs an SSRF-hardened client (private-range / link-local /
+  metadata-IP blocking after DNS resolution, redirect refusal, size and time caps, caching).
+  That is deferred; until it lands the metadata does **not** advertise
+  `client_id_metadata_document_supported`, and every current hosted client falls back to
+  dynamic registration. The cost of open registration is a table anyone can write to: it
+  is bounded by the per-IP quota, the small body limit, and the maintenance prune (a client
+  that never obtained a grant within 24 h is deleted).
+- **Opaque hashed tokens, not JWTs.** Access tokens are `tcgo_<64 hex>` looked up by
+  SHA-256 hash, exactly like API keys. A JWT would save one indexed lookup per MCP call but
+  could not be revoked before expiry without a deny-list — and revocation (the grants list,
+  code replay, refresh reuse, password reset) is the feature. One lookup per tool call is
+  cheap; the grant's `last_used_at` stamp is throttled to once a minute.
+- **Tokens are MCP-only.** An OAuth grant is consented to *for an assistant talking to the
+  MCP endpoint*, and the token is audience-bound to that resource (RFC 8707). Letting it
+  also authenticate the REST surface would silently widen every grant to "everything an API
+  key can do" and give a token two places to be replayed. So the REST extractors never learn
+  the `tcgo_` label (a token is a 401 there), and only the MCP endpoint resolves it.
+- **Consent lives in the SPA, not a server-rendered page.** The authorization endpoint the
+  metadata advertises is the SPA's `/oauth/authorize`: the user is (or signs in) there with
+  the normal session, and the page calls two `SessionUser` JSON endpoints (preview,
+  approve/deny). That reuses the whole sign-in surface (Turnstile, email verification,
+  session refresh) and the design system instead of a second login form on the API, keeps
+  the API JSON-only, and makes "an API key can't approve a grant" fall out of the extractor.
+  The price: the API never 302s itself — it answers `redirect_to` for the page to follow —
+  so the "never redirect on a bad client / redirect URI" rule is enforced by answering an
+  HTTP error *without* any redirect target in those cases.
+- **Loose per-IP quotas (register 30/min, token 120/min).** Hosted clients egress from a
+  few shared IP ranges and register / refresh on behalf of *every* user of that platform, so
+  a quota sized for one human (like `/api/auth/register`'s 5/min) would lock out every
+  claude.ai user at once. Every credential these endpoints accept is 256-bit, so the quota
+  only bounds cost (rows written, hashes computed), not guessing.
+- **Refresh narrowing is refused, not implemented.** A refresh may restate the grant's scope
+  but not change it (`invalid_scope`): tokens carry no scope of their own (the grant does),
+  and a client wanting less can re-authorize. Simplest correct behaviour.
+- **The refresh race window is a timestamp, not a successor link.** `auth::refresh` decides
+  "benign double-submit" by following the consumed token's live successor; OAuth tokens have
+  no successor column, so a spent refresh token presented again within 5 s of its spend is
+  treated as the race (refused, grant kept) and anything later as reuse (grant revoked). A
+  real attacker replaying within 5 s of the legitimate rotation is not detected — accepted,
+  as the legitimate client's next refresh is unaffected and the window is tiny.
+- **Code replay revokes without the verifier.** A spent code presented again revokes its
+  grant whether or not the verifier is right (OAuth 2.1 §4.1.3's SHOULD). Someone who can
+  see a code mid-redirect could therefore disconnect that one client — a nuisance, never a
+  takeover, and preferable to letting a code leak go unanswered.
+
 ## Rate limiting & anti-abuse
 
 - **Auth anti-abuse (CAPTCHA + rate limiting):** the auth mutation endpoints are

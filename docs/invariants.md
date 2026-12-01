@@ -30,6 +30,71 @@ and add the one-line summary to `AGENTS.md`.
   **closed**. `TRUST_PROXY_HEADERS=true` only behind a proxy that overwrites
   `X-Forwarded-For` (else clients spoof their IP).
 
+## OAuth authorization server
+
+The OAuth 2.1 server hosted MCP clients use (`MCP_ENABLED`, off by default; domain
+`api/src/oauth/`, handlers `api/src/handlers/oauth/`, wire shapes in
+[`api-contracts.md`](./api-contracts.md#oauth-authorization-server-remote-mcp-clients)).
+
+- **Off means absent.** With `MCP_ENABLED=false` none of its routes is registered (all
+  404) — the `mirror` group's conditional-registration precedent. The routes still need
+  `INTENTIONALLY_UNDOCUMENTED` entries (the OpenAPI drift test regex-scans `router.rs`).
+- **Access tokens are audience-bound to `/api/mcp` and rejected everywhere else.** The
+  `tcgo_` access token is resolved **only** by `oauth::resolve_access_token` /
+  `oauth::resolve_for_rate_limit` (+ `PreresolvedOAuthToken::{matches, touch}`, the
+  `api_key` seam's mirror). Never teach `resolve_principal`, `AuthUser`, `WritableUser`,
+  `SessionUser` or `MaybeUser` the `tcgo_` label: a token presented to an ordinary REST
+  route must stay a **401** (it fails as a malformed JWT). Prefixes (`tcgc_` client id,
+  `tcgo_` access, `tcgr_` refresh) must never start with `tcgl_`, the API-key label.
+- **Only hashes are stored.** Client ids, codes, access and refresh tokens are opaque
+  256-bit values persisted as `secret::sha256_hex`; the plaintext leaves the server once
+  (registration response / redirect / token response).
+- **Consent is `SessionUser`.** `POST /api/oauth/authorize{,/preview}` and
+  `/api/auth/oauth-grants{,/{id}}` take `SessionUser`: an API key (403) must never be able
+  to approve a grant or enumerate/revoke them. Preview and approve share **one**
+  validation (`oauth::authorize::validate`) — approve never trusts that a preview ran.
+- **Never redirect on a bad client or redirect URI.** An unknown `client_id` or a
+  missing/unregistered `redirect_uri` is an ordinary HTTP 400 with **no** redirect target;
+  only after both are verified are other errors reported by redirect (with `state` and
+  `iss`). Redirect URLs are built server-side (`oauth::redirect::build`, the `url` crate).
+- **Redirect URIs are https-or-loopback only.** Registration accepts `https://`, or
+  `http://` on `localhost` / `127.0.0.1` / `[::1]`; no fragment, no userinfo, no
+  whitespace (`redirect::validate_for_registration`). Matching is exact string comparison
+  except that a loopback URI ignores the port (RFC 8252 §7.3). A client's `logo_uri` /
+  `client_uri` is never stored or rendered.
+- **Codes are single-use; a replay revokes the grant.** The PKCE verifier is checked
+  before the spend; the spend is an atomic conditional update of `consumed_at`; a spent
+  code presented again revokes the grant its first exchange stamped in `grant_id`. Spent
+  codes are kept 24 h past expiry for exactly that. Every code failure is the same
+  `invalid_grant`.
+- **Refresh tokens rotate with reuse detection.** Every refresh spends the presented token
+  atomically and issues a new pair in the same transaction; a spent token presented again
+  within `REFRESH_REUSE_GRACE` (5 s) is a benign race (`invalid_grant`, grant kept), after
+  it reuse **revokes the grant**. Rejections are decided as data and committed, so a
+  revocation is never rolled back by the error answer (the `auth::refresh` pattern).
+  Spent refresh tokens are kept until 30 days past expiry.
+- **Revocation is the grant.** Every token resolution joins its grant and requires
+  `revoked_at IS NULL`; the list's revoke, a code replay, a refresh reuse and a password
+  reset all just stamp the grant.
+- **Password reset revokes every grant.** `oauth::grants::revoke_all_for_user` runs in the
+  reset transaction beside the refresh-token and API-key sweeps, and also spends any code
+  still outstanding for the user. Account deletion is covered by the `ON DELETE CASCADE`
+  from `users` to `oauth_grants` / `oauth_codes` (and grants → tokens).
+- **Rate limiting.** `/api/oauth/register` and `/api/oauth/token` have their own per-IP
+  classes (`IpRoute::OAuthRegister` 30/min, `IpRoute::OAuthToken` 120/min — deliberately
+  loose, see `tradeoffs.md`); the `SessionUser` routes live in the `private` group (per-user
+  General + `no-store`). Token-endpoint responses — success or error — carry
+  `Cache-Control: no-store` and `Pragma: no-cache`; its errors are the RFC 6749 shape, never
+  the app's `{"error": message}` (the `OAuthForm` extractor maps a bad body to
+  `invalid_request`).
+- **`.well-known` routing in split deploys.** The three discovery documents live at the
+  origin root, so — exactly like `/sitemap.xml` — every split deploy must proxy
+  `/.well-known/oauth-authorization-server` and `/.well-known/oauth-protected-resource*` to
+  the API: `deploy/Caddyfile`, `deploy/edge.Caddyfile`, `deploy/web.Caddyfile` and the Vite
+  dev proxy (`web/vite.config.ts`). `deploy/do.Caddyfile` and the combined image send
+  everything to the API already. Their bodies are built from `PUBLIC_SITE_URL`
+  (`Config::oauth_issuer` / `mcp_resource_url`), so that must be the real public origin.
+
 ## Collection and wish list
 
 - Collection and wish list are **independent tables** that share the ts-rs DTOs in

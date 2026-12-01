@@ -142,6 +142,11 @@ area**; rationale: `docs/tradeoffs.md`; wire shapes: `docs/api-contracts.md`.
 - API-key scope is the **extractor** (`AuthUser` reads, `WritableUser` writes → read-only key 403, `SessionUser` key management), never the HTTP method; bad key = 401; store only the hash; keep the per-user limiter `tcgl_`-aware.
 - Rate limiting **fails open**, CAPTCHA **fails closed**; `TRUST_PROXY_HEADERS` only behind a proxy that overwrites `X-Forwarded-For`.
 
+**[OAuth authorization server (remote MCP)](./docs/invariants.md#oauth-authorization-server)**
+- `MCP_ENABLED` off = no routes; `tcgo_` access tokens are audience-bound to `/api/mcp` — resolved only by `oauth::resolve_access_token`, never by the REST extractors (401 there); only hashes stored; prefixes never `tcgl_`.
+- Consent + grant management are `SessionUser`; preview and approve share one validation; a bad client/redirect_uri is an HTTP error, **never** a redirect; redirect URIs are https-or-loopback (loopback ignores the port).
+- Codes are single-use (replay revokes the grant); refresh tokens rotate (reuse past a 5 s grace revokes the grant); password reset revokes every grant; split deploys proxy `/.well-known/oauth-*` like `/sitemap.xml`.
+
 **[Collection & wish list](./docs/invariants.md#collection-and-wish-list)**
 - Independent tables sharing the DTOs in `handlers/shared/holdings.rs`; external card ids; both counts zero deletes the row.
 - A filter on *what is held* is a `ListParams` field resolved in `resolve_holdings_list`, **never a `q:` leaf** — the search compiler is shared with the CDN-cached catalog.

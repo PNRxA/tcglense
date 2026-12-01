@@ -20,6 +20,7 @@ mod handlers;
 mod migrator;
 mod mtgjson;
 mod notifications;
+mod oauth;
 mod openapi;
 mod phash;
 mod play;

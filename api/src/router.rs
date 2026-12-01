@@ -70,6 +70,11 @@ use crate::{
             currency_proxy, fingerprint_index, mtgjson_all_printings, scryfall_bulk_data,
             scryfall_file, scryfall_sets, scryfall_sld_drops, spellbook_combos, tcgcsv_proxy,
         },
+        oauth::{
+            authorization_server_metadata, authorize, authorize_preview, list_oauth_grants,
+            protected_resource_metadata, register::MAX_REGISTRATION_BYTES, register_client,
+            revoke_oauth_grant, token as oauth_token, token::MAX_TOKEN_REQUEST_BYTES,
+        },
         openapi::openapi_json,
         precons::{
             add_precon_to_collection, card_precons, copy_precon_deck, get_precon,
@@ -645,7 +650,24 @@ pub fn build_router(state: AppState) -> Router {
             get(get_alert_channels).put(set_alert_channels),
         )
         .route("/api/alerts/channels/test", post(test_alert_channels))
-        .route("/api/alerts/{id}", put(update_alert).delete(delete_alert))
+        .route("/api/alerts/{id}", put(update_alert).delete(delete_alert));
+
+    // The OAuth authorization server's session-only routes (`MCP_ENABLED`; see
+    // `handlers::oauth`): the consent page's preview + approve/deny, and the user's list /
+    // revoke of the clients they approved. `SessionUser` throughout (an API key can't
+    // approve a grant or enumerate them), so they join this group for the per-user limiter
+    // and `no-store`. Not registered at all when the flag is off.
+    let private = if state.config.mcp_enabled {
+        private
+            .route("/api/oauth/authorize/preview", post(authorize_preview))
+            .route("/api/oauth/authorize", post(authorize))
+            .route("/api/auth/oauth-grants", get(list_oauth_grants))
+            .route("/api/auth/oauth-grants/{id}", delete(revoke_oauth_grant))
+    } else {
+        private
+    };
+
+    let private = private
         // Rate limiting, two complementary middlewares (each picks a quota by path
         // and no-ops for the rest): per-IP for the unauthenticated auth endpoints,
         // and per-user (keyed by the access-token user id) for the authenticated
@@ -1041,6 +1063,49 @@ pub fn build_router(state: AppState) -> Router {
         .merge(public)
         .merge(public_holdings)
         .merge(public_holdings_owned);
+
+    // The OAuth 2.1 authorization server for remote MCP clients (`Config::mcp_enabled`, off
+    // by default — like the mirror, nothing below exists unless an operator opts in).
+    if state.config.mcp_enabled {
+        // Discovery: RFC 8414 + RFC 9728 metadata at the origin root. Like the root
+        // sitemaps, explicit routes (so they beat the combined image's SPA fallback) that
+        // split deploys must proxy to the API (deploy/*.Caddyfile + the Vite dev proxy).
+        // Each success sets its own public `Cache-Control`, which the layer preserves; the
+        // ETag layer makes a revalidation a 304.
+        let oauth_discovery = Router::new()
+            .route(
+                "/.well-known/oauth-authorization-server",
+                get(authorization_server_metadata),
+            )
+            .route(
+                "/.well-known/oauth-protected-resource",
+                get(protected_resource_metadata),
+            )
+            .route(
+                "/.well-known/oauth-protected-resource/api/mcp",
+                get(protected_resource_metadata),
+            )
+            .layer(map_response(public_cache_layer))
+            .layer(from_fn(conditional_request_layer));
+        // The two unauthenticated POSTs: dynamic client registration and the token
+        // endpoint. Per-IP limited (their own loose classes — see `IpRoute::OAuthRegister`),
+        // `no-store` (the token endpoint adds `Pragma: no-cache` itself), and small-bodied.
+        let oauth_endpoints = Router::new()
+            .route(
+                "/api/oauth/register",
+                post(register_client).layer(DefaultBodyLimit::max(MAX_REGISTRATION_BYTES)),
+            )
+            .route(
+                "/api/oauth/token",
+                post(oauth_token).layer(DefaultBodyLimit::max(MAX_TOKEN_REQUEST_BYTES)),
+            )
+            .layer(from_fn_with_state(
+                state.clone(),
+                crate::ratelimit::rate_limit,
+            ))
+            .layer(map_response(no_store_layer));
+        app = app.merge(oauth_discovery).merge(oauth_endpoints);
+    }
 
     // Optional dataset mirror (see `Config::mirror_enabled` + `handlers::mirror`). When
     // enabled, this instance re-serves the raw provider datasets so other TCGLense

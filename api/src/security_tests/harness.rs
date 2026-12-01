@@ -124,6 +124,28 @@ pub(super) async fn test_app_trusting_proxy() -> TestApp {
     test_app_over(state)
 }
 
+/// An app with the OAuth authorization server for remote MCP clients turned on
+/// (`MCP_ENABLED=true`), trusting `X-Forwarded-For` so a test can also drive its per-IP
+/// classes. The issuer is the harness's `https://sitemap.test` origin.
+pub(super) async fn test_app_with_mcp() -> TestApp {
+    let db = crate::test_support::migrated_memory_db().await;
+    let config = Config {
+        data_dir: std::env::temp_dir().join("tcglense-security-tests"),
+        public_site_url: "https://sitemap.test".to_string(),
+        trust_proxy_headers: true,
+        mcp_enabled: true,
+        ..crate::test_support::test_config()
+    };
+    let http = reqwest::Client::builder()
+        .build()
+        .expect("build http client");
+    let image_http = reqwest::Client::builder()
+        .build()
+        .expect("build image client");
+    let state = AppState::new(config, db, http, image_http, None).expect("assemble test app state");
+    test_app_over(state)
+}
+
 /// An app whose config has new-user signups turned off (`SIGNUPS_ENABLED=false`),
 /// optionally with a custom disabled-message, so a test can assert `register` /
 /// `complete-registration` are refused while login still works.

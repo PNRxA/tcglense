@@ -39,6 +39,7 @@ mod keywords;
 mod life_counter;
 mod login;
 mod mirror;
+mod oauth;
 mod openapi;
 mod pagination;
 mod password_reset;
