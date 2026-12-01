@@ -38,6 +38,7 @@ function grant(over: Partial<OAuthGrantInfo> = {}): OAuthGrantInfo {
     client_name: 'Claude',
     redirect_host: 'claude.ai',
     scope: 'read write',
+    resource_kind: 'mcp',
     created_at: '2026-11-02T10:00:00Z',
     last_used_at: '2026-11-30T10:00:00Z',
     ...over,
@@ -78,6 +79,7 @@ describe('ConnectedAppsManager', () => {
           client_name: null,
           redirect_host: '127.0.0.1:43123',
           scope: 'read',
+          resource_kind: 'api',
           last_used_at: null,
         }),
       ],
@@ -90,13 +92,18 @@ describe('ConnectedAppsManager', () => {
     expect(rows[0]?.text()).toContain('claude.ai')
     expect(rows[0]?.text()).toContain('Read and modify')
     expect(rows[0]?.text()).toContain('Last used')
+    expect(rows[0]?.find('[data-test="resource-kind"]').text()).toBe('Assistant (MCP)')
 
     expect(rows[1]?.text()).toContain('Unnamed app')
     expect(rows[1]?.text()).toContain('127.0.0.1:43123')
     expect(rows[1]?.text()).toContain('Read-only')
     expect(rows[1]?.text()).toContain('Never used')
+    expect(rows[1]?.find('[data-test="resource-kind"]').text()).toBe('API app')
 
-    // How to connect: this site's MCP endpoint.
+    // How to connect: the command-line client, and this site's MCP endpoint offered only
+    // conditionally (OAuth can be on while MCP is off, and the SPA can't tell).
+    expect(wrapper.text()).toContain('tcglense login --oauth')
+    expect(wrapper.text()).toContain('If this site has its assistant (MCP) server enabled')
     expect(wrapper.text()).toContain(`${window.location.origin}/api/mcp`)
   })
 

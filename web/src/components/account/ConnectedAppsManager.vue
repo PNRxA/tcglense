@@ -14,12 +14,14 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { useOAuthGrantsQuery, useRevokeOAuthGrantMutation } from '@/composables/useOAuthGrants'
 import { ApiError } from '@/lib/api'
 import type { OAuthGrantInfo } from '@/lib/api/generated'
-import { grantAccessLabel } from '@/lib/oauthConsent'
+import { grantAccessLabel, resourceKindLabel } from '@/lib/oauthConsent'
 
-// The profile's "Connected apps" card: the remote MCP clients (Claude, ChatGPT, …) the
-// user approved on the OAuth consent page, each revocable. ApiKeysManager's card / list /
-// revoke-confirm shape. When the site has the feature off the list endpoint 404s and the
-// card renders nothing at all.
+// The profile's "Connected apps" card: the OAuth clients the user approved on the consent
+// page — assistants over MCP (Claude, ChatGPT, …) and apps on the REST API (the
+// `tcglense login --oauth` command-line client) — each labelled with its kind and
+// revocable. ApiKeysManager's card / list / revoke-confirm shape. When the site has OAuth
+// off the list endpoint 404s and the card renders nothing at all. OAuth can be on with
+// MCP off and the SPA has no flag for MCP, so the MCP URL is offered conditionally.
 
 const grantsQuery = useOAuthGrantsQuery()
 const revokeMutation = useRevokeOAuthGrantMutation()
@@ -107,8 +109,12 @@ function accessChip(scope: string): string {
       </CardTitle>
       <CardDescription class="mt-1 space-y-2">
         <span class="block">
-          Use TCGLense from AI assistants. Add this MCP server URL as a custom connector in Claude
-          or ChatGPT and approve the sign-in; apps you approve appear here.
+          Apps you approve to use your TCGLense account appear here, such as the command-line client
+          after <code class="font-mono text-xs">tcglense login --oauth</code>.
+        </span>
+        <span class="block">
+          If this site has its assistant (MCP) server enabled, add this URL as a custom connector in
+          Claude or ChatGPT and approve the sign-in:
         </span>
         <span class="flex items-center gap-2">
           <code
@@ -156,6 +162,12 @@ function accessChip(scope: string): string {
                 :class="accessChip(grant.scope)"
               >
                 {{ grantAccessLabel(grant.scope) }}
+              </span>
+              <span
+                class="bg-muted text-muted-foreground rounded px-1.5 py-0.5 text-xs whitespace-nowrap"
+                data-test="resource-kind"
+              >
+                {{ resourceKindLabel(grant.resource_kind) }}
               </span>
             </div>
             <div class="text-muted-foreground mt-0.5 flex flex-wrap gap-x-3 gap-y-0.5 text-xs">

@@ -54,6 +54,7 @@ function consent(over: Partial<Extract<OAuthAuthorizePreview, { kind: 'consent' 
     client: { name: 'Claude', redirect_host: 'claude.ai', loopback: false },
     scopes: ['read', 'write'],
     resource: 'https://tcglense.com/api/mcp',
+    resource_kind: 'mcp' as const,
     ...over,
   }
 }
@@ -101,6 +102,10 @@ describe('OAuthAuthorizeView', () => {
     expect(text).toContain('name provided by the app, not verified')
     expect(text).toContain('claude.ai')
     expect(text).toContain('collector@example.com')
+    expect(wrapper.find('[data-test="resource-kind"]').text()).toBe(
+      'It will connect as an AI assistant (MCP).',
+    )
+    expect(text).toContain('View your collection and wish list, and search the card catalog.')
     expect(text).toContain('Allow changes')
     expect(text).toContain('Read-only')
     expect(approveBtn(wrapper).exists()).toBe(true)
@@ -111,6 +116,25 @@ describe('OAuthAuthorizeView', () => {
     // The default-checked option is the full request.
     const checked = wrapper.find<HTMLInputElement>('input[type="radio"]:checked')
     expect(checked.element.value).toBe('read write')
+  })
+
+  it('says an API-resource app will use the TCGLense API, with the wider access wording', async () => {
+    mocks.preview.mockResolvedValue(
+      consent({
+        client: { name: 'TCGLense CLI', redirect_host: '127.0.0.1:53682', loopback: true },
+        resource: 'https://tcglense.com/api',
+        resource_kind: 'api',
+      }),
+    )
+    const wrapper = await mountView({ ...QUERY, resource: 'https://tcglense.com/api' })
+    expect(wrapper.find('[data-test="resource-kind"]').text()).toBe(
+      'It will use the TCGLense API on your behalf.',
+    )
+    const text = wrapper.text()
+    expect(text).not.toContain('AI assistant')
+    expect(text).toContain('View your collection, wish list and decks')
+    expect(text).toContain('Add, change and remove cards in your collection, wish list and decks.')
+    expect(mocks.decide).not.toHaveBeenCalled()
   })
 
   it('renders an untrusted app name as text, never markup', async () => {

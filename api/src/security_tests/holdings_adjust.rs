@@ -353,13 +353,40 @@ async fn adjust_invalidates_the_surfaces_cached_breakdown() {
     }
 }
 
+/// A verified, password-holding account planted directly, then signed in through the
+/// real `POST /api/auth/login` — for the multi-threaded test below, which can't use
+/// `register`: registration mails its completion link from a `tokio::spawn`ed task, and
+/// on a multi-thread runtime that task runs on another worker, so `register`'s read of
+/// the capture mailbox (after a few `yield_now`s, enough on the default current-thread
+/// test runtime) races it and loses whenever that worker isn't scheduled in time — "no
+/// email delivered to …" under a loaded full suite. Login sends no mail.
+async fn verified_account_token(app: &TestApp, email: &str) -> String {
+    use crate::auth::password::hash_password;
+    use crate::entities::user;
+    use sea_orm::{ActiveModelTrait, Set};
+
+    let now = chrono::Utc::now();
+    user::ActiveModel {
+        email: Set(email.to_string()),
+        password_hash: Set(Some(hash_password("password123").expect("hash"))),
+        email_verified_at: Set(Some(now)),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    }
+    .insert(&app.state.db)
+    .await
+    .expect("insert verified account");
+    login(app, email, "password123").await.0
+}
+
 /// The point of the endpoint: concurrent `+1`s through the real router never lose an
 /// update (a client-side read-modify-write over the `PUT` would).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_adjusts_are_atomic() {
     const N: i64 = 24;
     let app = test_app_with_catalog().await;
-    let (token, _) = register(&app, "adjust-race@example.com", "password123").await;
+    let token = verified_account_token(&app, "adjust-race@example.com").await;
     let id = sample_card_ids(&app, 1).await.remove(0);
 
     for surface in SURFACES {

@@ -12,11 +12,12 @@ import {
   CardTitle,
 } from '@/components/ui/card'
 import { useOAuthAuthorize } from '@/composables/useOAuthAuthorize'
-import { OAUTH_ACCESS_DESCRIPTIONS } from '@/lib/oauthConsent'
+import { accessDescriptions, resourceKindConsentLine } from '@/lib/oauthConsent'
 import { usePageMeta } from '@/lib/seo'
 import { useAuthStore } from '@/stores/auth'
 
-// The OAuth consent page remote MCP clients (Claude, ChatGPT, …) send the user to. The
+// The OAuth consent page OAuth clients send the user to — remote MCP clients (Claude,
+// ChatGPT, …) and apps on the REST API (the `tcglense login --oauth` command-line client). The
 // engine — and every rule about when this page may navigate — is useOAuthAuthorize; this
 // file only renders its phases. Every server-supplied string (the app's self-reported
 // name, the host, an error message) is interpolated as text, never as HTML.
@@ -40,14 +41,23 @@ const {
 
 const appName = computed(() => consent.value?.client.name ?? null)
 
-const choices = [
-  {
-    value: 'read write',
-    label: 'Allow changes',
-    hint: `${OAUTH_ACCESS_DESCRIPTIONS.read} ${OAUTH_ACCESS_DESCRIPTIONS.write}`,
-  },
-  { value: 'read', label: 'Read-only', hint: `${OAUTH_ACCESS_DESCRIPTIONS.read} No changes.` },
-] as const
+// The wording follows the resource the grant is for (an assistant over MCP or an app on
+// the REST API) — every string lives in lib/oauthConsent.
+const kindLine = computed(() =>
+  consent.value ? resourceKindConsentLine(consent.value.resource_kind) : '',
+)
+const descriptions = computed(() => accessDescriptions(consent.value?.resource_kind ?? 'mcp'))
+const choices = computed(
+  () =>
+    [
+      {
+        value: 'read write',
+        label: 'Allow changes',
+        hint: `${descriptions.value.read} ${descriptions.value.write}`,
+      },
+      { value: 'read', label: 'Read-only', hint: `${descriptions.value.read} No changes.` },
+    ] as const,
+)
 </script>
 
 <template>
@@ -124,6 +134,7 @@ const choices = [
             </template>
             <template v-else>An app that didn't give its name</template>
             wants to access your TCGLense account.
+            <span class="mt-1 block" data-test="resource-kind">{{ kindLine }}</span>
           </CardDescription>
         </CardHeader>
 
@@ -181,7 +192,7 @@ const choices = [
             <p class="mb-2 text-sm font-medium">What this app can do</p>
             <p class="text-muted-foreground flex items-start gap-2 text-sm">
               <Check class="text-success mt-0.5 size-4 shrink-0" aria-hidden="true" />
-              <span>{{ OAUTH_ACCESS_DESCRIPTIONS.read }} No changes.</span>
+              <span>{{ descriptions.read }} No changes.</span>
             </p>
           </div>
 

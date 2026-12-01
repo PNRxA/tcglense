@@ -1,5 +1,5 @@
 import type { LocationQuery } from 'vue-router'
-import type { OAuthAuthorizeParams } from '@/lib/api/generated'
+import type { OAuthAuthorizeParams, OAuthResourceKind } from '@/lib/api/generated'
 
 // Pure halves of the OAuth consent page (`/oauth/authorize`, views/OAuthAuthorizeView.vue)
 // and the connected-apps list. Unit-tested without mounting.
@@ -61,11 +61,41 @@ export function requestsWrite(scopes: readonly string[]): boolean {
 /** What the user grants: the full `read write` request, or a downgrade to `read`. */
 export type OAuthAccessChoice = 'read write' | 'read'
 
-/** Plain-language description of each access level, shared by consent and the list. */
+/** What each access level means, in plain language. */
+export type OAuthAccessDescriptions = { readonly read: string; readonly write: string }
+
+/**
+ * Plain-language description of each access level, per resource kind. An assistant (MCP)
+ * sees only the MCP server's tools — the collection, wish list and catalog; an API app
+ * reaches every REST route an API key does, decks included, so it is described wider.
+ */
 export const OAUTH_ACCESS_DESCRIPTIONS = {
-  read: 'View your collection and wish list, and search the card catalog.',
-  write: 'Add and remove cards in your collection and wish list.',
-} as const
+  mcp: {
+    read: 'View your collection and wish list, and search the card catalog.',
+    write: 'Add and remove cards in your collection and wish list.',
+  },
+  api: {
+    read: 'View your collection, wish list and decks, and search the card catalog.',
+    write: 'Add, change and remove cards in your collection, wish list and decks.',
+  },
+} as const satisfies Record<OAuthResourceKind, OAuthAccessDescriptions>
+
+/** The access-level wording for a grant of this resource kind. */
+export function accessDescriptions(kind: OAuthResourceKind): OAuthAccessDescriptions {
+  return OAUTH_ACCESS_DESCRIPTIONS[kind]
+}
+
+/** One line on the consent page saying how the app will connect. */
+export function resourceKindConsentLine(kind: OAuthResourceKind): string {
+  return kind === 'mcp'
+    ? 'It will connect as an AI assistant (MCP).'
+    : 'It will use the TCGLense API on your behalf.'
+}
+
+/** A grant's resource kind as a short label for the connected-apps list. */
+export function resourceKindLabel(kind: OAuthResourceKind): string {
+  return kind === 'mcp' ? 'Assistant (MCP)' : 'API app'
+}
 
 /** A granted scope string (`"read"` / `"read write"`) as a short label. */
 export function grantAccessLabel(scope: string): string {

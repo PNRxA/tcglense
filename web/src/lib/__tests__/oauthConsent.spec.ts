@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  accessDescriptions,
   authorizeParamsFromQuery,
   grantAccessLabel,
+  resourceKindConsentLine,
+  resourceKindLabel,
   requestsWrite,
   safeClientRedirect,
 } from '../oauthConsent'
@@ -99,5 +102,23 @@ describe('scope helpers', () => {
   it('labels a granted scope', () => {
     expect(grantAccessLabel('read write')).toBe('Read and modify')
     expect(grantAccessLabel('read')).toBe('Read-only')
+  })
+})
+
+describe('resource-kind wording', () => {
+  it('says how each kind of app connects, on the consent page and in the list', () => {
+    expect(resourceKindConsentLine('mcp')).toBe('It will connect as an AI assistant (MCP).')
+    expect(resourceKindConsentLine('api')).toBe('It will use the TCGLense API on your behalf.')
+    expect(resourceKindLabel('mcp')).toBe('Assistant (MCP)')
+    expect(resourceKindLabel('api')).toBe('API app')
+  })
+
+  it('describes access by what each resource reaches', () => {
+    // The MCP server's tools cover the collection, wish list and catalog only.
+    expect(accessDescriptions('mcp').read).not.toContain('decks')
+    expect(accessDescriptions('mcp').write).not.toContain('decks')
+    // An API app reaches every route an API key does, decks included.
+    expect(accessDescriptions('api').read).toContain('decks')
+    expect(accessDescriptions('api').write).toContain('decks')
   })
 })
