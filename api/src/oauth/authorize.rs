@@ -6,7 +6,10 @@
 //! ordinary HTTP error and **never** a redirect — redirecting there would turn the server
 //! into an open redirector carrying an error to an unverified URI. Every later problem
 //! (response type, PKCE, scope, resource) is reported *to the client* by redirecting to the
-//! now-verified URI with `error`, `error_description`, `state` and `iss` (RFC 9207).
+//! now-verified URI with `error`, `error_description`, `state` and `iss` (RFC 9207) — but
+//! only once the user has clicked through: registration is open, so a registered redirect
+//! URI is not a trusted one, and the preview hands the error to the consent page as data
+//! ([`AuthorizationError`]) instead of a URL to follow on its own (RFC 9700 §4.11.2).
 
 use url::Url;
 
@@ -48,14 +51,30 @@ pub struct ValidatedAuthorization {
     pub state: Option<String>,
 }
 
-/// The outcome of [`validate`] for a request whose client and redirect URI are trusted.
+/// A client error found after the client and its redirect URI were verified: what the
+/// consent page shows in place, and the error redirect it offers behind an explicit click.
+#[derive(Debug, Clone)]
+pub struct AuthorizationError {
+    /// The verified client (for its self-reported, sanitised display name).
+    pub client: oauth_client::Model,
+    /// The exact redirect URI presented (and verified as registered).
+    pub redirect_uri: String,
+    /// The RFC 6749 §4.1.2.1 `error` code.
+    pub error: &'static str,
+    /// The human-readable `error_description`.
+    pub description: String,
+    /// `redirect_uri` carrying `error`, `error_description`, `state` and `iss`.
+    pub redirect_to: String,
+}
+
+/// The outcome of [`validate`] for a request whose client and redirect URI are verified.
 #[derive(Debug, Clone)]
 pub enum CheckedAuthorization {
     /// Everything holds: show the consent screen / mint the code.
     Valid(ValidatedAuthorization),
-    /// A client-side error to report by redirecting the browser here (the URI already
-    /// carries `error`, `error_description`, `state` and `iss`).
-    Redirect(String),
+    /// A client-side error to report to the client's redirect URI — never by itself: the
+    /// preview renders it and the user chooses to go back.
+    Redirect(AuthorizationError),
 }
 
 /// Whether `presented` names the protected resource `canonical`: same scheme, host
@@ -142,9 +161,15 @@ pub async fn validate(
     // 2. Everything else is reported to the (now trusted) redirect URI.
     let issuer = config.oauth_issuer();
     let state = request.state;
-    let redirect_error = |error: &str, description: &str| {
-        error_redirect(redirect_uri, error, description, state, issuer)
-            .map(CheckedAuthorization::Redirect)
+    let redirect_error = |error: &'static str, description: &str| {
+        let redirect_to = error_redirect(redirect_uri, error, description, state, issuer)?;
+        Ok(CheckedAuthorization::Redirect(AuthorizationError {
+            client: client.clone(),
+            redirect_uri: redirect_uri.to_string(),
+            error,
+            description: description.to_string(),
+            redirect_to,
+        }))
     };
 
     if request.response_type != Some("code") {

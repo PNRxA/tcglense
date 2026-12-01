@@ -173,6 +173,8 @@ async fn the_resource_picks_the_audience_and_defaults_by_flag() {
         )
         .await;
         assert_eq!(body["kind"], "redirect", "{bad}: {body:?}");
+        assert_eq!(body["error"], "invalid_target", "{bad}: {body:?}");
+        assert_eq!(body["error_description"], "unknown resource", "{bad}");
         let to = body["redirect_to"].as_str().unwrap();
         assert_eq!(
             param(to, "error").as_deref(),

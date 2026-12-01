@@ -4,7 +4,8 @@ import type { OAuthResourceKind } from "./OAuthResourceKind";
 
 /**
  * Response of `POST /api/oauth/authorize/preview`: either the consent screen's contents,
- * or (for a request the client got wrong) where to send the browser with the error.
+ * or (for a request the client got wrong) the error to show in place, with where the
+ * browser *may* go to report it — only on the user's explicit click, never by itself.
  */
 export type OAuthAuthorizePreview = { "kind": "consent", client: OAuthClientSummary, 
 /**
@@ -19,4 +20,25 @@ resource: string,
  * Which resource that is: `"mcp"` (an assistant talking to the MCP endpoint) or
  * `"api"` (an app calling the REST API, e.g. the command-line client).
  */
-resource_kind: OAuthResourceKind, } | { "kind": "redirect", redirect_to: string, };
+resource_kind: OAuthResourceKind, } | { "kind": "redirect", 
+/**
+ * Who asked and where the error would be delivered — the same summary the
+ * consent variant carries (`name` self-reported and sanitised, possibly null).
+ */
+client: OAuthClientSummary, 
+/**
+ * The RFC 6749 §4.1.2.1 error code (e.g. `unsupported_response_type`,
+ * `invalid_request`, `invalid_scope`, `invalid_target`).
+ */
+error: string, 
+/**
+ * Human-readable detail of `error`, server-written but it may quote the request
+ * (an unknown scope token) — untrusted text, never markup.
+ */
+error_description: string, 
+/**
+ * The client's redirect URI carrying `error`, `error_description`, `state` and
+ * `iss` — the target of an explicit "return to the app" click, never followed
+ * automatically.
+ */
+redirect_to: string, };
