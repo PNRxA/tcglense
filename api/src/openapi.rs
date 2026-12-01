@@ -664,6 +664,24 @@ mod coverage_drift {
             "/api/{*rest}",
             "combined-image 404 catch-all, not a real endpoint",
         ),
+        // --- The WEB_ROOT catch-alls keeping unserved OAuth/OIDC discovery probes a 404
+        // instead of the SPA's index.html (the real documents are listed above). ---
+        (
+            "/.well-known/oauth-authorization-server/{*rest}",
+            "combined-image 404 catch-all for discovery probes, not a real endpoint",
+        ),
+        (
+            "/.well-known/oauth-protected-resource/{*rest}",
+            "combined-image 404 catch-all for discovery probes, not a real endpoint",
+        ),
+        (
+            "/.well-known/openid-configuration",
+            "combined-image 404 for OIDC discovery probes (never served), not a real endpoint",
+        ),
+        (
+            "/.well-known/openid-configuration/{*rest}",
+            "combined-image 404 for OIDC discovery probes (never served), not a real endpoint",
+        ),
     ];
 
     /// Every `.route("<path>", …)` literal in `router.rs`, deduped. The regex captures only

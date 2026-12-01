@@ -1189,12 +1189,39 @@ pub fn build_router(state: AppState) -> Router {
             .fallback_service(serve_spa)
             .layer(from_fn(spa_headers_middleware));
 
+        let not_found = || async { AppError::NotFound("resource not found".to_string()) };
+        app = app.route("/api/{*rest}", any(not_found));
+
+        // OAuth / OIDC discovery probes must not fall through to the SPA either: a client
+        // probing an instance with OAuth (or MCP) off would otherwise read `index.html`
+        // with a 200 and fail with a parse error instead of concluding "no OAuth here".
+        // Every discovery family, bare and with a sub-path (RFC 8414 / RFC 9728 path
+        // insertion, plus the OIDC fallbacks this server never serves), is a real 404
+        // unless the flag-gated group above registered it. The sub-path catch-alls are
+        // wildcards, so the real static documents (`…/oauth-protected-resource/api`,
+        // `…/api/mcp`) still win; a bare path is added only when it is not already
+        // served (re-registering one would panic on overlapping methods).
+        let oauth_on = state.config.oauth_enabled();
+        let mcp_on = state.config.mcp_enabled; // implies `oauth_on`
         app = app
             .route(
-                "/api/{*rest}",
-                any(|| async { AppError::NotFound("resource not found".to_string()) }),
+                "/.well-known/oauth-authorization-server/{*rest}",
+                any(not_found),
             )
-            .fallback_service(serve_spa);
+            .route(
+                "/.well-known/oauth-protected-resource/{*rest}",
+                any(not_found),
+            )
+            .route("/.well-known/openid-configuration", any(not_found))
+            .route("/.well-known/openid-configuration/{*rest}", any(not_found));
+        if !oauth_on {
+            app = app.route("/.well-known/oauth-authorization-server", any(not_found));
+        }
+        if !mcp_on {
+            app = app.route("/.well-known/oauth-protected-resource", any(not_found));
+        }
+
+        app = app.fallback_service(serve_spa);
     }
 
     // Startup gate (innermost of the shared layers, so it wraps every merged route
