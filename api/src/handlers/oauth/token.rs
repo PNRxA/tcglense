@@ -96,7 +96,8 @@ impl From<IssuedTokens> for TokenResponse {
     }
 }
 
-fn required<'a>(value: &'a Option<String>, name: &str) -> Result<&'a str, OAuthError> {
+/// A required form parameter: missing or empty → `invalid_request` naming it.
+pub(super) fn required<'a>(value: &'a Option<String>, name: &str) -> Result<&'a str, OAuthError> {
     value
         .as_deref()
         .filter(|v| !v.is_empty())

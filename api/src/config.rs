@@ -176,14 +176,22 @@ pub struct Config {
     /// hash-and-discard walk of the catalogue), which is then distributed via the
     /// dataset mirror. **Not** a secret.
     pub fingerprint_build_enabled: bool,
-    /// Master switch for the **OAuth 2.1 authorization server** (`MCP_ENABLED`) that hosted
-    /// MCP clients (claude.ai, ChatGPT, Claude Code) use to obtain a token for the MCP
-    /// endpoint: the `.well-known` metadata documents, dynamic client registration, the
-    /// consent preview/approve calls behind the SPA's `/oauth/authorize` page, the token
-    /// endpoint and the grant-management list (see [`crate::oauth`]). Default `false`: when
-    /// off **none** of those routes are registered (they 404). The issuer is
-    /// [`Self::oauth_issuer`] and the protected resource [`Self::mcp_resource_url`], both
-    /// derived from `PUBLIC_SITE_URL`. **Not** a secret.
+    /// The raw `OAUTH_ENABLED` flag: turn on the **OAuth 2.1 authorization server** (see
+    /// [`crate::oauth`]) — the `.well-known` metadata documents, dynamic client
+    /// registration, the consent preview/approve calls behind the SPA's `/oauth/authorize`
+    /// page, the token and revocation endpoints and the grant-management list — so that
+    /// clients (the project's command-line client, among others) can obtain a token for the
+    /// REST API ([`Self::api_resource_url`]). Default `false`. **Never read it directly to
+    /// gate OAuth behaviour**: [`Self::oauth_enabled`] is the gate (it is also on whenever
+    /// [`Self::mcp_enabled`] is). **Not** a secret.
+    pub oauth_explicitly_enabled: bool,
+    /// Master switch for the **remote MCP endpoint** (`MCP_ENABLED`) hosted MCP clients
+    /// (claude.ai, ChatGPT, Claude Code) talk to. It implies the OAuth authorization server
+    /// ([`Self::oauth_enabled`]) and additionally gates the MCP-specific pieces: the MCP
+    /// protected-resource documents (`/.well-known/oauth-protected-resource[/api/mcp]`) and
+    /// the MCP resource [`Self::mcp_resource_url`] as an authorization target. Default
+    /// `false`: when off **none** of those routes are registered (they 404). **Not** a
+    /// secret.
     pub mcp_enabled: bool,
     /// Version tag stamped on built fingerprints and used to load the match index.
     /// Bump it to invalidate every stored fingerprint and force a rebuild when the hash
@@ -325,6 +333,7 @@ impl std::fmt::Debug for Config {
             .field("signups_enabled", &self.signups_enabled)
             .field("signups_disabled_message", &self.signups_disabled_message)
             .field("fingerprint_build_enabled", &self.fingerprint_build_enabled)
+            .field("oauth_explicitly_enabled", &self.oauth_explicitly_enabled)
             .field("mcp_enabled", &self.mcp_enabled)
             .field("fingerprint_algo_version", &self.fingerprint_algo_version)
             .field("fingerprint_top_k", &self.fingerprint_top_k)
@@ -817,8 +826,10 @@ impl Config {
         // operator's index-building instance sets it); the match knobs have sane
         // defaults and are clamped where read.
         let fingerprint_build_enabled = env_bool("FINGERPRINT_BUILD_ENABLED", false);
-        // The OAuth authorization server for remote MCP clients is opt-in: off, none of
-        // its routes exist.
+        // The OAuth authorization server and the remote MCP endpoint are both opt-in: off,
+        // none of their routes exist. `MCP_ENABLED` implies the authorization server (see
+        // `Config::oauth_enabled`).
+        let oauth_explicitly_enabled = env_bool("OAUTH_ENABLED", false);
         let mcp_enabled = env_bool("MCP_ENABLED", false);
         let fingerprint_algo_version = env_parse::<i32>("FINGERPRINT_ALGO_VERSION").unwrap_or(1);
         let fingerprint_top_k = env_parse::<u32>("FINGERPRINT_TOP_K")
@@ -908,6 +919,7 @@ impl Config {
             signups_enabled,
             signups_disabled_message,
             fingerprint_build_enabled,
+            oauth_explicitly_enabled,
             mcp_enabled,
             fingerprint_algo_version,
             fingerprint_top_k,
@@ -940,11 +952,25 @@ impl Config {
         &self.public_site_url
     }
 
+    /// Whether the OAuth 2.1 authorization server is on: `OAUTH_ENABLED` **or**
+    /// `MCP_ENABLED` (the MCP endpoint is useless without it). The one gate for every OAuth
+    /// route and for accepting a `tcgo_` bearer anywhere.
+    pub fn oauth_enabled(&self) -> bool {
+        self.oauth_explicitly_enabled || self.mcp_enabled
+    }
+
     /// The canonical URL of the protected MCP resource (RFC 9728 `resource`, RFC 8707
-    /// audience): `{PUBLIC_SITE_URL}/api/mcp`. OAuth access tokens are bound to it and to
-    /// nothing else.
+    /// audience): `{PUBLIC_SITE_URL}/api/mcp`. An access token whose grant was approved for
+    /// it is accepted by the MCP endpoint and nowhere else.
     pub fn mcp_resource_url(&self) -> String {
         format!("{}/api/mcp", self.public_site_url)
+    }
+
+    /// The canonical URL of the protected REST API resource: `{PUBLIC_SITE_URL}/api`. An
+    /// access token whose grant was approved for it is accepted by the REST extractors
+    /// (with API-key semantics) and never by the MCP endpoint.
+    pub fn api_resource_url(&self) -> String {
+        format!("{}/api", self.public_site_url)
     }
 
     /// The user-facing notice to show when new signups are disabled

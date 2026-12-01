@@ -2,22 +2,24 @@
 //! (`MCP_ENABLED`), driving the real router: discovery documents, dynamic registration,
 //! the consent preview/approve calls, the token endpoint (code exchange, refresh rotation,
 //! replay/reuse revocation), grant management, password-reset revocation, and the audience
-//! rule — an OAuth access token is a 401 on every ordinary REST route.
+//! rule — an MCP-resource access token is a 401 on every ordinary REST route. The REST API
+//! resource, the two flags and RFC 7009 revocation live in the sibling `oauth_api` and
+//! `oauth_revoke` suites, which share this file's helpers.
 
 use url::Url;
 
 use super::harness::*;
 use crate::oauth::{self, pkce};
 
-const PW: &str = "correct-horse-battery-staple";
-const ISSUER: &str = "https://sitemap.test";
-const RESOURCE: &str = "https://sitemap.test/api/mcp";
-const REDIRECT: &str = "https://claude.ai/api/mcp/auth_callback";
-const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+pub(super) const PW: &str = "correct-horse-battery-staple";
+pub(super) const ISSUER: &str = "https://sitemap.test";
+pub(super) const RESOURCE: &str = "https://sitemap.test/api/mcp";
+pub(super) const REDIRECT: &str = "https://claude.ai/api/mcp/auth_callback";
+pub(super) const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 
 // ---------- helpers ----------
 
-fn form_post(uri: &str, body: &str) -> Request<Body> {
+pub(super) fn form_post(uri: &str, body: &str) -> Request<Body> {
     Request::builder()
         .method("POST")
         .uri(uri)
@@ -26,7 +28,7 @@ fn form_post(uri: &str, body: &str) -> Request<Body> {
         .unwrap()
 }
 
-fn delete_with_bearer(uri: &str, token: &str) -> Request<Body> {
+pub(super) fn delete_with_bearer(uri: &str, token: &str) -> Request<Body> {
     Request::builder()
         .method("DELETE")
         .uri(uri)
@@ -35,14 +37,14 @@ fn delete_with_bearer(uri: &str, token: &str) -> Request<Body> {
         .unwrap()
 }
 
-fn form(pairs: &[(&str, &str)]) -> String {
+pub(super) fn form(pairs: &[(&str, &str)]) -> String {
     url::form_urlencoded::Serializer::new(String::new())
         .extend_pairs(pairs)
         .finish()
 }
 
 /// The query parameters of a redirect URL, in order.
-fn query(url: &str) -> Vec<(String, String)> {
+pub(super) fn query(url: &str) -> Vec<(String, String)> {
     Url::parse(url)
         .expect("redirect is a URL")
         .query_pairs()
@@ -50,14 +52,17 @@ fn query(url: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-fn param(url: &str, key: &str) -> Option<String> {
+pub(super) fn param(url: &str, key: &str) -> Option<String> {
     query(url)
         .into_iter()
         .find(|(k, _)| k == key)
         .map(|(_, v)| v)
 }
 
-async fn register_client_with(app: &TestApp, redirect_uris: Value) -> (StatusCode, Value) {
+pub(super) async fn register_client_with(
+    app: &TestApp,
+    redirect_uris: Value,
+) -> (StatusCode, Value) {
     let (status, _, body) = send(
         app,
         json_post(
@@ -69,14 +74,14 @@ async fn register_client_with(app: &TestApp, redirect_uris: Value) -> (StatusCod
     (status, body)
 }
 
-async fn new_client(app: &TestApp, redirect_uri: &str) -> String {
+pub(super) async fn new_client(app: &TestApp, redirect_uri: &str) -> String {
     let (status, body) = register_client_with(app, json!([redirect_uri])).await;
     assert_eq!(status, StatusCode::CREATED, "register client: {body:?}");
     body["client_id"].as_str().expect("client_id").to_string()
 }
 
 /// A complete, valid authorization request for `client_id`.
-fn params(client_id: &str) -> Value {
+pub(super) fn params(client_id: &str) -> Value {
     json!({
         "client_id": client_id,
         "redirect_uri": REDIRECT,
@@ -89,7 +94,7 @@ fn params(client_id: &str) -> Value {
     })
 }
 
-fn with(mut base: Value, key: &str, value: Value) -> Value {
+pub(super) fn with(mut base: Value, key: &str, value: Value) -> Value {
     if value.is_null() {
         base.as_object_mut().unwrap().remove(key);
     } else {
@@ -98,7 +103,7 @@ fn with(mut base: Value, key: &str, value: Value) -> Value {
     base
 }
 
-async fn preview(app: &TestApp, access: &str, body: Value) -> (StatusCode, Value) {
+pub(super) async fn preview(app: &TestApp, access: &str, body: Value) -> (StatusCode, Value) {
     let (status, _, body) = send(
         app,
         json_with_bearer("POST", "/api/oauth/authorize/preview", access, body),
@@ -107,7 +112,7 @@ async fn preview(app: &TestApp, access: &str, body: Value) -> (StatusCode, Value
     (status, body)
 }
 
-async fn decide(app: &TestApp, access: &str, body: Value) -> (StatusCode, Value) {
+pub(super) async fn decide(app: &TestApp, access: &str, body: Value) -> (StatusCode, Value) {
     let (status, _, body) = send(
         app,
         json_with_bearer("POST", "/api/oauth/authorize", access, body),
@@ -117,7 +122,7 @@ async fn decide(app: &TestApp, access: &str, body: Value) -> (StatusCode, Value)
 }
 
 /// Approve `request` as the session `access` and return the code from the redirect.
-async fn approve(app: &TestApp, access: &str, request: Value) -> String {
+pub(super) async fn approve(app: &TestApp, access: &str, request: Value) -> String {
     let (status, body) = decide(app, access, with(request, "decision", json!("approve"))).await;
     assert_eq!(status, StatusCode::OK, "approve: {body:?}");
     let redirect_to = body["redirect_to"].as_str().expect("redirect_to");
@@ -126,7 +131,11 @@ async fn approve(app: &TestApp, access: &str, request: Value) -> String {
     param(redirect_to, "code").expect("code in redirect")
 }
 
-async fn exchange(app: &TestApp, client_id: &str, code: &str) -> (StatusCode, HeaderMap, Value) {
+pub(super) async fn exchange(
+    app: &TestApp,
+    client_id: &str,
+    code: &str,
+) -> (StatusCode, HeaderMap, Value) {
     send(
         app,
         form_post(
@@ -144,7 +153,11 @@ async fn exchange(app: &TestApp, client_id: &str, code: &str) -> (StatusCode, He
     .await
 }
 
-async fn refresh(app: &TestApp, client_id: &str, refresh_token: &str) -> (StatusCode, Value) {
+pub(super) async fn refresh(
+    app: &TestApp,
+    client_id: &str,
+    refresh_token: &str,
+) -> (StatusCode, Value) {
     let (status, _, body) = send(
         app,
         form_post(
@@ -161,7 +174,7 @@ async fn refresh(app: &TestApp, client_id: &str, refresh_token: &str) -> (Status
 }
 
 /// Sign up, register a client, approve and exchange: `(session, client_id, tokens)`.
-async fn connected(app: &TestApp, email: &str) -> (String, String, Value) {
+pub(super) async fn connected(app: &TestApp, email: &str) -> (String, String, Value) {
     let (session, _) = register(app, email, PW).await;
     let client_id = new_client(app, REDIRECT).await;
     let code = approve(app, &session, params(&client_id)).await;
@@ -170,24 +183,24 @@ async fn connected(app: &TestApp, email: &str) -> (String, String, Value) {
     (session, client_id, tokens)
 }
 
-fn access_of(tokens: &Value) -> String {
+pub(super) fn access_of(tokens: &Value) -> String {
     tokens["access_token"].as_str().expect("access").to_string()
 }
 
-fn refresh_of(tokens: &Value) -> String {
+pub(super) fn refresh_of(tokens: &Value) -> String {
     tokens["refresh_token"]
         .as_str()
         .expect("refresh")
         .to_string()
 }
 
-async fn resolves(app: &TestApp, access_token: &str) -> bool {
-    oauth::resolve_access_token(&app.state.db, access_token)
+pub(super) async fn resolves(app: &TestApp, access_token: &str) -> bool {
+    oauth::resolve_access_token(&app.state.db, access_token, oauth::OAuthAudience::Mcp)
         .await
         .is_ok()
 }
 
-fn assert_oauth_error(status: StatusCode, body: &Value, code: &str) {
+pub(super) fn assert_oauth_error(status: StatusCode, body: &Value, code: &str) {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body:?}");
     assert_eq!(body["error"], code, "{body:?}");
     assert!(body["error_description"].is_string(), "{body:?}");
@@ -208,6 +221,8 @@ async fn metadata_documents_have_exact_contents_and_are_cacheable() {
             "authorization_endpoint": "https://sitemap.test/oauth/authorize",
             "token_endpoint": "https://sitemap.test/api/oauth/token",
             "registration_endpoint": "https://sitemap.test/api/oauth/register",
+            "revocation_endpoint": "https://sitemap.test/api/oauth/revoke",
+            "revocation_endpoint_auth_methods_supported": ["none"],
             "response_types_supported": ["code"],
             "grant_types_supported": ["authorization_code", "refresh_token"],
             "code_challenge_methods_supported": ["S256"],
@@ -244,10 +259,24 @@ async fn with_the_flag_off_no_oauth_route_exists() {
         "/.well-known/oauth-authorization-server",
         "/.well-known/oauth-protected-resource",
         "/.well-known/oauth-protected-resource/api/mcp",
+        "/.well-known/oauth-protected-resource/api",
     ] {
         let (status, _, _) = send(&app, get(path)).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
     }
+    let (status, _, _) = send(
+        &app,
+        form_post("/api/oauth/revoke", "token=tcgr_x&client_id=y"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    // A `tcgo_`-labelled bearer is just an invalid credential.
+    let (status, _, _) = send(
+        &app,
+        get_with_bearer("/api/collection/mtg", &format!("tcgo_{}", "0".repeat(64))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
     let (status, _, _) = send(
         &app,
         json_post(
@@ -532,6 +561,7 @@ async fn preview_describes_the_consent_screen() {
             "client": { "name": "Claude", "redirect_host": "claude.ai", "loopback": false },
             "scopes": ["read", "write"],
             "resource": RESOURCE,
+            "resource_kind": "mcp",
         })
     );
 
@@ -736,9 +766,13 @@ async fn granted_scope_may_downgrade_but_never_exceed_the_request() {
     let (status, _, tokens) = exchange(&app, &client_id, &code).await;
     assert_eq!(status, StatusCode::OK, "{tokens:?}");
     assert_eq!(tokens["scope"], "read");
-    let resolved = oauth::resolve_access_token(&app.state.db, &access_of(&tokens))
-        .await
-        .expect("resolve");
+    let resolved = oauth::resolve_access_token(
+        &app.state.db,
+        &access_of(&tokens),
+        oauth::OAuthAudience::Mcp,
+    )
+    .await
+    .expect("resolve");
     assert_eq!(resolved.scope, crate::auth::api_key::ApiKeyScope::Read);
 }
 
@@ -761,9 +795,10 @@ async fn the_full_flow_issues_a_bearer_pair_with_no_store() {
     assert!(access_of(&body).starts_with("tcgo_"));
     assert!(refresh_of(&body).starts_with("tcgr_"));
 
-    let resolved = oauth::resolve_access_token(&app.state.db, &access_of(&body))
-        .await
-        .expect("resolve");
+    let resolved =
+        oauth::resolve_access_token(&app.state.db, &access_of(&body), oauth::OAuthAudience::Mcp)
+            .await
+            .expect("resolve");
     assert_eq!(resolved.user.email, "happy@example.com");
     assert_eq!(resolved.scope, crate::auth::api_key::ApiKeyScope::ReadWrite);
 }
@@ -1011,6 +1046,7 @@ async fn grants_are_listed_and_revocable_only_by_their_owner() {
     assert_eq!(grant["client_name"], "Claude");
     assert_eq!(grant["redirect_host"], "claude.ai");
     assert_eq!(grant["scope"], "read write");
+    assert_eq!(grant["resource_kind"], "mcp");
     assert!(grant["created_at"].is_string());
     assert!(grant.get("access_token").is_none());
     let id = grant["id"].as_i64().unwrap();
@@ -1096,7 +1132,7 @@ async fn password_reset_revokes_every_grant() {
     assert_oauth_error(status, &body, "invalid_grant");
 }
 
-// ---------- audience ----------
+// ---------- audience (MCP resource) ----------
 
 #[tokio::test]
 async fn an_access_token_is_rejected_by_ordinary_rest_routes() {

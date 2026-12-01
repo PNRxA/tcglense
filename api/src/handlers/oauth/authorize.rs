@@ -21,6 +21,7 @@ use crate::{
     extract::JsonBody,
     oauth::{
         self,
+        audience::OAuthAudience,
         authorize::{AuthorizationRequest, CheckedAuthorization, ValidatedAuthorization},
         codes, redirect,
         scope::GrantedScope,
@@ -127,6 +128,9 @@ pub enum OAuthAuthorizePreview {
         scopes: Vec<String>,
         /// The protected resource the token will be bound to.
         resource: String,
+        /// Which resource that is: `"mcp"` (an assistant talking to the MCP endpoint) or
+        /// `"api"` (an app calling the REST API, e.g. the command-line client).
+        resource_kind: OAuthAudience,
     },
     Redirect {
         redirect_to: String,
@@ -152,6 +156,7 @@ fn consent(request: &ValidatedAuthorization) -> OAuthAuthorizePreview {
         },
         scopes: request.scope.tokens(),
         resource: request.resource.clone(),
+        resource_kind: request.audience,
     }
 }
 

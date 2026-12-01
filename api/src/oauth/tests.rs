@@ -1,6 +1,6 @@
 //! Store-level tests for the OAuth domain (the HTTP flows live in
-//! `security_tests::oauth`): the resolvers' stamping contract, the refresh race window,
-//! the password-reset sweep, and the maintenance prunes.
+//! `security_tests::oauth*`): the resolvers' stamping and audience contract, the refresh
+//! race window, revocation by token, the password-reset sweep, and the maintenance prunes.
 
 use chrono::{Duration, Utc};
 use sea_orm::{
@@ -18,6 +18,7 @@ use crate::{
 };
 
 use super::{
+    audience::OAuthAudience,
     authorize::ValidatedAuthorization,
     clients, codes,
     codes::CodeExchange,
@@ -28,6 +29,7 @@ use super::{
 };
 
 const RESOURCE: &str = "https://tcglense.example/api/mcp";
+const API_RESOURCE: &str = "https://tcglense.example/api";
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 
 async fn client(db: &DatabaseConnection) -> oauth_client::Model {
@@ -94,7 +96,7 @@ async fn resolve_stamps_and_the_rate_limit_variant_does_not() {
     pre.touch(&db).await;
     assert!(grant_row(&db, g.id).await.last_used_at.is_some());
 
-    let resolved = tokens::resolve_access_token(&db, &issued.access_token)
+    let resolved = tokens::resolve_access_token(&db, &issued.access_token, OAuthAudience::Mcp)
         .await
         .expect("resolve");
     assert_eq!(resolved.user.id, user_id);
@@ -102,7 +104,9 @@ async fn resolve_stamps_and_the_rate_limit_variant_does_not() {
     // A refresh token, an API-key-shaped value and garbage are not access tokens.
     for bad in [issued.refresh_token.as_str(), "tcgl_abc", "tcgo_nope", ""] {
         assert!(
-            tokens::resolve_access_token(&db, bad).await.is_err(),
+            tokens::resolve_access_token(&db, bad, OAuthAudience::Mcp)
+                .await
+                .is_err(),
             "{bad}"
         );
     }
@@ -118,7 +122,114 @@ async fn resolve_stamps_and_the_rate_limit_variant_does_not() {
         .await
         .expect("expire");
     assert!(
-        tokens::resolve_access_token(&db, &issued.access_token)
+        tokens::resolve_access_token(&db, &issued.access_token, OAuthAudience::Mcp)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn a_token_is_refused_at_the_other_audience_even_from_a_stashed_resolution() {
+    let db = migrated_memory_db().await;
+    let user_id = insert_user(&db, "audience@example.com").await;
+    let c = client(&db).await;
+    let mcp_grant = grant(&db, user_id, c.id).await;
+    let api_grant = grants::create(&db, user_id, c.id, GrantedScope::Read, API_RESOURCE)
+        .await
+        .expect("grant");
+    let mcp = tokens::issue_pair(&db, &mcp_grant).await.expect("issue");
+    let api = tokens::issue_pair(&db, &api_grant).await.expect("issue");
+
+    // Each resolves at its own audience...
+    let resolved = tokens::resolve_access_token(&db, &api.access_token, OAuthAudience::Api)
+        .await
+        .expect("api token at the api");
+    assert_eq!(resolved.audience, OAuthAudience::Api);
+    assert_eq!(resolved.scope, ApiKeyScope::Read);
+    assert!(
+        tokens::resolve_access_token(&db, &mcp.access_token, OAuthAudience::Mcp)
+            .await
+            .is_ok()
+    );
+    // ...and is a 401 at the other one.
+    for (token, audience) in [
+        (&api.access_token, OAuthAudience::Mcp),
+        (&mcp.access_token, OAuthAudience::Api),
+    ] {
+        let err = tokens::resolve_access_token(&db, token, audience)
+            .await
+            .expect_err("wrong audience");
+        assert!(matches!(err, crate::error::AppError::Unauthorized(_)));
+    }
+
+    // The rate limiter resolves either (it only keys on the user), but consuming its stash
+    // still checks the audience — and a refused authentication stamps nothing.
+    let pre = tokens::resolve_for_rate_limit(&db, &api.access_token)
+        .await
+        .expect("query")
+        .expect("live");
+    assert_eq!(pre.audience(), OAuthAudience::Api);
+    let before = grant_row(&db, api_grant.id).await.last_used_at;
+    assert!(pre.authenticate(&db, OAuthAudience::Mcp).await.is_err());
+    assert_eq!(grant_row(&db, api_grant.id).await.last_used_at, before);
+    assert!(pre.authenticate(&db, OAuthAudience::Api).await.is_ok());
+
+    // A grant whose stored resource names neither audience authenticates nowhere.
+    let odd = grants::create(
+        &db,
+        user_id,
+        c.id,
+        GrantedScope::Read,
+        "https://tcglense.example/elsewhere",
+    )
+    .await
+    .expect("grant");
+    let odd = tokens::issue_pair(&db, &odd).await.expect("issue");
+    assert!(
+        tokens::resolve_for_rate_limit(&db, &odd.access_token)
+            .await
+            .expect("query")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn revoke_by_token_revokes_only_the_presenting_clients_grant() {
+    let db = migrated_memory_db().await;
+    let user_id = insert_user(&db, "revoke@example.com").await;
+    let c = client(&db).await;
+    let other = client(&db).await;
+    let g = grant(&db, user_id, c.id).await;
+    let issued = tokens::issue_pair(&db, &g).await.expect("issue");
+
+    // Another client, an unknown token and a non-token value change nothing.
+    for (token, by) in [
+        (issued.refresh_token.as_str(), &other),
+        (issued.access_token.as_str(), &other),
+        ("tcgr_0000", &c),
+        ("tcgl_abc", &c),
+        ("", &c),
+    ] {
+        assert!(
+            !tokens::revoke_by_token(&db, token, by)
+                .await
+                .expect("revoke")
+        );
+    }
+    assert!(grant_row(&db, g.id).await.revoked_at.is_none());
+
+    // A rotated-out refresh token still identifies its grant.
+    let rotated = tokens::rotate_refresh(&db, &issued.refresh_token, &c, None, None)
+        .await
+        .expect("rotate");
+    assert!(
+        tokens::revoke_by_token(&db, &issued.refresh_token, &c)
+            .await
+            .expect("revoke")
+    );
+    assert!(grant_row(&db, g.id).await.revoked_at.is_some());
+    assert!(
+        tokens::resolve_access_token(&db, &rotated.access_token, OAuthAudience::Mcp)
             .await
             .is_err()
     );
@@ -142,7 +253,7 @@ async fn a_double_submit_inside_the_grace_window_leaves_the_grant_alive() {
     assert_eq!(code, OAuthErrorCode::InvalidGrant);
     assert!(grant_row(&db, g.id).await.revoked_at.is_none());
     assert!(
-        tokens::resolve_access_token(&db, &rotated.access_token)
+        tokens::resolve_access_token(&db, &rotated.access_token, OAuthAudience::Mcp)
             .await
             .is_ok()
     );
@@ -160,7 +271,7 @@ async fn a_double_submit_inside_the_grace_window_leaves_the_grant_alive() {
     expect_grant_error(tokens::rotate_refresh(&db, &issued.refresh_token, &c, None, None).await);
     assert!(grant_row(&db, g.id).await.revoked_at.is_some());
     assert!(
-        tokens::resolve_access_token(&db, &rotated.access_token)
+        tokens::resolve_access_token(&db, &rotated.access_token, OAuthAudience::Mcp)
             .await
             .is_err()
     );
@@ -231,6 +342,7 @@ fn validated(c: &oauth_client::Model) -> ValidatedAuthorization {
         client: c.clone(),
         redirect_uri: "https://app.example/cb".to_string(),
         scope: GrantedScope::ReadWrite,
+        audience: OAuthAudience::Mcp,
         resource: RESOURCE.to_string(),
         code_challenge: pkce::challenge_for(VERIFIER),
         state: None,
@@ -259,12 +371,12 @@ async fn password_reset_sweep_revokes_grants_and_spends_pending_codes() {
         1
     );
     assert!(
-        tokens::resolve_access_token(&db, &issued.access_token)
+        tokens::resolve_access_token(&db, &issued.access_token, OAuthAudience::Mcp)
             .await
             .is_err()
     );
     assert!(
-        tokens::resolve_access_token(&db, &other_issued.access_token)
+        tokens::resolve_access_token(&db, &other_issued.access_token, OAuthAudience::Mcp)
             .await
             .is_ok()
     );

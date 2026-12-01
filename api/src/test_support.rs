@@ -56,6 +56,7 @@ pub(crate) fn test_config() -> Config {
         signups_enabled: true,
         signups_disabled_message: None,
         fingerprint_build_enabled: false,
+        oauth_explicitly_enabled: false,
         mcp_enabled: false,
         fingerprint_algo_version: 1,
         fingerprint_top_k: 8,

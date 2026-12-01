@@ -1,6 +1,7 @@
 //! The signed-in user's OAuth grants (`/api/auth/oauth-grants`): which assistants they
 //! approved, and revoking one. Mirrors the API-key list/revoke handlers — `SessionUser`
-//! (an API key can't enumerate or revoke grants), metadata only, foreign/unknown id → 404.
+//! (neither an API key nor an OAuth token can enumerate or revoke grants), metadata only,
+//! foreign/unknown id → 404.
 
 use axum::{Json, extract::State, http::StatusCode};
 use sea_orm::prelude::DateTimeUtc;
@@ -10,7 +11,7 @@ use crate::{
     auth::extractor::SessionUser,
     error::AppError,
     extract::Path,
-    oauth::{clients, grants, redirect},
+    oauth::{OAuthAudience, clients, grants, redirect},
     state::AppState,
 };
 
@@ -26,6 +27,8 @@ pub struct OAuthGrantInfo {
     pub redirect_host: String,
     /// `"read"` or `"read write"`.
     pub scope: String,
+    /// The resource the grant was approved for: `"mcp"` or `"api"`.
+    pub resource_kind: OAuthAudience,
     pub created_at: DateTimeUtc,
     pub last_used_at: Option<DateTimeUtc>,
 }
@@ -44,7 +47,10 @@ pub async fn list_oauth_grants(
     let data = grants::list_live_for_user(&state.db, user.id)
         .await?
         .into_iter()
-        .map(|row| {
+        // A grant whose stored resource names neither audience authenticates nowhere (it
+        // can't happen — only `OAuthAudience::canonical_url` writes the column).
+        .filter_map(|row| Some((OAuthAudience::of_stored(&row.grant.resource)?, row)))
+        .map(|(resource_kind, row)| {
             let (client_name, redirect_host) = row
                 .client
                 .as_ref()
@@ -61,6 +67,7 @@ pub async fn list_oauth_grants(
                 client_name,
                 redirect_host,
                 scope: row.grant.scope,
+                resource_kind,
                 created_at: row.grant.created_at,
                 last_used_at: row.grant.last_used_at,
             }

@@ -124,16 +124,23 @@ pub(super) async fn test_app_trusting_proxy() -> TestApp {
     test_app_over(state)
 }
 
-/// An app with the OAuth authorization server for remote MCP clients turned on
-/// (`MCP_ENABLED=true`), trusting `X-Forwarded-For` so a test can also drive its per-IP
-/// classes. The issuer is the harness's `https://sitemap.test` origin.
+/// An app with the OAuth authorization server and the remote MCP flag turned on
+/// (`MCP_ENABLED=true`, which implies OAuth), trusting `X-Forwarded-For` so a test can also
+/// drive its per-IP classes. The issuer is the harness's `https://sitemap.test` origin.
 pub(super) async fn test_app_with_mcp() -> TestApp {
+    test_app_with_oauth_flags(false, true).await
+}
+
+/// An app with the two OAuth flags set as given (`OAUTH_ENABLED`, `MCP_ENABLED`), trusting
+/// `X-Forwarded-For` like [`test_app_with_mcp`]. The issuer is `https://sitemap.test`.
+pub(super) async fn test_app_with_oauth_flags(oauth_enabled: bool, mcp_enabled: bool) -> TestApp {
     let db = crate::test_support::migrated_memory_db().await;
     let config = Config {
         data_dir: std::env::temp_dir().join("tcglense-security-tests"),
         public_site_url: "https://sitemap.test".to_string(),
         trust_proxy_headers: true,
-        mcp_enabled: true,
+        oauth_explicitly_enabled: oauth_enabled,
+        mcp_enabled,
         ..crate::test_support::test_config()
     };
     let http = reqwest::Client::builder()

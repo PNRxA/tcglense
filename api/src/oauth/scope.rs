@@ -38,8 +38,8 @@ impl GrantedScope {
         }
     }
 
-    /// The equivalent API-key scope — what the MCP endpoint authorizes against.
-    #[cfg_attr(not(test), allow(dead_code))] // read by the MCP-endpoint seam
+    /// The equivalent API-key scope — what the REST extractors (and the MCP endpoint)
+    /// authorize against.
     pub fn to_api_key_scope(self) -> ApiKeyScope {
         match self {
             Self::Read => ApiKeyScope::Read,

@@ -1,15 +1,16 @@
-//! Access and refresh tokens: issue a pair, resolve an access token (the MCP endpoint's
-//! seam), rotate a refresh token, prune.
+//! Access and refresh tokens: issue a pair, resolve an access token (the seam the REST
+//! extractors and the MCP endpoint authenticate through), rotate a refresh token, revoke by
+//! token (RFC 7009), prune.
 //!
 //! Both are opaque `<label><64 hex>` values stored only as SHA-256 hex (see
 //! [`crate::auth::secret`]) — the same design, and for the same reasons, as API keys: a
 //! uniformly random secret needs a fast hash, not argon2, and a single indexed lookup
 //! resolves it. Revocation is the grant's `revoked_at`, judged on every resolution.
 //!
-//! An access token is **audience-bound to the MCP resource**: the general REST
-//! extractors (`AuthUser` & co.) know nothing about the `tcgo_` label, so a presented
-//! access token fails there as a malformed JWT (401). Only the MCP endpoint calls
-//! [`resolve_access_token`].
+//! An access token is **audience-bound** to the resource its grant was approved for
+//! ([`OAuthAudience`]): every consumer names the audience it serves —
+//! [`resolve_access_token`]`(…, OAuthAudience::Api)` in the REST extractors,
+//! `OAuthAudience::Mcp` at the MCP endpoint — and a token for the other one is a `401`.
 
 use chrono::{Duration, Utc};
 use sea_orm::{
@@ -31,14 +32,15 @@ use crate::{
 };
 
 use super::{
+    audience::OAuthAudience,
     error::{OAuthError, OAuthErrorCode, OAuthFailure},
     grants,
     scope::GrantedScope,
 };
 
 /// The label prefixing every OAuth access token. Deliberately not `tcgl_` (the API-key
-/// label the REST extractors branch on), so an access token can never be mistaken for a
-/// key — the MCP endpoint branches on this one instead.
+/// label), so an access token can never be mistaken for a key: the REST extractors, the
+/// per-user rate limiter and the MCP endpoint all branch on this one separately.
 pub const ACCESS_TOKEN_PREFIX: &str = "tcgo_";
 /// The label prefixing every OAuth refresh token.
 pub const REFRESH_TOKEN_PREFIX: &str = "tcgr_";
@@ -86,22 +88,22 @@ pub struct IssuedTokens {
 }
 
 /// The result of authenticating a presented access token: the owning user, the granted
-/// scope (as the API-key scope the REST surface already authorizes with), and the grant.
-// Consumed by the MCP endpoint (a later change); until then only tests call it.
-#[cfg_attr(not(test), allow(dead_code))]
+/// scope (as the API-key scope the REST surface already authorizes with), the grant and
+/// the audience it was approved for.
 #[derive(Debug, Clone)]
 pub struct ResolvedOAuthToken {
     pub user: user::Model,
     pub scope: ApiKeyScope,
+    #[cfg_attr(not(test), allow(dead_code))] // read by the MCP endpoint (a later change)
     pub grant_id: i32,
+    pub audience: OAuthAudience,
 }
 
-/// A [`ResolvedOAuthToken`] resolved **without** the `last_used_at` stamp — the shape the
-/// per-user rate limiter resolves first and stashes in the request extensions, exactly like
-/// [`crate::auth::api_key::PreresolvedApiKey`]. The consumer checks [`Self::matches`]
-/// against the credential it was handed, then calls [`Self::touch`] at authentication time.
-// Consumed by the MCP endpoint (a later change); until then only tests call it.
-#[cfg_attr(not(test), allow(dead_code))]
+/// A [`ResolvedOAuthToken`] resolved **without** the `last_used_at` stamp and **without**
+/// an audience check — the shape the per-user rate limiter resolves first and stashes in
+/// the request extensions, exactly like [`crate::auth::api_key::PreresolvedApiKey`]. The
+/// consumer checks [`Self::matches`] against the credential it was handed, then calls
+/// [`Self::authenticate`] with the audience it serves (which checks it and stamps).
 #[derive(Debug, Clone)]
 pub struct PreresolvedOAuthToken {
     token_hash: String,
@@ -109,18 +111,41 @@ pub struct PreresolvedOAuthToken {
     pub resolved: ResolvedOAuthToken,
 }
 
-// Consumed by the MCP endpoint (a later change); until then only tests call it.
-#[cfg_attr(not(test), allow(dead_code))]
 impl PreresolvedOAuthToken {
     /// Whether this resolution was made for `presented` (hash comparison).
     pub fn matches(&self, presented: &str) -> bool {
         sha256_hex(presented) == self.token_hash
     }
 
+    /// The resource the token's grant was approved for.
+    pub fn audience(&self) -> OAuthAudience {
+        self.resolved.audience
+    }
+
     /// Best-effort, throttled `last_used_at` stamp on the grant.
     pub async fn touch(&self, db: &DatabaseConnection) {
         grants::touch_last_used(db, &self.grant).await;
     }
+
+    /// Consume the resolution as an authentication at `audience`: a token issued for the
+    /// other resource is the same generic `401` as an unknown one; otherwise the grant's
+    /// `last_used_at` is stamped (throttled) and the resolution returned. The only way a
+    /// pre-resolution becomes a principal, so no consumer can skip the audience check.
+    pub async fn authenticate(
+        &self,
+        db: &DatabaseConnection,
+        audience: OAuthAudience,
+    ) -> Result<ResolvedOAuthToken, AppError> {
+        if self.audience() != audience {
+            return Err(invalid_access_token());
+        }
+        self.touch(db).await;
+        Ok(self.resolved.clone())
+    }
+}
+
+fn invalid_access_token() -> AppError {
+    AppError::Unauthorized("invalid or expired access token".to_string())
 }
 
 async fn insert_token<C: ConnectionTrait>(
@@ -165,11 +190,10 @@ pub async fn issue_pair<C: ConnectionTrait>(
     })
 }
 
-/// Resolve a presented access token for the per-user rate limiter: unknown / expired /
-/// revoked-grant / ownerless → `Ok(None)` (the consumer owns the 401). Does **not** stamp
-/// `last_used_at` — see [`PreresolvedOAuthToken::touch`].
-// Consumed by the MCP endpoint (a later change); until then only tests call it.
-#[cfg_attr(not(test), allow(dead_code))]
+/// Resolve a presented access token for the per-user rate limiter, **for any audience**:
+/// unknown / expired / revoked-grant / ownerless / an unclassifiable stored resource →
+/// `Ok(None)` (the consumer owns the 401). Does **not** stamp `last_used_at` nor check
+/// the audience — see [`PreresolvedOAuthToken::authenticate`].
 pub async fn resolve_for_rate_limit(
     db: &DatabaseConnection,
     presented: &str,
@@ -190,6 +214,9 @@ pub async fn resolve_for_rate_limit(
     if token.expires_at <= Utc::now() || grant.revoked_at.is_some() {
         return Ok(None);
     }
+    let Some(audience) = OAuthAudience::of_stored(&grant.resource) else {
+        return Ok(None);
+    };
     let Some(user) = User::find_by_id(grant.user_id).one(db).await? else {
         return Ok(None);
     };
@@ -202,24 +229,55 @@ pub async fn resolve_for_rate_limit(
             user,
             scope,
             grant_id,
+            audience,
         },
     }))
 }
 
-/// Resolve a presented access token to its owner + scope — **the MCP endpoint's
-/// authentication seam**. Unknown, expired, or issued under a revoked grant → `401`.
+/// Resolve a presented access token to its owner + scope **at `audience`** — the
+/// authentication seam of every token consumer (`OAuthAudience::Api` in the REST
+/// extractors, `OAuthAudience::Mcp` at the MCP endpoint). Unknown, expired, issued under
+/// a revoked grant, or issued for the other resource → `401` (one message for all).
 /// Best-effort stamps the grant's `last_used_at` (throttled to once a minute).
-// Consumed by the MCP endpoint (a later change); until then only tests call it.
-#[cfg_attr(not(test), allow(dead_code))]
 pub async fn resolve_access_token(
     db: &DatabaseConnection,
     presented: &str,
+    audience: OAuthAudience,
 ) -> Result<ResolvedOAuthToken, AppError> {
-    let pre = resolve_for_rate_limit(db, presented)
+    resolve_for_rate_limit(db, presented)
         .await?
-        .ok_or_else(|| AppError::Unauthorized("invalid or expired access token".to_string()))?;
-    pre.touch(db).await;
-    Ok(pre.resolved)
+        .ok_or_else(invalid_access_token)?
+        .authenticate(db, audience)
+        .await
+}
+
+/// RFC 7009 revocation: if `presented` is an access or refresh token on record (live,
+/// rotated out or expired alike) whose grant belongs to `client`, revoke that grant —
+/// killing every token it issued. Anything else (an unknown token, another client's, a
+/// value with neither label) changes nothing. Returns whether a grant was matched, for
+/// tests and logs only: the endpoint answers the same either way.
+pub async fn revoke_by_token(
+    db: &DatabaseConnection,
+    presented: &str,
+    client: &oauth_client::Model,
+) -> Result<bool, AppError> {
+    if !(presented.starts_with(ACCESS_TOKEN_PREFIX) || presented.starts_with(REFRESH_TOKEN_PREFIX))
+    {
+        return Ok(false);
+    }
+    let Some((_, Some(grant))) = OauthToken::find()
+        .filter(oauth_token::Column::TokenHash.eq(sha256_hex(presented)))
+        .find_also_related(OauthGrant)
+        .one(db)
+        .await?
+    else {
+        return Ok(false);
+    };
+    if grant.client_id != client.id {
+        return Ok(false);
+    }
+    grants::revoke_by_id(db, grant.id).await?;
+    Ok(true)
 }
 
 /// What the rotation transaction decided. Rejections are data until after commit, so a

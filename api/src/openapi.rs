@@ -15,7 +15,9 @@
 //! [`SecurityAddon`] registers two bearer schemes: `api_key` (a long-lived
 //! `Authorization: Bearer tcgl_...` key — authenticates the collection/wish-list/decks reads
 //! and writes) and `session` (a short-lived sign-in JWT — required to *manage* keys, since a
-//! key cannot manage keys).
+//! key cannot manage keys). An OAuth access token for the `{origin}/api` resource is
+//! accepted wherever an API key is; the `info.description` says so in prose rather than as
+//! a third scheme.
 
 use utoipa::{
     Modify, OpenApi,
@@ -77,7 +79,14 @@ collection and wish-list holdings (the wish list also tracks wanted sealed produ
 Read endpoints are unauthenticated and CDN-cacheable; \
 the collection, wish-list, and API-key endpoints authenticate with a personal API key \
 (`Authorization: Bearer tcgl_...`). Sign in and create a key from your profile page \
-(Profile → API keys) — the token is shown only once, so copy it when it's created.",
+(Profile → API keys) — the token is shown only once, so copy it when it's created.\n\n\
+**OAuth.** When the instance enables its OAuth 2.1 authorization server, an OAuth access \
+token (`tcgo_...`) issued for the resource `{origin}/api` is accepted wherever an API key \
+is, presented the same way (`Authorization: Bearer tcgo_...`): a grant of scope `read` \
+acts as a read-only key and `read write` as a read-write key, and like any key it cannot \
+manage API keys or other session-only settings. A token issued for a different resource \
+is rejected. Discover the authorization server at \
+`{origin}/.well-known/oauth-authorization-server`.",
         license(name = "See repository")
     ),
     paths(
@@ -602,28 +611,37 @@ mod coverage_drift {
             "/api/mirror/currency",
             "opt-in dataset mirror (currency rate feed passthrough)",
         ),
-        // --- The OAuth 2.1 authorization server for remote MCP clients (`MCP_ENABLED`, off
-        //     by default). OAuth protocol plumbing with its own RFC-defined shapes and its
-        //     own discovery documents, not the public JSON API. ---
+        // --- The OAuth 2.1 authorization server (`OAUTH_ENABLED` or `MCP_ENABLED`, off by
+        //     default). OAuth protocol plumbing with its own RFC-defined shapes and its own
+        //     discovery documents, not the public JSON API (the description above says an
+        //     API-resource access token is accepted wherever an API key is). ---
         (
             "/.well-known/oauth-authorization-server",
-            "OAuth (RFC 8414) discovery document for MCP clients; opt-in",
+            "OAuth (RFC 8414) discovery document; opt-in",
         ),
         (
             "/.well-known/oauth-protected-resource",
-            "OAuth (RFC 9728) protected-resource metadata for MCP clients; opt-in",
+            "OAuth (RFC 9728) protected-resource metadata for the MCP resource; opt-in",
         ),
         (
             "/.well-known/oauth-protected-resource/api/mcp",
-            "OAuth (RFC 9728) protected-resource metadata, path-suffixed form; opt-in",
+            "OAuth (RFC 9728) MCP resource metadata, path-suffixed form; opt-in",
+        ),
+        (
+            "/.well-known/oauth-protected-resource/api",
+            "OAuth (RFC 9728) protected-resource metadata for the REST API resource; opt-in",
         ),
         (
             "/api/oauth/register",
-            "OAuth (RFC 7591) dynamic client registration for MCP clients; opt-in",
+            "OAuth (RFC 7591) dynamic client registration; opt-in",
         ),
         (
             "/api/oauth/token",
-            "OAuth token endpoint (form-encoded, RFC 6749 errors) for MCP clients; opt-in",
+            "OAuth token endpoint (form-encoded, RFC 6749 errors); opt-in",
+        ),
+        (
+            "/api/oauth/revoke",
+            "OAuth (RFC 7009) token revocation (form-encoded, RFC 6749 errors); opt-in",
         ),
         (
             "/api/oauth/authorize/preview",

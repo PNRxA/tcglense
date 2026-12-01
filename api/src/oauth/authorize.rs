@@ -12,7 +12,10 @@ use url::Url;
 
 use crate::{config::Config, entities::oauth_client, error::AppError};
 
-use super::{clients, pkce, redirect, scope};
+use super::{
+    audience::{OAuthAudience, UnknownResource},
+    clients, pkce, redirect, scope,
+};
 
 /// The raw authorization-request parameters, exactly as the SPA's consent page received
 /// them in its query string.
@@ -37,7 +40,9 @@ pub struct ValidatedAuthorization {
     pub redirect_uri: String,
     /// The normalised requested scope (`write` ⇒ `read`).
     pub scope: scope::GrantedScope,
-    /// The canonical MCP resource URL.
+    /// The protected resource the user is asked to approve (see [`OAuthAudience`]).
+    pub audience: OAuthAudience,
+    /// That resource's canonical URL — what the code (and later the grant) stores.
     pub resource: String,
     pub code_challenge: String,
     pub state: Option<String>,
@@ -166,18 +171,17 @@ pub async fn validate(
             return redirect_error("invalid_scope", &format!("unknown scope '{token}'"));
         }
     };
-    let canonical_resource = config.mcp_resource_url();
-    if let Some(resource) = request.resource.filter(|r| !r.is_empty())
-        && !resource_matches(resource, &canonical_resource)
-    {
-        return redirect_error("invalid_target", "unknown resource");
-    }
+    let audience = match OAuthAudience::from_requested(config, request.resource) {
+        Ok(audience) => audience,
+        Err(UnknownResource) => return redirect_error("invalid_target", "unknown resource"),
+    };
 
     Ok(CheckedAuthorization::Valid(ValidatedAuthorization {
         client,
         redirect_uri: redirect_uri.to_string(),
         scope,
-        resource: canonical_resource,
+        audience,
+        resource: audience.canonical_url(config),
         code_challenge: code_challenge.to_string(),
         state: state.map(str::to_string),
     }))

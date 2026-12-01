@@ -1,10 +1,12 @@
-//! The two discovery documents a hosted MCP client reads before anything else:
-//! RFC 8414 authorization-server metadata and RFC 9728 protected-resource metadata. Both
-//! are pure functions of the configured public origin.
+//! The discovery documents a client reads before anything else: RFC 8414
+//! authorization-server metadata and RFC 9728 protected-resource metadata (one per
+//! [`OAuthAudience`]). All are pure functions of the configured public origin.
 
 use serde_json::{Value, json};
 
 use crate::config::Config;
+
+use super::audience::OAuthAudience;
 
 /// `GET /.well-known/oauth-authorization-server` (RFC 8414).
 ///
@@ -19,6 +21,8 @@ pub fn authorization_server(config: &Config) -> Value {
         "authorization_endpoint": format!("{issuer}/oauth/authorize"),
         "token_endpoint": format!("{issuer}/api/oauth/token"),
         "registration_endpoint": format!("{issuer}/api/oauth/register"),
+        "revocation_endpoint": format!("{issuer}/api/oauth/revoke"),
+        "revocation_endpoint_auth_methods_supported": ["none"],
         "response_types_supported": ["code"],
         "grant_types_supported": ["authorization_code", "refresh_token"],
         "code_challenge_methods_supported": ["S256"],
@@ -28,15 +32,20 @@ pub fn authorization_server(config: &Config) -> Value {
     })
 }
 
-/// `GET /.well-known/oauth-protected-resource[/api/mcp]` (RFC 9728): the MCP endpoint and
-/// the one authorization server that issues tokens for it.
-pub fn protected_resource(config: &Config) -> Value {
+/// RFC 9728 protected-resource metadata for `audience`: the resource and the one
+/// authorization server that issues tokens for it. Served for [`OAuthAudience::Mcp`] at
+/// `/.well-known/oauth-protected-resource[/api/mcp]` (with `MCP_ENABLED`) and for
+/// [`OAuthAudience::Api`] at `/.well-known/oauth-protected-resource/api`.
+pub fn protected_resource(config: &Config, audience: OAuthAudience) -> Value {
     json!({
-        "resource": config.mcp_resource_url(),
+        "resource": audience.canonical_url(config),
         "authorization_servers": [config.oauth_issuer()],
         "scopes_supported": ["read", "write"],
         "bearer_methods_supported": ["header"],
-        "resource_name": "TCGLense",
+        "resource_name": match audience {
+            OAuthAudience::Mcp => "TCGLense",
+            OAuthAudience::Api => "TCGLense API",
+        },
     })
 }
 
@@ -58,7 +67,14 @@ mod tests {
         );
         assert!(auth.get("client_id_metadata_document_supported").is_none());
 
-        let resource = protected_resource(&config);
+        assert_eq!(
+            auth["revocation_endpoint"],
+            "https://cards.example/api/oauth/revoke"
+        );
+
+        let resource = protected_resource(&config, OAuthAudience::Api);
+        assert_eq!(resource["resource"], "https://cards.example/api");
+        let resource = protected_resource(&config, OAuthAudience::Mcp);
         assert_eq!(resource["resource"], "https://cards.example/api/mcp");
         assert_eq!(
             resource["authorization_servers"],

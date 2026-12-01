@@ -63,14 +63,15 @@ pub(super) enum IpRoute {
     /// one route that *writes a row per call* — without its own tighter quota, one IP
     /// could fill every table on the instance with junk seats at the read rate.
     PlayJoin,
-    /// OAuth dynamic client registration (`/api/oauth/register`, `MCP_ENABLED`): one row
+    /// OAuth dynamic client registration (`/api/oauth/register`, OAuth enabled): one row
     /// per call. Deliberately loose — hosted MCP clients (claude.ai, ChatGPT) register from
     /// a handful of shared egress IPs on behalf of *every* user, so a tight per-IP quota
     /// would lock a whole platform out; the maintenance prune reaps never-used clients.
     OAuthRegister,
-    /// The OAuth token endpoint (`/api/oauth/token`): code exchanges and refreshes. Loose
-    /// for the same shared-egress reason; every credential it accepts is 256-bit, so the
-    /// quota caps cost, not guessing.
+    /// The OAuth token endpoint (`/api/oauth/token`): code exchanges and refreshes — and
+    /// the RFC 7009 revocation endpoint (`/api/oauth/revoke`) beside it. Loose for the same
+    /// shared-egress reason; every credential they accept is 256-bit, so the quota caps
+    /// cost, not guessing.
     OAuthToken,
 }
 
@@ -90,7 +91,7 @@ impl IpRoute {
             | "/api/auth/complete-registration"
             | "/api/auth/cli/token" => return Some(Self::Token),
             "/api/oauth/register" => return Some(Self::OAuthRegister),
-            "/api/oauth/token" => return Some(Self::OAuthToken),
+            "/api/oauth/token" | "/api/oauth/revoke" => return Some(Self::OAuthToken),
             _ => {}
         }
 
@@ -401,6 +402,11 @@ mod tests {
         );
         assert_eq!(
             IpRoute::from_path("/api/oauth/token"),
+            Some(IpRoute::OAuthToken)
+        );
+        // RFC 7009 revocation rides the token endpoint's class.
+        assert_eq!(
+            IpRoute::from_path("/api/oauth/revoke"),
             Some(IpRoute::OAuthToken)
         );
         assert_eq!(IpRoute::from_path("/api/oauth/authorize"), None);

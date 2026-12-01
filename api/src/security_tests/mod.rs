@@ -40,6 +40,8 @@ mod life_counter;
 mod login;
 mod mirror;
 mod oauth;
+mod oauth_api;
+mod oauth_revoke;
 mod openapi;
 mod pagination;
 mod password_reset;

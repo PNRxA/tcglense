@@ -22,8 +22,7 @@ use crate::{
 use super::{scope::GrantedScope, tokens::TokenKind};
 
 /// Only re-stamp `last_used_at` when the previous stamp is at least this old (the same
-/// throttle API keys use), so a chatty MCP session isn't a DB write per tool call.
-#[cfg_attr(not(test), allow(dead_code))]
+/// throttle API keys use), so a chatty client isn't a DB write per request.
 const LAST_USED_THROTTLE_SECONDS: i64 = 60;
 
 /// How long a dead grant (revoked, or whose refresh tokens have all expired) is kept before
@@ -154,8 +153,6 @@ pub async fn list_live_for_user(
 
 /// Best-effort, throttled `last_used_at` stamp — called when an access token issued under
 /// the grant authenticates a request. A failure never fails that request.
-// Consumed by the MCP endpoint (a later change); until then only tests call it.
-#[cfg_attr(not(test), allow(dead_code))]
 pub async fn touch_last_used(db: &DatabaseConnection, grant: &oauth_grant::Model) {
     let now = Utc::now();
     let due = grant

@@ -11,17 +11,22 @@ use crate::{
     },
     entities::{prelude::User, user},
     error::AppError,
+    oauth::{self, OAuthAudience},
     state::AppState,
 };
 
-/// How a request authenticated: an interactive session (a short-lived access JWT)
-/// or a long-lived API key (carrying its scope). The extractors below key their
-/// authorization decisions off this — e.g. only a session may manage keys, and only
-/// a `read_write` key may drive a mutation.
+/// How a request authenticated: an interactive session (a short-lived access JWT), a
+/// long-lived API key (carrying its scope), or an OAuth access token issued for the REST
+/// API resource (carrying its grant's scope, mapped onto the API-key scopes). The
+/// extractors below key their authorization decisions off this — e.g. only a session may
+/// manage keys or approve OAuth consents, and only a `read_write` key / `read write` grant
+/// may drive a mutation. The two delegated credentials are separate variants so messages
+/// (and any future rule) can tell them apart; today they are authorized identically.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthMethod {
     Session,
     ApiKey(ApiKeyScope),
+    OAuth(ApiKeyScope),
 }
 
 /// An authenticated principal: the resolved user plus how they authenticated.
@@ -32,9 +37,12 @@ pub struct Principal {
 
 /// Resolve the `Authorization: Bearer <credential>` header to a [`Principal`].
 ///
-/// The credential is either an access JWT or an API key; they share the header, so
-/// we branch on the API key's `tcgl_` label (a JWT — three dot-separated base64url
-/// segments — can never start with it, so the two can't collide). This is the one
+/// The credential is an access JWT, an API key or an OAuth access token; they share the
+/// header, so we branch on the API key's `tcgl_` label and the OAuth access token's
+/// `tcgo_` label (a JWT — three dot-separated base64url segments — can never start with
+/// either, so none can collide). An OAuth token is accepted only when OAuth is enabled
+/// (otherwise it is a plain 401 with no lookup) and only at [`OAuthAudience::Api`] — a
+/// token approved for the MCP endpoint is a 401 here. This is the one
 /// seam the [`AuthUser`], [`WritableUser`], and [`SessionUser`] extractors share, so
 /// every authenticated route resolves credentials identically.
 pub(crate) async fn resolve_principal(
@@ -74,6 +82,27 @@ pub(crate) async fn resolve_principal(
         return Ok(Principal {
             user: resolved.user,
             method: AuthMethod::ApiKey(resolved.scope),
+        });
+    }
+
+    if token.starts_with(oauth::ACCESS_TOKEN_PREFIX) {
+        if !state.config.oauth_enabled() {
+            return Err(AppError::Unauthorized(
+                "invalid or expired access token".to_string(),
+            ));
+        }
+        // Same reuse-the-stash pattern as the API key above; `authenticate` is what
+        // checks the audience (and stamps `last_used_at`), so a stashed resolution of an
+        // MCP-audience token is refused exactly like a fresh one.
+        let resolved = match parts.extensions.get::<oauth::PreresolvedOAuthToken>() {
+            Some(pre) if pre.matches(token) => {
+                pre.authenticate(&state.db, OAuthAudience::Api).await?
+            }
+            _ => oauth::resolve_access_token(&state.db, token, OAuthAudience::Api).await?,
+        };
+        return Ok(Principal {
+            user: resolved.user,
+            method: AuthMethod::OAuth(resolved.scope),
         });
     }
 
@@ -118,8 +147,9 @@ impl FromRequestParts<AppState> for AuthUser {
     }
 }
 
-/// Authenticates a **mutating** request. Accepts a session JWT or a `read_write`
-/// API key; a valid but **read-only** key is authenticated yet not permitted, so it
+/// Authenticates a **mutating** request. Accepts a session JWT, a `read_write` API key
+/// or an OAuth token whose grant includes `write`; a valid but **read-only** key or
+/// grant is authenticated yet not permitted, so it
 /// is rejected with `403 Forbidden` (not 401 — the credential is real, it just lacks
 /// the scope). Every collection/wish-list write handler uses this instead of
 /// [`AuthUser`], so a read-only key can never drive a mutation.
@@ -133,22 +163,32 @@ impl FromRequestParts<AppState> for WritableUser {
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
         let principal = resolve_principal(parts, state).await?;
-        if let AuthMethod::ApiKey(scope) = principal.method
-            && !scope.permits_write()
-        {
-            return Err(AppError::Forbidden(
-                "this api key is read-only; a read_write key is required to modify data"
-                    .to_string(),
-            ));
+        match principal.method {
+            AuthMethod::ApiKey(scope) if !scope.permits_write() => {
+                return Err(AppError::Forbidden(
+                    "this api key is read-only; a read_write key is required to modify data"
+                        .to_string(),
+                ));
+            }
+            AuthMethod::OAuth(scope) if !scope.permits_write() => {
+                return Err(AppError::Forbidden(
+                    "this app was granted read-only access; re-authorise it with write \
+                     access to modify data"
+                        .to_string(),
+                ));
+            }
+            AuthMethod::Session | AuthMethod::ApiKey(_) | AuthMethod::OAuth(_) => {}
         }
         Ok(WritableUser(principal.user))
     }
 }
 
 /// Authenticates a request that must come from a real interactive **session** (a
-/// JWT), never an API key. An otherwise-valid API key is rejected with `403
-/// Forbidden`. Used for API-key management (create/list/revoke) so a compromised key
-/// can neither mint more keys nor enumerate/revoke its siblings.
+/// JWT), never a delegated credential. An otherwise-valid API key **or OAuth access
+/// token** is rejected with `403 Forbidden`. Used for API-key management
+/// (create/list/revoke), OAuth consent and grant management, and every other
+/// session-only route, so a compromised key or token can neither mint more credentials
+/// nor enumerate/revoke its siblings.
 pub struct SessionUser(pub user::Model);
 
 impl FromRequestParts<AppState> for SessionUser {
@@ -159,12 +199,17 @@ impl FromRequestParts<AppState> for SessionUser {
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
         let principal = resolve_principal(parts, state).await?;
-        if principal.method != AuthMethod::Session {
-            return Err(AppError::Forbidden(
+        match principal.method {
+            AuthMethod::Session => Ok(SessionUser(principal.user)),
+            AuthMethod::ApiKey(_) => Err(AppError::Forbidden(
                 "api keys cannot manage api keys; sign in to manage keys".to_string(),
-            ));
+            )),
+            AuthMethod::OAuth(_) => Err(AppError::Forbidden(
+                "an app's oauth access token cannot use this route; sign in to TCGLense \
+                 to do this yourself"
+                    .to_string(),
+            )),
         }
-        Ok(SessionUser(principal.user))
     }
 }
 
@@ -178,8 +223,9 @@ impl FromRequestParts<AppState> for SessionUser {
 /// present but bad is still the usual `401`, never silently a guest — otherwise an expired
 /// token would quietly downgrade a player to an anonymous stranger mid-session.
 ///
-/// Session-only in the same sense as [`SessionUser`]: a valid API key is a `403`, because
-/// play is an interactive SPA feature and a key has no business taking a seat.
+/// Session-only in the same sense as [`SessionUser`]: a valid API key or OAuth access token
+/// is a `403`, because play is an interactive SPA feature and a delegated credential has no
+/// business taking a seat.
 pub struct MaybeUser(pub Option<user::Model>);
 
 impl FromRequestParts<AppState> for MaybeUser {
@@ -193,11 +239,15 @@ impl FromRequestParts<AppState> for MaybeUser {
             return Ok(MaybeUser(None));
         }
         let principal = resolve_principal(parts, state).await?;
-        if principal.method != AuthMethod::Session {
-            return Err(AppError::Forbidden(
+        match principal.method {
+            AuthMethod::Session => Ok(MaybeUser(Some(principal.user))),
+            AuthMethod::ApiKey(_) => Err(AppError::Forbidden(
                 "api keys cannot join a play table; sign in to take a seat".to_string(),
-            ));
+            )),
+            AuthMethod::OAuth(_) => Err(AppError::Forbidden(
+                "an app's oauth access token cannot join a play table; sign in to take a seat"
+                    .to_string(),
+            )),
         }
-        Ok(MaybeUser(Some(principal.user)))
     }
 }
