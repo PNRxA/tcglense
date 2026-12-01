@@ -24,7 +24,9 @@ tcglense.example.com {
 	# `handle` (not `handle_path`) preserves the /api prefix the backend expects.
 	# The root sitemap paths are API-served too (issue #294): the sitemap index
 	# must live at the site root for the sitemap-protocol scope rule to cover the
-	# whole site.
+	# whole site. So are the OAuth discovery documents (OAUTH_ENABLED / MCP_ENABLED;
+	# the `oauth-protected-resource*` matcher covers its /api and /api/mcp forms):
+	# RFC 8414 / RFC 9728 put them at the origin root.
 	handle /api/* {
 		reverse_proxy 127.0.0.1:8080
 	}
@@ -32,6 +34,17 @@ tcglense.example.com {
 		reverse_proxy 127.0.0.1:8080
 	}
 	handle /sitemaps/* {
+		reverse_proxy 127.0.0.1:8080
+	}
+	handle /.well-known/oauth-authorization-server* {
+		reverse_proxy 127.0.0.1:8080
+	}
+	handle /.well-known/oauth-protected-resource* {
+		reverse_proxy 127.0.0.1:8080
+	}
+	# Never served, but OAuth clients probe it as a fallback: the API's 404 beats the
+	# SPA's index.html (a 200 of HTML reads as a broken document, not "no OAuth here").
+	handle /.well-known/openid-configuration* {
 		reverse_proxy 127.0.0.1:8080
 	}
 

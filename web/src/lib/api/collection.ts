@@ -201,6 +201,13 @@ export const getCollectionEntry = api.getEntry
 /** Set the owned counts for one card (absolute, not a delta). Both zero removes it. */
 export const setCollectionEntry = api.setEntry
 
+/** Relative `/api/collection/{game}/cards/{id}/adjust` path for the additive write. */
+export const collectionAdjustPath = api.adjustPath
+
+/** Change the owned counts for one card by a signed delta (atomic server-side; a removal
+ * saturates at zero, both zero removes it). Resolves to the resulting counts. */
+export const adjustCollectionEntry = api.adjustEntry
+
 // Sealed products use the same holding contract as the wish list's products, backed by
 // the independent collection_product_items table (#435).
 const productApi = makeProductHoldingApi('collection', 'owned')

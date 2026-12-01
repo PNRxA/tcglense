@@ -86,6 +86,7 @@ mod m20240101_000083_add_cards_external_ids;
 mod m20240101_000084_add_products_game_product_type_index;
 mod m20240101_000085_add_sealed_contents_exclusive;
 mod m20240101_000086_create_play_tables;
+mod m20240101_000087_create_oauth_tables;
 
 #[cfg(test)]
 pub(crate) use m20240101_000023_consolidate_foil_star_holdings::consolidate_foil_star_holdings;
@@ -182,6 +183,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20240101_000084_add_products_game_product_type_index::Migration),
             Box::new(m20240101_000085_add_sealed_contents_exclusive::Migration),
             Box::new(m20240101_000086_create_play_tables::Migration),
+            Box::new(m20240101_000087_create_oauth_tables::Migration),
         ]
     }
 }

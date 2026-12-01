@@ -1,6 +1,13 @@
 import { describe, it, expect } from 'vitest'
 
-import { loopbackRedirectUri, safeInternalPath } from '../utils'
+import { createMemoryHistory, createRouter } from 'vue-router'
+
+import {
+  loginRedirectQuery,
+  loopbackRedirectUri,
+  MAX_INTERNAL_PATH_LENGTH,
+  safeInternalPath,
+} from '../utils'
 
 describe('safeInternalPath', () => {
   it('accepts same-origin paths', () => {
@@ -13,11 +20,68 @@ describe('safeInternalPath', () => {
     expect(safeInternalPath('/\\evil.com')).toBeNull()
     expect(safeInternalPath('/safe/\\evil.com')).toBeNull()
     expect(safeInternalPath('/safe\nnext')).toBeNull()
-    expect(safeInternalPath(`/${'a'.repeat(2_048)}`)).toBeNull()
+    expect(safeInternalPath(`/${'a'.repeat(MAX_INTERNAL_PATH_LENGTH)}`)).toBeNull()
     expect(safeInternalPath('https://evil.com')).toBeNull()
     expect(safeInternalPath('profile')).toBeNull()
     expect(safeInternalPath(undefined)).toBeNull()
     expect(safeInternalPath(['/a'])).toBeNull()
+  })
+})
+
+// A realistic OAuth authorization URL as a hosted MCP client (here Claude) sends it.
+const AUTHORIZE_QUERY = new URLSearchParams({
+  response_type: 'code',
+  client_id: `tcgc_${'0123456789abcdef'.repeat(4)}`,
+  redirect_uri: 'https://claude.ai/api/mcp/auth_callback',
+  scope: 'read write',
+  state: 'Zk3n0yJ1cC1sT9QhVv2xW8bE4aR6mD5gH7jK0pL1oI3uY',
+  code_challenge: 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM',
+  code_challenge_method: 'S256',
+  resource: 'https://tcglense.com/api/mcp',
+}).toString()
+
+describe('loginRedirectQuery (the sign-in round-trip)', () => {
+  it('carries a realistic OAuth authorize URL through login and back, byte for byte', async () => {
+    const page = { template: '<div />' }
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/', component: page },
+        { path: '/login', name: 'login', component: page },
+        { path: '/oauth/authorize', component: page },
+      ],
+    })
+    await router.push(`/oauth/authorize?${AUTHORIZE_QUERY}`)
+    const original = router.currentRoute.value
+
+    // Guard → login (the query the router guard builds) → back (what useAuthSubmit does).
+    await router.push({ name: 'login', query: loginRedirectQuery(original.fullPath) })
+    const back = safeInternalPath(router.currentRoute.value.query.redirect)
+    expect(back).toBe(original.fullPath)
+    await router.push(back as string)
+
+    expect(router.currentRoute.value.path).toBe('/oauth/authorize')
+    expect(router.currentRoute.value.query).toEqual(original.query)
+    expect(router.currentRoute.value.query.redirect_uri).toBe(
+      'https://claude.ai/api/mcp/auth_callback',
+    )
+    expect(router.currentRoute.value.query.scope).toBe('read write')
+  })
+
+  it('keeps an authorize URL whose app sent a long state and redirect URI', () => {
+    const long = new URLSearchParams({
+      client_id: `tcgc_${'a'.repeat(64)}`,
+      redirect_uri: `https://app.example.com/${'p'.repeat(1_900)}`,
+      state: 's'.repeat(1_500),
+    }).toString()
+    const fullPath = `/oauth/authorize?${long}`
+    expect(fullPath.length).toBeGreaterThan(2_048)
+    expect(loginRedirectQuery(fullPath)).toEqual({ redirect: fullPath })
+  })
+
+  it('says the path was dropped (rather than silently losing it) past the bound', () => {
+    const fullPath = `/oauth/authorize?state=${'s'.repeat(MAX_INTERNAL_PATH_LENGTH)}`
+    expect(loginRedirectQuery(fullPath)).toEqual({ redirect_dropped: '1' })
   })
 })
 

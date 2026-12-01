@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 
 import {
+  adjustWishlistEntry,
+  wishlistAdjustPath,
   exportWishlistCards,
   getWishlistCounts,
   getWishlistProductCounts,
@@ -216,6 +218,41 @@ describe('getWishlistSets / getWishlistSummary', () => {
     const [url] = fetchMock.mock.calls[0] as [string]
     expect(url).not.toContain('include_related')
     expect(url).not.toContain('set=')
+  })
+})
+
+describe('wishlistAdjustPath', () => {
+  it('builds the per-card adjust path', () => {
+    expect(wishlistAdjustPath('mtg', 'a/b')).toBe('/api/wishlist/mtg/cards/a%2Fb/adjust')
+  })
+})
+
+describe('adjustWishlistEntry', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('POSTs the signed deltas and resolves to the resulting counts', async () => {
+    const fetchMock = vi.fn<
+      (url: string, init: { method?: string; body?: string }) => Promise<Response>
+    >(
+      async () =>
+        ({
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ quantity: 0, foil_quantity: 1 }),
+        }) as Response,
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const counts = await adjustWishlistEntry('tok', 'mtg', 'abc', {
+      quantity_delta: -1,
+      foil_quantity_delta: 1,
+    })
+
+    expect(counts).toEqual({ quantity: 0, foil_quantity: 1 })
+    const [url, init] = fetchMock.mock.calls[0]!
+    expect(url).toBe('/api/wishlist/mtg/cards/abc/adjust')
+    expect(init.method).toBe('POST')
+    expect(JSON.parse(init.body ?? '{}')).toEqual({ quantity_delta: -1, foil_quantity_delta: 1 })
   })
 })
 

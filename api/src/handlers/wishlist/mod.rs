@@ -20,7 +20,7 @@
 //!
 //! The handlers are split across submodules by concern — [`read`] (list / summary /
 //! wanted-count reads), [`sets`] (per-set landing + by-drop), [`write`] (the
-//! wanted-count upsert), [`products`] (the sealed-product wants), [`breakdown`] (the
+//! wanted-count upsert and its additive `adjust` twin), [`products`] (the sealed-product wants), [`breakdown`] (the
 //! collection breakdown's twin, issue #680), [`export`] (the `.txt` search export) and
 //! [`buy_list`] (the shopping-list rows behind "Buy all", issue #292 — the one read with no
 //! collection twin: you don't buy what you own) — mirroring `handlers::collection` minus its
@@ -60,7 +60,7 @@ pub use products::{
 };
 pub use read::{get_wishlist_entry, list_wishlist, wishlist_counts, wishlist_summary};
 pub use sets::{wishlist_set_drops, wishlist_set_subtypes, wishlist_sets};
-pub use write::set_wishlist_entry;
+pub use write::{adjust_wishlist_entry, set_wishlist_entry};
 
 // The `user_id`-parameterised read cores, reused by the public sharing handlers
 // (`crate::handlers::sharing::public`) so a public wish-list read shares the exact
@@ -86,7 +86,7 @@ pub use read::{
     __path_wishlist_summary,
 };
 pub use sets::{__path_wishlist_set_drops, __path_wishlist_set_subtypes, __path_wishlist_sets};
-pub use write::__path_set_wishlist_entry;
+pub use write::{__path_adjust_wishlist_entry, __path_set_wishlist_entry};
 
 /// The user's wish-list row for a card, if any. Shared by the get/set entry handlers.
 async fn find_row(

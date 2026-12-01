@@ -29,9 +29,21 @@ fn make_web_root(name: &str) -> PathBuf {
 
 /// Build the real router over a fresh migrated state whose config has `web_root` set.
 async fn app_with_web_root(web_root: Option<PathBuf>) -> Router {
+    app_with_web_root_and_oauth(web_root, false, false).await
+}
+
+/// [`app_with_web_root`] with the two OAuth flags (`OAUTH_ENABLED`, `MCP_ENABLED`) set.
+async fn app_with_web_root_and_oauth(
+    web_root: Option<PathBuf>,
+    oauth_enabled: bool,
+    mcp_enabled: bool,
+) -> Router {
     let db = crate::test_support::migrated_memory_db().await;
     let config = Config {
         web_root,
+        public_site_url: "https://sitemap.test".to_string(),
+        oauth_explicitly_enabled: oauth_enabled,
+        mcp_enabled,
         ..crate::test_support::test_config()
     };
     let http = reqwest::Client::builder().build().expect("http client");
@@ -119,4 +131,112 @@ async fn without_web_root_unmatched_routes_stay_404() {
     let app = app_with_web_root(None).await;
     let (status, _headers, _body) = send_text(&app, get("/collection/mtg/sets/abc")).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+// --- OAuth / OIDC discovery probes in the combined image -----------------------------
+
+/// Every OAuth/OIDC discovery path a client may probe (bare, RFC 8414/9728 path-suffixed,
+/// and the OIDC fallbacks this server never serves).
+const DISCOVERY_PATHS: &[&str] = &[
+    "/.well-known/oauth-authorization-server",
+    "/.well-known/oauth-authorization-server/api",
+    "/.well-known/oauth-authorization-server/api/mcp",
+    "/.well-known/oauth-protected-resource",
+    "/.well-known/oauth-protected-resource/api",
+    "/.well-known/oauth-protected-resource/api/mcp",
+    "/.well-known/oauth-protected-resource/elsewhere",
+    "/.well-known/openid-configuration",
+    "/.well-known/openid-configuration/api",
+    "/.well-known/openid-configuration/api/mcp",
+];
+
+/// The documents actually served with OAuth on and MCP off / with MCP on.
+const SERVED_OAUTH_ONLY: &[&str] = &[
+    "/.well-known/oauth-authorization-server",
+    "/.well-known/oauth-protected-resource/api",
+];
+const SERVED_WITH_MCP: &[&str] = &[
+    "/.well-known/oauth-authorization-server",
+    "/.well-known/oauth-protected-resource",
+    "/.well-known/oauth-protected-resource/api",
+    "/.well-known/oauth-protected-resource/api/mcp",
+];
+
+/// Assert every discovery path is either a 200 JSON document (when in `served`) or a
+/// 404 that is not the SPA's HTML.
+async fn assert_discovery(app: &Router, served: &[&str]) {
+    for path in DISCOVERY_PATHS {
+        let (status, headers, body) = send_text(app, get(path)).await;
+        let content_type = headers
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(
+            !body.contains("id=\"app\"") && !content_type.starts_with("text/html"),
+            "{path} must never fall through to the SPA, got {status} {content_type}: {body}"
+        );
+        if served.contains(path) {
+            assert_eq!(status, StatusCode::OK, "{path} should be served: {body}");
+            assert!(
+                content_type.starts_with("application/json"),
+                "{path} should be JSON, got {content_type}"
+            );
+            let doc: serde_json::Value = serde_json::from_str(&body).expect("JSON document");
+            assert!(doc.is_object(), "{path}: {doc}");
+        } else {
+            assert_eq!(status, StatusCode::NOT_FOUND, "{path} should 404: {body}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn discovery_probes_404_when_oauth_is_off() {
+    let app = app_with_web_root(Some(make_web_root("oauth-off-discovery"))).await;
+    assert_discovery(&app, &[]).await;
+    // An ordinary SPA path still reaches the SPA.
+    let (status, _headers, body) = send_text(&app, get("/account")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("id=\"app\""));
+}
+
+#[tokio::test]
+async fn discovery_serves_the_api_documents_and_404s_the_rest_with_oauth_only() {
+    let app =
+        app_with_web_root_and_oauth(Some(make_web_root("oauth-only-discovery")), true, false).await;
+    assert_discovery(&app, SERVED_OAUTH_ONLY).await;
+}
+
+#[tokio::test]
+async fn discovery_serves_every_document_and_404s_the_rest_with_mcp() {
+    let app = app_with_web_root_and_oauth(Some(make_web_root("mcp-discovery")), false, true).await;
+    assert_discovery(&app, SERVED_WITH_MCP).await;
+    let (status, _headers, body) = send_text(&app, get("/collection/mtg")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("id=\"app\""));
+}
+
+#[tokio::test]
+async fn other_well_known_files_are_still_served_from_the_web_root() {
+    // The catch-alls cover only the three discovery families: any other `.well-known`
+    // file the SPA build ships (e.g. `security.txt`) is still served from disk.
+    let root = make_web_root("well-known-static");
+    fs::create_dir_all(root.join(".well-known")).expect("create .well-known");
+    fs::write(
+        root.join(".well-known/security.txt"),
+        "Contact: mailto:x@example.test",
+    )
+    .expect("write security.txt");
+    let app = app_with_web_root(Some(root)).await;
+    let (status, _headers, body) = send_text(&app, get("/.well-known/security.txt")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("Contact:"), "got: {body}");
+}
+
+#[tokio::test]
+async fn without_web_root_discovery_probes_stay_404() {
+    let app = app_with_web_root(None).await;
+    for path in DISCOVERY_PATHS {
+        let (status, _headers, _body) = send_text(&app, get(path)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+    }
 }

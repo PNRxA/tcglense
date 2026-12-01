@@ -57,8 +57,8 @@ pub use art_tags::{card_art_tags, list_art_tags};
 pub use boosters::{open_product, product_ev};
 #[cfg(test)]
 pub(crate) use cards::MAX_PREVIEW_ROWS;
-pub(crate) use cards::search_cards;
 pub use cards::{card_names, card_prints, get_card, list_cards, preview_cards};
+pub(crate) use cards::{other_printings, search_cards};
 pub use combos::card_combos;
 pub use export::{export_cards, export_set_cards};
 pub use image::card_image;

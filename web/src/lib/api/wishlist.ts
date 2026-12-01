@@ -122,6 +122,13 @@ export const getWishlistEntry = api.getEntry
 /** Set the wanted counts for one card (absolute, not a delta). Both zero removes it. */
 export const setWishlistEntry = api.setEntry
 
+/** Relative `/api/wishlist/{game}/cards/{id}/adjust` path for the additive write. */
+export const wishlistAdjustPath = api.adjustPath
+
+/** Change the wanted counts for one card by a signed delta (atomic server-side; a removal
+ * saturates at zero, both zero removes it). Resolves to the resulting counts. */
+export const adjustWishlistEntry = api.adjustEntry
+
 // Sealed products instantiate the same product-holding client as the collection (#435).
 const productApi = makeProductHoldingApi('wishlist', 'counts')
 

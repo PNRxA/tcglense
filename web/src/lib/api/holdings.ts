@@ -9,6 +9,7 @@ import type {
   OwnedCountsMap,
 } from './collection'
 import type {
+  AdjustQuantitiesRequest,
   CollectionQuantities,
   CollectionSet,
   CollectionSummary,
@@ -201,6 +202,20 @@ export function makeHoldingApi(base: 'collection' | 'wishlist', countsLeaf: 'own
   ): Promise<CollectionQuantities> =>
     request<CollectionQuantities>(entryPath(game, id), { method: 'PUT', body, token })
 
+  /** Relative `/api/{base}/{game}/cards/{id}/adjust` path for the additive write. */
+  const adjustPath = (game: string, id: string): string => `${entryPath(game, id)}/adjust`
+
+  /** Change the held counts for one card *by* a signed delta, atomically on the server
+   * (`{ quantity_delta: 1 }` adds one; a removal saturates at zero; both counts reaching
+   * zero removes it). Resolves to the resulting absolute counts. Both deltas zero is a 422. */
+  const adjustEntry = (
+    token: string,
+    game: string,
+    id: string,
+    body: AdjustQuantitiesRequest,
+  ): Promise<CollectionQuantities> =>
+    request<CollectionQuantities>(adjustPath(game, id), { method: 'POST', body, token })
+
   return {
     path,
     entryPath,
@@ -218,5 +233,7 @@ export function makeHoldingApi(base: 'collection' | 'wishlist', countsLeaf: 'own
     exportCardsFile,
     getEntry,
     setEntry,
+    adjustPath,
+    adjustEntry,
   }
 }
