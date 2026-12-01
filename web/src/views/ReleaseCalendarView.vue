@@ -33,26 +33,26 @@ const props = defineProps<{ game: string }>()
 const game = toRef(props, 'game')
 const gameName = useGameName(game)
 
-// Today is read once, at setup: the window, the month sections and the upcoming count all key
-// on it, and a page that re-read the clock per render could flip an entry from "Releases" to
-// "Released" under the reader. The window is month-aligned so the request URL is the same for
-// every visitor all month (see `calendarWindow`).
+// Two clocks, both read at setup. `today` keys the window and the month sections and never
+// moves (the window is month-aligned so the request URL is the same for every visitor all
+// month — see `calendarWindow`). `tenseAt` keys everything that reads tense — the chips, the
+// Secret Lair sale grouping and the header's upcoming count — and moves only when a sale
+// countdown reports its start, never per tick, so nothing flips or re-flows under the reader
+// except at the moment the countdown itself ends.
 const today = new Date()
 const range = calendarWindow(today)
 const query = useReleaseCalendarQuery(game, range)
+const tenseAt = ref(Date.now())
 
 const months = computed(() => (query.data.value ? calendarMonths(query.data.value, today) : []))
-// The one clock-dependent bit of the page: which drops still share a pending Secret Lair sale
-// countdown, and the tense of their chips. Judged at setup and re-judged only when a countdown
-// reports its start — never per tick, so the sections don't re-flow under the reader.
-const tenseAt = ref(Date.now())
 const sections = computed(() =>
   months.value.map((month) => ({ ...month, items: monthItems(month.entries, tenseAt.value) })),
 )
 const entries = computed(() => months.value.flatMap((month) => month.entries))
-const upcomingCount = computed(
-  () => entries.value.filter((entry) => isUpcoming(entry, today)).length,
-)
+const upcomingCount = computed(() => {
+  const at = new Date(tenseAt.value)
+  return entries.value.filter((entry) => isUpcoming(entry, at)).length
+})
 
 usePageMeta({
   title: () => `${gameName.value} release calendar`,

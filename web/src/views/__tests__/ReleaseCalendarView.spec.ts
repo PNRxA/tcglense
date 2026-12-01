@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent } from 'vue'
-import { flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import type { CardSet, PreconDeck, Product, ReleaseCalendar } from '@/lib/api'
 import { RELEASE_HEADS_UP_PATH } from '@/lib/releases'
@@ -35,6 +35,10 @@ vi.mock('@/composables/useReleases', async () => {
 vi.mock('@/lib/seo', () => ({ usePageMeta: vi.fn<() => void>() }))
 
 import ReleaseCalendarView from '@/views/ReleaseCalendarView.vue'
+
+// A mounted countdown holds the module-level `useNow` interval; unmount after every test so a
+// failing one can't leak it into the next.
+enableAutoUnmount(afterEach)
 
 function calendarSet(code: string, name: string, released_at: string): CardSet {
   return {
@@ -258,6 +262,8 @@ describe('ReleaseCalendarView Secret Lair sales', () => {
     const superRow = () =>
       wrapper.findAll('article').find((a) => a.text().includes('Drop super-a'))!
     expect(superRow().text()).toContain('Releases')
+    // The header counts the two pending superdrop rows, the Friday drop and next week's.
+    expect(wrapper.text()).toMatch(/5 releases\s*·\s*4 upcoming/)
     vi.setSystemTime(new Date('2026-12-07T17:00:00Z'))
     vi.advanceTimersByTime(1000)
     await flushPromises()
@@ -265,6 +271,8 @@ describe('ReleaseCalendarView Secret Lair sales', () => {
     const groups = wrapper.findAll('[role="group"]')
     expect(groups).toHaveLength(1)
     expect(groups[0]!.text()).toContain('Drop next')
+    // The header moves with the chips: the started superdrop is no longer upcoming.
+    expect(wrapper.text()).toMatch(/5 releases\s*·\s*2 upcoming/)
     // The superdrop's rows remain, now released.
     expect(superRow().text()).toContain('Released')
     expect(superRow().text()).not.toContain('Releases')

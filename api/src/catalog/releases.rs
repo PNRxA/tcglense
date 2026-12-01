@@ -29,7 +29,9 @@
 //! One more thing is decided here, once: the **usual online sale schedule** of a Secret Lair
 //! drop ([`secret_lair_sale_schedule`]) — when the pre-queue opens and when the sale starts.
 //! It is a convention Wizards follows, not a catalog fact, so it is gated to the dates it is
-//! known to describe and every surface words it as "usual".
+//! known to describe and every surface words it as "usual". It sits beside the release
+//! definition, not inside it: only the calendar reads it (the heads-ups don't), and only for a
+//! drop's **first** date ([`SldDropRelease::first_released_at`]).
 
 use std::collections::HashMap;
 
@@ -125,10 +127,18 @@ pub struct SldDropRelease {
     pub order: usize,
     /// ISO `YYYY-MM-DD`: the earliest in-window `released_at` among the drop's cards.
     pub released_at: String,
+    /// ISO `YYYY-MM-DD`: the earliest `released_at` among **all** the drop's cards up to the
+    /// window's end, before it as well as inside it. Equal to `released_at` exactly when the
+    /// window holds the drop's real first date; earlier when the drop began before the window
+    /// and a later card merely lands in it (a straggler, not the drop's sale day) — which is
+    /// how the calendar knows not to schedule a sale on that later date.
+    pub first_released_at: String,
 }
 
 /// Secret Lair drops with cards releasing inside `[from, to]`, one entry per drop, in the
-/// snapshot's display order. Cards are grouped to their drop via the runtime drop table, so a
+/// snapshot's display order. Membership and `released_at` are judged on the in-window cards
+/// alone; the query also reads the drop's earlier cards (everything `<= to`) only to fill
+/// `first_released_at`. Cards are grouped to their drop via the runtime drop table, so a
 /// card whose collector number isn't in the current snapshot (a not-yet-listed drop) is simply
 /// skipped — the feature degrades to "not seen" rather than guessing. Reads **only `sld`**:
 /// no other set's cards can produce a drop, by construction.
@@ -149,13 +159,16 @@ pub async fn sld_drops_releasing(
         .column(card::Column::ReleasedAt)
         .filter(card::Column::Game.eq(GAME))
         .filter(card::Column::SetCode.eq(SLD_SET_CODE))
-        .filter(card::Column::ReleasedAt.gte(from))
+        // No lower bound: a drop's cards before the window fill `first_released_at`. Still
+        // bounded — one set, up to `to`.
         .filter(card::Column::ReleasedAt.lte(to))
         .into_tuple()
         .all(db)
         .await?;
 
+    // Per slug: the drop as listed (in-window cards only) and its overall earliest date.
     let mut by_slug: HashMap<String, SldDropRelease> = HashMap::new();
+    let mut first_by_slug: HashMap<String, String> = HashMap::new();
     for (collector_number, released_at) in rows {
         let Some(released_at) = released_at else {
             continue;
@@ -163,6 +176,16 @@ pub async fn sld_drops_releasing(
         let Some(drop) = table.drop_for(&collector_number) else {
             continue;
         };
+        match first_by_slug.get_mut(&drop.slug) {
+            Some(first) if released_at < *first => *first = released_at.clone(),
+            Some(_) => {}
+            None => {
+                first_by_slug.insert(drop.slug.clone(), released_at.clone());
+            }
+        }
+        if released_at.as_str() < from {
+            continue;
+        }
         match by_slug.get_mut(&drop.slug) {
             Some(release) => {
                 if released_at < release.released_at {
@@ -176,10 +199,16 @@ pub async fn sld_drops_releasing(
                         slug: drop.slug.clone(),
                         title: drop.title.clone(),
                         order: drop.order,
+                        first_released_at: released_at.clone(),
                         released_at,
                     },
                 );
             }
+        }
+    }
+    for release in by_slug.values_mut() {
+        if let Some(first) = first_by_slug.get(&release.slug) {
+            release.first_released_at = first.clone();
         }
     }
 
@@ -422,5 +451,38 @@ mod tests {
             .await
             .unwrap();
         assert!(none.is_empty());
+    }
+
+    /// `first_released_at` reaches back before the window (up to its end) while membership and
+    /// `released_at` stay in-window: a drop that sold on 2026-11-30 and has a straggler card on
+    /// 2026-12-07 lists on 12-07 for a December window, but says it first released 11-30.
+    #[tokio::test]
+    async fn sld_drops_report_their_first_date_across_the_window_start() {
+        let db = migrated_memory_db().await;
+        // All in the committed snapshot's "Wild in Bloom" drop.
+        insert_sld_card(&db, "2658", "2026-11-30").await;
+        insert_sld_card(&db, "2659", "2026-12-07").await;
+        // After the window's end: never read.
+        insert_sld_card(&db, "2660", "2027-01-04").await;
+
+        let december = sld_drops_releasing(&db, "2026-12-01", "2026-12-31")
+            .await
+            .unwrap();
+        assert_eq!(december.len(), 1, "{december:?}");
+        assert_eq!(december[0].released_at, "2026-12-07");
+        assert_eq!(december[0].first_released_at, "2026-11-30");
+
+        let november = sld_drops_releasing(&db, "2026-11-01", "2026-11-30")
+            .await
+            .unwrap();
+        assert_eq!(november.len(), 1, "{november:?}");
+        assert_eq!(november[0].released_at, "2026-11-30");
+        assert_eq!(november[0].first_released_at, "2026-11-30");
+
+        // A window holding only earlier cards' aftermath lists nothing (no in-window card).
+        let none = sld_drops_releasing(&db, "2026-12-08", "2026-12-31")
+            .await
+            .unwrap();
+        assert!(none.is_empty(), "{none:?}");
     }
 }

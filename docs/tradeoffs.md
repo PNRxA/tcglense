@@ -1132,10 +1132,14 @@ catalog) is planned but not implemented.
   drops go live at 9:00 a.m. Pacific and the Secret Lair Queue FAQ says the pre-queue is
   "generally available one hour before the sale is live, usually at 8:00am PT" (spots taken
   in it are randomized at the start). Decided **server-side, once**, in
-  `catalog::releases::secret_lair_sale_schedule`, so "what is a release" and "when does it
-  usually sell" share the seam and every client (the SPA, API-key callers) reads the same
-  instants; the response stays a pure function of the catalog date (no clock), so the CDN/ETag
-  entry is still shared. **`America/Los_Angeles` via `chrono-tz`**, not a fixed UTC−8: the
+  `catalog::releases::secret_lair_sale_schedule` — beside the release definition (only the
+  calendar reads it; the heads-ups don't) — so every client (the SPA, API-key callers) reads
+  the same instants; the response stays a pure function of the catalog's card dates (no
+  clock), so the CDN/ETag entry is still shared. **Only on a drop's first date:** a drop
+  dates its listing by its earliest *in-window* card, so a window that starts after the real
+  sale but holds a straggler card would schedule a phantom sale; `sld_drops_releasing` also
+  reports `first_released_at` (earliest card up to `to`, no lower bound) and the handler
+  gives a `sale` only when the two agree. **`America/Los_Angeles` via `chrono-tz`**, not a fixed UTC−8: the
   sale is 9 a.m. *local* Pacific, 17:00Z in winter and 16:00Z in summer. **Monday-gated:**
   Scryfall's `released_at` on `sld` cards matched the sale day for every 2026 online
   drop/superdrop checked, all Mondays; the off-Monday dates (MagicCon Fridays, e.g.

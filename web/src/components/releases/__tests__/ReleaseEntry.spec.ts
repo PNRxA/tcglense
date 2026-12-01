@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent } from 'vue'
-import { mount } from '@vue/test-utils'
+import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import ReleaseEntry from '@/components/releases/ReleaseEntry.vue'
 import type { SecretLairDropRelease, SecretLairSale } from '@/lib/api'
@@ -9,6 +9,8 @@ import type { CalendarEntry } from '@/lib/releases'
 // A row carries no countdown and no clock of its own (drops sharing a sale share one block in
 // `SaleGroup`); its chip's tense follows `tenseAt`, and a scheduled drop flips at its sale
 // start rather than at local midnight.
+enableAutoUnmount(afterEach)
+
 const Stub = defineComponent({ template: '<div />' })
 const router = createRouter({
   history: createMemoryHistory(),

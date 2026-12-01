@@ -37,9 +37,11 @@
 //! This is a **fact page**, not a spoiler feed: the catalog holds no preview data, and nothing
 //! here (or in the SPA) words one. Every date is the catalog's own, with one qualified
 //! exception: a drop's `sale` — the *usual* Secret Lair pre-queue and sale-start times —
-//! is Wizards' sale convention applied to the catalog date, decided once in
+//! is Wizards' sale convention applied to the drop's **first** catalog date, by
 //! [`crate::catalog::releases::secret_lair_sale_schedule`] (Monday-dated drops only, never
-//! sets), and worded as "usual" wherever it is shown.
+//! sets), and worded as "usual" wherever it is shown. A drop listed on a later date — its
+//! window holds only straggler cards, its `first_released_at` lies before — gets no `sale`:
+//! that sale already happened.
 
 use std::collections::{HashMap, HashSet};
 
@@ -140,9 +142,10 @@ pub struct SecretLairDropReleaseResponse {
     pub products: Vec<ProductResponse>,
     /// The drop's **usual** online sale schedule — when the pre-queue opens and when the sale
     /// starts (9:00 a.m. Pacific on the sale day, the queue an hour earlier) — or `null` when
-    /// the convention can't be trusted to apply (a drop not dated on a Monday, e.g. a
-    /// convention item). Decided once in
-    /// `catalog::releases`; a convention, not a promise.
+    /// the convention can't be trusted to apply: a drop not dated on a Monday (e.g. a
+    /// convention item), or one whose `released_at` here isn't its first date (only later
+    /// cards fall in the window — the sale was earlier). Computed by `catalog::releases`; a
+    /// convention, not a promise.
     pub sale: Option<SecretLairSaleResponse>,
 }
 
@@ -375,7 +378,12 @@ async fn drop_releases(
         .into_iter()
         .map(|drop: SldDropRelease| SecretLairDropReleaseResponse {
             products: products.remove(&drop.slug).unwrap_or_default(),
-            sale: releases::secret_lair_sale_schedule(&drop.released_at).map(Into::into),
+            // Only when the window holds the drop's real first date: a later straggler card
+            // dates the listing, never a sale (that one already happened).
+            sale: (drop.first_released_at == drop.released_at)
+                .then(|| releases::secret_lair_sale_schedule(&drop.released_at))
+                .flatten()
+                .map(Into::into),
             slug: drop.slug,
             title: drop.title,
             set_code: SLD_SET_CODE.to_string(),

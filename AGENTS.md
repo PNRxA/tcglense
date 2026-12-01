@@ -172,7 +172,7 @@ area**; rationale: `docs/tradeoffs.md`; wire shapes: `docs/api-contracts.md`.
 **[Price alerts & release heads-ups](./docs/invariants.md#price-alerts-and-release-heads-ups)**
 - Session-only, out of OpenAPI, edge-triggered against the live price column; Discord webhooks host-allow-listed and sent over `notify_http` (no redirects); credentials redacted in `Debug`; email off by default.
 - The evaluator keyset-paginates and narrows by `updated_at` — **any new writer of `cards`/`products.price_usd*` must bump `updated_at`.**
-- Release heads-ups are two opt-ins on the same `alert_channels` row, latched in `release_notifications` on delivery; what counts as a release (and a drop's Monday-gated "usual" sale schedule) is decided once in `catalog::releases`, shared with the public calendar.
+- Release heads-ups are two opt-ins on the same `alert_channels` row, latched in `release_notifications` on delivery; what counts as a release is decided once in `catalog::releases`, shared with the public calendar (a drop's Monday-gated "usual" sale schedule lives beside it, calendar-only).
 
 **[Tools: the life counter](./docs/invariants.md#tools-the-life-counter)**
 - Seats/events hang off `session_id` (`load_session` first, foreign = 404); a finished session is immutable (409); `life` is written in exactly two places (tap + replay fold); `deck_id` xor `commander_card_id` (both = 422); links are FK-less and orphan-tolerant; extra counters ride `life_events.counter`, never new columns; layout + counter vocabularies are mirrored in `lib/lifeLayout.ts` / `lib/lifeCounters.ts`.
