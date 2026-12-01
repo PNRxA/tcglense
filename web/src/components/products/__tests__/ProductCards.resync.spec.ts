@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import ProductCards from '../ProductCards.vue'
-import { PRODUCT_CARDS_MODAL_SEARCH_KEYS } from '@/composables/useProductCardsSearch'
+import { PRODUCT_CARDS_MODAL_SEARCH_KEYS } from '@/lib/productQueryKeys'
 
 // The #448 fix lives in two halves that the other suites each cover alone: the composable spec
 // drives a hand-rolled id ref (simulating the prop change), and ProductCards.spec.ts mocks the

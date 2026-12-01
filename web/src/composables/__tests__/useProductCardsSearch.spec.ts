@@ -4,11 +4,11 @@ import { defineComponent, h, nextTick, ref, type Ref } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import { PRODUCT_CARDS_DEFAULT_SORT, PRODUCT_CARDS_SORT_OPTIONS } from '@/lib/cardSort'
+import { useProductCardsSearch } from '../useProductCardsSearch'
 import {
   PRODUCT_CARDS_MODAL_SEARCH_KEYS,
-  useProductCardsSearch,
   type ProductCardsSearchKeys,
-} from '../useProductCardsSearch'
+} from '@/lib/productQueryKeys'
 
 const VALID_SORTS = PRODUCT_CARDS_SORT_OPTIONS.map((option) => option.value)
 

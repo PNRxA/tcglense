@@ -12,6 +12,10 @@ declare module 'vue-router' {
   interface RouteMeta {
     requiresAuth?: boolean
     requiresGuest?: boolean
+    // An auth-flow page (sign-in, sign-up, password recovery, the emailed one-time-token links):
+    // a detour, never a "previous page". router/pageReferrer.ts looks through it, so a back link
+    // reached after signing in points where it would have without the detour.
+    authFlow?: boolean
   }
 }
 
@@ -482,7 +486,7 @@ const router = createRouter({
       path: '/login',
       name: 'login',
       component: () => import('@/views/LoginView.vue'),
-      meta: { requiresGuest: true },
+      meta: { requiresGuest: true, authFlow: true },
     },
     // CLI browser (loopback) sign-in consent page (RFC 8252 + PKCE). `tcglense
     // login` opens this with the loopback redirect + PKCE challenge in the query;
@@ -498,7 +502,7 @@ const router = createRouter({
       path: '/register',
       name: 'register',
       component: () => import('@/views/RegisterView.vue'),
-      meta: { requiresGuest: true },
+      meta: { requiresGuest: true, authFlow: true },
     },
     // Emailed-link + recovery routes. Deliberately public (no requiresGuest): a
     // signed-in user clicking an emailed complete-registration / verify / reset
@@ -510,21 +514,25 @@ const router = createRouter({
       path: '/complete-registration',
       name: 'complete-registration',
       component: () => import('@/views/CompleteRegistrationView.vue'),
+      meta: { authFlow: true },
     },
     {
       path: '/forgot-password',
       name: 'forgot-password',
       component: () => import('@/views/ForgotPasswordView.vue'),
+      meta: { authFlow: true },
     },
     {
       path: '/reset-password',
       name: 'reset-password',
       component: () => import('@/views/ResetPasswordView.vue'),
+      meta: { authFlow: true },
     },
     {
       path: '/verify-email',
       name: 'verify-email',
       component: () => import('@/views/VerifyEmailView.vue'),
+      meta: { authFlow: true },
     },
     // Catch-all 404. Kept last so every explicit route above wins first; the greedy
     // `/:pathMatch(.*)*` matches any otherwise-unrouted path (its param holds the

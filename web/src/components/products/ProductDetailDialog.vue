@@ -1,10 +1,7 @@
 <script setup lang="ts">
 import DetailDialogShell from '@/components/shared/DetailDialogShell.vue'
 import ProductDetailContent from '@/components/products/ProductDetailContent.vue'
-import {
-  PRODUCT_CARDS_MODAL_SEARCH_KEYS,
-  PRODUCT_OPENER_MODAL_KEYS,
-} from '@/composables/useProductCardsSearch'
+import { PRODUCT_CARDS_MODAL_SEARCH_KEYS, PRODUCT_OPENER_MODAL_KEYS } from '@/lib/productQueryKeys'
 import { PRODUCT_MODAL_OWNED_KEYS } from '@/lib/detailModalQuery'
 import { useProductNavStore } from '@/stores/productNav'
 

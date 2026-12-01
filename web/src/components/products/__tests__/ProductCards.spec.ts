@@ -39,12 +39,9 @@ vi.mock('@/composables/useProducts', () => ({
   }),
   useProductCardsQuery: () => ({ data: { value: { data: [], total: 0 } } }),
 }))
-vi.mock('@/composables/useProductCardsSearch', async (importOriginal) => {
+vi.mock('@/composables/useProductCardsSearch', async () => {
   const { computed, ref } = await import('vue')
   return {
-    // The key constants stay real: lib/detailModalQuery builds the modal's owned-key list from
-    // them at import time.
-    ...(await importOriginal<typeof import('@/composables/useProductCardsSearch')>()),
     useProductCardsSearch: () => ({
       searchInput: ref(state.query),
       query: computed(() => state.query),
