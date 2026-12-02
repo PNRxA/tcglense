@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { RotateCcw } from '@lucide/vue'
+import { Check, RotateCcw } from '@lucide/vue'
 import ReleaseWindowStepper from '@/components/releases/ReleaseWindowStepper.vue'
 import { Button } from '@/components/ui/button'
+import { Toggle } from '@/components/ui/toggle'
 import {
   Select,
   SelectContent,
@@ -28,7 +29,9 @@ import {
 // bound (year + month; the chosen month becomes the top section), return to the default
 // window, and hop between the month sections in view. Purely presentational over the
 // `lib/releases.ts` helpers — the view owns the route; this only emits where to go. The default
-// slot sits between the window controls and the month chips: the view's type filter.
+// slot sits between the window controls and the month chips: the view's type filter. Under the
+// chips, the "Hide empty months" toggle — the view owns that preference (`v-model:hide-empty`)
+// and passes only the months it shows, so a hidden section never has a chip.
 const props = defineProps<{
   /** The newest month shown. */
   top: string
@@ -36,11 +39,24 @@ const props = defineProps<{
   steps: { older: string | null; newer: string | null }
   /** Whether this is the default "what's coming" window (hides the reset). */
   isDefault: boolean
-  /** The month sections in view, newest first (empty while they load). */
+  /** The month sections in view, newest first (empty while they load, or all hidden). */
   months: CalendarMonth[]
   /** Whether a type filter narrows the months' counts (the chips then count matches). */
   filtered?: boolean
+  /** Whether the window has loaded — the hide-empty toggle shows from then on, even when it
+   *  is hiding every month. */
+  loaded?: boolean
+  /** How many of the window's months the hide-empty toggle is hiding right now. */
+  hiddenMonths?: number
 }>()
+
+/** Hide the months with nothing to show — the reader's preference, owned by the view. */
+const hideEmpty = defineModel<boolean>('hideEmpty', { default: true })
+
+const hiddenLabel = computed(() => {
+  const n = props.hiddenMonths ?? 0
+  return n ? `${n} hidden` : ''
+})
 
 const emit = defineEmits<{ go: [month: string | null] }>()
 
@@ -196,6 +212,34 @@ defineExpose({ focusRange })
           </a>
         </li>
       </ul>
+    </div>
+
+    <!-- Its own row, under the chips (indented to their column), so it neither crowds the
+         sideways-scrolling chip row nor vanishes with it when every month is hidden. The count
+         beside it says a gap is a choice, not missing data; the toggle's description reads it. -->
+    <div v-if="loaded" class="flex items-center gap-2">
+      <span class="w-14 shrink-0" aria-hidden="true" />
+      <div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+        <Toggle
+          v-model="hideEmpty"
+          variant="outline"
+          size="sm"
+          :aria-describedby="hiddenLabel ? 'release-hidden-months' : undefined"
+          data-test="release-hide-empty"
+          class="data-[state=on]:border-primary data-[state=on]:bg-primary/10 data-[state=on]:text-foreground h-7 min-w-0 gap-1 px-2 text-xs font-normal shadow-none"
+        >
+          <Check v-if="hideEmpty" class="text-primary size-3" aria-hidden="true" />
+          Hide empty months
+        </Toggle>
+        <span
+          v-if="hiddenLabel"
+          id="release-hidden-months"
+          class="text-muted-foreground text-xs tabular-nums"
+          data-test="release-hidden-count"
+        >
+          {{ hiddenLabel }}
+        </span>
+      </div>
     </div>
   </nav>
 </template>

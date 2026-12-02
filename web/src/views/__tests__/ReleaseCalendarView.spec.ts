@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, type Ref } from 'vue'
 import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
+import { createPinia } from 'pinia'
 import type { CardSet, PreconDeck, Product, ReleaseCalendar, ReleaseWindow } from '@/lib/api'
 import { RELEASE_HEADS_UP_PATH } from '@/lib/releases'
 import { Select } from '@/components/ui/select'
@@ -96,6 +97,13 @@ const Stub = defineComponent({ template: '<div />' })
 let router: Router
 let mounted: VueWrapper[] = []
 
+// The reader's "hide empty months" preference (on by default) lives in localStorage; a test
+// about the off state sets it before mounting, as a returning reader's stored choice would.
+const HIDE_EMPTY_KEY = 'tcglense_releases_hide_empty'
+function showEmptyMonths() {
+  localStorage.setItem(HIDE_EMPTY_KEY, '0')
+}
+
 async function mountView(path = '/releases/mtg', { attach = false } = {}) {
   router = createRouter({
     history: createMemoryHistory(),
@@ -115,7 +123,7 @@ async function mountView(path = '/releases/mtg', { attach = false } = {}) {
   await router.isReady()
   const wrapper = mount(ReleaseCalendarView, {
     props: { game: 'mtg' },
-    global: { plugins: [router] },
+    global: { plugins: [router, createPinia()] },
     ...(attach ? { attachTo: document.body } : {}),
   })
   mounted.push(wrapper)
@@ -136,6 +144,7 @@ describe('ReleaseCalendarView', () => {
     state.window = undefined
     state.enabled = undefined
     state.pending = undefined
+    localStorage.clear()
   })
   afterEach(() => {
     for (const wrapper of mounted) wrapper.unmount()
@@ -178,6 +187,8 @@ describe('ReleaseCalendarView', () => {
         },
       ],
     }
+    // Empty months shown (the preference off): an empty October renders as a fact.
+    showEmptyMonths()
     const wrapper = await mountView()
 
     expect(wrapper.find('h1').text()).toContain('Magic release calendar')
@@ -258,6 +269,9 @@ describe('ReleaseCalendarView', () => {
 
   describe('month navigation', () => {
     const sets = [{ released_at: '1993-08-05' }, { released_at: '2026-09-25' }]
+
+    // These windows are mostly empty; they pin the window, not the hiding, so show every month.
+    beforeEach(showEmptyMonths)
 
     function stepper(wrapper: Awaited<ReturnType<typeof mountView>>, which: 'older' | 'newer') {
       return wrapper.findAll(`[data-test="release-${which}"]`)
@@ -543,6 +557,7 @@ describe('ReleaseCalendarView', () => {
     it('filters what renders from ?type=, counts included', async () => {
       state.sets = sets
       state.calendar = busyWindow()
+      showEmptyMonths()
       const wrapper = await mountView('/releases/mtg?month=2023-11&type=secret_lair')
 
       expect(typeToggle(wrapper, 'secret_lair').attributes('aria-pressed')).toBe('true')
@@ -596,7 +611,8 @@ describe('ReleaseCalendarView', () => {
       expect(replace).toHaveBeenCalledTimes(2)
       expect(push).not.toHaveBeenCalled()
       expect(wrapper.findAll('article')).toHaveLength(2)
-      expect(chipCounts(wrapper)).toEqual(['2', '0'])
+      // October's commander set is filtered out, so October (empty) goes, chip and all.
+      expect(chipCounts(wrapper)).toEqual(['2'])
 
       // Untoggling the last type drops the param altogether.
       await typeToggle(wrapper, 'expansion').trigger('click')
@@ -647,6 +663,160 @@ describe('ReleaseCalendarView', () => {
       expect(document.activeElement).toBe(typeToggle(wrapper, 'core').element)
     })
   })
+
+  describe('hide empty months', () => {
+    const sets = [{ released_at: '1993-08-05' }, { released_at: '2026-09-25' }]
+    const NAV = 'nav[aria-label="Release calendar months"]'
+
+    // November 2023: an expansion and a commander set in November, a Secret Lair drop in
+    // October, and nothing in the five months before.
+    function window2023(): ReleaseCalendar {
+      const set = (code: string, name: string, released_at: string, set_type: string) => ({
+        set: { ...calendarSet(code, name, released_at), set_type },
+        released_at,
+        secret_lair: false,
+        precons: [],
+        products: [],
+      })
+      return {
+        from: '2023-05-01',
+        to: '2023-11-30',
+        sets: [
+          set('lci', 'The Lost Caverns of Ixalan', '2023-11-17', 'expansion'),
+          set('lcc', 'Lost Caverns Commander', '2023-11-17', 'commander'),
+        ],
+        secret_lair_drops: [
+          {
+            slug: 'tomb',
+            title: 'Tomb Raider',
+            set_code: 'sld',
+            released_at: '2023-10-03',
+            products: [],
+            sale: null,
+          },
+        ],
+      }
+    }
+
+    function sectionIds(wrapper: VueWrapper) {
+      return wrapper.findAll('section').map((section) => section.attributes('id'))
+    }
+    function chipHrefs(wrapper: VueWrapper) {
+      return wrapper.findAll(`${NAV} li a`).map((chip) => chip.attributes('href'))
+    }
+
+    it('hides the empty months and their chips by default, and says how many', async () => {
+      state.sets = sets
+      state.calendar = window2023()
+      const wrapper = await mountView('/releases/mtg?month=2023-11')
+
+      expect(sectionIds(wrapper)).toEqual(['releases-2023-11', 'releases-2023-10'])
+      expect(chipHrefs(wrapper)).toEqual(['#releases-2023-11', '#releases-2023-10'])
+      expect(wrapper.text()).not.toContain('Nothing in the catalog for this month yet.')
+
+      const toggle = wrapper.get('[data-test="release-hide-empty"]')
+      expect(toggle.element.tagName).toBe('BUTTON')
+      expect(toggle.text()).toBe('Hide empty months')
+      expect(toggle.attributes('aria-pressed')).toBe('true')
+      const count = wrapper.get('[data-test="release-hidden-count"]')
+      expect(count.text()).toBe('5 hidden')
+      expect(toggle.attributes('aria-describedby')).toBe(count.attributes('id'))
+
+      // The header counts, the range label and the request are the whole window's.
+      expect(wrapper.get('[data-test="release-summary"]').text()).toBe('3 releases')
+      expect(wrapper.get('[data-test="release-range"]').text()).toMatch(/May 2023.*November 2023/)
+      expect(state.window?.value).toEqual({ from: '2023-05-01', to: '2023-11-30' })
+    })
+
+    it('shows them again when toggled off, and remembers the choice', async () => {
+      state.sets = sets
+      state.calendar = window2023()
+      const wrapper = await mountView('/releases/mtg?month=2023-11')
+      const replace = vi.spyOn(router, 'replace')
+      const push = vi.spyOn(router, 'push')
+
+      await wrapper.get('[data-test="release-hide-empty"]').trigger('click')
+      await flushPromises()
+      expect(sectionIds(wrapper)).toHaveLength(7)
+      expect(chipHrefs(wrapper)).toHaveLength(7)
+      expect(wrapper.findAll('section')[2]!.text()).toContain(
+        'Nothing in the catalog for this month yet.',
+      )
+      expect(wrapper.get('[data-test="release-hide-empty"]').attributes('aria-pressed')).toBe(
+        'false',
+      )
+      expect(wrapper.find('[data-test="release-hidden-count"]').exists()).toBe(false)
+      expect(localStorage.getItem(HIDE_EMPTY_KEY)).toBe('0')
+      // A display preference: neither the route nor the request moves.
+      expect(replace).not.toHaveBeenCalled()
+      expect(push).not.toHaveBeenCalled()
+      expect(router.currentRoute.value.query).toEqual({ month: '2023-11' })
+      expect(state.window?.value).toEqual({ from: '2023-05-01', to: '2023-11-30' })
+
+      // A returning reader gets the stored choice.
+      const again = await mountView('/releases/mtg?month=2023-11')
+      expect(again.findAll('section')).toHaveLength(7)
+    })
+
+    it('hides a month the type filter emptied', async () => {
+      state.sets = sets
+      state.calendar = window2023()
+      const wrapper = await mountView('/releases/mtg?month=2023-11&type=secret_lair')
+
+      expect(sectionIds(wrapper)).toEqual(['releases-2023-10'])
+      expect(chipHrefs(wrapper)).toEqual(['#releases-2023-10'])
+      expect(wrapper.text()).not.toContain('No matching releases this month.')
+      expect(wrapper.get('[data-test="release-hidden-count"]').text()).toBe('6 hidden')
+      expect(wrapper.get('[data-test="release-summary"]').text()).toBe(
+        '1 of 3 releases matches the type filter',
+      )
+    })
+
+    it('says so when every month is hidden, and offers to show them', async () => {
+      state.sets = sets
+      state.calendar = { from: '2009-11-01', to: '2010-05-31', sets: [], secret_lair_drops: [] }
+      const wrapper = await mountView('/releases/mtg?month=2010-05', { attach: true })
+
+      expect(wrapper.findAll('section')).toHaveLength(0)
+      const empty = wrapper.get('[data-test="release-all-hidden"]')
+      expect(empty.text()).toContain('No releases in these months.')
+      // The navigator keeps the toggle (and its count), with no chip row left behind it.
+      expect(wrapper.get('[data-test="release-hide-empty"]').attributes('aria-pressed')).toBe(
+        'true',
+      )
+      expect(wrapper.get('[data-test="release-hidden-count"]').text()).toBe('7 hidden')
+      expect(wrapper.find(`${NAV} ul`).exists()).toBe(false)
+      expect(wrapper.get(NAV).text()).not.toContain('Months')
+      // The bottom stepper stays.
+      expect(wrapper.findAll('[data-test="release-older"]')).toHaveLength(2)
+
+      await wrapper.get('[data-test="release-show-empty"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[data-test="release-all-hidden"]').exists()).toBe(false)
+      expect(wrapper.findAll('section')).toHaveLength(7)
+      expect(localStorage.getItem(HIDE_EMPTY_KEY)).toBe('0')
+      expect(document.activeElement).toBe(wrapper.get('#releases-2010-05').element)
+    })
+
+    it('words the all-hidden state for a type filter', async () => {
+      state.sets = sets
+      state.calendar = window2023()
+      const wrapper = await mountView('/releases/mtg?month=2023-11&type=masters')
+
+      expect(wrapper.findAll('section')).toHaveLength(0)
+      expect(wrapper.get('[data-test="release-all-hidden"]').text()).toContain(
+        'No matching releases in these months.',
+      )
+      expect(wrapper.get('[data-test="release-hidden-count"]').text()).toBe('7 hidden')
+    })
+
+    it('shows no toggle until the window loads', async () => {
+      state.sets = sets
+      state.isPending = true
+      const wrapper = await mountView()
+      expect(wrapper.find('[data-test="release-hide-empty"]').exists()).toBe(false)
+    })
+  })
 })
 
 describe('ReleaseCalendarView Secret Lair sales', () => {
@@ -677,6 +847,7 @@ describe('ReleaseCalendarView Secret Lair sales', () => {
     state.window = undefined
     state.enabled = undefined
     state.pending = undefined
+    localStorage.clear()
     state.calendar = {
       from: '2026-12-01',
       to: '2026-12-31',
