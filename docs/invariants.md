@@ -199,7 +199,8 @@ handlers `api/src/handlers/oauth/`, wire shapes in
   `redirect_to` is followed only through the one **Return to {host}** button — the same
   gate, disabled from the click on like the decision buttons. The profile's "Connected apps" card
   (`components/account/ConnectedAppsManager.vue`) renders nothing when the grants list
-  404s. The sign-in round-trip carries the full authorize URL as `?redirect=`;
+  404s — it shows a loading line early only when `GET /api/config` says `oauth_enabled`, and
+  otherwise stays hidden until the list answers, so an OAuth-off site never flashes it. The sign-in round-trip carries the full authorize URL as `?redirect=`;
   `safeInternalPath`'s length bound (`MAX_INTERNAL_PATH_LENGTH`, 8 KiB — the open-redirect
   rules are length-independent) is sized for it, and a longer path reaches login as
   `?redirect_dropped=1` (`loginRedirectQuery`), which the login page explains instead of

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { Cable, Check, Copy, LoaderCircle, Trash2, TriangleAlert } from '@lucide/vue'
 import {
@@ -13,8 +13,8 @@ import StaleNotice from '@/components/cards/StaleNotice.vue'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { useOAuthGrantsQuery, useRevokeOAuthGrantMutation } from '@/composables/useOAuthGrants'
+import { useOAuthEnabled, usePublicConfigQuery } from '@/composables/usePublicConfig'
 import { ApiError } from '@/lib/api'
-import { publicConfig } from '@/lib/config'
 import type { OAuthGrantInfo } from '@/lib/api/generated'
 import { CONNECTED_APPS_ID, grantAccessLabel, resourceKindLabel } from '@/lib/oauthConsent'
 
@@ -22,10 +22,11 @@ import { CONNECTED_APPS_ID, grantAccessLabel, resourceKindLabel } from '@/lib/oa
 // page — assistants over MCP (Claude, ChatGPT, …) and apps on the REST API (the
 // `tcglense login` command-line client) — each labelled with its kind and
 // revocable. ApiKeysManager's card / list / revoke-confirm shape. When the site has OAuth
-// off the list endpoint 404s and the card renders nothing at all. OAuth can be on with
-// MCP off, so the MCP URL + connector instructions show only when GET /api/config says
-// `mcp_enabled`. The app's self-reported name is untrusted text, wrapped in `<bdi>` so a
-// direction override in it can't reorder the text around it.
+// off the list endpoint 404s and the card renders nothing at all; when GET /api/config says
+// `oauth_enabled` the card shows at once with a loading line instead of popping in once the
+// list answers. OAuth can be on with MCP off, so the MCP URL + connector instructions show
+// only when the config says `mcp_enabled`. The app's self-reported name is untrusted text,
+// wrapped in `<bdi>` so a direction override in it can't reorder the text around it.
 
 const grantsQuery = useOAuthGrantsQuery()
 const revokeMutation = useRevokeOAuthGrantMutation()
@@ -34,22 +35,31 @@ const grants = computed<OAuthGrantInfo[]>(() => grantsQuery.data.value?.data ?? 
 const disabled = computed(
   () => grantsQuery.error.value instanceof ApiError && grantsQuery.error.value.status === 404,
 )
-// Render only once the answer is known, so a disabled site never flashes the card.
-const visible = computed(
+// The list's answer is known (a 404 — OAuth off — is an answer meaning "render nothing").
+const answered = computed(
   () => grantsQuery.data.value !== undefined || (grantsQuery.isError.value && !disabled.value),
+)
+// Display-only hint from GET /api/config; the 404 above stays the source of truth. With it
+// on, the card shows its loading line while the list is pending. Off, not yet answered, or
+// an older field-less config: hidden until the list answers, so a disabled site never
+// flashes the card.
+const oauthEnabled = useOAuthEnabled()
+const visible = computed(
+  () => answered.value || (oauthEnabled.value && grantsQuery.isPending.value && !disabled.value),
 )
 
 // The `/profile#connected-apps` deep link. The router's hash scroll runs once, right after
-// navigation — while this card is still hidden behind `visible` — so it finds nothing to
-// scroll to. Scroll here instead, the first time the card renders, and only once: a later
-// refetch or re-render never yanks the page back.
+// navigation — before the list has answered, while this card is hidden or only its loading
+// line — so it finds nothing, or a layout about to change, to scroll to. Scroll here instead,
+// the first time the list's answer is laid out, and only once: a later refetch or re-render
+// never yanks the page back.
 const route = useRoute()
 const cardRef = useTemplateRef<{ $el: HTMLElement }>('card')
 let landed = false
 watch(
-  visible,
-  async (isVisible) => {
-    if (!isVisible || landed || route.hash !== `#${CONNECTED_APPS_ID}`) return
+  answered,
+  async (isAnswered) => {
+    if (!isAnswered || landed || route.hash !== `#${CONNECTED_APPS_ID}`) return
     landed = true
     await nextTick()
     cardRef.value?.$el.scrollIntoView({ block: 'start' })
@@ -61,16 +71,12 @@ watch(
 // flashes the MCP block. The URL is the server's canonical one (`PUBLIC_SITE_URL`, the
 // `resource` its MCP metadata names) — never composed from this page's origin, which
 // differs when the site answers on a second host and would then not match.
-const mcpUrl = ref<string | null>(null)
-const mcpEnabled = computed(() => mcpUrl.value !== null)
-onMounted(async () => {
-  try {
-    const config = await publicConfig()
-    mcpUrl.value = config.mcp_enabled === true && config.mcp_url ? config.mcp_url : null
-  } catch {
-    // Leave the MCP block hidden; the rest of the card doesn't depend on the config.
-  }
+const configQuery = usePublicConfigQuery()
+const mcpUrl = computed(() => {
+  const config = configQuery.data.value
+  return config?.mcp_enabled === true && config.mcp_url ? config.mcp_url : null
 })
+const mcpEnabled = computed(() => mcpUrl.value !== null)
 
 const copied = ref(false)
 
@@ -182,7 +188,15 @@ function accessChip(scope: string): string {
       />
 
       <p
-        v-if="grantsQuery.isLoadingError.value"
+        v-if="grantsQuery.isPending.value"
+        class="text-muted-foreground text-sm"
+        data-test="connected-apps-loading"
+      >
+        Loading connected apps…
+      </p>
+
+      <p
+        v-else-if="grantsQuery.isLoadingError.value"
         class="text-destructive flex items-center gap-1.5 text-sm"
         role="alert"
       >

@@ -85,7 +85,7 @@ const usernameDialogOpen = ref(false)
 
     <!-- Renders nothing when the site has OAuth (connecting apps) switched off. The card
          owns the homepage AI-assistant row's deep link (`/profile#connected-apps`) and
-         scrolls itself into view once it renders. -->
+         scrolls itself into view once its list has answered. -->
     <div class="mt-6 empty:hidden">
       <ConnectedAppsManager />
     </div>

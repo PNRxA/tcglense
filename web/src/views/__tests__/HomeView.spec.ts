@@ -24,6 +24,7 @@ function config(over: Partial<PublicConfig> = {}): PublicConfig {
     signups_enabled: true,
     signups_disabled_message: null,
     alerts_email_enabled: false,
+    oauth_enabled: false,
     mcp_enabled: false,
     mcp_url: null,
     ...over,
