@@ -8,27 +8,41 @@ import type { OAuthGrantInfo, OAuthGrantList, PublicConfig } from '@/lib/api/gen
 const mocks = vi.hoisted(() => ({
   list: vi.fn<(token: string) => Promise<OAuthGrantList>>(),
   revoke: vi.fn<(token: string, id: number) => Promise<void>>(),
-  publicConfig: vi.fn<() => Promise<PublicConfig>>(),
+  getConfig: vi.fn<() => Promise<PublicConfig>>(),
 }))
 
-function config(mcpEnabled: boolean): PublicConfig {
+function config(mcpEnabled: boolean, over: Partial<PublicConfig> = {}): PublicConfig {
   return {
     maintenance_mode: false,
     turnstile_site_key: null,
     signups_enabled: true,
     signups_disabled_message: null,
     alerts_email_enabled: false,
+    oauth_enabled: true,
     mcp_enabled: mcpEnabled,
     mcp_url: mcpEnabled ? 'https://cards.example/api/mcp' : null,
+    ...over,
   }
+}
+
+/** A promise the test settles by hand, to hold a request in flight. */
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
 }
 
 vi.mock('@/lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api')>()),
   listOAuthGrants: mocks.list,
   revokeOAuthGrant: mocks.revoke,
+  // The card reads GET /api/config through the shared `['public-config']` query.
+  getConfig: mocks.getConfig,
 }))
-vi.mock('@/lib/config', () => ({ publicConfig: mocks.publicConfig }))
 vi.mock('@/stores/auth', () => ({
   useAuthStore: () => ({
     isAuthenticated: true,
@@ -89,7 +103,7 @@ async function mountManager(path = '/profile') {
 beforeEach(() => {
   mocks.list.mockReset()
   mocks.revoke.mockReset()
-  mocks.publicConfig.mockReset().mockResolvedValue(config(true))
+  mocks.getConfig.mockReset().mockResolvedValue(config(true))
   // jsdom has no layout, so no scrollIntoView: stub it to observe the deep-link landing.
   Element.prototype.scrollIntoView = vi.fn<Element['scrollIntoView']>()
 })
@@ -149,7 +163,7 @@ describe('ConnectedAppsManager', () => {
   })
 
   it('hides the MCP URL and connector instructions when MCP is off', async () => {
-    mocks.publicConfig.mockResolvedValue(config(false))
+    mocks.getConfig.mockResolvedValue(config(false))
     mocks.list.mockResolvedValue({ data: [grant({ resource_kind: 'api' })] })
     const wrapper = await mountManager()
     expect(wrapper.find('[data-test="connected-apps"]').exists()).toBe(true)
@@ -161,20 +175,20 @@ describe('ConnectedAppsManager', () => {
   })
 
   it('does not flash the MCP block while the config is loading', async () => {
-    let resolve!: (value: PublicConfig) => void
-    mocks.publicConfig.mockReturnValue(new Promise((r) => (resolve = r)))
+    const pending = deferred<PublicConfig>()
+    mocks.getConfig.mockReturnValue(pending.promise)
     mocks.list.mockResolvedValue({ data: [] })
     const wrapper = await mountManager()
     expect(wrapper.find('[data-test="connected-apps"]').exists()).toBe(true)
     expect(wrapper.find('[data-test="mcp-url"]').exists()).toBe(false)
 
-    resolve(config(true))
+    pending.resolve(config(true))
     await flushPromises()
     expect(wrapper.find('[data-test="mcp-url"]').exists()).toBe(true)
   })
 
   it('keeps the MCP block hidden when the config fetch fails', async () => {
-    mocks.publicConfig.mockRejectedValue(new Error('offline'))
+    mocks.getConfig.mockRejectedValue(new Error('offline'))
     mocks.list.mockResolvedValue({ data: [] })
     const wrapper = await mountManager()
     expect(wrapper.text()).toContain('No apps connected yet.')
@@ -186,6 +200,63 @@ describe('ConnectedAppsManager', () => {
     const wrapper = await mountManager()
     expect(wrapper.find('[data-test="connected-apps"]').exists()).toBe(false)
     expect(wrapper.text()).toBe('')
+  })
+
+  describe('while the list is loading', () => {
+    it('shows the card at once with a loading line when the config says OAuth is on', async () => {
+      const pending = deferred<OAuthGrantList>()
+      mocks.list.mockReturnValue(pending.promise)
+      const wrapper = await mountManager()
+      expect(wrapper.find('[data-test="connected-apps"]').exists()).toBe(true)
+      expect(wrapper.find('[data-test="connected-apps-loading"]').text()).toBe(
+        'Loading connected apps…',
+      )
+      expect(wrapper.text()).not.toContain('No apps connected yet.')
+      expect(wrapper.find('[data-test="mcp-url"]').exists()).toBe(true)
+
+      pending.resolve({ data: [grant()] })
+      await flushPromises()
+      expect(wrapper.find('[data-test="connected-apps-loading"]').exists()).toBe(false)
+      expect(wrapper.findAll('li')).toHaveLength(1)
+    })
+
+    it.each([
+      ['says OAuth is off', () => Promise.resolve(config(false, { oauth_enabled: false }))],
+      [
+        'is an older one without the field',
+        () => {
+          const legacy: Partial<PublicConfig> = config(false)
+          delete legacy.oauth_enabled
+          return Promise.resolve(legacy as PublicConfig)
+        },
+      ],
+      ['has not answered', () => new Promise<PublicConfig>(() => {})],
+      ['failed', () => Promise.reject(new Error('offline'))],
+    ])('renders nothing when the config %s', async (_, getConfig) => {
+      mocks.getConfig.mockImplementation(getConfig)
+      const pending = deferred<OAuthGrantList>()
+      mocks.list.mockReturnValue(pending.promise)
+      const wrapper = await mountManager()
+      expect(wrapper.find('[data-test="connected-apps"]').exists()).toBe(false)
+      expect(wrapper.text()).toBe('')
+
+      // Still today's behaviour once the list answers: the card appears then.
+      pending.resolve({ data: [] })
+      await flushPromises()
+      expect(wrapper.text()).toContain('No apps connected yet.')
+    })
+
+    it('drops the card when the list 404s even though the config said OAuth is on', async () => {
+      const pending = deferred<OAuthGrantList>()
+      mocks.list.mockReturnValue(pending.promise)
+      const wrapper = await mountManager()
+      expect(wrapper.find('[data-test="connected-apps-loading"]').exists()).toBe(true)
+
+      pending.reject(new ApiError('Not Found', 404))
+      await flushPromises()
+      expect(wrapper.find('[data-test="connected-apps"]').exists()).toBe(false)
+      expect(wrapper.text()).toBe('')
+    })
   })
 
   it('shows a load error for anything other than a 404', async () => {
@@ -239,6 +310,19 @@ describe('ConnectedAppsManager', () => {
       expect(scrolled()).toHaveBeenCalledTimes(1)
       expect(scrolled()).toHaveBeenCalledWith({ block: 'start' })
       expect(scrolled().mock.contexts[0]).toBe(card.element)
+    })
+
+    it('waits for the list, not the loading line, before scrolling', async () => {
+      const pending = deferred<OAuthGrantList>()
+      mocks.list.mockReturnValue(pending.promise)
+      const wrapper = await mountManager('/profile#connected-apps')
+      expect(wrapper.find('[data-test="connected-apps-loading"]').exists()).toBe(true)
+      expect(scrolled()).not.toHaveBeenCalled()
+
+      pending.resolve({ data: [grant()] })
+      await flushPromises()
+      expect(scrolled()).toHaveBeenCalledTimes(1)
+      expect(scrolled().mock.contexts[0]).toBe(wrapper.find('[data-test="connected-apps"]').element)
     })
 
     it('does not scroll without the hash', async () => {

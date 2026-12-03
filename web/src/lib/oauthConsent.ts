@@ -6,8 +6,8 @@ import type { OAuthAuthorizeParams, OAuthResourceKind } from '@/lib/api/generate
 
 /**
  * The profile's "Connected apps" card's anchor id. The card scrolls itself into view when
- * the route carries this hash — it renders only once its list query answers, after the
- * router's own hash scroll has already run (see `ConnectedAppsManager.vue`).
+ * the route carries this hash — its content lands only once its list query answers, after
+ * the router's own hash scroll has already run (see `ConnectedAppsManager.vue`).
  */
 export const CONNECTED_APPS_ID = 'connected-apps'
 /** The deep link to that card (the homepage's AI-assistants row). */

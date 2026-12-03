@@ -32,3 +32,14 @@ export function useMcpEnabled() {
   const query = usePublicConfigQuery()
   return computed(() => query.data.value?.mcp_enabled === true)
 }
+
+/**
+ * Whether this deployment runs the OAuth authorization server (`oauth_enabled`). Same
+ * semantics as `useMcpEnabled`: `false` until the config answers, and on a failed or older
+ * (field-less) config. Display-only — the profile's "Connected apps" card uses it to show its
+ * loading state early; the grants endpoint (404 when off) stays the source of truth.
+ */
+export function useOAuthEnabled() {
+  const query = usePublicConfigQuery()
+  return computed(() => query.data.value?.oauth_enabled === true)
+}
