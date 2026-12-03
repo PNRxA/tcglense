@@ -456,8 +456,10 @@ and write.
   public endpoint — plus it makes price-only updates non-HOT across every `cards` index); a
   normalized `card_keywords` mapping table (no gain over the trgm index for the count, and nothing
   for the page half, which must still materialise every match for the top-N sort); and any
-  `VACUUM`/`fillfactor` treatment of `cards` (bloat measured at ~1.3–1.8×, default autovacuum is
-  not disabled, not the lever). The sibling `array_member` leaves (`finishes`, `promo_types`,
+  `VACUUM`/`fillfactor` treatment of `cards` *as a search lever* (bloat measured at ~1.3–1.8×,
+  default autovacuum is not disabled, not the lever — `cards` has since gained a once-per-tick
+  `maintain_cards` pass for index-only-scan visibility, §"Release calendar cold reads", which
+  does not change this finding). The sibling `array_member` leaves (`finishes`, `promo_types`,
   `frame_effects`) scan identically and are deliberately unindexed — no surface issues one alone.
 
 ## Transactional email (Resend / Cloudflare)
@@ -1368,6 +1370,39 @@ and write.
   `stores/releaseCalendar.ts`), not a URL param: it changes no data, so it stays out of the
   shareable link and out of the calendar request (whose URL is shared CDN-wide).
   `calendarMonths` still returns every month; hiding is `visibleCalendarMonths`, applied last.
+- **Release calendar cold reads: one covering index plus two explicit `VACUUM`s, not tuned
+  autovacuum.** A year-ish `/releases` window took 1.5–2.5 s on a cold prod cache (0.2–0.35 s
+  narrow). Profiled on a local Postgres 16 with the real catalog (111,109 `cards`, 1,402,481
+  `sealed_contents`), counting cold shared-buffer page reads (≈ 0.75 ms each in prod), a
+  `2025-09-01..2026-03-31` window read **3,497** pages — 2,011 in `sld_drops_releasing`, 816 in
+  `drop_products`' `sealed_contents` lookup — and `2022-02-03..2022-12-04` **5,071**. Three causes,
+  three fixes, together **551–600** and **1,011** pages:
+  - **`m..088`'s `cards (game, set_code, released_at, collector_number, id)`** makes the per-drop
+    date read index-only (2,011 → 17). `collector_number` is there because it is the projected
+    column — without it every hit is a heap visit, which was the whole cost; the trailing `id`
+    lets `drop_products`' by-id lookup (`id IN (…)` selecting `id, collector_number`) go
+    index-only too (162 → 3; without it, a bitmap heap scan). A plain btree, not `INCLUDE`/partial,
+    so SQLite gets the identical index (and picks it — the migration's planner canary).
+  - **`sealed_contents` is re-`VACUUM`ed after the exclusivity stamp** (`maintain_sealed_contents`,
+    only when the stamp changed rows). The post-rebuild vacuum sets the visibility map, then the
+    same tick's stamp `UPDATE`s 69,443 scattered rows and leaves 2,453 of 20,734 pages
+    all-visible; the calendar's index-only lookup paid a heap fetch per row (816 → 23 after the
+    re-vacuum).
+  - **`cards` is `VACUUM`ed once per tick** (`maintain_cards`, end of `refresh_all`). A simulated
+    10% churn left 12,829 of 25,529 pages all-visible and took `sets_with_subtypes`' existing
+    index-only scan from 25 to 6,935 page reads.
+  Why explicit passes rather than `m..053`-style per-table autovacuum thresholds: the churn
+  happens at a **known moment**, inside the sync tick under its leader lock, so a `VACUUM`
+  right there is deterministic — one pass per tick (0.44 s for `sealed_contents`, 3.1 s cold
+  for `cards`), done before the tick releases the lock — with nothing to keep in step with
+  table size; a threshold would have to be re-derived as the tables grow (the stamp's churn
+  is ~5%, 69k of 1.4M rows, far under the default 20%) and would still leave the timing to the
+  launcher. It is the `maintain_price_history` pattern, minus a threshold backstop: if the
+  explicit pass fails, the cost is the heap fetches until the next tick, not a correctness
+  problem. This **reverses** the older "`cards` is never `VACUUM`ed" premise that
+  `m..034`/`m..044`/`m..076` and the snapshot bullet (§Price history) reason from — their
+  "tiny index, robust to a churned VM" choices stand on their own merits and were not
+  re-measured.
 - **Sealed-product contents (MTGJSON):** the card-detail "which sealed products is this
   card in?" feature (`crate::mtgjson` → `sealed_contents`) is fed from MTGJSON's
   `AllPrintings.json` (MIT-licensed), the only open source that carries sealed-product
@@ -1912,7 +1947,9 @@ interesting decisions are the ones *not* taken:
   heap-free index-only scan (the `m…031` `card_price_history` pattern) — was built and benchmarked
   and **deliberately not shipped**: it repeats the `m…033 → m…034` mistake. The snapshot runs in
   the **same sync tick, immediately after** `catalog::refresh_all`'s `flush_cards` rewrites every
-  card whose price moved, and `cards` is **never `VACUUM`ed** (m…034's stated invariant). On a real
+  card whose price moved, and `cards` was **never `VACUUM`ed** (m…034's stated invariant — since
+  reversed: `refresh_all` now ends with `maintain_cards`, *before* the snapshot; this rejection was
+  not re-measured against that, see §Data ingest "Release calendar cold reads"). On a real
   import day **~34 %** of the ~106k cards change price (measured day-over-day from
   `card_price_history`), which — at ~6 rows/heap-page — clears the all-visible bit on ~87 % of
   pages. The index-only scan then either degrades to a per-tuple heap fetch (measured on a faithful
@@ -1951,7 +1988,7 @@ interesting decisions are the ones *not* taken:
   explicit pass is disabled (`SYNC_INTERVAL_HOURS=0`) or fails. This is deliberately **not** another
   index — the read was already index-only; the table was just never maintained. (`cards` stays the
   documented exception — the bullet above measured a covering index there as a net loss, and `cards`
-  is not on this per-capture `VACUUM` path.)
+  is not on this per-capture `VACUUM` path; its own once-per-tick pass is `maintain_cards`.)
 - **Wide ranges (`1y`/`2y`/`3y`/`all`) fetch one row per bucket, not every daily row
   (`value_history`).** The daily fetch pulls `O(cards × days-in-range)` rows and thins them in Rust
   (`downsample_rows`); for the wide, downsampled ranges that is up to ~1M rows fetched to plot a few
