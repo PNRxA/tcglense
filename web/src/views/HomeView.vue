@@ -5,6 +5,7 @@ import {
   Bell,
   BookCopy,
   BookOpen,
+  Bot,
   Boxes,
   CalendarDays,
   ChartPie,
@@ -39,12 +40,14 @@ import DemoCardTile from '@/components/home/DemoCardTile.vue'
 import FeatureDemoRow from '@/components/home/FeatureDemoRow.vue'
 import FeatureLinkCard, { type FeatureLink } from '@/components/home/FeatureLinkCard.vue'
 import LifeCounterDemo from '@/components/home/LifeCounterDemo.vue'
+import McpAssistantDemo from '@/components/home/McpAssistantDemo.vue'
 import PreconDemo from '@/components/home/PreconDemo.vue'
 import ScannerFeatureDemo from '@/components/home/ScannerFeatureDemo.vue'
 import UniversalSearchBox from '@/components/search/UniversalSearchBox.vue'
 import { buttonVariants } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useGamesQuery } from '@/composables/useCatalog'
+import { useMcpEnabled } from '@/composables/usePublicConfig'
 import { usePageMeta } from '@/lib/seo'
 import { useAuthStore } from '@/stores/auth'
 
@@ -63,6 +66,11 @@ usePageMeta({
 // game.
 const gamesQuery = useGamesQuery()
 const games = computed(() => gamesQuery.data.value?.data ?? [])
+
+// The AI-assistant row advertises the remote MCP endpoint, which is opt-in per deployment
+// (`MCP_ENABLED`): it renders only once the public config says it is on, and it is the
+// last demo row so its late arrival shifts nothing above it.
+const mcpEnabled = useMcpEnabled()
 
 // The "everything else" section, in two weights. The headline features — the ones that
 // used to carry a full demo row of their own (the page showed twelve, which made it a very
@@ -536,6 +544,44 @@ const rowLinkClass =
           </RouterLink>
           <template #demo>
             <LifeCounterDemo />
+          </template>
+        </FeatureDemoRow>
+
+        <!-- Row 6 — AI assistants over MCP (demo right, so the alternation holds whether or
+             not it renders). Only on a deployment that serves the MCP endpoint. The CTA lands
+             on the profile's "Connected apps" card, which shows the server URL to add. -->
+        <FeatureDemoRow
+          v-if="mcpEnabled"
+          :icon="Bot"
+          eyebrow="AI assistants"
+          heading="Update your collection by asking your AI assistant"
+          :body="
+            'Connect TCGLense to Claude, ChatGPT, or another MCP (Model Context Protocol) ' +
+            'client, then just ask: find cards and their printings, check how many copies you ' +
+            'have in your collection or on your wish list, and add or remove copies. You approve ' +
+            'the connection on TCGLense itself, and the assistant shows you the exact cards ' +
+            'and waits for your yes before every change.'
+          "
+          demo-side="right"
+        >
+          <template v-if="auth.isAuthenticated">
+            <RouterLink to="/profile#connected-apps" :class="rowLinkClass">
+              Connect an assistant
+              <ArrowRight class="size-4" aria-hidden="true" />
+            </RouterLink>
+          </template>
+          <template v-else-if="auth.sessionResolved">
+            <RouterLink
+              :to="{ path: '/register', query: { redirect: '/profile#connected-apps' } }"
+              :class="rowLinkClass"
+            >
+              Create a free account to connect
+              <ArrowRight class="size-4" aria-hidden="true" />
+            </RouterLink>
+          </template>
+          <Skeleton v-else class="h-5 w-48" />
+          <template #demo>
+            <McpAssistantDemo />
           </template>
         </FeatureDemoRow>
       </div>

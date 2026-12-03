@@ -1,0 +1,34 @@
+import { computed } from 'vue'
+import { useQuery } from '@tanstack/vue-query'
+import { getConfig } from '@/lib/api'
+
+/**
+ * The public runtime config (GET /api/config) as a Vue Query read. App.vue mounts it on
+ * every page through useMaintenanceMode, so any other component that observes it shares
+ * that one cached request rather than making its own. The options are the maintenance
+ * check's (uncached, rechecked when the tab becomes visible, no retry, no poll) — they
+ * live here so every observer of the key agrees on them.
+ *
+ * The auth forms read the same endpoint through `publicConfig()` in `@/lib/config` (a
+ * promise cache for imperative callers); this is the reactive path.
+ */
+export function usePublicConfigQuery() {
+  return useQuery({
+    queryKey: ['public-config'],
+    queryFn: getConfig,
+    staleTime: Infinity,
+    retry: false,
+    refetchOnWindowFocus: 'always',
+    refetchInterval: false,
+  })
+}
+
+/**
+ * Whether this deployment serves the remote MCP endpoint (`mcp_enabled`). `false` until
+ * the config answers, and on a failed or older (field-less) config, so a deployment with
+ * MCP off — or one whose answer is not in yet — never advertises it.
+ */
+export function useMcpEnabled() {
+  const query = usePublicConfigQuery()
+  return computed(() => query.data.value?.mcp_enabled === true)
+}

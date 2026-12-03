@@ -1,6 +1,5 @@
 import { computed, onScopeDispose, ref, watch } from 'vue'
-import { useQuery } from '@tanstack/vue-query'
-import { getConfig } from '@/lib/api'
+import { usePublicConfigQuery } from '@/composables/usePublicConfig'
 import { onMaintenanceDetected } from '@/lib/maintenance'
 
 /**
@@ -11,14 +10,7 @@ import { onMaintenanceDetected } from '@/lib/maintenance'
  */
 export function useMaintenanceMode() {
   const responseDetected = ref(false)
-  const configQuery = useQuery({
-    queryKey: ['public-config'],
-    queryFn: getConfig,
-    staleTime: Infinity,
-    retry: false,
-    refetchOnWindowFocus: 'always',
-    refetchInterval: false,
-  })
+  const configQuery = usePublicConfigQuery()
 
   const unsubscribe = onMaintenanceDetected(() => {
     responseDetected.value = true

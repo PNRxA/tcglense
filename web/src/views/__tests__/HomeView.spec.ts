@@ -1,9 +1,34 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { mount, type VueWrapper } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
+import type { PublicConfig } from '@/lib/api/generated'
 import { useAuthStore } from '@/stores/auth'
 import HomeView from '../HomeView.vue'
+
+const mocks = vi.hoisted(() => ({
+  getConfig: vi.fn<() => Promise<PublicConfig>>(),
+}))
+
+// The public runtime config gates the AI-assistant (MCP) row; every other row ignores it.
+vi.mock('@/lib/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/api')>()),
+  getConfig: mocks.getConfig,
+}))
+
+function config(over: Partial<PublicConfig> = {}): PublicConfig {
+  return {
+    maintenance_mode: false,
+    turnstile_site_key: null,
+    signups_enabled: true,
+    signups_disabled_message: null,
+    alerts_email_enabled: false,
+    mcp_enabled: false,
+    mcp_url: null,
+    ...over,
+  }
+}
 
 vi.mock('@/composables/useCatalog', async () => {
   const { ref } = await import('vue')
@@ -55,14 +80,22 @@ async function mountHome(authState: AuthState) {
       { path: '/tools', component: { template: '<div />' } },
       { path: '/releases', component: { template: '<div />' } },
       { path: '/keywords', component: { template: '<div />' } },
+      { path: '/profile', component: { template: '<div />' } },
     ],
   })
   await router.push('/')
   await router.isReady()
 
-  return mount(HomeView, {
-    global: { plugins: [pinia, router], stubs: { UniversalSearchBox: SearchBoxStub } },
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const wrapper = mount(HomeView, {
+    global: {
+      plugins: [pinia, router, [VueQueryPlugin, { queryClient }]],
+      stubs: { UniversalSearchBox: SearchBoxStub },
+    },
   })
+  // Let the config read settle, so a row it gates is in (or out of) the DOM.
+  await flushPromises()
+  return wrapper
 }
 
 /** A feature demo row, found by its heading: the grid that pairs the text column with the
@@ -92,6 +125,10 @@ function rowDemo(row: Element) {
   if (!demo) throw new Error('missing demo panel')
   return demo
 }
+
+beforeEach(() => {
+  mocks.getConfig.mockReset().mockResolvedValue(config())
+})
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -262,6 +299,103 @@ describe('HomeView recent feature rows', () => {
     expect(hrefs).toContain('/releases')
     expect(hrefs).toContain('/keywords')
     expect(hrefs).toContain('/wishlist')
+    wrapper.unmount()
+  })
+})
+
+// The AI-assistant row advertises the remote MCP endpoint, which is opt-in per deployment:
+// it renders only when GET /api/config says `mcp_enabled`, and stays out on a deployment
+// with MCP off, an older config without the field, or a config read that failed.
+describe('HomeView AI-assistant (MCP) row', () => {
+  const HEADING = 'Update your collection by asking your AI assistant'
+
+  function hasRow(wrapper: VueWrapper) {
+    return wrapper.findAll('h2').some((candidate) => candidate.text() === HEADING)
+  }
+
+  it('is absent when the deployment has MCP off', async () => {
+    const wrapper = await mountHome('guest')
+    expect(mocks.getConfig).toHaveBeenCalled()
+    expect(hasRow(wrapper)).toBe(false)
+    expect(wrapper.text()).not.toContain('MCP')
+    wrapper.unmount()
+  })
+
+  it('is absent when the config has no mcp_enabled field', async () => {
+    const legacy: Partial<PublicConfig> = config()
+    delete legacy.mcp_enabled
+    delete legacy.mcp_url
+    mocks.getConfig.mockResolvedValue(legacy as PublicConfig)
+    const wrapper = await mountHome('guest')
+    expect(hasRow(wrapper)).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('is absent when the config read fails', async () => {
+    mocks.getConfig.mockRejectedValue(new Error('network down'))
+    const wrapper = await mountHome('authenticated')
+    expect(hasRow(wrapper)).toBe(false)
+    expect(wrapper.text()).not.toContain('Connect an assistant')
+    wrapper.unmount()
+  })
+
+  it('links a signed-in user to the connected-apps card, as the last demo row', async () => {
+    mocks.getConfig.mockResolvedValue(
+      config({ mcp_enabled: true, mcp_url: 'https://cards.example/api/mcp' }),
+    )
+    const wrapper = await mountHome('authenticated')
+    const row = featureRow(wrapper, HEADING)
+
+    expect(row.textContent).toContain('MCP (Model Context Protocol)')
+    expect(row.textContent).toContain('waits for your yes before every change')
+    expect(rowLink(row, 'Connect an assistant')?.getAttribute('href')).toBe(
+      '/profile#connected-apps',
+    )
+
+    // Last of the demo rows (so its late arrival shifts nothing above it), demo on the
+    // right (no md:order-first) so the alternation after the demo-left life counter holds.
+    const life = featureRow(wrapper, 'A life counter that remembers the game')
+    expect(row.parentElement?.lastElementChild).toBe(row)
+    expect(life.nextElementSibling).toBe(row)
+    const demo = rowDemo(row)
+    expect(demo.classList.contains('md:order-first')).toBe(false)
+
+    // The mock chat stays decorative and confirms before it changes anything.
+    expect(demo.textContent).toContain('Add these to your collection?')
+    expect(
+      demo.querySelector('a, button, input, select, textarea, [tabindex], [aria-live]'),
+    ).toBeNull()
+
+    wrapper.unmount()
+  })
+
+  it('offers a resolved guest an account that returns to the connected-apps card', async () => {
+    mocks.getConfig.mockResolvedValue(
+      config({ mcp_enabled: true, mcp_url: 'https://cards.example/api/mcp' }),
+    )
+    const wrapper = await mountHome('guest')
+    const row = featureRow(wrapper, HEADING)
+    const link = rowLink(row, 'Create a free account to connect')
+    const href = link?.getAttribute('href') ?? ''
+
+    expect(href.startsWith('/register?')).toBe(true)
+    expect(new URLSearchParams(href.split('?')[1]).get('redirect')).toBe('/profile#connected-apps')
+    expect(rowLink(row, 'Connect an assistant')).toBeUndefined()
+
+    wrapper.unmount()
+  })
+
+  it('reserves the CTA while the session is unresolved', async () => {
+    mocks.getConfig.mockResolvedValue(
+      config({ mcp_enabled: true, mcp_url: 'https://cards.example/api/mcp' }),
+    )
+    const wrapper = await mountHome('unresolved')
+    const row = featureRow(wrapper, HEADING)
+
+    expect(row.textContent).not.toContain('Connect an assistant')
+    expect(row.textContent).not.toContain('Create a free account to connect')
+    expect(row.querySelector('[data-slot="skeleton"]')).not.toBeNull()
+
     wrapper.unmount()
   })
 })
