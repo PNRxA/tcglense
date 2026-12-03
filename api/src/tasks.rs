@@ -263,10 +263,18 @@ pub(crate) async fn refresh_precon_values(db: &DatabaseConnection) {
 /// boot one-shot above and the sync tick ([`crate::catalog::refresh_all`]), so the
 /// derivation can't be wired into one and not the other — the sync tick calls it inside its
 /// own per-game arm, which is why the game is a parameter rather than a loop in here.
+///
+/// A stamp that changed rows is followed by a `VACUUM (ANALYZE) sealed_contents`
+/// ([`crate::catalog::maintain_sealed_contents`], Postgres only): the `UPDATE` clears the
+/// visibility map the post-rebuild vacuum just set, and autovacuum won't notice a churn that
+/// small. An unchanged stamp issues nothing.
 pub(crate) async fn refresh_sealed_exclusives(db: &DatabaseConnection, game: &str) {
     match crate::catalog::sealed_exclusives::refresh_sealed_exclusives(db, game).await {
         Ok(0) => {}
-        Ok(changed) => tracing::info!(game, changed, "refreshed booster exclusivity flags"),
+        Ok(changed) => {
+            tracing::info!(game, changed, "refreshed booster exclusivity flags");
+            crate::catalog::maintain_sealed_contents(db).await;
+        }
         Err(err) => {
             tracing::error!(game, error = %err, "booster exclusivity refresh failed")
         }

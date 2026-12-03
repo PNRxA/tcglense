@@ -229,6 +229,10 @@ pub async fn refresh_all(
             }
         }
     }
+    // After every game's passes, so after the tick's last writer of `cards` (the arm above's
+    // upsert, foil-price enrichment and foil fold): refresh its stats + visibility map, which
+    // the partial upsert otherwise leaves stale until a >20% churn wakes autovacuum.
+    maintain_cards(db).await;
     providers_succeeded
 }
 
@@ -316,27 +320,26 @@ pub async fn capture_snapshots(db: &DatabaseConnection) {
 /// autocommit. A failure is logged and never aborts the tick. A no-op on SQLite (single
 /// writer, no MVCC visibility map; its planner stats are a deliberate non-goal).
 pub async fn maintain_price_history(db: &DatabaseConnection) {
-    if db.get_database_backend() != DatabaseBackend::Postgres {
-        return;
-    }
-    // Both never-pruned history tables the capture just wrote to. Names are fixed
-    // literals, so the format! carries no untrusted input.
-    for table in ["card_price_history", "product_price_history"] {
-        match db
-            .execute_unprepared(&format!("VACUUM (ANALYZE) \"{table}\""))
-            .await
-        {
-            Ok(_) => tracing::info!(table, "refreshed price-history stats + visibility map"),
-            Err(err) => {
-                tracing::warn!(table, error = %err, "post-capture VACUUM (ANALYZE) failed")
-            }
-        }
-    }
+    // Both never-pruned history tables the capture just wrote to.
+    vacuum_analyze(
+        db,
+        &["card_price_history", "product_price_history"],
+        "refreshed price-history stats + visibility map",
+        "post-capture VACUUM (ANALYZE) failed",
+    )
+    .await;
 }
 
 /// Refresh the planner statistics and visibility map of the tables the sealed-contents
 /// sync rebuilds **wholesale** (**Postgres only**), right after its rebuild transaction
 /// commits.
+///
+/// For `sealed_contents` this is **not** the last word on its visibility map: the same tick
+/// then runs the exclusivity stamp (`tasks::refresh_sealed_exclusives`), whose `UPDATE`
+/// re-stamps every exclusive row the rebuild wrote as `false` and clears the all-visible bit
+/// on the pages it touches — so the stamp re-vacuums the table itself
+/// ([`maintain_sealed_contents`]). This pass still matters for it: it supplies the fresh stats
+/// the stamp's own reads plan against, and it is what remains if the stamp fails.
 ///
 /// Why this is needed and different from [`maintain_price_history`]'s case: that table is
 /// append-only and the problem is a slow autovacuum trigger. Here the rebuild is a
@@ -359,28 +362,107 @@ pub async fn maintain_price_history(db: &DatabaseConnection) {
 /// no MVCC visibility map; its planner stats are a deliberate non-goal — several search
 /// leaves are tuned for a statistics-free planner).
 pub async fn maintain_sealed_tables(db: &DatabaseConnection) {
+    // Every table the rebuild transaction empties and refills.
+    vacuum_analyze(
+        db,
+        &[
+            "sealed_packs",
+            "booster_sheets",
+            "booster_configs",
+            "precon_deck_cards",
+            "precon_decks",
+            "sealed_components",
+            "sealed_contents",
+        ],
+        "refreshed sealed-table stats + visibility map",
+        "post-rebuild VACUUM (ANALYZE) failed",
+    )
+    .await;
+}
+
+/// Re-vacuum `sealed_contents` after the booster-exclusivity stamp changed rows
+/// (**Postgres only**). Called by `tasks::refresh_sealed_exclusives` — the one wrapper both
+/// the sync tick and the no-sync boot one-shot go through — only when the stamp reports
+/// `changed > 0`, so the steady state issues nothing.
+///
+/// Why: the rebuild writes the column's `false` default, so every rebuild is followed by a
+/// full re-stamp — an `UPDATE` of every exclusive row (69,443 on the real catalog, scattered
+/// across the heap) seconds after [`maintain_sealed_tables`] set the visibility map.
+/// Reproduced through this code path on a local Postgres 16 with the real catalog (1,402,481
+/// rows): 20,734 of 20,734 pages all-visible before the stamp, **2,453** after. Autovacuum
+/// does not fire (69k dead tuples is far under the default 20% scale factor of a 1.4M-row
+/// table), so the map stayed that way until the next rebuild — which re-stamps again — and
+/// every index-only scan of the table paid one heap fetch per row: the release calendar's
+/// `contains` lookup read **816** pages cold (809 of them heap fetches) for a
+/// `2025-09-01..2026-03-31` window and **2,050** for `2022-02-03..2022-12-04`. This
+/// `VACUUM (ANALYZE)` (0.44 s there) takes them to **23** and **173**.
+///
+/// Same contract as the other `maintain_*` passes: `SHARE UPDATE EXCLUSIVE` only, autocommit,
+/// a failure is a `warn` and never fails the caller; a no-op on SQLite.
+pub(crate) async fn maintain_sealed_contents(db: &DatabaseConnection) {
+    vacuum_analyze(
+        db,
+        &["sealed_contents"],
+        "refreshed sealed_contents stats + visibility map after the exclusivity stamp",
+        "post-stamp VACUUM (ANALYZE) failed",
+    )
+    .await;
+}
+
+/// Refresh `cards`' planner statistics and visibility map once per sync tick
+/// (**Postgres only**), called at the end of [`refresh_all`] — after its last writer of
+/// `cards` (the Scryfall upsert, the foil-variant price enrichment and the foil-variant
+/// fold; nothing later in the tick writes the table).
+///
+/// Why: the daily upsert rewrites only the rows that changed (`scryfall::ingest`'s
+/// `upsert_changed_guard`), and default autovacuum fires only at 20% dead tuples, so any
+/// day's churn under that leaves the visibility map stale until a later, bigger day. Every
+/// index-only scan of `cards` then pays heap fetches. Simulated on a local Postgres 16 with
+/// the real catalog (111,109 cards, cold cache): after rewriting 10% of the rows (no
+/// autovacuum triggered) only 12,829 of 25,529 pages were all-visible, the existing
+/// index-only scan behind `scryfall::subtypes::sets_with_subtypes` (`/sets` and the release
+/// calendar) went from **25 → 6,935** page reads (9,509 heap fetches), and `m..088`'s
+/// covering scan for the calendar's Secret Lair drops from **17 → 184** (1,403 heap fetches).
+/// A `VACUUM (ANALYZE) cards` after that churn (3.1 s cold) restored both (25 / 21 reads).
+///
+/// Unconditional per tick: no "rows were written" signal reaches here without threading new
+/// return values through the providers, and a `VACUUM` skips all-visible pages, so a tick
+/// that changed nothing pays roughly the `ANALYZE` sample. It runs inside the tick body, so it
+/// inherits the leader lock and the deadline, and it sits before `snapshot_all` (which only
+/// reads `cards`). Same contract as the other `maintain_*` passes: `SHARE UPDATE EXCLUSIVE`
+/// only, autocommit, a failure is a `warn` and never fails the tick; a no-op on SQLite.
+pub(crate) async fn maintain_cards(db: &DatabaseConnection) {
+    vacuum_analyze(
+        db,
+        &["cards"],
+        "refreshed cards stats + visibility map",
+        "post-sync VACUUM (ANALYZE) of cards failed",
+    )
+    .await;
+}
+
+/// The one Postgres-only `VACUUM (ANALYZE)` loop behind every `maintain_*` pass: each table
+/// in turn, `refreshed` logged at `info` on success, `failed` at `warn` on error — never
+/// propagated, so maintenance can't fail the sync that calls it. `VACUUM` cannot run inside a
+/// transaction; `execute_unprepared` runs it autocommit. A no-op on SQLite (single writer, no
+/// MVCC visibility map; its planner stats are a deliberate non-goal). `tables` are fixed
+/// literals, so the `format!` carries no untrusted input.
+async fn vacuum_analyze(
+    db: &DatabaseConnection,
+    tables: &[&'static str],
+    refreshed: &str,
+    failed: &str,
+) {
     if db.get_database_backend() != DatabaseBackend::Postgres {
         return;
     }
-    // Every table the rebuild transaction empties and refills. Names are fixed literals,
-    // so the format! carries no untrusted input.
-    for table in [
-        "sealed_packs",
-        "booster_sheets",
-        "booster_configs",
-        "precon_deck_cards",
-        "precon_decks",
-        "sealed_components",
-        "sealed_contents",
-    ] {
+    for &table in tables {
         match db
             .execute_unprepared(&format!("VACUUM (ANALYZE) \"{table}\""))
             .await
         {
-            Ok(_) => tracing::info!(table, "refreshed sealed-table stats + visibility map"),
-            Err(err) => {
-                tracing::warn!(table, error = %err, "post-rebuild VACUUM (ANALYZE) failed")
-            }
+            Ok(_) => tracing::info!(table, "{refreshed}"),
+            Err(err) => tracing::warn!(table, error = %err, "{failed}"),
         }
     }
 }
@@ -401,6 +483,50 @@ mod tests {
         // A mirror origin nothing listens on: every dataset fetch fails fast, offline.
         let source = crate::datasets::SyncSource::new(false, "http://127.0.0.1:9");
         assert!(!refresh_all(&db, &client, "tcglense-tests", &source).await);
+    }
+
+    /// The `VACUUM (ANALYZE)` passes are Postgres-only: on SQLite each is a silent no-op,
+    /// including the post-stamp one on its `changed > 0` path (the steady-state `changed ==
+    /// 0` path and `maintain_cards` also run inside the `refresh_all` test above).
+    #[tokio::test]
+    async fn maintenance_passes_are_noops_on_sqlite() {
+        use crate::entities::prelude::SealedContent;
+        use crate::entities::sealed_content;
+        use sea_orm::sea_query::Expr;
+        use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter};
+
+        let db = crate::test_support::migrated_memory_db().await;
+        seed_all(&db).await;
+        let exclusive = || {
+            SealedContent::find()
+                .filter(sealed_content::Column::Exclusive.eq(true))
+                .count(&db)
+        };
+        let stamped = exclusive().await.unwrap();
+
+        // Drift every flag to `true` so the tick's stamp has rows to change (it clears what
+        // the derivation doesn't flag) and takes the re-vacuum branch.
+        let drifted = SealedContent::update_many()
+            .col_expr(sealed_content::Column::Exclusive, Expr::value(true))
+            .exec(&db)
+            .await
+            .unwrap()
+            .rows_affected;
+        assert!(
+            drifted > stamped,
+            "the dummy catalog has unflagged contents rows to drift"
+        );
+        crate::tasks::refresh_sealed_exclusives(&db, crate::scryfall::GAME).await;
+        assert_eq!(
+            exclusive().await.unwrap(),
+            stamped,
+            "the stamp restores the derived flags"
+        );
+
+        maintain_cards(&db).await;
+        maintain_sealed_contents(&db).await;
+        maintain_sealed_tables(&db).await;
+        maintain_price_history(&db).await;
     }
 }
 

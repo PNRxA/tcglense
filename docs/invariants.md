@@ -1429,6 +1429,11 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   The seam keeps a *fresh* build in step; a deployed Postgres keeps the index it already built,
   so changing the expression needs a **new migration that drops and recreates the index** (the
   canary pins the literal so the change can't ship without one).
+  **A covering index is only as good as the visibility map behind it:** `m..088`'s
+  `cards (game, set_code, released_at, collector_number, id)` makes the release calendar's
+  Secret Lair reads index-only (column order and the trailing `id` are load-bearing — see the
+  migration), which on Postgres holds only because `cards` and `sealed_contents` are
+  re-`VACUUM`ed after their writers (the ingest section's re-`VACUUM` rule).
   And a `Page`'s `total` is a second full pass over the filter: a surface that shows a handful
   of rows and never the count reads `/cards/preview` (`SearchGroup`, over-fetched `has_more`,
   no `COUNT(*)`) — the keyword glossary paid a 5 s scan per page for a number in a button label.
@@ -1520,6 +1525,19 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   queries, and its `ingest_state` row is observability only (no completion gate, no resume
   cursor — a filled day stops being a gap). It still holds its own `PRICE_BACKFILL` lock for
   the walk's whole duration, or concurrent boots would double-walk the same gap days.
+- **A pass that `UPDATE`s a table after that table's post-rebuild/post-sync `VACUUM` must
+  re-`VACUUM` it** (Postgres only, through `catalog/mod.rs`'s `maintain_*` passes: logged, a
+  failure a `warn`, never failing the tick). Index-only scans are only heap-free while the
+  visibility map is fresh, an `UPDATE` clears it on every page it touches, and default
+  autovacuum won't notice a churn under 20% of the table — so the map stays stale until the
+  next rebuild. Measured (`docs/tradeoffs.md` §"Release calendar cold reads"): the exclusivity
+  stamp re-writing 69k `sealed_contents` rows right after `maintain_sealed_tables` left 2,453
+  of 20,734 pages not-all-visible and the calendar's lookup at 816 cold page reads instead of
+  23. Today's instances: `maintain_sealed_contents` after a stamp that changed rows
+  (`tasks::refresh_sealed_exclusives`, both tick and boot), and `maintain_cards` at the end
+  of `refresh_all`, **after the tick's last `cards` writer** (the Scryfall upsert, the
+  foil-price enrichment, the foil fold) — a new pass that writes `cards` inside the tick goes
+  before it, or moves it.
 - `SEED_DUMMY_DATA` is upsert-only — point it at a fresh/dedicated DB.
 - Dep pins: `jsonwebtoken` keeps `default-features = false` with exactly one crypto
   provider (`aws_lc_rs`, shared with rustls); enabling no provider panics and enabling
