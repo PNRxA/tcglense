@@ -1525,19 +1525,22 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   queries, and its `ingest_state` row is observability only (no completion gate, no resume
   cursor — a filled day stops being a gap). It still holds its own `PRICE_BACKFILL` lock for
   the walk's whole duration, or concurrent boots would double-walk the same gap days.
-- **A pass that `UPDATE`s a table after that table's post-rebuild/post-sync `VACUUM` must
-  re-`VACUUM` it** (Postgres only, through `catalog/mod.rs`'s `maintain_*` passes: logged, a
-  failure a `warn`, never failing the tick). Index-only scans are only heap-free while the
-  visibility map is fresh, an `UPDATE` clears it on every page it touches, and default
-  autovacuum won't notice a churn under 20% of the table — so the map stays stale until the
-  next rebuild. Measured (`docs/tradeoffs.md` §"Release calendar cold reads"): the exclusivity
-  stamp re-writing 69k `sealed_contents` rows right after `maintain_sealed_tables` left 2,453
-  of 20,734 pages not-all-visible and the calendar's lookup at 816 cold page reads instead of
-  23. Today's instances: `maintain_sealed_contents` after a stamp that changed rows
+- **A pass that `UPDATE`s a table whose reads rely on index-only scans, after that table's
+  post-rebuild/post-sync `VACUUM`, must re-`VACUUM` it** (Postgres only, through
+  `catalog/mod.rs`'s `maintain_*` passes: logged, a failure a `warn`, never failing the tick).
+  Index-only scans are only heap-free while the visibility map is fresh, an `UPDATE` clears it
+  on every page it touches, and default autovacuum won't notice a churn under 20% of the
+  table — so the map stays stale until the next rebuild. Measured (`docs/tradeoffs.md`
+  §"Release calendar cold reads"): the exclusivity stamp re-writing 69k `sealed_contents` rows
+  right after `maintain_sealed_tables` took the table from 20,734 all-visible pages to 2,453
+  and left the calendar's lookup at 816 cold page reads instead of 23. Today's instances:
+  `maintain_sealed_contents` after a stamp that changed rows
   (`tasks::refresh_sealed_exclusives`, both tick and boot), and `maintain_cards` at the end
   of `refresh_all`, **after the tick's last `cards` writer** (the Scryfall upsert, the
   foil-price enrichment, the foil fold) — a new pass that writes `cards` inside the tick goes
-  before it, or moves it.
+  before it, or moves it. The accepted exception is `precon_decks`: `refresh_precon_values`
+  rewrites `price_cents` right after `maintain_sealed_tables` and nothing re-vacuums it — the
+  table is ~48 pages and read through the heap, so there is no index-only scan to protect.
 - `SEED_DUMMY_DATA` is upsert-only — point it at a fresh/dedicated DB.
 - Dep pins: `jsonwebtoken` keeps `default-features = false` with exactly one crypto
   provider (`aws_lc_rs`, shared with rustls); enabling no provider panics and enabling

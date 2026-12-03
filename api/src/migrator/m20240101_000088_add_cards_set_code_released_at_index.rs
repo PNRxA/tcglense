@@ -143,7 +143,8 @@ mod tests {
         assert!(
             details
                 .iter()
-                .any(|d| d.contains(&format!("USING COVERING INDEX {INDEX} "))),
+                .any(|d| d.contains(&format!("USING COVERING INDEX {INDEX} "))
+                    && d.contains("released_at<")),
             "unexpected plan: {details:?}"
         );
     }

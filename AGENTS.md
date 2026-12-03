@@ -220,7 +220,7 @@ area**; rationale: `docs/tradeoffs.md`; wire shapes: `docs/api-contracts.md`.
 - SLD drop titles are a runtime overlay: the mirror origin scrapes, everyone else imports; persisted and reseeded at boot; `sld` is primary, secondary sets carry forward; the derivation gate hashes `sld` only.
 - Every Scryfall bulk field is optional: read through `BulkData::file_url`/`transfer_size` and `client::json_lines`; one `BulkCatalog` fetch per tick; a failed fetch writes no `ingest_state` error.
 - The card-sync tick self-heals — keep all four legs (anchored schedule, deadline, snapshots before **and** after, keepalive lock); `record_completed` only when every pass succeeded; the TCGCSV backfill is gap-aware.
-- A pass that `UPDATE`s a table after its post-rebuild/post-sync `VACUUM` re-`VACUUM`s it (index-only scans need the visibility map; autovacuum misses a sub-20% churn) — `maintain_cards` stays after the tick's last `cards` writer.
+- A pass that `UPDATE`s an index-only-scanned table after its post-rebuild/post-sync `VACUUM` re-`VACUUM`s it (the visibility map; autovacuum misses a sub-20% churn; tiny heap-read `precon_decks` is the exception) — `maintain_cards` stays after the tick's last `cards` writer.
 - `SEED_DUMMY_DATA` is upsert-only; `jsonwebtoken` keeps exactly one crypto provider; `reqwest` has no overall timeout.
 
 ## Conventions

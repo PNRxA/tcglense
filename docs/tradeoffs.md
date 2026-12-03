@@ -456,8 +456,10 @@ and write.
   public endpoint — plus it makes price-only updates non-HOT across every `cards` index); a
   normalized `card_keywords` mapping table (no gain over the trgm index for the count, and nothing
   for the page half, which must still materialise every match for the top-N sort); and any
-  `VACUUM`/`fillfactor` treatment of `cards` (bloat measured at ~1.3–1.8×, default autovacuum is
-  not disabled, not the lever). The sibling `array_member` leaves (`finishes`, `promo_types`,
+  `VACUUM`/`fillfactor` treatment of `cards` *as a search lever* (bloat measured at ~1.3–1.8×,
+  default autovacuum is not disabled, not the lever — `cards` has since gained a once-per-tick
+  `maintain_cards` pass for index-only-scan visibility, §"Release calendar cold reads", which
+  does not change this finding). The sibling `array_member` leaves (`finishes`, `promo_types`,
   `frame_effects`) scan identically and are deliberately unindexed — no surface issues one alone.
 
 ## Transactional email (Resend / Cloudflare)
@@ -1383,8 +1385,9 @@ and write.
     so SQLite gets the identical index (and picks it — the migration's planner canary).
   - **`sealed_contents` is re-`VACUUM`ed after the exclusivity stamp** (`maintain_sealed_contents`,
     only when the stamp changed rows). The post-rebuild vacuum sets the visibility map, then the
-    same tick's stamp `UPDATE`s 69,443 scattered rows and clears it on 2,453 of 20,734 pages; the
-    calendar's index-only lookup paid a heap fetch per row (816 → 23 after the re-vacuum).
+    same tick's stamp `UPDATE`s 69,443 scattered rows and leaves 2,453 of 20,734 pages
+    all-visible; the calendar's index-only lookup paid a heap fetch per row (816 → 23 after the
+    re-vacuum).
   - **`cards` is `VACUUM`ed once per tick** (`maintain_cards`, end of `refresh_all`). A simulated
     10% churn left 12,829 of 25,529 pages all-visible and took `sets_with_subtypes`' existing
     index-only scan from 25 to 6,935 page reads.
