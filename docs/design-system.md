@@ -120,6 +120,12 @@ when changing values:
   (vitest never computes CSS).
 - Dark mode is `.dark` on `<html>` (`@custom-variant dark` in main.css) — changing the
   mechanism touches all of the above plus `theme.spec.ts`.
+- The social card `web/public/og-image.png` is a committed render of
+  `web/scripts/gen-og-image.mjs`, which writes the dark-theme `--background` /
+  `--foreground` and the default accent's `--primary` (both themes) and dark
+  `--primary-foreground` as literal `oklch()` values, draws the `favicon.svg` mark, and
+  embeds the Bricolage Grotesque + Inter fonts — a change to any of those (or to the
+  wordmark or tagline) re-runs the script and commits the new PNG.
 
 ## Recurring recipes (today's canon, for consistency — not yet components)
 

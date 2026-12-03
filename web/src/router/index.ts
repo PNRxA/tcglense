@@ -561,8 +561,10 @@ const router = createRouter({
     if (to.path === from.path) return false
     // A hash on a NEW page names an element on it — the release calendar's "get a heads-up"
     // button lands on the alert settings' release section — so scroll there, not to the top.
-    // vue-router resolves the lazy view before scrolling, and the target is static markup
-    // (not gated on a query), so the element exists by then.
+    // vue-router resolves the lazy view before scrolling, and the target is normally static
+    // markup (not gated on a query), so the element exists by then. The one exception is the
+    // profile's Connected apps card (`#connected-apps`), which renders only once its query
+    // answers — ConnectedAppsManager scrolls itself into view when it appears.
     if (to.hash) return { el: to.hash, top: 16 }
     return { top: 0 }
   },
