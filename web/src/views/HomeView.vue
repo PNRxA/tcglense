@@ -48,6 +48,7 @@ import { buttonVariants } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useGamesQuery } from '@/composables/useCatalog'
 import { useMcpEnabled } from '@/composables/usePublicConfig'
+import { CONNECTED_APPS_PATH } from '@/lib/oauthConsent'
 import { usePageMeta } from '@/lib/seo'
 import { useAuthStore } from '@/stores/auth'
 
@@ -559,20 +560,20 @@ const rowLinkClass =
             'Connect TCGLense to Claude, ChatGPT, or another MCP (Model Context Protocol) ' +
             'client, then just ask: find cards and their printings, check how many copies you ' +
             'have in your collection or on your wish list, and add or remove copies. You approve ' +
-            'the connection on TCGLense itself, and the assistant shows you the exact cards ' +
-            'and waits for your yes before every change.'
+            'the connection on TCGLense itself, and the assistant is told to show you the ' +
+            'exact cards and wait for your yes before every change.'
           "
           demo-side="right"
         >
           <template v-if="auth.isAuthenticated">
-            <RouterLink to="/profile#connected-apps" :class="rowLinkClass">
+            <RouterLink :to="CONNECTED_APPS_PATH" :class="rowLinkClass">
               Connect an assistant
               <ArrowRight class="size-4" aria-hidden="true" />
             </RouterLink>
           </template>
           <template v-else-if="auth.sessionResolved">
             <RouterLink
-              :to="{ path: '/register', query: { redirect: '/profile#connected-apps' } }"
+              :to="{ path: '/register', query: { redirect: CONNECTED_APPS_PATH } }"
               :class="rowLinkClass"
             >
               Create a free account to connect

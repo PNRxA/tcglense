@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, useTemplateRef, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { Cable, Check, Copy, LoaderCircle, Trash2, TriangleAlert } from '@lucide/vue'
 import {
   Dialog,
@@ -15,7 +16,7 @@ import { useOAuthGrantsQuery, useRevokeOAuthGrantMutation } from '@/composables/
 import { ApiError } from '@/lib/api'
 import { publicConfig } from '@/lib/config'
 import type { OAuthGrantInfo } from '@/lib/api/generated'
-import { grantAccessLabel, resourceKindLabel } from '@/lib/oauthConsent'
+import { CONNECTED_APPS_ID, grantAccessLabel, resourceKindLabel } from '@/lib/oauthConsent'
 
 // The profile's "Connected apps" card: the OAuth clients the user approved on the consent
 // page — assistants over MCP (Claude, ChatGPT, …) and apps on the REST API (the
@@ -36,6 +37,24 @@ const disabled = computed(
 // Render only once the answer is known, so a disabled site never flashes the card.
 const visible = computed(
   () => grantsQuery.data.value !== undefined || (grantsQuery.isError.value && !disabled.value),
+)
+
+// The `/profile#connected-apps` deep link. The router's hash scroll runs once, right after
+// navigation — while this card is still hidden behind `visible` — so it finds nothing to
+// scroll to. Scroll here instead, the first time the card renders, and only once: a later
+// refetch or re-render never yanks the page back.
+const route = useRoute()
+const cardRef = useTemplateRef<{ $el: HTMLElement }>('card')
+let landed = false
+watch(
+  visible,
+  async (isVisible) => {
+    if (!isVisible || landed || route.hash !== `#${CONNECTED_APPS_ID}`) return
+    landed = true
+    await nextTick()
+    cardRef.value?.$el.scrollIntoView({ block: 'start' })
+  },
+  { immediate: true },
 )
 
 // Off until the config answers: a loading, failed or older (field-less) config never
@@ -119,7 +138,13 @@ function accessChip(scope: string): string {
 </script>
 
 <template>
-  <Card v-if="visible" data-test="connected-apps">
+  <Card
+    v-if="visible"
+    :id="CONNECTED_APPS_ID"
+    ref="card"
+    class="scroll-mt-4"
+    data-test="connected-apps"
+  >
     <CardHeader>
       <CardTitle class="flex items-center gap-2 text-xl">
         <Cable class="size-5" />

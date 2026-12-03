@@ -1,6 +1,7 @@
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import { flushPromises, mount } from '@vue/test-utils'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import { ApiError } from '@/lib/api'
 import type { OAuthGrantInfo, OAuthGrantList, PublicConfig } from '@/lib/api/generated'
 
@@ -59,11 +60,18 @@ function grant(over: Partial<OAuthGrantInfo> = {}): OAuthGrantInfo {
   }
 }
 
-async function mountManager() {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+let queryClient: QueryClient
+
+async function mountManager(path = '/profile') {
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/profile', component: { template: '<div />' } }],
+  })
+  await router.push(path)
   const wrapper = mount(ConnectedAppsManager, {
     global: {
-      plugins: [[VueQueryPlugin, { queryClient }]],
+      plugins: [[VueQueryPlugin, { queryClient }], router],
       stubs: {
         Dialog: DialogRootStub,
         DialogContent: PassThrough,
@@ -82,6 +90,12 @@ beforeEach(() => {
   mocks.list.mockReset()
   mocks.revoke.mockReset()
   mocks.publicConfig.mockReset().mockResolvedValue(config(true))
+  // jsdom has no layout, so no scrollIntoView: stub it to observe the deep-link landing.
+  Element.prototype.scrollIntoView = vi.fn<Element['scrollIntoView']>()
+})
+
+afterEach(() => {
+  delete (Element.prototype as Partial<Element>).scrollIntoView
 })
 
 describe('ConnectedAppsManager', () => {
@@ -210,5 +224,47 @@ describe('ConnectedAppsManager', () => {
     const revoke = wrapper.findAll('button').find((b) => b.text() === 'Revoke')
     await revoke?.trigger('click')
     expect(wrapper.find('.dialog bdi').text()).toBe('Evil\u202Eppa')
+  })
+
+  describe('the /profile#connected-apps deep link', () => {
+    function scrolled() {
+      return vi.mocked(Element.prototype.scrollIntoView)
+    }
+
+    it('scrolls the card into view once it renders', async () => {
+      mocks.list.mockResolvedValue({ data: [grant()] })
+      const wrapper = await mountManager('/profile#connected-apps')
+      const card = wrapper.find('[data-test="connected-apps"]')
+      expect(card.attributes('id')).toBe('connected-apps')
+      expect(scrolled()).toHaveBeenCalledTimes(1)
+      expect(scrolled()).toHaveBeenCalledWith({ block: 'start' })
+      expect(scrolled().mock.contexts[0]).toBe(card.element)
+    })
+
+    it('does not scroll without the hash', async () => {
+      mocks.list.mockResolvedValue({ data: [grant()] })
+      const wrapper = await mountManager()
+      expect(wrapper.find('[data-test="connected-apps"]').exists()).toBe(true)
+      expect(scrolled()).not.toHaveBeenCalled()
+    })
+
+    it('does not scroll while hidden (feature off)', async () => {
+      mocks.list.mockRejectedValue(new ApiError('Not Found', 404))
+      await mountManager('/profile#connected-apps')
+      expect(scrolled()).not.toHaveBeenCalled()
+    })
+
+    it('does not scroll again after a refetch', async () => {
+      mocks.list.mockResolvedValue({ data: [grant()] })
+      const wrapper = await mountManager('/profile#connected-apps')
+      expect(scrolled()).toHaveBeenCalledTimes(1)
+
+      mocks.list.mockResolvedValue({ data: [] })
+      await queryClient.invalidateQueries()
+      await flushPromises()
+      expect(mocks.list).toHaveBeenCalledTimes(2)
+      expect(wrapper.text()).toContain('No apps connected yet.')
+      expect(scrolled()).toHaveBeenCalledTimes(1)
+    })
   })
 })

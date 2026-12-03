@@ -347,7 +347,9 @@ describe('HomeView AI-assistant (MCP) row', () => {
     const row = featureRow(wrapper, HEADING)
 
     expect(row.textContent).toContain('MCP (Model Context Protocol)')
-    expect(row.textContent).toContain('waits for your yes before every change')
+    expect(row.textContent).toContain(
+      'the assistant is told to show you the exact cards and wait for your yes before every change',
+    )
     expect(rowLink(row, 'Connect an assistant')?.getAttribute('href')).toBe(
       '/profile#connected-apps',
     )

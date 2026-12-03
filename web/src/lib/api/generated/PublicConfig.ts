@@ -47,9 +47,10 @@ signups_disabled_message: string | null,
 alerts_email_enabled: boolean, 
 /**
  * Whether this deployment serves the remote MCP endpoint at `/api/mcp`
- * (`MCP_ENABLED`). The SPA uses this only to show or hide the MCP server URL and
- * custom-connector instructions on the profile's "Connected apps" card; OAuth can be
- * on (`OAUTH_ENABLED`) with MCP off. The endpoint itself is the source of truth.
+ * (`MCP_ENABLED`). The SPA uses this only for display: to show or hide the homepage's
+ * "AI assistants" row and the MCP server URL + custom-connector instructions on the
+ * profile's "Connected apps" card; OAuth can be on (`OAUTH_ENABLED`) with MCP off. The
+ * endpoint itself is the source of truth.
  */
 mcp_enabled: boolean, 
 /**
