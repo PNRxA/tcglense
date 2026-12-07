@@ -49,6 +49,7 @@ pub(crate) fn test_config() -> Config {
         sync_interval_hours: 24,
         seed_dummy_data: false,
         cdn_mode: false,
+        image_bucket: None,
         web_root: None,
         sync_from_upstream: false,
         dataset_mirror_url: "https://tcglense.example".to_string(),

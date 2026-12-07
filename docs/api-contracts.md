@@ -1034,13 +1034,29 @@ headers, but never persists it — for deployments fronted by a CDN that caches 
 responses, so the origin needs no writable image dir and is only hit on a CDN cache miss
 (leave it off when no CDN sits in front, or every view re-fetches upstream).
 
+With an **object-storage bucket** configured (`IMAGE_BUCKET_*`, any S3-compatible store —
+DigitalOcean Spaces, R2, AWS S3, MinIO) the bucket *is* the store, taking precedence over
+both the disk directory and `CDN_MODE` (`<DATA_DIR>/images` is never touched): the origin
+GETs `<game>/<size>/<key>.<ext>` (the disk layout's relative path) from the bucket, and on
+a `404` downloads from the provider as above, PUTs the bytes with their `Content-Type`,
+then serves them — so each asset is fetched upstream once, ever, surviving redeploys.
+Requests are SigV4-presigned and sent on the same no-redirect client; objects get no ACL
+(the bucket stays private). The store fails open: any other bucket outcome (bad
+credentials, `5xx`, timeout, an empty object) is treated as a miss and a failed PUT still
+serves the download, with a throttled warning (≤ 1/min). Nothing is stored for a failed or
+`4xx` provider fetch, or for an empty body. The wire response is identical in every mode.
+
 Not every id has an image upstream — the TCGplayer product CDN, for one, `403`s the URL
 for a product with no art (its `has_image` flag is only a best-effort hint). When the
 provider says an asset isn't there (a definitive `4xx`), the proxy returns **404** and
 remembers the miss in-process for 6h (the negative cache), so a dead URL isn't re-fetched
 or re-logged on every view; a *transient* upstream failure (`5xx` / rate-limit / network)
 is a **502** and isn't cached, so it retries next request. The SPA falls back to a
-placeholder on any non-2xx either way.
+placeholder on any non-2xx either way. Logging: a definitive `4xx` is logged once per actual
+provider request (never on a negative-cache hit) with the URL, status, `server` / edge
+headers and a short body snippet — at **warn** for a Scryfall host or an unusual status,
+at debug for the TCGplayer CDN's routine `403`/`404`; a **502** logs at warn with the full
+error cause chain, the upstream host/status and reqwest's timeout/connect classification.
 
 ## Sealed products API contract
 

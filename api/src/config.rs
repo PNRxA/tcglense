@@ -127,6 +127,13 @@ pub struct Config {
     /// miss. Leave false when no CDN sits in front, or every view re-fetches
     /// upstream. See [`crate::catalog::images`].
     pub cdn_mode: bool,
+    /// Optional S3-compatible object-storage bucket backing the lazy image cache
+    /// (`IMAGE_BUCKET_*`). `Some` = the bucket is the image store — it takes precedence
+    /// over both the disk directory and [`Self::cdn_mode`], so a deployment on ephemeral
+    /// disk keeps each fetched asset across redeploys. All-or-nothing at boot (see
+    /// [`resolve_image_bucket`]); its credentials are redacted in `Debug`. See
+    /// [`crate::catalog::images::bucket`].
+    pub image_bucket: Option<ImageBucketConfig>,
     /// Optional directory of static web assets (the built SPA) for the API to serve
     /// itself. When set, any request not matched by an `/api/...` route falls back to
     /// this directory, and unknown paths resolve to its `index.html` so client-side
@@ -324,6 +331,8 @@ impl std::fmt::Debug for Config {
             .field("sync_interval_hours", &self.sync_interval_hours)
             .field("seed_dummy_data", &self.seed_dummy_data)
             .field("cdn_mode", &self.cdn_mode)
+            // Its own `Debug` redacts the access key pair.
+            .field("image_bucket", &self.image_bucket)
             .field("web_root", &self.web_root)
             .field("sync_from_upstream", &self.sync_from_upstream)
             .field("dataset_mirror_url", &self.dataset_mirror_url)
@@ -356,6 +365,150 @@ impl std::fmt::Debug for Config {
             .field("release_alerts_enabled", &self.release_alerts_enabled)
             .finish()
     }
+}
+
+/// Connection settings for the optional image bucket (`IMAGE_BUCKET_*`), already
+/// validated by [`resolve_image_bucket`]. `Debug` prints the endpoint, name, region and
+/// URL style but redacts the access key pair.
+#[derive(Clone)]
+pub struct ImageBucketConfig {
+    /// Bare `https` origin of the S3 API (e.g. `https://nyc3.digitaloceanspaces.com`);
+    /// `http` only on a loopback host (a local MinIO).
+    pub endpoint: Url,
+    pub name: String,
+    pub region: String,
+    pub access_key_id: String,
+    pub secret_access_key: String,
+    /// `true` = path-style URLs (`<endpoint>/<bucket>/<key>`, MinIO-style); `false` (the
+    /// default) = virtual-hosted (`<bucket>.<endpoint host>/<key>`, as Spaces/AWS/R2 use).
+    pub path_style: bool,
+}
+
+impl std::fmt::Debug for ImageBucketConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImageBucketConfig")
+            .field("endpoint", &self.endpoint.as_str())
+            .field("name", &self.name)
+            .field("region", &self.region)
+            // Treated like the secret: an access key id is half a credential.
+            .field("access_key_id", &"[redacted]")
+            .field("secret_access_key", &"[redacted]")
+            .field("path_style", &self.path_style)
+            .finish()
+    }
+}
+
+/// The five `IMAGE_BUCKET_*` variables that must be set together (`IMAGE_BUCKET_PATH_STYLE`
+/// is an optional modifier).
+const IMAGE_BUCKET_REQUIRED_VARS: [&str; 5] = [
+    "IMAGE_BUCKET_ENDPOINT",
+    "IMAGE_BUCKET_NAME",
+    "IMAGE_BUCKET_REGION",
+    "IMAGE_BUCKET_ACCESS_KEY_ID",
+    "IMAGE_BUCKET_SECRET_ACCESS_KEY",
+];
+
+/// Resolve the optional image bucket from the (already-read) env values, in
+/// [`IMAGE_BUCKET_REQUIRED_VARS`] order. None set = `Ok(None)` (feature off); all set and
+/// valid = `Ok(Some)`. Some-but-not-all is an error naming what's missing (a half-configured
+/// store can't sign a request, and silently running without it would quietly put the
+/// provider back on every CDN miss). Kept pure (no env access, no panic) so the boot-closed
+/// check is unit-testable; [`Config::from_env`] turns `Err` into a startup panic. Values
+/// are trimmed (a pasted trailing newline would otherwise break signing); none is ever
+/// echoed in an error.
+fn resolve_image_bucket(
+    values: [Option<&str>; 5],
+    path_style: bool,
+) -> Result<Option<ImageBucketConfig>, String> {
+    let values = values.map(|v| v.map(str::trim).filter(|v| !v.is_empty()));
+    let missing: Vec<&str> = IMAGE_BUCKET_REQUIRED_VARS
+        .iter()
+        .zip(&values)
+        .filter(|(_, value)| value.is_none())
+        .map(|(name, _)| *name)
+        .collect();
+    if missing.len() == IMAGE_BUCKET_REQUIRED_VARS.len() {
+        return Ok(None);
+    }
+    let [
+        Some(endpoint),
+        Some(name),
+        Some(region),
+        Some(access_key_id),
+        Some(secret),
+    ] = values
+    else {
+        return Err(format!(
+            "The image bucket is partially configured: {} must also be set. Set all of {} \
+             together to use an object-storage image store, or unset all of them.",
+            missing.join(", "),
+            IMAGE_BUCKET_REQUIRED_VARS.join(", ")
+        ));
+    };
+    let endpoint = validate_image_bucket_endpoint(endpoint)?;
+    if !path_style && matches!(endpoint.host(), Some(Host::Ipv4(_) | Host::Ipv6(_))) {
+        return Err(
+            "IMAGE_BUCKET_ENDPOINT is an IP address, which can't carry a virtual-hosted bucket \
+             name; set IMAGE_BUCKET_PATH_STYLE=true."
+                .to_string(),
+        );
+    }
+    let name_ok = (3..=63).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-')
+        && name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && name.ends_with(|c: char| c.is_ascii_alphanumeric());
+    if !name_ok {
+        return Err(
+            "IMAGE_BUCKET_NAME must be a valid bucket name: 3-63 characters of lowercase \
+             letters, digits, '.' and '-', starting and ending with a letter or digit."
+                .to_string(),
+        );
+    }
+    Ok(Some(ImageBucketConfig {
+        endpoint,
+        name: name.to_string(),
+        region: region.to_string(),
+        access_key_id: access_key_id.to_string(),
+        secret_access_key: secret.to_string(),
+        path_style,
+    }))
+}
+
+/// The bucket endpoint must be a bare origin: `https`, or `http` only on a loopback host
+/// (a local MinIO) — the request carries a signature and the image bytes, so it must not
+/// cross a network in the clear. No credentials, path, query or fragment (the bucket name
+/// and object key are appended to it).
+fn validate_image_bucket_endpoint(raw: &str) -> Result<Url, String> {
+    let url =
+        Url::parse(raw).map_err(|_| "IMAGE_BUCKET_ENDPOINT must be an absolute URL".to_string())?;
+    let loopback = match url.host() {
+        Some(Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+        Some(Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    };
+    if url.host().is_none() || !(url.scheme() == "https" || (url.scheme() == "http" && loopback)) {
+        return Err(
+            "IMAGE_BUCKET_ENDPOINT must use https (http is allowed only for a loopback host, \
+             e.g. a local MinIO)"
+                .to_string(),
+        );
+    }
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !matches!(url.path(), "" | "/")
+    {
+        return Err(
+            "IMAGE_BUCKET_ENDPOINT must be a bare origin with no credentials, path, query, or \
+             fragment (e.g. https://nyc3.digitaloceanspaces.com)"
+                .to_string(),
+        );
+    }
+    Ok(url)
 }
 
 /// Clearly-labelled, publicly-known insecure secret for local development only.
@@ -799,6 +952,17 @@ impl Config {
         // Skip on-disk image caching when a CDN fronts the origin (see the field docs).
         let cdn_mode = env_bool("CDN_MODE", false);
 
+        // Optional object-storage image store; all-or-nothing, validated at boot so a bad
+        // value never surfaces on a request path (see the field docs).
+        let image_bucket = resolve_image_bucket(
+            IMAGE_BUCKET_REQUIRED_VARS
+                .map(env_trimmed)
+                .each_ref()
+                .map(Option::as_deref),
+            env_bool("IMAGE_BUCKET_PATH_STYLE", false),
+        )
+        .unwrap_or_else(|message| panic!("{message}"));
+
         // Optional static-SPA directory the API serves itself (the single-process
         // combined image); unset = the API serves only /api (see the field docs).
         let web_root = env_trimmed("WEB_ROOT").map(PathBuf::from);
@@ -912,6 +1076,7 @@ impl Config {
             sync_interval_hours,
             seed_dummy_data,
             cdn_mode,
+            image_bucket,
             web_root,
             sync_from_upstream,
             dataset_mirror_url,
@@ -1061,6 +1226,113 @@ mod tests {
         assert!(rendered.contains("[redacted]"));
         assert!(!rendered.contains("super-secret-signing-key-value"));
         assert!(!rendered.contains("database-password"));
+    }
+
+    // ----- Image bucket (all-or-nothing, boot-closed) -----
+
+    const FULL_BUCKET: [Option<&str>; 5] = [
+        Some("https://nyc3.digitaloceanspaces.com"),
+        Some("tcglense-images"),
+        Some("nyc3"),
+        Some("FAKE-ACCESS-KEY-ID"),
+        Some("fake-secret-access-key"),
+    ];
+
+    #[test]
+    fn image_bucket_is_off_when_nothing_is_set() {
+        assert!(resolve_image_bucket([None; 5], false).unwrap().is_none());
+        // Blank values count as unset; the path-style modifier alone turns nothing on.
+        assert!(
+            resolve_image_bucket([Some("  "); 5], true)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn image_bucket_is_on_when_fully_configured() {
+        let bucket = resolve_image_bucket(FULL_BUCKET, false)
+            .unwrap()
+            .expect("configured");
+        assert_eq!(
+            bucket.endpoint.as_str(),
+            "https://nyc3.digitaloceanspaces.com/"
+        );
+        assert_eq!(bucket.name, "tcglense-images");
+        assert_eq!(bucket.region, "nyc3");
+        assert!(!bucket.path_style);
+    }
+
+    #[test]
+    fn a_partial_image_bucket_fails_naming_what_is_missing() {
+        let mut partial = FULL_BUCKET;
+        partial[3] = None;
+        partial[4] = None;
+        let err = resolve_image_bucket(partial, false).unwrap_err();
+        assert!(err.contains("IMAGE_BUCKET_ACCESS_KEY_ID, IMAGE_BUCKET_SECRET_ACCESS_KEY"));
+        assert!(!err.contains("tcglense-images"), "values are never echoed");
+
+        // Just the secrets (the dashboard set before the spec) is partial too.
+        let err =
+            resolve_image_bucket([None, None, None, Some("k"), Some("s")], false).unwrap_err();
+        assert!(err.contains(
+            "IMAGE_BUCKET_ENDPOINT, IMAGE_BUCKET_NAME, IMAGE_BUCKET_REGION must also be set"
+        ));
+    }
+
+    #[test]
+    fn image_bucket_endpoint_must_be_https_or_loopback_http_and_bare() {
+        let with_endpoint = |endpoint: &str, path_style: bool| {
+            let mut values = FULL_BUCKET;
+            values[0] = Some(endpoint);
+            resolve_image_bucket(values, path_style)
+        };
+        assert!(with_endpoint("http://nyc3.digitaloceanspaces.com", false).is_err());
+        assert!(with_endpoint("http://10.0.0.5:9000", true).is_err());
+        assert!(with_endpoint("ftp://nyc3.digitaloceanspaces.com", false).is_err());
+        assert!(with_endpoint("nyc3.digitaloceanspaces.com", false).is_err());
+        assert!(
+            with_endpoint("https://nyc3.digitaloceanspaces.com/tcglense-images", false).is_err()
+        );
+        assert!(with_endpoint("https://nyc3.digitaloceanspaces.com/?x=1", false).is_err());
+        assert!(with_endpoint("https://user:pw@nyc3.digitaloceanspaces.com", false).is_err());
+        // A local MinIO over plain http is fine on loopback (path-style for an IP host).
+        assert!(with_endpoint("http://localhost:9000", false).is_ok());
+        assert!(with_endpoint("http://127.0.0.1:9000", true).is_ok());
+        assert!(
+            with_endpoint("http://127.0.0.1:9000", false).is_err(),
+            "an IP host can't carry a virtual-hosted bucket name"
+        );
+        // A trailing slash is still a bare origin; surrounding whitespace is trimmed.
+        assert!(with_endpoint(" https://nyc3.digitaloceanspaces.com/ ", false).is_ok());
+    }
+
+    #[test]
+    fn image_bucket_name_must_be_a_valid_bucket_name() {
+        for bad in [
+            "ab",
+            "Tcglense",
+            "tcglense_images",
+            "-tcglense",
+            "tcglense.",
+        ] {
+            let mut values = FULL_BUCKET;
+            values[1] = Some(bad);
+            assert!(resolve_image_bucket(values, false).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn debug_redacts_the_image_bucket_keys() {
+        let config = Config {
+            image_bucket: resolve_image_bucket(FULL_BUCKET, false).unwrap(),
+            ..crate::test_support::test_config()
+        };
+        let rendered = format!("{config:?}");
+        assert!(rendered.contains("tcglense-images"));
+        assert!(rendered.contains("nyc3.digitaloceanspaces.com"));
+        assert!(!rendered.contains("FAKE-ACCESS-KEY-ID"));
+        assert!(!rendered.contains("fake-secret-access-key"));
     }
 
     // ----- JWT secret policy (boot-closed) -----

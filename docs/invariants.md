@@ -1446,6 +1446,18 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   image path** — the one sanctioned exception is the opt-in fingerprint build
   (`FINGERPRINT_BUILD_ENABLED`, default off); read `docs/tradeoffs.md` §Visual card
   scanner before touching it.
+- **The optional image bucket (`IMAGE_BUCKET_*`) is the same lazy cache, durable.** When
+  configured it is the store (over disk and `CDN_MODE`; `base_dir` untouched), keyed exactly
+  like the disk layout (`<game>/<size>/<key>.<ext>`, the negative-cache identity). An object
+  is written **only** by the cache-or-fetch core after a live view missed and the provider
+  answered 2xx with a non-empty body — **`ImageCache::fetch_bytes` (the fingerprint build)
+  never reads or writes it**; writing there would be the forbidden bulk image path. The
+  store **fails open**: any bucket outcome but `200`/`404` is a miss that falls through to
+  the provider (still under the `fetch_limit` permit and `fetch_tracked`), a failed PUT
+  still serves, and those warnings stay throttled. Config is all-or-nothing at boot
+  (`config::resolve_image_bucket`), keys redacted in `Debug`, and a presigned bucket URL is
+  never logged (only bucket + key). Seams: `catalog/images/bucket.rs`,
+  `ImageCache::get_via_bucket`. Rationale: `docs/tradeoffs.md` §Images & assets.
 - **Secret Lair drop titles are a runtime overlay, not just a static file.** They aren't in
   the bulk card API, so `scryfall::drops` is a swappable `RwLock<Arc<Tables>>` **seeded** by the
   committed `scryfall/sld_drops.json` (still the offline fallback; `gen-sld-drops.mjs` regenerates

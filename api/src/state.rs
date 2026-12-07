@@ -7,7 +7,7 @@ use crate::analytics_cache::AnalyticsCache;
 use crate::auth::password::hash_password;
 use crate::captcha::Captcha;
 use crate::catalog::fingerprints::FingerprintIndex;
-use crate::catalog::images::ImageCache;
+use crate::catalog::images::{ImageBucket, ImageCache};
 use crate::collection_import::ProviderSettings;
 use crate::collection_import::jobs::ImportQueue;
 use crate::config::Config;
@@ -34,7 +34,8 @@ pub struct AppState {
     /// Computed once at startup so the request path can never degrade to a
     /// fast no-op if hashing were to fail.
     pub dummy_password_hash: Arc<str>,
-    /// Lazy on-disk cache + downloader for card images.
+    /// Lazy cache + downloader for card images (disk, object-storage bucket, or
+    /// pass-through in CDN mode).
     pub images: Arc<ImageCache>,
     /// Shared outbound HTTP client for request-path provider calls (e.g. importing a
     /// collection from Archidekt). Follows redirects and carries the app User-Agent;
@@ -108,8 +109,9 @@ impl AppState {
     /// them (the image proxy). `redis` is the optional shared Redis connection
     /// backing the rate limiters (`Some` only when `REDIS_URL` is set and Redis was
     /// reachable at boot; `None` = in-memory / per-process). Returns `Err` only if
-    /// hashing the timing-equalizer constant fails, so callers `.expect` it at
-    /// startup rather than degrade the timing defense to a fast no-op.
+    /// hashing the timing-equalizer constant fails (or the image bucket's URL can't be
+    /// built), so callers `.expect` it at startup rather than degrade the timing defense
+    /// to a fast no-op.
     pub fn new(
         config: Config,
         db: DatabaseConnection,
@@ -129,11 +131,26 @@ impl AppState {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| AppError::Internal(format!("failed to build notify HTTP client: {e}")))?;
-        let images = Arc::new(ImageCache::new(
-            config.data_dir.join("images"),
-            image_http,
-            config.cdn_mode,
-        ));
+        // A configured object-storage bucket overrides both the disk dir and CDN mode as
+        // the image store (see `catalog::images`). Config already validated it, so an
+        // `Err` here is a boot failure, never a request-path one.
+        let image_bucket = config
+            .image_bucket
+            .as_ref()
+            .map(ImageBucket::new)
+            .transpose()
+            .map_err(AppError::Internal)?;
+        if let Some(bucket) = &config.image_bucket {
+            tracing::info!(
+                bucket = %bucket.name,
+                endpoint = %bucket.endpoint,
+                "image cache stores in an object-storage bucket"
+            );
+        }
+        let images = Arc::new(
+            ImageCache::new(config.data_dir.join("images"), image_http, config.cdn_mode)
+                .with_bucket(image_bucket),
+        );
         // Deployment-level provider settings (e.g. Moxfield's approved User-Agent) are
         // captured into the import queue so background workers don't need the config.
         let imports = Arc::new(ImportQueue::default().with_settings(ProviderSettings {

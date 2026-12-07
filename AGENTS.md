@@ -216,7 +216,7 @@ area**; rationale: `docs/tradeoffs.md`; wire shapes: `docs/api-contracts.md`.
 - A leaf that joins another table needs an index on **both** sides; an expression leaf and its index come from one seam (changing it needs a drop-and-recreate migration); a surface that never shows the count reads `/cards/preview`.
 
 **[Images, Secret Lair drops & ingest](./docs/invariants.md#images-secret-lair-drops-and-catalog-ingest)**
-- Card images cache lazily; never add a bulk image path (the opt-in fingerprint build is the one exception).
+- Card images cache lazily; never add a bulk image path (the opt-in fingerprint build is the one exception); the optional `IMAGE_BUCKET_*` store is the same lazy cache made durable — written only on a live miss, never by the fingerprint build, and every bucket failure fails open to the provider.
 - SLD drop titles are a runtime overlay: the mirror origin scrapes, everyone else imports; persisted and reseeded at boot; `sld` is primary, secondary sets carry forward; the derivation gate hashes `sld` only.
 - Every Scryfall bulk field is optional: read through `BulkData::file_url`/`transfer_size` and `client::json_lines`; one `BulkCatalog` fetch per tick; a failed fetch writes no `ingest_state` error.
 - The card-sync tick self-heals — keep all four legs (anchored schedule, deadline, snapshots before **and** after, keepalive lock); `record_completed` only when every pass succeeded; the TCGCSV backfill is gap-aware.

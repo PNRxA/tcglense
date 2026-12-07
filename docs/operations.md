@@ -422,7 +422,10 @@ must route `/api/mcp` to the API like the rest of `/api/*` and also proxy the
   `PUBLIC_SITE_URL` (`http://localhost:5173`; bare public SPA origin used for the sitemap
   `<loc>`s **and** every emailed link — completion/verify/reset — so set it to the real
   HTTPS origin in prod; credentials, paths, queries, and fragments are rejected),
-  `RUST_LOG` (`info`),
+  `RUST_LOG` (`info`; at `info` the image proxy still warns on an abnormal upstream
+  refusal — a Scryfall `4xx`, once per asset per 6h, with the edge headers and a body
+  snippet — and on every transient failure with its full cause chain; the TCGplayer CDN's
+  routine no-art `403`/`404` is debug-only),
   `DATA_DIR` (`./data`; holds cached card images under
   `images/`), `WEB_ROOT` (unset; when set, the API also serves the built SPA static
   files from this dir with an `index.html` fallback for client-side routes — the
@@ -430,6 +433,18 @@ must route `/api/mcp` to the API like the rest of `/api/*` and also proxy the
   serves only `/api`, so existing deployments are unaffected — see `router.rs`),
   `CDN_MODE` (`false`; when `true` the image/icon proxy skips the
   on-disk cache and only fetch-and-serves — for origins behind a caching CDN),
+  `IMAGE_BUCKET_ENDPOINT` / `IMAGE_BUCKET_NAME` / `IMAGE_BUCKET_REGION` /
+  `IMAGE_BUCKET_ACCESS_KEY_ID` / `IMAGE_BUCKET_SECRET_ACCESS_KEY` (all unset = off; set
+  **all five or none** — a partial set refuses to boot, naming what's missing): an
+  S3-compatible bucket (Spaces, R2, S3, MinIO) as the image cache's durable store,
+  overriding the disk dir **and** `CDN_MODE` — each asset is fetched from the provider
+  once, ever, and survives redeploys. The endpoint is a bare `https` origin (e.g.
+  `https://nyc3.digitaloceanspaces.com`; `http` only on loopback), the name a valid bucket
+  name; both keys are redacted in logs. Give the key read+write (incl. list) on the bucket
+  so a missing object answers `404`, not `403`. Bucket failures fail open to the provider
+  with a warning at most once a minute — see `docs/api-contracts.md` § Image proxy.
+  `IMAGE_BUCKET_PATH_STYLE` (`false` = virtual-hosted `<bucket>.<host>` URLs as
+  Spaces/AWS/R2 use; `true` for MinIO-style `<host>/<bucket>` and any IP endpoint),
   `SCRYFALL_USER_AGENT` (descriptive UA Scryfall requires),
   `TCGCSV_USER_AGENT` (descriptive UA sent on **every** TCGCSV request — the daily
   sealed-product sweep and the historic price backfill; TCGCSV blocks generic

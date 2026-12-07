@@ -2022,6 +2022,26 @@ interesting decisions are the ones *not* taken:
   once per asset rather than hotlinked on every view. `CDN_MODE=true` (fetch-and-serve
   only, no persistence) only makes sense behind a caching CDN — without one every view
   re-fetches upstream, so it's off by default.
+- **Object-storage image store (`IMAGE_BUCKET_*`):** on ephemeral disk (App Platform) the
+  only option used to be `CDN_MODE`, so every CDN cache miss — a cold edge, an evicted
+  object, a new PoP — re-fetched from Scryfall, which asks apps to keep their own copy
+  rather than re-download (its Oct 2026 policy), and an upstream outage then broke every
+  not-yet-edge-cached image. A configured S3-compatible bucket is a durable backing store
+  for the *same lazy cache*: an object is written only after a live view missed it and the
+  provider answered 2xx, so it is one provider fetch per asset ever, not a bulk mirror (the
+  fingerprint build's `fetch_bytes` neither reads nor writes it). The bucket wins over disk
+  and `CDN_MODE` so the App Platform spec can keep `CDN_MODE=true` (the CDN stays the first
+  line; the bucket is what the origin falls back to instead of Scryfall). Object keys carry
+  no image version — same as the disk cache — so a re-scanned image is not refreshed; that
+  existing trade-off is now durable across redeploys (clearing a prefix is the manual
+  fix). The store is an optimisation, never a point of failure: every non-`200`/`404`
+  bucket answer is a miss that falls through to the provider, a failed PUT still serves,
+  and both log at warn throttled to one line a minute (a bad key must not log per view —
+  the #214 lesson below). Two simultaneous misses may both download and PUT the same
+  object; that's idempotent, and cheaper than a second bucket round-trip on every miss.
+  Signing is `rusty-s3` (sans-IO presigned URLs on the existing `image_http` client), so no
+  second HTTP stack or crypto provider; credentials are boot-validated all-or-nothing and
+  redacted in `Config`'s `Debug`, and a presigned URL is never logged.
 - **Negative cache (issue #214):** a positive cache-miss persists to disk, but a
   *failure* has nowhere to live — so a URL the provider `403`s (the TCGplayer product CDN
   does this for products with no art; `has_image` is derived from the provider metadata
@@ -2034,6 +2054,12 @@ interesting decisions are the ones *not* taken:
   deliberately not per-deployment-tunable (a constant, not an env var) and not persisted
   (a restart re-probes each dead URL once, which is cheap). The TTL is a compromise: too
   long strands an image the provider adds later, too short brings the log spam back.
+  Log levels follow the same rule: the diagnostic line for a definitive `4xx` (URL, status,
+  edge headers, a ≤ 200-char body snippet) is emitted only when the provider was actually
+  asked, so at most once per asset per window — at **warn** for a Scryfall host (the
+  catalog says that art exists, so a refusal is abnormal; during an upstream outage the
+  snippet is what names the cause) or an unusual status, at debug for the TCGplayer CDN's
+  routine `403`/`404`. A negative-cache hit never re-logs above debug.
 - **Mana symbols (`mana-font`):** card `{…}` symbols render via the bundled `mana-font`
   icon font (`ManaSymbols.vue` + `lib/mana.ts`), so they work offline and aren't
   hotlinked from Scryfall. Two trade-offs: (1) the package's shipped `@font-face` lists
