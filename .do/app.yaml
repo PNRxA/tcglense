@@ -6,7 +6,9 @@
 # exactly ONE instance — see the warnings below.
 #
 # Because App Platform container disk is EPHEMERAL, the app runs in CDN_MODE (no local
-# image cache); a fronting CDN (Cloudflare) holds the card images instead.
+# image cache); a fronting CDN (Cloudflare) holds the card images instead. Optionally a
+# Spaces bucket (IMAGE_BUCKET_*, below) gives the origin a durable image store so a CDN
+# miss is answered from the bucket instead of re-fetching from Scryfall.
 #
 # Full guide: docs/deploy-app-platform.md.
 #
@@ -92,6 +94,39 @@ services:
       - key: CDN_MODE
         scope: RUN_TIME
         value: "true"
+      # ── Durable image store (DigitalOcean Spaces) — OPTIONAL, COMMENTED OUT ON PURPOSE ──
+      # With all five IMAGE_BUCKET_* set, the origin keeps every image it fetches in this
+      # private Space (lazily, on first view), so a CDN miss is served from the bucket and
+      # Scryfall is asked once per asset, ever. Keep CDN_MODE=true and the Cloudflare cache
+      # rules: the CDN stays the first line; the bucket overrides CDN_MODE as the store.
+      #
+      # The five are ALL-OR-NOTHING: a partial set refuses to boot. So this block stays
+      # commented out until the two Spaces keys exist — uncommenting the plain values while
+      # the secrets are unset would crash-loop the app. To turn it on, either
+      #   (a) dashboard: App → Settings → web → Environment Variables, add all five in ONE
+      #       save (the two keys as Encrypt), or
+      #   (b) uncomment this block, `doctl apps update <APP_ID> --spec .do/app.yaml`, then set
+      #       the two secret values in the dashboard (the app won't boot in between, so (a)
+      #       is the zero-downtime path).
+      # Releases run `doctl apps create-deployment` (this spec is not re-applied), so values
+      # set in the dashboard survive them. Guide: docs/deploy-app-platform.md § Image bucket.
+      # - key: IMAGE_BUCKET_ENDPOINT
+      #   scope: RUN_TIME
+      #   value: https://nyc3.digitaloceanspaces.com
+      # - key: IMAGE_BUCKET_NAME
+      #   scope: RUN_TIME
+      #   value: tcglense-images
+      # - key: IMAGE_BUCKET_REGION
+      #   scope: RUN_TIME
+      #   value: nyc3
+      # # Spaces access key (Spaces Object Storage → Access Keys), scoped read/write to the
+      # # bucket above. Secrets: values set in App → Settings, never in this file.
+      # - key: IMAGE_BUCKET_ACCESS_KEY_ID
+      #   scope: RUN_TIME
+      #   type: SECRET
+      # - key: IMAGE_BUCKET_SECRET_ACCESS_KEY
+      #   scope: RUN_TIME
+      #   type: SECRET
       # TLS terminates at the platform/Cloudflare edge, so the app is behind a proxy.
       - key: COOKIE_SECURE
         scope: RUN_TIME
