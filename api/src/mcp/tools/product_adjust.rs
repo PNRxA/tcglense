@@ -81,16 +81,16 @@ pub struct AdjustProductsOutput {
 }
 
 /// One item's outcome. `quantity` / `foil_quantity` are the product's resulting sealed-copy
-/// counts on the list (after this change); both `null` when the item failed (`error`).
+/// counts on the list (after this change); both `null` when the item failed (`error`). Like
+/// the card tools' items there is no "changed" flag — the core's `wrote` is true for a
+/// matching UPDATE that moved no count (removing regular copies from a foil-only row) — so
+/// the resulting counts are the contract: an unheld product's removal reads 0/0.
 #[derive(Debug, Serialize)]
 pub struct AdjustProductResult {
     pub product_id: String,
     pub product: Option<ProductSummary>,
     pub quantity: Option<i32>,
     pub foil_quantity: Option<i32>,
-    /// Whether the list was written — false for a removal of a product the list does not
-    /// hold, and for a failed item.
-    pub changed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -205,7 +205,6 @@ pub async fn run(
                 product: None,
                 quantity: None,
                 foil_quantity: None,
-                changed: false,
                 error: Some(format!(
                     "unknown product_id '{product_id}'; use an id returned by search_products"
                 )),
@@ -229,7 +228,6 @@ pub async fn run(
                 product: Some(summary),
                 quantity: Some(outcome.counts.quantity),
                 foil_quantity: Some(outcome.counts.foil_quantity),
-                changed: outcome.wrote,
                 error: None,
             }),
             Err(error) => items.push(AdjustProductResult {
@@ -237,7 +235,6 @@ pub async fn run(
                 product: Some(summary),
                 quantity: None,
                 foil_quantity: None,
-                changed: false,
                 error: Some(app_error_message(&error)),
             }),
         }

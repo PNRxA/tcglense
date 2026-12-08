@@ -461,6 +461,191 @@ async fn reorder_deck_sections_takes_exactly_the_decks_sections() {
     assert_eq!(after["sections"], before["sections"]);
 }
 
+/// Create a section over REST (which only refuses an *exact* duplicate): the response.
+async fn rest_create_section(app: &TestApp, session: &str, deck_id: i64, body: Value) -> Value {
+    let (status, _, created) = send(
+        app,
+        json_with_bearer(
+            "POST",
+            &format!("/api/decks/mtg/{deck_id}/sections"),
+            session,
+            body,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created:?}");
+    created
+}
+
+#[tokio::test]
+async fn names_differing_only_in_case_are_refused_over_mcp_and_never_guessed() {
+    let app = mcp_app().await;
+    let (session, key) = deck_user(&app, "mcp-section-case@example.com").await;
+    let deck_id = new_deck(
+        &app,
+        &key,
+        json!({ "name": "Cases", "cards": [{ "card_id": WHITE_SENTINEL, "quantity": 2 }] }),
+    )
+    .await;
+
+    // MCP never makes a pair only case tells apart: not on create, not on a rename.
+    for (tool, arguments) in [
+        ("create_deck_section", json!({ "name": "LANDS" })),
+        ("create_deck_section", json!({ "name": " ramp " })),
+        (
+            "update_deck_section",
+            json!({ "section": "Ramp", "new_name": "lands" }),
+        ),
+    ] {
+        let error = tool_error(&change(&app, &key, tool, deck_id, arguments.clone()).await);
+        assert!(error.contains("already exists"), "{arguments}: {error}");
+        assert!(error.contains("ignoring case"), "{arguments}: {error}");
+    }
+    // A section may still change its own name's case.
+    let recased = structured(
+        &change(
+            &app,
+            &key,
+            "update_deck_section",
+            deck_id,
+            json!({ "section": "Ramp", "new_name": "RAMP" }),
+        )
+        .await,
+    );
+    assert_eq!(recased["section"]["name"], "RAMP");
+
+    // REST's uniqueness is exact, so the pair can exist.
+    rest_create_section(&app, &session, deck_id, json!({ "name": "lands" })).await;
+    let before = rest_names(&app, &session, deck_id).await;
+    assert!(before.contains(&"Lands".to_string()) && before.contains(&"lands".to_string()));
+
+    // A name matching both only ignoring case is refused by every by-name tool, naming the
+    // candidates — never resolved to the first of them.
+    for (tool, arguments) in [
+        (
+            "update_deck_section",
+            json!({ "section": "LANDS", "position": 3 }),
+        ),
+        ("delete_deck_section", json!({ "section": "LANDS" })),
+        ("get_deck", json!({ "section": "LANDS" })),
+    ] {
+        let error = tool_error(&change(&app, &key, tool, deck_id, arguments.clone()).await);
+        assert!(error.contains("'LANDS' is ambiguous"), "{tool}: {error}");
+        assert!(
+            error.contains("'Lands'") && error.contains("'lands'"),
+            "{tool}: {error}"
+        );
+        assert!(error.contains("exact name"), "{tool}: {error}");
+    }
+    let mut order = before.clone();
+    let at = order.iter().position(|n| n == "lands").unwrap();
+    order[at] = "LANDS".to_string();
+    let error = tool_error(
+        &change(
+            &app,
+            &key,
+            "reorder_deck_sections",
+            deck_id,
+            json!({ "sections": order }),
+        )
+        .await,
+    );
+    assert!(error.contains("ambiguous"), "{error}");
+    // The card tools report it on the item, and create no third variant.
+    for (tool, item) in [
+        (
+            "add_deck_cards",
+            json!({ "card_id": WHITE_SENTINEL, "section": "LANDS" }),
+        ),
+        (
+            "remove_deck_cards",
+            json!({ "card_id": WHITE_SENTINEL, "section": "LANDS" }),
+        ),
+        (
+            "move_deck_cards",
+            json!({ "card_id": WHITE_SENTINEL, "to_section": "LANDS" }),
+        ),
+    ] {
+        let answer =
+            structured(&change(&app, &key, tool, deck_id, json!({ "items": [item] })).await);
+        assert_eq!(answer["created_sections"], json!([]), "{tool}");
+        let error = answer["items"][0]["error"].as_str().unwrap_or_default();
+        assert!(error.contains("'LANDS' is ambiguous"), "{tool}: {answer}");
+    }
+    assert_eq!(rest_names(&app, &session, deck_id).await, before);
+    assert_eq!(
+        rest_counts(&app, &session, deck_id, WHITE_SENTINEL, "Creatures").await,
+        Some((2, 0))
+    );
+
+    // The exact name still resolves, to that section only.
+    let deleted = structured(
+        &change(
+            &app,
+            &key,
+            "delete_deck_section",
+            deck_id,
+            json!({ "section": "lands" }),
+        )
+        .await,
+    );
+    assert_eq!(deleted["deleted"]["name"], "lands");
+    let after = rest_names(&app, &session, deck_id).await;
+    assert!(after.contains(&"Lands".to_string()), "{after:?}");
+    assert!(!after.contains(&"lands".to_string()), "{after:?}");
+    // With one left, the case-insensitive name finds it again.
+    let moved = structured(
+        &change(
+            &app,
+            &key,
+            "update_deck_section",
+            deck_id,
+            json!({ "section": "LANDS", "position": 3 }),
+        )
+        .await,
+    );
+    assert_eq!(moved["section"]["name"], "Lands");
+}
+
+#[tokio::test]
+async fn a_section_appended_after_one_at_the_top_position_does_not_overflow() {
+    let app = mcp_app().await;
+    let (session, key) = deck_user(&app, "mcp-section-overflow@example.com").await;
+    let deck_id = new_deck(&app, &key, json!({ "name": "Overflow" })).await;
+    // REST stores any i32 position.
+    let lands = rest_section(&app, &session, deck_id, "Lands").await;
+    let (status, _, body) = send(
+        &app,
+        json_with_bearer(
+            "PUT",
+            &format!("/api/decks/mtg/{deck_id}/sections/{}", lands["id"]),
+            &session,
+            json!({ "position": i32::MAX }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body:?}");
+
+    // Appending after it saturates rather than overflowing (a debug-build panic, or a wrap
+    // to i32::MIN that would list the new section first) — over REST and over MCP alike.
+    let created = rest_create_section(&app, &session, deck_id, json!({ "name": "Tokens" })).await;
+    assert_eq!(created["position"], i32::MAX);
+    let created = structured(
+        &change(
+            &app,
+            &key,
+            "create_deck_section",
+            deck_id,
+            json!({ "name": "Emblems" }),
+        )
+        .await,
+    );
+    assert_eq!(created["section"]["position"], i32::MAX);
+    let names = rest_names(&app, &session, deck_id).await;
+    assert_ne!(names.first().map(String::as_str), Some("Tokens"));
+    assert_ne!(names.first().map(String::as_str), Some("Emblems"));
+}
+
 #[tokio::test]
 async fn another_users_deck_is_not_found_for_every_section_and_printing_tool() {
     let app = mcp_app().await;

@@ -391,9 +391,15 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (the caller's, this game's) before reading anything else; a deck that is not the caller's,
   another game's or unknown is the same `"deck not found"` tool error — never a different
   message, so no tool is an existence oracle.
-- **Sections are addressed by name.** Names are unique per deck; a lookup is exact first,
-  then ASCII-case-insensitive (`tools::deck_sections::find_by_name`, the one rule `get_deck`'s
-  `section` filter reads too), the deck's sections loaded once per call. `add_deck_cards` / `move_deck_cards`
+- **Sections are addressed by name.** Names are unique per deck **exactly** (REST allows
+  "Lands" beside "lands"); a lookup is exact first, then ASCII-case-insensitive only when
+  that finds **one** — several case-insensitive matches and no exact one is the item's or
+  call's "ambiguous" error naming them, never a guess (`tools::deck_sections::find_by_name`,
+  the one rule every by-name tool and `get_deck`'s `section` filter read; an add/move never
+  creates a third variant of an ambiguous name), the deck's sections loaded once per call.
+  `create_deck_section` and `update_deck_section`'s `new_name` refuse a name another of the
+  deck's sections has ignoring case (`DeckSections::check_new_name`), so MCP never makes
+  such a pair. `add_deck_cards` / `move_deck_cards`
   (and `create_deck`'s `cards`) **create** a missing target section through
   `create_section_in` (the REST create's cap, uniqueness and append position), with its
   maybeboard flag seeded by `decks::is_maybeboard_section_name` — the untyped-text rule
@@ -452,7 +458,10 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
 - **The section tools are the REST section cores, by name, and never create a section
   they were not asked to.** Only `create_deck_section` creates one (`create_section_in` — the
   REST create's cap, uniqueness and append position; an omitted `is_maybeboard` is seeded by
-  `is_maybeboard_section_name`, as for an add/move-created section); `update_deck_section`,
+  `is_maybeboard_section_name`, as for an add/move-created section; a given one wins over the
+  name — a section's name never makes it a maybeboard, so `update_deck_section`'s rename
+  changes only the command-zone / sideboard meaning, and its description says to set
+  `is_maybeboard` explicitly when renaming to or from a maybeboard name); `update_deck_section`,
   `delete_deck_section` and `reorder_deck_sections` resolve every name through
   `deck_sections::find_by_name` and an unknown one is the whole call's `isError`, listing the
   deck's sections. `update_deck_section` takes at least one of `new_name`, `is_maybeboard`,
@@ -509,7 +518,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   over `ratelimit::charge_user_class`, § Auth, email, API keys and rate limiting) — after the
   argument-shape checks, before `load_deck` or any other DB work — so a refused call is
   `isError` in one shape (what is limited, the per-minute budget and that the app shares it,
-  that nothing was computed / added, and the whole seconds to wait) and computes or writes
+  that nothing was computed / added, and the whole seconds to wait — the limiter's floored
+  `Retry-After` plus one, so waiting what it says is always enough; REST's header is unchanged) and computes or writes
   nothing, and the budget is the REST routes' own, shared both ways. The figure in that
   refusal and in both descriptions is read off the class's own quota
   (`StricterClass::per_minute`), so neither restates 30 or 10. Like REST, a charged call that then fails (an unknown deck)
@@ -519,7 +529,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   or `precon` (a slug, every board) — both or neither refuses the call. It goes through
   `add_rows_to_collection` → `collection_import::merge_holdings` (§ Decks), so it is
   **additive and not idempotent**: a second call adds every card again, which its
-  description and confirmation sentence say.
+  description and confirmation sentence say. So every read the answer needs (the deck's
+  `DeckRef`, the precon's name) happens **before** the merge — a read failing after it would
+  report an error for cards already added, and a retry would add them twice.
 - **Sealed-product holdings are counted in sealed copies, never cards.**
   `get_product_holdings` / `list_product_holdings` / `add_products` / `remove_products`
   report a product's regular and foil sealed-copy counts; every output carries the static
@@ -527,8 +539,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   cards inside, and adding a product never adds its cards (that is `add_cards` with
   `get_product`'s ids, or `add_deck_to_collection`). The writes are signed deltas through
   `adjust_product_holding` — saturating at zero, both counts zero deletes the row, one call
-  per item (an unknown `product_id` is that item's error), each item's `changed` saying
-  whether the list was written; no tool sets an absolute count.
+  per item (an unknown `product_id` is that item's error), each item answering its
+  resulting counts (no "changed" flag, as with the card tools — the core's `wrote` is true
+  for an UPDATE that moved no count); no tool sets an absolute count.
 - **`get_product` keeps the sealed wording rule.** § Sealed products applies to the tool as
   to the page: only `contains` is a guarantee; `exclusive` / `booster` are a pull pool and
   `variable` "may be included"; a section's count is named `distinct_cards` (never a count of

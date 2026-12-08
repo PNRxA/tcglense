@@ -107,7 +107,9 @@ pub struct ComboOut {
     /// The combo's page on Commander Spellbook (the whole description is there).
     pub url: String,
     pub identity: Vec<String>,
+    /// `null` = no mana needed (unlike most of this tool's nulls, this one means none).
     pub mana_needed: Option<String>,
+    /// `null` = no prerequisites beyond the pieces.
     pub prerequisites: Option<String>,
     pub description: String,
     pub produces: Vec<String>,
@@ -115,6 +117,7 @@ pub struct ComboOut {
     pub templates: Vec<String>,
     /// Higher is more played.
     pub popularity: i32,
+    /// `null` = upstream set no tag.
     pub bracket_tag: Option<String>,
     pub pieces: Vec<DeckComboPiece>,
     /// What the deck still needs — empty for a combo it can assemble.

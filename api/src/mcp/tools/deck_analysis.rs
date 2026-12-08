@@ -163,8 +163,9 @@ pub fn tool() -> Tool {
              collection the deck could play, ranked by EDHREC's global popularity (not synergy). \
              \"goldfish\": a simulated opening hand, random unless `seed` is given (`mulligans` \
              optional); pass the returned `seed` to deal the same hand again. `null` means \
-             unknown or not applicable, never zero or none; lists are capped (`truncated`, exact \
-             counts beside them). Legality is in get_deck. {}",
+             unknown or not applicable, never zero or none — except a combo's `mana_needed`, \
+             `prerequisites` and `bracket_tag`, where `null` means none; lists are capped \
+             (`truncated`, exact counts beside them). Legality is in get_deck. {}",
             rate::ANALYSIS.sentence()
         ),
         input_schema::<GetDeckAnalysisInput>(),
@@ -378,6 +379,8 @@ mod tests {
             "random unless `seed`",
             "30 calls a minute",
             "deck's value",
+            "except a combo's `mana_needed`, `prerequisites` and `bracket_tag`, where `null` \
+             means none",
         ] {
             assert!(description.contains(phrase), "{phrase}");
         }

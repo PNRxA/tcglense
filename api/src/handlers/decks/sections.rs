@@ -101,7 +101,8 @@ pub(crate) async fn create_section_in(
         .order_by_desc(deck_section::Column::Position)
         .one(&state.db)
         .await?;
-    let position = last.map(|s| s.position + 1).unwrap_or(0);
+    // Saturating: REST's update stores any i32, so the last position can be `i32::MAX`.
+    let position = last.map(|s| s.position.saturating_add(1)).unwrap_or(0);
 
     let now = Utc::now();
     let section = deck_section::ActiveModel {

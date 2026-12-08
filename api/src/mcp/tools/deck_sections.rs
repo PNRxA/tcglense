@@ -1,6 +1,9 @@
-//! Section addressing for the deck tools. Sections are unique **by name** within a deck, so
-//! the tools address them by name — never by internal id — resolved once per call: exact
-//! first, then ASCII-case-insensitive.
+//! Section addressing for the deck tools. Sections are unique **by exact name** within a
+//! deck, so the tools address them by name — never by internal id — resolved once per call:
+//! exact first, then ASCII-case-insensitive, but only when that finds exactly one (REST can
+//! create "Lands" beside "lands"; a name matching both only case-insensitively is refused as
+//! ambiguous, never guessed). The MCP section tools never create such a pair themselves
+//! ([`DeckSections::check_new_name`]).
 //!
 //! A missing target section is created through the REST create's core
 //! ([`crate::handlers::decks::create_section_in`] — its cap, uniqueness and append
@@ -41,9 +44,36 @@ impl DeckSections {
         Ok(Self { sections })
     }
 
-    /// The section called `name` ([`find_by_name`]'s rule).
-    pub fn find(&self, name: &str) -> Option<&deck_section::Model> {
+    /// The section called `name` ([`find_by_name`]'s rule): `Ok(None)` when there is none,
+    /// `Err` (the message) when only case-insensitive matches exist and there are several.
+    pub fn find(&self, name: &str) -> Result<Option<&deck_section::Model>, String> {
         find_by_name(&self.sections, name, |s| &s.name)
+    }
+
+    /// The section called `name`, which must exist: [`Self::find`], with no section being
+    /// [`Self::unknown`]'s message.
+    pub fn get(&self, name: &str) -> Result<&deck_section::Model, String> {
+        self.find(name)?.ok_or_else(|| self.unknown(name))
+    }
+
+    /// Refuse `name` for a new or renamed section when another of the deck's sections
+    /// (not `except`, the one being renamed) already has it, ignoring ASCII case — so an MCP
+    /// call never makes a pair only case tells apart. An exact duplicate gets this message
+    /// too (the core would 409 it anyway).
+    pub fn check_new_name(&self, name: &str, except: Option<i32>) -> Result<(), ToolFailure> {
+        let name = name.trim();
+        match self
+            .sections
+            .iter()
+            .find(|s| Some(s.id) != except && s.name.eq_ignore_ascii_case(name))
+        {
+            Some(existing) => Err(ToolFailure::new(format!(
+                "a section named \"{}\" already exists (section names are compared ignoring \
+                 case), so nothing was changed; choose another name",
+                existing.name
+            ))),
+            None => Ok(()),
+        }
     }
 
     /// The section with internal id `id`.
@@ -88,15 +118,17 @@ impl DeckSections {
         let mut ids: Vec<i32> = Vec::with_capacity(names.len());
         let mut unknown: Vec<&str> = Vec::new();
         let mut repeated: Vec<&str> = Vec::new();
+        let mut ambiguous: Vec<&str> = Vec::new();
         for name in names {
             match self.find(name) {
-                Some(section) if ids.contains(&section.id) => {
+                Ok(Some(section)) if ids.contains(&section.id) => {
                     if !repeated.contains(&section.name.as_str()) {
                         repeated.push(&section.name);
                     }
                 }
-                Some(section) => ids.push(section.id),
-                None => unknown.push(name.trim()),
+                Ok(Some(section)) => ids.push(section.id),
+                Ok(None) => unknown.push(name.trim()),
+                Err(_) => ambiguous.push(name.trim()),
             }
         }
         let missing: Vec<&str> = self
@@ -105,7 +137,7 @@ impl DeckSections {
             .filter(|s| !ids.contains(&s.id))
             .map(|s| s.name.as_str())
             .collect();
-        if unknown.is_empty() && repeated.is_empty() && missing.is_empty() {
+        if unknown.is_empty() && repeated.is_empty() && missing.is_empty() && ambiguous.is_empty() {
             return Ok(ids);
         }
         let quoted = |names: &[&str]| {
@@ -118,6 +150,12 @@ impl DeckSections {
         let mut problems = Vec::new();
         if !unknown.is_empty() {
             problems.push(format!("no section named {}", quoted(&unknown)));
+        }
+        if !ambiguous.is_empty() {
+            problems.push(format!(
+                "ambiguous — several sections match ignoring case, give the exact name: {}",
+                quoted(&ambiguous)
+            ));
         }
         if !repeated.is_empty() {
             problems.push(format!("named more than once: {}", quoted(&repeated)));
@@ -153,8 +191,10 @@ impl DeckSections {
 
     /// Create every name in `wanted` the deck does not have yet (each once, in order,
     /// matching case-insensitively against the existing and the newly created ones), and
-    /// return the names created. A failure (the section cap, say) fails the whole call —
-    /// the caller has written no card yet.
+    /// return the names created. A name [`Self::find`] finds ambiguous is never created (a
+    /// third case-variant would only deepen it; callers report it on the item first). A
+    /// failure (the section cap, say) fails the whole call — the caller has written no card
+    /// yet.
     pub async fn create_missing(
         &mut self,
         state: &AppState,
@@ -163,7 +203,7 @@ impl DeckSections {
     ) -> Result<Vec<String>, ToolFailure> {
         let mut created = Vec::new();
         for name in wanted {
-            if self.find(name).is_some() {
+            if !matches!(self.find(name), Ok(None)) {
                 continue;
             }
             let section =
@@ -175,19 +215,37 @@ impl DeckSections {
     }
 }
 
-/// The item of `items` whose name (`name_of`) is `name` (trimmed): an exact match first,
-/// then an ASCII-case-insensitive one — the one section-name rule every deck tool reads.
+/// The item of `items` whose name (`name_of`) is `name` (trimmed) — the one section-name
+/// rule every deck tool reads: an exact match wins; else the one ASCII-case-insensitive
+/// match. `Ok(None)` = no match; `Err` = no exact match and several case-insensitive ones
+/// (a pair REST allows, e.g. "Lands" and "lands") — the message names them and asks for the
+/// exact name, rather than picking one.
 pub fn find_by_name<'a, T>(
     items: &'a [T],
     name: &str,
     name_of: impl Fn(&T) -> &str,
-) -> Option<&'a T> {
+) -> Result<Option<&'a T>, String> {
     let name = name.trim();
-    items.iter().find(|item| name_of(item) == name).or_else(|| {
-        items
-            .iter()
-            .find(|item| name_of(item).eq_ignore_ascii_case(name))
-    })
+    if let Some(exact) = items.iter().find(|item| name_of(item) == name) {
+        return Ok(Some(exact));
+    }
+    let folded: Vec<&T> = items
+        .iter()
+        .filter(|item| name_of(item).eq_ignore_ascii_case(name))
+        .collect();
+    match folded.as_slice() {
+        [] => Ok(None),
+        [only] => Ok(Some(only)),
+        several => Err(format!(
+            "'{name}' is ambiguous: this deck has sections named {} (they differ only in \
+             case); give the exact name",
+            several
+                .iter()
+                .map(|item| format!("'{}'", name_of(item)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
 }
 
 /// For each internal card id, the sections of `deck` holding a row of that exact printing.
@@ -254,15 +312,64 @@ mod tests {
     }
 
     #[test]
-    fn lookup_is_exact_first_then_case_insensitive() {
+    fn lookup_is_exact_first_then_the_one_case_insensitive_match() {
         let sections = DeckSections {
             sections: vec![section(1, "lands"), section(2, "Lands"), section(3, "Ramp")],
         };
-        assert_eq!(sections.find("Lands").map(|s| s.id), Some(2));
-        assert_eq!(sections.find("lands").map(|s| s.id), Some(1));
-        assert_eq!(sections.find(" RAMP ").map(|s| s.id), Some(3));
-        assert!(sections.find("Removal").is_none());
+        let id = |name: &str| sections.find(name).map(|s| s.map(|s| s.id));
+        assert_eq!(id("Lands"), Ok(Some(2)));
+        assert_eq!(id("lands"), Ok(Some(1)));
+        assert_eq!(id(" RAMP "), Ok(Some(3)));
+        assert_eq!(id("Removal"), Ok(None));
         assert!(sections.unknown("Removal").contains("lands, Lands, Ramp"));
+        assert_eq!(sections.get(" ramp").map(|s| s.id), Ok(3));
+        assert!(
+            sections
+                .get("Removal")
+                .unwrap_err()
+                .contains("no section named")
+        );
+    }
+
+    #[test]
+    fn a_name_two_sections_match_only_ignoring_case_is_ambiguous() {
+        let sections = DeckSections {
+            sections: vec![section(1, "lands"), section(2, "Lands"), section(3, "Ramp")],
+        };
+        let ambiguous = sections.find("LANDS").unwrap_err();
+        assert!(ambiguous.contains("'LANDS' is ambiguous"), "{ambiguous}");
+        assert!(ambiguous.contains("'lands', 'Lands'"), "{ambiguous}");
+        assert!(ambiguous.contains("exact name"), "{ambiguous}");
+        assert_eq!(sections.get("LANDS").unwrap_err(), ambiguous);
+        // A reorder naming it is refused, naming the ambiguity.
+        let names = |list: &[&str]| list.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let order = sections
+            .resolve_order(&names(&["LANDS", "Lands", "Ramp"]))
+            .unwrap_err();
+        assert!(order.contains("ambiguous"), "{order}");
+        assert!(order.contains("'LANDS'"), "{order}");
+        assert_eq!(
+            sections.resolve_order(&names(&["Lands", "Ramp", "lands"])),
+            Ok(vec![2, 3, 1])
+        );
+    }
+
+    #[test]
+    fn a_new_name_may_not_match_another_section_ignoring_case() {
+        let sections = DeckSections {
+            sections: vec![section(1, "Lands"), section(2, "Ramp")],
+        };
+        for name in ["lands", " LANDS ", "Lands"] {
+            let refused = sections.check_new_name(name, None).unwrap_err().0;
+            assert!(
+                refused.contains("a section named \"Lands\" already exists"),
+                "{refused}"
+            );
+        }
+        assert!(sections.check_new_name("Tokens", None).is_ok());
+        // A rename may change its own name's case, but not onto another section's.
+        assert!(sections.check_new_name("LANDS", Some(1)).is_ok());
+        assert!(sections.check_new_name("ramp", Some(1)).is_err());
     }
 
     #[test]

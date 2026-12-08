@@ -184,11 +184,24 @@ async fn create_deck_files_a_named_deck_and_move_refiles_or_unfiles_it() {
     assert_eq!(folders["folders"][0]["name"], "Blue");
     assert_eq!(folders["folders"][0]["deck_count"], 1);
 
-    // Omitted (or null) folder_id takes it out again.
+    // Omitted (or null) folder_id takes it out again — each form starting from a filed deck,
+    // so neither can pass by finding it already unfiled.
     for arguments in [
         json!({ "deck_id": loose }),
         json!({ "deck_id": loose, "folder_id": null }),
     ] {
+        let refiled = structured(
+            &call(
+                &app,
+                &key,
+                "move_deck_to_folder",
+                json!({ "deck_id": loose, "folder_id": blue }),
+            )
+            .await,
+        );
+        assert_eq!(refiled["folder_id"], blue);
+        let (_, rest) = rest_deck(&app, &session, loose).await;
+        assert_eq!(rest["folder_id"], blue, "{arguments}");
         let moved = structured(&call(&app, &key, "move_deck_to_folder", arguments).await);
         assert_eq!(moved["folder_id"], Value::Null);
         let (_, rest) = rest_deck(&app, &session, loose).await;

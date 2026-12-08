@@ -356,7 +356,10 @@ life totals by voice through the life counter.
   concurrent edit (or a failure inside the core) able to strand a new empty section.
 - **Sections by name, created on demand.** Section ids mean nothing to a user, and a user
   says "put it in the sideboard" or "a Ramp section"; names are unique per deck, so the name
-  is the address (exact, then case-insensitive). Adding to or moving into a section the deck
+  is the address (exact, then case-insensitive — but REST's uniqueness is exact, so when a
+  name matches several sections only ignoring case the tools refuse it as ambiguous rather
+  than pick the first, which for `delete_deck_section` would delete the wrong one; and the
+  MCP section tools refuse to create or rename into such a pair). Adding to or moving into a section the deck
   lacks creates it — through the REST create's core, maybeboard flag seeded by the same name
   rule import uses — instead of failing and making the assistant learn a second "create
   section" tool for the common case (`create_deck_section` exists for an empty section or an

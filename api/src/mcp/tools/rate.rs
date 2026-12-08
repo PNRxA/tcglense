@@ -49,9 +49,12 @@ impl Budget {
     }
 
     /// The failure a call over the budget gets: what is limited, the budget and who shares
-    /// it, that nothing was done, and the whole seconds to wait (at least 1).
+    /// it, that nothing was done, and the whole seconds to wait. `retry_after` is the
+    /// limiter's `Retry-After` figure — the raw wait **floored** (min 1, kept byte-identical
+    /// for REST) — so the message names one second more: a model that waits exactly what it
+    /// is told is then never refused again for having waited a fraction too little.
     pub fn refusal(&self, tool: &str, retry_after: Duration) -> ToolFailure {
-        let seconds = retry_after.as_secs().max(1);
+        let seconds = retry_after.as_secs() + 1;
         let unit = if seconds == 1 { "second" } else { "seconds" };
         ToolFailure::new(format!(
             "rate limited: {} is limited to {} calls a minute, shared with {}, so {}; wait \
@@ -77,16 +80,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_refusal_names_the_budget_and_the_wait_in_whole_seconds() {
+    fn a_refusal_names_the_budget_and_a_wait_rounded_past_the_floor() {
+        // The limiter reports a 5.9 s wait as `Retry-After: 5`; waiting 5 would be refused
+        // again, so the refusal names 6.
         let message = ANALYSIS
-            .refusal("get_deck_analysis", Duration::from_millis(5_400))
+            .refusal("get_deck_analysis", Duration::from_secs(5))
             .0;
         for phrase in [
             "rate limited: deck analysis",
             "30 calls a minute",
             "TCGLense app",
             "nothing was computed",
-            "wait 5 seconds before calling get_deck_analysis",
+            "wait 6 seconds before calling get_deck_analysis",
         ] {
             assert!(message.contains(phrase), "{phrase}: {message}");
         }

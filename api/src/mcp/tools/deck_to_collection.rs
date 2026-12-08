@@ -20,8 +20,8 @@ use crate::handlers::precons::{add_precon_cards_to_collection, load_precon};
 use super::deck_cards::{DeckRef, deck_ref};
 use super::precons::MAX_SLUG_CHARS;
 use super::{
-    COLLECTION_ADD_CONFIRMATION, ToolContext, ToolFailure, input_schema, rate, required,
-    resolve_deck_id, resolve_game, write,
+    COLLECTION_ADD_CONFIRMATION, ToolContext, ToolFailure, check_len, input_schema, rate,
+    resolve_deck_id, resolve_game, trimmed, write,
 };
 
 pub const NAME: &str = "add_deck_to_collection";
@@ -122,15 +122,19 @@ enum Target<'a> {
     Precon(&'a str),
 }
 
-/// Exactly one of `deck_id` / `precon`, range- and length-checked — no DB work.
+/// Exactly one of `deck_id` / `precon`, range- and length-checked — no DB work. A blank
+/// `precon` counts as absent (some clients send `""` for an unfilled optional).
 fn target(input: &AddDeckToCollectionInput) -> Result<Target<'_>, ToolFailure> {
-    match (input.deck_id, input.precon.as_deref()) {
+    match (input.deck_id, trimmed(input.precon.as_deref())) {
         (Some(_), Some(_)) | (None, None) => Err(ToolFailure::new(
             "give exactly one of deck_id (one of the user's decks) or precon (a precon slug)",
         )),
         (Some(deck_id), None) => Ok(Target::Deck(resolve_deck_id(deck_id)?)),
         // As `create_deck`'s `from_precon`: trimmed, capped at the precon slug length.
-        (None, Some(slug)) => Ok(Target::Precon(required("precon", slug, MAX_SLUG_CHARS)?)),
+        (None, Some(slug)) => {
+            check_len("precon", slug, MAX_SLUG_CHARS)?;
+            Ok(Target::Precon(slug))
+        }
     }
 }
 
@@ -152,8 +156,12 @@ pub async fn run(
         Target::Deck(deck_id) => {
             // Someone else's or an unknown deck is the one "deck not found".
             let deck = load_deck(ctx.state, user_id, &game, deck_id).await?;
+            // Every read before the write: the merge is not idempotent, so a read failing
+            // after it would report an error for cards already added, and a retry would add
+            // them twice. The deck itself is never changed, so the header is the same either way.
+            let source = Source::Deck(deck_ref(ctx, &deck).await?);
             let summary = add_deck_cards_to_collection(ctx.state, user_id, &deck).await?;
-            (Source::Deck(deck_ref(ctx, &deck).await?), summary)
+            (source, summary)
         }
         Target::Precon(slug) => {
             // Read for the answer's name (the core loads it again; an unknown slug is its
@@ -193,6 +201,13 @@ mod tests {
             target(&input(None, Some("  some-slug "))).ok(),
             Some(Target::Precon("some-slug"))
         );
+        // A blank precon is absent, so beside a deck_id it is the deck.
+        for blank in ["", "   "] {
+            assert_eq!(
+                target(&input(Some(3), Some(blank))).ok(),
+                Some(Target::Deck(3))
+            );
+        }
         for bad in [
             input(Some(3), Some("some-slug")),
             input(None, None),
@@ -203,5 +218,8 @@ mod tests {
         ] {
             assert!(target(&bad).is_err(), "{bad:?}");
         }
+        // A blank precon alone is "neither given", not "precon must not be empty".
+        let neither = target(&input(None, Some("  "))).unwrap_err().0;
+        assert!(neither.starts_with("give exactly one"), "{neither}");
     }
 }

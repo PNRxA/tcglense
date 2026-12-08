@@ -193,7 +193,12 @@ async fn every_kind_on_a_commander_deck_matches_the_rest_read() {
                 "{side}.{field}"
             );
         }
-        for list in ["mana_curve", "colors", "card_types"] {
+        // The curve is keyed by REST's label, so its open-ended top bucket reads "7+".
+        for (list, rest_key) in [
+            ("mana_curve", "label"),
+            ("colors", "key"),
+            ("card_types", "key"),
+        ] {
             let ours: Vec<(Value, Value)> = stats[side][list]
                 .as_array()
                 .unwrap()
@@ -204,10 +209,14 @@ async fn every_kind_on_a_commander_deck_matches_the_rest_read() {
                 .as_array()
                 .unwrap()
                 .iter()
-                .map(|b| (b["key"].clone(), b["count"].clone()))
+                .map(|b| (b[rest_key].clone(), b["count"].clone()))
                 .collect();
             assert_eq!(ours, theirs, "{side}.{list}");
         }
+        let curve = stats[side]["mana_curve"].as_array().unwrap();
+        assert_eq!(curve.len(), 8, "{side}");
+        assert_eq!(curve[7]["key"], "7+", "{side}");
+        assert_eq!(rest_stats[side]["mana_curve"][7]["key"], "7", "{side}");
         let names = rest_stats[side]["card_odds"].as_array().unwrap();
         assert_eq!(stats[side]["distinct_names"], names.len());
         assert_eq!(stats[side]["most_copied"][0]["name"], names[0]["name"]);

@@ -189,8 +189,18 @@ async fn a_deck_goes_into_the_collection_without_its_maybeboard_and_twice_is_dou
     assert_eq!(held["holdings"][1]["collection"]["quantity"], 0);
     assert_eq!(held["holdings"][2]["collection"]["quantity"], 0);
 
-    // Not idempotent: a second call adds everything again.
-    let second = structured(&call(&app, &key, TOOL, json!({ "deck_id": deck_id })).await);
+    // Not idempotent: a second call adds everything again. A blank `precon` (a client
+    // filling an unused optional with "") counts as absent, so this is the deck again.
+    let second = structured(
+        &call(
+            &app,
+            &key,
+            TOOL,
+            json!({ "deck_id": deck_id, "precon": "" }),
+        )
+        .await,
+    );
+    assert_eq!(second["source"], first["source"]);
     assert_eq!(second["added_to_collection"], first["added_to_collection"]);
     assert_eq!(rest_collection(&app, &session).await, deck_expected(2));
 
@@ -314,7 +324,8 @@ async fn bad_arguments_are_refused_and_nothing_is_written() {
         (json!({ "deck_id": 0 }), "positive integer"),
         (json!({ "deck_id": -4 }), "positive integer"),
         (json!({ "deck_id": 4_294_967_296_i64 }), "positive integer"),
-        (json!({ "precon": "   " }), "must not be empty"),
+        (json!({ "precon": "   " }), "exactly one"),
+        (json!({ "precon": "" }), "exactly one"),
         (json!({ "precon": "x".repeat(201) }), "at most 200"),
         (
             json!({ "precon": "no-such-precon" }),

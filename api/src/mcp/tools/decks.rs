@@ -300,6 +300,7 @@ pub async fn get(ctx: &ToolContext<'_>, input: GetDeckInput) -> Result<GetDeckOu
     let only = match section {
         Some(name) => Some(
             find_by_name(&detail.sections, name, |s| &s.name)
+                .map_err(ToolFailure::new)?
                 .map(|s| s.id)
                 .ok_or_else(|| {
                     let names: Vec<&str> =

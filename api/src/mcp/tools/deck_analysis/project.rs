@@ -78,7 +78,7 @@ pub struct CompositionOut {
     pub land_copies: i64,
     /// Copy-weighted mean mana value of the nonlands; `null` when there are none.
     pub average_mana_value: Option<f64>,
-    /// Nonland copies by mana value, "0".."6" then "7+".
+    /// Nonland copies by mana value: keys "0".."6", then "7+" — every mana value of 7 or more.
     pub mana_curve: Vec<Bucket>,
     /// Copies per colour-identity letter (a card counts once per colour; "C" colourless).
     pub colors: Vec<Bucket>,
@@ -117,6 +117,18 @@ pub struct OddsOut {
     pub curve: Vec<f64>,
 }
 
+/// The mana curve keyed by its **label** — the REST curve's last bucket is `key: "7"`,
+/// `label: "7+"` (every mana value of 7 or more), and a bare "7" would read as exactly seven.
+fn curve_buckets(items: Vec<DeckStatItem>) -> Vec<Bucket> {
+    items
+        .into_iter()
+        .map(|item| Bucket {
+            key: item.label,
+            count: item.count,
+        })
+        .collect()
+}
+
 fn buckets(items: Vec<DeckStatItem>) -> Vec<Bucket> {
     items
         .into_iter()
@@ -135,7 +147,7 @@ fn composition(composition: DeckComposition) -> CompositionOut {
         unique_cards: composition.unique_cards,
         land_copies: composition.land_copies,
         average_mana_value: composition.average_mana_value,
-        mana_curve: buckets(composition.mana_curve),
+        mana_curve: curve_buckets(composition.mana_curve),
         colors: buckets(composition.colors),
         card_types: buckets(composition.card_types),
         most_copied: most_copied

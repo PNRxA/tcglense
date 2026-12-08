@@ -173,10 +173,16 @@ pub async fn run(
             }
         };
         let to_id = match dry_sections.find(&item.to_section) {
-            Some(section) => section.id,
-            None => {
+            Ok(Some(section)) => section.id,
+            Ok(None) => {
                 to_create.push(item.to_section.clone());
                 dry_sections.placeholder(&deck, &item.to_section)
+            }
+            // Several sections match only ignoring case: name them, never pick (or add a
+            // third variant).
+            Err(error) => {
+                checks.push(Err(error));
+                continue;
             }
         };
         record_move(&mut dry_holders, card.id, from_id, to_id);
@@ -206,13 +212,12 @@ pub async fn run(
                     continue;
                 }
             };
-        let Some(target) = sections.find(&item.to_section) else {
-            items.push(DeckCardResult::failed(
-                item.card_id,
-                line,
-                sections.unknown(&item.to_section),
-            ));
-            continue;
+        let target = match sections.get(&item.to_section) {
+            Ok(target) => target,
+            Err(error) => {
+                items.push(DeckCardResult::failed(item.card_id, line, error));
+                continue;
+            }
         };
         match move_deck_card_between(ctx.state, &deck, card.id, from_id, target.id).await {
             Ok(counts) => {
@@ -252,7 +257,7 @@ fn resolve_source(
     let held = holders.get(&card_id);
     match from_section {
         Some(name) => {
-            let section = sections.find(name).ok_or_else(|| sections.unknown(name))?;
+            let section = sections.get(name)?;
             if held.is_some_and(|ids| ids.contains(&section.id)) {
                 Ok(section.id)
             } else {

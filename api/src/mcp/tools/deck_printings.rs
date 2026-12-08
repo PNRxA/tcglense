@@ -234,7 +234,7 @@ fn resolve_section(
     let held = holders.get(&card_id);
     let found = match section {
         Some(name) => {
-            let found = sections.find(name).ok_or_else(|| sections.unknown(name))?;
+            let found = sections.get(name)?;
             if !held.is_some_and(|ids| ids.contains(&found.id)) {
                 return Err(format!("this card is not in the section '{}'", found.name));
             }

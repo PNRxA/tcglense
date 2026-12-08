@@ -169,7 +169,8 @@ async fn add_products_moves_the_right_list_and_bucket_and_matches_the_rest_reads
         (first["quantity"].clone(), first["foil_quantity"].clone()),
         (json!(2), json!(0))
     );
-    assert_eq!(first["changed"], true);
+    // No "changed" flag: as with the card tools, the resulting counts are the answer.
+    assert!(first.get("changed").is_none(), "{first}");
     assert!(first.get("error").is_none());
     assert_eq!(out["items"][1]["quantity"], 0);
     assert_eq!(out["items"][1]["foil_quantity"], 1);
@@ -274,8 +275,23 @@ async fn remove_products_saturates_at_zero_and_both_zero_removes_the_row() {
         (item["quantity"].clone(), item["foil_quantity"].clone()),
         (json!(0), json!(2))
     );
-    assert_eq!(item["changed"], true);
     assert!(item.get("error").is_none());
+
+    // Removing regular copies from a row holding only foils moves no count: the answer is
+    // the unchanged counts, nothing suggesting a copy was removed.
+    let out = remove(
+        &app,
+        &key,
+        "collection",
+        json!([{ "product_id": SLD_FOIL, "quantity": 1 }]),
+    )
+    .await;
+    let item = &out["items"][0];
+    assert_eq!(
+        (item["quantity"].clone(), item["foil_quantity"].clone()),
+        (json!(0), json!(2))
+    );
+    assert!(item.get("changed").is_none(), "{item}");
 
     // Removing the last foils leaves both zero: the row is gone.
     let out = remove(
@@ -296,7 +312,7 @@ async fn remove_products_saturates_at_zero_and_both_zero_removes_the_row() {
     let page = rest_get(&app, &session, "/api/collection/mtg/products").await;
     assert_eq!(page["total"], 0);
 
-    // A removal of a product the list does not hold writes nothing and says so.
+    // A removal of a product the list does not hold writes nothing and says so: 0/0.
     let out = remove(
         &app,
         &key,
@@ -304,8 +320,8 @@ async fn remove_products_saturates_at_zero_and_both_zero_removes_the_row() {
         json!([{ "product_id": SLD_FOIL }]),
     )
     .await;
-    assert_eq!(out["items"][0]["changed"], false);
     assert_eq!(out["items"][0]["quantity"], 0);
+    assert_eq!(out["items"][0]["foil_quantity"], 0);
     assert_eq!(collection_rows(&app).await, 0);
 
     // The wish list was untouched by collection removals.
@@ -560,7 +576,6 @@ async fn one_unknown_product_is_a_per_item_error_and_the_rest_apply() {
     let bad = &out["items"][0];
     assert!(bad["product"].is_null());
     assert!(bad["quantity"].is_null());
-    assert_eq!(bad["changed"], false);
     assert!(
         bad["error"]
             .as_str()
@@ -774,7 +789,8 @@ async fn another_users_product_holdings_are_invisible_and_untouched() {
         json!([{ "product_id": COLLECTOR_BOX, "quantity": 3 }]),
     )
     .await;
-    assert_eq!(out["items"][0]["changed"], false);
+    assert_eq!(out["items"][0]["quantity"], 0);
+    assert_eq!(out["items"][0]["foil_quantity"], 0);
     remove(
         &app,
         &alice,

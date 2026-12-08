@@ -5,9 +5,10 @@
 //! [`crate::handlers::decks::delete_section_in`] — the cards re-filed into the fallback
 //! section, merging; [`crate::handlers::decks::reorder_sections_in`]).
 //!
-//! Sections are addressed by name ([`super::deck_sections`]: exact first, then
-//! ASCII-case-insensitive); only `create_deck_section` ever creates one. Every answer carries
-//! the deck's sections as they stand after the change.
+//! Sections are addressed by name ([`super::deck_sections`]: exact first, then the one
+//! ASCII-case-insensitive match — several is "ambiguous"); only `create_deck_section` ever
+//! creates one, and neither it nor a rename takes a name another section has ignoring case.
+//! Every answer carries the deck's sections as they stand after the change.
 //!
 //! All four are write tools: `server.rs`'s dispatch refuses them for a read-only credential
 //! before `run` is reached. Every input is validated before anything is written; a deck that
@@ -27,7 +28,7 @@ use crate::handlers::decks::{
     is_maybeboard_section_name, load_deck, reorder_sections_in, update_section_in,
 };
 
-use super::deck_cards::{DeckRef, SECTIONS_RULE, deck_ref};
+use super::deck_cards::{DeckRef, deck_ref};
 use super::deck_sections::DeckSections;
 use super::decks::{MAX_SECTION_CHARS, SectionSummary, section_summaries};
 use super::{
@@ -51,7 +52,8 @@ pub struct CreateDeckSectionInput {
     /// The deck's `deck_id`, as returned by list_decks.
     #[schemars(range(min = 1))]
     pub deck_id: i64,
-    /// The new section's name (1–100 characters), e.g. "Sideboard", "Tokens".
+    /// The new section's name (1–100 characters), e.g. "Sideboard", "Tokens" — not one the
+    /// deck has, ignoring case.
     #[schemars(length(min = 1, max = MAX_SECTION_CHARS))]
     pub name: String,
     /// true to put the section outside the deck (a maybeboard: its cards count toward
@@ -75,7 +77,8 @@ pub struct UpdateDeckSectionInput {
     /// The section to change, by name (case-insensitive).
     #[schemars(length(min = 1, max = MAX_SECTION_CHARS))]
     pub section: String,
-    /// A new name (1–100 characters). Omitted = unchanged.
+    /// A new name (1–100 characters), not another section's (ignoring case). Omitted =
+    /// unchanged.
     #[schemars(length(min = 1, max = MAX_SECTION_CHARS))]
     #[serde(default)]
     #[schemars(with = "String")]
@@ -152,14 +155,25 @@ pub struct DeletedSection {
     pub moved_to: String,
 }
 
+/// What a section's name means, for the two tools that set one. Unlike the card tools'
+/// `SECTIONS_RULE` (whose sections are created with the flag seeded from the name), these
+/// can set `is_maybeboard` against the name, and a rename never changes it — the column is
+/// the only thing that puts a section in or out of the deck.
+pub const SECTION_NAME_RULE: &str = "A section's name decides two things: the section \
+     named \"Commander\" is the command zone (in a format with a command zone — Commander, \
+     Brawl, Oathbreaker, … — the deck's commander, colours and legality are read from it) and \
+     \"Sideboard\" is the sideboard. Whether a section is a maybeboard (outside the deck) is \
+     its `is_maybeboard` flag alone, never its name.";
+
 pub fn create_tool() -> Tool {
     Tool::new(
         CREATE_NAME,
         format!(
             "Add a section to one of the user's decks, after its last section. The name must \
-             not be one the deck already has. `is_maybeboard` omitted is true only for a \
-             maybeboard name (\"Maybeboard\", \"Considering\"); a maybeboard's cards don't count \
-             as part of the deck. {SECTIONS_RULE} add_deck_cards and move_deck_cards create a \
+             not be one the deck already has, ignoring case. `is_maybeboard` omitted is true \
+             only for a maybeboard name (\"Maybeboard\", \"Considering\"); given, it wins over \
+             the name. A maybeboard's cards don't count as part of the deck. \
+             {SECTION_NAME_RULE} add_deck_cards and move_deck_cards create a \
              missing section themselves, so this is only needed for an empty one or an \
              explicit flag. Returns the new section and the deck's sections. \
              {SECTION_CONFIRMATION}"
@@ -179,8 +193,11 @@ pub fn update_tool() -> Tool {
              `position`; an omitted field is left as it is. Flipping `is_maybeboard` moves the \
              whole section in or out of the deck without touching its cards: true makes it a \
              maybeboard, whose cards don't count as part of the deck (card count, value, \
-             legality, analysis); false counts them again. Renaming changes what the section \
-             means: {SECTIONS_RULE} To put several sections in order, use \
+             legality, analysis); false counts them again. {SECTION_NAME_RULE} So a rename can \
+             make or unmake the command zone or the sideboard, but never moves a section in or \
+             out of the deck: when renaming to or from a maybeboard name (\"Maybeboard\", \
+             \"Considering\"), set `is_maybeboard` explicitly. The new name must not be another \
+             section's, ignoring case. To put several sections in order, use \
              reorder_deck_sections. Never creates a section. Returns the section as stored \
              and the deck's sections. {SECTION_CONFIRMATION}"
         ),
@@ -260,10 +277,7 @@ async fn load_with_section(
 ) -> Result<(deck::Model, DeckSections, i32), ToolFailure> {
     let deck = load_deck(ctx.state, ctx.principal.user.id, game, deck_id).await?;
     let sections = DeckSections::load(ctx.state, &deck).await?;
-    let id = sections
-        .find(name)
-        .map(|s| s.id)
-        .ok_or_else(|| ToolFailure::new(sections.unknown(name)))?;
+    let id = sections.get(name).map_err(ToolFailure::new)?.id;
     Ok((deck, sections, id))
 }
 
@@ -279,6 +293,11 @@ pub async fn create(
         .unwrap_or_else(|| is_maybeboard_section_name(name));
 
     let deck = load_deck(ctx.state, ctx.principal.user.id, &game, deck_id).await?;
+    // REST's uniqueness is exact; over MCP a name only case tells apart from an existing one
+    // is refused too, so by-name addressing never meets a pair this tool made.
+    DeckSections::load(ctx.state, &deck)
+        .await?
+        .check_new_name(name, None)?;
     let created = create_section_in(ctx.state, &deck, name, is_maybeboard).await?;
     answer(ctx, &deck, Some(created.id), None).await
 }
@@ -310,7 +329,10 @@ pub async fn update(
         None => None,
     };
 
-    let (deck, _, section_id) = load_with_section(ctx, &game, deck_id, section).await?;
+    let (deck, sections, section_id) = load_with_section(ctx, &game, deck_id, section).await?;
+    if let Some(name) = &new_name {
+        sections.check_new_name(name, Some(section_id))?;
+    }
     let request = UpdateSectionRequest {
         name: new_name,
         position,
@@ -391,6 +413,33 @@ pub async fn reorder(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_name_rule_never_says_a_name_makes_a_maybeboard() {
+        let create = create_tool();
+        let update = update_tool();
+        for tool in [&create, &update] {
+            let description = tool.description.as_deref().unwrap_or_default();
+            assert!(description.contains(SECTION_NAME_RULE), "{}", tool.name);
+            assert!(
+                !description.contains("sits outside the deck"),
+                "{}",
+                tool.name
+            );
+            assert!(description.contains("ignoring case"), "{}", tool.name);
+        }
+        let update = update.description.as_deref().unwrap_or_default();
+        assert!(
+            update.contains("never moves a section in or out of the deck"),
+            "{update}"
+        );
+        assert!(
+            update.contains("set `is_maybeboard` explicitly"),
+            "{update}"
+        );
+        let create = create.description.as_deref().unwrap_or_default();
+        assert!(create.contains("given, it wins over the name"), "{create}");
+    }
 
     #[test]
     fn a_required_name_is_trimmed_and_bounded() {
