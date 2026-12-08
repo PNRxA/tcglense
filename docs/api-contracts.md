@@ -610,7 +610,12 @@ Content-Type: application/json
 - Rate limits: a per-IP class (600/min), checked **first**, then the user's per-user General
   bucket (300/min, shared with their session, keys and REST tokens) — so a request over the
   per-IP quota is refused before any credential lookup. A limited request is `429` with
-  `Retry-After`. Every response is `Cache-Control: no-store`.
+  `Retry-After`. Two tools also spend a stricter per-user class, the same bucket their REST
+  routes drain: `get_deck_analysis` the Analytics class (30/min, shared with the deck
+  analysis reads) and `add_deck_to_collection` the Import class (10/min, shared with the
+  imports and the REST add-to-collection routes). That refusal is a tool result with
+  `isError: true` naming the wait in seconds (not a `429`), and nothing is computed or
+  written. Every response is `Cache-Control: no-store`.
 
 **Server.** `serverInfo.name` `"tcglense"`, capability `tools`, and `instructions` telling the
 assistant to search once for every name (the first result is the newest printing unless the
@@ -626,8 +631,8 @@ are read with `list_decks` / `get_deck`, a deck's sections are addressed by name
 commander sits in the section named `Commander`; `search_precons` / `get_precon` read
 published preconstructed decklists (`create_deck` with `from_precon` starts a deck from one)
 and `search_products` / `get_product` read sealed products, of which only the `contains`
-cards are guaranteed contents; before **every** call that changes anything (the eight write
-tools) the assistant shows the user exactly what will change and gets explicit confirmation,
+cards are guaranteed contents; before **every** call that changes anything (every write
+tool) the assistant shows the user exactly what will change and gets explicit confirmation,
 and deleting a deck cannot be undone.
 
 **Tools.** Every tool takes an optional `game` (default `"mtg"`). A result carries the output
@@ -666,7 +671,8 @@ a cap rejects the whole call and writes nothing.
 **Precons, sealed products and decks.** Twelve more tools, listed after the eight above in
 this fixed order: `search_precons`, `get_precon`, `search_products`, `get_product`,
 `list_decks`, `get_deck`, `create_deck`, `update_deck`, `delete_deck`, `add_deck_cards`,
-`remove_deck_cards`, `move_deck_cards`. They share a compact card shape, `CardLine` — a card
+`remove_deck_cards`, `move_deck_cards` (the folder, section, printing, analysis,
+add-to-collection and sealed-product holding tools follow — below). They share a compact card shape, `CardLine` — a card
 inside a decklist or a product list, cheaper than `CardSummary` (no image or page link; the
 descriptions say `id` is the `card_id` the other tools take and that `search_cards` /
 `list_printings` give a card's links):
@@ -688,7 +694,8 @@ lists, so for a Jumpstart or starter deck it is not a commander — or `null`; `
 `board: "commander"` rows say what the command zone holds). `ProductSummary = { id, name,
 set_code, set_name, product_type, released_at, usd, url }` (`usd` = the product's market
 price). `DeckSummary = { deck_id, name, format, description, card_count, color_identity,
-commanders: string[], value_usd, is_public, updated_at, url }` — the `deck_header` shaping:
+commanders: string[], value_usd, is_public, updated_at, url, folder_id }` (`folder_id` =
+the folder the deck is filed under, a `list_deck_folders` id, or `null`) — the `deck_header` shaping:
 `description` whole (≤ 4000 characters) in every tool but `list_decks`, which cuts it to
 200 characters (with `…`) — `update_deck` replaces a description whole, so an edit starts
 from `get_deck`'s text (its description says so),
@@ -701,9 +708,10 @@ trimming**, and a blank optional string counts as absent (except in `update_deck
 empty `format` / `description` clears that field and a blank `name` is refused); every cap is re-checked in the
 tool (a schema annotation is documentation, not enforcement) and refuses the whole call as
 `isError`; `deck_id` is an integer in `1..=2147483647` (else `isError` "deck_id must be a
-positive integer"; a non-integer is `-32602`). `SectionSummary = { name, is_maybeboard,
-card_count }` — every section of the deck in display order, empty ones included,
-`card_count` = copies (regular + foil).
+positive integer"; a non-integer is `-32602`). `SectionSummary = { name, position,
+is_maybeboard, card_count }` — every section of the deck in display order (by `position`,
+lowest first; ties keep creation order), empty ones included, `card_count` = copies
+(regular + foil).
 
 | Tool | Annotations | Input | Output |
 |------|-------------|-------|--------|
@@ -713,7 +721,7 @@ card_count }` — every section of the deck in display order, empty ones include
 | `get_product` | read-only | `product_id` (1–200 chars), `section?: "contains" \| "exclusive" \| "booster" \| "variable"` (default `contains` — unless `component` is given), `component?` (a `component` value from `sections`, ≤ 200; alone it pages the **whole** component — every certainty, as REST's `?component=` — and with `section` just that section of it), `page?: 1–10000` (default 1; `MAX_CARD_PAGE`) | `{ product: ProductSummary, components: [{ kind, name, quantity, product_id?, card_id? }], precons: [{ slug, name, card_count }], sections: [{ key, distinct_cards, component, inherited }], cards: { section, component, page, has_more, items: [{ ...CardLine, membership, foil_only, exclusive }] }, note }` (`cards.section` is `null` for a whole component; each item's `membership` — `contains` / `booster` / `variable` — says how certain it is) — the composition (`ProductComponent`; `quantity` counts pieces; `product_id` / `card_id` omitted when the piece links to none), the precons that ship in it (`precons_shipped_in`), the card-section manifest (`distinct_cards` = the section's count of **distinct** cards) and one page of 100 cards (`CARD_PAGE_SIZE`) from the chosen section or component; `foil_only` = the card appears in the product only as a foil, `exclusive` = a booster pull no other booster family of the set can open. `note` is a static string: only `contains` cards are guaranteed in every copy; `exclusive` / `booster` cards are the pool its boosters can open and `variable` cards may be included — not contents; card sections list each distinct card once with no quantities, and a deck product's exact counts come from `get_precon`. No field is "the number of cards in the product" (a section's count is `distinct_cards`). Unknown product = `isError`; an unknown section value = `-32602` (it does not deserialise) |
 | `list_decks` | read-only | `query?` (≤ 200 chars; every whitespace-separated word must be in the deck's name, case-insensitive — the precon/product search rule, `every_word_matches`; over 32 words is `isError`) | `{ decks: DeckSummary[], truncated }` — the caller's decks for the game, most recently updated first (`user_decks`, the name filter applied in its query before the cap), at most 100; each `description` cut to 200 characters. `truncated` = more decks matched than were returned, and the description says to narrow with `query` to reach them |
 | `get_deck` | read-only | `deck_id`, `section?` (a section name, ≤ 100, exact then case-insensitive; restricts `cards` to it) | `{ deck: DeckSummary, sections: SectionSummary[], cards: [{ ...CardLine, section, quantity, foil_quantity }], truncated, maybeboard: { card_count, value_usd }, legality: { format, legal, issues: [{ name, status, quantity }], violations: [{ rule, severity, message }], unknown_count } \| null }` — `deck.card_count` / `value_usd` come from the deck detail's summary; `cards` by card name, at most 500 (`MAX_LIST_CARDS`; more sets `truncated`); `legality` is the `/legality` read's verdict without per-printing statuses: `format` is the format's **label** (e.g. `"Commander"`), `legal` = no card issue and no error-severity violation, `status` one of `banned` / `not_legal` / `commander_only` / `off_colour` / `over_limit` / `restricted` (most severe first), `violations` the `DeckRuleViolation` rows as REST sends them, `unknown_count` cards with no legality data; `null` when the deck's format is not legality-tracked (or unset). An unknown `section` is `isError` "this deck has no section named 'X'; its sections are: …" |
-| `create_deck` | not read-only, not destructive, not idempotent | `name?` (1–200; required unless `from_precon` — "name is required unless from_precon is given"), `format?` (≤ 50), `description?` (≤ 4000), `from_precon?` (a precon slug, ≤ 200), `cards?` (0–100 items, the `add_deck_cards` item shape) | `{ deck: DeckSummary, sections: SectionSummary[], items? }` — `items` (per-item results as `add_deck_cards`) only when `cards` is non-empty; no `created_sections`. Without `from_precon`: a new deck with the default sections (`create_deck_for`). With it: a copy of the precon (`copy_precon_into_decks` — only the boards' sections, no empty defaults; `name` overrides the precon's name) — a **non-blank** `format` or `description` alongside `from_precon` is refused whole ("format and description cannot be given with from_precon: the copy takes the precon's format and description; change them afterwards with update_deck"), nothing written; a blank one counts as absent. `cards` are validated against the caps **before** the deck is created, then applied exactly as `add_deck_cards` — so the deck exists before they are: a later failure leaves the deck in place (none of `cards` written — their write is one transaction) and the call's `isError` message says so, naming the deck and its `deck_id` and telling the assistant to use `add_deck_cards` on it rather than call `create_deck` again (`deck_write::cards_not_added`). The echoed `description` is the whole stored text |
+| `create_deck` | not read-only, not destructive, not idempotent | `name?` (1–200; required unless `from_precon` — "name is required unless from_precon is given"), `format?` (≤ 50), `description?` (≤ 4000), `from_precon?` (a precon slug, ≤ 200), `cards?` (0–100 items, the `add_deck_cards` item shape), `folder_id?` (a `list_deck_folders` id; files the new deck there — not one of the caller's folders = `isError` "folder not found", nothing written; with `from_precon` refused whole: a precon copy starts in no folder, file it with `move_deck_to_folder`) | `{ deck: DeckSummary, sections: SectionSummary[], items? }` — `items` (per-item results as `add_deck_cards`) only when `cards` is non-empty; no `created_sections`. Without `from_precon`: a new deck with the default sections (`create_deck_for`). With it: a copy of the precon (`copy_precon_into_decks` — only the boards' sections, no empty defaults; `name` overrides the precon's name) — a **non-blank** `format` or `description` alongside `from_precon` is refused whole ("format and description cannot be given with from_precon: the copy takes the precon's format and description; change them afterwards with update_deck"), nothing written; a blank one counts as absent. `cards` are validated against the caps **before** the deck is created, then applied exactly as `add_deck_cards` — so the deck exists before they are: a later failure leaves the deck in place (none of `cards` written — their write is one transaction) and the call's `isError` message says so, naming the deck and its `deck_id` and telling the assistant to use `add_deck_cards` on it rather than call `create_deck` again (`deck_write::cards_not_added`). The echoed `description` is the whole stored text |
 | `update_deck` | not read-only, **destructive** (it overwrites or clears stored values), not idempotent | `deck_id`, `name?` (1–200), `format?` (≤ 50), `description?` (≤ 4000) — at least one ("give at least one of name, format or description") | the `DeckSummary` at the top level (not wrapped), as stored — the description whole. An absent field is unchanged (the tool fills it from the loaded row; `update_deck_meta` replaces all three); an empty string clears `format` / `description`; a blank `name` is refused ("name must not be blank") |
 | `delete_deck` | not read-only, **destructive**, not idempotent | `deck_id` | `{ deleted: { deck_id, name, card_count } }` (counted before the delete). Deletes the deck with all its sections and cards — cannot be undone; the description requires showing the deck's name and card count and an explicit confirmation naming that deck |
 | `add_deck_cards` | not read-only, not destructive, not idempotent | `deck_id`, `items: [{ card_id (1–200 chars), quantity?: 1–100 (default 1), foil?: bool, section? (name, ≤ 100) }]` (1–100) | `{ deck: { deck_id, name, card_count, url }, created_sections: string[], items: [{ card_id, card: CardLine \| null, section, quantity, foil_quantity, error? }] }` — `card_count` after the change (maybeboard excluded); `quantity` / `foil_quantity` are the card's resulting **absolute** counts in that section; on a failed item `section` / `quantity` / `foil_quantity` are `null` and `error` says why (`card` is `null` only for an unknown `card_id`). Target section: the named one, else the card's type section (`preset_section`), else `Mainboard`; a section the deck lacks (case-insensitive) is created and listed in `created_sections` |
@@ -739,6 +747,102 @@ foil or not, section and which deck, and get explicit confirmation). The read-on
 rate-limit bucket apply to these exactly as to the eight above, and they are all
 `openWorldHint: false` (every write tool `idempotentHint: false`, through the one
 `tools::write` annotation helper).
+
+**Deck folders, sections, printings, analysis, add-to-collection and sealed-product
+holdings.** Sixteen more tools, for thirty-six in all (sixteen read, twenty write), under the
+same input rules, the same `"deck not found"` for a deck that is not the caller's (every
+`deck_id` tool runs `load_deck` first) and the same read-only refusal. A folder is addressed
+by `folder_id`, an integer in `1..=2147483647` (else `isError` "folder_id must be a positive
+integer"); one that is not the caller's, another game's or unknown is `isError`
+`"folder not found"`. `FolderSummary = { folder_id, name, deck_count }` (`deck_count` = decks
+filed under it). The section tools answer `{ deck: { deck_id, name, card_count, url },
+section?, deleted?, sections: SectionSummary[] }` — `section` the section created or
+updated, as stored; `deleted` only from `delete_deck_section`; `sections` every section of
+the deck after the change, in order. Each folder write tool's description ends with
+`tools::FOLDER_CONFIRMATION`, each section write tool's with `tools::SECTION_CONFIRMATION`,
+`change_deck_card_printings`' with `tools::DECK_CONFIRMATION`, `add_products` /
+`remove_products`' with `tools::PRODUCT_CONFIRMATION`, and `add_deck_to_collection`'s with
+its own sentence (which deck or precon, how many cards, and that calling it again adds them
+again).
+
+| Tool | Annotations | Input | Output |
+|------|-------------|-------|--------|
+| `list_deck_folders` | read-only | — | `{ folders: FolderSummary[] }`, alphabetical by name (`list_folders_for`) |
+| `create_deck_folder` | not read-only, not destructive, not idempotent | `name` (1–100, unique among the user's folders for the game) | the new `FolderSummary` at the top level (`create_folder_for`: a blank name or the per-game folder cap is the core's `422` message, a taken name its `409` message — each as `isError`) |
+| `rename_deck_folder` | not read-only, **destructive**, not idempotent | `folder_id`, `name` (1–100, unique) | the `FolderSummary` as stored (`rename_folder_for`; the folder is checked before the name). Its decks stay in it |
+| `delete_deck_folder` | not read-only, **destructive**, not idempotent | `folder_id` | `{ deleted: { folder_id, name, decks_unfiled } }` (read before the delete). The folder's decks are **kept**, never deleted — they become unfiled (`delete_folder_for`, the FK's `ON DELETE SET NULL`) |
+| `move_deck_to_folder` | not read-only, not destructive, not idempotent | `deck_id`, `folder_id?` (omitted = take the deck out of its folder) | the `DeckSummary` at the top level, with its new `folder_id` (`set_deck_folder`, after `load_deck` — so someone else's deck is `"deck not found"` whatever the folder). Cards untouched |
+| `create_deck_section` | not read-only, not destructive, not idempotent | `deck_id`, `name` (1–100, not one the deck has), `is_maybeboard?` (omitted = `true` only for a maybeboard name — "Maybeboard", "Maybe board", "Considering" — the import rule) | the section answer, `section` = the new one, appended last (`create_section_in`: the REST create's per-deck cap and exact-name uniqueness, as `isError`) |
+| `update_deck_section` | not read-only, **destructive**, not idempotent | `deck_id`, `section` (name, 1–100, exact then case-insensitive), at least one of `new_name?` (1–100), `is_maybeboard?`, `position?` (0–10000) — else `isError` "give at least one of new_name, is_maybeboard or position" | the section answer, `section` = the updated one (`update_section_in`: a taken name is its `409` message). `position` moves only this section (no other is renumbered); flipping `is_maybeboard` moves the whole section in or out of the deck without touching its cards. An unknown `section` = `isError` naming the deck's sections. Never creates a section |
+| `delete_deck_section` | not read-only, **destructive**, not idempotent | `deck_id`, `section` (name, 1–100) | the section answer with `deleted: { name, card_count, moved_to }` — `card_count` = the copies (regular + foil) it held, `moved_to` = the section they were re-filed into: the deck's first remaining section in display order (lowest `position`, ties lowest id), whatever its name or maybeboard flag, merged with copies of the same printing already there (`delete_section_in`'s own rule, one transaction). The deck's last section cannot be deleted (the core's `409` message, as `isError`). Never creates a section |
+| `reorder_deck_sections` | not read-only, not destructive, not idempotent | `deck_id`, `sections: string[]` (1–200 names, each 1–100) | the section answer in the new order, positions `0, 1, 2, …` (`reorder_sections_in`, one transaction). The list must name **every** section of the deck exactly once (case-insensitive): an unknown, repeated or missing name is `isError` ("sections must name each of this deck's sections exactly once (no section named 'X'; named more than once: 'Y'; missing: 'Z'); nothing was changed. Its sections are: …") and nothing is written |
+| `change_deck_card_printings` | not read-only, **destructive**, not idempotent | `deck_id`, `items: [{ card_id (1–200), new_card_id (1–200), section? (name, ≤ 100) }]` (1–100) | `{ deck: { deck_id, name, card_count, url }, items: [{ card_id, new_card_id, from: CardLine \| null, to: CardLine \| null, section, quantity, foil_quantity, error? }] }` — `quantity` / `foil_quantity` = the new printing's resulting counts in `section` (merged with any copies already there); `section` and both counts `null` on a failed item, `from` / `to` `null` for an unknown id. Per item through `change_deck_card_printing_in`, **each its own transaction** (`touch_deck` first): `new_card_id` must be the same card (same `oracle_id`, or the same name when neither has one — else that item's `error`, the core's `422` message), both counts are kept, and a row of `new_card_id` the section already holds is merged into (counts summed). Source section: the named one, which must exist **and** hold `card_id` ("this card is not in the section 'X'"), else the single section holding it (none / several = that item's error, as `remove_deck_cards`); items apply in order against a holder map updated after each swap, so a printing swapped in can be swapped again. Unknown ids: "unknown card_id …" / "unknown new_card_id 'X'; use an id returned by list_printings". A failed item never stops the others. Never creates a section |
+| `get_deck_analysis` | read-only | `deck_id`, `kind: "stats" \| "mana" \| "roles" \| "bracket" \| "tokens" \| "combos" \| "pricing" \| "suggestions" \| "goldfish"`; `stats` only: `card?` (an exact card name, ≤ 200; default the library's most-copied card), `cards_seen?` (1–30, default 7, also clamped to the library); `goldfish` only: `seed?` (0–4294967295; omitted = random), `mulligans?` (0–6, default 0). A kind-specific input with another kind is `isError` ("`seed` and `mulligans` apply only to kind \"goldfish\", not \"mana\"") | `{ deck_id, kind, <kind>: … }` — the REST read's core (`owned_deck_<kind>`, the deck page's `/api/decks/{game}/{deck_id}/<kind>`), compactly projected (below). Charges the per-user **Analytics** class first (after the argument checks, before `load_deck`): over 30 a minute — shared with the REST analysis reads — is `isError` "Rate limited: deck analysis is limited to 30 calls a minute, shared with the TCGLense app. Nothing was computed; wait N seconds …"; a charged call that then fails (an unknown deck) has spent its unit, as on REST. A core's own error (e.g. the goldfish's oversized-library `422`) is `isError` with its message |
+| `add_deck_to_collection` | not read-only, not destructive, not idempotent | exactly one of `deck_id` (one of the caller's decks) or `precon` (a precon slug, 1–200) — both or neither = `isError` "give exactly one of deck_id … or precon …" | `{ source: { kind: "deck", deck_id, name, url } \| { kind: "precon", slug, name, url }, added_to_collection: { distinct_cards, regular_copies, foil_copies, total_copies, skipped_cards } }` — every card of the deck proper plus its sideboard (maybeboards skipped; `decks::add_deck_cards_to_collection` after `load_deck`) or of every board of the precon (`precons::add_precon_cards_to_collection`) merged into the **card collection** through `collection_import::merge_holdings`: **additive and not idempotent** (a second call adds everything again); the wish list and the deck are untouched; `skipped_cards` = distinct cards no longer in the catalog. Charges the per-user **Import** class first (after the argument checks, before any DB read): over 10 a minute — shared with the REST imports and add-to-collection routes — is `isError` naming the wait, nothing added. The cores' errors as `isError`: `"deck not found"`, "preconstructed deck not found", the `422`s (nothing to add; a deck over the importer's row cap) |
+| `get_product_holdings` | read-only | `product_ids: string[]` (1–100, each ≤ 200; sealed product `id`s from `search_products` / `get_product`) | `{ holdings: [{ product_id, collection: { quantity, foil_quantity }, wishlist: { quantity, foil_quantity } }], note }` — deduplicated, in input order; unheld or unknown ids read as zeros (`collection::owned_product_counts` / `wishlist::wanted_product_counts`, the `POST …/products/owned` / `…/products/counts` reads) |
+| `list_product_holdings` | read-only | `list?: "collection" \| "wishlist"` (default collection), `query?` (≤ 200; every word in the product's name), `set?` (set code, ≤ 20), `limit?: 1–25` (default 10), `page?: 1–10000` (default 1) | `{ list, products: [{ product: ProductSummary, quantity, foil_quantity }], page, total, has_more, summary: { unique_products, total_products, total_value_usd }, note }` — one page of the list's sealed products, most recently changed first (`owned_products_page` / `wanted_products_page`; `query` is the in-process-only `ProductHoldingListParams.name`), `total` = matches in all; `summary` is the whole list's, unfiltered (`owned_product_summary` / `wanted_product_summary`) — `total_products` = sealed copies, not cards; `total_value_usd` a decimal string or `null` |
+| `add_products` | not read-only, not destructive, not idempotent | `list?: "collection" \| "wishlist"` (default collection), `items: [{ product_id (1–200), quantity?: 1–100 (default 1), foil?: bool }]` (1–50) | `{ list, items: [{ product_id, product: ProductSummary \| null, quantity, foil_quantity, changed, error? }], note }` — the **resulting** sealed-copy counts on the list; `changed` = whether the list was written. Per item through `adjust_product_holding` (signed deltas, never a total); an unknown `product_id` is that item's `error` ("unknown product_id 'X'; use an id returned by search_products"; `product` and counts `null`) and the others still apply; a result over the per-row maximum is that item's `error`, nothing written for it |
+| `remove_products` | not read-only, **destructive**, not idempotent | same as `add_products` | same; a count saturates at zero, a product with both counts zero leaves the list, and removing an unheld product writes nothing (`changed: false`, 0/0) |
+
+Every sealed-product holding output carries the static `note`
+(`tools::product_holdings::NOTE`): "Counts are sealed copies of each product, never the cards
+inside it; holding a product does not hold its cards (get_holdings reads cards)." — and the
+two write tools' descriptions say adding a product never adds its cards (that is `add_cards`
+with `get_product`'s card ids, or `add_deck_to_collection` for a deck product). A collection
+product write bumps the cached collection analytics exactly like the product `PUT`; a
+wish-list product write bumps nothing (as the wish-list product `PUT`).
+
+`get_deck_analysis`' per-kind shapes keep every caveat the REST DTO carries — a `null` is
+unknown or not applicable, never zero or none — and drop presentation-only fields (chart
+colours and labels, the bracket ladder, section ids, the roles' per-printing filter map);
+cards become `CardLine`s, and every capped list keeps its exact count beside it with a
+`truncated` flag:
+
+- `stats`: `{ deck, library, odds, card_found }` — `deck` (the deck proper) and `library`
+  (minus maybeboards, the command zone and the sideboard) are each `{ total_copies,
+  unique_cards, land_copies, average_mana_value, mana_curve, colors, card_types: [{ key,
+  count }], most_copied: [{ name, copies }] (≤ 20), distinct_names, truncated }`; `odds` =
+  `{ name, copies, library_size, cards_seen, at_least_one, curve }` (`null` only for an empty
+  library); `card_found` `null` when no `card` was asked for, `false` when the odds fell back
+  to the most-copied card.
+- `mana`: `{ deck_size, table_size, library_size, land_count, colors: [{ color, label, pips,
+  hybrid_pips, demand_count, demand, demand_truncated, sources, land_sources,
+  nonland_sources, source_count, source_cards (≤ 25), source_cards_truncated,
+  sources_needed, shortfall, status, verdict }], unchecked_count, caveats, source }` —
+  Karsten's table; while `unchecked_count` is non-zero every source count is a floor.
+- `roles`: `{ roles: [{ role, label, description, count, copies, cards (≤ 25), truncated }],
+  card_count, unclassified_count }` — every role, held or not; not a partition of the deck.
+- `bracket`: `null` unless the deck's format is Commander, else `{ note, format, bracket,
+  label, description, reasons, caveats, categories: [{ signal, label, description, count,
+  decisive, cards (≤ 25), truncated }], exhibition_possible }` — `bracket` is 2, 3 or 4, a
+  floor; `note` (static, `BRACKET_NOTE`) says so.
+- `tokens`: `{ tokens: [{ key, name, type_line, card: CardLine | null, sources (≤ 10),
+  source_count, sources_truncated }] (≤ 50), total, truncated, unchecked_count }` — which
+  tokens, never how many.
+- `combos`: `{ available, combos, combo_count, combos_truncated, almost, almost_count,
+  almost_truncated, source, source_url }`, each list ≤ 25 of `{ id, url, identity,
+  mana_needed, prerequisites, description, produces, templates, popularity, bracket_tag,
+  pieces, missing }` (description and prerequisites cut to 400 characters; the combo's `url`
+  has the whole text) — `available: false` means no combo data on the server: unknown, not
+  "no combos".
+- `pricing`: `{ total_usd, cheapest_total_usd, saving_usd, unpriced_count, swappable_count,
+  lines: [{ card, section, quantity, foil_quantity, price_usd,
+  cheapest: { card, price_usd } | null, saving_usd }] (≤ 50, most expensive first),
+  line_count, truncated }` — `total_usd`
+  **is** the deck's value (maybeboard excluded; the figure `get_deck` reports); `section` is
+  the section's name; `cheapest` is judged at the row's own finish split.
+- `suggestions`: `{ format_key, format_label, color_identity, commanders: string[],
+  candidate_count, scanned_count, cards: [{ ...CardLine, edhrec_rank, owned, roles }], top,
+  roles: [{ role, label, in_deck, count, card_ids, truncated }], unclassified_count,
+  caveats }` — the cached REST body (`owned_deck_suggestions_body`, the same
+  `analytics_cache` key and bytes), parsed through a private mirror of its fields;
+  `color_identity` `null` = no colour filter, `[]` = colourless; ranked by EDHREC's global
+  popularity, not synergy.
+- `goldfish`: `{ seed, mulligans, opening, draws, to_bottom, hand: CardLine[], bottomed:
+  CardLine[], library_size, library_total }` — `seed` echoed, so passing it back deals the
+  same hand.
+
+Legality is not a kind: it is `get_deck`'s `legality`.
 
 ## Card catalog API contract
 
