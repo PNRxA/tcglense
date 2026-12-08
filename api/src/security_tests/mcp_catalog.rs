@@ -49,14 +49,17 @@ async fn search_precons_filters_sorts_and_pages() {
     assert_eq!(first["slug"], COMMANDER_SLUG);
     assert_eq!(first["deck_type"], "Commander Deck");
     assert_eq!(first["set_name"], "Dummy Universe");
-    assert!(first["commander"].is_string(), "{first:?}");
+    // The face card is the name of the card that fronts the deck, as a plain string.
+    assert!(first["face_card"].is_string(), "{first:?}");
     assert!(first["card_count"].as_i64().unwrap() > 0);
     assert_eq!(
         first["url"],
         format!("https://sitemap.test/decks/mtg/precons/{COMMANDER_SLUG}")
     );
-    // The compact shape: no face-card payload, no game.
-    assert!(first.get("face_card").is_none(), "{first:?}");
+    // The compact shape: no face-card payload, no game, and no field that claims the face
+    // card is a commander (a Jumpstart theme's face card is not one).
+    assert!(first.get("commander").is_none(), "{first:?}");
+    assert!(first.get("game").is_none(), "{first:?}");
 
     let dandan =
         structured(&call(&app, &key, "search_precons", json!({ "query": "dandan" })).await);
@@ -125,6 +128,8 @@ async fn get_precon_lists_single_finish_rows_by_board_and_links_the_product() {
     assert_eq!(cards[0]["board"], "commander");
     assert_eq!(cards[0]["id"], "dummy-dmu-0001");
     assert_eq!(cards[0]["foil"], true);
+    // A Commander precon's face card is its commander.
+    assert_eq!(precon["face_card"], cards[0]["name"]);
     assert!(cards[1..].iter().all(|c| c["board"] == "main"));
     // A row is one finish: the same printing twice, 20 regular + 1 foil.
     let basics: Vec<(i64, bool)> = cards

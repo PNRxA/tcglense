@@ -18,7 +18,8 @@ use crate::handlers::shared::CardResponse;
 
 use super::super::dto::CardLine;
 use super::deck_cards::{
-    DeckCardResult, DeckCardsOutput, MAX_CARD_ID_CHARS, MAX_DECK_ITEMS, deck_ref, unknown_card,
+    DeckCardResult, DeckCardsOutput, MAX_CARD_ID_CHARS, MAX_DECK_ITEMS, SECTIONS_RULE, deck_ref,
+    unknown_card,
 };
 use super::deck_sections::{DeckSections, holding_sections, sole_holder};
 use super::decks::MAX_SECTION_CHARS;
@@ -70,10 +71,8 @@ pub fn tool() -> Tool {
              \"Maybeboard\". Each item moves one printing's whole row (regular and foil \
              copies) from `from_section` (omitted = the one section holding it) to \
              `to_section`, merging into a row already there; a `to_section` the deck does not \
-             have yet is created (listed in `created_sections`). The command zone is the \
-             section named \"Commander\" (the deck's commander, colours and legality are read \
-             from it), \"Sideboard\" is the sideboard and \"Maybeboard\" sits outside the \
-             deck. Returns each card's resulting counts in `to_section`. {DECK_CONFIRMATION}"
+             have yet is created (listed in `created_sections`). {SECTIONS_RULE} Returns each \
+             card's resulting counts in `to_section`. {DECK_CONFIRMATION}"
         ),
         input_schema::<MoveDeckCardsInput>(),
     )

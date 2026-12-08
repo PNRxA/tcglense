@@ -123,8 +123,11 @@ pub struct PreconSummary {
     pub sideboard_count: i32,
     /// Estimated USD value of the deck proper, a decimal string (`null` when unpriced).
     pub price_usd: Option<String>,
-    /// The name of the card that fronts the deck (its commander when it has one).
-    pub commander: Option<String>,
+    /// The name of the card that fronts the deck: its commander when it has a command zone,
+    /// else the first card upstream lists (so for a Jumpstart or starter deck it is not a
+    /// commander); `null` when that card has left the catalog. get_precon's
+    /// `board: "commander"` rows say what the command zone actually holds.
+    pub face_card: Option<String>,
     /// An absolute link to the precon's page on the site.
     pub url: String,
 }
@@ -143,7 +146,7 @@ impl PreconSummary {
             card_count: precon.card_count,
             sideboard_count: precon.sideboard_count,
             price_usd: precon.price_usd,
-            commander: precon.face_card.map(|face| face.name),
+            face_card: precon.face_card.map(|face| face.name),
             url,
         }
     }

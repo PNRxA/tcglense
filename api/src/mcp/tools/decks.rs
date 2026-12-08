@@ -78,7 +78,9 @@ pub struct DeckSummary {
     /// WUBRG letters: the command zone's when it has one, else the deck's; `[]`
     /// colourless, `null` when there is nothing to read a colour off.
     pub color_identity: Option<Vec<String>>,
-    /// The names of the cards in the command zone (the section named "Commander").
+    /// The names of the command zone's cards (the section named "Commander"), up to four;
+    /// empty when the deck's format has no command zone (a Modern deck's "Commander" section
+    /// is just part of the deck).
     pub commanders: Vec<String>,
     /// Estimated USD value, maybeboard excluded (`null` when nothing is priced).
     pub value_usd: Option<String>,
@@ -227,9 +229,9 @@ pub fn get_tool() -> Tool {
         "Read one of the user's decks: its sections (in order, with copy counts), its cards \
          (each row one printing in one section, with regular and foil counts; up to 500, or \
          only `section`'s), the maybeboard's totals and the deck's legality in its format. \
-         The command zone is the section named \"Commander\" — the deck's commander, colours \
-         and legality are read from it; \"Sideboard\" is the sideboard and a maybeboard \
-         section sits outside the deck. A card's `id` is the `card_id` the other tools take; \
+         The command zone is the section named \"Commander\" — in a format with a command \
+         zone the deck's commander, colours and legality are read from it; \"Sideboard\" is \
+         the sideboard and a maybeboard section sits outside the deck. A card's `id` is the `card_id` the other tools take; \
          search_cards or list_printings give its links.",
         input_schema::<GetDeckInput>(),
     )

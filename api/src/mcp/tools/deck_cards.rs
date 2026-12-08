@@ -133,8 +133,10 @@ pub fn unknown_card(card_id: &str) -> String {
     format!("unknown card_id '{card_id}'; use an id returned by search_cards")
 }
 
-const SECTIONS_RULE: &str = "The command zone is the section named \"Commander\" (the deck's \
-     commander, colours and legality are read from it), \"Sideboard\" is the sideboard and \
+/// How the deck tools' descriptions name the special sections (shared by the card tools).
+pub const SECTIONS_RULE: &str = "The command zone is the section named \"Commander\" (in a \
+     format with a command zone — Commander, Brawl, Oathbreaker, … — the deck's commander, \
+     colours and legality are read from it), \"Sideboard\" is the sideboard and \
      \"Maybeboard\" sits outside the deck.";
 
 pub fn add_tool() -> Tool {

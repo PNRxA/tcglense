@@ -209,7 +209,8 @@ swap in these cards" — and have it search, confirm with them, and write.
   over a core the REST handlers already use (the search card leg, the all-cards listing's
   query builder, `/prints`, the art-tag lookup, the batch counts, the atomic `adjust`, and the
   precon, sealed-product and deck handlers' bodies split out as `pub(crate)` cores — a pure
-  move, so REST and the tool cannot drift). A separate MCP service would either call the REST API over
+  move, so REST and the tool cannot drift; only `adjust_deck_cards` and `precons_shipped_in`
+  are new cores with no REST route over them yet). A separate MCP service would either call the REST API over
   HTTP (a second hop, a second auth translation, and a service that drifts from the API) or
   duplicate the query logic. In-process, a tool gets the exact REST semantics for free, the
   endpoint shares the API's auth seams, rate limiters, DB pool and deploy, and self-hosters
@@ -303,9 +304,19 @@ swap in these cards" — and have it search, confirm with them, and write.
   absolute set would let "add two" overwrite a count it never saw and let two calls lose an
   update — the reason the holdings tools are deltas. `decks::adjust_deck_cards` applies a
   whole batch in one transaction, `touch_deck` first (the same per-deck serialisation the PUT
-  and the move use), so a 100-item edit is all-or-nothing on a cap breach and two items on one
-  row compose. No REST route exposes it yet because the SPA has no caller that wants
-  deltas; adding one later is a thin handler over the same core.
+  and the move use), so a 100-item edit's **card writes** are all-or-nothing on a cap breach
+  and two items on one row compose. No REST route exposes it yet because the SPA has no caller
+  that wants deltas; adding one later is a thin handler over the same core.
+- **A deck tool call is not one transaction, on purpose.** What rides the card transaction
+  is the card deltas; the steps before it reuse REST cores that each commit on their own — a
+  missing section through `create_section_in`, a new deck through `create_deck_for` /
+  `copy_precon_into_decks` (whose `insert_deck_with_cards` seam owns its own transaction).
+  Threading one transaction through all of them would fork those cores for the tool, which
+  is exactly the drift the shared-core rule exists to prevent. So every check that needs no
+  DB runs first, and a later failure leaves the created sections (or the new deck) in place
+  and reports the error — an empty section or a deck without its extra `cards` is visible
+  and harmless. A move is the REST move core per item, so each item is its own transaction
+  and one item's "card not in that section" is that item's error.
 - **Sections by name, created on demand.** Section ids mean nothing to a user, and a user
   says "put it in the sideboard" or "a Ramp section"; names are unique per deck, so the name
   is the address (exact, then case-insensitive). Adding to or moving into a section the deck
@@ -315,7 +326,11 @@ swap in these cards" — and have it search, confirm with them, and write.
   Removing never creates (there is nothing to remove from), and a printing held in several
   sections is a per-item question back to the user rather than a guess. The command zone is
   simply the section named `Commander`, because that is what the legality and colour readers
-  key on — the descriptions say so rather than inventing a "commander" input.
+  key on (in a format with a command zone) — the descriptions say so rather than inventing a
+  "commander" input. For the same reason a precon's tile field is `face_card`, not
+  `commander`: the browse tile's face card is the first card upstream lists when the deck has
+  no command zone (a Jumpstart theme), and only `get_precon`'s `board: "commander"` rows say
+  what the command zone holds.
 - **`get_deck` folds legality in; the other analysis reads stay off.** The question an
   assistant gets after an edit is "is it legal now?", so `get_deck` carries the `/legality`
   verdict (`null` without a tracked format) through the same `analyse_legality` core. The
