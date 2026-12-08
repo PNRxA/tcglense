@@ -4,32 +4,20 @@
 //! ingested `art_tags` metadata table (`crate::scryfall::art_tags`); the search filter
 //! itself (`art:`) is compiled by `crate::scryfall::search` against `card_art_tags`.
 //!
-//! The in-process cores here are shared with the MCP server's art tools
-//! (`crate::mcp::tools::art_tags`): [`search_art_tags`] is the `q` lookup behind
-//! [`list_art_tags`] (and `search_art_tags`), [`art_tags_by_slug`] the batched metadata read
-//! behind [`card_art_tags`] (and `find_cards_by_art`'s tag check), and
-//! [`cards_by_art_tags`] the "artwork carries every one of these tags" card read behind
-//! `find_cards_by_art`.
+//! The `q` lookup behind [`list_art_tags`] is the in-process core [`search_art_tags`], shared
+//! with the MCP server's `search_art_tags` tool (`crate::mcp::tools::art_tags`).
 
 use axum::{Json, extract::State};
-use sea_orm::{
-    ColumnTrait, Condition, EntityTrait, Order, QueryFilter, QueryOrder, QuerySelect, Select,
-};
+use sea_orm::{ColumnTrait, EntityTrait, Order, QueryFilter, QueryOrder, QuerySelect};
 use serde::{Deserialize, Serialize};
 
-use crate::db::Dialect;
 use crate::entities::prelude::{ArtTag, CardArtTag};
-use crate::entities::{art_tag, card, card_art_tag};
+use crate::entities::{art_tag, card_art_tag};
 use crate::error::AppError;
 use crate::extract::{Path, Query};
-use crate::handlers::shared::{
-    CardResponse, DataBody, SearchGroup, SortDir, SortField, apply_card_sort,
-    every_word_matches_with, load_card, require_game, trim_query,
-};
-use crate::scryfall::search::{UniqueMode, art_tag_exists, cust_vals, escape_like};
+use crate::handlers::shared::{DataBody, load_card, require_game, trim_query};
+use crate::scryfall::search::{cust_vals, escape_like};
 use crate::state::AppState;
-
-use super::{apply_unique, catalog_cards, indexed_name_like};
 
 /// Default / max number of tag suggestions a `q` lookup returns. The max is higher
 /// than the card-name autocomplete's: the tag browser's filter box also queries with
@@ -213,147 +201,20 @@ pub async fn card_art_tags(
         return Ok(Json(DataBody { data: Vec::new() }));
     }
 
-    // A slug with no metadata row can't happen (both tables are swapped in one
-    // transaction) and is dropped.
-    Ok(Json(DataBody {
-        data: art_tags_by_slug(&state, &game, slugs).await?,
-    }))
-}
-
-/// The metadata of each of `slugs` that is one of `game`'s tags — one batched `IN` read —
-/// **rarest first**: `count` is how many stored artworks carry the tag, so ascending puts the
-/// specific labels (`goblin-shaman`) ahead of the broad ancestors (`creature`) they expanded
-/// from, which is the order a reader wants (and what makes the card page's "show the first
-/// few" cut keep the descriptive ones). A slug that is no tag is simply absent, which is how
-/// the MCP `find_cards_by_art` tool tells an unknown slug from a real one. Shared by
-/// [`card_art_tags`] and that tool.
-pub(crate) async fn art_tags_by_slug(
-    state: &AppState,
-    game: &str,
-    slugs: Vec<String>,
-) -> Result<Vec<ArtTagEntry>, AppError> {
-    if slugs.is_empty() {
-        return Ok(Vec::new());
-    }
+    // Rarest tag first: `count` is how many stored artworks carry the tag, so ascending
+    // puts the specific labels (`goblin-shaman`) ahead of the broad ancestors (`creature`)
+    // they expanded from — which is the order a reader wants, and the order that makes the
+    // page's "show the first few" cut keep the descriptive ones. A slug with no metadata
+    // row can't happen (both tables are swapped in one transaction) and is dropped.
     let query = ArtTag::find()
-        .filter(art_tag::Column::Game.eq(game))
+        .filter(art_tag::Column::Game.eq(game.as_str()))
         .filter(art_tag::Column::Slug.is_in(slugs))
         .order_by_asc(art_tag::Column::TaggingsCount)
         .order_by_asc(art_tag::Column::Slug);
-    collect_entries(state, query).await
-}
 
-/// The MCP `find_cards_by_art` core: `game`'s cards whose artwork carries **every** one of
-/// `query.slugs` (already normalised — `scryfall::search::normalize_slug` — and non-empty),
-/// matching `query.filter` when given (e.g. `set:tla`), up to `query.limit`,
-/// plus whether more matched. Two shapes, picked by `name`:
-///
-/// - **Without `name`** — "which paintings show this?": **one row per distinct artwork**,
-///   most popular first. Each row is *one example printing* of that artwork (the
-///   `unique:art` fold's pick — SQLite's group representative, Postgres's lowest id — not a
-///   chosen one); a caller wanting every printing that carries the art asks again with the
-///   card's name.
-/// - **With `name`** (every whitespace-separated word must be in the card's name) — "which
-///   printings of this card show this?": **every** matching printing, unfolded, newest
-///   release first. The name already narrows to a card or two, so the rows are the answer
-///   rather than a sample, and `limit` + `has_more` still bound them.
-///
-/// No new SQL — every piece is an existing seam: the base is [`catalog_cards`] (a folded
-/// foil-★ variant is never a result, as in every grid); each tag is the `art:` leaf's own
-/// probe ([`art_tag_exists`] — one seam for the leaf and the index it rides, and
-/// hierarchy-expanded at ingest, so a parent tag matches its descendants' artworks); the
-/// name is the every-word rule ([`every_word_matches_with`]) spelled through
-/// [`indexed_name_like`] so it rides the trigram index; the filter is the listing's own
-/// compiled `q` condition; the per-artwork fold — run over the already-narrowed rows — is
-/// `unique:art` ([`apply_unique`]); and the row order is a listing sort through
-/// [`apply_card_sort`] — [`SortField::Edhrec`] ascending without `name` (unranked last), or
-/// [`SortField::Released`] descending with it (undated last) — each ending name, then id,
-/// so the row order is deterministic. `has_more` is one row of over-fetch
-/// ([`SearchGroup::from_overfetch`]), never a `COUNT(*)`; the fold and sort still cover
-/// every matching row.
-///
-/// Art tags key on `illustration_id`, which the ingest takes from a multi-faced card's
-/// front face, so such a card matches by its front-face art only. The probe binds the MTG
-/// game id (the only game with art tags), so another game simply answers no cards.
-pub(crate) async fn cards_by_art_tags(
-    state: &AppState,
-    game: &str,
-    query: ArtCardsQuery<'_>,
-) -> Result<SearchGroup<CardResponse>, AppError> {
-    let limit = query.limit;
-    let rows = cards_by_art_tags_query(game, query, state.dialect())?
-        .all(&state.db)
-        .await?;
-    let data: Vec<CardResponse> = rows.into_iter().map(CardResponse::from).collect();
-    Ok(SearchGroup::from_overfetch(data, limit))
-}
-
-/// What [`cards_by_art_tags`] is asked: the tags every row's artwork must carry, plus the
-/// optional narrowings, all ANDed.
-pub(crate) struct ArtCardsQuery<'a> {
-    /// Normalised (`scryfall::search::normalize_slug`), non-empty art-tag slugs.
-    pub slugs: &'a [String],
-    /// Words the card's name must all contain; selects the unfolded, newest-first shape.
-    pub name: Option<&'a str>,
-    /// An extra row condition in the listing's grammar, compiled by
-    /// [`super::compile_card_filter`] (directives refused there).
-    pub filter: Option<Condition>,
-    /// Rows to return; one more is fetched for `has_more`.
-    pub limit: usize,
-}
-
-/// The query behind [`cards_by_art_tags`], with one row of over-fetch.
-fn cards_by_art_tags_query(
-    game: &str,
-    query: ArtCardsQuery<'_>,
-    dialect: Dialect,
-) -> Result<Select<card::Entity>, AppError> {
-    if query.slugs.is_empty() {
-        // Zero tags would be "every card": never what a caller means.
-        return Err(AppError::Validation(
-            "at least one art tag is required".to_string(),
-        ));
-    }
-    // One flat AND (never a `.filter()` chain per tag — see `every_word_matches`).
-    let mut filter = Condition::all();
-    for slug in query.slugs {
-        filter = filter.add(art_tag_exists(dialect, slug));
-    }
-    if let Some(extra) = query.filter {
-        filter = filter.add(extra);
-    }
-    // Every narrowing is in `filter` before the fold below, so the fold's example printing
-    // is one that satisfies all of them (SQLite groups the filtered rows; Postgres's MIN(id)
-    // subquery clones the filtered query).
-    let name = query.name.map(str::trim).filter(|name| !name.is_empty());
-    let rows = match name {
-        // Every printing of the named card(s) that carries the art, newest first.
-        Some(name) => {
-            filter = filter.add(every_word_matches_with(name, |pattern| {
-                indexed_name_like(dialect, pattern)
-            })?);
-            apply_card_sort(
-                catalog_cards(game).filter(filter),
-                SortField::Released,
-                SortDir::Desc,
-                false,
-                dialect,
-            )
-        }
-        // One example printing per artwork, most popular first.
-        None => apply_card_sort(
-            apply_unique(
-                catalog_cards(game).filter(filter),
-                Some(UniqueMode::Art),
-                dialect,
-            ),
-            SortField::Edhrec,
-            SortDir::Asc,
-            false,
-            dialect,
-        ),
-    };
-    Ok(rows.limit(query.limit as u64 + 1))
+    Ok(Json(DataBody {
+        data: collect_entries(&state, query).await?,
+    }))
 }
 
 /// Run an already-filtered/ordered `art_tags` select, selecting just the wire columns.

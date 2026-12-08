@@ -53,15 +53,13 @@ mod status;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use art_tags::{
-    ArtCardsQuery, ArtTagEntry, art_tags_by_slug, cards_by_art_tags, search_art_tags,
-};
+pub(crate) use art_tags::{ArtTagEntry, search_art_tags};
 pub use art_tags::{card_art_tags, list_art_tags};
 pub use boosters::{open_product, product_ev};
 #[cfg(test)]
 pub(crate) use cards::MAX_PREVIEW_ROWS;
 pub use cards::{card_names, card_prints, get_card, list_cards, preview_cards};
-pub(crate) use cards::{other_printings, search_cards};
+pub(crate) use cards::{filter_cards, other_printings, search_cards};
 pub use combos::card_combos;
 pub use export::{export_cards, export_set_cards};
 pub use image::card_image;
@@ -161,7 +159,7 @@ pub(super) fn image_error_response(err: ImageError, subject: &str, id: &str) -> 
 
 // ---------- Query params ----------
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct ListParams {
     pub page: Option<u64>,
     pub page_size: Option<u64>,
@@ -488,7 +486,7 @@ pub(crate) fn card_name_search_query(
 
 /// The result-shaping directives a `q` may carry (`order:`/`direction:`/`unique:`),
 /// resolved into the catalog's own sort/unique types.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct SearchShape {
     order: Option<SortField>,
     direction: Option<SortDir>,
@@ -539,29 +537,24 @@ fn parse_search(
     }
 }
 
-/// Compile `filter` — text in the listing's own `q` grammar — into a row condition through
-/// the **same** compiler [`apply_search`] runs ([`parse_search`]: the Scryfall-style compiler
-/// for MTG, a plain name substring for other games), for a caller that owns its own shape.
-/// A malformed filter is the same `AppError::Validation` the listing answers as `422`. The
-/// result-shaping directives (`order:` / `direction:` / `unique:`) are **refused**, not
-/// ignored: the caller's fold and sort are fixed, and silently dropping a directive would
-/// answer a different question than the one asked. Shared with the MCP `find_cards_by_art`
-/// tool, whose `filter` input this compiles.
-pub(crate) fn compile_card_filter(
-    game: &str,
-    filter: &str,
-    dialect: Dialect,
-) -> Result<Condition, AppError> {
-    let game = crate::handlers::shared::require_game(game)?;
-    let (condition, shape) = parse_search(game, filter, dialect)?;
-    if shape.order.is_some() || shape.direction.is_some() || shape.unique.is_some() {
-        return Err(AppError::Validation(
-            "filter may not contain order:, direction: or unique: — this result's order and \
-             grouping are fixed"
-                .to_string(),
-        ));
+/// A card search filter in the listing's own `q` grammar, compiled once — its row
+/// condition plus any `order:` / `direction:` / `unique:` directives — by the same
+/// [`parse_search`] the listings run. For a caller that compiles up front and runs the
+/// filter more than once (the MCP `search_cards` tool's filter mode, through
+/// [`filter_cards`]): a malformed filter is the listing's own `AppError::Validation` (its
+/// `422`), raised before any query.
+#[derive(Clone)]
+pub(crate) struct CardFilter {
+    condition: Condition,
+    shape: SearchShape,
+}
+
+impl CardFilter {
+    pub(crate) fn parse(game: &str, filter: &str, dialect: Dialect) -> Result<Self, AppError> {
+        let game = crate::handlers::shared::require_game(game)?;
+        let (condition, shape) = parse_search(game, filter, dialect)?;
+        Ok(Self { condition, shape })
     }
-    Ok(condition)
 }
 
 /// Apply a `unique:` de-duplication mode by collapsing to one row per de-dup key

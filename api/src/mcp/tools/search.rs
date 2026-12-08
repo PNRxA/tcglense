@@ -1,7 +1,21 @@
-//! `search_cards`: resolve several card names at once through the universal search's card
-//! leg ([`crate::handlers::catalog::search_cards`]) — every word an order-independent name
-//! substring, where a word the name lacks may name the printing's set or be its collector
-//! number ("sol ring cmr", "cmr 129"). One distinct name per hit.
+//! `search_cards`: the MCP server's one card search, in two modes.
+//!
+//! **Without `filter`** it resolves several card names at once through the universal
+//! search's card leg ([`crate::handlers::catalog::search_cards`]) — every word an
+//! order-independent name substring, where a word the name lacks may name the printing's set
+//! or be its collector number ("sol ring cmr", "cmr 129"). One distinct name per hit. The
+//! rest of this module doc describes that mode.
+//!
+//! **With `filter`** — the listing's own search grammar (`art:<slug>`, `set:<code>`, `t:`,
+//! `c:` …), compiled once up front by the listing's compiler ([`CardFilter::parse`]; a
+//! malformed filter refuses the whole call) — each query (or, with none, the filter alone)
+//! runs through the listing's own builder ([`filter_cards`]): every query word must be in
+//! the name (never a set code or collector number — that is `set:` / `cn:`), one printing per
+//! card by default, most popular first, the filter's `unique:` / `order:` / `direction:`
+//! overriding those defaults as on the listing. There is **no** newest-printing swap here: it
+//! would replace the printing the filter matched (the tagged artwork, the named set) with
+//! one that may not match. An empty result carries a short `note`, since an unknown art tag
+//! or set code matches nothing.
 //!
 //! **Which printing represents a name** follows the importers, not the search box: the card
 //! leg's own representative is the fold's pick (lowest id — usually the oldest printing),
@@ -32,7 +46,7 @@ use sea_orm::{ColumnTrait, EntityTrait, Order, QueryFilter, QueryOrder};
 use crate::collection_import::reconcile::resolve_newest_printing_by_name;
 use crate::entities::card;
 use crate::error::AppError;
-use crate::handlers::catalog::search_cards;
+use crate::handlers::catalog::{CardFilter, filter_cards, search_cards};
 use crate::handlers::shared::{CardResponse, set_name_map};
 use crate::scryfall::FOIL_STAR;
 
@@ -44,6 +58,12 @@ pub const NAME: &str = "search_cards";
 pub const MAX_QUERIES: usize = 20;
 /// Longest query, in characters (after trimming).
 pub const MAX_QUERY_CHARS: usize = 200;
+/// Longest `filter`, in characters (after trimming).
+pub const MAX_FILTER_CHARS: usize = 200;
+/// The `note` on a filter-mode result with no cards: an unknown art tag or set code matches
+/// nothing (as on Scryfall), so an empty answer may mean a misspelt one rather than no card.
+pub const NO_MATCH_NOTE: &str = "No cards matched. An unknown art tag or set code matches \
+     nothing — check art tags with search_art_tags.";
 /// Matches per query when the call names no `limit`.
 pub const DEFAULT_LIMIT: u8 = 5;
 /// Most matches per query.
@@ -52,12 +72,20 @@ pub const MAX_LIMIT: u8 = 10;
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct SearchCardsInput {
-    /// Card names to look up, one entry per card (1–20). Every word must appear in the
-    /// name, in any order; a word may instead be a set code or a collector number, so
-    /// "sol ring cmr" finds Sol Ring from Commander Legends and "cmr 129" finds that
-    /// set's card 129.
+    /// Card names to look up, one entry per card (1–20); may be omitted when `filter` is
+    /// given. Every word must appear in the name, in any order. Without a filter a word may
+    /// instead be a set code or a collector number ("sol ring cmr", "cmr 129"); with a
+    /// filter it may not (use `set:` / `cn:` in the filter).
     #[schemars(length(min = 1, max = 20), inner(length(min = 1, max = 200)))]
+    #[serde(default)]
     pub queries: Vec<String>,
+    /// Optional search syntax every result must match, e.g. `art:squirrel art:sword`,
+    /// `set:tla`, `t:fish`, `c:blue`, `r:mythic`, `year>=2020`, `a:"rebecca guay"`,
+    /// `o:flying`. Art-tag slugs come from search_art_tags; `set:` takes a set code.
+    #[schemars(length(max = 200))]
+    #[serde(default)]
+    #[schemars(with = "String")]
+    pub filter: Option<String>,
     /// Most matches to return per query (1–10, default 5).
     #[schemars(range(min = 1, max = 10))]
     #[serde(default)]
@@ -76,8 +104,14 @@ pub struct SearchCardsOutput {
 
 #[derive(Debug, Serialize)]
 pub struct QueryResult {
+    /// The query as given (trimmed); `""` for a filter-only search.
     pub query: String,
     pub cards: Vec<CardSummary>,
+    /// Whether more matched than were returned.
+    pub has_more: bool,
+    /// A hint when a filter search matched nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<&'static str>,
     /// Set when this one query could not run (the others still did).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -86,21 +120,53 @@ pub struct QueryResult {
 pub fn tool() -> Tool {
     Tool::new(
         NAME,
-        "Find cards in the TCGLense catalog by name. Pass every card the user mentioned in \
+        "Find cards in the TCGLense catalog. By name: pass every card the user mentioned in \
          one call (up to 20 queries); each query returns up to `limit` distinct cards, each \
          as one printing: the newest printing of that name unless the query named a set — \
          put a set code (and optionally a collector number) in the query to get that set's \
-         printing. Use the returned `id` as `card_id` in the other tools. To see every \
-         printing of a card, call list_printings.",
+         printing. With `filter` (search syntax: `art:<slug>` from search_art_tags — several \
+         `art:` terms must all be depicted — `set:<code>`, `t:`, `c:`, `r:`, `year>=`, `a:`, \
+         `o:` …): query words must all be in the name (put set codes and collector numbers \
+         in the filter as `set:`/`cn:`), `queries` may be omitted, and each card appears \
+         once, as a printing that matches the filter, most popular first; add `unique:prints` \
+         to list every matching printing (e.g. every Sol Ring printing with that art) or \
+         `unique:art` for one per artwork; `order:`/`direction:` work too. An unknown art tag \
+         or set code matches nothing. Use the returned `id` as `card_id` in the other tools. \
+         To see every printing of a card, call list_printings.",
         input_schema::<SearchCardsInput>(),
     )
     .with_title("Search cards")
     .with_annotations(read_only("Search cards"))
 }
 
+/// A validated call.
+#[derive(Debug, PartialEq)]
+struct SearchRequest {
+    /// Trimmed queries, in order; empty only when `filter` is set.
+    queries: Vec<String>,
+    /// The trimmed filter text; `None` when absent or blank.
+    filter: Option<String>,
+    limit: usize,
+}
+
 /// Validate the input before any query runs: an out-of-range call is rejected whole.
-fn validate(input: &SearchCardsInput) -> Result<(Vec<String>, usize), ToolFailure> {
-    if input.queries.is_empty() || input.queries.len() > MAX_QUERIES {
+fn validate(input: &SearchCardsInput) -> Result<SearchRequest, ToolFailure> {
+    let filter = input
+        .filter
+        .as_deref()
+        .map(str::trim)
+        .filter(|filter| !filter.is_empty());
+    if filter.is_some_and(|filter| filter.chars().count() > MAX_FILTER_CHARS) {
+        return Err(ToolFailure::new(format!(
+            "filter must be at most {MAX_FILTER_CHARS} characters"
+        )));
+    }
+    if input.queries.is_empty() && filter.is_none() {
+        return Err(ToolFailure::new(
+            "give queries (card names), a filter, or both",
+        ));
+    }
+    if input.queries.len() > MAX_QUERIES {
         return Err(ToolFailure::new(format!(
             "queries must contain between 1 and {MAX_QUERIES} entries"
         )));
@@ -122,7 +188,11 @@ fn validate(input: &SearchCardsInput) -> Result<(Vec<String>, usize), ToolFailur
             "limit must be between 1 and {MAX_LIMIT}"
         )));
     }
-    Ok((queries, limit as usize))
+    Ok(SearchRequest {
+        queries,
+        filter: filter.map(str::to_string),
+        limit: limit as usize,
+    })
 }
 
 pub async fn run(
@@ -130,7 +200,66 @@ pub async fn run(
     input: SearchCardsInput,
 ) -> Result<SearchCardsOutput, ToolFailure> {
     let game = resolve_game(input.game.as_deref())?;
-    let (queries, limit) = validate(&input)?;
+    let request = validate(&input)?;
+    match request.filter.as_deref() {
+        Some(filter) => run_filtered(ctx, &game, filter, request.queries, request.limit).await,
+        None => run_by_name(ctx, &game, request.queries, request.limit).await,
+    }
+}
+
+/// Filter mode (see the module docs): the filter compiled once, before any query, then one
+/// [`filter_cards`] read per query — or one for the filter alone, reported as `query: ""`.
+async fn run_filtered(
+    ctx: &ToolContext<'_>,
+    game: &str,
+    filter: &str,
+    queries: Vec<String>,
+    limit: usize,
+) -> Result<SearchCardsOutput, ToolFailure> {
+    let filter = CardFilter::parse(game, filter, ctx.state.dialect())?;
+    let queries = if queries.is_empty() {
+        vec![String::new()]
+    } else {
+        queries
+    };
+    // Sequential, like the by-name mode: each query is one bounded read.
+    let mut results = Vec::with_capacity(queries.len());
+    for query in queries {
+        let name = (!query.is_empty()).then_some(query.as_str());
+        let result = match filter_cards(ctx.state, game, &filter, name, limit).await {
+            Ok(group) => QueryResult {
+                note: group.data.is_empty().then_some(NO_MATCH_NOTE),
+                has_more: group.has_more,
+                cards: group
+                    .data
+                    .into_iter()
+                    .map(|card| ctx.links.summary(game, card))
+                    .collect(),
+                query,
+                error: None,
+            },
+            Err(error) => QueryResult {
+                query,
+                cards: Vec::new(),
+                has_more: false,
+                note: None,
+                error: Some(app_error_message(&error)),
+            },
+        };
+        results.push(result);
+    }
+    Ok(SearchCardsOutput { results })
+}
+
+/// By-name mode (no filter): the universal search's card leg plus the printing rules the
+/// module docs describe.
+async fn run_by_name(
+    ctx: &ToolContext<'_>,
+    game: &str,
+    queries: Vec<String>,
+    limit: usize,
+) -> Result<SearchCardsOutput, ToolFailure> {
+    let game = game.to_string();
     // The set map resolves the card leg's set words; load it once for every query.
     let set_names = set_name_map(ctx.state, &game).await?;
 
@@ -138,8 +267,10 @@ pub async fn run(
     // should not take 20 pool connections at once.
     let mut hits: Vec<(String, Result<Vec<CardResponse>, AppError>)> =
         Vec::with_capacity(queries.len());
+    let mut more = Vec::with_capacity(queries.len());
     for query in queries {
         let group = search_cards(ctx.state, &game, &query, limit, &set_names).await;
+        more.push(group.as_ref().is_ok_and(|group| group.has_more));
         hits.push((query, group.map(|group| group.data)));
     }
 
@@ -165,7 +296,8 @@ pub async fn run(
 
     let results = hits
         .into_iter()
-        .map(|(query, cards)| match cards {
+        .zip(more)
+        .map(|((query, cards), has_more)| match cards {
             Ok(cards) => {
                 let words = QueryWords::parse(&query, &set_names);
                 QueryResult {
@@ -186,12 +318,16 @@ pub async fn run(
                         })
                         .collect(),
                     query,
+                    has_more,
+                    note: None,
                     error: None,
                 }
             }
             Err(error) => QueryResult {
                 query,
                 cards: Vec::new(),
+                has_more: false,
+                note: None,
                 error: Some(app_error_message(&error)),
             },
         })
@@ -423,6 +559,41 @@ mod tests {
         // A set-code word the name has no printing in was a name word after all.
         let words = QueryWords::parse("embereth shieldbreaker cmr", &sets());
         assert!(matches!(words.pick(&hit, &candidates), Pick::NewestByName));
+    }
+
+    fn input(queries: &[&str], filter: Option<&str>) -> SearchCardsInput {
+        SearchCardsInput {
+            queries: queries.iter().map(|q| q.to_string()).collect(),
+            filter: filter.map(str::to_string),
+            limit: None,
+            game: None,
+        }
+    }
+
+    #[test]
+    fn queries_a_filter_or_both_and_the_caps_refuse_the_whole_call() {
+        // Neither (a blank filter is no filter).
+        assert!(validate(&input(&[], None)).is_err());
+        assert!(validate(&input(&[], Some("   "))).is_err());
+        // A filter alone, trimmed; queries alone; both.
+        let request = validate(&input(&[], Some("  art:squirrel  "))).expect("valid");
+        assert_eq!(request.queries, Vec::<String>::new());
+        assert_eq!(request.filter.as_deref(), Some("art:squirrel"));
+        assert_eq!(request.limit, DEFAULT_LIMIT as usize);
+        let request = validate(&input(&[" sol ring "], None)).expect("valid");
+        assert_eq!(request.queries, ["sol ring"]);
+        assert_eq!(request.filter, None);
+        assert!(validate(&input(&["sol ring"], Some("set:cmr"))).is_ok());
+        // Caps.
+        assert!(validate(&input(&[], Some(&"f".repeat(201)))).is_err());
+        assert!(validate(&input(&[], Some(&"f".repeat(200)))).is_ok());
+        let many: Vec<String> = (0..21).map(|i| i.to_string()).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        assert!(validate(&input(&many, Some("t:fish"))).is_err());
+        assert!(validate(&input(&["  "], Some("t:fish"))).is_err());
+        let mut limited = input(&[], Some("t:fish"));
+        limited.limit = Some(11);
+        assert!(validate(&limited).is_err());
     }
 
     #[test]

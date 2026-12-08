@@ -951,27 +951,3 @@ mod png_fallback {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
-
-/// `compile_card_filter` (the MCP `find_cards_by_art` filter) refuses every result-shaping
-/// directive — alone or mixed with a row filter — and compiles a plain row filter.
-#[test]
-fn compile_card_filter_refuses_every_directive() {
-    for filter in [
-        "order:name",
-        "direction:asc",
-        "unique:prints",
-        "t:artifact order:name",
-        "t:artifact direction:desc",
-        "t:artifact unique:art",
-    ] {
-        assert!(
-            matches!(
-                compile_card_filter("mtg", filter, Dialect::Sqlite),
-                Err(AppError::Validation(_))
-            ),
-            "{filter}"
-        );
-    }
-    assert!(compile_card_filter("mtg", "t:artifact", Dialect::Sqlite).is_ok());
-    assert!(compile_card_filter("mtg", "t:artifact", Dialect::Postgres).is_ok());
-}

@@ -84,7 +84,7 @@ handlers `api/src/handlers/oauth/`, wire shapes in
 - **The consent wording covers everything the grant can do.** The consent page's text for
   each resource kind (`web/src/lib/oauthConsent.ts` `OAUTH_ACCESS_DESCRIPTIONS`) is the
   user's informed consent, so it must describe every power the token gets: for `mcp`, what
-  the seven MCP tools can read and write; for `api`, **every `AuthUser` route** (read — the
+  the six MCP tools can read and write; for `api`, **every `AuthUser` route** (read — the
   account details including the email address, the collection / wish list / sealed
   products, decks, the life counter, catalog search) and **every `WritableUser` route**
   (write — including importing into or replacing the collection, creating and deleting
@@ -243,27 +243,27 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   collector number, quantity, foil, image link) and get explicit confirmation before each
   write call (`server::INSTRUCTIONS`, `tools::adjust::CONFIRMATION`; a unit test pins both).
   Never soften that wording.
-- **Tools call the in-process cores, never HTTP and never a copy.** `search_cards` = the
-  universal search's card leg (`handlers::catalog::search_cards`), with each hit the query
+- **Tools call the in-process cores, never HTTP and never a copy.** `search_cards` without a
+  `filter` = the universal search's card leg (`handlers::catalog::search_cards`), with each hit the query
   matched by name alone (every word in the card's name) swapped for the newest non-★
   printing of that name through the importers' own `resolve_newest_printing_by_name` (one
   batched resolve per call; no filter of its own beyond the importers' — see
   `tradeoffs.md`) — a hit a set/number word picked keeps that printing, and a query word
   that is **exactly a set code** pins that set even when it is also part of the name (the
   name's printing there, by collector number if one is named, else the newest; one batched
-  fetch) — so "the first result is the newest printing unless you named a set"; `list_printings` = the
-  `/prints` core (`handlers::catalog::other_printings`), `search_art_tags` = the
-  `GET /art-tags?q=` lookup core (`handlers::catalog::search_art_tags`), `find_cards_by_art` =
-  `handlers::catalog::cards_by_art_tags` — `catalog_cards`, one `art:` probe per tag through
-  the leaf's own seam (`scryfall::search::art_tag_exists`, tags spelled by its
-  `normalize_slug`), an optional `filter` compiled by the listing's own compiler
-  (`handlers::catalog::compile_card_filter`, directives refused; a set is `set:<code>` in
-  it) applied before the fold — then without a `name` the `unique:art` fold + the EDHREC sort (one
-  example printing per artwork), with a `name` the every-word indexed name rule and **no**
-  fold + newest-release sort (every matching printing), one row of over-fetch (never a
-  `COUNT(*)`) — with every slug first checked against
-  `art_tags` in one batched read (`art_tags_by_slug`; an unknown slug is an error naming it,
-  never an empty answer), `get_holdings` = the twins'
+  fetch) — so "the first result is the newest printing unless you named a set"; `search_cards`
+  **with** a `filter` = the all-cards listing's own builder (`handlers::catalog::filter_cards`
+  over `card_search_query`, the builder behind `all_cards_query`, so a filter or sort added
+  to the listing is here too), the filter compiled once up front by the listing's compiler
+  (`CardFilter::parse`; malformed = the whole call refused), each query an every-word name
+  condition (`every_word_matches_with` + `indexed_name_like` — never a set code or number),
+  defaults `unique:cards` + EDHREC order that the filter's own `unique:` / `order:` /
+  `direction:` override as on the listing, **no** newest-printing swap (it would replace the
+  printing the filter matched), one row of over-fetch for `has_more` (never a `COUNT(*)`), and
+  a static `note` on an empty result (an unknown art tag or set code matches nothing);
+  `list_printings` = the `/prints` core (`handlers::catalog::other_printings`),
+  `search_art_tags` = the `GET /art-tags?q=` lookup core (`handlers::catalog::search_art_tags`),
+  `get_holdings` = the twins'
   batch-count cores (`owned_counts_map` / `wanted_counts_map`), `add_cards`/`remove_cards` =
   `handlers::shared::adjust_card_holding` — signed **deltas**, saturating at zero, never an
   absolute set (no tool may "set" a count). Validation happens before anything is written:
@@ -273,11 +273,10 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `isError: true` and the message (an `AppError::Internal` is logged and reported
   generically); JSON-RPC errors only for an unknown tool or arguments that do not
   deserialise (`-32602`). No `unwrap`/`expect`/`panic!` on these paths.
-- **Caps.** `search_cards` 1–20 queries of 1–200 characters, `limit` 1–10;
-  `list_printings` at most 60 printings (`truncated`); `search_art_tags` 1–20 queries of
-  1–100 characters, `limit` 1–25 (descriptions cut to 200 characters); `find_cards_by_art`
-  1–8 tags of 1–100 characters, `name` ≤ 200 characters, `filter` ≤ 200 characters,
-  `limit` 1–25; `get_holdings` 1–100 ids;
+- **Caps.** `search_cards` 1–20 queries of 1–200 characters and/or a `filter` of ≤ 200
+  characters (at least one of the two), `limit` 1–10; `list_printings` at most 60 printings
+  (`truncated`); `search_art_tags` 1–20 queries of 1–100 characters, `limit` 1–25
+  (descriptions cut to 200 characters); `get_holdings` 1–100 ids;
   `add_cards`/`remove_cards` 1–50 items, quantity 1–100 per item; a 256 KiB request body.
 - **Stateless JSON only.** `with_legacy_session_mode(false)` + `with_json_response(true)`:
   no `Mcp-Session-Id`, one `application/json` body per request (the production origin sits

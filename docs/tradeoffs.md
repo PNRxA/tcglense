@@ -206,13 +206,10 @@ tell an assistant "add these cards to my collection" and have it search, confirm
 and write.
 
 - **In-process in the API binary, not a separate service.** Every tool is a thin wrapper
-  over an in-process core — one the REST handlers already use (the search card leg,
-  `/prints`, the art-tag lookup, the batch counts, the atomic `adjust`) or, for
-  `find_cards_by_art`, one composed from the card listing's own seams (`catalog_cards`, the
-  `art:` leaf's probe, the `q` compiler `compile_card_filter`, the `unique:art` fold, the
-  listing sorts). A separate MCP service would either call the REST API over HTTP (a second hop, a second auth translation, and a
-  service that drifts from the API) or duplicate the query logic. In-process, a tool shares
-  the REST semantics of the cores and seams it is built from rather than re-deriving them, the
+  over a core the REST handlers already use (the search card leg, the all-cards listing's
+  query builder, `/prints`, the art-tag lookup, the batch counts, the atomic `adjust`). A separate MCP service would either call the REST API over
+  HTTP (a second hop, a second auth translation, and a service that drifts from the API) or
+  duplicate the query logic. In-process, a tool gets the exact REST semantics for free, the
   endpoint shares the API's auth seams, rate limiters, DB pool and deploy, and self-hosters
   run nothing extra.
 - **The official `rmcp` SDK, not hand-rolled JSON-RPC.** MCP has had several revisions in
@@ -268,54 +265,35 @@ and write.
   a set code to pin it. A query word that is exactly a set code does pin that set, even when
   it is also part of the name (`eld` / "Shi**eld**breaker"); a set-*name* word several sets
   share keeps the card leg's pick among them.
-- **Finding a card by its art is two tools: a vocabulary lookup, then an AND of tags.** A
-  user says "the one with a squirrel holding a sword", and the catalog can answer that from
-  the Tagger art tags — but only by slug, and an assistant cannot guess Tagger's slugs
-  (`sword` or `swords`? `squirrel-warrior`?). So `search_art_tags` maps each depicted thing to
-  candidate tags (the tag browser's own `?q=` lookup, with each tag's artwork `count`), and
-  `find_cards_by_art` takes the chosen slugs and answers artworks carrying **all** of them.
-  Tagger slugs are singular base forms and the lookup is a substring match, so the tool
-  description tells the assistant to search singular words and to read an empty list as
-  "try a shorter or singular form", not "no such art" — wording, not a stemmer.
-  One fused "describe the art" tool would have to guess which tags the words meant and
-  could not show the assistant the choice it made; two tools keep each step legible and let
-  the assistant pick between near-synonyms with the counts in view.
-  - **An unknown slug is an error, not an empty result.** The `art:` leaf answers nothing for
-    a slug that isn't a tag (Scryfall's behaviour, right for a search box); for an assistant,
-    an empty list reads as "no such card" and it would tell the user so. The tool checks
-    every slug against `art_tags` first (one batched read) and refuses, naming the unknown
-    ones and pointing back at `search_art_tags`.
-  - **No `COUNT(*)` — the echoed tag counts instead.** `has_more` is one row of over-fetch
-    (the universal search's contract), so a broad tag (`animal`, thousands of artworks)
-    gets a bounded response and no second counting pass — though the fold and the sort
-    still run over every matching artwork before the limit applies. What the assistant needs to decide whether to narrow is how broad
-    each tag is, and that is a stored column it gets for free in the echoed `tags`.
-  - **Without a name, one row per artwork, most popular first; with a name, every
-    printing, newest first.** Without `name` the question is "which painting", so the result
-    folds on `illustration_id` (the `unique:art` engine): a reprint pair sharing a painting
-    is one row, shown as *one example printing* — whichever the fold keeps, not a chosen
-    one. EDHREC rank ascending puts the card the user most likely means first (unranked
-    last, then name and id, so the **row order** is deterministic). `list_printings` can't
-    finish the job — it lists every printing of the card, whatever its art — so a `name`
-    ("the Sol Ring with a hand in the art") switches the fold off: the name already narrows
-    to a card or two, and every printing carrying the art comes back, newest release first
-    (undated last, then name and id), under the same cap and `has_more`.
-  - **Narrowing beyond tags and name is the listing's own grammar, as `filter`.** Type,
-    colour, rarity, year, artist, rules text and set all go through one `filter` input
-    compiled by the listing's own `q` compiler (`compile_card_filter`) — one compiler and no
-    second vocabulary, already documented, tested on both backends and known to assistants
-    from Scryfall — rather than a typed parameter each, every one of which would be a
-    second spelling of a leaf. A set is named by code through `set:` in it (`set:tla`). A
-    typed set-by-name input (resolving "avatar" to its sets) was built and left out to keep
-    the tool small; the known cost is that a wrong or unknown code is an empty result, not
-    an error, so the assistant has to know the code. The fold and sort stay the tool's:
-    directives (`order:`/`direction:`/`unique:`) are refused, and only the `name`
-    parameter (never bare words in `filter`) selects the unfolded mode. The filter applies
-    before the fold, so the example printing of an artwork always satisfies it (SQLite
-    groups the filtered rows; Postgres's `MIN(id)` subquery clones the filtered query).
-  - **The tag condition is the `art:` leaf's own probe** (`scryfall::search::art_tag_exists`),
-    not a re-parsed `q` string or a second copy of the SQL, so the tool and the search box
-    can never disagree about what a tag matches or which index serves it.
+- **One search tool: `search_cards` with an optional `filter`, plus `search_art_tags`.** A
+  user also describes cards by what they look like or do ("the Avatar card with a fish in
+  the art", "a blue squirrel"), not only by name. Rather than a tool per criterion (an
+  art-tag tool, a set input, …), `search_cards` takes `filter`: the all-cards listing's own
+  search grammar, compiled by its compiler and run through its builder, with `art:` as just
+  one leaf beside `set:`, `t:`, `c:`, `year`, `a:`, `o:`. One compiler and no second
+  vocabulary: the grammar is documented, tested on both backends and familiar to assistants
+  from Scryfall, and a filter or sort added to the listing is automatically in the tool.
+  - **The no-filter mode is kept intact** — the card leg, the newest-printing swap and the
+    set-code pin — because "add these named cards" is the flow the tool exists for, and its
+    printing rules match the importers'.
+  - **Filter mode skips the newest-printing swap.** The printing a filter matched (the
+    tagged artwork, the `set:` asked for) is the answer; swapping in the newest printing of
+    the name would replace it with one that may not match. For the same reason a query word
+    is only a name word there — sets and numbers are `set:` / `cn:`.
+  - **Defaults `unique:cards` + EDHREC order, directives honoured.** One printing per card
+    (a printing that matched, since the fold runs over the filtered rows), most popular first,
+    is what "which card is this?" wants; `unique:prints` (every matching printing — "every
+    Sol Ring with that art"), `unique:art` and `order:` / `direction:` override exactly as on
+    the listing, because this is the general search. `has_more` is one row of over-fetch, no
+    `COUNT(*)`.
+  - **An unknown art tag or set code is an empty result, not an error** (Scryfall's
+    behaviour, and the compiler's). That is the accepted cost of reusing the grammar; it is
+    mitigated by a static `note` on every empty filter result pointing at `search_art_tags`.
+  - **`search_art_tags` is kept** because Tagger slugs can't be guessed (`sword` or
+    `swords`? `squirrel-warrior`?): it maps each depicted thing to candidate slugs with their
+    artwork counts, through the tag browser's own `?q=` lookup. Slugs are singular and the
+    match is a substring, so its description steers the assistant to singular base words
+    and to read an empty list as "try a shorter form", not "no such art".
 - **No CORS, so no browser-based clients.** Beyond the app-wide Vite dev-origin allowance
   (`router::cors_layer` admits only `http://localhost:5173`, on every route), nothing sends
   `Access-Control-Allow-Origin`, so a page on any real origin can't call the MCP or OAuth

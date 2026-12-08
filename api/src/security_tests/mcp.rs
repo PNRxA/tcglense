@@ -400,7 +400,7 @@ async fn the_legacy_handshake_is_served_statelessly_as_json() {
 }
 
 #[tokio::test]
-async fn tools_list_names_exactly_the_seven_tools_with_schemas_and_annotations() {
+async fn tools_list_names_exactly_the_six_tools_with_schemas_and_annotations() {
     let app = mcp_app().await;
     let (_, key) = user_with_key(&app, "mcp-list@example.com", "read").await;
     let (status, headers, body) = send(&app, legacy(&key, "tools/list", json!({}))).await;
@@ -414,7 +414,6 @@ async fn tools_list_names_exactly_the_seven_tools_with_schemas_and_annotations()
             "search_cards",
             "list_printings",
             "search_art_tags",
-            "find_cards_by_art",
             "get_holdings",
             "add_cards",
             "remove_cards"
@@ -453,7 +452,16 @@ async fn tools_list_names_exactly_the_seven_tools_with_schemas_and_annotations()
     assert_eq!(search["queries"]["maxItems"], 20);
     assert_eq!(search["queries"]["items"]["maxLength"], 200);
     assert_eq!(search["limit"]["maximum"], 10);
-    let add = &tools[5]["inputSchema"];
+    assert_eq!(search["filter"]["maxLength"], 200);
+    // Either `queries` or `filter` may be given, so neither is required by the schema.
+    assert!(
+        tools[0]["inputSchema"]["required"]
+            .as_array()
+            .is_none_or(|r| r.is_empty()),
+        "{:?}",
+        tools[0]["inputSchema"]
+    );
+    let add = &tools[4]["inputSchema"];
     assert_eq!(add["properties"]["items"]["maxItems"], 50);
     assert_eq!(add["required"], json!(["items"]));
 }
@@ -485,7 +493,7 @@ async fn the_2026_07_28_era_discovers_lists_and_calls_statelessly() {
     let (status, _, body) = send(&app, modern(&key, "tools/list", json!({}), None)).await;
     assert_eq!(status, StatusCode::OK, "{body:?}");
     assert_eq!(body["result"]["resultType"], "complete");
-    assert_eq!(body["result"]["tools"].as_array().unwrap().len(), 7);
+    assert_eq!(body["result"]["tools"].as_array().unwrap().len(), 6);
 
     let (status, _, body) = send(
         &app,
@@ -603,6 +611,11 @@ async fn search_cards_resolves_several_queries_with_absolute_links() {
     assert_eq!(results[1]["cards"][0]["set_code"], "dmb");
     assert!(results[1]["cards"][0]["image_url"].is_null());
     assert_eq!(results[2]["cards"], json!([]));
+    // Every result says whether more matched; the by-name mode never adds a `note`.
+    for result in results.as_array().unwrap() {
+        assert_eq!(result["has_more"], false, "{result:?}");
+        assert!(result.get("note").is_none(), "{result:?}");
+    }
     // A bare name is one distinct card (one representative printing), not every printing
     // (the seed prints "Dummy White Sentinel" several times; its token is another name).
     let sentinels = results[3]["cards"]
@@ -706,88 +719,118 @@ async fn search_art_tags_maps_several_words_to_slugs_with_counts() {
     );
 }
 
+/// `search_cards` filter mode, the art-tag path: `art:` terms AND (hierarchy-expanded), one
+/// printing per card — a printing that matched — most popular first, `set:` pinning that
+/// set's printing of a shared artwork, a name query narrowing, the grammar's own directives
+/// overriding the defaults, an empty result carrying the note, and `has_more`.
 #[tokio::test]
-async fn find_cards_by_art_ands_the_tags_one_row_per_artwork() {
+async fn search_cards_filter_mode_finds_cards_by_art_and_traits() {
     let app = mcp_app().await;
-    let (_, key) = user_with_key(&app, "mcp-art-find@example.com", "read").await;
-    let find = |arguments: Value| {
+    let (_, key) = user_with_key(&app, "mcp-filter@example.com", "read").await;
+    let search = |arguments: Value| {
         let app = &app;
         let key = &key;
-        async move { structured(&call(app, key, "find_cards_by_art", arguments).await) }
+        async move { structured(&call(app, key, "search_cards", arguments).await) }
     };
-
-    // One tag: the relic's painting is printed twice, but answers once, with absolute links,
-    // and the tag is echoed with its artwork count.
-    let out = find(json!({ "tags": ["relic"] })).await;
-    let cards = out["cards"].as_array().unwrap();
-    assert_eq!(cards.len(), 1, "one row per artwork: {out:?}");
-    let relic = &cards[0];
-    assert_eq!(relic["name"], "Dummy Reprinted Relic");
-    let id = relic["id"].as_str().unwrap();
-    assert!([RELIC_DMB, RELIC_DMU].contains(&id), "{id}");
-    assert_eq!(
-        relic["url"],
-        format!("https://sitemap.test/cards/mtg/cards/{id}")
-    );
-    assert_eq!(out["has_more"], false);
-    assert_eq!(
-        out["tags"],
-        json!([{ "slug": "relic", "label": "Relic", "count": 14 }])
-    );
-
-    // Two tags are an AND, spelled the way the `art:` filter reads them (case, spaces).
-    let out = find(json!({ "tags": ["Relic", "glowing  rune", "relic"] })).await;
-    assert_eq!(out["cards"].as_array().unwrap().len(), 1);
-    assert_eq!(out["cards"][0]["name"], "Dummy Reprinted Relic");
-    let echoed: Vec<&str> = out["tags"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|t| t["slug"].as_str().unwrap())
-        .collect();
-    assert_eq!(
-        echoed,
-        ["relic", "glowing-rune"],
-        "normalised, de-duplicated, in order"
-    );
-    let out = find(json!({ "tags": ["relic", "squirrel"] })).await;
-    assert_eq!(out["cards"], json!([]), "no artwork carries both");
-    assert_eq!(out["has_more"], false);
-
-    // A parent tag finds the child-tagged artwork (hierarchy expanded at ingest).
-    let out = find(json!({ "tags": ["animal"] })).await;
-    let ids: Vec<&str> = out["cards"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|c| c["id"].as_str().unwrap())
-        .collect();
-    assert_eq!(ids, [WHITE_SENTINEL]);
-
-    // With `name` (every word, any order) the result is **not** folded by artwork: every
-    // printing of the card carrying the art, newest release first — the relic's two
-    // printings share one painting, so both come back, `dmu` (newer) before `dmb`.
-    let ids = |out: &Value| -> Vec<String> {
-        out["cards"]
+    let ids = |result: &Value| -> Vec<String> {
+        result["cards"]
             .as_array()
             .unwrap()
             .iter()
             .map(|c| c["id"].as_str().unwrap().to_string())
             .collect()
     };
-    let out = find(json!({ "tags": ["object"], "name": "RELIC reprinted" })).await;
-    assert_eq!(ids(&out), [RELIC_DMU, RELIC_DMB], "{out:?}");
-    assert_eq!(out["has_more"], false);
-    let out = find(json!({ "tags": ["object"], "name": "relic", "limit": 1 })).await;
-    assert_eq!(ids(&out), [RELIC_DMU]);
-    assert_eq!(out["has_more"], true);
-    let out = find(json!({ "tags": ["object"], "name": "sentinel" })).await;
-    assert_eq!(out["cards"], json!([]));
+    let names = |result: &Value| -> Vec<String> {
+        result["cards"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["name"].as_str().unwrap().to_string())
+            .collect()
+    };
 
-    // Without `name`, two artworks: tag the relic's painting `animal` too, and rank both
-    // relic printings (10) above the sentinel (42). The expected order is the opposite of
-    // the fold's group-key order (`…base-0001` < `…relic-0001`), with both artworks ranked,
-    // so it only holds if the EDHREC sort runs, ascending.
+    // A filter alone: one result group, `query: ""`. The relic's painting is printed twice
+    // but the card appears once (the `unique:cards` default), with absolute links.
+    let out = search(json!({ "filter": "art:relic" })).await;
+    let results = out["results"].as_array().unwrap();
+    assert_eq!(results.len(), 1);
+    let only = &results[0];
+    assert_eq!(only["query"], "");
+    assert_eq!(names(only), ["Dummy Reprinted Relic"]);
+    let id = only["cards"][0]["id"].as_str().unwrap();
+    assert!([RELIC_DMB, RELIC_DMU].contains(&id), "{id}");
+    assert_eq!(
+        only["cards"][0]["url"],
+        format!("https://sitemap.test/cards/mtg/cards/{id}")
+    );
+    assert_eq!(only["has_more"], false);
+    assert!(only.get("note").is_none(), "{only:?}");
+
+    // Two `art:` terms are an AND; one no artwork carries with the other is empty + note.
+    let out = search(json!({ "filter": "art:relic art:glowing-rune" })).await;
+    assert_eq!(names(&out["results"][0]), ["Dummy Reprinted Relic"]);
+    let out = search(json!({ "filter": "art:relic art:squirrel" })).await;
+    assert_eq!(out["results"][0]["cards"], json!([]));
+    assert!(
+        out["results"][0]["note"]
+            .as_str()
+            .is_some_and(|n| n.contains("search_art_tags")),
+        "{out:?}"
+    );
+    // A parent tag finds the child-tagged artwork (hierarchy expanded at ingest).
+    let out = search(json!({ "filter": "art:animal" })).await;
+    assert_eq!(ids(&out["results"][0]), [WHITE_SENTINEL]);
+    // An unknown tag or set code matches nothing — an empty answer with the note, not an
+    // error.
+    for filter in ["art:no-such-tag", "art:relic set:zzz"] {
+        let out = search(json!({ "filter": filter })).await;
+        assert_eq!(out["results"][0]["cards"], json!([]), "{filter}");
+        assert!(out["results"][0]["note"].is_string(), "{filter}");
+    }
+
+    // `set:` narrows before the fold, so the shared painting's printing shown is the one in
+    // that set (either way round).
+    let out = search(json!({ "filter": "art:relic set:dmu" })).await;
+    assert_eq!(ids(&out["results"][0]), [RELIC_DMU]);
+    let out = search(json!({ "filter": "art:relic set:dmb" })).await;
+    assert_eq!(ids(&out["results"][0]), [RELIC_DMB]);
+
+    // Name queries + filter: each query is its own group, every word in the name (a set
+    // code here is a name word, not a pin), and no newest-printing swap.
+    let out = search(json!({
+        "queries": ["RELIC reprinted", "sentinel", "dmb"],
+        "filter": "art:object set:dmb"
+    }))
+    .await;
+    let results = out["results"].as_array().unwrap();
+    assert_eq!(results[0]["query"], "RELIC reprinted");
+    assert_eq!(
+        ids(&results[0]),
+        [RELIC_DMB],
+        "the filter's printing, not the newest"
+    );
+    assert_eq!(results[1]["cards"], json!([]));
+    assert!(results[1]["note"].is_string());
+    assert_eq!(results[2]["cards"], json!([]), "no name contains 'dmb'");
+
+    // `unique:prints` lists every matching printing; `order:` / `direction:` are honoured.
+    let out = search(json!({
+        "queries": ["reprinted relic"],
+        "filter": "art:relic unique:prints order:released direction:desc"
+    }))
+    .await;
+    assert_eq!(ids(&out["results"][0]), [RELIC_DMU, RELIC_DMB]);
+    let out =
+        search(json!({ "filter": "art:relic unique:prints order:released direction:asc" })).await;
+    assert_eq!(ids(&out["results"][0]), [RELIC_DMB, RELIC_DMU]);
+    let out = search(json!({ "filter": "art:relic unique:prints", "limit": 1 })).await;
+    assert_eq!(out["results"][0]["cards"].as_array().unwrap().len(), 1);
+    assert_eq!(out["results"][0]["has_more"], true);
+
+    // The default order is EDHREC rank ascending. Tag the relic's painting `animal` too and
+    // rank both relic printings (10) above the sentinel (42): the expected order is the
+    // opposite of both the fold's group-key order and id order, with both cards ranked, so
+    // it only holds if the EDHREC sort runs, ascending.
     card_art_tag::Entity::insert(card_art_tag::ActiveModel {
         id: sea_orm::NotSet,
         game: sea_orm::Set("mtg".to_string()),
@@ -806,116 +849,62 @@ async fn find_cards_by_art_ands_the_tags_one_row_per_artwork() {
         .exec(&app.state.db)
         .await
         .unwrap();
-    let out = find(json!({ "tags": ["animal"] })).await;
-    let names: Vec<&str> = out["cards"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|c| c["name"].as_str().unwrap())
-        .collect();
-    assert_eq!(names, ["Dummy Reprinted Relic", "Dummy White Sentinel"]);
-    assert_eq!(out["has_more"], false);
-    // A `limit` below the match count says `has_more` without counting.
-    let out = find(json!({ "tags": ["animal"], "limit": 1 })).await;
-    assert_eq!(out["cards"].as_array().unwrap().len(), 1);
-    assert_eq!(out["cards"][0]["name"], "Dummy Reprinted Relic");
-    assert_eq!(out["has_more"], true);
+    let out = search(json!({ "filter": "art:animal" })).await;
+    assert_eq!(
+        names(&out["results"][0]),
+        ["Dummy Reprinted Relic", "Dummy White Sentinel"]
+    );
+    assert_eq!(out["results"][0]["has_more"], false);
+    let out = search(json!({ "filter": "art:animal", "limit": 1 })).await;
+    assert_eq!(names(&out["results"][0]), ["Dummy Reprinted Relic"]);
+    assert_eq!(out["results"][0]["has_more"], true);
+    // …and re-ranked below the sentinel (100 > 42), the sentinel leads — the opposite of
+    // alphabetical order, so a name sort can't pass both steps either.
+    card::Entity::update_many()
+        .col_expr(
+            card::Column::EdhrecRank,
+            sea_orm::sea_query::Expr::value(100),
+        )
+        .filter(card::Column::ExternalId.is_in([RELIC_DMB, RELIC_DMU]))
+        .exec(&app.state.db)
+        .await
+        .unwrap();
+    let out = search(json!({ "filter": "art:animal" })).await;
+    assert_eq!(
+        names(&out["results"][0]),
+        ["Dummy White Sentinel", "Dummy Reprinted Relic"]
+    );
+    // A negated leaf.
+    let out = search(json!({ "filter": "art:animal -t:artifact" })).await;
+    assert_eq!(ids(&out["results"][0]), [WHITE_SENTINEL]);
 }
 
 #[tokio::test]
-async fn find_cards_by_art_narrows_by_filter() {
+async fn search_cards_refuses_a_malformed_filter_or_an_empty_call_whole() {
     let app = mcp_app().await;
-    let (_, key) = user_with_key(&app, "mcp-art-narrow@example.com", "read").await;
-    let find = |arguments: Value| {
-        let app = &app;
-        let key = &key;
-        async move { call(app, key, "find_cards_by_art", arguments).await }
-    };
-    let ids = |out: &Value| -> Vec<String> {
-        out["cards"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|c| c["id"].as_str().unwrap().to_string())
-            .collect()
-    };
-
-    // `set:<code>` in the filter pins a set; the fold runs over the narrowed rows, so the
-    // shared relic painting's example printing is the one in the set asked for (either way
-    // round).
-    let out = structured(&find(json!({ "tags": ["relic"], "filter": "set:dmu" })).await);
-    assert_eq!(ids(&out), [RELIC_DMU]);
-    let out = structured(&find(json!({ "tags": ["relic"], "filter": "set:dmb" })).await);
-    assert_eq!(ids(&out), [RELIC_DMB]);
-    // An unknown (or wrong) set code is an empty answer, not an error — the documented cost
-    // of naming sets through the filter grammar.
-    let out = structured(&find(json!({ "tags": ["relic"], "filter": "set:zzz" })).await);
-    assert_eq!(out["cards"], json!([]));
-    assert_eq!(out["has_more"], false);
-
-    // The filter is the listing's grammar, ANDed with the tags. Tag the relic painting
-    // `animal` too, so `animal` has two artworks to filter between.
-    card_art_tag::Entity::insert(card_art_tag::ActiveModel {
-        id: sea_orm::NotSet,
-        game: sea_orm::Set("mtg".to_string()),
-        tag_slug: sea_orm::Set("animal".to_string()),
-        illustration_id: sea_orm::Set(RELIC_ART.to_string()),
-    })
-    .exec(&app.state.db)
-    .await
-    .unwrap();
-    let out = structured(&find(json!({ "tags": ["animal"], "filter": "t:artifact" })).await);
-    assert_eq!(out["cards"].as_array().unwrap().len(), 1);
-    assert_eq!(out["cards"][0]["name"], "Dummy Reprinted Relic");
-    let out = structured(&find(json!({ "tags": ["animal"], "filter": "-t:artifact" })).await);
-    assert_eq!(ids(&out), [WHITE_SENTINEL]);
-    let out =
-        structured(&find(json!({ "tags": ["animal"], "filter": "t:artifact set:dmb" })).await);
-    assert_eq!(ids(&out), [RELIC_DMB]);
-
-    // filter + name together: the unfolded name mode, narrowed by the filter.
-    let out = structured(
-        &find(json!({ "tags": ["object"], "name": "relic", "filter": "set:dmu r:rare" })).await,
-    );
-    assert_eq!(ids(&out), [RELIC_DMU]);
-    let out = structured(
-        &find(json!({ "tags": ["object"], "name": "relic", "filter": "r:common" })).await,
-    );
-    assert_eq!(out["cards"], json!([]));
-
-    // A malformed filter is the compiler's own message; every directive is refused.
-    let message = tool_error(&find(json!({ "tags": ["relic"], "filter": "otag:ramp" })).await);
+    let (_, key) = user_with_key(&app, "mcp-filter-bad@example.com", "read").await;
+    // A malformed filter is the compiler's own message, for the whole call.
+    let result = call(
+        &app,
+        &key,
+        "search_cards",
+        json!({ "queries": ["sentinel"], "filter": "otag:ramp" }),
+    )
+    .await;
+    let message = tool_error(&result);
     assert!(
         !message.is_empty() && !message.contains("internal"),
         "{message}"
     );
-    for filter in [
-        "t:artifact order:name",
-        "direction:asc",
-        "unique:prints",
-        "t:artifact unique:art",
+    // Neither queries nor a (non-blank) filter.
+    for arguments in [
+        json!({}),
+        json!({ "filter": "   " }),
+        json!({ "queries": [] }),
     ] {
-        let message = tool_error(&find(json!({ "tags": ["relic"], "filter": filter })).await);
-        assert!(message.contains("order:"), "{filter}: {message}");
+        let result = call(&app, &key, "search_cards", arguments.clone()).await;
+        assert!(tool_error(&result).contains("queries"), "{arguments}");
     }
-}
-
-#[tokio::test]
-async fn find_cards_by_art_names_unknown_tags_instead_of_answering_nothing() {
-    let app = mcp_app().await;
-    let (_, key) = user_with_key(&app, "mcp-art-unknown@example.com", "read").await;
-    let result = call(
-        &app,
-        &key,
-        "find_cards_by_art",
-        json!({ "tags": ["relic", "Sword Wielder", "no-such-tag"] }),
-    )
-    .await;
-    let message = tool_error(&result);
-    assert!(message.contains("sword-wielder"), "{message}");
-    assert!(message.contains("no-such-tag"), "{message}");
-    assert!(!message.contains("relic"), "{message}");
-    assert!(message.contains("search_art_tags"), "{message}");
 }
 
 #[tokio::test]
@@ -1054,8 +1043,8 @@ async fn read_only_credentials_can_read_but_never_write() {
         let result = call(
             &app,
             credential,
-            "find_cards_by_art",
-            json!({ "tags": ["relic"] }),
+            "search_cards",
+            json!({ "filter": "art:relic" }),
         )
         .await;
         structured(&result);
@@ -1144,35 +1133,23 @@ async fn input_caps_are_enforced_and_nothing_is_written() {
     )
     .await;
     assert!(tool_error(&result).contains("limit"));
-    let tags: Vec<String> = (0..9).map(|i| format!("t{i}")).collect();
-    let result = call(&app, &key, "find_cards_by_art", json!({ "tags": tags })).await;
-    assert!(tool_error(&result).contains("between 1 and 8"));
-    let result = call(&app, &key, "find_cards_by_art", json!({ "tags": [] })).await;
-    assert!(tool_error(&result).contains("between 1 and 8"));
     let result = call(
         &app,
         &key,
-        "find_cards_by_art",
-        json!({ "tags": ["relic"], "limit": 26 }),
-    )
-    .await;
-    assert!(tool_error(&result).contains("limit"));
-    let result = call(
-        &app,
-        &key,
-        "find_cards_by_art",
-        json!({ "tags": ["relic"], "name": "x".repeat(201) }),
-    )
-    .await;
-    assert!(tool_error(&result).contains("200 characters"));
-    let result = call(
-        &app,
-        &key,
-        "find_cards_by_art",
-        json!({ "tags": ["relic"], "filter": "f".repeat(201) }),
+        "search_cards",
+        json!({ "filter": "f".repeat(201) }),
     )
     .await;
     assert!(tool_error(&result).contains("filter must be at most 200"));
+    let queries: Vec<String> = (0..21).map(|i| format!("q{i}")).collect();
+    let result = call(
+        &app,
+        &key,
+        "search_cards",
+        json!({ "queries": queries, "filter": "t:artifact" }),
+    )
+    .await;
+    assert!(tool_error(&result).contains("between 1 and 20"));
     assert_eq!(
         CollectionItem::find().count(&app.state.db).await.unwrap(),
         0,

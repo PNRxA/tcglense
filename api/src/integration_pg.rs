@@ -1243,39 +1243,29 @@ async fn unique_cards_dedupes_on_pg() {
     db.teardown().await;
 }
 
-/// Run the MCP `find_cards_by_art` core the way the tool does: owned slugs, the
-/// filter compiled by the listing's own compiler.
-async fn art_cards(
+/// Run the MCP `search_cards` filter mode's core the way the tool does: the filter compiled
+/// once by the listing's compiler, then the listing's builder with the tool's defaults.
+async fn filter_mode(
     state: &AppState,
-    slugs: &[&str],
+    filter: &str,
     name: Option<&str>,
-    filter: Option<&str>,
     limit: usize,
-) -> Result<
-    crate::handlers::shared::SearchGroup<crate::handlers::shared::CardResponse>,
-    crate::error::AppError,
-> {
-    use crate::handlers::catalog::{ArtCardsQuery, cards_by_art_tags, compile_card_filter};
-    let slugs: Vec<String> = slugs.iter().map(|s| s.to_string()).collect();
-    let filter = filter
-        .map(|f| compile_card_filter("mtg", f, state.dialect()))
-        .transpose()?;
-    cards_by_art_tags(
-        state,
-        "mtg",
-        ArtCardsQuery {
-            slugs: &slugs,
-            name,
-            filter,
-            limit,
-        },
-    )
-    .await
+) -> Vec<(String, String)> {
+    use crate::handlers::catalog::{CardFilter, filter_cards};
+    let filter = CardFilter::parse("mtg", filter, state.dialect()).expect("filter compiles");
+    let group = filter_cards(state, "mtg", &filter, name, limit)
+        .await
+        .expect("filter mode");
+    group
+        .data
+        .into_iter()
+        .map(|card| (card.id, card.name))
+        .collect()
 }
 
 #[tokio::test]
 #[ignore = "requires a live Postgres; set TCGLENSE_TEST_POSTGRES_URL, run with --ignored"]
-async fn mcp_art_tag_cores_on_pg() {
+async fn mcp_search_cores_on_pg() {
     use crate::handlers::catalog::search_art_tags;
 
     let Some(base) = test_pg_url() else {
@@ -1284,37 +1274,57 @@ async fn mcp_art_tag_cores_on_pg() {
     let db = PgTestDb::create(&base).await;
     catalog::seed_all(db.conn()).await;
     let state = pg_state(db.conn().clone());
+    const RELIC_DMB: &str = "dummy-dmb-0080";
+    const RELIC_DMU: &str = "dummy-dmu-0013";
+    let ids = |rows: &[(String, String)]| rows.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>();
+    let names = |rows: &[(String, String)]| rows.iter().map(|(_, n)| n.clone()).collect::<Vec<_>>();
 
-    // The `?q=` lookup core: starts-with first, then the substring matches.
+    // The `?q=` lookup core: starts-with first, then the substring matches by count.
     let tags = search_art_tags(&state, "mtg", "stone", 10)
         .await
         .expect("lookup");
     let found: Vec<&str> = tags.iter().map(|t| t.slug.as_str()).collect();
     assert_eq!(found, ["stone", "gemstone", "carved-stone"]);
 
-    // `find_cards_by_art`'s core: the `art:` probes ($N-renumbered binds) ANDed, the
-    // every-word indexed name rule, and (without a name) the `unique:art` fold — the min-id
-    // IN-subquery rewrite on Postgres — collapsing the relic's two printings to one row.
-    let group = art_cards(&state, &["relic", "glowing-rune"], None, None, 10)
-        .await
-        .expect("find");
-    assert_eq!(group.data.len(), 1, "one row per artwork");
-    assert_eq!(group.data[0].name, "Dummy Reprinted Relic");
-    assert!(!group.has_more);
-    let group = art_cards(&state, &["object"], Some("reprinted RELIC"), None, 10)
-        .await
-        .expect("find by name");
-    // With a name: unfolded — both relic printings — newest release first.
-    let ids: Vec<&str> = group.data.iter().map(|c| c.id.as_str()).collect();
-    assert_eq!(ids, ["dummy-dmu-0013", "dummy-dmb-0080"]);
-    assert!(!group.has_more);
-    let group = art_cards(&state, &["relic", "squirrel"], None, None, 10)
-        .await
-        .expect("find none");
-    assert!(group.data.is_empty(), "no artwork carries both");
+    // Filter mode: the `art:` leaf ($N-renumbered binds) ANDed, folded one per card by the
+    // `unique:cards` default — the min-id IN-subquery rewrite on Postgres.
+    let rows = filter_mode(&state, "art:relic art:glowing-rune", None, 10).await;
+    assert_eq!(names(&rows), ["Dummy Reprinted Relic"], "one row per card");
+    assert!(
+        filter_mode(&state, "art:relic art:squirrel", None, 10)
+            .await
+            .is_empty()
+    );
+    // The fold runs over the filtered rows, so `set:` shows that set's printing.
+    for (set, id) in [("dmu", RELIC_DMU), ("dmb", RELIC_DMB)] {
+        let rows = filter_mode(&state, &format!("art:relic set:{set}"), None, 10).await;
+        assert_eq!(ids(&rows), [id], "{set}");
+    }
+    assert!(
+        filter_mode(&state, "art:relic set:zzz", None, 10)
+            .await
+            .is_empty()
+    );
+    // `unique:prints` + `order:`/`direction:` override the defaults; a name query narrows.
+    let rows = filter_mode(
+        &state,
+        "art:relic unique:prints order:released direction:desc",
+        Some("reprinted RELIC"),
+        10,
+    )
+    .await;
+    assert_eq!(ids(&rows), [RELIC_DMU, RELIC_DMB]);
+    let rows = filter_mode(
+        &state,
+        "art:relic unique:prints order:released direction:asc",
+        None,
+        10,
+    )
+    .await;
+    assert_eq!(ids(&rows), [RELIC_DMB, RELIC_DMU]);
 
-    // Without a name, the EDHREC order over two ranked artworks: tag the relic painting
-    // `animal` too and rank its printings (10) above the sentinel (42); the relic leads.
+    // The default EDHREC order over two ranked cards: tag the relic painting `animal` too and
+    // rank its printings (10) above the sentinel (42); the relic leads.
     {
         use crate::entities::{card, card_art_tag};
         use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, Set, sea_query::Expr};
@@ -1329,50 +1339,33 @@ async fn mcp_art_tag_cores_on_pg() {
         .expect("tag relic animal");
         card::Entity::update_many()
             .col_expr(card::Column::EdhrecRank, Expr::value(10))
-            .filter(card::Column::ExternalId.is_in(["dummy-dmb-0080", "dummy-dmu-0013"]))
+            .filter(card::Column::ExternalId.is_in([RELIC_DMB, RELIC_DMU]))
             .exec(db.conn())
             .await
             .expect("rank relic");
     }
-    let group = art_cards(&state, &["animal"], None, None, 10)
-        .await
-        .expect("find by popularity");
-    let names: Vec<&str> = group.data.iter().map(|c| c.name.as_str()).collect();
-    assert_eq!(names, ["Dummy Reprinted Relic", "Dummy White Sentinel"]);
-    let group = art_cards(&state, &["animal"], None, None, 1)
-        .await
-        .expect("find first");
-    assert_eq!(group.data[0].name, "Dummy Reprinted Relic");
-    assert!(group.has_more);
-
-    // `filter` narrows before the fold, so the example printing of the shared relic painting
-    // is the one in the set asked for (`set:<code>`) — the MIN(id) subquery clones the
-    // filtered query, so it can't pick the other set's printing.
-    for set in ["dmu", "dmb"] {
-        let filter = format!("set:{set}");
-        let group = art_cards(&state, &["relic"], None, Some(&filter), 10)
-            .await
-            .expect("find in set");
-        assert_eq!(group.data.len(), 1, "{set}");
-        assert_eq!(group.data[0].set_code, set);
-    }
-    let group = art_cards(&state, &["relic"], None, Some("set:zzz"), 10)
-        .await
-        .expect("unknown set code");
-    assert!(
-        group.data.is_empty(),
-        "an unknown set code is an empty answer"
+    let rows = filter_mode(&state, "art:animal", None, 10).await;
+    assert_eq!(
+        names(&rows),
+        ["Dummy Reprinted Relic", "Dummy White Sentinel"]
     );
-    let group = art_cards(&state, &["animal"], None, Some("t:artifact"), 10)
-        .await
-        .expect("find by filter");
-    let names: Vec<&str> = group.data.iter().map(|c| c.name.as_str()).collect();
-    assert_eq!(names, ["Dummy Reprinted Relic"]);
-    let group = art_cards(&state, &["animal"], None, Some("-t:artifact"), 10)
-        .await
-        .expect("find by negated filter");
-    let names: Vec<&str> = group.data.iter().map(|c| c.name.as_str()).collect();
-    assert_eq!(names, ["Dummy White Sentinel"]);
+    {
+        use crate::entities::card;
+        use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, sea_query::Expr};
+        card::Entity::update_many()
+            .col_expr(card::Column::EdhrecRank, Expr::value(100))
+            .filter(card::Column::ExternalId.is_in([RELIC_DMB, RELIC_DMU]))
+            .exec(db.conn())
+            .await
+            .expect("re-rank relic");
+    }
+    let rows = filter_mode(&state, "art:animal", None, 10).await;
+    assert_eq!(
+        names(&rows),
+        ["Dummy White Sentinel", "Dummy Reprinted Relic"]
+    );
+    let rows = filter_mode(&state, "art:animal -t:artifact", None, 10).await;
+    assert_eq!(names(&rows), ["Dummy White Sentinel"]);
 
     db.teardown().await;
 }
