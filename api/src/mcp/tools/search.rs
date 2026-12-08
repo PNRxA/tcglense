@@ -76,7 +76,7 @@ pub struct SearchCardsInput {
     /// given. Every word must appear in the name, in any order. Without a filter a word may
     /// instead be a set code or a collector number ("sol ring cmr", "cmr 129"); with a
     /// filter it may not (use `set:` / `cn:` in the filter).
-    #[schemars(length(min = 1, max = 20), inner(length(min = 1, max = 200)))]
+    #[schemars(length(max = 20), inner(length(min = 1, max = 200)))]
     #[serde(default)]
     pub queries: Vec<String>,
     /// Optional search syntax every result must match, e.g. `art:squirrel art:sword`,
@@ -168,7 +168,7 @@ fn validate(input: &SearchCardsInput) -> Result<SearchRequest, ToolFailure> {
     }
     if input.queries.len() > MAX_QUERIES {
         return Err(ToolFailure::new(format!(
-            "queries must contain between 1 and {MAX_QUERIES} entries"
+            "queries must contain at most {MAX_QUERIES} entries"
         )));
     }
     let mut queries = Vec::with_capacity(input.queries.len());

@@ -450,6 +450,8 @@ async fn tools_list_names_exactly_the_six_tools_with_schemas_and_annotations() {
     }
     let search = &tools[0]["inputSchema"]["properties"];
     assert_eq!(search["queries"]["maxItems"], 20);
+    // `[]` is valid with a filter, so the schema sets no minimum.
+    assert!(search["queries"].get("minItems").is_none(), "{search:?}");
     assert_eq!(search["queries"]["items"]["maxLength"], 200);
     assert_eq!(search["limit"]["maximum"], 10);
     assert_eq!(search["filter"]["maxLength"], 200);
@@ -616,6 +618,21 @@ async fn search_cards_resolves_several_queries_with_absolute_links() {
         assert_eq!(result["has_more"], false, "{result:?}");
         assert!(result.get("note").is_none(), "{result:?}");
     }
+    // `has_more` is per query: "dummy" names many seeded cards, so `limit: 1` leaves some
+    // behind; the second query has exactly one match. Two queries in one call, so a
+    // misaligned pairing of flags to queries would show too.
+    let result = call(
+        &app,
+        &key,
+        "search_cards",
+        json!({ "queries": ["dummy", "white sentinel dmb 1"], "limit": 1 }),
+    )
+    .await;
+    let limited = structured(&result)["results"].clone();
+    assert_eq!(limited[0]["cards"].as_array().unwrap().len(), 1);
+    assert_eq!(limited[0]["has_more"], true, "{limited:?}");
+    assert_eq!(limited[1]["cards"].as_array().unwrap().len(), 1);
+    assert_eq!(limited[1]["has_more"], false, "{limited:?}");
     // A bare name is one distinct card (one representative printing), not every printing
     // (the seed prints "Dummy White Sentinel" several times; its token is another name).
     let sentinels = results[3]["cards"]
@@ -1076,7 +1093,7 @@ async fn input_caps_are_enforced_and_nothing_is_written() {
 
     let queries: Vec<String> = (0..21).map(|i| format!("q{i}")).collect();
     let result = call(&app, &key, "search_cards", json!({ "queries": queries })).await;
-    assert!(tool_error(&result).contains("between 1 and 20"));
+    assert!(tool_error(&result).contains("at most 20"));
     let result = call(
         &app,
         &key,
@@ -1149,7 +1166,7 @@ async fn input_caps_are_enforced_and_nothing_is_written() {
         json!({ "queries": queries, "filter": "t:artifact" }),
     )
     .await;
-    assert!(tool_error(&result).contains("between 1 and 20"));
+    assert!(tool_error(&result).contains("at most 20"));
     assert_eq!(
         CollectionItem::find().count(&app.state.db).await.unwrap(),
         0,
