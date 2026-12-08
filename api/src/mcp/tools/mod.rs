@@ -19,6 +19,8 @@ pub mod holdings;
 pub mod keywords;
 pub mod precons;
 pub mod printings;
+pub mod product_adjust;
+pub mod product_holdings;
 pub mod products;
 pub mod releases;
 pub mod search;
@@ -51,6 +53,14 @@ pub const MAX_LIST_CARDS: usize = 500;
 pub const DECK_CONFIRMATION: &str = "Only call this after showing the user exactly what \
      will change — for cards: name, set, collector number, quantity, foil or not, section, \
      and which deck — and getting their explicit confirmation.";
+
+/// The sentence every sealed-product write tool's description ends with: the user sees
+/// exactly which sealed products change, on which list, and confirms it first — the
+/// sealed-product twin of `adjust`'s card confirmation (a product has no collector number
+/// or image link to show).
+pub const PRODUCT_CONFIRMATION: &str = "Only call this after showing the user exactly which \
+     sealed products will change — name, set, quantity, foil or not, and which list \
+     (collection or wish list) — and getting their explicit confirmation.";
 
 /// What every tool call runs with.
 pub struct ToolContext<'a> {

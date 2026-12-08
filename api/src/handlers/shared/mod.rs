@@ -63,8 +63,6 @@ pub(crate) use pricing::{PriceParams, PriceRange, cutoff_date, downsample_rows};
 pub(crate) use product_holdings::{
     ProductHoldingListParams, ProductResponse, load_product, product_response, set_name_map,
 };
-// Consumed by the MCP product tools (issue #751).
-#[allow(unused_imports)]
 pub(crate) use product_holdings_adjust::adjust_product_holding;
 pub(crate) use search::{
     every_word_in_name_or_set_with, every_word_matches, every_word_matches_with,

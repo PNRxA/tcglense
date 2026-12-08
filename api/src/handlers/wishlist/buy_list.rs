@@ -95,6 +95,7 @@ pub async fn wishlist_buy_list(
                 page: Some(1),
                 page_size: Some(MAX_PAGE_SIZE),
                 set: None,
+                name: None,
             },
         )
         .await?;

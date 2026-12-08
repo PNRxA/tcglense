@@ -24,7 +24,7 @@ use super::tools::{
     ToolContext, ToolFailure,
     adjust::{self, Direction},
     art_tags, deck_cards, deck_move, deck_write, decks, holdings, keywords, precons, printings,
-    products, releases, search,
+    product_adjust, product_holdings, products, releases, search,
 };
 
 /// Shown to the assistant at connect (`initialize` / `server/discover`).
@@ -107,6 +107,10 @@ pub fn tool_list() -> Vec<Tool> {
         deck_cards::add_tool(),
         deck_cards::remove_tool(),
         deck_move::tool(),
+        product_holdings::get_tool(),
+        product_holdings::list_tool(),
+        product_adjust::add_tool(),
+        product_adjust::remove_tool(),
     ]
 }
 
@@ -122,6 +126,8 @@ fn is_write_tool(name: &str) -> bool {
             | deck_cards::ADD_NAME
             | deck_cards::REMOVE_NAME
             | deck_move::NAME
+            | product_adjust::ADD_NAME
+            | product_adjust::REMOVE_NAME
     )
 }
 
@@ -204,6 +210,18 @@ impl TcgLenseMcp {
                 deck_cards::run(&ctx, parse(arguments)?, deck_cards::Direction::Remove).await,
             ),
             deck_move::NAME => finish(deck_move::run(&ctx, parse(arguments)?).await),
+            product_holdings::GET_NAME => {
+                finish(product_holdings::get(&ctx, parse(arguments)?).await)
+            }
+            product_holdings::LIST_NAME => {
+                finish(product_holdings::list(&ctx, parse(arguments)?).await)
+            }
+            product_adjust::ADD_NAME => {
+                finish(product_adjust::run(&ctx, parse(arguments)?, Direction::Add).await)
+            }
+            product_adjust::REMOVE_NAME => {
+                finish(product_adjust::run(&ctx, parse(arguments)?, Direction::Remove).await)
+            }
             _ => Err(ErrorData::invalid_params(
                 format!("unknown tool: {name}"),
                 None,
@@ -282,6 +300,10 @@ mod tests {
                 "add_deck_cards",
                 "remove_deck_cards",
                 "move_deck_cards",
+                "get_product_holdings",
+                "list_product_holdings",
+                "add_products",
+                "remove_products",
             ]
         );
         for tool in tool_list() {
@@ -299,7 +321,11 @@ mod tests {
                     annotations.destructive_hint,
                     Some(matches!(
                         tool.name.as_ref(),
-                        "remove_cards" | "remove_deck_cards" | "delete_deck" | "update_deck"
+                        "remove_cards"
+                            | "remove_deck_cards"
+                            | "delete_deck"
+                            | "update_deck"
+                            | "remove_products"
                     )),
                     "{}",
                     tool.name
@@ -311,7 +337,7 @@ mod tests {
                 .iter()
                 .filter(|t| is_write_tool(&t.name))
                 .count(),
-            8
+            10
         );
     }
 
@@ -368,6 +394,18 @@ mod tests {
                     .as_deref()
                     .is_some_and(|d| d.contains(tools::DECK_CONFIRMATION)),
                 "{name}"
+            );
+        }
+        // The sealed-product write tools carry the sealed wording: which products, on which
+        // list.
+        assert!(tools::PRODUCT_CONFIRMATION.contains("which list"));
+        for tool in [product_adjust::add_tool(), product_adjust::remove_tool()] {
+            assert!(
+                tool.description
+                    .as_deref()
+                    .is_some_and(|d| d.contains(tools::PRODUCT_CONFIRMATION)),
+                "{}",
+                tool.name
             );
         }
         let delete = deck_write::delete_tool();

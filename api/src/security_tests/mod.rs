@@ -42,6 +42,7 @@ mod mcp;
 mod mcp_catalog;
 mod mcp_deck_cards;
 mod mcp_decks;
+mod mcp_products;
 mod mirror;
 mod oauth;
 mod oauth_api;

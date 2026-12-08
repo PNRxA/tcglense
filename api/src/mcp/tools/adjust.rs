@@ -26,20 +26,21 @@ pub const MAX_ITEMS: usize = 50;
 /// Most copies one item may move.
 pub const MAX_ITEM_QUANTITY: u32 = 100;
 
-/// Which of the user's lists a change applies to.
+/// Which of the user's lists a change applies to — shared with the sealed-product tools
+/// (`product_holdings`, `product_adjust`).
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "lowercase")]
 pub enum HoldingList {
-    /// The cards the user owns.
+    /// What the user owns.
     #[default]
     Collection,
-    /// The cards the user wants.
+    /// What the user wants.
     Wishlist,
 }
 
 impl HoldingList {
-    fn surface(self) -> HoldingsSurface {
+    pub(super) fn surface(self) -> HoldingsSurface {
         match self {
             Self::Collection => HoldingsSurface::Collection,
             Self::Wishlist => HoldingsSurface::Wishlist,
@@ -148,13 +149,55 @@ struct Planned {
     delta: HoldingDelta,
 }
 
-/// Validate every item before anything is written: one out-of-range item rejects the call.
-fn plan(input: &AdjustCardsInput, direction: Direction) -> Result<Vec<Planned>, ToolFailure> {
-    if input.items.is_empty() || input.items.len() > MAX_ITEMS {
+/// Refuse a call whose item list is empty or longer than [`MAX_ITEMS`] — the card and the
+/// sealed-product adjust tools share the cap.
+pub(super) fn check_item_count(len: usize) -> Result<(), ToolFailure> {
+    if len == 0 || len > MAX_ITEMS {
         return Err(ToolFailure::new(format!(
             "items must contain between 1 and {MAX_ITEMS} entries"
         )));
     }
+    Ok(())
+}
+
+/// One item's signed delta: `quantity` copies (default 1, `1..=MAX_ITEM_QUANTITY`) added or
+/// removed per `direction`, on the foil count when `foil` is true, else the regular one.
+/// `id_field` / `id` name the item in the out-of-range message. Shared by the card and the
+/// sealed-product adjust tools.
+pub(super) fn item_delta(
+    id_field: &str,
+    id: &str,
+    quantity: Option<u32>,
+    foil: Option<bool>,
+    direction: Direction,
+) -> Result<HoldingDelta, ToolFailure> {
+    let quantity = quantity.unwrap_or(1);
+    if !(1..=MAX_ITEM_QUANTITY).contains(&quantity) {
+        return Err(ToolFailure::new(format!(
+            "quantity must be between 1 and {MAX_ITEM_QUANTITY} ({id_field} {id})"
+        )));
+    }
+    // `quantity` ≤ 100, so the cast is exact.
+    let signed = match direction {
+        Direction::Add => quantity as i32,
+        Direction::Remove => -(quantity as i32),
+    };
+    Ok(if foil.unwrap_or(false) {
+        HoldingDelta {
+            quantity: 0,
+            foil_quantity: signed,
+        }
+    } else {
+        HoldingDelta {
+            quantity: signed,
+            foil_quantity: 0,
+        }
+    })
+}
+
+/// Validate every item before anything is written: one out-of-range item rejects the call.
+fn plan(input: &AdjustCardsInput, direction: Direction) -> Result<Vec<Planned>, ToolFailure> {
+    check_item_count(input.items.len())?;
     input
         .items
         .iter()
@@ -163,28 +206,7 @@ fn plan(input: &AdjustCardsInput, direction: Direction) -> Result<Vec<Planned>, 
             if card_id.is_empty() {
                 return Err(ToolFailure::new("every item needs a card_id"));
             }
-            let quantity = item.quantity.unwrap_or(1);
-            if !(1..=MAX_ITEM_QUANTITY).contains(&quantity) {
-                return Err(ToolFailure::new(format!(
-                    "quantity must be between 1 and {MAX_ITEM_QUANTITY} (card_id {card_id})"
-                )));
-            }
-            // `quantity` ≤ 100, so the cast is exact.
-            let signed = match direction {
-                Direction::Add => quantity as i32,
-                Direction::Remove => -(quantity as i32),
-            };
-            let delta = if item.foil.unwrap_or(false) {
-                HoldingDelta {
-                    quantity: 0,
-                    foil_quantity: signed,
-                }
-            } else {
-                HoldingDelta {
-                    quantity: signed,
-                    foil_quantity: 0,
-                }
-            };
+            let delta = item_delta("card_id", card_id, item.quantity, item.foil, direction)?;
             Ok(Planned {
                 card_id: card_id.to_string(),
                 delta,
