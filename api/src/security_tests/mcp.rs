@@ -593,10 +593,15 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
     assert_eq!(precons["properties"]["limit"]["maximum"], 25);
     assert!(precons["properties"]["type"].is_object(), "{precons:?}");
     let analysis = by_name("get_deck_analysis");
-    assert_eq!(analysis["required"], json!(["deck_id", "kind"]));
+    // Three sources (`deck_id`, `deck_id` + `handle`, `precon`): only the kind is required.
+    assert_eq!(analysis["required"], json!(["kind"]));
+    for source in ["deck_id", "handle", "precon"] {
+        assert!(analysis["properties"][source].is_object(), "{source}");
+    }
     let kinds = analysis["properties"]["kind"].to_string();
     for kind in [
         "stats",
+        "legality",
         "mana",
         "roles",
         "bracket",

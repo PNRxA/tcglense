@@ -1,6 +1,8 @@
 //! The MCP server's `get_deck_analysis` tool, driven through the real router over the seeded
 //! dummy catalog: every kind against the matching REST read (`/api/decks/mtg/{id}/<kind>` —
-//! the tool calls the same `owned_deck_*` cores), the caveats the compact shapes keep (the
+//! the tool calls the same `owned_deck_*` cores — and, for the precon and public-deck
+//! sources, `/api/games/mtg/precons/{slug}/<kind>` and `/api/u/{handle}/decks/{id}/<kind>`),
+//! the kinds each source has, the caveats the compact shapes keep (the
 //! bracket's `null` and floor, combos' `available`, NULL vs `[]`, capped lists that say so),
 //! the kind-specific inputs, isolation between users, read-only credentials, and the
 //! **Analytics rate class** the tool charges itself — the same per-user bucket the REST
@@ -12,7 +14,7 @@
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
 use super::harness::*;
-use super::mcp::{call, legacy, mcp_app, structured, tool_error, user_with_key};
+use super::mcp::{BLUE_DRAKE, call, legacy, mcp_app, structured, tool_error, user_with_key};
 use super::mcp_decks::{COMMANDER_SLUG, deck_user, new_deck};
 use crate::entities::card;
 use crate::entities::prelude::{Card, Combo, ComboPiece};
@@ -607,7 +609,7 @@ async fn kind_specific_inputs_are_validated_before_any_charge() {
         rpc_error_code(
             &app,
             &key,
-            json!({ "deck_id": deck_id, "kind": "legality" })
+            json!({ "deck_id": deck_id, "kind": "nonsense" })
         )
         .await,
         -32602
@@ -640,6 +642,7 @@ async fn another_users_deck_is_not_found_for_every_kind() {
     .await;
     for kind in [
         "stats",
+        "legality",
         "mana",
         "roles",
         "bracket",
@@ -694,6 +697,7 @@ async fn a_read_only_credential_can_analyse() {
     let deck_id = deck["id"].as_i64().unwrap();
     for kind in [
         "stats",
+        "legality",
         "mana",
         "roles",
         "bracket",
@@ -799,4 +803,541 @@ async fn the_analysis_budget_is_shared_with_rest_both_ways() {
     assert!(passed >= 10, "limited after only {passed} REST reads");
     let message = tool_error(&raw(&app, &key, deck_id, "tokens").await);
     assert!(message.contains("rate limited"), "{message}");
+}
+
+// ---------- legality, precons and public decks ----------
+
+const JUMPSTART_SLUG: &str = "dummy-base-set-jumpstart-ember-dmb";
+
+/// The fields of each kind's compact answer that must equal its REST read's — the same
+/// comparisons as the own-deck test above, compacted so every source can run them.
+fn assert_kind_matches(kind: &str, ours: &Value, theirs: &Value) {
+    let same = |ours: &Value, theirs: &Value, fields: &[&str], what: &str| {
+        for field in fields {
+            assert_eq!(ours[*field], theirs[*field], "{what}.{field}");
+        }
+    };
+    match kind {
+        "stats" => {
+            for side in ["deck", "library"] {
+                same(
+                    &ours[side],
+                    &theirs[side],
+                    &[
+                        "total_copies",
+                        "unique_cards",
+                        "land_copies",
+                        "average_mana_value",
+                    ],
+                    side,
+                );
+            }
+            same(
+                &ours["odds"],
+                &theirs["odds"],
+                &[
+                    "name",
+                    "copies",
+                    "library_size",
+                    "cards_seen",
+                    "at_least_one",
+                    "curve",
+                ],
+                "odds",
+            );
+        }
+        "legality" => {
+            let theirs = &theirs["data"];
+            if theirs.is_null() {
+                assert!(ours.is_null(), "{ours:?}");
+                return;
+            }
+            assert_eq!(ours["format"], theirs["format_label"]);
+            same(
+                ours,
+                theirs,
+                &["legal", "violations", "unknown_count"],
+                "legality",
+            );
+            let issues: Vec<(Value, Value, Value)> = theirs["issues"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| {
+                    (
+                        i["name"].clone(),
+                        i["status"].clone(),
+                        i["quantity"].clone(),
+                    )
+                })
+                .collect();
+            let listed: Vec<(Value, Value, Value)> = ours["issues"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| {
+                    (
+                        i["name"].clone(),
+                        i["status"].clone(),
+                        i["quantity"].clone(),
+                    )
+                })
+                .collect();
+            assert_eq!(listed, issues);
+            assert!(ours.get("card_statuses").is_none(), "{ours:?}");
+        }
+        "mana" => same(
+            ours,
+            theirs,
+            &[
+                "deck_size",
+                "table_size",
+                "library_size",
+                "land_count",
+                "caveats",
+            ],
+            "mana",
+        ),
+        "roles" => {
+            same(ours, theirs, &["card_count", "unclassified_count"], "roles");
+            for (ours, theirs) in ours["roles"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .zip(theirs["roles"].as_array().unwrap())
+            {
+                same(ours, theirs, &["role", "count", "copies"], "role");
+            }
+        }
+        "bracket" => {
+            let theirs = &theirs["data"];
+            if theirs.is_null() {
+                assert!(ours.is_null(), "{ours:?}");
+                return;
+            }
+            same(
+                ours,
+                theirs,
+                &[
+                    "bracket",
+                    "label",
+                    "reasons",
+                    "caveats",
+                    "exhibition_possible",
+                ],
+                "bracket",
+            );
+            assert!(ours["note"].as_str().unwrap().contains("a floor"));
+        }
+        "tokens" => {
+            assert_eq!(ours["unchecked_count"], theirs["unchecked_count"]);
+            assert_eq!(ours["total"], theirs["tokens"].as_array().unwrap().len());
+            assert_eq!(ids(&ours["tokens"], "key"), ids(&theirs["tokens"], "key"));
+        }
+        "combos" => {
+            same(
+                ours,
+                theirs,
+                &["available", "combo_count", "almost_count"],
+                "combos",
+            );
+            for list in ["combos", "almost"] {
+                assert_eq!(ids(&ours[list], "id"), ids(&theirs[list], "id"), "{list}");
+            }
+        }
+        "pricing" => {
+            same(
+                ours,
+                theirs,
+                &[
+                    "total_usd",
+                    "cheapest_total_usd",
+                    "saving_usd",
+                    "unpriced_count",
+                ],
+                "pricing",
+            );
+            assert_eq!(
+                ours["line_count"],
+                theirs["lines"].as_array().unwrap().len()
+            );
+        }
+        "goldfish" => {
+            same(
+                ours,
+                theirs,
+                &["seed", "mulligans", "to_bottom", "library_size"],
+                "hand",
+            );
+            assert_eq!(ids(&ours["hand"], "id"), ids(&theirs["hand"], "id"));
+        }
+        other => panic!("no comparison for {other}"),
+    }
+}
+
+/// The REST tail for a kind (`goldfish` seeded, so the two hands can be compared).
+fn rest_tail(kind: &str) -> &str {
+    match kind {
+        "goldfish" => "goldfish?seed=4242&mulligans=1",
+        other => other,
+    }
+}
+
+/// The tool arguments a kind's comparison runs with.
+fn kind_arguments(kind: &str) -> Value {
+    match kind {
+        "goldfish" => json!({ "kind": kind, "seed": 4242, "mulligans": 1 }),
+        _ => json!({ "kind": kind }),
+    }
+}
+
+#[tokio::test]
+async fn legality_on_an_own_deck_is_the_rest_verdict_in_get_decks_shape() {
+    let app = mcp_app().await;
+    let (session, key) = deck_user(&app, "mcp-analysis-legality@example.com").await;
+    let deck_id = new_deck(&app, &key, json!({ "from_precon": COMMANDER_SLUG })).await;
+    // An off-colour card makes the verdict say something.
+    let added = call(
+        &app,
+        &key,
+        "add_deck_cards",
+        json!({ "deck_id": deck_id, "items": [{ "card_id": BLUE_DRAKE, "section": "Deck" }] }),
+    )
+    .await;
+    structured(&added);
+
+    let legality = analyse(&app, &key, deck_id, "legality", json!({})).await;
+    let rest_legality = rest(&app, &session, deck_id, "legality").await;
+    assert_kind_matches("legality", &legality, &rest_legality);
+    assert!(
+        legality.is_object(),
+        "a Commander deck is judged: {legality:?}"
+    );
+    // The very shape — and verdict — get_deck embeds.
+    let deck = structured(&call(&app, &key, "get_deck", json!({ "deck_id": deck_id })).await);
+    assert_eq!(legality, deck["legality"]);
+
+    // A deck with no tracked format: null, never "illegal".
+    let open = new_deck(&app, &key, json!({ "name": "No format" })).await;
+    let none = analyse(&app, &key, open, "legality", json!({})).await;
+    assert!(none.is_null(), "{none:?}");
+    assert!(rest(&app, &session, open, "legality").await["data"].is_null());
+}
+
+#[tokio::test]
+async fn a_precon_is_analysed_like_its_rest_page() {
+    let app = mcp_app().await;
+    let (_, key) = deck_user(&app, "mcp-analysis-precon@example.com").await;
+
+    for kind in [
+        "stats", "legality", "mana", "roles", "bracket", "tokens", "combos", "goldfish",
+    ] {
+        let mut arguments = kind_arguments(kind);
+        arguments["precon"] = json!(COMMANDER_SLUG);
+        let out = structured(&call(&app, &key, TOOL, arguments).await);
+        assert_eq!(out["precon"], COMMANDER_SLUG, "{out:?}");
+        assert_eq!(out["kind"], kind);
+        assert!(out.get("deck_id").is_none(), "{out:?}");
+        assert!(out.get("handle").is_none(), "{out:?}");
+        let (status, _, theirs) = send(
+            &app,
+            get(&format!(
+                "/api/games/mtg/precons/{COMMANDER_SLUG}/{}",
+                rest_tail(kind)
+            )),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{kind}: {theirs:?}");
+        assert_kind_matches(kind, &out[kind], &theirs);
+    }
+
+    // A Commander precon is judged as Commander; a Jumpstart theme states no format, so its
+    // legality and bracket are null (not "illegal", not bracket 1).
+    let verdict = structured(
+        &call(
+            &app,
+            &key,
+            TOOL,
+            json!({ "precon": COMMANDER_SLUG, "kind": "legality" }),
+        )
+        .await,
+    );
+    assert_eq!(verdict["legality"]["format"], "Commander", "{verdict:?}");
+    for kind in ["legality", "bracket"] {
+        let out = structured(
+            &call(
+                &app,
+                &key,
+                TOOL,
+                json!({ "precon": JUMPSTART_SLUG, "kind": kind }),
+            )
+            .await,
+        );
+        assert!(out[kind].is_null(), "{kind}: {out:?}");
+    }
+
+    // A precon's analysis is its copy's: the deck "Copy to my decks" makes reports the same.
+    let copy = new_deck(&app, &key, json!({ "from_precon": COMMANDER_SLUG })).await;
+    for kind in ["legality", "roles"] {
+        let precon = structured(
+            &call(
+                &app,
+                &key,
+                TOOL,
+                json!({ "precon": COMMANDER_SLUG, "kind": kind }),
+            )
+            .await,
+        );
+        let deck = analyse(&app, &key, copy, kind, json!({})).await;
+        assert_eq!(precon[kind]["legal"], deck["legal"], "{kind}");
+        assert_eq!(precon[kind]["card_count"], deck["card_count"], "{kind}");
+    }
+
+    // An unknown slug is the precon routes' own not-found.
+    let message = tool_error(
+        &call(
+            &app,
+            &key,
+            TOOL,
+            json!({ "precon": "no-such-precon", "kind": "stats" }),
+        )
+        .await,
+    );
+    assert_eq!(message, "preconstructed deck not found");
+}
+
+/// A user with a handle and one public Commander deck (copied from the dummy precon):
+/// `(handle, deck_id, session, key)`.
+async fn public_deck_owner(
+    app: &TestApp,
+    email: &str,
+    name: &str,
+) -> (String, i64, String, String) {
+    let (session, key) = deck_user(app, email).await;
+    let (status, _, body) = send(
+        app,
+        json_with_bearer(
+            "PUT",
+            "/api/auth/username",
+            &session,
+            json!({ "username": name }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body:?}");
+    let handle = body["handle"].as_str().expect("a handle").to_string();
+    let deck_id = new_deck(app, &key, json!({ "from_precon": COMMANDER_SLUG })).await;
+    set_public(app, &session, deck_id, true).await;
+    (handle, deck_id, session, key)
+}
+
+async fn set_public(app: &TestApp, session: &str, deck_id: i64, public: bool) {
+    let (status, _, body) = send(
+        app,
+        json_with_bearer(
+            "PUT",
+            &format!("/api/decks/mtg/{deck_id}/visibility"),
+            session,
+            json!({ "public": public }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body:?}");
+}
+
+#[tokio::test]
+async fn a_public_deck_is_analysed_like_its_share() {
+    let app = mcp_app().await;
+    let (handle, deck_id, _, _) =
+        public_deck_owner(&app, "mcp-analysis-pub-owner@example.com", "pubowner").await;
+    let (_, key) = deck_user(&app, "mcp-analysis-pub-reader@example.com").await;
+
+    for kind in [
+        "stats", "legality", "mana", "roles", "bracket", "tokens", "combos", "pricing", "goldfish",
+    ] {
+        let mut arguments = kind_arguments(kind);
+        arguments["deck_id"] = json!(deck_id);
+        arguments["handle"] = json!(handle);
+        let out = structured(&call(&app, &key, TOOL, arguments).await);
+        assert_eq!(out["deck_id"], deck_id, "{out:?}");
+        assert_eq!(out["handle"], handle.as_str());
+        assert!(out.get("precon").is_none(), "{out:?}");
+        let (status, _, theirs) = send(
+            &app,
+            get(&format!(
+                "/api/u/{handle}/decks/{deck_id}/{}",
+                rest_tail(kind)
+            )),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{kind}: {theirs:?}");
+        assert_kind_matches(kind, &out[kind], &theirs);
+        if kind == "pricing" {
+            // Section names, not ids, as on the owner's own pricing rows.
+            assert!(
+                out[kind]["lines"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|l| l["section"].as_str().is_some_and(|s| !s.is_empty())),
+                "{out:?}"
+            );
+        }
+    }
+
+    // Suggestions read the caller's collection: refused for someone else's deck, before
+    // anything is read, naming the kinds a public deck has.
+    let message = tool_error(
+        &call(
+            &app,
+            &key,
+            TOOL,
+            json!({ "deck_id": deck_id, "handle": handle, "kind": "suggestions" }),
+        )
+        .await,
+    );
+    assert!(
+        message.contains("only for the user's own decks"),
+        "{message}"
+    );
+    assert!(message.contains("stats, legality"), "{message}");
+}
+
+#[tokio::test]
+async fn a_private_or_unknown_public_deck_is_one_not_found() {
+    let app = mcp_app().await;
+    let (handle, deck_id, session, _) =
+        public_deck_owner(&app, "mcp-analysis-priv-owner@example.com", "privowner").await;
+    let (other_handle, other_deck, _, _) =
+        public_deck_owner(&app, "mcp-analysis-priv-other@example.com", "privother").await;
+    let private = deck_id;
+    let (_, key) = deck_user(&app, "mcp-analysis-priv-reader@example.com").await;
+    let analyse_public = |handle: String, deck_id: i64| {
+        let (app, key) = (&app, &key);
+        async move {
+            tool_error(
+                &call(
+                    app,
+                    key,
+                    TOOL,
+                    json!({ "deck_id": deck_id, "handle": handle, "kind": "roles" }),
+                )
+                .await,
+            )
+        }
+    };
+
+    // Made private again: the same not-found as an unknown deck or handle.
+    set_public(&app, &session, private, false).await;
+    for (handle, deck_id) in [
+        (handle.clone(), private),
+        (handle.clone(), 999_999),
+        // A real public deck under someone else's handle.
+        (handle.clone(), other_deck),
+        (other_handle.clone(), private),
+        ("nobody-0001".to_string(), other_deck),
+        ("not a handle".to_string(), other_deck),
+    ] {
+        assert_eq!(
+            analyse_public(handle.clone(), deck_id).await,
+            "deck not found",
+            "{handle} / {deck_id}"
+        );
+    }
+    // REST's share answers the same 404 for it.
+    let (status, _, _) = send(&app, get(&format!("/api/u/{handle}/decks/{private}/roles"))).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn sources_and_kinds_are_validated_before_any_charge() {
+    let app = mcp_app().await;
+    let (_, key) = deck_user(&app, "mcp-analysis-sources@example.com").await;
+    let deck_id = new_deck(&app, &key, json!({ "name": "Sources" })).await;
+    let refused = |arguments: Value| {
+        let (app, key) = (&app, &key);
+        async move { tool_error(&call(app, key, TOOL, arguments).await) }
+    };
+
+    for arguments in [
+        json!({ "kind": "stats" }),
+        json!({ "kind": "stats", "deck_id": deck_id, "precon": COMMANDER_SLUG }),
+        json!({ "kind": "stats", "deck_id": deck_id, "handle": "a-0001", "precon": "x" }),
+        json!({ "kind": "stats", "handle": "a-0001", "precon": COMMANDER_SLUG }),
+    ] {
+        let message = refused(arguments.clone()).await;
+        assert!(
+            message.starts_with("give exactly one source"),
+            "{arguments:?}: {message}"
+        );
+    }
+    let message = refused(json!({ "kind": "stats", "handle": "a-0001" })).await;
+    assert!(message.contains("deck_id"), "{message}");
+    let message = refused(json!({ "kind": "stats", "precon": "x".repeat(201) })).await;
+    assert!(message.contains("precon"), "{message}");
+    let message =
+        refused(json!({ "kind": "stats", "deck_id": deck_id, "handle": "x".repeat(26) })).await;
+    assert!(message.contains("handle"), "{message}");
+
+    // A kind the source does not have names the ones it does.
+    for (kind, contains) in [
+        ("pricing", "is not available for a precon"),
+        ("suggestions", "only for the user's own decks"),
+    ] {
+        let message = refused(json!({ "kind": kind, "precon": COMMANDER_SLUG })).await;
+        assert!(message.contains(contains), "{kind}: {message}");
+        assert!(
+            message.contains("stats, legality, mana, roles, bracket, tokens, combos, goldfish"),
+            "{kind}: {message}"
+        );
+    }
+
+    // Thirty-five refused calls later the analysis budget is untouched.
+    for _ in 0..35 {
+        refused(json!({ "kind": "pricing", "precon": COMMANDER_SLUG })).await;
+    }
+    let roles = analyse(&app, &key, deck_id, "roles", json!({})).await;
+    assert_eq!(roles["card_count"], 0);
+}
+
+#[tokio::test]
+async fn precon_and_public_analysis_spend_the_same_budget() {
+    let app = mcp_app().await;
+    let (handle, public_id, _, _) =
+        public_deck_owner(&app, "mcp-analysis-budget-owner@example.com", "budgetowner").await;
+    let (session, key) = deck_user(&app, "mcp-analysis-budget@example.com").await;
+    let own = new_deck(&app, &key, json!({ "name": "Mine" })).await;
+
+    // Alternate precon and public-deck reads until one is refused: the one Analytics
+    // bucket, burst 30.
+    let mut refused = None;
+    for sent in 0..60 {
+        let arguments = if sent % 2 == 0 {
+            json!({ "precon": COMMANDER_SLUG, "kind": "roles" })
+        } else {
+            json!({ "deck_id": public_id, "handle": handle, "kind": "roles" })
+        };
+        let result = call(&app, &key, TOOL, arguments).await;
+        if result["isError"] == true {
+            refused = Some((sent, tool_error(&result)));
+            break;
+        }
+    }
+    let (refused_at, message) = refused.expect("the analysis class never limited the tool");
+    assert!(refused_at >= 30, "refused after only {refused_at} calls");
+    assert!(refused_at < 36, "refused only after {refused_at} calls");
+    assert!(message.contains("nothing was computed"), "{message}");
+    // Refused before any lookup: an unknown precon gets the refusal, not "not found" ...
+    let message = tool_error(
+        &call(
+            &app,
+            &key,
+            TOOL,
+            json!({ "precon": "no-such-precon", "kind": "stats" }),
+        )
+        .await,
+    );
+    assert!(message.contains("rate limited"), "{message}");
+    // ... and the owner's REST analysis shares the empty bucket.
+    assert_rest_limited(&app, &session, own, "roles").await;
 }

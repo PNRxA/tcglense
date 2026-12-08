@@ -107,11 +107,22 @@ pub async fn deck_legality(
     Path((game, deck_id)): Path<(String, i32)>,
 ) -> Result<Json<DataBody<Option<DeckLegality>>>, AppError> {
     require_game(&game)?;
-    let deck = load_deck(&state, user.id, &game, deck_id).await?;
-    let input = load_analysis(&state, deck.id).await?;
     Ok(Json(DataBody {
-        data: analyse_legality(deck.format.as_deref(), &input),
+        data: owned_deck_legality(&state, user.id, &game, deck_id).await?,
     }))
+}
+
+/// The core behind [`deck_legality`]: `user_id`'s deck's verdict against its own format, or
+/// `None` when that format isn't one legality is tracked for.
+pub(crate) async fn owned_deck_legality(
+    state: &AppState,
+    user_id: i32,
+    game: &str,
+    deck_id: i32,
+) -> Result<Option<DeckLegality>, AppError> {
+    let deck = load_deck(state, user_id, game, deck_id).await?;
+    let input = load_analysis(state, deck.id).await?;
+    Ok(analyse_legality(deck.format.as_deref(), &input))
 }
 
 /// Estimated Commander bracket
