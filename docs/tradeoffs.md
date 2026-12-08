@@ -2022,6 +2022,54 @@ interesting decisions are the ones *not* taken:
   once per asset rather than hotlinked on every view. `CDN_MODE=true` (fetch-and-serve
   only, no persistence) only makes sense behind a caching CDN — without one every view
   re-fetches upstream, so it's off by default.
+- **Object-storage image store (`IMAGE_BUCKET_*`):** on ephemeral disk (App Platform) the
+  only option used to be `CDN_MODE`, so every CDN cache miss — a cold edge, an evicted
+  object, a new PoP — re-fetched from Scryfall, which asks apps to keep their own copy
+  rather than re-download (its Oct 2026 policy), and an upstream outage then broke every
+  not-yet-edge-cached image. A configured S3-compatible bucket is a durable backing store
+  for the *same lazy cache*: an object is written only after a live view missed it and the
+  provider answered 2xx, so it is one provider fetch per asset ever, not a bulk mirror (the
+  fingerprint build's `fetch_bytes` neither reads nor writes it). The bucket wins over disk
+  and `CDN_MODE` so the App Platform spec can keep `CDN_MODE=true` (the CDN stays the first
+  line; the bucket is what the origin falls back to instead of Scryfall). Object keys carry
+  no image version — same as the disk cache — so a re-scanned image is not refreshed; that
+  existing trade-off is now durable across redeploys (clearing a prefix is the manual
+  fix). The store is an optimisation, never a point of failure: every non-`200`/`404`
+  bucket answer is a miss that falls through to the provider, a failed PUT still serves,
+  and both log at warn throttled to one line a minute (a bad key must not log per view —
+  the #214 lesson below). The PUT runs in a background task so a slow store never holds a
+  response, and a transport-level failure (connect/reset/timeout, not an HTTP status)
+  skips the bucket for 30 s so a hung store costs one timeout per window, not one per miss.
+  Two simultaneous misses may both download and PUT the same
+  object; that's idempotent, and cheaper than a second bucket round-trip on every miss.
+  Signing is `rusty-s3` (sans-IO presigned URLs on the existing `image_http` client), so no
+  second HTTP stack or crypto provider; credentials are boot-validated all-or-nothing and
+  redacted in `Config`'s `Debug`, and a presigned URL is never logged.
+- **Scryfall's WebP renditions (1 January 2027 cutoff):** Scryfall retires the
+  `small`/`large`/`border_crop`/`art_crop` JPEGs and renames `normal` to `jpeg`. Reading
+  only the old keys would NULL `image_normal` on the next sync and blank every card, so the
+  stored columns stay **semantic size slots** and ingest fills them from one mapping
+  (`ImageUris::slot_*`, shared by the card and each face): `small` = `thumb` (WebP),
+  `normal` = `jpeg`, `large` = `display` (WebP), `art_crop` = `art` (WebP), `png` = `png`,
+  each falling back to the legacy key. No new columns, no wire change, the public `size=`
+  names unchanged. `normal` deliberately stays a JPEG — it's what API/MCP clients link and
+  the card page's `og:image` (some preview scrapers don't render WebP); preferring `grid`
+  there is a one-line switch. Because the format now varies per size, extension /
+  `Content-Type` / cache key come from the stored URL (`images::image_format`), never the
+  size; the switch is self-healing — until the next card sync a size still resolves to its
+  old `.jpg` URL and caches under `….jpg`, afterwards under `….webp` — and the old `.jpg`
+  disk files / bucket objects are simply orphaned (deletable; no legacy-key lookup). No
+  migration or version bump forces this: the next new Scryfall bulk file re-runs the full
+  card import and the upsert's changed-row guard rewrites every row whose URLs changed
+  (one-off ~100k-row rewrite bumping `updated_at`, by the existing writer; the evaluator's
+  `updated_at` narrowing just scans everything once). `size=png` is still fetched
+  server-side (the "pipe into your own processing" use Scryfall keeps) but falls back to
+  `large` when the card has no PNG or the provider refuses it — the refusal is negatively
+  cached, so that costs no extra upstream hit per view; the SPA's zoom no longer asks for
+  the PNG at all. The fingerprint build now hashes the WebP `thumb` (decoded by `image`'s
+  pure-Rust `webp` feature); same scan at the same 146×204, the hash differs from the
+  JPEG's by 2–6 of 256 bits (measured on five cards; distinct cards sit at 72–114), far
+  inside the match distance, so `FINGERPRINT_ALGO_VERSION` is not bumped.
 - **Negative cache (issue #214):** a positive cache-miss persists to disk, but a
   *failure* has nowhere to live — so a URL the provider `403`s (the TCGplayer product CDN
   does this for products with no art; `has_image` is derived from the provider metadata
@@ -2034,6 +2082,16 @@ interesting decisions are the ones *not* taken:
   deliberately not per-deployment-tunable (a constant, not an env var) and not persisted
   (a restart re-probes each dead URL once, which is cheap). The TTL is a compromise: too
   long strands an image the provider adds later, too short brings the log spam back.
+  Log levels follow the same rule: the diagnostic line for a definitive `4xx` (URL, status,
+  edge headers, a ≤ 200-char body snippet) is emitted only when the provider was actually
+  asked, so at most once per asset per window — at **warn** for a Scryfall host (the
+  catalog says that art exists, so a refusal is abnormal; during an upstream outage the
+  snippet is what names the cause) or an unusual status, at debug for the TCGplayer CDN's
+  routine `403`/`404` and for a refused Scryfall `/png/` rendition (expected after the
+  2027 cutoff; the proxy falls back to `large`). A routine line whose debug level is off
+  captures nothing — no body read. A negative-cache hit never re-logs above debug. With
+  redirects disabled, a `3xx` is definitive too (`Unavailable`, negatively cached): its
+  HTML stub is never served, written or uploaded as an image.
 - **Mana symbols (`mana-font`):** card `{…}` symbols render via the bundled `mana-font`
   icon font (`ManaSymbols.vue` + `lib/mana.ts`), so they work offline and aren't
   hotlinked from Scryfall. Two trade-offs: (1) the package's shipped `@font-face` lists

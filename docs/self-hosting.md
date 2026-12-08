@@ -111,7 +111,13 @@ mirror (`/api/mirror/*`) already emit CDN-friendly `Cache-Control` (`s-maxage` /
 
 - Set **`CDN_MODE=true`** on the `api` service — the origin then skips caching card
   images to disk (the CDN absorbs the repeats), so it needs no writable image dir.
-  Leave it off if no CDN sits in front, or every view re-fetches upstream.
+  Leave it off if no CDN sits in front, or every view re-fetches upstream. Every CDN
+  *miss* still re-fetches from Scryfall; to keep a durable origin copy without a
+  persistent disk, also set the `IMAGE_BUCKET_*` vars (any S3-compatible bucket — Spaces,
+  R2, S3, MinIO; all five or none): the bucket becomes the store, overriding `CDN_MODE`,
+  and the CDN stays in front of it. How-to: [App Platform § Image
+  bucket](./deploy-app-platform.md#image-bucket-recommended); reference:
+  [`operations.md`](./operations.md).
 - **Create the three Cache Rules below** — Cloudflare doesn't cache `/api/*` paths by
   default, so you have to tell it which responses are cacheable. The origin already
   sends the right `Cache-Control` on every response, so the rules only make Cloudflare

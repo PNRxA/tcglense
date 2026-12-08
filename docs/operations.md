@@ -330,7 +330,7 @@ Both `web/scripts/*` require the Playwright browsers installed
 | `deploy/docker-compose.homelab.yml` | Homelab stack: the single `combined` image + SQLite in one container (API serves `/api` **and** the SPA via `WEB_ROOT`); DB + cached images persist in the `tcglense_data` volume. `JWT_SECRET` is required and signups default closed; a trusted local-only no-email setup must explicitly set both `SIGNUPS_ENABLED=true` and `ALLOW_INSECURE_DEV_AUTH=true`. Put a reverse proxy in front for HTTPS + set `COOKIE_SECURE=true` + `PUBLIC_SITE_URL`. Pin a release with `IMAGE_TAG=vX.Y.Z` (defaults `:latest`) |
 | `deploy/docker-compose.prod.yml` | Production split stack: edge Caddy terminates TLS and routes API/sitemaps directly to `api`, with all other traffic going to `web` (SPA); the API uses Postgres (`db`) + Redis (`cache`). Compose requires `SITE_ADDRESS`, `JWT_SECRET`, `POSTGRES_PASSWORD`, an email provider (Resend or the Cloudflare Email Service pair) + verified `EMAIL_FROM`, and both Turnstile keys; signups still default closed until the launch checklist passes. Images from GHCR, pin with `IMAGE_TAG` |
 | `deploy/docker-compose.do.yml` + `deploy/do.Caddyfile` + `deploy/do.env.example` | Managed-cloud stack for the DigitalOcean + Upstash + Cloudflare deploy: one Droplet runs Caddy + the `combined` image, backed by DO Managed Postgres (private VPC, `?sslmode=require`) and Upstash Redis (`rediss://`), fronted by a free Cloudflare CDN. The Caddyfile terminates origin TLS (Cloudflare Origin cert) and rewrites `X-Forwarded-For` from `CF-Connecting-IP`. Full walkthrough: [`deploy-digitalocean.md`](./deploy-digitalocean.md) |
-| `.do/app.yaml` | DigitalOcean **App Platform** (PaaS) spec: one `combined`-image instance + DO Managed Postgres, **no Redis, single instance**. Ephemeral disk ⇒ `CDN_MODE=true` (Cloudflare holds the images). The release workflow's `deploy-app-platform` job auto-redeploys it on a published Release when `DIGITALOCEAN_ACCESS_TOKEN` + `DIGITALOCEAN_APP_ID` secrets are set. Walkthrough (incl. the per-IP rate-limit caveat): [`deploy-app-platform.md`](./deploy-app-platform.md) |
+| `.do/app.yaml` | DigitalOcean **App Platform** (PaaS) spec: one `combined`-image instance + DO Managed Postgres, **no Redis, single instance**. Ephemeral disk ⇒ `CDN_MODE=true` (Cloudflare holds the images), plus an optional Spaces image bucket (`IMAGE_BUCKET_*`, commented out until its keys exist — all-or-nothing). The release workflow's `deploy-app-platform` job auto-redeploys it on a published Release when `DIGITALOCEAN_ACCESS_TOKEN` + `DIGITALOCEAN_APP_ID` secrets are set. Walkthrough (incl. the per-IP rate-limit caveat): [`deploy-app-platform.md`](./deploy-app-platform.md) |
 | `deploy/web.Caddyfile` | Caddy config baked into the `tcglense-web` image: serve the built SPA + reverse-proxy `/api/*` to the API (upstream defaults to compose service `api:8080`, override with `API_UPSTREAM`). Terminate TLS in front of this container |
 | `deploy/edge.Caddyfile` | Edge reverse proxy for the prod compose stack: terminates TLS for required `SITE_ADDRESS`, sends `/api/*`, `/sitemap.xml`, `/sitemaps/*` and the `/.well-known/oauth-*` + `/.well-known/openid-configuration*` discovery paths directly to the API, and sends the SPA to `web`. It **overwrites** (not appends) `X-Forwarded-For` on API requests so the API can safely key per-IP rate limiting on the real client (`TRUST_PROXY_HEADERS=true`) without spoofing |
 | `deploy/Caddyfile` | Standalone single-origin production reverse proxy (Caddy v2): serves the built SPA **and** forwards `/api/*` to the Rust API on the same origin (keeps the httpOnly refresh cookie first-party). Auto-provisions HTTPS for a real domain. `caddy run --config deploy/Caddyfile` |
@@ -422,7 +422,10 @@ must route `/api/mcp` to the API like the rest of `/api/*` and also proxy the
   `PUBLIC_SITE_URL` (`http://localhost:5173`; bare public SPA origin used for the sitemap
   `<loc>`s **and** every emailed link — completion/verify/reset — so set it to the real
   HTTPS origin in prod; credentials, paths, queries, and fragments are rejected),
-  `RUST_LOG` (`info`),
+  `RUST_LOG` (`info`; at `info` the image proxy still warns on an abnormal upstream
+  refusal — a Scryfall `4xx`, once per asset per 6h, with the edge headers and a body
+  snippet — and on every transient failure with its full cause chain; the TCGplayer CDN's
+  routine no-art `403`/`404` is debug-only),
   `DATA_DIR` (`./data`; holds cached card images under
   `images/`), `WEB_ROOT` (unset; when set, the API also serves the built SPA static
   files from this dir with an `index.html` fallback for client-side routes — the
@@ -430,6 +433,19 @@ must route `/api/mcp` to the API like the rest of `/api/*` and also proxy the
   serves only `/api`, so existing deployments are unaffected — see `router.rs`),
   `CDN_MODE` (`false`; when `true` the image/icon proxy skips the
   on-disk cache and only fetch-and-serves — for origins behind a caching CDN),
+  `IMAGE_BUCKET_ENDPOINT` / `IMAGE_BUCKET_NAME` / `IMAGE_BUCKET_REGION` /
+  `IMAGE_BUCKET_ACCESS_KEY_ID` / `IMAGE_BUCKET_SECRET_ACCESS_KEY` (all unset = off; set
+  **all five or none** — a partial set refuses to boot, naming what's missing): an
+  S3-compatible bucket (Spaces, R2, S3, MinIO) as the image cache's durable store,
+  overriding the disk dir **and** `CDN_MODE` — each asset is fetched from the provider
+  once, ever, and survives redeploys. The endpoint is a bare `https` origin (e.g.
+  `https://nyc3.digitaloceanspaces.com`; `http` only on loopback; **not** the bucket's
+  Origin Endpoint `https://<bucket>.<region>…`, refused at boot), the name a valid bucket
+  name; both keys are redacted in logs. Give the key read+write (incl. list) on the bucket
+  so a missing object answers `404`, not `403`. Bucket failures fail open to the provider
+  with a warning at most once a minute — see `docs/api-contracts.md` § Image proxy.
+  `IMAGE_BUCKET_PATH_STYLE` (`false` = virtual-hosted `<bucket>.<host>` URLs as
+  Spaces/AWS/R2 use; `true` for MinIO-style `<host>/<bucket>` and any IP endpoint),
   `SCRYFALL_USER_AGENT` (descriptive UA Scryfall requires),
   `TCGCSV_USER_AGENT` (descriptive UA sent on **every** TCGCSV request — the daily
   sealed-product sweep and the historic price backfill; TCGCSV blocks generic

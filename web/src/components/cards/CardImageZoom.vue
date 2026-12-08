@@ -15,7 +15,10 @@ import { cn } from '@/lib/utils'
 import type { ImageSize } from '@/lib/api'
 
 // A clickable wrapper around CardImage that opens the image in a modal lightbox
-// at the highest available resolution (issue #53). Used on the card detail page.
+// (issue #53). Used on the card detail page. The lightbox shows the `large` rendition
+// (Scryfall's 672×936 WebP) — the same file as the inline image, so it opens instantly
+// from the browser cache and the UI never depends on the PNG, which Scryfall stops
+// serving for hotlinking-style use after 1 January 2027.
 // The ui/dialog primitives give us a focus trap, Escape-to-close, scroll lock,
 // and click-outside dismissal for free.
 const props = withDefaults(
@@ -27,11 +30,11 @@ const props = withDefaults(
     hasImage?: boolean
     /** Size shown inline on the page (the thumbnail). */
     size?: ImageSize
-    /** Size shown enlarged in the lightbox — highest-res by default. */
+    /** Size shown enlarged in the lightbox (`large` by default — see above). */
     zoomSize?: ImageSize
     class?: HTMLAttributes['class']
   }>(),
-  { size: 'large', zoomSize: 'png', hasImage: true },
+  { size: 'large', zoomSize: 'large', hasImage: true },
 )
 
 // Two possible roots (placeholder vs. dialog); apply `class` explicitly so it

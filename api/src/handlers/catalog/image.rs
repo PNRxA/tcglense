@@ -1,5 +1,5 @@
 //! Catalog image proxy: streams a card image (per face/size), downloading + caching it
-//! on disk on first request. The URL allow-list is also reused by the set-icon proxy.
+//! on first request (`size=png` falls back to `large`). The URL allow-list is also reused by the set-icon proxy.
 
 use axum::{
     extract::State,
@@ -7,6 +7,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 
+use crate::catalog::images::{CachedImage, ImageError};
 use crate::entities::card;
 use crate::error::AppError;
 use crate::extract::{Path, Query};
@@ -18,7 +19,11 @@ use super::{IMAGE_CACHE_CONTROL, ImageParams, image_error_response};
 
 /// `GET /api/games/{game}/cards/{id}/image?size=normal&face=0`
 ///
-/// Streams the cached image, downloading + persisting it on first request.
+/// Streams the cached image, downloading + persisting it on first request. The format is
+/// whatever the stored provider URL is (WebP for `small`/`large`/`art_crop`, JPEG for
+/// `normal`, PNG for `png`) and the `Content-Type` says so. `size=png` falls back to the
+/// `large` rendition when the card has no PNG or the provider definitively refuses it
+/// (Scryfall stops PNG hotlinking after 1 January 2027) — see [`PNG_FALLBACK_SIZE`].
 pub async fn card_image(
     State(state): State<AppState>,
     Path((game, id)): Path<(String, String)>,
@@ -28,10 +33,88 @@ pub async fn card_image(
     let card = load_card(&state, &game, &id).await?;
     let size = normalize_size(params.size.as_deref());
 
-    // Resolve the upstream URL (and a stable cache key) for the requested face.
-    let (source_url, cache_key) = match params.face {
+    let mut fell_back = false;
+    let image = match fetch_card_image(&state, &game, &card, &id, params.face, size).await {
+        // One fallback step, to a fixed non-png size — it can't loop. A png the provider
+        // refused is negatively cached under its own key, so later views skip the upstream
+        // probe and go straight to the (cached) large rendition: no extra hit per view.
+        Err(FetchFailure::NoSource(_) | FetchFailure::Image(ImageError::Unavailable(_)))
+            if size == "png" =>
+        {
+            fell_back = true;
+            fetch_card_image(&state, &game, &card, &id, params.face, PNG_FALLBACK_SIZE).await
+        }
+        other => other,
+    }
+    .map_err(|failure| match failure {
+        FetchFailure::NoSource(err) => err,
+        FetchFailure::Image(err) => image_error_response(err, "card", &id),
+    })?;
+
+    Ok((
+        [
+            (header::CONTENT_TYPE, image.content_type),
+            (
+                header::CACHE_CONTROL,
+                if fell_back {
+                    PNG_FALLBACK_CACHE_CONTROL
+                } else {
+                    IMAGE_CACHE_CONTROL
+                },
+            ),
+        ],
+        image.bytes,
+    )
+        .into_response())
+}
+
+/// The size `size=png` falls back to when no PNG can be served.
+pub(super) const PNG_FALLBACK_SIZE: &str = "large";
+
+/// `Cache-Control` for a `size=png` response that is really the fallback rendition:
+/// short and **not** `immutable`, so a CDN/browser doesn't pin the substitute to the
+/// `?size=png` URL for 30 days while the proxy re-probes the PNG after the negative-cache
+/// window. 21600 s = 6 h = `catalog::images::NEGATIVE_TTL` (a test pins the two together).
+/// A pre-set header wins over the router's cache-group layer (`handlers::cache`).
+pub(super) const PNG_FALLBACK_CACHE_CONTROL: &str = "public, max-age=21600";
+
+/// Why a card image couldn't be produced: no usable source URL (already an [`AppError`]),
+/// or the image cache's error (mapped by [`image_error_response`] at the end).
+enum FetchFailure {
+    NoSource(AppError),
+    Image(ImageError),
+}
+
+/// Resolve the upstream URL (and a stable cache key) for the requested face/size and serve
+/// it through the image cache.
+async fn fetch_card_image(
+    state: &AppState,
+    game: &str,
+    card: &card::Model,
+    id: &str,
+    face: Option<usize>,
+    size: &'static str,
+) -> Result<CachedImage, FetchFailure> {
+    let (source_url, cache_key) =
+        resolve_card_source(card, id, face, size).map_err(FetchFailure::NoSource)?;
+    state
+        .images
+        .get(game, size, &cache_key, &source_url)
+        .await
+        .map_err(FetchFailure::Image)
+}
+
+/// The stored provider URL and cache key for `(face, size)`; `NotFound` when there is none
+/// (or it isn't on the allow-list).
+pub(super) fn resolve_card_source(
+    card: &card::Model,
+    id: &str,
+    face: Option<usize>,
+    size: &str,
+) -> Result<(String, String), AppError> {
+    let (source_url, cache_key) = match face {
         Some(idx) => {
-            let face = stored_faces(&card)
+            let face = stored_faces(card)
                 .into_iter()
                 .nth(idx)
                 .ok_or_else(|| AppError::NotFound(format!("card '{id}' has no face {idx}")))?;
@@ -40,16 +123,16 @@ pub async fn card_image(
             (url, format!("{id}-f{idx}"))
         }
         None => {
-            let url = card_image_url(&card, size)
+            let url = card_image_url(card, size)
                 .or_else(|| {
                     // Multi-faced cards have no top-level image; use the front face.
-                    stored_faces(&card)
+                    stored_faces(card)
                         .into_iter()
                         .next()
                         .and_then(|f| face_image_url(&f, size))
                 })
                 .ok_or_else(|| AppError::NotFound("no image for that card/size".to_string()))?;
-            (url, id.clone())
+            (url, id.to_string())
         }
     };
 
@@ -59,21 +142,7 @@ pub async fn card_image(
         tracing::warn!(card = %id, url = %source_url, "refusing to proxy non-allowlisted image URL");
         return Err(AppError::NotFound("no image available".to_string()));
     }
-
-    let image = state
-        .images
-        .get(&game, size, &cache_key, &source_url)
-        .await
-        .map_err(|err| image_error_response(err, "card", &id))?;
-
-    Ok((
-        [
-            (header::CONTENT_TYPE, image.content_type),
-            (header::CACHE_CONTROL, IMAGE_CACHE_CONTROL),
-        ],
-        image.bytes,
-    )
-        .into_response())
+    Ok((source_url, cache_key))
 }
 
 /// The image-URL host allow-list, shared with the fingerprint build. Defined next to

@@ -22,7 +22,9 @@ flate2 = "1.1.9"
 futures-util = "0.3.32"
 governor = "0.10.4"
 hex = "0.4.3"
-image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+# `webp`: Scryfall's `small` slot (the fingerprint build's source) is a WebP `thumb` from
+# 2027 on. It's the pure-Rust `image-webp` codec (+ `quick-error`) — no C library or build tool.
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 indicatif = "0.18"
 # This service signs only HS256 tokens. Use jsonwebtoken's aws-lc provider (already
 # linked by rustls below) so the unused RSA implementation is not pulled into the
@@ -79,6 +81,12 @@ url = "2.5.8"
 chrono-tz = "0.10.4"
 base64 = "0.22"
 rmcp = { version = "3.12.0", default-features = false, features = ["server", "transport-streamable-http-server"] }
+# SigV4 presigning for the optional image bucket (`IMAGE_BUCKET_*`, see
+# `catalog/images/bucket.rs`). Sans-IO: it only builds signed URLs, which the existing
+# `image_http` reqwest client sends, so no second HTTP stack. Default features are off
+# (no XML/serde/rustcrypto); `aws-lc-rs` reuses the crypto library rustls already links,
+# so this adds no transitive crate and no second rustls provider.
+rusty-s3 = { version = "0.12", default-features = false, features = ["aws-lc-rs"] }
 
 [dev-dependencies]
 # `util` brings `tower::ServiceExt::oneshot`, used by the HTTP security tests to

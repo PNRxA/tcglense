@@ -113,12 +113,17 @@ const IMAGE_CACHE_CONTROL: &str = "public, max-age=2592000, immutable";
 /// (card art and sealed-product images), logging at a level that matches the cause.
 ///
 /// - [`ImageError::Unavailable`] — the provider says this asset has no image (a
-///   definitive `4xx`, e.g. the TCGplayer CDN `403`ing a product with no art). A routine
-///   **404** logged at debug: the frontend already falls back to a placeholder, and the
+///   definitive `4xx`, e.g. the TCGplayer CDN `403`ing a product with no art). A **404**,
+///   logged here only at debug: the frontend already falls back to a placeholder, and the
 ///   miss is negatively cached (see [`crate::catalog::images`]) so it isn't re-fetched or
-///   re-logged on the next view — the fix for the 500-per-view log spam of issue #214.
+///   re-logged on the next view — the fix for the 500-per-view log spam of issue #214. The
+///   diagnostic line (URL, status, `server` / edge headers, a body snippet) is emitted once
+///   per actual provider request by the image cache itself: **warn** for a Scryfall host or
+///   an unusual status, debug for TCGplayer's routine `403`/`404`.
 /// - [`ImageError::Http`] — a transient upstream fetch failure (`5xx` / rate-limit /
-///   network). A **502** at warn; not cached, so it's retried next request.
+///   network). A **502** at warn, with the full cause chain, the upstream host and status,
+///   and reqwest's timeout/connect/body/decode/request classification; not cached, so it's
+///   retried next request.
 /// - [`ImageError::Io`] — our own cache disk write failed. A **500** at error.
 ///
 /// `subject` (`"product"` / `"card"`) and `id` name the asset in the log line.
@@ -129,7 +134,19 @@ pub(super) fn image_error_response(err: ImageError, subject: &str, id: &str) -> 
             AppError::NotFound("no image available".to_string())
         }
         ImageError::Http(source) => {
-            tracing::warn!(subject = %subject, id = %id, error = %source, "image upstream fetch failed");
+            tracing::warn!(
+                subject = %subject,
+                id = %id,
+                host = source.url().and_then(|u| u.host_str()).unwrap_or("-"),
+                status = source.status().map(|s| s.as_u16()),
+                timeout = source.is_timeout(),
+                connect = source.is_connect(),
+                body = source.is_body(),
+                decode = source.is_decode(),
+                request = source.is_request(),
+                error = %crate::error::error_chain(&source),
+                "image upstream fetch failed"
+            );
             AppError::BadGateway("image temporarily unavailable".to_string())
         }
         ImageError::Io(source) => {

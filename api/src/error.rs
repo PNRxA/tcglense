@@ -159,3 +159,67 @@ impl From<sea_orm::DbErr> for AppError {
         AppError::Internal(format!("database error: {err}"))
     }
 }
+
+/// Render an error and its whole [`source`](std::error::Error::source) chain as one line,
+/// joined with `": "` — e.g. `error sending request for url (…): client error (Connect):
+/// tcp connect error: Connection refused (os error 111)`. Libraries like `reqwest` print
+/// only the top-level message in `Display`, hiding the actual cause (refused / reset / TLS
+/// / DNS / timed out) in the chain. A source whose message repeats the previous one is
+/// skipped, so a wrapper that already embeds its cause doesn't print it twice.
+pub(crate) fn error_chain(err: &(dyn std::error::Error + 'static)) -> String {
+    let mut out = err.to_string();
+    let mut previous = out.clone();
+    let mut source = err.source();
+    while let Some(cause) = source {
+        let message = cause.to_string();
+        if message != previous && !message.is_empty() {
+            out.push_str(": ");
+            out.push_str(&message);
+        }
+        previous = message;
+        source = cause.source();
+    }
+    out
+}
+
+#[cfg(test)]
+mod chain_tests {
+    use super::error_chain;
+
+    #[derive(Debug)]
+    struct Layer(&'static str, Option<Box<Layer>>);
+
+    impl std::fmt::Display for Layer {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(self.0)
+        }
+    }
+
+    impl std::error::Error for Layer {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            self.1.as_deref().map(|l| l as _)
+        }
+    }
+
+    #[test]
+    fn error_chain_joins_every_source() {
+        let err = Layer(
+            "error sending request",
+            Some(Box::new(Layer(
+                "client error (Connect)",
+                Some(Box::new(Layer("Connection refused (os error 111)", None))),
+            ))),
+        );
+        assert_eq!(
+            error_chain(&err),
+            "error sending request: client error (Connect): Connection refused (os error 111)"
+        );
+    }
+
+    #[test]
+    fn error_chain_skips_a_repeated_message_and_handles_no_source() {
+        let err = Layer("timed out", Some(Box::new(Layer("timed out", None))));
+        assert_eq!(error_chain(&err), "timed out");
+        assert_eq!(error_chain(&Layer("alone", None)), "alone");
+    }
+}

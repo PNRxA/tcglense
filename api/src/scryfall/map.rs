@@ -8,7 +8,9 @@ use sea_orm::{
 };
 
 use super::GAME;
-use super::model::{CardFace, RelatedCard, ScryfallCard, ScryfallSet, StoredFace, StoredPart};
+use super::model::{
+    CardFace, ImageUris, RelatedCard, ScryfallCard, ScryfallSet, StoredFace, StoredPart,
+};
 use crate::entities::{card, card_set};
 
 pub(super) fn map_set(set: &ScryfallSet, now: DateTimeUtc) -> card_set::ActiveModel {
@@ -40,11 +42,11 @@ pub(super) fn map_card(card: ScryfallCard, now: DateTimeUtc) -> card::ActiveMode
                 .and_then(|face| face.image_uris.as_ref())
         });
         (
-            primary.and_then(|u| u.small.clone()),
-            primary.and_then(|u| u.normal.clone()),
-            primary.and_then(|u| u.large.clone()),
-            primary.and_then(|u| u.art_crop.clone()),
-            primary.and_then(|u| u.png.clone()),
+            primary.and_then(ImageUris::slot_small),
+            primary.and_then(ImageUris::slot_normal),
+            primary.and_then(ImageUris::slot_large),
+            primary.and_then(ImageUris::slot_art_crop),
+            primary.and_then(ImageUris::slot_png),
         )
     };
 
@@ -334,6 +336,67 @@ mod tests {
     use chrono::Utc;
 
     const SAMPLE_CARD: &str = r#"{"object":"card","id":"abc-123","oracle_id":"ora-1","name":"Llanowar Elves","lang":"en","released_at":"2018-07-13","set":"M19","set_name":"Core Set 2019","collector_number":"314","rarity":"common","layout":"normal","mana_cost":"{G}","cmc":1.0,"type_line":"Creature — Elf Druid","oracle_text":"{T}: Add {G}.","power":"1","toughness":"1","color_identity":["G"],"colors":["G"],"digital":false,"games":["paper","mtgo"],"tcgplayer_id":179421,"tcgplayer_etched_id":250123,"multiverse_ids":[450221,450222],"mtgo_id":68968,"mtgo_foil_id":68969,"arena_id":67890,"cardmarket_id":363117,"image_uris":{"small":"https://img/small.jpg","normal":"https://img/normal.jpg","large":"https://img/large.jpg","png":"https://img/card.png","art_crop":"https://img/art.jpg"},"prices":{"usd":"0.25","usd_foil":"1.50","eur":"0.10","tix":"0.03"}}"#;
+
+    /// The size slots across Scryfall's WebP migration: `image_uris` JSON → the stored
+    /// `(small, normal, large, art_crop, png)` from both the top-level map and a face.
+    fn slots(image_uris: &str) -> [[Option<String>; 5]; 2] {
+        let top = format!(
+            r#"{{"object":"card","id":"x","name":"X","lang":"en","set":"tst","set_name":"T",
+                "collector_number":"1","games":["paper"],"image_uris":{image_uris}}}"#
+        );
+        let model = map_card(serde_json::from_str(&top).unwrap(), Utc::now());
+        let face: CardFace =
+            serde_json::from_str(&format!(r#"{{"image_uris":{image_uris}}}"#)).unwrap();
+        let face = StoredFace::from_face(&face);
+        [
+            [
+                model.image_small.unwrap(),
+                model.image_normal.unwrap(),
+                model.image_large.unwrap(),
+                model.image_art_crop.unwrap(),
+                model.image_png.unwrap(),
+            ],
+            [
+                face.image_small,
+                face.image_normal,
+                face.image_large,
+                face.image_art_crop,
+                face.image_png,
+            ],
+        ]
+    }
+
+    fn some(values: [&str; 5]) -> [Option<String>; 5] {
+        values.map(|v| Some(v.to_string()))
+    }
+
+    #[test]
+    fn image_slots_prefer_the_new_webp_keys_and_keep_normal_a_jpeg() {
+        // Today's shape: both generations present.
+        let both = r#"{"small":"s.jpg","normal":"n.jpg","large":"l.jpg","png":"p.png",
+            "art_crop":"a.jpg","border_crop":"b.jpg","thumb":"t.webp","grid":"g.webp",
+            "display":"d.webp","crop":"c.webp","art":"r.webp","jpeg":"j.jpg"}"#;
+        let expected = some(["t.webp", "j.jpg", "d.webp", "r.webp", "p.png"]);
+        assert_eq!(slots(both), [expected.clone(), expected]);
+    }
+
+    #[test]
+    fn image_slots_fall_back_to_the_legacy_keys_before_the_cutoff() {
+        let old = r#"{"small":"s.jpg","normal":"n.jpg","large":"l.jpg","png":"p.png",
+            "art_crop":"a.jpg"}"#;
+        let expected = some(["s.jpg", "n.jpg", "l.jpg", "a.jpg", "p.png"]);
+        assert_eq!(slots(old), [expected.clone(), expected]);
+    }
+
+    #[test]
+    fn image_slots_survive_the_legacy_keys_disappearing() {
+        // After 1 January 2027: no small/normal/large/art_crop — `normal` was renamed
+        // `jpeg`. Reading only `normal` would NULL every card's main image.
+        let new = r#"{"png":"p.png","thumb":"t.webp","grid":"g.webp","display":"d.webp",
+            "crop":"c.webp","art":"r.webp","jpeg":"j.jpg"}"#;
+        let expected = some(["t.webp", "j.jpg", "d.webp", "r.webp", "p.png"]);
+        assert_eq!(slots(new), [expected.clone(), expected]);
+    }
 
     #[test]
     fn maps_a_simple_card() {

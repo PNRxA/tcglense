@@ -292,7 +292,15 @@ pub struct ScryfallCard {
 }
 
 /// The image URLs Scryfall offers for a card (or a single face).
-#[derive(Debug, Deserialize)]
+///
+/// Scryfall is moving to WebP renditions (blog, 14 Oct 2026): `thumb` / `grid` / `display`
+/// / `crop` / `art` replace the JPEG `small` / `normal` / `large` / `border_crop` /
+/// `art_crop`, and `normal` is renamed `jpeg` — after 1 January 2027 the old JPEG keys go
+/// away. Both generations are read here (every field optional, per the bulk invariant) and
+/// folded into our semantic size slots by the `slot_*` accessors — the **one** mapping
+/// shared by the top-level card ([`crate::scryfall::map`]) and each face
+/// ([`StoredFace::from_face`]).
+#[derive(Debug, Default, Deserialize)]
 pub struct ImageUris {
     #[serde(default)]
     pub small: Option<String>,
@@ -304,6 +312,52 @@ pub struct ImageUris {
     pub png: Option<String>,
     #[serde(default)]
     pub art_crop: Option<String>,
+    /// WebP, 146×204 — replaces `small`.
+    #[serde(default)]
+    pub thumb: Option<String>,
+    /// WebP, 488×680 — replaces `normal` as the grid size. Parsed but unused today:
+    /// [`slot_normal`](Self::slot_normal) keeps the JPEG; this is its one-line WebP switch.
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub grid: Option<String>,
+    /// WebP, 672×936 — replaces `large`.
+    #[serde(default)]
+    pub display: Option<String>,
+    /// WebP art crop — replaces `art_crop`.
+    #[serde(default)]
+    pub art: Option<String>,
+    /// The normal-size JPEG under its new name (the only JPEG left after the cutoff).
+    #[serde(default)]
+    pub jpeg: Option<String>,
+}
+
+impl ImageUris {
+    /// The `small` slot: the WebP `thumb`, else the legacy JPEG `small`.
+    pub fn slot_small(&self) -> Option<String> {
+        self.thumb.clone().or_else(|| self.small.clone())
+    }
+
+    /// The `normal` slot: stays a **JPEG** on purpose (API clients and link previews that
+    /// expect one) — `jpeg`, else the legacy `normal` key it was renamed from. Preferring
+    /// `grid` (WebP) here is the one-line switch if we later want WebP for this size too.
+    pub fn slot_normal(&self) -> Option<String> {
+        self.jpeg.clone().or_else(|| self.normal.clone())
+    }
+
+    /// The `large` slot: the WebP `display`, else the legacy JPEG `large`.
+    pub fn slot_large(&self) -> Option<String> {
+        self.display.clone().or_else(|| self.large.clone())
+    }
+
+    /// The `art_crop` slot: the WebP `art`, else the legacy JPEG `art_crop`.
+    pub fn slot_art_crop(&self) -> Option<String> {
+        self.art.clone().or_else(|| self.art_crop.clone())
+    }
+
+    /// The `png` slot (unchanged; fetched server-side, never hotlinked).
+    pub fn slot_png(&self) -> Option<String> {
+        self.png.clone()
+    }
 }
 
 /// One face of a multi-faced card (transform / modal DFC). Such cards usually
@@ -419,11 +473,11 @@ impl StoredFace {
             power: face.power.clone(),
             toughness: face.toughness.clone(),
             loyalty: face.loyalty.clone(),
-            image_small: img.and_then(|u| u.small.clone()),
-            image_normal: img.and_then(|u| u.normal.clone()),
-            image_large: img.and_then(|u| u.large.clone()),
-            image_png: img.and_then(|u| u.png.clone()),
-            image_art_crop: img.and_then(|u| u.art_crop.clone()),
+            image_small: img.and_then(ImageUris::slot_small),
+            image_normal: img.and_then(ImageUris::slot_normal),
+            image_large: img.and_then(ImageUris::slot_large),
+            image_png: img.and_then(ImageUris::slot_png),
+            image_art_crop: img.and_then(ImageUris::slot_art_crop),
         }
     }
 }

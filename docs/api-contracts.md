@@ -676,7 +676,7 @@ plain `{ data: [...] }`.
 | `GET /api/games/{game}/formats` | `{ data: DeckFormat[] }` — the game's **legality-tracked deck formats**, in display order (issue #596). `DeckFormat = { key, label, group, aliases, popular }`: `key` is the slug a card's `legalities` object uses, `label` the display spelling (also what `deck.format` stores when picked), `group` the select grouping (`constructed`/`commander`/`arena`/`other`), `aliases` the extra spellings a free-text format is normalised through (`edh` → `commander`), and `popular` marks the six most-played. The vocabulary the deck legality read keys on, published so a CLI can complete and validate `--format` without hard-coding it. A **static table** like `/keywords`; a game with no legality data returns `200 []`, only an unknown game is `404` |
 | `GET /api/games/{game}/releases?from&to` | `ReleaseCalendar` — the **release calendar** (issue #679): `{ from, to, sets: SetRelease[], secret_lair_drops: SecretLairDropRelease[] }`, both lists date-ascending. `from`/`to` are inclusive `YYYY-MM-DD` bounds (default: today through today + 90 days; the SPA sends a month-aligned seven-month window so one URL serves a whole month, and pages back through history one such window at a time); a malformed date, `to` before `from`, or a span past 366 days is `422`. `SetRelease = { set: Set, released_at, secret_lair, precons: PreconDeck[], products: Product[] }` — `set` is the `/sets` payload dressed the same way (folded `card_count`, `has_subtypes`), `secret_lair` marks an `sl`-coded top-level set such as The Zeta Set, and what the set ships is gathered across its whole catalog **group** (the set plus its `parent_set_code` children, since an expansion's Commander decks sit in its `…c` child), nested whole and never re-filtered by the child rows' own dates. `SecretLairDropRelease = { slug, title, set_code, released_at, products: Product[], sale: SecretLairSale | null }` — a drop inside `sld` whose cards release in the window, dated off those cards, its products attributed through the cards they *contain* (never by name or date: a superdrop releases many drops on one day). `SecretLairSale = { queue_opens_at, starts_at }` (RFC 3339 UTC instants) is the drop's **usual** online sale schedule — 9:00 a.m. `America/Los_Angeles` on the drop's date, the pre-queue an hour earlier — from `catalog::releases::secret_lair_sale_schedule`; `null` unless the date is a Monday (an off-day date is a convention/promo item) **and** `released_at` is the drop's first date (a window holding only a drop's later cards gets `null`: that sale already happened). It depends only on the catalog's card dates up to `to`, never the clock. A convention, not a promise; a `SetRelease` (even a Secret Lair set) never carries one. **Which sets and drops appear is the release heads-ups' own definition** (`catalog::releases`: top-level, the set-type allow-list incl. `box`, non-digital, never `sld` per set, drops read off `sld` alone), so the page and a subscriber's notification can never disagree. Public, the same for every visitor, CDN/ETag cached |
 | `GET /api/games/{game}/cards/{id}` | one `CardDetail` — every `Card` field plus the print + collector details only this route carries (see below) |
-| `GET /api/games/{game}/cards/{id}/image?size&face` | the card image bytes (image proxy, see below) |
+| `GET /api/games/{game}/cards/{id}/image?size&face` | the card image bytes — `image/webp`, `image/jpeg` or `image/png` by size (image proxy, see below) |
 | `GET /api/games/{game}/cards/{id}/prices?range` | `{ data: PricePoint[] }` — the card's price history, **oldest first** (`[]` if none in range). No `range` = the full daily series; an explicit `range` (`7d`/`30d`/`1y`/`2y`/`3y`/`all`) windows it and returns a **downsampled subset** (coarser the longer the window). Unknown `range` = `422` |
 | `GET /api/games/{game}/cards/{id}/prints` | `{ data: Card[] }` — the card's **other** printings (same `oracle_id`), **newest printing first**, capped at 200 (`[]` if none, or the card has no `oracle_id`) |
 | `GET /api/games/{game}/cards/{id}/sealed` | `{ data: SealedProductRef[] }` — the **sealed products** this card is found in / can be pulled from, sourced from MTGJSON (see `crate::mtgjson`). See the **Sealed products** section below for `SealedProductRef` / `Product` shapes. `membership` is `"contains"` (definitely in — decks/promos/Secret Lair), `"booster"` (can be pulled from a booster sheet), or `"variable"` (may be in a randomized product) — the "found in / can be in / may be in" split. Ordered `contains` → `booster` → `variable`, then by product name; `[]` if in none |
@@ -1023,7 +1023,19 @@ and served at the site root; keep its endpoint facts in sync with this document.
 ### Image proxy
 
 `size` ∈ `small|normal|large|png|art_crop` (default `normal`), `face` is a 0-based face
-index for double-faced cards. On first request the image is downloaded from Scryfall
+index for double-faced cards. The sizes are semantic slots over Scryfall's renditions:
+`small` = `thumb` (WebP 146×204), `normal` = `jpeg` (the 488×680 **JPEG**, kept JPEG on
+purpose), `large` = `display` (WebP 672×936), `art_crop` = `art` (WebP), `png` = `png` —
+each falling back to the legacy JPEG key (`small`/`normal`/`large`/`art_crop`) while
+Scryfall still sends it. The response is `image/webp`, `image/jpeg` or `image/png`: the
+`Content-Type`, file extension and cache key come from the stored URL's extension, never
+from `size`. `size=png` falls back to the `large` rendition when the card has no PNG or
+the provider definitively refuses it (Scryfall ends PNG hotlinking on 1 January 2027);
+the refusal is negatively cached, so the fallback costs no extra upstream request per view.
+A fallback response carries `Cache-Control: public, max-age=21600` (the 6h negative-cache
+window, not `immutable`), so caches don't pin the substitute to the `?size=png` URL; every
+direct hit keeps the 30-day `immutable` header.
+On first request the image is downloaded from Scryfall
 (HTTPS, host allow-listed to `scryfall.io`, redirects disabled), written under
 `<DATA_DIR>/images/<game>/<size>/`, and served from disk thereafter (`Cache-Control:
 immutable`). We never bulk-download the whole image catalogue — images are cached lazily,
@@ -1034,13 +1046,30 @@ headers, but never persists it — for deployments fronted by a CDN that caches 
 responses, so the origin needs no writable image dir and is only hit on a CDN cache miss
 (leave it off when no CDN sits in front, or every view re-fetches upstream).
 
+With an **object-storage bucket** configured (`IMAGE_BUCKET_*`, any S3-compatible store —
+DigitalOcean Spaces, R2, AWS S3, MinIO) the bucket *is* the store, taking precedence over
+both the disk directory and `CDN_MODE` (`<DATA_DIR>/images` is never touched): the origin
+GETs `<game>/<size>/<key>.<ext>` (the disk layout's relative path) from the bucket, and on
+a `404` downloads from the provider as above, serves the bytes and PUTs them with their
+`Content-Type` in the background — so each asset is fetched upstream once, ever, surviving redeploys.
+Requests are SigV4-presigned and sent on the same no-redirect client; objects get no ACL
+(the bucket stays private). The store fails open: any other bucket outcome (bad
+credentials, `5xx`, timeout, an empty object) is treated as a miss and a failed PUT still
+serves the download, with a throttled warning (≤ 1/min); a transport-level failure also
+skips the bucket for 30 s. Nothing is stored for a failed, `3xx` or `4xx` provider fetch,
+or for an empty body. The wire response is identical in every mode.
+
 Not every id has an image upstream — the TCGplayer product CDN, for one, `403`s the URL
 for a product with no art (its `has_image` flag is only a best-effort hint). When the
-provider says an asset isn't there (a definitive `4xx`), the proxy returns **404** and
+provider says an asset isn't there (a definitive `4xx`, or a `3xx` — redirects are disabled), the proxy returns **404** and
 remembers the miss in-process for 6h (the negative cache), so a dead URL isn't re-fetched
 or re-logged on every view; a *transient* upstream failure (`5xx` / rate-limit / network)
 is a **502** and isn't cached, so it retries next request. The SPA falls back to a
-placeholder on any non-2xx either way.
+placeholder on any non-2xx either way. Logging: a definitive `4xx` is logged once per actual
+provider request (never on a negative-cache hit) with the URL, status, `server` / edge
+headers and a short body snippet — at **warn** for a Scryfall host or an unusual status,
+at debug for the TCGplayer CDN's routine `403`/`404`; a **502** logs at warn with the full
+error cause chain, the upstream host/status and reqwest's timeout/connect classification.
 
 ## Sealed products API contract
 

@@ -18,15 +18,27 @@
 //! remembered in-process for [`NEGATIVE_TTL`]: within that window the miss is served
 //! straight from memory as [`ImageError::Unavailable`] without touching the provider,
 //! and after it the proxy tries once more (the image may have appeared).
+//!
+//! **Object-storage store** (`IMAGE_BUCKET_*`): when a bucket is configured it *is* the
+//! store — it takes precedence over both the disk directory and CDN mode, and `base_dir`
+//! is never touched — so a deployment on ephemeral disk keeps every fetched asset across
+//! redeploys and asks the provider for it once, ever. Same lazy flow, same object
+//! identity as the disk layout; every bucket failure fails open to the provider. See
+//! [`bucket`].
+
+pub mod bucket;
+mod upstream_log;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use reqwest::{Client, StatusCode};
 use tokio::sync::Semaphore;
+
+pub use bucket::ImageBucket;
 
 /// Monotonic counter giving each in-flight download a unique temp filename.
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -36,7 +48,7 @@ static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 /// Six hours: long enough that a dead URL isn't re-fetched on every view, short enough
 /// that an image added later still shows up the same day, and aligned with the 6h
 /// maintenance/sync cadence.
-const NEGATIVE_TTL: Duration = Duration::from_secs(6 * 60 * 60);
+pub(crate) const NEGATIVE_TTL: Duration = Duration::from_secs(6 * 60 * 60);
 
 /// Soft cap on distinct remembered failures. Reaching it triggers a lazy prune of
 /// expired entries before the next insert, so scraping a whole catalog of imageless
@@ -63,17 +75,31 @@ pub struct CachedImage {
     pub content_type: &'static str,
 }
 
-/// On-disk image cache. Files live at `<base_dir>/<game>/<size>/<key>.<ext>`.
+/// Where the cache keeps the bytes it fetched (see the module docs). Precedence, decided
+/// once at construction: a configured bucket → [`Bucket`](Self::Bucket); else `CDN_MODE`
+/// → [`Passthrough`](Self::Passthrough); else [`Disk`](Self::Disk).
+enum ImageStore {
+    /// Files at `<base_dir>/<game>/<size>/<key>.<ext>` (the default).
+    Disk(PathBuf),
+    /// CDN mode: nothing is stored — fetch from upstream and return the bytes without
+    /// reading or writing `base_dir`. For deployments fronted by a CDN that caches the
+    /// immutable image responses.
+    Passthrough,
+    /// Objects at `<game>/<size>/<key>.<ext>` in an S3-compatible bucket.
+    /// Shared (`Arc`), so a background upload task can own a handle; this also keeps the
+    /// large client out of the enum's inline size.
+    Bucket(Arc<ImageBucket>),
+}
+
+/// Lazy image cache: on disk at `<base_dir>/<game>/<size>/<key>.<ext>` by default, in an
+/// object-storage bucket under the same relative key when one is configured, or nowhere
+/// in CDN mode ([`ImageStore`]).
 pub struct ImageCache {
-    base_dir: PathBuf,
+    store: ImageStore,
     client: Client,
     /// Bounds concurrent upstream fetches so a burst of first-time views stays
     /// polite to the provider and bounded in memory.
     fetch_limit: Semaphore,
-    /// When true, bypass the on-disk cache: fetch from upstream and return the
-    /// bytes without reading or writing `base_dir`. For deployments fronted by a
-    /// CDN that caches the immutable image responses (see the module docs).
-    cdn_mode: bool,
     /// How long a recorded failure is honoured before the asset is re-probed. Always
     /// [`NEGATIVE_TTL`] in production; a field (not the const directly) purely so tests can
     /// dial it down and exercise window expiry without waiting six hours.
@@ -99,13 +125,25 @@ impl ImageCache {
         negative_ttl: Duration,
     ) -> Self {
         Self {
-            base_dir,
+            store: if cdn_mode {
+                ImageStore::Passthrough
+            } else {
+                ImageStore::Disk(base_dir)
+            },
             client,
             fetch_limit: Semaphore::new(8),
-            cdn_mode,
             negative_ttl,
             negative: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Make `bucket` the cache's store, overriding the disk directory and CDN mode alike
+    /// (`None` leaves the store as [`new`](Self::new) chose it).
+    pub fn with_bucket(mut self, bucket: Option<ImageBucket>) -> Self {
+        if let Some(bucket) = bucket {
+            self.store = ImageStore::Bucket(Arc::new(bucket));
+        }
+        self
     }
 
     /// The recorded status if `key` has a **fresh** negative-cache entry (failed within
@@ -141,6 +179,11 @@ impl ImageCache {
     /// Return the cached card image for `(game, size, key)`, downloading it from
     /// `source_url` on a miss and persisting it first. `source_url` is resolved
     /// by the caller from trusted stored data, never from user input.
+    ///
+    /// The stored size slots are *semantic* sizes; the format is whatever the provider URL
+    /// says, so the extension, `Content-Type` and cache identity (disk path, bucket key,
+    /// negative-cache key) all come from [`image_format`] of `source_url` — never from
+    /// `size`.
     pub async fn get(
         &self,
         game: &str,
@@ -148,12 +191,18 @@ impl ImageCache {
         key: &str,
         source_url: &str,
     ) -> Result<CachedImage, ImageError> {
-        let (ext, content_type) = match size {
-            "png" => ("png", "image/png"),
-            _ => ("jpg", "image/jpeg"),
-        };
+        let (ext, content_type) = image_format(source_url);
         self.get_cached(game, size, key, ext, content_type, source_url)
             .await
+    }
+
+    /// Test seam: record that `source_url` (for `(game, size, key)`) is unavailable
+    /// upstream, exactly as a definitive `4xx` from [`get`](Self::get) would — so handler
+    /// tests can drive the negative cache without a reachable allow-listed host.
+    #[cfg(test)]
+    pub(crate) fn seed_unavailable(&self, game: &str, size: &str, key: &str, source_url: &str) {
+        let (ext, _) = image_format(source_url);
+        self.record_negative(cache_identity(game, size, key, ext), StatusCode::FORBIDDEN);
     }
 
     /// Return a cached SVG (e.g. a set icon) under `<base>/<game>/<category>/`,
@@ -183,29 +232,34 @@ impl ImageCache {
     ) -> Result<CachedImage, ImageError> {
         // The asset's cache identity, also the negative-cache key (matches the disk
         // layout so it's unique per game/size/key/ext; used in CDN mode too).
-        let neg_key = format!(
-            "{}/{}/{}.{ext}",
-            sanitize(game),
-            sanitize(category),
-            sanitize(key)
-        );
+        let neg_key = cache_identity(game, category, key, ext);
 
-        // CDN mode: never touch `base_dir`. A fronting CDN caches the immutable
-        // response, so fetch straight from upstream and stream the bytes through.
-        if self.cdn_mode {
-            if let Some(status) = self.negative_hit(&neg_key) {
-                return Err(ImageError::Unavailable(status));
+        let base_dir = match &self.store {
+            // A bucket is the store: never touch `base_dir` (the object key is the cache
+            // identity above).
+            ImageStore::Bucket(bucket) => {
+                return self
+                    .get_via_bucket(bucket, &neg_key, content_type, source_url)
+                    .await;
             }
-            let _permit = self.fetch_limit.acquire().await.ok();
-            let bytes = self.fetch_tracked(&neg_key, source_url).await?;
-            return Ok(CachedImage {
-                bytes,
-                content_type,
-            });
-        }
+            // CDN mode: never touch `base_dir`. A fronting CDN caches the immutable
+            // response, so fetch straight from upstream and stream the bytes through.
+            ImageStore::Passthrough => {
+                if let Some(status) = self.negative_hit(&neg_key) {
+                    return Err(ImageError::Unavailable(status));
+                }
+                let _permit = self.fetch_limit.acquire().await.ok();
+                let bytes = self.fetch_tracked(&neg_key, source_url).await?;
+                return Ok(CachedImage {
+                    bytes,
+                    content_type,
+                });
+            }
+            ImageStore::Disk(base_dir) => base_dir,
+        };
 
         // Sanitise every path segment defensively against traversal.
-        let dir = self.base_dir.join(sanitize(game)).join(sanitize(category));
+        let dir = base_dir.join(sanitize(game)).join(sanitize(category));
         let path = dir.join(format!("{}.{ext}", sanitize(key)));
 
         if let Ok(bytes) = tokio::fs::read(&path).await {
@@ -260,19 +314,79 @@ impl ImageCache {
         })
     }
 
+    /// Bucket-store flow: negative cache → bucket GET → on a miss, download from the
+    /// provider (under the `fetch_limit` permit, through [`fetch_tracked`](Self::fetch_tracked)
+    /// so the negative cache behaves exactly as on the other stores) → serve, with the PUT
+    /// sent in a background task. Every
+    /// bucket failure fails open (see [`bucket`]); nothing is written unless the provider
+    /// answered 2xx with a non-empty body.
+    async fn get_via_bucket(
+        &self,
+        bucket: &Arc<ImageBucket>,
+        object_key: &str,
+        content_type: &'static str,
+        source_url: &str,
+    ) -> Result<CachedImage, ImageError> {
+        if let Some(status) = self.negative_hit(object_key) {
+            return Err(ImageError::Unavailable(status));
+        }
+        if let Some(bytes) = bucket.get(&self.client, object_key).await {
+            return Ok(CachedImage {
+                bytes,
+                content_type,
+            });
+        }
+
+        let permit = self.fetch_limit.acquire().await.ok();
+        // Unlike the disk path, the bucket is deliberately NOT re-probed after the permit:
+        // that would add a second round-trip to every miss just to dedupe a rare race. Two
+        // simultaneous misses may both download and both PUT the same bytes — idempotent,
+        // and cheaper. The in-memory negative re-check is free, so it stays.
+        if let Some(status) = self.negative_hit(object_key) {
+            return Err(ImageError::Unavailable(status));
+        }
+        let bytes = self.fetch_tracked(object_key, source_url).await?;
+        // The permit is provider politeness; the upload goes to our own store.
+        drop(permit);
+
+        // Upload in the background: the response never waits on our own store (a slow or
+        // hung bucket would otherwise hold every first view for the request timeout). The
+        // task owns a copy of the (small) image; a failure is logged inside `put`.
+        if !bytes.is_empty() {
+            let bucket = Arc::clone(bucket);
+            let client = self.client.clone();
+            let key = object_key.to_string();
+            let upload = bytes.clone();
+            tokio::spawn(async move {
+                bucket.put(&client, &key, content_type, &upload).await;
+            });
+        }
+        Ok(CachedImage {
+            bytes,
+            content_type,
+        })
+    }
+
     /// [`download`](Self::download), then reflect the outcome into the negative cache:
     /// a definitive [`Unavailable`](ImageError::Unavailable) is recorded (so the miss is
     /// served from memory for the next [`NEGATIVE_TTL`]), a success clears any prior
     /// failure, and a transient [`Http`](ImageError::Http) error is left un-cached so it
     /// retries next time. The **caller holds** the `fetch_limit` permit around this.
+    ///
+    /// A definitive `4xx` is logged here, with the diagnostics captured from the response
+    /// (see [`upstream_log`]) — once per actual provider request, so a negative-cache hit
+    /// (which never reaches this) stays silent.
     async fn fetch_tracked(&self, neg_key: &str, source_url: &str) -> Result<Vec<u8>, ImageError> {
-        match self.download(source_url).await {
+        match self.download_detailed(source_url, true).await {
             Ok(bytes) => {
                 self.clear_negative(neg_key);
                 Ok(bytes)
             }
-            Err(err) => {
+            Err((err, detail)) => {
                 if let ImageError::Unavailable(status) = &err {
+                    if let Some(detail) = detail {
+                        detail.log();
+                    }
                     self.record_negative(neg_key.to_string(), *status);
                 }
                 Err(err)
@@ -281,8 +395,9 @@ impl ImageCache {
     }
 
     /// Fetch an image's raw bytes from an **allow-listed** provider CDN without ever
-    /// touching the on-disk cache — used by the fingerprint build to hash-and-discard
-    /// each card image, so it never persists the (hundreds-of-MB) catalogue to disk.
+    /// touching the cache's store (disk or bucket, read or write) — used by the fingerprint
+    /// build to hash-and-discard each card image, so it never persists the (hundreds-of-MB)
+    /// catalogue: writing it to the bucket would be the bulk image path the invariants forbid.
     /// Shares the live-view politeness budget (the `fetch_limit` semaphore) and the
     /// same host allow-list as the image proxy, so a bad stored URL can't turn the
     /// build into an SSRF. Errors mirror [`download`]: a definitive 4xx is
@@ -304,21 +419,52 @@ impl ImageCache {
     /// the semaphore. `source_url` is resolved from trusted stored data, never
     /// from user input.
     ///
-    /// A `4xx` that means the asset simply isn't there — anything client-side except a
-    /// rate-limit (`429`) or timeout (`408`), which are transient and worth retrying —
-    /// maps to [`ImageError::Unavailable`] so the caller can 404 it and cache the miss.
-    /// Everything else non-2xx (`5xx`, `429`, `408`) stays an [`ImageError::Http`] and is
-    /// retried on the next request.
+    /// Only a `2xx` body is ever returned. A `4xx` that means the asset simply isn't there
+    /// — anything client-side except a rate-limit (`429`) or timeout (`408`), which are
+    /// transient and worth retrying — maps to [`ImageError::Unavailable`] so the caller can
+    /// 404 it and cache the miss. So does any other non-2xx, non-error answer (a `3xx`
+    /// above all): redirects are disabled on this client, so a redirect is a definitive
+    /// "not here" and its body (an HTML stub) must never be served, stored or uploaded as
+    /// an image. `5xx`, `429` and `408` stay an [`ImageError::Http`] and are retried on the
+    /// next request.
     async fn download(&self, source_url: &str) -> Result<Vec<u8>, ImageError> {
-        let response = self.client.get(source_url).send().await?;
+        self.download_detailed(source_url, false)
+            .await
+            .map_err(|(err, _)| err)
+    }
+
+    /// [`download`](Self::download), optionally capturing an
+    /// [`UnavailableDetail`](upstream_log::UnavailableDetail) alongside an
+    /// [`Unavailable`](ImageError::Unavailable) (`capture_detail`; the proxy's path does,
+    /// the fingerprint build's hash-and-discard path doesn't).
+    async fn download_detailed(
+        &self,
+        source_url: &str,
+        capture_detail: bool,
+    ) -> Result<Vec<u8>, (ImageError, Option<upstream_log::UnavailableDetail>)> {
+        let response = self
+            .client
+            .get(source_url)
+            .send()
+            .await
+            .map_err(|err| (err.into(), None))?;
         let status = response.status();
-        if status.is_client_error()
-            && status != StatusCode::TOO_MANY_REQUESTS
-            && status != StatusCode::REQUEST_TIMEOUT
-        {
-            return Err(ImageError::Unavailable(status));
+        let transient = status.is_server_error()
+            || status == StatusCode::TOO_MANY_REQUESTS
+            || status == StatusCode::REQUEST_TIMEOUT;
+        if !status.is_success() && !transient {
+            // Decide the log level before touching the body: a routine refusal whose debug
+            // line nobody would see skips the (bounded) snippet read entirely.
+            let detail = if capture_detail && upstream_log::wants_detail(source_url, status) {
+                Some(upstream_log::UnavailableDetail::capture(source_url, response).await)
+            } else {
+                None
+            };
+            return Err((ImageError::Unavailable(status), detail));
         }
-        Ok(response.error_for_status()?.bytes().await?.to_vec())
+        let body =
+            async { Ok::<_, ImageError>(response.error_for_status()?.bytes().await?.to_vec()) };
+        body.await.map_err(|err| (err, None))
     }
 }
 
@@ -342,6 +488,34 @@ pub(crate) fn is_allowed_image_url(url: &str) -> bool {
     }
 }
 
+/// The cache extension and `Content-Type` for a raster image, from the extension of the
+/// URL's **path** (the `?<timestamp>` query Scryfall appends is ignored; case-insensitive):
+/// `.webp` → WebP, `.png` → PNG, anything else (`.jpg`, `.jpeg`, none, unparseable) → JPEG —
+/// the historical default, so product images and pre-WebP card URLs are unchanged.
+pub(crate) fn image_format(url: &str) -> (&'static str, &'static str) {
+    let ext = reqwest::Url::parse(url).ok().and_then(|parsed| {
+        let file = parsed.path_segments()?.next_back()?.to_string();
+        let (_, ext) = file.rsplit_once('.')?;
+        Some(ext.to_ascii_lowercase())
+    });
+    match ext.as_deref() {
+        Some("webp") => ("webp", "image/webp"),
+        Some("png") => ("png", "image/png"),
+        _ => ("jpg", "image/jpeg"),
+    }
+}
+
+/// An asset's cache identity — the disk path under `base_dir`, the bucket object key and
+/// the negative-cache key alike: `<game>/<category>/<key>.<ext>`, every segment sanitised.
+fn cache_identity(game: &str, category: &str, key: &str, ext: &str) -> String {
+    format!(
+        "{}/{}/{}.{ext}",
+        sanitize(game),
+        sanitize(category),
+        sanitize(key)
+    )
+}
+
 /// Reduce a path segment to a safe `[a-z0-9_-]` form, preventing traversal.
 fn sanitize(input: &str) -> String {
     input
@@ -357,6 +531,9 @@ fn sanitize(input: &str) -> String {
 }
 
 #[cfg(test)]
+mod bucket_tests;
+
+#[cfg(test)]
 mod tests {
     use std::net::SocketAddr;
     use std::path::PathBuf;
@@ -370,7 +547,7 @@ mod tests {
 
     /// A fresh, not-yet-created temp directory unique per call (so concurrent
     /// tests never share a cache root).
-    fn unique_tmp_dir(tag: &str) -> PathBuf {
+    pub(super) fn unique_tmp_dir(tag: &str) -> PathBuf {
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let n = SEQ.fetch_add(1, Ordering::Relaxed);
         std::env::temp_dir().join(format!("tcglense-img-{tag}-{}-{n}", std::process::id()))
@@ -399,7 +576,7 @@ mod tests {
     /// Returns its address and the shared hit counter, so a test can both drive the
     /// failure→success transition and assert how many times upstream was actually
     /// reached — proving the negative cache did (or didn't) short-circuit the fetch.
-    async fn spawn_counting_server(
+    pub(super) async fn spawn_counting_server(
         fail_status: u16,
         fail_count: u64,
         body: Vec<u8>,
@@ -428,6 +605,55 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
         (addr, hits)
+    }
+
+    /// A client configured like production's `image_http`: redirects disabled.
+    pub(super) fn no_redirect_client() -> Client {
+        Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("no-redirect client")
+    }
+
+    /// Spawn a server answering every request `302` with a `Location` and a non-empty
+    /// body, counting hits — the shape a provider redirect takes on our no-redirect client.
+    pub(super) async fn spawn_redirect_server() -> (SocketAddr, Arc<AtomicU64>) {
+        let hits = Arc::new(AtomicU64::new(0));
+        let counter = hits.clone();
+        let app = axum::Router::new().fallback(move || {
+            let counter = counter.clone();
+            async move {
+                counter.fetch_add(1, Ordering::SeqCst);
+                (
+                    axum::http::StatusCode::FOUND,
+                    [(axum::http::header::LOCATION, "https://elsewhere.example/x")],
+                    "<html>moved</html>",
+                )
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind redirect server");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (addr, hits)
+    }
+
+    #[tokio::test]
+    async fn an_upstream_redirect_is_unavailable_and_never_persisted() {
+        let (addr, hits) = spawn_redirect_server().await;
+        let dir = unique_tmp_dir("redirect");
+        let cache = ImageCache::new(dir.clone(), no_redirect_client(), false);
+        let url = format!("http://{addr}/moved.jpg");
+
+        for _ in 0..2 {
+            let out = cache.get("mtg", "normal", "moved", &url).await;
+            assert!(matches!(out, Err(ImageError::Unavailable(s)) if s == StatusCode::FOUND));
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 1, "a 3xx is negatively cached");
+        assert!(!dir.exists(), "a redirect body is never written to disk");
     }
 
     #[tokio::test]
@@ -649,6 +875,75 @@ mod tests {
             .await
             .expect("disk cache hit");
         assert_eq!(served.bytes, b"DISK-IMAGE-BYTES");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn image_format_follows_the_url_path_extension() {
+        use super::image_format;
+        let webp = ("webp", "image/webp");
+        let png = ("png", "image/png");
+        let jpg = ("jpg", "image/jpeg");
+        assert_eq!(
+            image_format("https://cards.scryfall.io/thumb/front/0/0/abc.webp?1783922244"),
+            webp
+        );
+        assert_eq!(
+            image_format("https://cards.scryfall.io/png/front/0/0/abc.png?17"),
+            png
+        );
+        assert_eq!(
+            image_format("https://cards.scryfall.io/normal/front/0/0/abc.jpg?17"),
+            jpg
+        );
+        assert_eq!(
+            image_format("https://x.scryfall.io/a/B.WEBP"),
+            webp,
+            "case-insensitive"
+        );
+        assert_eq!(image_format("https://x.scryfall.io/a/b.jpeg"), jpg);
+        assert_eq!(
+            image_format("https://x.scryfall.io/a/noext"),
+            jpg,
+            "no extension"
+        );
+        assert_eq!(
+            image_format("https://x.scryfall.io/a.webp/b"),
+            jpg,
+            "last segment only"
+        );
+        assert_eq!(
+            image_format("https://x.scryfall.io/a/b.jpg?f=x.webp"),
+            jpg,
+            "query ignored"
+        );
+        assert_eq!(image_format("not a url"), jpg);
+        assert_eq!(
+            image_format("https://tcgplayer-cdn.tcgplayer.com/product/1_in_1000x1000.jpg"),
+            jpg,
+            "product images unchanged"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_webp_source_is_cached_and_served_as_webp() {
+        let addr = spawn_image_server(b"RIFF-WEBP".to_vec()).await;
+        let dir = unique_tmp_dir("webp");
+        let cache = ImageCache::new(dir.clone(), Client::new(), false);
+        let url = format!("http://{addr}/thumb/front/a/b/abc.webp?1783922244");
+
+        let image = cache.get("mtg", "small", "abc", &url).await.expect("fetch");
+        assert_eq!(image.content_type, "image/webp");
+        assert!(dir.join("mtg").join("small").join("abc.webp").exists());
+        assert!(!dir.join("mtg").join("small").join("abc.jpg").exists());
+
+        let served = cache
+            .get("mtg", "small", "abc", "http://127.0.0.1:1/gone/abc.webp")
+            .await
+            .expect("disk hit");
+        assert_eq!(served.bytes, b"RIFF-WEBP");
+        assert_eq!(served.content_type, "image/webp");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

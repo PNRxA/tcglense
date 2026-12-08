@@ -45,7 +45,9 @@ App Platform is a PaaS, which changes three things versus the Droplet:
   re-fetch from Scryfall. The fix is **`CDN_MODE=true`**: the origin keeps no image
   directory and streams from upstream, letting the fronting CDN hold the images — which
   is why **Cloudflare (or another caching CDN) is required**, not optional. Without a CDN
-  in front, every image view re-fetches from Scryfall.
+  in front, every image view re-fetches from Scryfall. Even with one, every CDN *miss*
+  re-fetches upstream — add the optional [Spaces image bucket](#image-bucket-recommended)
+  so the origin keeps its own durable copy instead.
 - **No custom edge or source-IP firewall.** You can't reproduce the Droplet's Caddy
   `X-Forwarded-For` rewrite or the Cloudflare-IP-only firewall, so per-IP rate limiting
   is **best-effort** here — see [the rate-limit caveat](#the-rate-limit-caveat).
@@ -140,6 +142,41 @@ over a few minutes).
 >
 > **Turnstile keys are all-or-nothing and required for public registration** — set
 > both before changing `SIGNUPS_ENABLED` to `true`.
+
+### Image bucket (recommended)
+
+On ephemeral disk the origin otherwise re-downloads an image from Scryfall on every CDN
+miss (Scryfall asks apps to keep their own copy). A private **Spaces** bucket fixes that:
+with `IMAGE_BUCKET_*` set, the origin stores each image the first time it's viewed and
+serves later misses from the bucket — one Scryfall fetch per image, ever, surviving
+redeploys. It overrides `CDN_MODE` as the store; **keep `CDN_MODE=true` and the Cloudflare
+cache rules** — the CDN is still the first line. Any bucket failure falls back to Scryfall
+(logged at warn, at most once a minute), so the bucket can't take images down.
+
+1. **Create → Spaces Object Storage**, in the app's region (e.g. `nyc3`), **File Listing:
+   Restricted** (private; no CDN needed on the Space — Cloudflare already fronts the app).
+2. **Spaces Object Storage → Access Keys → Create** a key with **read/write/delete** on that
+   bucket only (list access lets a missing object answer `404` instead of `403`, which would
+   otherwise count as a failure).
+3. In **App → Settings → `web` → Environment Variables**, add **all five in one save**
+   (they're all-or-nothing — a partial set refuses to boot, so adding them one at a time
+   would fail the deploy):
+
+| Variable | Value |
+|---|---|
+| `IMAGE_BUCKET_ENDPOINT` | `https://<region>.digitaloceanspaces.com` — the bare region endpoint, **not** the bucket's Origin Endpoint (`https://<bucket>.<region>…`, refused at boot) |
+| `IMAGE_BUCKET_NAME` | the bucket name |
+| `IMAGE_BUCKET_REGION` | the region slug, e.g. `nyc3` |
+| `IMAGE_BUCKET_ACCESS_KEY_ID` | the key's Access Key — **Encrypt** |
+| `IMAGE_BUCKET_SECRET_ACCESS_KEY` | the key's Secret — **Encrypt** |
+
+The same block, commented out with the production values, is in
+[`.do/app.yaml`](../.do/app.yaml) for reference only — enable it from the dashboard as
+above, never by applying the repo spec with `doctl apps update --spec .do/app.yaml` (that
+overwrites the console-set secrets and domain; with the CLI, edit and apply the live spec
+from `doctl apps spec get <APP_ID>` instead). The boot log line `image cache stores in an
+object-storage bucket` confirms it's on; objects appear under `mtg/<size>/…` as images are
+viewed.
 
 ## 5. Add your domain
 
