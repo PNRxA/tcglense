@@ -87,16 +87,17 @@ export type OAuthAccessDescriptions = {
  * informed consent, so it must cover everything the grant can do** (docs/invariants.md §
  * OAuth authorization server):
  *
- * - `mcp`: the MCP server's twenty tools. Read: `search_cards` / `list_printings` /
- *   `search_art_tags` / `search_keywords` / `list_releases` (the public catalog, incl. art
- *   tags, the keyword glossary and the release calendar), `search_precons` / `get_precon`
- *   (preconstructed decklists), `search_products` / `get_product` (sealed products),
- *   `get_holdings` (counts in the collection and wish list) and `list_decks` / `get_deck`
- *   (the user's decks, with legality). Write: `add_cards` / `remove_cards` (card counts in
- *   the collection or wish list) and `create_deck` (incl. from a precon) / `update_deck` /
- *   `delete_deck` / `add_deck_cards` / `remove_deck_cards` / `move_deck_cards` (the user's
- *   decks and their cards). Nothing else — no folders, publishing, sealed-product holdings
- *   or imports.
+ * - `mcp`: the MCP server's tools. Read: the public catalog (cards and printings, art
+ *   tags, the keyword glossary, the release calendar), preconstructed decklists and sealed
+ *   products; the user's card and sealed-product holdings (counts, and each list's sealed
+ *   products with their value summary); the user's decks (with legality), deck folders and
+ *   deck analysis (stats, mana base, roles, bracket, tokens, combos, pricing, suggestions —
+ *   which read the collection — and a goldfish simulation). Write: card and sealed-product
+ *   counts in the collection or wish list (deltas); adding every card of one of the user's
+ *   decks or of a published precon to the collection; creating (incl. from a precon),
+ *   editing and deleting decks, their cards (incl. a printing swap) and their sections;
+ *   creating, renaming and deleting deck folders and moving decks between them. Nothing
+ *   else — no publishing, imports, exports or account settings.
  * - `api`: an API-audience token has API-key semantics wholesale — every `AuthUser` route
  *   (read) and, with write, every `WritableUser` route in `api/src/router.rs`. The lists
  *   below group those routes: account (`/api/auth/me` returns the email; username,
@@ -110,14 +111,17 @@ export const OAUTH_ACCESS_DESCRIPTIONS = {
   mcp: {
     read: {
       lead:
-        'View your collection, wish list and decks, and search the card catalog, ' +
-        'preconstructed decks and sealed products.',
+        'View your collection and wish list (cards and sealed products) and your decks, ' +
+        'deck folders and deck analysis, and search the card catalog, preconstructed ' +
+        'decks and sealed products.',
       items: [],
     },
     write: {
       lead:
-        'Add and remove cards in your collection and wish list, and create, edit and ' +
-        'delete your decks.',
+        'Add and remove cards and sealed products in your collection and wish list, add ' +
+        'every card of one of your decks or a preconstructed deck to your collection, ' +
+        'create, edit and delete your decks and deck folders, and move decks between ' +
+        'folders.',
       items: [],
     },
   },

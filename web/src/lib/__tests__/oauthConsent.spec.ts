@@ -116,27 +116,45 @@ describe('resource-kind wording', () => {
   const levelText = (level: { lead: string; items: readonly string[] }) =>
     [level.lead, ...level.items].join(' ')
 
-  it('describes an assistant (MCP) by its twenty tools: holdings, decks and catalog', () => {
+  it('describes an assistant (MCP) by its tools: holdings, decks, folders and catalog', () => {
     const mcp = accessDescriptions('mcp')
     expect(mcp.read.lead).toBe(
-      'View your collection, wish list and decks, and search the card catalog, ' +
-        'preconstructed decks and sealed products.',
+      'View your collection and wish list (cards and sealed products) and your decks, ' +
+        'deck folders and deck analysis, and search the card catalog, preconstructed ' +
+        'decks and sealed products.',
     )
     expect(mcp.write.lead).toBe(
-      'Add and remove cards in your collection and wish list, and create, edit and ' +
-        'delete your decks.',
+      'Add and remove cards and sealed products in your collection and wish list, add ' +
+        'every card of one of your decks or a preconstructed deck to your collection, ' +
+        'create, edit and delete your decks and deck folders, and move decks between ' +
+        'folders.',
     )
     expect(mcp.read.items).toEqual([])
     expect(mcp.write.items).toEqual([])
-    // The deck tools (list_decks / get_deck; create / update / delete_deck and the three
-    // deck-card tools) are covered, and so are the precon and sealed-product reads.
-    expect(levelText(mcp.read)).toContain('decks')
-    expect(levelText(mcp.read)).toContain('sealed products')
+    const read = levelText(mcp.read)
+    const write = levelText(mcp.write)
+    // The deck reads (list_decks / get_deck), list_deck_folders and get_deck_analysis are
+    // covered, and so are the sealed products the user holds (get_product_holdings /
+    // list_product_holdings) beside the precon and sealed-product catalog reads.
+    expect(read).toContain('your decks')
+    expect(read).toContain('deck folders')
+    expect(read).toContain('deck analysis')
+    expect(read).toContain('wish list (cards and sealed products)')
     // search_keywords / list_releases read the public catalog's glossary and release calendar.
-    expect(levelText(mcp.read)).toContain('search the card catalog')
-    expect(levelText(mcp.write)).toContain('delete your decks')
-    // Powers the MCP tools do not have stay out: no publishing, imports or folders.
-    for (const absent of ['public', 'import', 'folder']) {
+    expect(read).toContain('search the card catalog')
+    // add_cards / remove_cards and their sealed twins add_products / remove_products.
+    expect(write).toContain(
+      'Add and remove cards and sealed products in your collection and wish list',
+    )
+    // add_deck_to_collection, for one of the user's decks or a published precon.
+    expect(write).toContain(
+      'add every card of one of your decks or a preconstructed deck to your collection',
+    )
+    // The deck, section and printing-swap tools ("edit"), and the folder tools.
+    expect(write).toContain('create, edit and delete your decks and deck folders')
+    expect(write).toContain('move decks between folders')
+    // Powers the MCP tools do not have stay out: no publishing or imports.
+    for (const absent of ['public', 'import']) {
       expect(levelText(mcp.read).toLowerCase()).not.toContain(absent)
       expect(levelText(mcp.write).toLowerCase()).not.toContain(absent)
     }
