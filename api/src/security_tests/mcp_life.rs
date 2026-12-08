@@ -190,19 +190,12 @@ async fn start_change_undo_finish_round_trip() {
     let deck = create_deck(&app, &session, "Atraxa Superfriends").await;
     create_deck(&app, &session, "Krenko Goblins").await;
 
-    // An unknown deck name fails, naming the user's decks, and starts nothing.
-    let message = tool_error(
-        &call(
-            &app,
-            &key,
-            "start_life_game",
-            json!({ "players": [{ "name": "Me", "deck_name": "yuriko" }] }),
-        )
-        .await,
-    );
-    assert!(message.contains("no deck matches"), "{message}");
-    assert!(message.contains("Krenko Goblins"), "{message}");
-    assert_eq!(counts(&app).await, (0, 0));
+    // A seat's deck is the deck_id list_decks reports — the one way to name a deck.
+    let listed =
+        structured(&call(&app, &key, "list_decks", json!({ "query": "superfriends" })).await);
+    assert_eq!(listed["decks"].as_array().unwrap().len(), 1, "{listed:?}");
+    assert_eq!(listed["decks"][0]["deck_id"], deck);
+    let deck_id = listed["decks"][0]["deck_id"].clone();
 
     let game = structured(
         &call(
@@ -213,7 +206,7 @@ async fn start_change_undo_finish_round_trip() {
                 "format": "commander",
                 "starting_life": 40,
                 "players": [
-                    { "name": "Me", "deck_name": "superfriends" },
+                    { "name": "Me", "deck_id": deck_id },
                     { "name": "Sam", "commander_card_id": WHITE_SENTINEL },
                 ],
             }),

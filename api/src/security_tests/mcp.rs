@@ -12,7 +12,10 @@ use super::oauth::{
     PW, REDIRECT, VERIFIER, access_of, approve, connected, form, form_post, new_client, params,
     with,
 };
-use crate::entities::{card, card_art_tag, collection_item, prelude::CollectionItem};
+use crate::entities::{
+    card, card_art_tag, collection_item,
+    prelude::{CollectionItem, Deck},
+};
 
 const MCP: &str = "/api/mcp";
 const HOST: &str = "sitemap.test";
@@ -20,12 +23,28 @@ const CHALLENGE: &str = "Bearer resource_metadata=\"https://sitemap.test/.well-k
 const LEGACY: &str = "2025-06-18";
 const MODERN: &str = "2026-07-28";
 const API_RESOURCE: &str = "https://sitemap.test/api";
-const WHITE_SENTINEL: &str = "dummy-dmb-0001";
-const BLUE_DRAKE: &str = "dummy-dmb-0002";
+pub(super) const WHITE_SENTINEL: &str = "dummy-dmb-0001";
+pub(super) const BLUE_DRAKE: &str = "dummy-dmb-0002";
 const RELIC_DMB: &str = "dummy-dmb-0080";
 const RELIC_DMU: &str = "dummy-dmu-0013";
 /// The artwork both relic printings share (the dummy art-tag seed tags it).
 const RELIC_ART: &str = "dummy-illustration-relic-0001";
+
+/// Every write tool — the list `server.rs`'s `is_write_tool` admits.
+pub(super) const WRITE_TOOLS: [&str; 12] = [
+    "add_cards",
+    "remove_cards",
+    "create_deck",
+    "update_deck",
+    "delete_deck",
+    "add_deck_cards",
+    "remove_deck_cards",
+    "move_deck_cards",
+    "start_life_game",
+    "change_life",
+    "undo_life_change",
+    "finish_life_game",
+];
 
 // ---------- helpers ----------
 
@@ -405,7 +424,7 @@ async fn the_legacy_handshake_is_served_statelessly_as_json() {
 }
 
 #[tokio::test]
-async fn tools_list_names_exactly_the_fifteen_tools_with_schemas_and_annotations() {
+async fn tools_list_names_exactly_the_twenty_seven_tools_with_schemas_and_annotations() {
     let app = mcp_app().await;
     let (_, key) = user_with_key(&app, "mcp-list@example.com", "read").await;
     let (status, headers, body) = send(&app, legacy(&key, "tools/list", json!({}))).await;
@@ -424,6 +443,18 @@ async fn tools_list_names_exactly_the_fifteen_tools_with_schemas_and_annotations
             "get_holdings",
             "add_cards",
             "remove_cards",
+            "search_precons",
+            "get_precon",
+            "search_products",
+            "get_product",
+            "list_decks",
+            "get_deck",
+            "create_deck",
+            "update_deck",
+            "delete_deck",
+            "add_deck_cards",
+            "remove_deck_cards",
+            "move_deck_cards",
             "list_life_games",
             "get_life_game",
             "get_deck_records",
@@ -444,21 +475,20 @@ async fn tools_list_names_exactly_the_fifteen_tools_with_schemas_and_annotations
         );
         let annotations = &tool["annotations"];
         assert_eq!(annotations["openWorldHint"], false, "{name}");
-        let writes = matches!(
-            name,
-            "add_cards"
-                | "remove_cards"
-                | "start_life_game"
-                | "change_life"
-                | "undo_life_change"
-                | "finish_life_game"
-        );
+        let writes = WRITE_TOOLS.contains(&name);
         assert_eq!(annotations["readOnlyHint"], !writes, "{name}");
         if writes {
             assert_eq!(annotations["idempotentHint"], false, "{name}");
             assert_eq!(
                 annotations["destructiveHint"],
-                matches!(name, "remove_cards" | "undo_life_change"),
+                matches!(
+                    name,
+                    "remove_cards"
+                        | "remove_deck_cards"
+                        | "delete_deck"
+                        | "update_deck"
+                        | "undo_life_change"
+                ),
                 "{name}"
             );
             // The two life-change tools are the confirmation carve-out: the user's stated
@@ -503,6 +533,25 @@ async fn tools_list_names_exactly_the_fifteen_tools_with_schemas_and_annotations
     );
     assert_eq!(add["properties"]["items"]["maxItems"], 50);
     assert_eq!(add["required"], json!(["items"]));
+
+    let by_name = |name: &str| {
+        tools
+            .iter()
+            .find(|t| t["name"] == name)
+            .map(|t| t["inputSchema"].clone())
+            .expect(name)
+    };
+    let deck_add = by_name("add_deck_cards");
+    assert_eq!(deck_add["properties"]["items"]["maxItems"], 100);
+    assert_eq!(deck_add["required"], json!(["deck_id", "items"]));
+    let product = by_name("get_product");
+    let sections = product["properties"]["section"].to_string();
+    for key in ["contains", "exclusive", "booster", "variable"] {
+        assert!(sections.contains(key), "{sections}");
+    }
+    let precons = by_name("search_precons");
+    assert_eq!(precons["properties"]["limit"]["maximum"], 25);
+    assert!(precons["properties"]["type"].is_object(), "{precons:?}");
 }
 
 // ---------- protocol: the modern (2026-07-28, stateless) era ----------
@@ -532,7 +581,7 @@ async fn the_2026_07_28_era_discovers_lists_and_calls_statelessly() {
     let (status, _, body) = send(&app, modern(&key, "tools/list", json!({}), None)).await;
     assert_eq!(status, StatusCode::OK, "{body:?}");
     assert_eq!(body["result"]["resultType"], "complete");
-    assert_eq!(body["result"]["tools"].as_array().unwrap().len(), 15);
+    assert_eq!(body["result"]["tools"].as_array().unwrap().len(), 27);
 
     let (status, _, body) = send(
         &app,
@@ -1236,6 +1285,18 @@ async fn read_only_credentials_can_read_but_never_write() {
     let app = mcp_app().await;
     let (session, key) = user_with_key(&app, "mcp-ro@example.com", "read").await;
     let (_, token) = token_for(&app, &session, "read", "https://sitemap.test/api/mcp").await;
+    let (status, _, deck) = send(
+        &app,
+        json_with_bearer(
+            "POST",
+            "/api/decks/mtg",
+            &session,
+            json!({ "name": "Read-only target" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{deck:?}");
+    let deck_id = deck["id"].as_i64().expect("deck id");
 
     for (credential, hint) in [(&key, "read_write API key"), (&token, "reconnect")] {
         let result = call(
@@ -1262,35 +1323,57 @@ async fn read_only_credentials_can_read_but_never_write() {
         )
         .await;
         structured(&result);
-        let result = call(
-            &app,
-            credential,
-            "search_keywords",
-            json!({ "queries": ["flying"] }),
-        )
-        .await;
-        structured(&result);
-        let result = call(
-            &app,
-            credential,
-            "list_releases",
-            json!({ "from": "2024-06-01", "to": "2024-06-30" }),
-        )
-        .await;
-        structured(&result);
-        for tool in ["add_cards", "remove_cards"] {
+        // Every read tool answers a read-only credential.
+        for (tool, arguments) in [
+            ("search_keywords", json!({ "queries": ["flying"] })),
+            (
+                "list_releases",
+                json!({ "from": "2024-06-01", "to": "2024-06-30" }),
+            ),
+            ("search_precons", json!({})),
+            (
+                "get_precon",
+                json!({ "slug": "dummy-universe-commander-dmu" }),
+            ),
+            ("search_products", json!({})),
+            ("get_product", json!({ "product_id": "900004" })),
+            ("list_decks", json!({})),
+            ("get_deck", json!({ "deck_id": deck_id })),
+            ("list_life_games", json!({})),
+            ("get_deck_records", json!({})),
+        ] {
+            let result = call(&app, credential, tool, arguments).await;
+            structured(&result);
+        }
+        // Every write tool is refused, whatever its arguments.
+        for tool in WRITE_TOOLS {
             let result = call(
                 &app,
                 credential,
                 tool,
-                json!({ "items": [{ "card_id": WHITE_SENTINEL }] }),
+                json!({
+                    "deck_id": deck_id,
+                    "name": "Renamed",
+                    "items": [{ "card_id": WHITE_SENTINEL, "to_section": "Lands" }]
+                }),
             )
             .await;
             let message = tool_error(&result);
-            assert!(message.contains("read-only"), "{message}");
-            assert!(message.contains(hint), "{message}");
+            assert!(message.contains("read-only"), "{tool}: {message}");
+            assert!(message.contains("nothing was changed"), "{tool}: {message}");
+            assert!(message.contains(hint), "{tool}: {message}");
         }
     }
+    // Nothing was written: the deck is as the session made it, and there is no other.
+    let (status, _, deck) = send(
+        &app,
+        get_with_bearer(&format!("/api/decks/mtg/{deck_id}"), &session),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(deck["name"], "Read-only target");
+    assert_eq!(deck["cards"], json!([]));
+    assert_eq!(Deck::find().count(&app.state.db).await.unwrap(), 1);
     let held = holdings(&app, &key, &[WHITE_SENTINEL]).await;
     assert_eq!(held[0]["collection"]["quantity"], 0);
     assert_eq!(

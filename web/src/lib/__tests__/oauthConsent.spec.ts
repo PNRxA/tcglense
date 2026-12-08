@@ -116,33 +116,38 @@ describe('resource-kind wording', () => {
   const levelText = (level: { lead: string; items: readonly string[] }) =>
     [level.lead, ...level.items].join(' ')
 
-  it('describes an assistant (MCP) by its fifteen tools: holdings, life counter, catalog', () => {
+  it('describes an assistant (MCP) by its twenty-seven tools, life counter included', () => {
     const mcp = accessDescriptions('mcp')
+    expect(mcp.read.lead).toBe(
+      'View your collection, wish list, decks, life-counter games and deck win/loss ' +
+        'records, and search the card catalog, preconstructed decks and sealed products.',
+    )
+    expect(mcp.write.lead).toBe(
+      'Add and remove cards in your collection and wish list, create, edit and delete ' +
+        'your decks, and start, update and finish life-counter games.',
+    )
+    expect(mcp.read.items).toEqual([])
+    expect(mcp.write.items).toEqual([])
     const read = levelText(mcp.read)
-    for (const covered of [
-      'search the card catalog',
-      'collection and wish list',
-      'life-counter games',
-      'decks and commanders',
-      'deck names',
-      'win/loss records',
-    ]) {
-      expect(read).toContain(covered)
-    }
     const write = levelText(mcp.write)
-    for (const covered of [
-      'Add and remove cards in your collection and wish list',
-      'Start, update and finish life-counter games',
-      'who won',
-    ]) {
-      expect(write).toContain(covered)
+    // The deck tools (list_decks / get_deck; create / update / delete_deck and the three
+    // deck-card tools) are covered, and so are the precon and sealed-product reads.
+    expect(read).toContain('decks')
+    expect(read).toContain('sealed products')
+    // search_keywords / list_releases read the public catalog's glossary and release calendar.
+    expect(read).toContain('search the card catalog')
+    expect(write).toContain('delete your decks')
+    // The life-counter tools: list_life_games / get_life_game and get_deck_records read;
+    // start_life_game / change_life / undo_life_change / finish_life_game write.
+    expect(read).toContain('life-counter games')
+    expect(read).toContain('win/loss records')
+    expect(write).toContain('start, update and finish life-counter games')
+    // Powers the MCP tools do not have stay out: no publishing, imports, folders or account
+    // changes.
+    for (const absent of ['public', 'import', 'folder', 'email', 'username']) {
+      expect(read.toLowerCase()).not.toContain(absent)
+      expect(write.toLowerCase()).not.toContain(absent)
     }
-    // No deck contents, deck edits, deleting games or account changes over MCP.
-    expect(write).not.toMatch(/delete|decks|email|username|public/i)
-    expect(read).not.toMatch(/email|username/i)
-    // Short enough for the consent card on a phone.
-    expect(mcp.read.items.length).toBeLessThanOrEqual(5)
-    expect(mcp.write.items.length).toBeLessThanOrEqual(6)
   })
 
   it('describes an API app by every power an API key has (AuthUser / WritableUser)', () => {

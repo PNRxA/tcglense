@@ -51,14 +51,32 @@ pub async fn create_deck(
     JsonBody(payload): JsonBody<CreateDeckRequest>,
 ) -> Result<Json<super::DeckDetail>, AppError> {
     require_game(&game)?;
-    let name = validate_name(&payload.name, "name", MAX_DECK_NAME)?;
-    let description = validate_optional(payload.description, "description", MAX_DECK_DESCRIPTION)?;
-    let format = validate_optional(payload.format, "format", MAX_FORMAT)?;
-    let folder_id = resolve_folder_ref(&state, user.id, &game, payload.folder_id).await?;
+    let deck = create_deck_for(&state, user.id, &game, payload).await?;
+    let handle = crate::auth::username::handle_of(&user);
+    Ok(Json(deck_detail(&state, &deck, handle).await?))
+}
+
+/// Create a deck for `user_id` in `game` from a [`CreateDeckRequest`]: validate the name,
+/// description and format, prove `folder_id` is the caller's, enforce the per-game deck
+/// cap, insert the row and seed [`DEFAULT_SECTIONS`]. Returns the new deck row.
+///
+/// The core behind [`create_deck`], shared with the MCP `create_deck` tool so a deck an
+/// assistant creates is validated, capped and seeded exactly as one made on the deck page.
+/// The caller has already validated `game`.
+pub(crate) async fn create_deck_for(
+    state: &AppState,
+    user_id: i32,
+    game: &str,
+    request: CreateDeckRequest,
+) -> Result<deck::Model, AppError> {
+    let name = validate_name(&request.name, "name", MAX_DECK_NAME)?;
+    let description = validate_optional(request.description, "description", MAX_DECK_DESCRIPTION)?;
+    let format = validate_optional(request.format, "format", MAX_FORMAT)?;
+    let folder_id = resolve_folder_ref(state, user_id, game, request.folder_id).await?;
 
     let count = Deck::find()
-        .filter(deck::Column::UserId.eq(user.id))
-        .filter(deck::Column::Game.eq(&game))
+        .filter(deck::Column::UserId.eq(user_id))
+        .filter(deck::Column::Game.eq(game))
         .count(&state.db)
         .await?;
     if count >= MAX_DECKS_PER_GAME {
@@ -69,8 +87,8 @@ pub async fn create_deck(
 
     let now = Utc::now();
     let deck = deck::ActiveModel {
-        user_id: Set(user.id),
-        game: Set(game.clone()),
+        user_id: Set(user_id),
+        game: Set(game.to_string()),
         folder_id: Set(folder_id),
         name: Set(name),
         description: Set(description),
@@ -101,8 +119,7 @@ pub async fn create_deck(
         .collect();
     DeckSection::insert_many(sections).exec(&state.db).await?;
 
-    let handle = crate::auth::username::handle_of(&user);
-    Ok(Json(deck_detail(&state, &deck, handle).await?))
+    Ok(deck)
 }
 
 /// Update deck
@@ -135,18 +152,31 @@ pub async fn update_deck(
 ) -> Result<Json<DeckResponse>, AppError> {
     require_game(&game)?;
     let deck = load_deck(&state, user.id, &game, deck_id).await?;
-    let name = validate_name(&payload.name, "name", MAX_DECK_NAME)?;
-    let description = validate_optional(payload.description, "description", MAX_DECK_DESCRIPTION)?;
-    let format = validate_optional(payload.format, "format", MAX_FORMAT)?;
+    let updated = update_deck_meta(&state, deck, payload).await?;
+    Ok(Json(deck_header(&state.db, &updated).await?))
+}
+
+/// Replace a deck's editable metadata (name required; a blank description/format clears
+/// it) and bump its `updated_at`, returning the updated row.
+///
+/// The core behind [`update_deck`], shared with the MCP `update_deck` tool (which fills
+/// the fields it was not given from the loaded row, so a partial edit leaves them as they
+/// were). The caller has already proved the deck is theirs ([`load_deck`]).
+pub(crate) async fn update_deck_meta(
+    state: &AppState,
+    deck: deck::Model,
+    request: UpdateDeckRequest,
+) -> Result<deck::Model, AppError> {
+    let name = validate_name(&request.name, "name", MAX_DECK_NAME)?;
+    let description = validate_optional(request.description, "description", MAX_DECK_DESCRIPTION)?;
+    let format = validate_optional(request.format, "format", MAX_FORMAT)?;
 
     let mut active: deck::ActiveModel = deck.into();
     active.name = Set(name);
     active.description = Set(description);
     active.format = Set(format);
     active.updated_at = Set(Utc::now());
-    let updated = active.update(&state.db).await?;
-
-    Ok(Json(deck_header(&state.db, &updated).await?))
+    Ok(active.update(&state.db).await?)
 }
 
 /// Delete deck
@@ -176,8 +206,18 @@ pub async fn delete_deck(
 ) -> Result<StatusCode, AppError> {
     require_game(&game)?;
     let deck = load_deck(&state, user.id, &game, deck_id).await?;
-    Deck::delete_by_id(deck.id).exec(&state.db).await?;
+    delete_deck_row(&state, &deck).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Delete a deck row; its sections and cards cascade away with it (the FKs'
+/// `ON DELETE CASCADE`).
+///
+/// The core behind [`delete_deck`], shared with the MCP `delete_deck` tool. The caller has
+/// already proved the deck is theirs ([`load_deck`]) — this deletes by id alone.
+pub(crate) async fn delete_deck_row(state: &AppState, deck: &deck::Model) -> Result<(), AppError> {
+    Deck::delete_by_id(deck.id).exec(&state.db).await?;
+    Ok(())
 }
 
 /// Move deck to folder

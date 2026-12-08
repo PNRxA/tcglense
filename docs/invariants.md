@@ -84,7 +84,11 @@ handlers `api/src/handlers/oauth/`, wire shapes in
 - **The consent wording covers everything the grant can do.** The consent page's text for
   each resource kind (`web/src/lib/oauthConsent.ts` `OAUTH_ACCESS_DESCRIPTIONS`) is the
   user's informed consent, so it must describe every power the token gets: for `mcp`, what
-  every MCP tool can read and write (cards, and the life counter's tracked games); for `api`, **every `AuthUser` route** (read — the
+  the twenty-seven MCP tools can read and write (read — the collection, wish list and decks,
+  the card catalog (its keyword glossary and release calendar included), precons and sealed
+  products, and the life counter's tracked games and per-deck win/loss records; write —
+  collection / wish-list card counts, creating, editing and deleting decks and their cards,
+  and starting, updating and finishing life-counter games); for `api`, **every `AuthUser` route** (read — the
   account details including the email address, the collection / wish list / sealed
   products, decks, the life counter, catalog search) and **every `WritableUser` route**
   (write — including importing into or replacing the collection, creating and deleting
@@ -237,25 +241,36 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   the extractor. `mcp/server.rs`'s dispatch refuses every write tool (`is_write_tool`) for a
   read-only credential (a `read` key or `read` grant) **before** its arguments are read,
   answering `isError: true` with a message that names the fix — nothing is written. The
-  write tools are `add_cards`, `remove_cards`, `start_life_game`, `change_life`,
-  `undo_life_change` and `finish_life_game`; a new write tool must be added to
-  `is_write_tool` (a unit test pins `readOnlyHint` ⇔ not a write).
+  twelve write tools are `add_cards`, `remove_cards`, `create_deck`, `update_deck`,
+  `delete_deck`, `add_deck_cards`, `remove_deck_cards`, `move_deck_cards`, `start_life_game`,
+  `change_life`, `undo_life_change` and `finish_life_game`; a new write tool must be added to
+  `is_write_tool` (a test pins every tool's `readOnlyHint` to that predicate, and
+  `delete_deck` / `remove_cards` / `remove_deck_cards` / `update_deck` / `undo_life_change` as
+  destructive — `update_deck` overwrites or clears a stored name, format or description,
+  `undo_life_change` removes a recorded change).
 - **The user confirms every change — with one owner-approved carve-out.** The server
-  `instructions` and the `add_cards` / `remove_cards` descriptions require the assistant to
-  show the exact cards (name, set, collector number, quantity, foil, image link) and get
-  explicit confirmation before each write call (`server::INSTRUCTIONS`,
-  `tools::adjust::CONFIRMATION`); `start_life_game` requires it after showing the seats,
-  decks/commanders, format and starting life (`tools::life::START_CONFIRMATION`), and
-  `finish_life_game` after showing the winner or draw and saying a finished game cannot be
-  edited (`tools::life::FINISH_CONFIRMATION`). The carve-out is exactly **`change_life` and
-  `undo_life_change`**: no second confirmation, because the user's own statement of the
-  change ("I'm at 34", "undo that") is the instruction — but their descriptions and the
-  instructions say to call them only for a change the user explicitly stated, never one the
-  assistant inferred or guessed, to ask when the player/counter/amount is ambiguous, and to
-  report the resulting totals (`tools::life::STATED_CHANGE`). Unit tests in `server.rs` pin
-  all of it (the four confirming tools say "explicit confirmation", the two carve-out tools
-  carry `STATED_CHANGE` and never claim confirmation). Never soften the card or start/finish
-  wording, and never widen the carve-out to another tool.
+  `instructions` and **every** write tool's description but two require explicit
+  confirmation before each write call: `add_cards` / `remove_cards` show the exact cards
+  (name, set, collector number, quantity, foil, image link — `tools::adjust::CONFIRMATION`);
+  the deck write tools show the exact change (cards: name, set, collector number, quantity,
+  foil or not, section, and which deck; no image link required) through the shared
+  `tools::DECK_CONFIRMATION`, and `delete_deck` also shows the deck's name and card count and
+  says it cannot be undone; `start_life_game` shows the seats, decks/commanders, format and
+  starting life (`tools::life::START_CONFIRMATION`), and `finish_life_game` the winner or draw
+  and that a finished game cannot be edited (`tools::life::FINISH_CONFIRMATION`). The
+  carve-out is exactly **`change_life` and `undo_life_change`**: no second confirmation,
+  because the user's own statement of the change ("I'm at 34", "undo that") is the
+  instruction — but their descriptions and the instructions say to call them only for a
+  change the user explicitly stated, never one the assistant inferred or guessed, to ask when
+  the player/counter/amount is ambiguous, and to report the resulting totals
+  (`tools::life::STATED_CHANGE`). A unit test pins the instructions and iterates over every
+  tool `is_write_tool` admits, so a new write tool without the wording fails it — the only
+  tools it skips are the two named in its `STATED_CHANGE_TOOLS`, and it asserts exactly those
+  two were skipped (they carry `STATED_CHANGE` and never claim confirmation); it also pins
+  that every deck write tool's description carries `DECK_CONFIRMATION` verbatim, that
+  `DECK_CONFIRMATION` keeps "section, and which deck" and "explicit confirmation", and that
+  the instructions keep "section, and which deck" and "cannot be undone". Never soften the
+  card, deck or start/finish wording, and never widen the carve-out to another tool.
 - **Tools call the in-process cores, never HTTP and never a copy.** `search_cards` without a
   `filter` = the universal search's card leg (`handlers::catalog::search_cards`), with each hit the query
   matched by name alone (every word in the card's name) swapped for the newest non-★
@@ -284,27 +299,115 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `get_holdings` = the twins'
   batch-count cores (`owned_counts_map` / `wanted_counts_map`), `add_cards`/`remove_cards` =
   `handlers::shared::adjust_card_holding` — signed **deltas**, saturating at zero, never an
-  absolute set (no tool may "set" a card count). Validation happens before anything is written:
-  an out-of-range call is refused whole; an unknown card id is a per-item error and the other
-  items still apply. The life tools ride the life counter's own cores
+  absolute set (no tool may "set" a count). The catalog reads: `search_precons` /
+  `get_precon` = the precon browse's `precon_page` (still the one `filtered_query`) and
+  `precon_detail`; `search_products` / `get_product` = `product_page`, `load_product`,
+  `product_components`, `product_card_section_list`, `product_cards_page` (the
+  `/products/{id}/…` handlers' bodies) plus `precons_shipped_in` (the precons whose
+  `product_id` is that product, dressed like browse tiles). The deck tools:
+  `list_decks` = `user_decks` (the deck list's body; its optional name filter, `None` on
+  REST, is the shared `every_word_matches` rule in the query), `get_deck` = `load_deck` +
+  `deck_detail` + `load_analysis` / `analyse_legality` (the `/legality` read's core),
+  `create_deck` = `create_deck_for` (or, with `from_precon`, `copy_precon_into_decks`),
+  `update_deck` = `update_deck_meta`, `delete_deck` = `delete_deck_row`, a missing section =
+  `create_section_in`, `add_deck_cards` / `remove_deck_cards` = `adjust_deck_cards`,
+  `move_deck_cards` = `move_deck_card_between`. Each of those but two is the REST handler's
+  own body split out as a `pub(crate)` core (a pure move: same statuses, OpenAPI and ts-rs
+  types), so a rule added to the REST route is in the tool too; the two new cores are
+  `adjust_deck_cards` (the delta twin of the absolute deck-card `PUT`, no REST route yet) and
+  `precons_shipped_in` (a filter on `precon_decks.game` + `product_id` with no dedicated
+  index — the table is a few thousand rows). Validation happens before anything is
+  written: an out-of-range call is refused whole; an unknown card id is a per-item error and
+  the other items still apply. The life tools ride the life counter's own cores
   (`handlers::tools::life`): `list_life_games` = `list_sessions_for`, `get_life_game` =
   `get_session_for`, `get_deck_records` = `deck_records_for`, `start_life_game` =
-  `create_session_for` (its `deck_name` resolved first by `tools::life::decks` among the
-  caller's own decks — exact name, else a unique every-word match through
-  `every_word_matches`, bounded), `change_life` = `adjust_life_for` once **per item** (each its
-  own undoable event; shapes and ranges validated up front so a malformed call writes nothing,
-  the game's ownership and active status checked once, then a per-item failure such as an
-  unknown player or untracked counter reported on its item while the others apply),
-  `undo_life_change` = `undo_life_event_for`, `finish_life_game` = `finish_session_for`. So a
-  foreign or unknown game id is the cores' not-found and a finished game the cores' conflict
-  (`isError: true`); layout/rotation are never arguments — a new game, or a rematch given a
-  new seat list, gets the default layout for its player count (`start.rs` sends it explicitly
-  for such a rematch; the REST core is unchanged), and a rematch that copies the seats keeps
-  the earlier game's layout and rotations.
+  `create_session_for` (a seat's deck is a `deck_id` from `list_decks` — there is no second
+  way to name one — and the core's ownership check makes a foreign deck not-found),
+  `change_life` = `adjust_life_for` once **per item** (each its own undoable event; shapes and
+  ranges validated up front so a malformed call writes nothing, the game's ownership and
+  active status checked once, then a per-item failure such as an unknown player or untracked
+  counter reported on its item while the others apply), `undo_life_change` =
+  `undo_life_event_for`, `finish_life_game` = `finish_session_for`. So a foreign or unknown
+  game id is the cores' not-found and a finished game the cores' conflict (`isError: true`);
+  layout/rotation are never arguments — a new game, or a rematch given a new seat list, gets
+  the default layout for its player count (`start.rs` sends it explicitly for such a rematch;
+  the REST core is unchanged), and a rematch that copies the seats keeps the earlier game's
+  layout and rotations.
+- **A deck is addressed by id and loaded first.** Every deck tool takes a `deck_id` (an
+  integer in `1..=i32::MAX`, checked by `tools::resolve_deck_id`) and runs `decks::load_deck`
+  (the caller's, this game's) before reading anything else; a deck that is not the caller's,
+  another game's or unknown is the same `"deck not found"` tool error — never a different
+  message, so no tool is an existence oracle.
+- **Sections are addressed by name.** Names are unique per deck; a lookup is exact first,
+  then ASCII-case-insensitive (`tools::deck_sections::find_by_name`, the one rule `get_deck`'s
+  `section` filter reads too), the deck's sections loaded once per call. `add_deck_cards` / `move_deck_cards`
+  (and `create_deck`'s `cards`) **create** a missing target section through
+  `create_section_in` (the REST create's cap, uniqueness and append position), with its
+  maybeboard flag seeded by `decks::is_maybeboard_section_name` — the untyped-text rule
+  § Decks describes — and report it in `created_sections` (`create_deck` has none: its
+  `sections` lists the whole deck; deduped case-insensitively per call; a section-cap
+  failure fails the call before any card is written — the sections created before it stay).
+  With no `section`, an added card is filed by
+  `deck_import::categorize::preset_section(type_line)`, else `Mainboard`
+  (`deck_sections::FALLBACK_SECTION`).
+  `remove_deck_cards` (and a move's `from_section`) **never creates**: an unknown name is a
+  per-item error listing the deck's sections; omitted, the single section holding that exact
+  printing is used, and none or several is a per-item error ("this card is not in this deck";
+  several names them and asks for `section` / `from_section`). A move's named `from_section`
+  must also **hold** the printing ("this card is not in the section 'X'"). A move's items
+  apply in order: `tools::deck_move` dry-runs every item over copies of the sections and the
+  holder map (each card's holding sections, loaded for every resolved card) as the earlier
+  items leave them — a stand-in for each section still to create — and only an item that
+  resolves there adds its `to_section` to the sections created; at apply time each source is
+  resolved again against the live holder map, updated after every successful move. So one
+  printing can be moved twice in a call, and a failed item never leaves an empty new section
+  (only a concurrent edit or a failure inside the move core can). The command zone is the
+  section named `Commander` — the tool descriptions say so, because that name is what `rules`
+  reads a deck's commander, colours and legality off (in a format with a command zone; a
+  Modern deck's `Commander` section is part of the deck, and its `commanders` list is empty).
+- **Deck card changes are deltas through one core.** `add_deck_cards` / `remove_deck_cards`
+  send every surviving item to `decks::adjust_deck_cards` in **one** call: one transaction,
+  `touch_deck` **first** (the write that serialises every mutation of the deck's card rows,
+  as in `set_deck_card` / `move_deck_card`), then per item read-inside-the-transaction,
+  floor each count at zero, both zero deletes the row (removing an absent row writes nothing
+  and reports 0/0), a result over `MAX_CARD_QUANTITY` rolls the whole batch back (the tool
+  fails whole with the core's message). Two items naming the same `(card, section)` compose.
+  The tools report the resulting **absolute** counts in that section; no tool sets one. A
+  move is the REST move core per item, **one transaction per item** — the whole row
+  (regular + foil) merged into the target row; a core failure on one item ("card not in that
+  section") is that item's `error`, the others still apply.
+- **No deck tool call is atomic as a whole.** Only the card deltas of one add/remove call are
+  one transaction. Missing target sections are created (each its own write) **before** the
+  card write, and `create_deck` creates the deck (`create_deck_for` /
+  `copy_precon_into_decks`, each committing on its own) **before** its `cards` are applied — a
+  later failure leaves the created sections / the deck in place and the call reports the
+  error (for `create_deck`, a message naming the deck and its `deck_id` that says to use
+  `add_deck_cards` on it, not `create_deck` again — a retry would make a second deck). Everything that can be checked without the DB (every cap, every length) is checked
+  before the first write.
+- **`create_deck` with `from_precon` is the precon copy.** It goes through
+  `copy_precon_into_decks` — the REST precon copy's body, so the `insert_deck_with_cards`
+  seam, the deck cap and § Preconstructed decks' board → section decision (`Commander` /
+  `Sideboard` / `preset_section`) and finish fold are stated once — with `name` as the only
+  override (validated by the deck-name rule). A **non-blank** `format` or `description`
+  alongside `from_precon` is refused whole, nothing written (the copy takes the precon's;
+  change them with `update_deck`); a blank one counts as absent, like every optional string
+  argument outside `update_deck`. A `cards` list is validated against the caps **before** the deck is
+  created, then applied through exactly the `add_deck_cards` path.
+- **`get_product` keeps the sealed wording rule.** § Sealed products applies to the tool as
+  to the page: only `contains` is a guarantee; `exclusive` / `booster` are a pull pool and
+  `variable` "may be included"; a section's count is named `distinct_cards` (never a count of
+  a copy's cards) and card entries carry no quantities; every response carries the static
+  `note` (`tools::products::NOTE`, pinned by a unit test) saying so, and the description
+  states the same rule. Exact counts for a deck product
+  come from `get_precon` (its `precons` list). `section` defaults to `contains` only without
+  `component`: a `component` alone pages the **whole** component (`product_cards_page` with
+  `section: None`, as REST's `?component=`), echoing `cards.section: null`, and every item
+  carries its `membership`, so a may-be-included card is listed but never read as contents.
 - **Errors.** A tool failure (validation, unknown card, a core's `AppError`) is a result with
   `isError: true` and the message (an `AppError::Internal` is logged and reported
   generically); JSON-RPC errors only for an unknown tool or arguments that do not
-  deserialise (`-32602`). No `unwrap`/`expect`/`panic!` on these paths.
+  deserialise (`-32602` — including an enum argument with an unknown value, such as
+  `get_product`'s `section` or `search_precons`' `sort`, and a non-integer `deck_id`). No `unwrap`/`expect`/`panic!` on these paths.
 - **Caps.** `search_cards` 1–20 queries of 1–200 characters and/or a `filter` of ≤ 200
   characters (at least one of the two), `limit` 1–10; `list_printings` at most 60 printings
   (`truncated`); `search_art_tags` 1–20 queries of 1–100 characters, `limit` 1–25
@@ -314,12 +417,25 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `sets_next_from` / `secret_lair_drops_next_from` = the first left-out entry's date, where a
   continuation call's `from` starts — a cut can split one day, so never the day after), at most
   10 precon and 8 product names per entry (exact counts beside them); `get_holdings` 1–100 ids;
-  `add_cards`/`remove_cards` 1–50 items, quantity 1–100 per item; `list_life_games` `limit`
-  1–20 (default 10); `get_life_game` (and every life write that answers with a game) the
-  newest 30 history entries (`history_truncated`); `get_deck_records` at most 50
-  (`truncated`); `start_life_game` at most 12 players, a `deck_name` of ≤ 200 characters
-  whose failure names at most 10 candidate decks; `change_life` 1–20 changes, `delta`
-  −1000…1000, `set_to` within the counter's own range; a 256 KiB request body.
+  `add_cards`/`remove_cards` 1–50 items, quantity 1–100 per item; `search_precons` /
+  `search_products` `limit` 1–25 (queries ≤ 200 characters); `get_precon` and `get_deck` at
+  most 500 card rows (`tools::MAX_LIST_CARDS`, `truncated`); `list_decks` at most 100 decks
+  (`tools::decks::MAX_DECKS_LISTED`, `truncated` — narrowed by its `query`, ≤ 200
+  characters, every word in the deck's name, applied before the cap); `add_deck_cards` /
+  `remove_deck_cards` / `move_deck_cards` 1–100 items (`tools::deck_cards::MAX_DECK_ITEMS`;
+  `create_deck`'s `cards` 0–100), quantity 1–100 (`MAX_ITEM_QUANTITY`), `card_id` ≤ 200
+  (`MAX_CARD_ID_CHARS`); `get_product` one card page of 100 (`tools::products::CARD_PAGE_SIZE`), `page` 1–10000
+  (`MAX_CARD_PAGE`); precon slugs and product ids ≤ 200, set codes ≤ 20, types ≤ 100;
+  deck names 1–200, formats ≤ 50, descriptions ≤ 4000 (returned whole — `update_deck`
+  replaces one whole — except cut to 200 characters in `list_decks`), section names ≤ 100 characters — in the precon, product and deck tools
+  every length counts characters after trimming, a blank optional string counts as absent
+  (except in `update_deck`: an empty `format` / `description` clears the field, a blank
+  `name` is refused), and every cap is re-checked in the tool (the schema's bounds are documentation, not
+  enforcement); `list_life_games` `limit` 1–20 (default 10); `get_life_game` (and every life
+  write that answers with a game) the newest 30 history entries (`history_truncated`);
+  `get_deck_records` at most 50 (`truncated`); `start_life_game` at most 12 players;
+  `change_life` 1–20 changes, `delta` −1000…1000, `set_to` within the counter's own range; a
+  256 KiB request body.
 - **Stateless JSON only.** `with_legacy_session_mode(false)` + `with_json_response(true)`:
   no `Mcp-Session-Id`, one `application/json` body per request (the production origin sits
   behind Cloudflare — no long-lived streams), notifications `202`, GET/DELETE `405`. Both
@@ -427,6 +543,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   used to claim. `sealed_contents` also has **no quantity column**, so a section total counts
   **distinct cards** (a precon's 30 Forests are one row); only `ProductComponent.quantity` counts
   pieces, which is why "N items in the box" sums quantities rather than line items.
+  The rule binds the MCP `get_product` tool as much as the page — it reads the same cores
+  (`product_components`, `product_card_section_list`, `product_cards_page`), names a section's
+  count `distinct_cards` and carries a static `note` with the certainty split (§ MCP server).
   `web/src/lib/productCounts.ts` is the single seam that folds a manifest into per-certainty
   counts and words the heading + the overview chips from them (shared so the two can't disagree);
   it **mirrors** `CardSection::classify`'s key set, display order, and unknown-key→`variable`
@@ -535,7 +654,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   so they don't ride `makeHoldingApi`/`makeHoldingQueries`; they live beside it and only reuse
   the *lower* seams (`deck_card::Model` impls `HoldingCounts`; the `Card` DTO). A `deck_card`
   has **no `user_id`** (it hangs off `deck_id`), so every deck route must `load_deck` to prove
-  ownership first — a deck that isn't the caller's is **404, not 403**. Per-deck sharing is an
+  ownership first — a deck that isn't the caller's is **404, not 403** (every MCP deck tool
+  too: the same `load_deck`, answered as `"deck not found"` — § MCP server). Per-deck sharing is an
   `is_public` **column** on the deck row (not a `collection_visibility`-style table — a deck is
   1:1 with the shareable unit), public at `/api/u/{handle}/decks/{id}` (username-first `409`,
   reusing #361's `resolve_public_user`). A **maybeboard** is likewise a column
@@ -773,7 +893,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   **Every deck clone goes through one seam** (`decks::copy::insert_deck_with_cards`): the public
   copy, the owner's own duplicate (`POST /api/decks/{game}/{deck_id}/copy`, issue #674 — `load_deck`
   first, lands in the source's folder, answers a `Deck` header through `deck_header`) and the precon
-  copy all write through it, so the deck cap, the transaction and the chunked insert are stated
+  copy (the REST route and MCP `create_deck`'s `from_precon`, both through
+  `precons::copy_precon_into_decks`) all write through it, so the deck cap, the transaction and the chunked insert are stated
   once; a deck-sourced clone also reads its sections through `copy::source_sections`. **The deck
   diff** (`GET …/{deck_id}/diff/{other_id}`, `decks::diff`) is a pure fold over two `DeckDetail`s
   that **folds by card name** across printings and finishes — the `analysis::fold_by_name`
@@ -859,7 +980,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   set's whole catalog group through the shared `load_group_set_codes` seam — offers all three,
   defaulting to **by type**, because it is the one shape holding several sets. All read through
   **one filter builder** server-side
-  (`filtered_query`), so a filter can only change the layout, never the matches; a grouping may
+  (`filtered_query`; MCP `search_precons` reads it too, through the browse's own `precon_page`
+  core), so a filter can only change the layout, never the matches; a grouping may
   reorder (by-type leads with the biggest category), which is why the test that pins this
   compares deck *sets*, not sequences. The nav registry carries precons in **Catalog**, not
   "Your library" — published game data, like a card — and it's the one item whose landing

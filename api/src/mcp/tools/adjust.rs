@@ -6,19 +6,18 @@
 //! Both are write tools: `server.rs`'s dispatch refuses them for a read-only credential
 //! before `run` is reached.
 
-use std::collections::HashMap;
-
 use rmcp::model::Tool;
 use rmcp::schemars::JsonSchema;
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use serde::{Deserialize, Serialize};
 
 use crate::analytics_cache::HoldingsSurface;
-use crate::entities::{card, prelude::Card};
 use crate::handlers::shared::{CardResponse, HoldingDelta, adjust_card_holding};
 
 use super::super::dto::CardSummary;
-use super::{ToolContext, ToolFailure, app_error_message, input_schema, resolve_game, write};
+use super::{
+    ToolContext, ToolFailure, app_error_message, cards_by_external_id, input_schema, resolve_game,
+    write,
+};
 
 pub const ADD_NAME: &str = "add_cards";
 pub const REMOVE_NAME: &str = "remove_cards";
@@ -205,15 +204,7 @@ pub async fn run(
 
     // One read for every item's card (the summaries, and an unknown id's per-item error).
     let ids: Vec<String> = planned.iter().map(|p| p.card_id.clone()).collect();
-    let cards: HashMap<String, card::Model> = Card::find()
-        .filter(card::Column::Game.eq(game.as_str()))
-        .filter(card::Column::ExternalId.is_in(ids))
-        .all(&ctx.state.db)
-        .await
-        .map_err(|e| ToolFailure::from(crate::error::AppError::from(e)))?
-        .into_iter()
-        .map(|card| (card.external_id.clone(), card))
-        .collect();
+    let cards = cards_by_external_id(ctx.state, &game, ids).await?;
 
     let user_id = ctx.principal.user.id;
     let mut items = Vec::with_capacity(planned.len());

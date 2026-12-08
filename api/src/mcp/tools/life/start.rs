@@ -17,7 +17,6 @@ use crate::handlers::tools::life::{
 
 use super::super::{ToolContext, ToolFailure, input_schema, resolve_game, write};
 use super::START_CONFIRMATION;
-use super::decks::resolve_deck_name;
 use super::view::{self, LifeGameDetail};
 
 pub const NAME: &str = "start_life_game";
@@ -93,16 +92,11 @@ pub struct StartPlayer {
     #[schemars(length(max = 60))]
     #[schemars(with = "String")]
     pub name: Option<String>,
-    /// One of the user's decks by id. At most one of deck_id / deck_name / commander_card_id.
+    /// One of the user's decks, as its deck_id from list_decks. At most one of deck_id /
+    /// commander_card_id.
     #[serde(default)]
     #[schemars(with = "i32")]
     pub deck_id: Option<i32>,
-    /// One of the user's decks by name (exact name, else a unique match on every word). An
-    /// unknown or ambiguous name fails and lists candidates to ask the user about.
-    #[serde(default)]
-    #[schemars(length(min = 1, max = 200))]
-    #[schemars(with = "String")]
-    pub deck_name: Option<String>,
     /// The commander this player is playing, as a card `id` from search_cards — for a player
     /// whose deck the user doesn't have.
     #[serde(default)]
@@ -121,8 +115,8 @@ pub fn tool() -> Tool {
         NAME,
         format!(
             "Start tracking a new game with the life counter. Give the players in seat order — \
-             each optionally with one of the user's decks (deck_id, or deck_name to look it up) \
-             or the commander they are playing (commander_card_id from search_cards) — or \
+             each optionally with one of the user's decks (its deck_id from list_decks) or \
+             the commander they are playing (commander_card_id from search_cards) — or \
              from_game_id to rematch an earlier game. Returns the game with each player's id, \
              which change_life and finish_life_game take. {START_CONFIRMATION}"
         ),
@@ -145,14 +139,7 @@ fn check(input: &StartLifeGameInput) -> Result<(), ToolFailure> {
         ));
     }
     for (index, player) in input.players.iter().enumerate() {
-        let decks = usize::from(player.deck_id.is_some()) + usize::from(player.deck_name.is_some());
-        if decks > 1 {
-            return Err(ToolFailure::new(format!(
-                "player {}: give deck_id or deck_name, not both",
-                index + 1
-            )));
-        }
-        if decks == 1 && player.commander_card_id.is_some() {
+        if player.deck_id.is_some() && player.commander_card_id.is_some() {
             return Err(ToolFailure::new(format!(
                 "player {}: a player has a deck or a commander, not both",
                 index + 1
@@ -182,20 +169,17 @@ pub async fn run(
     let user_id = ctx.principal.user.id;
 
     let layout = layout_for(&input);
-    let mut players = Vec::with_capacity(input.players.len());
-    for player in input.players {
-        let deck_id = match player.deck_name.as_deref() {
-            Some(name) => Some(resolve_deck_name(&ctx.state.db, user_id, &game, name).await?),
-            None => player.deck_id,
-        };
-        players.push(LifeSeatInput {
+    let players = input
+        .players
+        .into_iter()
+        .map(|player| LifeSeatInput {
             name: player.name,
-            deck_id,
+            deck_id: player.deck_id,
             commander_card_id: player.commander_card_id,
             starting_life: player.starting_life,
             rotation: None,
-        });
-    }
+        })
+        .collect();
     let request = CreateLifeSessionRequest {
         name: input.name,
         format: input.format,
@@ -229,24 +213,17 @@ mod tests {
 
     #[test]
     fn a_seat_links_at_most_one_deck_or_commander() {
-        let both_decks = StartPlayer {
-            deck_id: Some(1),
-            deck_name: Some("Elves".into()),
-            ..Default::default()
-        };
-        assert!(check(&input(vec![both_decks], None)).is_err());
         let deck_and_commander = StartPlayer {
-            deck_name: Some("Elves".into()),
+            deck_id: Some(1),
             commander_card_id: Some("abc".into()),
             ..Default::default()
         };
         assert!(check(&input(vec![deck_and_commander], None)).is_err());
-        let id_and_commander = StartPlayer {
+        let deck = StartPlayer {
             deck_id: Some(1),
-            commander_card_id: Some("abc".into()),
             ..Default::default()
         };
-        assert!(check(&input(vec![id_and_commander], None)).is_err());
+        assert!(check(&input(vec![deck], None)).is_ok());
         let commander = StartPlayer {
             commander_card_id: Some("abc".into()),
             ..Default::default()

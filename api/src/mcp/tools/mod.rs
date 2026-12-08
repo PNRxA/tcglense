@@ -10,19 +10,29 @@
 
 pub mod adjust;
 pub mod art_tags;
+pub mod deck_cards;
+pub mod deck_move;
+pub mod deck_sections;
+pub mod deck_write;
+pub mod decks;
 pub mod holdings;
 pub mod keywords;
 pub mod life;
+pub mod precons;
 pub mod printings;
+pub mod products;
 pub mod releases;
 pub mod search;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use rmcp::model::{JsonObject, ToolAnnotations};
 use rmcp::schemars::JsonSchema;
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
 use crate::catalog;
+use crate::entities::{card, prelude::Card};
 use crate::error::AppError;
 use crate::handlers::shared::require_game;
 use crate::state::AppState;
@@ -32,6 +42,16 @@ use super::dto::Links;
 
 /// The game a tool works on when the call names none.
 pub const DEFAULT_GAME: &str = "mtg";
+
+/// Most card rows a decklist read (`get_precon`, `get_deck`) returns; more sets `truncated`.
+pub const MAX_LIST_CARDS: usize = 500;
+
+/// The sentence every deck write tool's description ends with: the user sees the exact
+/// change and confirms it first. The deck twin of `adjust`'s card confirmation (no image
+/// link is required for a deck edit; the section and the deck are).
+pub const DECK_CONFIRMATION: &str = "Only call this after showing the user exactly what \
+     will change — for cards: name, set, collector number, quantity, foil or not, section, \
+     and which deck — and getting their explicit confirmation.";
 
 /// What every tool call runs with.
 pub struct ToolContext<'a> {
@@ -81,6 +101,48 @@ pub fn resolve_game(game: Option<&str>) -> Result<String, ToolFailure> {
     Ok(game.to_string())
 }
 
+/// A trimmed optional string argument; blank counts as absent.
+pub fn trimmed(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|v| !v.is_empty())
+}
+
+/// Refuse a (trimmed) string argument longer than `max` characters — the schema's
+/// `maxLength` restated, because a schema annotation is documentation, not enforcement.
+pub fn check_len(field: &str, value: &str, max: usize) -> Result<(), ToolFailure> {
+    if value.chars().count() > max {
+        return Err(ToolFailure::new(format!(
+            "{field} must be at most {max} characters"
+        )));
+    }
+    Ok(())
+}
+
+/// A `deck_id` argument as the internal id (`1..=i32::MAX`).
+pub fn resolve_deck_id(deck_id: i64) -> Result<i32, ToolFailure> {
+    i32::try_from(deck_id)
+        .ok()
+        .filter(|id| *id >= 1)
+        .ok_or_else(|| ToolFailure::new("deck_id must be a positive integer"))
+}
+
+/// One read for a batch of cards by external id (`game`-scoped), keyed by that id. An id
+/// the catalog does not hold is simply absent — the caller's per-item error.
+pub async fn cards_by_external_id(
+    state: &AppState,
+    game: &str,
+    ids: Vec<String>,
+) -> Result<HashMap<String, card::Model>, ToolFailure> {
+    Ok(Card::find()
+        .filter(card::Column::Game.eq(game))
+        .filter(card::Column::ExternalId.is_in(ids))
+        .all(&state.db)
+        .await
+        .map_err(|e| ToolFailure::from(AppError::from(e)))?
+        .into_iter()
+        .map(|card| (card.external_id.clone(), card))
+        .collect())
+}
+
 /// The JSON Schema of a tool's input type (draft 2020-12, as the MCP spec requires).
 pub fn input_schema<T: JsonSchema + 'static>() -> Arc<JsonObject> {
     rmcp::handler::server::common::schema_for_type::<T>()
@@ -93,12 +155,29 @@ pub fn read_only(title: &str) -> ToolAnnotations {
         .open_world(false)
 }
 
-/// Annotations for a write tool. Writes apply deltas, so a repeat is never a no-op
-/// (`idempotentHint: false`).
+/// Annotations for a write tool. None is marked idempotent (`idempotentHint: false`): the
+/// card writes apply deltas and a repeated `create_deck` makes a second deck, so a repeat is
+/// never assumed safe. A tool
+/// that can lose stored data — a removal, a deletion, `update_deck` overwriting or clearing
+/// a name, format or description — is `destructive`; one that only adds or relocates is not.
 pub fn write(title: &str, destructive: bool) -> ToolAnnotations {
     ToolAnnotations::with_title(title)
         .read_only(false)
         .destructive(destructive)
         .idempotent(false)
         .open_world(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_deck_id_must_fit_the_internal_id() {
+        assert_eq!(resolve_deck_id(1).ok(), Some(1));
+        assert_eq!(resolve_deck_id(i64::from(i32::MAX)).ok(), Some(i32::MAX));
+        for bad in [0, -1, i64::from(i32::MAX) + 1, i64::MIN, i64::MAX] {
+            assert!(resolve_deck_id(bad).is_err(), "{bad}");
+        }
+    }
 }

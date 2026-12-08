@@ -19,7 +19,6 @@
 //! instruction ([`STATED_CHANGE`]).
 
 pub mod change;
-pub mod decks;
 pub mod finish;
 pub mod read;
 pub mod start;

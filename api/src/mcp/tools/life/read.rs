@@ -80,7 +80,8 @@ pub struct GetLifeGameInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct GetDeckRecordsInput {
-    /// Narrow to one of the user's decks (its id). Default: every deck that has been played.
+    /// Narrow to one of the user's decks (its deck_id from list_decks). Default: every deck
+    /// that has been played.
     #[serde(default)]
     #[schemars(with = "i32")]
     pub deck_id: Option<i32>,
