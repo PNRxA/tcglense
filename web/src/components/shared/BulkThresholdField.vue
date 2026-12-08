@@ -27,7 +27,7 @@ import { useBulkThresholdStore } from '@/stores/bulkThreshold'
 // undebounced write would fire a summary + sets (+ breakdown, whose Analytics rate class is
 // tight) request per step — and a held stepper or arrow key repeats every ~60 ms. A pending
 // edit is flushed on unmount (closing the popover or leaving Settings), so it's never lost;
-// a store change from elsewhere (the other cog, Settings, another tab) replaces the draft.
+// a store change from elsewhere (the page's other cog) replaces the draft.
 const COMMIT_DELAY_MS = 350
 
 const bulkThreshold = useBulkThresholdStore()

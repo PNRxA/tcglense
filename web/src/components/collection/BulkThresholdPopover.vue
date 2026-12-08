@@ -6,10 +6,11 @@ import BulkThresholdField from '@/components/shared/BulkThresholdField.vue'
 
 // The in-place bulk-threshold control beside the collection landing's "Bulk value" stats: a
 // small ghost cog (sized to sit inside the stat's uppercase label without growing the row)
-// opening a popover with the same shared field the settings page renders. Edits apply live —
-// the store write re-keys the collection value queries, which keep their previous data across
-// a threshold-only key change (`holdingQueries.ts`), so the stat updates in place while the
-// popover stays open.
+// opening a popover with the same shared field the settings page renders. The field commits a
+// burst of steps to the store once, after a short quiet window (and at once when the popover
+// closes); that write re-keys the collection value queries, which keep their previous data
+// across a threshold-only key change (`holdingQueries.ts`), so the stat updates in place while
+// the popover stays open.
 </script>
 
 <template>

@@ -147,7 +147,7 @@ export function useHoldingsLanding(props: { game: string }, surface: HoldingLand
     return surface.withBulk ? { counts, copies, values, bulkValues } : { counts, copies, values }
   })
   const totalValue = computed(() => money.formatUsd(summary.value?.total_value_usd))
-  // The bulk (< $1/card) slice of the total value (collection only; the wish list ignores
+  // The bulk slice of the total value (cards under the user's bulk threshold, $1 by default) (collection only; the wish list ignores
   // it). Present whenever the total is (both gate on something being priced).
   const bulkValue = computed(() => money.formatUsd(summary.value?.bulk_value_usd))
 

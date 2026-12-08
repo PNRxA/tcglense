@@ -147,9 +147,10 @@ const combinedStats = computed(() => {
       change: totalChange.value,
     },
     // Bulk is a cards-only slice: a sealed summary (`ProductHoldingSummary`) carries no bulk
-    // split, so the overview's bulk figure is the cards' alone. Hidden (null) while no cards
-    // are held, so a sealed-only collection shows no "$0.00" bulk.
-    { key: BULK_STAT_KEY, label: 'Bulk value', value: hasStats.value ? bulkValue.value : null },
+    // split, so the overview's bulk figure is the cards' alone. The server answers
+    // `bulk_value_usd: null` while no held card is priced, so a sealed-only collection shows
+    // no "$0.00" bulk without a gate here.
+    { key: BULK_STAT_KEY, label: 'Bulk value', value: bulkValue.value },
   ]
 })
 
