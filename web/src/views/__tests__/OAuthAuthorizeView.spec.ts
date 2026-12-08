@@ -119,10 +119,17 @@ describe('OAuthAuthorizeView', () => {
     expect(wrapper.find('[data-test="resource-kind"]').text()).toBe(
       'It will connect as an AI assistant (MCP).',
     )
-    expect(text).toContain('View your collection and wish list, and search the card catalog.')
-    expect(text).toContain('Add and remove cards in your collection and wish list.')
-    // An assistant's levels are one line each — no lists.
-    expect(wrapper.findAll('li')).toHaveLength(0)
+    // The read level is granted either way and listed once; the write level is the
+    // "Allow changes" choice's list.
+    const read = wrapper.find('[data-test="access-read"]')
+    expect(read.text()).toContain('View your cards and games, and search the card catalog')
+    expect(read.text()).toContain('Your life-counter games, with the decks and commanders played')
+    expect(read.text()).toContain('Your deck names and their win/loss records')
+    expect(read.findAll('li')).toHaveLength(3)
+    const write = wrapper.find('[data-test="access-write"]')
+    expect(write.text()).toContain('Add and remove cards in your collection and wish list')
+    expect(write.text()).toContain('Start, update and finish life-counter games, including who won')
+    expect(write.findAll('li')).toHaveLength(2)
     expect(text).toContain('Allow changes')
     expect(text).toContain('Read-only')
     expect(approveBtn(wrapper).exists()).toBe(true)

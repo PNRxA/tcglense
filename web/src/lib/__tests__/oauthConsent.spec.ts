@@ -116,14 +116,33 @@ describe('resource-kind wording', () => {
   const levelText = (level: { lead: string; items: readonly string[] }) =>
     [level.lead, ...level.items].join(' ')
 
-  it('describes an assistant (MCP) by its six tools: collection, wish list and catalog', () => {
+  it('describes an assistant (MCP) by its thirteen tools: holdings, life counter, catalog', () => {
     const mcp = accessDescriptions('mcp')
-    expect(mcp.read.lead).toBe('View your collection and wish list, and search the card catalog.')
-    expect(mcp.write.lead).toBe('Add and remove cards in your collection and wish list.')
-    expect(mcp.read.items).toEqual([])
-    expect(mcp.write.items).toEqual([])
-    expect(levelText(mcp.read)).not.toContain('decks')
-    expect(levelText(mcp.write)).not.toContain('decks')
+    const read = levelText(mcp.read)
+    for (const covered of [
+      'search the card catalog',
+      'collection and wish list',
+      'life-counter games',
+      'decks and commanders',
+      'deck names',
+      'win/loss records',
+    ]) {
+      expect(read).toContain(covered)
+    }
+    const write = levelText(mcp.write)
+    for (const covered of [
+      'Add and remove cards in your collection and wish list',
+      'Start, update and finish life-counter games',
+      'who won',
+    ]) {
+      expect(write).toContain(covered)
+    }
+    // No deck contents, deck edits, deleting games or account changes over MCP.
+    expect(write).not.toMatch(/delete|decks|email|username|public/i)
+    expect(read).not.toMatch(/email|username/i)
+    // Short enough for the consent card on a phone.
+    expect(mcp.read.items.length).toBeLessThanOrEqual(5)
+    expect(mcp.write.items.length).toBeLessThanOrEqual(6)
   })
 
   it('describes an API app by every power an API key has (AuthUser / WritableUser)', () => {

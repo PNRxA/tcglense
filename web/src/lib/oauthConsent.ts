@@ -87,10 +87,16 @@ export type OAuthAccessDescriptions = {
  * informed consent, so it must cover everything the grant can do** (docs/invariants.md §
  * OAuth authorization server):
  *
- * - `mcp`: the MCP server's six tools — `search_cards` / `list_printings` /
- *   `search_art_tags` (the public catalog, incl. art tags),
- *   `get_holdings` (counts in the collection and wish list) and `add_cards` /
- *   `remove_cards` (card counts in the collection or wish list). Nothing else.
+ * - `mcp`: the MCP server's thirteen tools. Read: `search_cards` / `list_printings` /
+ *   `search_art_tags` (the public catalog, incl. art tags), `get_holdings` (counts in the
+ *   collection and wish list), `list_life_games` / `get_life_game` (life-counter games with
+ *   their seats, life totals, counters, history, results and linked deck / commander names)
+ *   and `get_deck_records` (each deck's name and win/loss record — never its contents).
+ *   Write: `add_cards` / `remove_cards` (card counts in the collection or wish list) and
+ *   `start_life_game` (may link a seat to one of the user's decks, by id or by name — an
+ *   ambiguous name answers with candidate deck names) / `change_life` / `undo_life_change` /
+ *   `finish_life_game` (the result feeds the per-deck record). Nothing else — no deleting
+ *   games, no deck contents.
  * - `api`: an API-audience token has API-key semantics wholesale — every `AuthUser` route
  *   (read) and, with write, every `WritableUser` route in `api/src/router.rs`. The lists
  *   below group those routes: account (`/api/auth/me` returns the email; username,
@@ -103,10 +109,20 @@ export type OAuthAccessDescriptions = {
 export const OAUTH_ACCESS_DESCRIPTIONS = {
   mcp: {
     read: {
-      lead: 'View your collection and wish list, and search the card catalog.',
-      items: [],
+      lead: 'View your cards and games, and search the card catalog:',
+      items: [
+        'How many copies of a card are in your collection and wish list',
+        'Your life-counter games, with the decks and commanders played',
+        'Your deck names and their win/loss records',
+      ],
     },
-    write: { lead: 'Add and remove cards in your collection and wish list.', items: [] },
+    write: {
+      lead: 'Make these changes:',
+      items: [
+        'Add and remove cards in your collection and wish list',
+        'Start, update and finish life-counter games, including who won',
+      ],
+    },
   },
   api: {
     read: {

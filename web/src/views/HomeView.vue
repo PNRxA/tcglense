@@ -559,9 +559,10 @@ const rowLinkClass =
           :body="
             'Connect TCGLense to Claude, ChatGPT, or another MCP (Model Context Protocol) ' +
             'client, then just ask: find cards and their printings, check how many copies you ' +
-            'have in your collection or on your wish list, and add or remove copies. You approve ' +
+            'have in your collection or on your wish list, and add or remove copies — or keep ' +
+            'score in a life-counter game and see how each of your decks is doing. You approve ' +
             'the connection on TCGLense itself, and the assistant is told to show you the ' +
-            'exact cards and wait for your yes before every change.'
+            'exact cards and wait for your yes before every change to your collection or wish list.'
           "
           demo-side="right"
         >
