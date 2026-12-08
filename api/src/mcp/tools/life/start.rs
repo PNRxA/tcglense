@@ -1,7 +1,9 @@
 //! `start_life_game`: open a tracked game through `create_session_for` (the REST
 //! `POST /api/tools/{game}/life/sessions` core) — from a list of players, or as a rematch of
-//! an earlier game (`from_game_id`, the REST `from_session_id`). Layout and rotation are not
-//! arguments: the core's defaults for the player count apply.
+//! an earlier game (`from_game_id`, the REST `from_session_id`). Layout and rotation are never
+//! arguments: a new game, or a rematch given a new seat list, gets the default layout for its
+//! player count (and that layout's seat rotations); a rematch that copies the seats keeps the
+//! earlier game's layout and rotations.
 //!
 //! A write tool: `server.rs`'s dispatch refuses it for a read-only credential.
 
@@ -10,7 +12,7 @@ use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::handlers::tools::life::{
-    CreateLifeSessionRequest, LifeSeatInput, MAX_PLAYERS, create_session_for,
+    CreateLifeSessionRequest, LifeSeatInput, MAX_PLAYERS, create_session_for, default_layout_for,
 };
 
 use super::super::{ToolContext, ToolFailure, input_schema, resolve_game, write};
@@ -160,6 +162,17 @@ fn check(input: &StartLifeGameInput) -> Result<(), ToolFailure> {
     Ok(())
 }
 
+/// The layout to send the core. `None` lets it choose — the per-count default for a new game,
+/// the source's layout (and rotations) for a rematch that copies the seats. A rematch given a
+/// *new* seat list must not inherit the source's layout: a 4-seat `pinwheel` copied onto two
+/// players is an arrangement the SPA never offers, and this tool has no layout argument to
+/// correct it with. So it gets the default for its own player count, stated explicitly (the
+/// core would otherwise prefer the source's). The REST core's behaviour is unchanged.
+fn layout_for(input: &StartLifeGameInput) -> Option<String> {
+    (input.from_game_id.is_some() && !input.players.is_empty())
+        .then(|| default_layout_for(input.players.len()).to_string())
+}
+
 pub async fn run(
     ctx: &ToolContext<'_>,
     input: StartLifeGameInput,
@@ -168,6 +181,7 @@ pub async fn run(
     check(&input)?;
     let user_id = ctx.principal.user.id;
 
+    let layout = layout_for(&input);
     let mut players = Vec::with_capacity(input.players.len());
     for player in input.players {
         let deck_id = match player.deck_name.as_deref() {
@@ -186,7 +200,7 @@ pub async fn run(
         name: input.name,
         format: input.format,
         starting_life: input.starting_life,
-        layout: None,
+        layout,
         counters: input
             .counters
             .map(|counters| counters.iter().map(|c| c.slug().to_string()).collect()),
@@ -248,6 +262,17 @@ mod tests {
         assert!(check(&input(twelve, None)).is_ok());
         let thirteen = (0..13).map(|_| StartPlayer::default()).collect();
         assert!(check(&input(thirteen, None)).is_err());
+    }
+
+    #[test]
+    fn only_a_rematch_with_new_seats_states_a_layout() {
+        let two = || vec![StartPlayer::default(), StartPlayer::default()];
+        assert_eq!(layout_for(&input(two(), None)), None);
+        assert_eq!(layout_for(&input(Vec::new(), Some(3))), None);
+        assert_eq!(
+            layout_for(&input(two(), Some(3))).as_deref(),
+            Some(default_layout_for(2))
+        );
     }
 
     #[test]

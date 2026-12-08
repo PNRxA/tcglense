@@ -132,29 +132,43 @@ async fn another_users_game_is_not_found_for_every_tool_that_takes_a_game_id() {
     );
     let event_id = changed["changes"][0]["event_id"].as_i64().unwrap();
 
-    for (tool, arguments) in [
-        ("get_life_game", json!({ "game_id": game_id })),
+    // Every id-taking tool, as a function of the game id it names, so the same call can be made
+    // against Alice's game and against an id nobody has.
+    type Arguments = Box<dyn Fn(i64) -> Value>;
+    let calls: [(&str, Arguments); 5] = [
+        ("get_life_game", Box::new(|g| json!({ "game_id": g }))),
         (
             "change_life",
-            json!({ "game_id": game_id, "changes": [{ "player_id": ann, "delta": -5 }] }),
+            Box::new(
+                move |g| json!({ "game_id": g, "changes": [{ "player_id": ann, "delta": -5 }] }),
+            ),
         ),
         (
             "undo_life_change",
-            json!({ "game_id": game_id, "event_id": event_id }),
+            Box::new(move |g| json!({ "game_id": g, "event_id": event_id })),
         ),
         (
             "finish_life_game",
-            json!({ "game_id": game_id, "winner_player_id": ann }),
+            Box::new(move |g| json!({ "game_id": g, "winner_player_id": ann })),
         ),
-        ("start_life_game", json!({ "from_game_id": game_id })),
-    ] {
-        let message = tool_error(&call(&app, &bob, tool, arguments).await);
-        assert!(message.contains("not found"), "{tool}: {message}");
+        (
+            "start_life_game",
+            Box::new(|g| json!({ "from_game_id": g })),
+        ),
+    ];
+    const UNKNOWN: i64 = 999_999;
+    for (tool, arguments) in &calls {
+        let foreign = tool_error(&call(&app, &bob, tool, arguments(game_id)).await);
+        assert!(foreign.contains("not found"), "{tool}: {foreign}");
+        // An unknown id answers exactly the same — no existence oracle. (Normalised in case the
+        // message names the id it was given.)
+        let unknown = tool_error(&call(&app, &bob, tool, arguments(UNKNOWN)).await);
+        assert_eq!(
+            foreign.replace(&game_id.to_string(), "<id>"),
+            unknown.replace(&UNKNOWN.to_string(), "<id>"),
+            "{tool}: a foreign game and an unknown one must be indistinguishable"
+        );
     }
-    // An unknown id answers exactly the same — no existence oracle.
-    let message =
-        tool_error(&call(&app, &bob, "get_life_game", json!({ "game_id": 999_999 })).await);
-    assert!(message.contains("not found"), "{message}");
 
     let listed = structured(&call(&app, &bob, "list_life_games", json!({})).await);
     assert_eq!(listed["games"], json!([]));
@@ -355,6 +369,140 @@ async fn start_change_undo_finish_round_trip() {
     assert_ne!(id(&rematch), game_id);
     assert_eq!(rematch["players"][0]["deck_id"], deck);
     assert_eq!(rematch["players"][0]["life"], 40);
+}
+
+/// The stored layout and each seat's rotation, in seat order — not on the MCP wire (they are SPA
+/// presentation), so read from the rows.
+async fn table_of(app: &TestApp, game_id: i64) -> (String, Vec<i32>) {
+    use crate::entities::life_session_player;
+    use crate::entities::prelude::LifeSessionPlayer;
+    use sea_orm::{ColumnTrait, QueryFilter, QueryOrder};
+    let session = LifeSession::find_by_id(game_id as i32)
+        .one(&app.state.db)
+        .await
+        .unwrap()
+        .expect("session row");
+    let rotations = LifeSessionPlayer::find()
+        .filter(life_session_player::Column::SessionId.eq(game_id as i32))
+        .order_by_asc(life_session_player::Column::Position)
+        .all(&app.state.db)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|seat| seat.rotation)
+        .collect();
+    (session.layout, rotations)
+}
+
+/// What a fresh game of `count` seats is laid out as: the core's per-count default layout and
+/// that layout's seat rotations.
+fn default_table(count: usize) -> (String, Vec<i32>) {
+    use crate::handlers::tools::life::{default_layout_for, default_rotation_for};
+    let layout = default_layout_for(count);
+    let rotations = (0..count)
+        .map(|position| default_rotation_for(layout, position, count))
+        .collect();
+    (layout.to_string(), rotations)
+}
+
+#[tokio::test]
+async fn a_rematch_with_new_seats_gets_their_default_layout_but_a_copy_keeps_the_old_one() {
+    let app = mcp_app().await;
+    let (_, key) = user_with_key(&app, "mcp-life-layout@example.com", "read_write").await;
+    let pod = structured(
+        &call(
+            &app,
+            &key,
+            "start_life_game",
+            json!({ "players": [{ "name": "A" }, { "name": "B" }, { "name": "C" }, { "name": "D" }] }),
+        )
+        .await,
+    );
+    let pod_id = id(&pod);
+    let four = table_of(&app, pod_id).await;
+    assert_eq!(four, default_table(4));
+    assert_eq!(four.0, "pinwheel");
+
+    // Two of the pod play again: a two-seat pinwheel (with a sideways seat) is a table the SPA
+    // never offers, so the new seat list gets the two-player default instead.
+    let duel = structured(
+        &call(
+            &app,
+            &key,
+            "start_life_game",
+            json!({ "from_game_id": pod_id, "players": [{ "name": "A" }, { "name": "B" }] }),
+        )
+        .await,
+    );
+    assert_eq!(duel["players"].as_array().unwrap().len(), 2);
+    assert_eq!(table_of(&app, id(&duel)).await, default_table(2));
+
+    // Copying the seats copies the table as it was.
+    let again = structured(
+        &call(
+            &app,
+            &key,
+            "start_life_game",
+            json!({ "from_game_id": pod_id }),
+        )
+        .await,
+    );
+    assert_eq!(table_of(&app, id(&again)).await, four);
+}
+
+#[tokio::test]
+async fn another_users_deck_is_not_found_and_has_no_records() {
+    let app = mcp_app().await;
+    let (alice_session, alice) =
+        user_with_key(&app, "mcp-life-deck-alice@example.com", "read_write").await;
+    let (_, bob) = user_with_key(&app, "mcp-life-deck-bob@example.com", "read_write").await;
+    let deck = create_deck(&app, &alice_session, "Alice's Elves").await;
+    // Give Alice's deck a record, so an empty answer to Bob means "not yours", not "no games".
+    let game = structured(
+        &call(
+            &app,
+            &alice,
+            "start_life_game",
+            json!({ "players": [{ "name": "Alice", "deck_id": deck }, { "name": "Cat" }] }),
+        )
+        .await,
+    );
+    let alice_seat = player(&game, 0);
+    structured(
+        &call(
+            &app,
+            &alice,
+            "finish_life_game",
+            json!({ "game_id": id(&game), "winner_player_id": alice_seat }),
+        )
+        .await,
+    );
+    let mine =
+        structured(&call(&app, &alice, "get_deck_records", json!({ "deck_id": deck })).await);
+    assert_eq!(mine["records"][0]["games"], 1);
+    let before = counts(&app).await;
+
+    let message = tool_error(
+        &call(
+            &app,
+            &bob,
+            "start_life_game",
+            json!({ "players": [{ "name": "Bob", "deck_id": deck }] }),
+        )
+        .await,
+    );
+    assert!(message.contains("not found"), "{message}");
+    assert_eq!(
+        counts(&app).await,
+        before,
+        "Bob's refused start wrote nothing"
+    );
+
+    let theirs =
+        structured(&call(&app, &bob, "get_deck_records", json!({ "deck_id": deck })).await);
+    assert_eq!(theirs["records"], json!([]));
+    let all = structured(&call(&app, &bob, "get_deck_records", json!({})).await);
+    assert_eq!(all["records"], json!([]));
 }
 
 #[tokio::test]

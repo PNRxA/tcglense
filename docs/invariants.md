@@ -292,7 +292,10 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   unknown player or untracked counter reported on its item while the others apply),
   `undo_life_change` = `undo_life_event_for`, `finish_life_game` = `finish_session_for`. So a
   foreign or unknown game id is the cores' not-found and a finished game the cores' conflict
-  (`isError: true`); layout/rotation are never arguments (the core's defaults apply).
+  (`isError: true`); layout/rotation are never arguments — a new game, or a rematch given a
+  new seat list, gets the default layout for its player count (`start.rs` sends it explicitly
+  for such a rematch; the REST core is unchanged), and a rematch that copies the seats keeps
+  the earlier game's layout and rotations.
 - **Errors.** A tool failure (validation, unknown card, a core's `AppError`) is a result with
   `isError: true` and the message (an `AppError::Internal` is logged and reported
   generically); JSON-RPC errors only for an unknown tool or arguments that do not

@@ -252,10 +252,12 @@ and write — or keep a game's life totals by voice through the life counter.
   with every item is two round-trips instead of dozens, which is what makes the flow usable
   (and cheap) for an assistant. The caps (20 queries, 50 items, 100 copies per item) bound
   each call's work.
-- **Deltas, not absolute counts.** The write tools go through the `adjust` core: an
-  assistant that means "add two" cannot accidentally overwrite a count it never read, two
-  concurrent calls cannot lose an update, and removal saturates at zero so "remove one" is a
-  safe undo. The tool returns the resulting counts for the assistant to report.
+- **Deltas, not absolute counts.** The card write tools (`add_cards` / `remove_cards`) go
+  through the `adjust` core: an assistant that means "add two" cannot accidentally overwrite a
+  count it never read, two concurrent calls cannot lose an update, and removal saturates at
+  zero so "remove one" is a safe undo. The tool returns the resulting counts for the assistant
+  to report. `change_life` deliberately also accepts an absolute `set_to` — "I'm at 34" is how
+  players state a total — and each change, relative or absolute, is still one undoable event.
 - **"Newest printing" is the importers' rule, edge cases included.** A bare name resolves
   through `resolve_newest_printing_by_name`, the seam the collection and deck importers
   share, which excludes only foil-★ objects. So during a preview season the newest printing
@@ -327,8 +329,11 @@ and write — or keep a game's life totals by voice through the life counter.
   records), adding/removing/reordering/editing seats, layout and rotation (pure SPA
   presentation for a device on a table), and editing a game's header (name, format, tracked
   counters). Those are rare, deliberate edits made in the SPA; an assistant mid-game needs to
-  start, read, change, undo and finish. `start_life_game` takes no layout or rotation — the
-  core's per-player-count defaults apply.
+  start, read, change, undo and finish. `start_life_game` never takes a layout or rotation:
+  a new game, or a rematch given a new seat list, gets the default layout for its player count
+  (the tool states it explicitly for such a rematch, since the core would otherwise inherit the
+  source's — a 4-seat `pinwheel` on two players is a table the SPA never offers); a rematch that
+  copies the seats keeps the earlier game's layout and rotations.
 - **No CORS, so no browser-based clients.** Beyond the app-wide Vite dev-origin allowance
   (`router::cors_layer` admits only `http://localhost:5173`, on every route), nothing sends
   `Access-Control-Allow-Origin`, so a page on any real origin can't call the MCP or OAuth
