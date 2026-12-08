@@ -11,7 +11,9 @@
 pub mod adjust;
 pub mod art_tags;
 pub mod holdings;
+pub mod keywords;
 pub mod printings;
+pub mod releases;
 pub mod search;
 
 use std::sync::Arc;

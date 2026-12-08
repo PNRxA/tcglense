@@ -81,7 +81,8 @@ pub struct SearchCardsInput {
     pub queries: Vec<String>,
     /// Optional search syntax every result must match, e.g. `art:squirrel art:sword`,
     /// `set:tla`, `t:fish`, `c:blue`, `r:mythic`, `year>=2020`, `a:"rebecca guay"`,
-    /// `o:flying`. Art-tag slugs come from search_art_tags; `set:` takes a set code.
+    /// `o:flying`, `kw:flying`. Art-tag slugs come from search_art_tags; `set:` takes a set
+    /// code; `kw:` takes a keyword name (search_keywords explains one).
     #[schemars(length(max = 200))]
     #[serde(default)]
     #[schemars(with = "String")]
@@ -126,7 +127,7 @@ pub fn tool() -> Tool {
          put a set code (and optionally a collector number) in the query to get that set's \
          printing. With `filter` (search syntax: `art:<slug>` from search_art_tags — several \
          `art:` terms must all be depicted — `set:<code>`, `t:`, `c:`, `r:`, `year>=`, `a:`, \
-         `o:` …): query words must all be in the name (put set codes and collector numbers \
+         `o:`, `kw:<keyword>` …): query words must all be in the name (put set codes and collector numbers \
          in the filter as `set:`/`cn:`), `queries` may be omitted, and each card appears \
          once, as a printing that matches the filter, most popular first; add `unique:prints` \
          to list every matching printing (e.g. every Sol Ring printing with that art) or \

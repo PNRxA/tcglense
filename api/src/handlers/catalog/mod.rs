@@ -71,6 +71,10 @@ pub use products::{
     product_containers, product_contents, product_facets, product_image, product_prices,
 };
 pub use releases::list_releases;
+pub(crate) use releases::{
+    ReleaseCalendarResponse, ReleaseParams, SecretLairDropReleaseResponse, SetReleaseResponse,
+    release_calendar,
+};
 pub use rulings::card_rulings;
 pub use scan::scan_cards;
 pub(crate) use sets::search_sets;
