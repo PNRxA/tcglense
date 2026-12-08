@@ -384,14 +384,30 @@ pub async fn diff_deck(
     Path((game, deck_id, other_id)): Path<(String, i32, i32)>,
 ) -> Result<Json<DeckDiff>, AppError> {
     require_game(&game)?;
+    Ok(Json(
+        diff_decks_for(&state, &user, &game, deck_id, other_id).await?,
+    ))
+}
+
+/// Diff two of `user`'s decks of `game` (already validated): both ownership-checked through
+/// [`load_deck`], both read through the deck page's own `deck_detail`, then the pure
+/// [`diff_decks`] fold. The core behind [`diff_deck`], shared with the MCP `compare_decks`
+/// tool.
+pub(crate) async fn diff_decks_for(
+    state: &AppState,
+    user: &crate::entities::user::Model,
+    game: &str,
+    deck_id: i32,
+    other_id: i32,
+) -> Result<DeckDiff, AppError> {
     // Both sides are ownership-checked the same way: a foreign id on either is the uniform
     // 404, so a diff is no more of an existence oracle over deck ids than a read.
-    let base = load_deck(&state, user.id, &game, deck_id).await?;
-    let other = load_deck(&state, user.id, &game, other_id).await?;
-    let handle = crate::auth::username::handle_of(&user);
-    let base = deck_detail(&state, &base, handle.clone()).await?;
-    let other = deck_detail(&state, &other, handle).await?;
-    Ok(Json(diff_decks(&base, &other)))
+    let base = load_deck(state, user.id, game, deck_id).await?;
+    let other = load_deck(state, user.id, game, other_id).await?;
+    let handle = crate::auth::username::handle_of(user);
+    let base = deck_detail(state, &base, handle.clone()).await?;
+    let other = deck_detail(state, &other, handle).await?;
+    Ok(diff_decks(&base, &other))
 }
 
 #[cfg(test)]

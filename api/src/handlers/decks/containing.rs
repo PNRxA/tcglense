@@ -54,24 +54,37 @@ pub async fn decks_containing_card(
 ) -> Result<Json<DataBody<Vec<CardDeckRef>>>, AppError> {
     require_game(&game)?;
     let card = load_card(&state, &game, &id).await?;
+    let data = decks_containing_for(&state, user.id, &game, &card).await?;
+    Ok(Json(DataBody { data }))
+}
 
+/// `user_id`'s decks of `game` (already validated) containing any printing of `card` (a
+/// catalog row the caller has loaded), most recently updated first, with the copy counts
+/// split between the deck proper and the maybeboard. The core behind
+/// [`decks_containing_card`], shared with the MCP `find_decks_with_card` tool.
+pub(crate) async fn decks_containing_for(
+    state: &AppState,
+    user_id: i32,
+    game: &str,
+    card: &card::Model,
+) -> Result<Vec<CardDeckRef>, AppError> {
     // The caller's decks for this game, in the deck list's own order — a deck card has no
     // user_id, so containment is only ever reached through these owned deck ids.
     let decks: Vec<deck::Model> = Deck::find()
-        .filter(deck::Column::UserId.eq(user.id))
-        .filter(deck::Column::Game.eq(&game))
+        .filter(deck::Column::UserId.eq(user_id))
+        .filter(deck::Column::Game.eq(game))
         .order_by_desc(deck::Column::UpdatedAt)
         .order_by_desc(deck::Column::Id)
         .all(&state.db)
         .await?;
     if decks.is_empty() {
-        return Ok(Json(DataBody { data: Vec::new() }));
+        return Ok(Vec::new());
     }
     let deck_ids: Vec<i32> = decks.iter().map(|d| d.id).collect();
 
     // Every row of any printing in any of those decks (bounded by the caller's own decks,
     // via idx_deck_cards_deck_id).
-    let printing_ids = identity_printing_ids(&state, &card).await?;
+    let printing_ids = identity_printing_ids(state, card).await?;
     let rows: Vec<(i32, i32, i32, i32, i32)> = DeckCard::find()
         .select_only()
         .column(deck_card::Column::DeckId)
@@ -85,7 +98,7 @@ pub async fn decks_containing_card(
         .all(&state.db)
         .await?;
     if rows.is_empty() {
-        return Ok(Json(DataBody { data: Vec::new() }));
+        return Ok(Vec::new());
     }
 
     // Which sections are maybeboards, resolved as a set (not the usual anti-join
@@ -194,5 +207,5 @@ pub async fn decks_containing_card(
             }
         })
         .collect();
-    Ok(Json(DataBody { data }))
+    Ok(data)
 }

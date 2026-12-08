@@ -29,6 +29,7 @@ use super::tools::{
 };
 use super::tools::{card_detail, product_analysis, sets};
 use super::tools::{holdings_analysis, holdings_list};
+use super::tools::{buy_list, deck_compare, deck_containing, deck_copy, deck_needed};
 
 /// Shown to the assistant at connect (`initialize` / `server/discover`). It orients and
 /// states the rules; each tool's own description carries its detail. The closing sentence
@@ -78,17 +79,26 @@ the collection or wish list (held-copy filters such as finish are arguments, nev
 terms) and get_holdings_analysis reads one summary or analytics `kind` per call (summary, \
 sets, breakdown; value_history, value_change and movers for the collection only — a mover's \
 change is one copy's price); with a handle both read another user's public list. \
-Before every call that changes anything \
+copy_deck duplicates one of the user's \
+decks, or with a handle another user's public deck, into a new private deck of theirs; \
+add_deck_to_collection takes a handle the same way. compare_decks says what differs between \
+two of the user's decks (folded by card name: a printing swap is no difference). \
+get_needed_cards lists the cards the user's decks need beyond their collection, and \
+get_buy_list turns that or the wish list into a buy list with a TCGplayer Mass Entry link to \
+give the user (it shares the app's analytics rate limit). find_decks_with_card says which of \
+the user's decks hold a card (any printing). Before every call that changes anything \
 (add_cards, remove_cards, add_products, remove_products, create_deck, update_deck, \
 delete_deck, add_deck_cards, remove_deck_cards, move_deck_cards, \
 change_deck_card_printings, create_deck_section, update_deck_section, delete_deck_section, \
 reorder_deck_sections, create_deck_folder, rename_deck_folder, delete_deck_folder, \
-move_deck_to_folder, add_deck_to_collection, start_life_game, finish_life_game) show the \
+move_deck_to_folder, add_deck_to_collection, copy_deck, start_life_game, \
+finish_life_game) show the \
 user exactly what will change — for deck cards: name, set, collector number, quantity, \
 foil or not, section, and which deck; for sealed products: name, set, quantity, foil or \
 not, and which list; for a section or folder: which one, and its new name or place; for \
 add_deck_to_collection: which deck or precon, how many cards, and that calling it again \
-adds them again; before start_life_game the players, their decks or commanders, the \
+adds them again; for copy_deck: which deck is copied (and whose, for another user's public \
+deck) and what the copy will be called; before start_life_game the players, their decks or commanders, the \
 format and starting life; before finish_life_game the winner or draw (a finished game \
 cannot be edited) — and get their explicit confirmation; deleting a deck cannot be \
 undone. The only exception to confirming first is change_life and undo_life_change, which \
@@ -166,10 +176,15 @@ pub fn tool_list() -> Vec<Tool> {
         decks::list_tool(),
         decks::get_tool(),
         deck_analysis::tool(),
+        deck_compare::tool(),
+        deck_needed::tool(),
+        buy_list::tool(),
+        deck_containing::tool(),
         // A deck itself.
         deck_write::create_tool(),
         deck_write::update_tool(),
         deck_write::delete_tool(),
+        deck_copy::tool(),
         // A deck's cards and printings.
         deck_cards::add_tool(),
         deck_cards::remove_tool(),
@@ -210,6 +225,7 @@ fn is_write_tool(name: &str) -> bool {
             | deck_write::CREATE_NAME
             | deck_write::UPDATE_NAME
             | deck_write::DELETE_NAME
+            | deck_copy::NAME
             | deck_cards::ADD_NAME
             | deck_cards::REMOVE_NAME
             | deck_move::NAME
@@ -325,10 +341,15 @@ impl TcgLenseMcp {
             decks::LIST_NAME => finish(decks::list(&ctx, parse(arguments)?).await),
             decks::GET_NAME => finish(decks::get(&ctx, parse(arguments)?).await),
             deck_analysis::NAME => finish(deck_analysis::run(&ctx, parse(arguments)?).await),
+            deck_compare::NAME => finish(deck_compare::run(&ctx, parse(arguments)?).await),
+            deck_needed::NAME => finish(deck_needed::run(&ctx, parse(arguments)?).await),
+            buy_list::NAME => finish(buy_list::run(&ctx, parse(arguments)?).await),
+            deck_containing::NAME => finish(deck_containing::run(&ctx, parse(arguments)?).await),
             // A deck itself.
             deck_write::CREATE_NAME => finish(deck_write::create(&ctx, parse(arguments)?).await),
             deck_write::UPDATE_NAME => finish(deck_write::update(&ctx, parse(arguments)?).await),
             deck_write::DELETE_NAME => finish(deck_write::delete(&ctx, parse(arguments)?).await),
+            deck_copy::NAME => finish(deck_copy::run(&ctx, parse(arguments)?).await),
             // A deck's cards and printings.
             deck_cards::ADD_NAME => {
                 finish(deck_cards::run(&ctx, parse(arguments)?, deck_cards::Direction::Add).await)
@@ -430,6 +451,7 @@ impl ServerHandler for TcgLenseMcp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mcp::tools::deck_copy::COPY_CONFIRMATION;
     use crate::mcp::tools::life::{FINISH_CONFIRMATION, START_CONFIRMATION, STATED_CHANGE};
     use crate::mcp::tools::{
         CARD_CONFIRMATION, COLLECTION_ADD_CONFIRMATION, DECK_CONFIRMATION, FOLDER_CONFIRMATION,
@@ -479,9 +501,14 @@ mod tests {
                 "list_decks",
                 "get_deck",
                 "get_deck_analysis",
+                "compare_decks",
+                "get_needed_cards",
+                "get_buy_list",
+                "find_decks_with_card",
                 "create_deck",
                 "update_deck",
                 "delete_deck",
+                "copy_deck",
                 "add_deck_cards",
                 "remove_deck_cards",
                 "move_deck_cards",
@@ -520,6 +547,7 @@ mod tests {
                 "create_deck",
                 "update_deck",
                 "delete_deck",
+                "copy_deck",
                 "add_deck_cards",
                 "remove_deck_cards",
                 "move_deck_cards",
@@ -577,7 +605,7 @@ mod tests {
                 .iter()
                 .filter(|t| is_write_tool(&t.name))
                 .count(),
-            24
+            25
         );
     }
 
@@ -608,6 +636,7 @@ mod tests {
             | "delete_deck_folder"
             | "move_deck_to_folder" => FOLDER_CONFIRMATION,
             "add_deck_to_collection" => COLLECTION_ADD_CONFIRMATION,
+            "copy_deck" => COPY_CONFIRMATION,
             "start_life_game" => START_CONFIRMATION,
             "finish_life_game" => FINISH_CONFIRMATION,
             "change_life" | "undo_life_change" => STATED_CHANGE,
@@ -632,6 +661,8 @@ mod tests {
             "before start_life_game the players, their decks or commanders, the format and \
              starting life",
             "before finish_life_game the winner or draw (a finished game cannot be edited)",
+            "for copy_deck: which deck is copied (and whose, for another user's public deck) \
+             and what the copy will be called",
         ] {
             assert!(INSTRUCTIONS.contains(phrase), "{phrase}");
         }
@@ -651,7 +682,7 @@ mod tests {
             let confirms_first = is_write_tool(name) && !STATED_CHANGE_TOOLS.contains(&name);
             assert_eq!(listed.contains(&name), confirms_first, "{name}");
         }
-        assert_eq!(listed.len(), 22, "{listed:?}");
+        assert_eq!(listed.len(), 23, "{listed:?}");
 
         // Every confirmation sentence asks for explicit confirmation; every write tool's
         // description ends with its kind's sentence — and only the carve-out lacks one.
@@ -664,6 +695,7 @@ mod tests {
             COLLECTION_ADD_CONFIRMATION,
             START_CONFIRMATION,
             FINISH_CONFIRMATION,
+            COPY_CONFIRMATION,
         ] {
             assert!(sentence.contains("explicit confirmation"), "{sentence}");
         }

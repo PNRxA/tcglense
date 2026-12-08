@@ -1,0 +1,561 @@
+//! `get_buy_list`: a shopping list a store's bulk-entry page takes — the wish list's
+//! (`GET /api/wishlist/{game}/buy-list`, through [`wishlist_buy_list_for`]) or the decks'
+//! shortfall (`GET /api/decks/{game}/needed/buy-list`, through [`needed_buy_list_for`], which
+//! reads the same `needed_rows` fold as `get_needed_cards`). A buy list is rows with each
+//! printing's TCGplayer product id (`tcgplayer_id`, `null` when TCGplayer doesn't list it);
+//! the REST payload carries rows, not store links — the SPA builds those
+//! (`web/src/lib/bulkBuy.ts`). An assistant has no SPA, so the tool also builds the one link
+//! the app prefills, TCGplayer's Mass Entry, with that file's row format and URL budget
+//! ([`mass_entry`]), so the user gets something they can click.
+//!
+//! A read, but both REST lists are the Analytics per-user class (`ratelimit/per_user.rs`), so
+//! the tool charges that class itself ([`rate::BUY_LIST`]) after the argument checks and
+//! before any DB work. Bounded: the REST cap (500 card rows, `truncated` beyond it) and pages
+//! of at most [`MAX_LIMIT`] rows over that list.
+
+use rmcp::model::Tool;
+use rmcp::schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::handlers::decks::{NeededParams, needed_buy_list_for};
+use crate::handlers::shared::{BuyList, ListParams};
+use crate::handlers::wishlist::wishlist_buy_list_for;
+
+use super::deck_needed::Matching;
+use super::precons::MAX_SET_CHARS;
+use super::search::MAX_FILTER_CHARS;
+use super::{
+    ToolContext, ToolFailure, check_len, input_schema, rate, read_only, resolve_deck_id,
+    resolve_game, trimmed,
+};
+
+pub const NAME: &str = "get_buy_list";
+/// Card rows per page when the call names no `limit`.
+pub const DEFAULT_LIMIT: u16 = 100;
+/// Most card rows one page returns.
+pub const MAX_LIMIT: u16 = 200;
+/// Highest `page` accepted (the list itself is at most 500 rows).
+pub const MAX_PAGE: u32 = 100;
+
+/// TCGplayer's Mass Entry page (`TCGPLAYER_MASS_ENTRY_URL` in `web/src/lib/bulkBuy.ts`).
+pub const TCGPLAYER_MASS_ENTRY_URL: &str = "https://www.tcgplayer.com/massentry";
+/// The most characters the encoded `?c=` list may run to (`MASS_ENTRY_URL_BUDGET` there):
+/// rows past it are left off and counted.
+pub const MASS_ENTRY_URL_BUDGET: usize = 7_000;
+
+/// Which shopping list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(rename_all = "lowercase")]
+pub enum BuyListSource {
+    /// The user's wish list.
+    Wishlist,
+    /// What the user's decks need beyond the collection.
+    Decks,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct GetBuyListInput {
+    /// "wishlist" (the wanted cards, and — for an unfiltered list — the wanted sealed
+    /// products) or "decks" (the cards the user's decks need beyond the collection).
+    pub source: BuyListSource,
+    /// Decks only: "card" (default; any owned printing covers any printing a deck wants) or
+    /// "printing" (the exact printing).
+    #[serde(default)]
+    #[schemars(with = "Matching")]
+    pub mode: Option<Matching>,
+    /// Decks only: just this deck's share of the shortfall (a `deck_id` from list_decks).
+    #[schemars(range(min = 1))]
+    #[serde(default)]
+    #[schemars(with = "i64")]
+    pub deck_id: Option<i64>,
+    /// Wish list only: a search filter in the search_cards `filter` syntax (e.g. "r:mythic
+    /// t:dragon") — only the wanted cards it matches.
+    #[schemars(length(max = 200))]
+    #[serde(default)]
+    #[schemars(with = "String")]
+    pub filter: Option<String>,
+    /// Wish list only: only the wanted cards of this set code, e.g. "dsk".
+    #[schemars(length(max = 20))]
+    #[serde(default)]
+    #[schemars(with = "String")]
+    pub set: Option<String>,
+    /// Card rows per page (1–200, default 100).
+    #[schemars(range(min = 1, max = 200))]
+    #[serde(default)]
+    #[schemars(with = "u16")]
+    pub limit: Option<u16>,
+    /// Which page of card rows (1-based, default 1).
+    #[schemars(range(min = 1, max = 100))]
+    #[serde(default)]
+    #[schemars(with = "u32")]
+    pub page: Option<u32>,
+    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    #[serde(default)]
+    #[schemars(with = "String")]
+    pub game: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct GetBuyListOutput {
+    pub source: BuyListSource,
+    /// This page of card rows.
+    pub cards: Vec<BuyRow>,
+    /// The sealed products to buy (wish list, unfiltered only), on page 1; `[]` elsewhere.
+    pub products: Vec<BuyProduct>,
+    /// Card rows the list matched, including any past the 500-row cap.
+    pub total_cards: u64,
+    /// Card rows in the list (at most 500); `page` / `has_more` page through these.
+    pub listed_cards: usize,
+    /// Sealed products on the list (`0` for decks, or a filtered wish list).
+    pub total_products: u64,
+    pub page: u32,
+    /// Whether a later page has more card rows.
+    pub has_more: bool,
+    /// Whether the list itself was cut at the cap (500 card rows): `total_cards` says how
+    /// many it matched. Narrow a wish list with `filter` or `set` to reach the rest.
+    pub truncated: bool,
+    /// A TCGplayer Mass Entry link with the whole list (every page) filled in, or `null`
+    /// when there is nothing to buy.
+    pub tcgplayer_mass_entry: Option<MassEntry>,
+}
+
+/// One card printing to buy.
+#[derive(Debug, Serialize)]
+pub struct BuyRow {
+    /// The printing's `card_id` (as search_cards gives it).
+    pub card_id: String,
+    pub name: String,
+    pub set_code: String,
+    pub collector_number: String,
+    /// Regular copies to buy.
+    pub quantity: i32,
+    /// Foil copies to buy (always 0 for decks: the shortfall keeps no finish).
+    pub foil_quantity: i32,
+    /// TCGplayer's product id for the printing; `null` when TCGplayer doesn't list it.
+    pub tcgplayer_id: Option<i32>,
+}
+
+/// One sealed product to buy.
+#[derive(Debug, Serialize)]
+pub struct BuyProduct {
+    /// The product's id — also its TCGplayer product id.
+    pub product_id: String,
+    pub name: String,
+    pub quantity: i32,
+    pub foil_quantity: i32,
+}
+
+/// The Mass Entry link, as the app's "Buy all" button builds it.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct MassEntry {
+    pub url: String,
+    /// Rows the link carries (cards, then sealed products).
+    pub rows_sent: usize,
+    /// Rows left off because the link would have been too long.
+    pub rows_left_off: usize,
+    /// Card rows TCGplayer matches by name, set and number (no product id) — it may ask.
+    pub rows_by_name: usize,
+}
+
+pub fn tool() -> Tool {
+    Tool::new(
+        NAME,
+        format!(
+            "A shopping list for a store: `source` \"wishlist\" lists the user's wanted cards \
+             (narrow with `filter`, in the search_cards filter syntax, or `set`; an unfiltered \
+             wish list also lists its wanted sealed products), \"decks\" the cards their \
+             decks need beyond their collection (`mode` and `deck_id` as get_needed_cards; \
+             the copies are regular — pick the finish at the store). Each row is a printing \
+             with the copies to buy and its TCGplayer product id (`tcgplayer_id`, `null` \
+             when TCGplayer doesn't list it). `tcgplayer_mass_entry.url` opens TCGplayer's \
+             Mass Entry with the whole list filled in — give the user that link; rows \
+             without an id go by name and set, and rows past the link's length limit are \
+             counted in `rows_left_off`. The list stops at 500 card rows (`truncated`, with \
+             `total_cards` exact); `page` / `limit` page through it, up to 200 rows a page. \
+             {}",
+            rate::BUY_LIST.sentence()
+        ),
+        input_schema::<GetBuyListInput>(),
+    )
+    .with_title("Get buy list")
+    .with_annotations(read_only("Get buy list"))
+}
+
+/// What a valid call reads, after the argument checks — no DB work.
+#[derive(Debug)]
+enum Request {
+    Wishlist(ListParams),
+    Decks(NeededParams),
+}
+
+fn request(input: &GetBuyListInput) -> Result<(Request, u32, u16), ToolFailure> {
+    let limit = input.limit.unwrap_or(DEFAULT_LIMIT);
+    if !(1..=MAX_LIMIT).contains(&limit) {
+        return Err(ToolFailure::new(format!(
+            "limit must be between 1 and {MAX_LIMIT}"
+        )));
+    }
+    let page = input.page.unwrap_or(1);
+    if !(1..=MAX_PAGE).contains(&page) {
+        return Err(ToolFailure::new(format!(
+            "page must be between 1 and {MAX_PAGE}"
+        )));
+    }
+    let filter = trimmed(input.filter.as_deref());
+    let set = trimmed(input.set.as_deref());
+    let request = match input.source {
+        BuyListSource::Wishlist => {
+            if input.mode.is_some() || input.deck_id.is_some() {
+                return Err(ToolFailure::new(
+                    "mode and deck_id are for source \"decks\"; a wish list takes filter and set",
+                ));
+            }
+            if let Some(filter) = filter {
+                check_len("filter", filter, MAX_FILTER_CHARS)?;
+            }
+            if let Some(set) = set {
+                check_len("set", set, MAX_SET_CHARS)?;
+            }
+            Request::Wishlist(ListParams {
+                page: None,
+                page_size: None,
+                q: filter.map(str::to_string),
+                sort: None,
+                dir: None,
+                // Set codes are stored lower-case.
+                set: set.map(str::to_lowercase),
+                include_related: None,
+                format: None,
+                min_copies: None,
+                max_copies: None,
+                finish: None,
+            })
+        }
+        BuyListSource::Decks => {
+            if filter.is_some() || set.is_some() {
+                return Err(ToolFailure::new(
+                    "filter and set are for source \"wishlist\"; the decks' list takes mode and \
+                     deck_id",
+                ));
+            }
+            Request::Decks(NeededParams {
+                mode: input.mode.unwrap_or_default().into(),
+                deck_id: input.deck_id.map(resolve_deck_id).transpose()?,
+            })
+        }
+    };
+    Ok((request, page, limit))
+}
+
+pub async fn run(
+    ctx: &ToolContext<'_>,
+    input: GetBuyListInput,
+) -> Result<GetBuyListOutput, ToolFailure> {
+    let game = resolve_game(input.game.as_deref())?;
+    let (request, page, limit) = request(&input)?;
+    // The REST lists' Analytics class, charged before any read.
+    rate::BUY_LIST.charge(ctx, NAME).await?;
+
+    let user_id = ctx.principal.user.id;
+    let list = match request {
+        Request::Wishlist(params) => {
+            wishlist_buy_list_for(ctx.state, user_id, &game, &params).await?
+        }
+        Request::Decks(params) => needed_buy_list_for(ctx.state, user_id, &game, &params).await?,
+    };
+    Ok(project(&game, input.source, list, page, limit))
+}
+
+/// Shape the REST list: one page of its card rows, the products on page 1, and the Mass
+/// Entry link over the whole list.
+fn project(
+    game: &str,
+    source: BuyListSource,
+    list: BuyList,
+    page: u32,
+    limit: u16,
+) -> GetBuyListOutput {
+    let tcgplayer_mass_entry = mass_entry(game, &list);
+    let listed_cards = list.cards.len();
+    let skip = (page as usize - 1).saturating_mul(usize::from(limit));
+    let cards: Vec<BuyRow> = list
+        .cards
+        .into_iter()
+        .skip(skip)
+        .take(usize::from(limit))
+        .map(|row| BuyRow {
+            card_id: row.card_id,
+            name: row.name,
+            set_code: row.set_code,
+            collector_number: row.collector_number,
+            quantity: row.quantity,
+            foil_quantity: row.foil_quantity,
+            tcgplayer_id: row.tcgplayer_id,
+        })
+        .collect();
+    let has_more = skip.saturating_add(cards.len()) < listed_cards;
+    let products = if page == 1 {
+        list.products
+            .into_iter()
+            .map(|product| BuyProduct {
+                product_id: product.product_id,
+                name: product.name,
+                quantity: product.quantity,
+                foil_quantity: product.foil_quantity,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    GetBuyListOutput {
+        source,
+        cards,
+        products,
+        total_cards: list.total_cards,
+        listed_cards,
+        total_products: list.total_products,
+        page,
+        has_more,
+        truncated: list.truncated,
+        tcgplayer_mass_entry,
+    }
+}
+
+/// TCGplayer's `productline` for a game (`TCGPLAYER_PRODUCT_LINES` in `bulkBuy.ts`).
+fn tcgplayer_product_line(game: &str) -> Option<&'static str> {
+    match game {
+        "mtg" => Some("Magic"),
+        _ => None,
+    }
+}
+
+/// The Mass Entry link `bulkBuy.ts`'s `tcgplayerMassEntryLink` builds: every card row, then
+/// every sealed-product row, with copies of both finishes merged (the page picks the
+/// finish), each `{qty}-{tcgplayer id}` — or, for a card TCGplayer doesn't list,
+/// `{qty} Name [SET] number` — percent-encoded as `encodeURIComponent` does and joined by a
+/// literal `||`, up to [`MASS_ENTRY_URL_BUDGET`]. `None` for a list with nothing to buy or a
+/// game TCGplayer has no product line for.
+fn mass_entry(game: &str, list: &BuyList) -> Option<MassEntry> {
+    let product_line = tcgplayer_product_line(game)?;
+    let mut rows_by_name = 0;
+    let mut rows: Vec<String> = Vec::new();
+    for card in &list.cards {
+        let copies = card.quantity + card.foil_quantity;
+        if copies <= 0 {
+            continue;
+        }
+        rows.push(match card.tcgplayer_id {
+            Some(id) => format!("{copies}-{id}"),
+            None => {
+                rows_by_name += 1;
+                format!(
+                    "{copies} {} [{}] {}",
+                    card.name,
+                    card.set_code.to_uppercase(),
+                    card.collector_number
+                )
+            }
+        });
+    }
+    for product in &list.products {
+        let copies = product.quantity + product.foil_quantity;
+        if copies > 0 {
+            rows.push(format!("{copies}-{}", product.product_id));
+        }
+    }
+    if rows.is_empty() {
+        return None;
+    }
+    let mut kept: Vec<String> = Vec::new();
+    let mut length = 0;
+    for row in &rows {
+        let row = encode_uri_component(row);
+        let next = length + row.len() + if kept.is_empty() { 0 } else { 2 };
+        if next > MASS_ENTRY_URL_BUDGET {
+            break;
+        }
+        length = next;
+        kept.push(row);
+    }
+    Some(MassEntry {
+        url: format!(
+            "{TCGPLAYER_MASS_ENTRY_URL}?c={}&productline={}",
+            kept.join("||"),
+            encode_uri_component(product_line)
+        ),
+        rows_sent: kept.len(),
+        rows_left_off: rows.len() - kept.len(),
+        rows_by_name,
+    })
+}
+
+/// JavaScript's `encodeURIComponent`: `A–Z a–z 0–9 - _ . ! ~ * ' ( )` pass, every other UTF-8
+/// byte becomes `%XX`.
+fn encode_uri_component(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric()
+            || matches!(
+                byte,
+                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
+            )
+        {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::handlers::shared::{BuyListCard, BuyListProduct, build_buy_list};
+
+    fn card(name: &str, tcgplayer_id: Option<i32>, quantity: i32, foil: i32) -> BuyListCard {
+        BuyListCard {
+            card_id: format!("id-{name}"),
+            name: name.to_string(),
+            set_code: "dmb".to_string(),
+            collector_number: "7".to_string(),
+            quantity,
+            foil_quantity: foil,
+            tcgplayer_id,
+        }
+    }
+
+    fn input(source: BuyListSource) -> GetBuyListInput {
+        GetBuyListInput {
+            source,
+            mode: None,
+            deck_id: None,
+            filter: None,
+            set: None,
+            limit: None,
+            page: None,
+            game: None,
+        }
+    }
+
+    #[test]
+    fn encoding_matches_encode_uri_component() {
+        assert_eq!(encode_uri_component("2-123"), "2-123");
+        assert_eq!(
+            encode_uri_component("1 Sol Ring [C21] 263"),
+            "1%20Sol%20Ring%20%5BC21%5D%20263"
+        );
+        assert_eq!(
+            encode_uri_component("Æther's (x)!*~"),
+            "%C3%86ther's%20(x)!*~"
+        );
+        assert_eq!(encode_uri_component("a/b&c=d||"), "a%2Fb%26c%3Dd%7C%7C");
+    }
+
+    #[test]
+    fn the_mass_entry_link_is_the_apps() {
+        let list = build_buy_list(
+            vec![
+                card("Sol Ring", Some(123), 1, 1),
+                card("Odd Card", None, 2, 0),
+                card("Nothing", Some(9), 0, 0),
+            ],
+            3,
+            vec![BuyListProduct {
+                product_id: "900001".to_string(),
+                name: "Box".to_string(),
+                quantity: 1,
+                foil_quantity: 0,
+            }],
+            1,
+        );
+        let link = mass_entry("mtg", &list).expect("a link");
+        assert_eq!(
+            link.url,
+            "https://www.tcgplayer.com/massentry?c=2-123||2%20Odd%20Card%20%5BDMB%5D%207||\
+             1-900001&productline=Magic"
+        );
+        assert_eq!(
+            (link.rows_sent, link.rows_left_off, link.rows_by_name),
+            (3, 0, 1)
+        );
+        // Nothing to buy, or no product line: no link.
+        assert_eq!(
+            mass_entry("mtg", &build_buy_list(vec![], 0, vec![], 0)),
+            None
+        );
+        assert_eq!(mass_entry("pokemon", &list), None);
+    }
+
+    #[test]
+    fn rows_past_the_url_budget_are_left_off_and_counted() {
+        let cards: Vec<_> = (0..500)
+            .map(|i| card(&format!("Card {i:03}"), None, 1, 0))
+            .collect();
+        let link = mass_entry("mtg", &build_buy_list(cards, 500, vec![], 0)).expect("a link");
+        assert_eq!(link.rows_sent + link.rows_left_off, 500);
+        assert!(link.rows_left_off > 0);
+        let c = link
+            .url
+            .split_once("?c=")
+            .and_then(|(_, rest)| rest.split_once("&productline"))
+            .map(|(c, _)| c)
+            .expect("c");
+        assert!(c.len() <= MASS_ENTRY_URL_BUDGET, "{}", c.len());
+    }
+
+    #[test]
+    fn the_arguments_fit_their_source() {
+        assert!(matches!(
+            request(&input(BuyListSource::Wishlist)),
+            Ok((Request::Wishlist(_), 1, DEFAULT_LIMIT))
+        ));
+        let mut wish = input(BuyListSource::Wishlist);
+        wish.filter = Some(" t:dragon ".to_string());
+        wish.set = Some(" DMB ".to_string());
+        match request(&wish) {
+            Ok((Request::Wishlist(params), ..)) => {
+                assert_eq!(params.q.as_deref(), Some("t:dragon"));
+                assert_eq!(params.set.as_deref(), Some("dmb"));
+            }
+            other => panic!("{other:?}"),
+        }
+        let mut decks = input(BuyListSource::Decks);
+        decks.deck_id = Some(4);
+        decks.mode = Some(Matching::Printing);
+        match request(&decks) {
+            Ok((Request::Decks(params), ..)) => assert_eq!(params.deck_id, Some(4)),
+            other => panic!("{other:?}"),
+        }
+
+        let mut bad = Vec::new();
+        let mut wish_deck = input(BuyListSource::Wishlist);
+        wish_deck.deck_id = Some(1);
+        bad.push(wish_deck);
+        let mut decks_filter = input(BuyListSource::Decks);
+        decks_filter.filter = Some("t:elf".to_string());
+        bad.push(decks_filter);
+        let mut long = input(BuyListSource::Wishlist);
+        long.filter = Some("x".repeat(MAX_FILTER_CHARS + 1));
+        bad.push(long);
+        let mut zero = input(BuyListSource::Decks);
+        zero.deck_id = Some(0);
+        bad.push(zero);
+        for (limit, page) in [
+            (Some(0), None),
+            (Some(201), None),
+            (None, Some(0)),
+            (None, Some(101)),
+        ] {
+            let mut window = input(BuyListSource::Decks);
+            window.limit = limit;
+            window.page = page;
+            bad.push(window);
+        }
+        for input in bad {
+            assert!(request(&input).is_err(), "{input:?}");
+        }
+    }
+}

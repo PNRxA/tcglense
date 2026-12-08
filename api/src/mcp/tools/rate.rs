@@ -47,6 +47,15 @@ pub const HOLDINGS_ANALYSIS: Budget = Budget {
     untouched: "nothing was computed",
 };
 
+/// `get_buy_list`: the REST shopping lists' (`wishlist/{game}/buy-list`,
+/// `decks/{game}/needed/buy-list`) Analytics class.
+pub const BUY_LIST: Budget = Budget {
+    class: StricterClass::Analytics,
+    work: "building a buy list",
+    shared_with: "the analytics and buy lists in the TCGLense app",
+    untouched: "nothing was read",
+};
+
 impl Budget {
     /// The sentence a tool's description states the budget with.
     pub fn sentence(&self) -> String {
