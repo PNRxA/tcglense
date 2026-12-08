@@ -765,8 +765,9 @@ rate-limit bucket apply to these exactly as to the eight above, and they are all
 | `undo_life_change` | not read-only, destructive, not idempotent | `game_id`, `event_id` | `LifeGameDetail` after the undo (`undo_life_event_for`: any change, the seat re-folded); a finished game is `isError` |
 | `finish_life_game` | not read-only, not destructive, not idempotent | `game_id`, exactly one of `winner_player_id` or `draw: true` | `LifeGameDetail` of the finished game (`finish_session_for`: the winner `win`, everyone else `loss`, or `draw` for all); already finished is `isError` |
 
-`LifeGame` (the life tools' game shape — the REST `LifeSession` minus `layout`, seat
-`position`/`rotation`/`starting_life` and the `created_at`/`updated_at` stamps):
+`LifeGame` (the life tools' game shape — the REST `LifeSession` minus `game`, `layout`, seat
+`position`/`rotation`/`starting_life` and the `created_at`/`updated_at` stamps, plus an absolute
+`url`):
 
 ```json
 { "id": 12, "name": null, "format": "commander", "status": "active", "starting_life": 40,
