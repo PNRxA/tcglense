@@ -364,8 +364,9 @@ With `MCP_ENABLED=true` (see the entry below) the instance serves a remote MCP e
 decks, sealed products), read the user's card and sealed-product holdings, decks, deck
 folders and deck analysis and, after the user confirms, add or remove cards and sealed
 products in their collection or wish list, add every card of a deck or precon to their
-collection, or create, edit and delete their decks, deck sections and deck folders
-(tools and wire shapes:
+collection, or create, edit and delete their decks, deck sections and deck folders; it can
+also keep a game on the life counter — start it and record the result after the user
+confirms, change and undo life and counters as the user states them (tools and wire shapes:
 `docs/api-contracts.md` § *MCP server*).
 
 - **claude.ai / ChatGPT custom connectors:** add a custom connector with the URL

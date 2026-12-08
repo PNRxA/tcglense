@@ -561,9 +561,11 @@ const rowLinkClass =
             'client, then just ask: find cards and their printings, check how many copies or ' +
             'sealed products you have in your collection or on your wish list, and add or ' +
             'remove them — or build, organise and analyse your decks, starting from a ' +
-            'preconstructed deck if you like. You approve ' +
+            'preconstructed deck if you like, and keep score in a life-counter game and see ' +
+            'how each of your decks is doing. You approve ' +
             'the connection on TCGLense itself, and the assistant is told to show you the ' +
-            'exact cards and wait for your yes before every change.'
+            'exact cards and wait for your yes before every change to your collection, wish list ' +
+            'or decks.'
           "
           demo-side="right"
         >

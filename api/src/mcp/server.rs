@@ -24,7 +24,7 @@ use super::tools::{
     ToolContext, ToolFailure,
     adjust::{self, Direction},
     art_tags, deck_analysis, deck_cards, deck_folders, deck_move, deck_printings,
-    deck_section_write, deck_to_collection, deck_write, decks, holdings, keywords, precons,
+    deck_section_write, deck_to_collection, deck_write, decks, holdings, keywords, life, precons,
     printings, product_adjust, product_holdings, products, releases, search,
 };
 
@@ -60,17 +60,26 @@ call (stats, mana, roles, bracket, tokens, combos, pricing, suggestions, goldfis
 bracket is a floor, not a verdict, and combos with `available: false` are unknown, not \
 none. add_deck_to_collection adds every card of a deck or precon to the collection: \
 additive, not idempotent. get_deck_analysis and add_deck_to_collection are rate limited \
-(a budget shared with the TCGLense app). Before every \
-call that changes anything (add_cards, remove_cards, add_products, remove_products, \
-create_deck, update_deck, delete_deck, add_deck_cards, remove_deck_cards, move_deck_cards, \
+(a budget shared with the TCGLense app). TCGLense also tracks games with its life counter: \
+to find the game being played, call list_life_games with status \"active\" — player ids \
+come from that game (get_life_game reads one in full, get_deck_records a deck's results); \
+a player's deck is its deck_id from list_decks. Before every call that changes anything \
+(add_cards, remove_cards, add_products, remove_products, create_deck, update_deck, \
+delete_deck, add_deck_cards, remove_deck_cards, move_deck_cards, \
 change_deck_card_printings, create_deck_section, update_deck_section, delete_deck_section, \
 reorder_deck_sections, create_deck_folder, rename_deck_folder, delete_deck_folder, \
-move_deck_to_folder, add_deck_to_collection) show the user exactly what will change — for \
-deck cards: name, set, collector number, quantity, foil or not, section, and which deck; for \
-sealed products: name, set, quantity, foil or not, and which list; for a section or folder: \
-which one, and its new name or place; for add_deck_to_collection: which deck or precon, how \
-many cards, and that calling it again adds them again — and get their explicit \
-confirmation; deleting a deck cannot be undone.";
+move_deck_to_folder, add_deck_to_collection, start_life_game, finish_life_game) show the \
+user exactly what will change — for deck cards: name, set, collector number, quantity, \
+foil or not, section, and which deck; for sealed products: name, set, quantity, foil or \
+not, and which list; for a section or folder: which one, and its new name or place; for \
+add_deck_to_collection: which deck or precon, how many cards, and that calling it again \
+adds them again; before start_life_game the players, their decks or commanders, the \
+format and starting life; before finish_life_game the winner or draw (a finished game \
+cannot be edited) — and get their explicit confirmation; deleting a deck cannot be \
+undone. The only exception to confirming first is change_life and undo_life_change, which \
+need no second confirmation: call them only for a change the user has explicitly stated, \
+never one you inferred or guessed, ask when the player, counter or amount is ambiguous, \
+and report the resulting totals.";
 
 /// The message a read-only credential gets from a write tool (nothing is written).
 fn read_only_message(via: CredentialKind) -> &'static str {
@@ -108,7 +117,7 @@ impl TcgLenseMcp {
 /// Every tool, in a fixed order (the spec asks for a deterministic list), grouped by what it
 /// works on: the card catalog, the user's cards, the user's sealed products, the precon and
 /// product catalog, then decks — read and analyse, the deck itself, its cards and printings,
-/// its sections, folders, and into the collection. `is_write_tool`, the dispatch `match` and
+/// its sections, folders, and into the collection — and last the life counter. `is_write_tool`, the dispatch `match` and
 /// the tests' lists keep this order.
 pub fn tool_list() -> Vec<Tool> {
     vec![
@@ -158,6 +167,14 @@ pub fn tool_list() -> Vec<Tool> {
         deck_folders::move_tool(),
         // A deck or precon into the collection.
         deck_to_collection::tool(),
+        // The life counter: read, then play a game.
+        life::read::list_tool(),
+        life::read::get_tool(),
+        life::read::records_tool(),
+        life::start::tool(),
+        life::change::change_tool(),
+        life::change::undo_tool(),
+        life::finish::tool(),
     ]
 }
 
@@ -185,6 +202,10 @@ fn is_write_tool(name: &str) -> bool {
             | deck_folders::DELETE_NAME
             | deck_folders::MOVE_NAME
             | deck_to_collection::NAME
+            | life::start::NAME
+            | life::change::CHANGE_NAME
+            | life::change::UNDO_NAME
+            | life::finish::NAME
     )
 }
 
@@ -319,6 +340,16 @@ impl TcgLenseMcp {
             deck_to_collection::NAME => {
                 finish(deck_to_collection::run(&ctx, parse(arguments)?).await)
             }
+            // The life counter.
+            life::read::LIST_NAME => finish(life::read::list(&ctx, parse(arguments)?).await),
+            life::read::GET_NAME => finish(life::read::get(&ctx, parse(arguments)?).await),
+            life::read::RECORDS_NAME => finish(life::read::records(&ctx, parse(arguments)?).await),
+            life::start::NAME => finish(life::start::run(&ctx, parse(arguments)?).await),
+            life::change::CHANGE_NAME => {
+                finish(life::change::change(&ctx, parse(arguments)?).await)
+            }
+            life::change::UNDO_NAME => finish(life::change::undo(&ctx, parse(arguments)?).await),
+            life::finish::NAME => finish(life::finish::run(&ctx, parse(arguments)?).await),
             _ => Err(ErrorData::invalid_params(
                 format!("unknown tool: {name}"),
                 None,
@@ -370,6 +401,7 @@ impl ServerHandler for TcgLenseMcp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mcp::tools::life::{FINISH_CONFIRMATION, START_CONFIRMATION, STATED_CHANGE};
     use crate::mcp::tools::{
         CARD_CONFIRMATION, COLLECTION_ADD_CONFIRMATION, DECK_CONFIRMATION, FOLDER_CONFIRMATION,
         PRODUCT_CONFIRMATION, SECTION_CONFIRMATION,
@@ -429,6 +461,47 @@ mod tests {
                 "delete_deck_folder",
                 "move_deck_to_folder",
                 "add_deck_to_collection",
+                "list_life_games",
+                "get_life_game",
+                "get_deck_records",
+                "start_life_game",
+                "change_life",
+                "undo_life_change",
+                "finish_life_game",
+            ]
+        );
+        let writes: Vec<String> = tool_list()
+            .iter()
+            .filter(|t| is_write_tool(&t.name))
+            .map(|t| t.name.to_string())
+            .collect();
+        assert_eq!(
+            writes,
+            [
+                "add_cards",
+                "remove_cards",
+                "add_products",
+                "remove_products",
+                "create_deck",
+                "update_deck",
+                "delete_deck",
+                "add_deck_cards",
+                "remove_deck_cards",
+                "move_deck_cards",
+                "change_deck_card_printings",
+                "create_deck_section",
+                "update_deck_section",
+                "delete_deck_section",
+                "reorder_deck_sections",
+                "create_deck_folder",
+                "rename_deck_folder",
+                "delete_deck_folder",
+                "move_deck_to_folder",
+                "add_deck_to_collection",
+                "start_life_game",
+                "change_life",
+                "undo_life_change",
+                "finish_life_game",
             ]
         );
         for tool in tool_list() {
@@ -456,6 +529,7 @@ mod tests {
                             | "delete_deck_section"
                             | "rename_deck_folder"
                             | "delete_deck_folder"
+                            | "undo_life_change"
                     )),
                     "{}",
                     tool.name
@@ -468,14 +542,18 @@ mod tests {
                 .iter()
                 .filter(|t| is_write_tool(&t.name))
                 .count(),
-            20
+            24
         );
     }
 
-    /// The confirmation sentence a write tool's description ends with — one per kind of
-    /// change (cards, sealed products, a deck or its cards, a section, a folder, a deck into
-    /// the collection).
-    fn confirmation_of(name: &str) -> &'static str {
+    /// The only write tools that do not ask for explicit confirmation first: the user's own
+    /// stated life change is the instruction (`tools::life::STATED_CHANGE`).
+    const STATED_CHANGE_TOOLS: [&str; 2] = ["change_life", "undo_life_change"];
+
+    /// The sentence a write tool's description ends with — one per kind of change (cards,
+    /// sealed products, a deck or its cards, a section, a folder, a deck into the collection,
+    /// starting or finishing a life-counter game), or the stated-change carve-out.
+    fn closing_sentence_of(name: &str) -> &'static str {
         match name {
             "add_cards" | "remove_cards" => CARD_CONFIRMATION,
             "add_products" | "remove_products" => PRODUCT_CONFIRMATION,
@@ -495,7 +573,10 @@ mod tests {
             | "delete_deck_folder"
             | "move_deck_to_folder" => FOLDER_CONFIRMATION,
             "add_deck_to_collection" => COLLECTION_ADD_CONFIRMATION,
-            other => panic!("{other} has no confirmation sentence: add it to this table"),
+            "start_life_game" => START_CONFIRMATION,
+            "finish_life_game" => FINISH_CONFIRMATION,
+            "change_life" | "undo_life_change" => STATED_CHANGE,
+            other => panic!("{other} has no closing sentence: add it to this table"),
         }
     }
 
@@ -513,13 +594,17 @@ mod tests {
             "name, set, quantity, foil or not, and which list",
             "which one, and its new name or place",
             "which deck or precon, how many cards, and that calling it again adds them again",
+            "before start_life_game the players, their decks or commanders, the format and \
+             starting life",
+            "before finish_life_game the winner or draw (a finished game cannot be edited)",
         ] {
             assert!(INSTRUCTIONS.contains(phrase), "{phrase}");
         }
 
         // The instructions orient on every tool, and their closing "before every call that
-        // changes anything (…)" list names exactly the write tools — read off the tool list,
-        // so a new tool cannot be missed.
+        // changes anything (…)" list names exactly the write tools that confirm first — every
+        // write but the stated-change carve-out — read off the tool list, so a new tool
+        // cannot be missed.
         let (_, list) = INSTRUCTIONS
             .split_once("Before every call that changes anything (")
             .expect("the closing confirmation sentence");
@@ -528,12 +613,13 @@ mod tests {
         for tool in tool_list() {
             let name = tool.name.as_ref();
             assert!(INSTRUCTIONS.contains(name), "the instructions omit {name}");
-            assert_eq!(listed.contains(&name), is_write_tool(name), "{name}");
+            let confirms_first = is_write_tool(name) && !STATED_CHANGE_TOOLS.contains(&name);
+            assert_eq!(listed.contains(&name), confirms_first, "{name}");
         }
-        assert_eq!(listed.len(), 20, "{listed:?}");
+        assert_eq!(listed.len(), 22, "{listed:?}");
 
-        // Every confirmation sentence asks for explicit confirmation, and every write tool's
-        // description ends with its kind's sentence.
+        // Every confirmation sentence asks for explicit confirmation; every write tool's
+        // description ends with its kind's sentence — and only the carve-out lacks one.
         for sentence in [
             CARD_CONFIRMATION,
             PRODUCT_CONFIRMATION,
@@ -541,16 +627,23 @@ mod tests {
             SECTION_CONFIRMATION,
             FOLDER_CONFIRMATION,
             COLLECTION_ADD_CONFIRMATION,
+            START_CONFIRMATION,
+            FINISH_CONFIRMATION,
         ] {
             assert!(sentence.contains("explicit confirmation"), "{sentence}");
         }
+        let mut exempt = Vec::new();
         for tool in tool_list().into_iter().filter(|t| is_write_tool(&t.name)) {
             let name = tool.name.to_string();
-            assert!(
-                description(&name).ends_with(confirmation_of(&name)),
-                "{name}"
-            );
+            let text = description(&name);
+            assert!(text.ends_with(closing_sentence_of(&name)), "{name}");
+            if text.contains("explicit confirmation") {
+                continue;
+            }
+            exempt.push(name);
         }
+        // Pinned so a new write tool cannot silently join the carve-out.
+        assert_eq!(exempt, STATED_CHANGE_TOOLS);
         // What each sentence makes the assistant show.
         assert!(CARD_CONFIRMATION.contains("image link"));
         assert!(PRODUCT_CONFIRMATION.contains("which list"));
@@ -558,6 +651,11 @@ mod tests {
         assert!(SECTION_CONFIRMATION.contains("which deck and section"));
         assert!(FOLDER_CONFIRMATION.contains("its new name or place"));
         assert!(COLLECTION_ADD_CONFIRMATION.contains("calling it again adds them again"));
+        let start = description("start_life_game");
+        for phrase in ["seat", "deck or commander", "format", "starting life"] {
+            assert!(start.contains(phrase), "start_life_game must show {phrase}");
+        }
+        assert!(description("finish_life_game").contains("cannot be edited afterwards"));
     }
 
     #[test]
@@ -597,6 +695,55 @@ mod tests {
             "10 calls a minute",
         ] {
             assert!(description.contains(phrase), "{phrase}: {description}");
+        }
+    }
+
+    #[test]
+    fn the_life_change_carve_out_is_the_stated_instruction_and_never_claims_confirmation() {
+        let carve_out = [life::change::change_tool(), life::change::undo_tool()];
+        assert_eq!(
+            carve_out
+                .iter()
+                .map(|t| t.name.as_ref())
+                .collect::<Vec<_>>(),
+            STATED_CHANGE_TOOLS
+        );
+        for tool in carve_out {
+            let text = tool.description.as_deref().unwrap_or_default();
+            assert!(text.contains(STATED_CHANGE), "{}", tool.name);
+            assert!(text.contains("explicitly stated"), "{}", tool.name);
+            assert!(
+                text.contains("never one you inferred or guessed"),
+                "{}",
+                tool.name
+            );
+            assert!(text.contains("ambiguous"), "{}", tool.name);
+            assert!(
+                text.contains("report the resulting totals"),
+                "{}",
+                tool.name
+            );
+            assert!(!text.contains("explicit confirmation"), "{}", tool.name);
+        }
+        // The instructions carry the same carve-out, scoped to exactly these two tools.
+        assert!(INSTRUCTIONS.contains(
+            "The only exception to confirming first is change_life and undo_life_change, which \
+             need no second confirmation"
+        ));
+        assert!(INSTRUCTIONS.contains("explicitly stated, never one you inferred or guessed"));
+        assert!(INSTRUCTIONS.contains("list_life_games with status"));
+        // A seat's deck comes from the deck-listing tool — there is no second way to name one.
+        assert!(INSTRUCTIONS.contains("a player's deck is its deck_id from list_decks"));
+        assert!(description("start_life_game").contains("deck_id from list_decks"));
+    }
+
+    #[test]
+    fn the_read_only_message_names_the_fix_for_every_write() {
+        for via in [CredentialKind::OAuth, CredentialKind::ApiKey] {
+            let message = read_only_message(via);
+            assert!(message.contains("read-only"));
+            assert!(message.contains("nothing was changed"));
+            assert!(message.contains("To make changes"));
         }
     }
 }

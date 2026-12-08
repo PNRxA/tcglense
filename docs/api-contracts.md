@@ -625,21 +625,61 @@ up art-tag slugs with `search_art_tags` and then call `search_cards` with a `fil
 find cards that have one with `kw:<name>` in `search_cards`' `filter`), to answer what is
 releasing soon or recently with `list_releases` (its dates are the catalog's own, a drop's
 sale time only the usual one), show the user the exact cards (name, set, collector
-number, quantity, foil, image link) and get explicit confirmation before every change, treat
-quantities as deltas, and report the resulting counts. It then adds the deck guidance: decks
-are read with `list_decks` / `get_deck`, a deck's sections are addressed by name and the
+number, quantity, foil, image link) and get explicit confirmation before every card change,
+treat quantities as deltas, and report the resulting counts. It then adds the deck guidance:
+decks are read with `list_decks` / `get_deck`, a deck's sections are addressed by name and the
 commander sits in the section named `Commander`; `search_precons` / `get_precon` read
 published preconstructed decklists (`create_deck` with `from_precon` starts a deck from one)
 and `search_products` / `get_product` read sealed products, of which only the `contains`
-cards are guaranteed contents; before **every** call that changes anything (every write
-tool) the assistant shows the user exactly what will change and gets explicit confirmation,
-and deleting a deck cannot be undone.
+cards are guaranteed contents; `get_product_holdings` / `list_product_holdings` /
+`add_products` / `remove_products` read and change the sealed copies the user holds — never the
+cards inside, so adding a product adds no cards; a folder is addressed by its `folder_id` from
+`list_deck_folders` — a deck is filed in at most one folder, and deleting a folder keeps its
+decks; the section tools create, rename, flag, move and delete sections by name, and deleting
+one re-files its cards into the deck's first remaining section; `change_deck_card_printings`
+swaps a card for another printing of the same card; `get_deck_analysis` runs one `kind` per
+call (the bracket is a floor, not a verdict; combos with `available: false` are unknown, not
+none); `add_deck_to_collection` is additive and not idempotent; those two are rate limited (a
+budget shared with the app). For the life counter it says to find the game being played with
+`list_life_games` `status: "active"` (player ids come from that game; `get_life_game` reads one
+in full, `get_deck_records` a deck's results) and that a player's deck is its `deck_id` from
+`list_decks`. Before **every** call that changes anything — the closing sentence names the
+twenty-two write tools that confirm first, every write tool but `change_life` /
+`undo_life_change` (a unit test holds that list to `is_write_tool`) — the assistant shows the
+user exactly what will change and gets explicit confirmation: for deck cards the name, set,
+collector number, quantity, foil, section and deck; for sealed products the name, set,
+quantity, foil and list; for a section or folder which one and its new name or place; for
+`add_deck_to_collection` which deck or precon, how many cards, and that calling it again adds
+them again; before `start_life_game` the players, their decks or commanders, the format and
+starting life; before `finish_life_game` the winner or draw (a finished game cannot be edited);
+and deleting a deck cannot be undone. The **only** exception to confirming first is
+`change_life` / `undo_life_change`, which need no second confirmation but may only be called
+for a change the user explicitly stated — never inferred or guessed — asking when the player,
+counter or amount is ambiguous, and reporting the resulting totals.
 
 **Tools.** Every tool takes an optional `game` (default `"mtg"`). A result carries the output
 below as `structuredContent` and the same JSON as one text block. A validation failure (a
 cap exceeded, an unknown game, an empty query) or a core error is a result with
 `isError: true` and a message; arguments that do not deserialise, or an unknown tool, are a
 JSON-RPC `-32602`.
+
+**Tool order.** `tools/list` is a fixed order, grouped by what each tool works on: the card
+catalog (`search_cards`, `list_printings`, `search_art_tags`, `search_keywords`,
+`list_releases`), the user's cards (`get_holdings`, `add_cards`, `remove_cards`), the user's
+sealed products (`get_product_holdings`, `list_product_holdings`, `add_products`,
+`remove_products`), precons and sealed products in the catalog (`search_precons`,
+`get_precon`, `search_products`, `get_product`), decks read and analysed (`list_decks`,
+`get_deck`, `get_deck_analysis`), the deck itself (`create_deck`, `update_deck`,
+`delete_deck`), its cards and printings (`add_deck_cards`, `remove_deck_cards`,
+`move_deck_cards`, `change_deck_card_printings`), its sections (`create_deck_section`,
+`update_deck_section`, `delete_deck_section`, `reorder_deck_sections`), deck folders
+(`list_deck_folders`, `create_deck_folder`, `rename_deck_folder`, `delete_deck_folder`,
+`move_deck_to_folder`), `add_deck_to_collection`, and last the life counter
+(`list_life_games`, `get_life_game`, `get_deck_records`, `start_life_game`, `change_life`,
+`undo_life_change`, `finish_life_game`) — forty-three tools, nineteen read and twenty-four
+write. The **destructive** writes are `remove_cards`, `remove_products`, `update_deck`,
+`delete_deck`, `remove_deck_cards`, `change_deck_card_printings`, `update_deck_section`,
+`delete_deck_section`, `rename_deck_folder`, `delete_deck_folder` and `undo_life_change`.
 
 `CardSummary` (the card shape of the search, printings and collection tools):
 
@@ -661,18 +701,17 @@ JSON-RPC `-32602`.
 | `search_keywords` | read-only | `queries: string[]` (1–20, each trimmed 1–100 chars — a keyword name), `limit?: 1–25` (default 3) | `{ results: [{ query, keywords: [{ name, kind, text, parameterized?, url }], has_more }] }` — per query, the rules-keyword glossary's own name search (`catalog::keywords::search`, the universal search's keyword leg): every query word in the keyword's **name** (never its explanation), names starting with the query first, then name order — so `"flying"` answers Flying first. `kind` is `ability` \| `action` \| `ability_word`; `text` the plain-English explanation; `parameterized` only when `true` (`Ward {2}`); `url` = `{PUBLIC_SITE_URL}/keywords/{game}/{slug}`. A static table, so no per-query `error`; an unknown match is `keywords: []`. The description points at `kw:<name>` in `search_cards`' `filter` for cards with a keyword |
 | `list_releases` | read-only | `from?`, `to?` (`YYYY-MM-DD`, inclusive; default `from` = today UTC, `to` = `from` + 90 days; at most 366 days — the `GET /releases` window, validated by its core with its messages) | `{ from, to, calendar_url, sets: [{ code, name, set_type?, released_at, card_count, secret_lair?, url, precon_count?, precons?, product_count?, products? }], sets_omitted?, sets_next_from?, secret_lair_drops: [{ title, released_at, first_released_at?, usual_sale?: { queue_opens_at, starts_at }, product_count?, products?, url }], secret_lair_drops_omitted?, secret_lair_drops_next_from? }` — the release calendar's core (`handlers::catalog::release_calendar`), projected: the resolved window echoed; `calendar_url` = `/releases/{game}`; a set's `url` its set page, `secret_lair` only when `true`, `precons` / `products` the first 10 / 8 **names** beside exact counts (all four absent when zero); a drop's `url` = `/cards/{game}/sets/sld?drop={title}` (the calendar's own link), `first_released_at` only when the drop began before the window's `released_at` (a straggler listing — the REST payload's `sale: null` case, carried by a `serde(skip)` field the wire never sees), `usual_sale` = the REST `sale` (Wizards' usual schedule, RFC 3339 UTC — worded "usual" in the description). At most 100 sets and 100 drops (date-ascending, so the latest are cut and counted in `*_omitted`); `*_next_from` is the first left-out entry's `released_at`, and a continuation call passes it as `from` — a cut can land inside one day (a superdrop), so entries already listed on that date appear again rather than the rest of that day being skipped. Both absent when nothing was cut |
 | `get_holdings` | read-only | `card_ids: string[]` (1–100) | `{ holdings: [{ card_id, collection: { quantity, foil_quantity }, wishlist: { quantity, foil_quantity } }] }` — deduplicated, in input order; unheld or unknown ids read as zeros |
-| `add_cards` | not read-only, not destructive, not idempotent | `list?: "collection" \| "wishlist"` (default collection), `items: [{ card_id, quantity?: 1–100 (default 1), foil?: bool }]` (1–50) | `{ list, items: [{ card_id, card: CardSummary \| null, quantity, foil_quantity, error? }] }` — the **resulting** absolute counts; an unknown `card_id` is that item's `error` (counts `null`) and the others still apply |
+| `add_cards` | not read-only, not destructive, not idempotent | `list?: "collection" \| "wishlist"` (default collection), `items: [{ card_id (1–200), quantity?: 1–100 (default 1), foil?: bool }]` (1–50) | `{ list, items: [{ card_id, card: CardSummary \| null, quantity, foil_quantity, error? }] }` — the **resulting** absolute counts; an unknown `card_id` is that item's `error` (counts `null`) and the others still apply |
 | `remove_cards` | not read-only, destructive, not idempotent | same as `add_cards` | same; a count saturates at zero and a card with both counts zero leaves the list |
 
 All `openWorldHint: false`. Quantities are deltas applied through the holdings `adjust`
 core (atomic, saturating, both-zero deletes the row, analytics caches bumped). An input over
 a cap rejects the whole call and writes nothing.
 
-**Precons, sealed products and decks.** Twelve more tools, listed after the eight above in
-this fixed order: `search_precons`, `get_precon`, `search_products`, `get_product`,
-`list_decks`, `get_deck`, `create_deck`, `update_deck`, `delete_deck`, `add_deck_cards`,
-`remove_deck_cards`, `move_deck_cards` (the folder, section, printing, analysis,
-add-to-collection and sealed-product holding tools follow — below). They share a compact card shape, `CardLine` — a card
+**Precons, sealed products and decks.** Twelve more tools: `search_precons`, `get_precon`,
+`search_products`, `get_product`, `list_decks`, `get_deck`, `create_deck`, `update_deck`,
+`delete_deck`, `add_deck_cards`, `remove_deck_cards`, `move_deck_cards` (the folder, section,
+printing, analysis, add-to-collection and sealed-product holding tools follow — below). They share a compact card shape, `CardLine` — a card
 inside a decklist or a product list, cheaper than `CardSummary` (no image or page link; the
 descriptions say `id` is the `card_id` the other tools take and that `search_cards` /
 `list_printings` give a card's links):
@@ -749,7 +788,7 @@ rate-limit bucket apply to these exactly as to the eight above, and they are all
 `tools::write` annotation helper).
 
 **Deck folders, sections, printings, analysis, add-to-collection and sealed-product
-holdings.** Sixteen more tools, for thirty-six in all (sixteen read, twenty write), under the
+holdings.** Sixteen more tools (four read, twelve write), under the
 same input rules, the same `"deck not found"` for a deck that is not the caller's (every
 `deck_id` tool runs `load_deck` first) and the same read-only refusal. A folder is addressed
 by `folder_id`, an integer in `1..=2147483647` (else `isError` "folder_id must be a positive
@@ -775,10 +814,10 @@ again).
 | `create_deck_section` | not read-only, not destructive, not idempotent | `deck_id`, `name` (1–100, not one the deck has), `is_maybeboard?` (omitted = `true` only for a maybeboard name — "Maybeboard", "Maybe board", "Considering" — the import rule) | the section answer, `section` = the new one, appended last (`create_section_in`: the REST create's per-deck cap and exact-name uniqueness, as `isError`) |
 | `update_deck_section` | not read-only, **destructive**, not idempotent | `deck_id`, `section` (name, 1–100, exact then case-insensitive), at least one of `new_name?` (1–100), `is_maybeboard?`, `position?` (0–10000) — else `isError` "give at least one of new_name, is_maybeboard or position" | the section answer, `section` = the updated one (`update_section_in`: a taken name is its `409` message). `position` moves only this section (no other is renumbered); flipping `is_maybeboard` moves the whole section in or out of the deck without touching its cards. An unknown `section` = `isError` naming the deck's sections. Never creates a section |
 | `delete_deck_section` | not read-only, **destructive**, not idempotent | `deck_id`, `section` (name, 1–100) | the section answer with `deleted: { name, card_count, moved_to }` — `card_count` = the copies (regular + foil) it held, `moved_to` = the section they were re-filed into: the deck's first remaining section in display order (lowest `position`, ties lowest id), whatever its name or maybeboard flag, merged with copies of the same printing already there (`delete_section_in`'s own rule, one transaction). The deck's last section cannot be deleted (the core's `409` message, as `isError`). Never creates a section |
-| `reorder_deck_sections` | not read-only, not destructive, not idempotent | `deck_id`, `sections: string[]` (1–200 names, each 1–100) | the section answer in the new order, positions `0, 1, 2, …` (`reorder_sections_in`, one transaction). The list must name **every** section of the deck exactly once (case-insensitive): an unknown, repeated or missing name is `isError` ("sections must name each of this deck's sections exactly once (no section named 'X'; named more than once: 'Y'; missing: 'Z'); nothing was changed. Its sections are: …") and nothing is written |
+| `reorder_deck_sections` | not read-only, not destructive, not idempotent | `deck_id`, `sections: string[]` (1–200 names, each 1–100) | the section answer in the new order, positions `0, 1, 2, …` (`reorder_sections_in`, one transaction). The list must name **every** section of the deck exactly once (case-insensitive): an unknown, repeated or missing name is `isError` ("sections must name each of this deck's sections exactly once (no section named 'X'; named more than once: 'Y'; missing: 'Z'), so nothing was changed; its sections are: …") and nothing is written |
 | `change_deck_card_printings` | not read-only, **destructive**, not idempotent | `deck_id`, `items: [{ card_id (1–200), new_card_id (1–200), section? (name, ≤ 100) }]` (1–100) | `{ deck: { deck_id, name, card_count, url }, items: [{ card_id, new_card_id, from: CardLine \| null, to: CardLine \| null, section, quantity, foil_quantity, error? }] }` — `quantity` / `foil_quantity` = the new printing's resulting counts in `section` (merged with any copies already there); `section` and both counts `null` on a failed item, `from` / `to` `null` for an unknown id. Per item through `change_deck_card_printing_in`, **each its own transaction** (`touch_deck` first): `new_card_id` must be the same card (same `oracle_id`, or the same name when neither has one — else that item's `error`, the core's `422` message), both counts are kept, and a row of `new_card_id` the section already holds is merged into (counts summed). Source section: the named one, which must exist **and** hold `card_id` ("this card is not in the section 'X'"), else the single section holding it (none / several = that item's error, as `remove_deck_cards`); items apply in order against a holder map updated after each swap, so a printing swapped in can be swapped again. Unknown ids: "unknown card_id …" / "unknown new_card_id 'X'; use an id returned by list_printings". A failed item never stops the others. Never creates a section |
-| `get_deck_analysis` | read-only | `deck_id`, `kind: "stats" \| "mana" \| "roles" \| "bracket" \| "tokens" \| "combos" \| "pricing" \| "suggestions" \| "goldfish"`; `stats` only: `card?` (an exact card name, ≤ 200; default the library's most-copied card), `cards_seen?` (1–30, default 7, also clamped to the library); `goldfish` only: `seed?` (0–4294967295; omitted = random), `mulligans?` (0–6, default 0). A kind-specific input with another kind is `isError` ("`seed` and `mulligans` apply only to kind \"goldfish\", not \"mana\"") | `{ deck_id, kind, <kind>: … }` — the REST read's core (`owned_deck_<kind>`, the deck page's `/api/decks/{game}/{deck_id}/<kind>`), compactly projected (below). Charges the per-user **Analytics** class first (after the argument checks, before `load_deck`): over 30 a minute — shared with the REST analysis reads — is `isError` "Rate limited: deck analysis is limited to 30 calls a minute, shared with the TCGLense app. Nothing was computed; wait N seconds …"; a charged call that then fails (an unknown deck) has spent its unit, as on REST. A core's own error (e.g. the goldfish's oversized-library `422`) is `isError` with its message |
-| `add_deck_to_collection` | not read-only, not destructive, not idempotent | exactly one of `deck_id` (one of the caller's decks) or `precon` (a precon slug, 1–200) — both or neither = `isError` "give exactly one of deck_id … or precon …" | `{ source: { kind: "deck", deck_id, name, url } \| { kind: "precon", slug, name, url }, added_to_collection: { distinct_cards, regular_copies, foil_copies, total_copies, skipped_cards } }` — every card of the deck proper plus its sideboard (maybeboards skipped; `decks::add_deck_cards_to_collection` after `load_deck`) or of every board of the precon (`precons::add_precon_cards_to_collection`) merged into the **card collection** through `collection_import::merge_holdings`: **additive and not idempotent** (a second call adds everything again); the wish list and the deck are untouched; `skipped_cards` = distinct cards no longer in the catalog. Charges the per-user **Import** class first (after the argument checks, before any DB read): over 10 a minute — shared with the REST imports and add-to-collection routes — is `isError` naming the wait, nothing added. The cores' errors as `isError`: `"deck not found"`, "preconstructed deck not found", the `422`s (nothing to add; a deck over the importer's row cap) |
+| `get_deck_analysis` | read-only | `deck_id`, `kind: "stats" \| "mana" \| "roles" \| "bracket" \| "tokens" \| "combos" \| "pricing" \| "suggestions" \| "goldfish"`; `stats` only: `card?` (an exact card name, ≤ 200; default the library's most-copied card), `cards_seen?` (1–30, default 7, also clamped to the library); `goldfish` only: `seed?` (0–4294967295; omitted = random), `mulligans?` (0–6, default 0). A kind-specific input with another kind is `isError` ("`seed` and `mulligans` apply only to kind \"goldfish\", not \"mana\"") | `{ deck_id, kind, <kind>: … }` — the REST read's core (`owned_deck_<kind>`, the deck page's `/api/decks/{game}/{deck_id}/<kind>`), compactly projected (below). Charges the per-user **Analytics** class first (after the argument checks, before `load_deck`): over 30 a minute — shared with the REST analysis reads — is `isError` "rate limited: deck analysis is limited to 30 calls a minute, shared with the deck analysis in the TCGLense app, so nothing was computed; wait N seconds before calling get_deck_analysis again (other tools are unaffected)" (`tools/rate.rs`, the figure read off the class's quota); a charged call that then fails (an unknown deck) has spent its unit, as on REST. A core's own error (e.g. the goldfish's oversized-library `422`) is `isError` with its message |
+| `add_deck_to_collection` | not read-only, not destructive, not idempotent | exactly one of `deck_id` (one of the caller's decks) or `precon` (a precon slug, 1–200) — both or neither = `isError` "give exactly one of deck_id … or precon …" | `{ source: { kind: "deck", deck_id, name, card_count, url } \| { kind: "precon", slug, name, url }, added_to_collection: { distinct_cards, regular_copies, foil_copies, total_copies, skipped_cards } }` — every card of the deck proper plus its sideboard (maybeboards skipped; `decks::add_deck_cards_to_collection` after `load_deck`) or of every board of the precon (`precons::add_precon_cards_to_collection`) merged into the **card collection** through `collection_import::merge_holdings`: **additive and not idempotent** (a second call adds everything again); the wish list and the deck are untouched; `skipped_cards` = distinct cards no longer in the catalog. Charges the per-user **Import** class first (after the argument checks, before any DB read): over 10 a minute — shared with the REST imports and add-to-collection routes — is `isError` in the same shape as `get_deck_analysis`' ("rate limited: adding a deck to the collection is limited to 10 calls a minute, shared with imports in the TCGLense app, so nothing was added; wait N seconds …"). The cores' errors as `isError`: `"deck not found"`, "preconstructed deck not found", the `422`s (nothing to add; a deck over the importer's row cap) |
 | `get_product_holdings` | read-only | `product_ids: string[]` (1–100, each ≤ 200; sealed product `id`s from `search_products` / `get_product`) | `{ holdings: [{ product_id, collection: { quantity, foil_quantity }, wishlist: { quantity, foil_quantity } }], note }` — deduplicated, in input order; unheld or unknown ids read as zeros (`collection::owned_product_counts` / `wishlist::wanted_product_counts`, the `POST …/products/owned` / `…/products/counts` reads) |
 | `list_product_holdings` | read-only | `list?: "collection" \| "wishlist"` (default collection), `query?` (≤ 200; every word in the product's name), `set?` (set code, ≤ 20), `limit?: 1–25` (default 10), `page?: 1–10000` (default 1) | `{ list, products: [{ product: ProductSummary, quantity, foil_quantity }], page, total, has_more, summary: { unique_products, total_products, total_value_usd }, note }` — one page of the list's sealed products, most recently changed first (`owned_products_page` / `wanted_products_page`; `query` is the in-process-only `ProductHoldingListParams.name`), `total` = matches in all; `summary` is the whole list's, unfiltered (`owned_product_summary` / `wanted_product_summary`) — `total_products` = sealed copies, not cards; `total_value_usd` a decimal string or `null` |
 | `add_products` | not read-only, not destructive, not idempotent | `list?: "collection" \| "wishlist"` (default collection), `items: [{ product_id (1–200), quantity?: 1–100 (default 1), foil?: bool }]` (1–50) | `{ list, items: [{ product_id, product: ProductSummary \| null, quantity, foil_quantity, changed, error? }], note }` — the **resulting** sealed-copy counts on the list; `changed` = whether the list was written. Per item through `adjust_product_holding` (signed deltas, never a total); an unknown `product_id` is that item's `error` ("unknown product_id 'X'; use an id returned by search_products"; `product` and counts `null`) and the others still apply; a result over the per-row maximum is that item's `error`, nothing written for it |
@@ -843,6 +882,53 @@ cards become `CardLine`s, and every capped list keeps its exact count beside it 
   same hand.
 
 Legality is not a kind: it is `get_deck`'s `legality`.
+
+**Life counter.** Seven more tools (three read, four write), for forty-three in all (nineteen read, twenty-four write), listed last in this fixed order: `list_life_games`,
+`get_life_game`, `get_deck_records`, `start_life_game`, `change_life`, `undo_life_change`,
+`finish_life_game`. `start_life_game` and `finish_life_game` require explicit confirmation
+(`tools::life::START_CONFIRMATION` / `FINISH_CONFIRMATION`); `change_life` and
+`undo_life_change` are the one carve-out — their descriptions carry `tools::life::STATED_CHANGE`
+(call only for a change the user explicitly stated) and never claim confirmation.
+
+| Tool | Annotations | Input | Output |
+|------|-------------|-------|--------|
+| `list_life_games` | read-only | `status?: "active" \| "finished"` (default both), `limit?: 1–20` (default 10) | `{ games: LifeGame[] }`, newest started first (`list_sessions_for`); players carry no `counters` here |
+| `get_life_game` | read-only | `game_id` | `LifeGameDetail` (`get_session_for`) |
+| `get_deck_records` | read-only | `deck_id?` | `{ records: [{ deck_id, deck_name, games, wins, losses, draws, win_rate, last_played_at }], truncated }` — the REST `LifeDeckRecord` rows (`deck_records_for`: finished games only, most-played first), at most 50 |
+| `start_life_game` | not read-only, not destructive, not idempotent | `name?` (≤ 200), `format?` (≤ 50), `starting_life?: 1–9999`, `counters?: ("commander_damage" \| "poison" \| "energy" \| "experience")[]`, `players: [{ name?, deck_id?, commander_card_id?, starting_life? }]` (≤ 12; empty only with `from_game_id`), `from_game_id?` (rematch = REST `from_session_id`) | `LifeGameDetail` of the new game (`create_session_for`; layout/rotation are never inputs — a new game, or a rematch given a new seat list, gets the default layout for its player count; a rematch that copies the seats keeps the earlier game's layout and rotations). At most one of `deck_id` / `commander_card_id` per player (else refused before anything is read). A seat's deck is a `deck_id` from `list_decks` — the one way to name a deck; a foreign or unknown one is not found |
+| `change_life` | not read-only, not destructive, not idempotent | `game_id`, `changes: [{ player_id, delta?: −1000…1000, set_to?, counter?: "life" \| "poison" \| "energy" \| "experience" \| "commander_damage" (default life), source_player_id? }]` (1–20) | `{ game_id, changes: [{ player_id, player_name, counter, source_player_id?, source_player_name?, value, event_id, error? }] }` — `value` is the counter's resulting value, `event_id` the change to undo; on a failed item both `null` and `error` set. Exactly one of `delta` / `set_to` (`set_to` within the counter's range: life −9999…9999, others 0…999), `source_player_id` required for and only for `commander_damage` and never the player itself — all validated before anything is written (one bad item refuses the call, `change N: …`). Then the game's ownership (foreign/unknown = not found) and active status (finished = conflict) are checked once for the whole call, and each item goes through `adjust_life_for` as its own event: an unknown player or untracked counter fails on its item and the others still apply. A commander-damage change never moves life |
+| `undo_life_change` | not read-only, destructive, not idempotent | `game_id`, `event_id` | `LifeGameDetail` after the undo (`undo_life_event_for`: any change, the seat re-folded); a finished game is `isError` |
+| `finish_life_game` | not read-only, not destructive, not idempotent | `game_id`, exactly one of `winner_player_id` or `draw: true` | `LifeGameDetail` of the finished game (`finish_session_for`: the winner `win`, everyone else `loss`, or `draw` for all); already finished is `isError` |
+
+`LifeGame` (the life tools' game shape — the REST `LifeSession` minus `game`, `layout`, seat
+`position`/`rotation`/`starting_life` and the `created_at`/`updated_at` stamps, plus an absolute
+`url`):
+
+```json
+{ "id": 12, "name": null, "format": "commander", "status": "active", "starting_life": 40,
+  "counters": ["commander_damage"], "started_at": "…", "finished_at": null,
+  "url": "{PUBLIC_SITE_URL}/tools/mtg/life/12",
+  "players": [{ "id": 31, "name": "Me", "life": 35, "deck_id": 4, "deck_name": "Atraxa Superfriends",
+                "result": "none", "counters": {} },
+              { "id": 32, "name": "Sam", "life": 40, "commander_card_id": "…", "commander_name": "…",
+                "result": "none",
+                "counters": { "commander_damage": [{ "from_player_id": 31, "from_player_name": "Me", "value": 5 }] } }] }
+```
+
+`deck_id`/`deck_name`/`commander_card_id`/`commander_name` are omitted when absent.
+`counters` (only on a single game, never in `list_life_games`) has `poison` / `energy` /
+`experience` when the game tracks that counter or the player has a recorded value for it
+(`0` when tracked and untouched), and `commander_damage` (omitted when empty) per source
+player — `from_player_name` is `null` for a seat that has left. `LifeGameDetail` is `LifeGame`
+plus `history` — the newest **30** changes, oldest of them first, each `{ event_id, player_id,
+player_name, counter, delta, value_after, kind: "adjust" | "set", source_player_id?,
+source_player_name?, at }` — and `history_truncated` (older changes exist).
+
+The life tools ride the life counter's cores, so their errors are those of the
+[REST routes](#tools-api-contract--life-counter) (a foreign or unknown game, seat, event, deck
+or card is not found; a finished game is a conflict; a value out of range is a validation
+error), reported as `isError: true` with the core's message. The read-only refusal, the General
+rate-limit bucket and `openWorldHint: false` apply to them as to the tools above.
 
 ## Card catalog API contract
 

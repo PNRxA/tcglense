@@ -47,6 +47,7 @@ mod mcp_deck_printings;
 mod mcp_deck_sections;
 mod mcp_deck_to_collection;
 mod mcp_decks;
+mod mcp_life;
 mod mcp_products;
 mod mirror;
 mod oauth;

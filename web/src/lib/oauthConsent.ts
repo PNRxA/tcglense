@@ -87,17 +87,30 @@ export type OAuthAccessDescriptions = {
  * informed consent, so it must cover everything the grant can do** (docs/invariants.md §
  * OAuth authorization server):
  *
- * - `mcp`: the MCP server's tools. Read: the public catalog (cards and printings, art
- *   tags, the keyword glossary, the release calendar), preconstructed decklists and sealed
- *   products; the user's card and sealed-product holdings (counts, and each list's sealed
- *   products with their value summary); the user's decks (with legality), deck folders and
- *   deck analysis (stats, mana base, roles, bracket, tokens, combos, pricing, suggestions —
- *   which read the collection — and a goldfish simulation). Write: card and sealed-product
- *   counts in the collection or wish list (deltas); adding every card of one of the user's
- *   decks or of a published precon to the collection; creating (incl. from a precon),
- *   editing and deleting decks, their cards (incl. a printing swap) and their sections;
- *   creating, renaming and deleting deck folders and moving decks between them. Nothing
- *   else — no publishing, imports, exports or account settings.
+ * - `mcp`: the MCP server's forty-three tools. Read: `search_cards` / `list_printings` /
+ *   `search_art_tags` / `search_keywords` / `list_releases` (the public catalog, incl. art
+ *   tags, the keyword glossary and the release calendar), `search_precons` / `get_precon`
+ *   (preconstructed decklists), `search_products` / `get_product` (sealed products),
+ *   `get_holdings` / `get_product_holdings` / `list_product_holdings` (card and
+ *   sealed-product counts in the collection and wish list, and each list's sealed products
+ *   with their value summary), `list_decks` / `get_deck` (the user's decks, with legality),
+ *   `list_deck_folders`, `get_deck_analysis` (stats, mana base, roles, bracket, tokens,
+ *   combos, pricing, suggestions — which read the collection — and a goldfish simulation),
+ *   `list_life_games` / `get_life_game` (life-counter games with their seats, life totals,
+ *   counters, history, results and linked deck / commander names) and `get_deck_records`
+ *   (each deck's win/loss record). Write: `add_cards` / `remove_cards` / `add_products` /
+ *   `remove_products` (card and sealed-product counts in the collection or wish list, as
+ *   deltas), `add_deck_to_collection` (every card of one of the user's decks or of a
+ *   published precon into the collection), `create_deck` (incl. from a precon) /
+ *   `update_deck` / `delete_deck` / `add_deck_cards` / `remove_deck_cards` /
+ *   `move_deck_cards` / `change_deck_card_printings` (the user's decks and their cards, incl.
+ *   a printing swap), `create_deck_section` / `update_deck_section` / `delete_deck_section` /
+ *   `reorder_deck_sections` (their sections), `create_deck_folder` / `rename_deck_folder` /
+ *   `delete_deck_folder` / `move_deck_to_folder` (deck folders and moving decks between
+ *   them), and `start_life_game` (may link a seat to one of the user's decks by its
+ *   `deck_id` from `list_decks`) / `change_life` / `undo_life_change` / `finish_life_game`
+ *   (the result feeds the per-deck record). Nothing else — no publishing, imports, exports,
+ *   account settings or deleting life-counter games.
  * - `api`: an API-audience token has API-key semantics wholesale — every `AuthUser` route
  *   (read) and, with write, every `WritableUser` route in `api/src/router.rs`. The lists
  *   below group those routes: account (`/api/auth/me` returns the email; username,
@@ -111,17 +124,17 @@ export const OAUTH_ACCESS_DESCRIPTIONS = {
   mcp: {
     read: {
       lead:
-        'View your collection and wish list (cards and sealed products) and your decks, ' +
-        'deck folders and deck analysis, and search the card catalog, preconstructed ' +
-        'decks and sealed products.',
+        'View your collection and wish list (cards and sealed products), your decks, deck ' +
+        'folders, deck analysis, life-counter games and deck win/loss records, and search ' +
+        'the card catalog, preconstructed decks and sealed products.',
       items: [],
     },
     write: {
       lead:
         'Add and remove cards and sealed products in your collection and wish list, add ' +
         'every card of one of your decks or a preconstructed deck to your collection, ' +
-        'create, edit and delete your decks and deck folders, and move decks between ' +
-        'folders.',
+        'create, edit and delete your decks and deck folders, move decks between folders, ' +
+        'and start, update and finish life-counter games.',
       items: [],
     },
   },

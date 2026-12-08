@@ -81,11 +81,25 @@ pub async fn create_session(
     Path(game): Path<String>,
     JsonBody(payload): JsonBody<CreateLifeSessionRequest>,
 ) -> Result<Json<LifeSessionDetail>, AppError> {
-    require_game(&game)?;
+    Ok(Json(
+        create_session_for(&state, user.id, &game, payload).await?,
+    ))
+}
+
+/// The core behind [`create_session`] (and the MCP `start_life_game` tool): open a new game for
+/// the user — from `payload.players`, or as a rematch of `payload.from_session_id` — and return
+/// it in full.
+pub(crate) async fn create_session_for(
+    state: &AppState,
+    user_id: i32,
+    game: &str,
+    payload: CreateLifeSessionRequest,
+) -> Result<LifeSessionDetail, AppError> {
+    require_game(game)?;
 
     // A rematch copies the table it names; anything the request states explicitly still wins.
     let source = match payload.from_session_id {
-        Some(id) => Some(load_session(&state, user.id, &game, id).await?),
+        Some(id) => Some(load_session(state, user_id, game, id).await?),
         None => None,
     };
     // "Explicit wins" has to reach the *seats*, not just the session header: a copied seat that
@@ -116,7 +130,7 @@ pub async fn create_session(
                 // the old game un-rematchable — deleting a deck is documented as costing you its
                 // record, not your history. `deck_names_for` is already ownership-scoped, so it
                 // answers exactly "which of these still resolve for this caller".
-                let refs = SeatRefs::resolve(&state.db, user.id, &game, &seats).await?;
+                let refs = SeatRefs::resolve(&state.db, user_id, game, &seats).await?;
                 seats
                     .into_iter()
                     .map(|seat| LifeSeatInput {
@@ -171,8 +185,8 @@ pub async fn create_session(
     };
 
     let count = LifeSession::find()
-        .filter(life_session::Column::UserId.eq(user.id))
-        .filter(life_session::Column::Game.eq(&game))
+        .filter(life_session::Column::UserId.eq(user_id))
+        .filter(life_session::Column::Game.eq(game))
         .count(&state.db)
         .await?;
     if count >= MAX_SESSIONS_PER_GAME {
@@ -188,7 +202,7 @@ pub async fn create_session(
     };
     let mut seats = Vec::with_capacity(inputs.len());
     for (index, input) in inputs.into_iter().enumerate() {
-        seats.push(resolve_seat(&state, user.id, &game, input, index, &defaults).await?);
+        seats.push(resolve_seat(state, user_id, game, input, index, &defaults).await?);
     }
 
     // The session and its seats are one unit — a game with no seats would be unusable and
@@ -196,8 +210,8 @@ pub async fn create_session(
     let now = Utc::now();
     let txn = state.db.begin().await?;
     let session = life_session::ActiveModel {
-        user_id: Set(user.id),
-        game: Set(game.clone()),
+        user_id: Set(user_id),
+        game: Set(game.to_string()),
         name: Set(name),
         format: Set(format),
         starting_life: Set(starting_life),
@@ -235,7 +249,7 @@ pub async fn create_session(
     LifeSessionPlayer::insert_many(rows).exec(&txn).await?;
     txn.commit().await?;
 
-    Ok(Json(session_detail(&state, user.id, &session).await?))
+    session_detail(state, user_id, &session).await
 }
 
 /// Validate one requested seat, defaulting its name, starting life and rotation.
@@ -368,12 +382,27 @@ pub async fn finish_session(
     Path((game, session_id)): Path<(String, i32)>,
     JsonBody(payload): JsonBody<FinishLifeSessionRequest>,
 ) -> Result<Json<LifeSessionDetail>, AppError> {
-    require_game(&game)?;
-    let session = load_session(&state, user.id, &game, session_id).await?;
+    Ok(Json(
+        finish_session_for(&state, user.id, &game, session_id, payload.winner_player_id).await?,
+    ))
+}
+
+/// The core behind [`finish_session`] (and the MCP `finish_life_game` tool): record the result
+/// of one of the user's active games — `winner_player_id` wins and every other seat loses, or
+/// `None` records a draw for the table. Already finished is a `409`.
+pub(crate) async fn finish_session_for(
+    state: &AppState,
+    user_id: i32,
+    game: &str,
+    session_id: i32,
+    winner_player_id: Option<i32>,
+) -> Result<LifeSessionDetail, AppError> {
+    require_game(game)?;
+    let session = load_session(state, user_id, game, session_id).await?;
     require_active(&session)?;
 
     let seats = seats_of(&state.db, session.id).await?;
-    if let Some(winner) = payload.winner_player_id
+    if let Some(winner) = winner_player_id
         && !seats.iter().any(|seat| seat.id == winner)
     {
         return Err(AppError::NotFound("player not found".to_string()));
@@ -382,7 +411,7 @@ pub async fn finish_session(
     let now = Utc::now();
     let txn = state.db.begin().await?;
     for seat in seats {
-        let result = match payload.winner_player_id {
+        let result = match winner_player_id {
             Some(winner) if seat.id == winner => RESULT_WIN,
             Some(_) => RESULT_LOSS,
             None => RESULT_DRAW,
@@ -399,7 +428,7 @@ pub async fn finish_session(
     let session = active.update(&txn).await?;
     txn.commit().await?;
 
-    Ok(Json(session_detail(&state, user.id, &session).await?))
+    session_detail(state, user_id, &session).await
 }
 
 /// Delete a tracked game

@@ -93,10 +93,10 @@ manage API keys or other session-only settings. A token issued for a different r
 is rejected. Discover the authorization server at \
 `{origin}/.well-known/oauth-authorization-server`.\n\n\
 **MCP.** When the instance enables its remote MCP server, AI assistants can search the \
-catalog (cards, preconstructed decks and sealed products) and, with the user's confirmation, \
-add or remove collection and wish-list cards and create, edit and delete decks \
-through the Model Context Protocol endpoint `{origin}/api/mcp` (Streamable HTTP, \
-stateless). It is not a REST endpoint and is not described here; it accepts an API key or \
+catalog (cards, preconstructed decks and sealed products), track games on the life counter \
+and, with the user's confirmation, add or remove collection and wish-list cards and sealed \
+products and create, edit and delete decks and deck folders, through the Model Context \
+Protocol endpoint `{origin}/api/mcp` (Streamable HTTP, stateless). It is not a REST endpoint and is not described here; it accepts an API key or \
 an OAuth access token issued for the resource `{origin}/api/mcp`.",
         license(name = "See repository")
     ),

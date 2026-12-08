@@ -203,14 +203,16 @@ for two protected resources: the MCP endpoint and the REST API.
 
 `MCP_ENABLED` turns on `/api/mcp`, a remote Model Context Protocol endpoint, so a user can
 tell an assistant "add these cards to my collection" — or "start a deck from this precon and
-swap in these cards" — and have it search, confirm with them, and write.
+swap in these cards" — and have it search, confirm with them, and write, or keep a game's
+life totals by voice through the life counter.
 
 - **In-process in the API binary, not a separate service.** Every tool is a thin wrapper
   over a core the REST handlers already use (the search card leg, the all-cards listing's
-  query builder, `/prints`, the art-tag lookup, the batch counts, the atomic `adjust`, and the
-  precon, sealed-product and deck handlers' bodies split out as `pub(crate)` cores — a pure
-  move, so REST and the tool cannot drift; only `adjust_deck_cards`, `adjust_product_holding`
-  and `precons_shipped_in` are new cores with no REST route over them yet). A separate MCP service would either call the REST API over
+  query builder, `/prints`, the art-tag lookup, the batch counts, the atomic `adjust`, the
+  life counter's `*_for` cores, and the precon, sealed-product and deck handlers' bodies split
+  out as `pub(crate)` cores — a pure move, so REST and the tool cannot drift; only
+  `adjust_deck_cards`, `adjust_product_holding` and `precons_shipped_in` are new cores with no
+  REST route over them yet). A separate MCP service would either call the REST API over
   HTTP (a second hop, a second auth translation, and a service that drifts from the API) or
   duplicate the query logic. In-process, a tool gets the exact REST semantics for free, the
   endpoint shares the API's auth seams, rate limiters, DB pool and deploy, and self-hosters
@@ -259,6 +261,8 @@ swap in these cards" — and have it search, confirm with them, and write.
   assistant that means "add two" cannot accidentally overwrite a count it never read, two
   concurrent calls cannot lose an update, and removal saturates at zero so "remove one" is a
   safe undo. The tool returns the resulting counts for the assistant to report.
+  `change_life` deliberately also accepts an absolute `set_to` — "I'm at 34" is how players
+  state a total — and each change, relative or absolute, is still one undoable event.
 - **"Newest printing" is the importers' rule, edge cases included.** A bare name resolves
   through `resolve_newest_printing_by_name`, the seam the collection and deck importers
   share, which excludes only foil-★ objects. So during a preview season the newest printing
@@ -409,7 +413,7 @@ swap in these cards" — and have it search, confirm with them, and write.
 - **The stricter classes are charged in the tool, not by classifying `/api/mcp`.** On REST
   the per-user class is picked from the path (`UserRoute::from_path`): the analysis reads
   are Analytics (30/min) and an add-to-collection is Import (10/min), because each does far
-  more work than a page read. `/api/mcp` is one path for thirty-six tools, so classifying it
+  more work than a page read. `/api/mcp` is one path for forty-three tools, so classifying it
   would put every search under the analysis or import quota, and peeking into the JSON-RPC
   body from the limiter would couple the middleware to the protocol. Instead the two tools
   that do that work charge the class themselves through `ratelimit::charge_user_class`,
@@ -467,7 +471,7 @@ swap in these cards" — and have it search, confirm with them, and write.
   seeing the new consent wording; that text (`lib/oauthConsent.ts`) changes for new grants
   only. Accepted deliberately: the powers are the same kind the grant already had (the
   user's own library, every change behind the assistant's explicit-confirmation
-  instructions), per-tool scopes would fragment the consent page and the read/write model
+  instructions — the life-change carve-out below aside), per-tool scopes would fragment the consent page and the read/write model
   every client understands, and a user can revoke a grant from the profile at any time.
   If a future tool reaches beyond the user's own library (publishing, account settings),
   that is the point to add a scope and force re-consent.
@@ -477,6 +481,37 @@ swap in these cards" — and have it search, confirm with them, and write.
   the deck's needed-cards list; and the collection analytics reads (value history, movers,
   breakdown). Each can be a later tool over its existing core; leaving them out keeps the
   tool list and the consent wording to what users actually ask an assistant for.
+- **The life counter is exposed, but life changes skip the per-call confirmation.** A user
+  at the table says "I'm at 34" or "Sam took 5 commander damage from me" a dozen times a
+  game; an assistant that answered each with "shall I record that? (yes/no)" would make the
+  feature unusable mid-game. So `change_life` and `undo_life_change` are the one carve-out
+  from "confirm every change": the user's own statement *is* the instruction. It is safe
+  because each change is one recorded event that `undo_life_change` (or the SPA) can take
+  back, nothing outside the game moves (no cards, no other game), and the assistant may only
+  act on a change the user explicitly stated — never one it inferred or guessed, asking when
+  the player, counter or amount is ambiguous, and reporting the resulting totals so a mishear
+  is caught at once. `start_life_game` and `finish_life_game` keep explicit confirmation:
+  starting seats decks and commanders the user should see before play, and finishing is
+  irreversible — a finished game is immutable and feeds every seated deck's win/loss record,
+  so a wrong winner can only be fixed by deleting the game in the SPA. Card writes keep it
+  too: a wrong printing or count is quiet, lasting damage to the collection's value.
+- **Existing grants pick up the life tools without re-consent; no new scope.** The repo
+  owner's call: tracked games are low-stakes records the user dictates; a `read write`
+  REST/API-audience grant already covers the whole life counter; and a separate `life` scope
+  would mean a second consent step and a scope vocabulary for every future tool family. So an
+  MCP grant's `read` / `read write` decides as it always did — a read-only connection can list
+  and read games and is refused every write — and the consent page's MCP wording
+  (`web/src/lib/oauthConsent.ts`) is updated going forward to name the life counter.
+- **A seat's deck is a `deck_id` from `list_decks`** — the one way an assistant names a deck.
+- **Deliberately not exposed for the life counter:** deleting a game (irreversible, and it rewrites deck
+  records), adding/removing/reordering/editing seats, layout and rotation (pure SPA
+  presentation for a device on a table), and editing a game's header (name, format, tracked
+  counters). Those are rare, deliberate edits made in the SPA; an assistant mid-game needs to
+  start, read, change, undo and finish. `start_life_game` never takes a layout or rotation:
+  a new game, or a rematch given a new seat list, gets the default layout for its player count
+  (the tool states it explicitly for such a rematch, since the core would otherwise inherit the
+  source's — a 4-seat `pinwheel` on two players is a table the SPA never offers); a rematch that
+  copies the seats keeps the earlier game's layout and rotations.
 - **No CORS, so no browser-based clients.** Beyond the app-wide Vite dev-origin allowance
   (`router::cors_layer` admits only `http://localhost:5173`, on every route), nothing sends
   `Access-Control-Allow-Origin`, so a page on any real origin can't call the MCP or OAuth

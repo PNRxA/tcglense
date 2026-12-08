@@ -52,6 +52,10 @@ pub(super) const WRITE_TOOLS: &[&str] = &[
     "delete_deck_folder",
     "move_deck_to_folder",
     "add_deck_to_collection",
+    "start_life_game",
+    "change_life",
+    "undo_life_change",
+    "finish_life_game",
 ];
 
 // ---------- helpers ----------
@@ -479,6 +483,13 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
             "delete_deck_folder",
             "move_deck_to_folder",
             "add_deck_to_collection",
+            "list_life_games",
+            "get_life_game",
+            "get_deck_records",
+            "start_life_game",
+            "change_life",
+            "undo_life_change",
+            "finish_life_game",
         ]
     );
     for tool in tools {
@@ -510,14 +521,19 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
                         | "delete_deck_section"
                         | "rename_deck_folder"
                         | "delete_deck_folder"
+                        | "undo_life_change"
                 ),
                 "{name}"
             );
-            assert!(
-                tool["description"]
-                    .as_str()
-                    .unwrap()
-                    .contains("explicit confirmation"),
+            // The two life-change tools are the confirmation carve-out: the user's stated
+            // change is the instruction. Every other write requires explicit confirmation.
+            let confirms = tool["description"]
+                .as_str()
+                .unwrap()
+                .contains("explicit confirmation");
+            assert_eq!(
+                confirms,
+                !matches!(name, "change_life" | "undo_life_change"),
                 "{name}"
             );
         }
@@ -1388,11 +1404,15 @@ async fn read_only_credentials_can_read_but_never_write() {
                 json!({ "deck_id": deck_id, "kind": "tokens" }),
             ),
             ("list_deck_folders", json!({})),
+            ("list_life_games", json!({})),
+            ("get_deck_records", json!({})),
         ];
         // Between them (and the three `search_*` calls above), the reads and the write
         // refusals below cover every listed tool.
         let mut covered: Vec<&str> = reads.iter().map(|(tool, _)| *tool).collect();
-        covered.extend(["search_cards", "search_art_tags"]);
+        // `get_life_game` needs a game, so its read-only call is in `mcp_life`'s own suite
+        // (`read_only_credentials_can_read_games_but_every_life_write_is_refused`).
+        covered.extend(["search_cards", "search_art_tags", "get_life_game"]);
         covered.extend(WRITE_TOOLS);
         for name in crate::mcp::server::tool_list()
             .iter()

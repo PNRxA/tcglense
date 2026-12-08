@@ -68,7 +68,19 @@ pub async fn deck_records(
     Path(game): Path<String>,
     Query(params): Query<DeckRecordParams>,
 ) -> Result<Json<DataBody<Vec<LifeDeckRecord>>>, AppError> {
-    require_game(&game)?;
+    let data = deck_records_for(&state, user.id, &game, params.deck_id).await?;
+    Ok(Json(DataBody { data }))
+}
+
+/// The core behind [`deck_records`] (and the MCP `get_deck_records` tool): the user's per-deck
+/// record for `game`, most-played first, optionally narrowed to one `deck_id`.
+pub(crate) async fn deck_records_for(
+    state: &AppState,
+    user_id: i32,
+    game: &str,
+    deck_id: Option<i32>,
+) -> Result<Vec<LifeDeckRecord>, AppError> {
+    require_game(game)?;
 
     // Grouped by (deck, outcome) so the counts come back as plain `COUNT(*)`/`MAX(...)`
     // aggregates — no conditional sums, so the query stays inside the SeaORM API and reads the
@@ -88,15 +100,15 @@ pub async fn deck_records(
             JoinType::InnerJoin,
             life_session_player::Relation::Deck.def(),
         )
-        .filter(life_session::Column::UserId.eq(user.id))
-        .filter(life_session::Column::Game.eq(&game))
+        .filter(life_session::Column::UserId.eq(user_id))
+        .filter(life_session::Column::Game.eq(game))
         .filter(life_session::Column::Status.eq(STATUS_FINISHED))
         .filter(life_session_player::Column::Result.ne(RESULT_NONE))
         // The join alone doesn't prove the deck is the caller's: `deck_id` is unconstrained, so
         // scope it to their decks for this game explicitly.
-        .filter(deck::Column::UserId.eq(user.id))
-        .filter(deck::Column::Game.eq(&game));
-    if let Some(deck_id) = params.deck_id {
+        .filter(deck::Column::UserId.eq(user_id))
+        .filter(deck::Column::Game.eq(game));
+    if let Some(deck_id) = deck_id {
         query = query.filter(deck::Column::Id.eq(deck_id));
     }
     let rows: Vec<RecordRow> = query
@@ -148,5 +160,5 @@ pub async fn deck_records(
             .then_with(|| a.deck_id.cmp(&b.deck_id))
     });
 
-    Ok(Json(DataBody { data }))
+    Ok(data)
 }
