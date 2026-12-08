@@ -28,6 +28,7 @@ use super::tools::{
     printings, product_adjust, product_holdings, products, releases, search,
 };
 use super::tools::{card_detail, product_analysis, sets};
+use super::tools::{holdings_analysis, holdings_list};
 
 /// Shown to the assistant at connect (`initialize` / `server/discover`). It orients and
 /// states the rules; each tool's own description carries its detail. The closing sentence
@@ -69,7 +70,12 @@ text, legality, prices) and, with `include`, its rulings, price history, combos,
 products, precons and art tags. list_sets and get_set browse sets; a set's cards come from \
 search_cards with set:<code>. get_product_analysis reads a sealed product's price history, \
 its expected value (an average over many openings, not what a copy holds), one simulated \
-opening, or the products that contain it. Before every call that changes anything \
+opening, or the products that contain it. list_holdings pages through the cards on \
+the collection or wish list (held-copy filters such as finish are arguments, never query \
+terms) and get_holdings_analysis reads one summary or analytics `kind` per call (summary, \
+sets, breakdown; value_history, value_change and movers for the collection only — a mover's \
+change is one copy's price); with a handle both read another user's public list. \
+Before every call that changes anything \
 (add_cards, remove_cards, add_products, remove_products, create_deck, update_deck, \
 delete_deck, add_deck_cards, remove_deck_cards, move_deck_cards, \
 change_deck_card_printings, create_deck_section, update_deck_section, delete_deck_section, \
@@ -140,6 +146,8 @@ pub fn tool_list() -> Vec<Tool> {
         holdings::tool(),
         adjust::add_tool(),
         adjust::remove_tool(),
+        holdings_list::tool(),
+        holdings_analysis::tool(),
         // The user's sealed products.
         product_holdings::get_tool(),
         product_holdings::list_tool(),
@@ -286,6 +294,10 @@ impl TcgLenseMcp {
             adjust::ADD_NAME => finish(adjust::run(&ctx, parse(arguments)?, Direction::Add).await),
             adjust::REMOVE_NAME => {
                 finish(adjust::run(&ctx, parse(arguments)?, Direction::Remove).await)
+            }
+            holdings_list::NAME => finish(holdings_list::run(&ctx, parse(arguments)?).await),
+            holdings_analysis::NAME => {
+                finish(holdings_analysis::run(&ctx, parse(arguments)?).await)
             }
             // The user's sealed products.
             product_holdings::GET_NAME => {
@@ -450,6 +462,8 @@ mod tests {
                 "get_holdings",
                 "add_cards",
                 "remove_cards",
+                "list_holdings",
+                "get_holdings_analysis",
                 "get_product_holdings",
                 "list_product_holdings",
                 "add_products",

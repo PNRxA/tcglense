@@ -458,6 +458,8 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
             "get_holdings",
             "add_cards",
             "remove_cards",
+            "list_holdings",
+            "get_holdings_analysis",
             "get_product_holdings",
             "list_product_holdings",
             "add_products",
@@ -1401,6 +1403,8 @@ async fn read_only_credentials_can_read_but_never_write() {
             ("list_decks", json!({})),
             ("get_deck", json!({ "deck_id": deck_id })),
             ("get_holdings", json!({ "card_ids": [WHITE_SENTINEL] })),
+            ("list_holdings", json!({})),
+            ("get_holdings_analysis", json!({ "kind": "summary" })),
             ("get_product_holdings", json!({ "product_ids": ["900001"] })),
             ("list_product_holdings", json!({})),
             (

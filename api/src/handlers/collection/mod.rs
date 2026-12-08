@@ -71,6 +71,14 @@ pub(crate) use products::{
 pub(crate) use read::{owned_counts_map, owned_list_page, summary};
 pub(crate) use sets::{owned_drop_page, owned_sets, owned_subtype_page};
 
+// The analytics reads' extractor-free cores (each answers the cached JSON body the route
+// serves), reused by the MCP `get_holdings_analysis` tool so it rides the same analytics
+// cache rather than recomputing.
+pub(crate) use breakdown::breakdown_body;
+pub(crate) use price_movements::{MoversParams, movers_body};
+pub(crate) use value_change::{ValueChangeParams, value_change_body};
+pub(crate) use value_history::value_history_body;
+
 // The `#[utoipa::path]`-generated route metadata structs, re-exported so
 // `crate::openapi::ApiDoc` can name them at `crate::handlers::collection::__path_<fn>`
 // (see the note in `crate::handlers::catalog`).
