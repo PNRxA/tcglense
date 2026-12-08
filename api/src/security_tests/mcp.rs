@@ -31,7 +31,7 @@ const RELIC_DMU: &str = "dummy-dmu-0013";
 const RELIC_ART: &str = "dummy-illustration-relic-0001";
 
 /// Every write tool — the list `server.rs`'s `is_write_tool` admits.
-pub(super) const WRITE_TOOLS: [&str; 8] = [
+pub(super) const WRITE_TOOLS: &[&str] = &[
     "add_cards",
     "remove_cards",
     "create_deck",
@@ -40,6 +40,10 @@ pub(super) const WRITE_TOOLS: [&str; 8] = [
     "add_deck_cards",
     "remove_deck_cards",
     "move_deck_cards",
+    "create_deck_folder",
+    "rename_deck_folder",
+    "delete_deck_folder",
+    "move_deck_to_folder",
 ];
 
 // ---------- helpers ----------
@@ -420,7 +424,7 @@ async fn the_legacy_handshake_is_served_statelessly_as_json() {
 }
 
 #[tokio::test]
-async fn tools_list_names_exactly_the_twenty_tools_with_schemas_and_annotations() {
+async fn tools_list_names_every_tool_with_schemas_and_annotations() {
     let app = mcp_app().await;
     let (_, key) = user_with_key(&app, "mcp-list@example.com", "read").await;
     let (status, headers, body) = send(&app, legacy(&key, "tools/list", json!({}))).await;
@@ -451,6 +455,11 @@ async fn tools_list_names_exactly_the_twenty_tools_with_schemas_and_annotations(
             "add_deck_cards",
             "remove_deck_cards",
             "move_deck_cards",
+            "list_deck_folders",
+            "create_deck_folder",
+            "rename_deck_folder",
+            "delete_deck_folder",
+            "move_deck_to_folder",
         ]
     );
     for tool in tools {
@@ -472,7 +481,12 @@ async fn tools_list_names_exactly_the_twenty_tools_with_schemas_and_annotations(
                 annotations["destructiveHint"],
                 matches!(
                     name,
-                    "remove_cards" | "remove_deck_cards" | "delete_deck" | "update_deck"
+                    "remove_cards"
+                        | "remove_deck_cards"
+                        | "delete_deck"
+                        | "update_deck"
+                        | "rename_deck_folder"
+                        | "delete_deck_folder"
                 ),
                 "{name}"
             );
@@ -562,7 +576,10 @@ async fn the_2026_07_28_era_discovers_lists_and_calls_statelessly() {
     let (status, _, body) = send(&app, modern(&key, "tools/list", json!({}), None)).await;
     assert_eq!(status, StatusCode::OK, "{body:?}");
     assert_eq!(body["result"]["resultType"], "complete");
-    assert_eq!(body["result"]["tools"].as_array().unwrap().len(), 20);
+    assert_eq!(
+        body["result"]["tools"].as_array().unwrap().len(),
+        crate::mcp::server::tool_list().len()
+    );
 
     let (status, _, body) = send(
         &app,
