@@ -51,6 +51,7 @@ mod mcp_deck_tools;
 mod mcp_decks;
 mod mcp_holdings;
 mod mcp_life;
+mod mcp_life_manage;
 mod mcp_products;
 mod mcp_sharing;
 mod mirror;

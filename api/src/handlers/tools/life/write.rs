@@ -321,8 +321,23 @@ pub async fn update_session(
     Path((game, session_id)): Path<(String, i32)>,
     JsonBody(payload): JsonBody<UpdateLifeSessionRequest>,
 ) -> Result<Json<LifeSessionResponse>, AppError> {
-    require_game(&game)?;
-    let session = load_session(&state, user.id, &game, session_id).await?;
+    Ok(Json(
+        update_session_for(&state, user.id, &game, session_id, payload).await?,
+    ))
+}
+
+/// The core behind [`update_session`] (and the MCP `update_life_game` tool): edit one of the
+/// user's games — its label, format, layout or tracked counters, each absent = unchanged — and
+/// return the updated header and seats. Allowed on a finished game too.
+pub(crate) async fn update_session_for(
+    state: &AppState,
+    user_id: i32,
+    game: &str,
+    session_id: i32,
+    payload: UpdateLifeSessionRequest,
+) -> Result<LifeSessionResponse, AppError> {
+    require_game(game)?;
+    let session = load_session(state, user_id, game, session_id).await?;
 
     let mut active: life_session::ActiveModel = session.into();
     if let Some(name) = payload.name {
@@ -345,8 +360,8 @@ pub async fn update_session(
     let session = active.update(&state.db).await?;
 
     let seats = seats_of(&state.db, session.id).await?;
-    let refs = SeatRefs::resolve(&state.db, user.id, &game, &seats).await?;
-    Ok(Json(session_response(&session, seats, &refs)))
+    let refs = SeatRefs::resolve(&state.db, user_id, game, &seats).await?;
+    Ok(session_response(&session, seats, &refs))
 }
 
 /// Record the result
@@ -457,10 +472,23 @@ pub async fn delete_session(
     WritableUser(user): WritableUser,
     Path((game, session_id)): Path<(String, i32)>,
 ) -> Result<StatusCode, AppError> {
-    require_game(&game)?;
-    let session = load_session(&state, user.id, &game, session_id).await?;
+    delete_session_for(&state, user.id, &game, session_id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// The core behind [`delete_session`] (and the MCP `delete_life_game` tool): delete one of the
+/// user's games, active or finished. Its seats and whole history cascade away with it, and a
+/// finished game's result stops counting towards the per-deck record.
+pub(crate) async fn delete_session_for(
+    state: &AppState,
+    user_id: i32,
+    game: &str,
+    session_id: i32,
+) -> Result<(), AppError> {
+    require_game(game)?;
+    let session = load_session(state, user_id, game, session_id).await?;
     LifeSession::delete_by_id(session.id)
         .exec(&state.db)
         .await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }
