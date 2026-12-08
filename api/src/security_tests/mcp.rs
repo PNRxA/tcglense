@@ -808,9 +808,10 @@ async fn search_keywords_explains_keywords_from_the_glossary() {
 }
 
 /// `list_releases`: the release calendar's core, projected — the resolved window echoed, each
-/// set with its link, card count and capped deck / product names with exact counts, the
-/// `sl`-coded set flagged, and the Secret Lair drops with their links; `usual_sale` only on a
-/// drop's real first date, `first_released_at` only for a straggler listing.
+/// set with its link, card count and deck / product names beside exact counts, the `sl`-coded
+/// set flagged, and the Secret Lair drops with their links; `usual_sale` only on a drop's real
+/// first date, `first_released_at` only for a straggler listing. The seed is far below every
+/// cap, so this covers only the uncut shape; the caps are unit-tested through `project`.
 #[tokio::test]
 async fn list_releases_projects_the_release_calendar() {
     let app = mcp_app().await;
@@ -845,7 +846,16 @@ async fn list_releases_projects_the_release_calendar() {
         ])
     );
     assert_eq!(out["secret_lair_drops"], json!([]));
-    assert!(out.get("sets_omitted").is_none());
+    // Nothing is cut in this small window: no omitted counts and no continuation dates (the
+    // caps themselves are exercised through `project` in `mcp::tools::releases`' unit tests).
+    for key in [
+        "sets_omitted",
+        "sets_next_from",
+        "secret_lair_drops_omitted",
+        "secret_lair_drops_next_from",
+    ] {
+        assert!(out.get(key).is_none(), "{key}: {out}");
+    }
 
     let out = releases(json!({ "from": "2026-09-01", "to": "2026-09-30" })).await;
     assert_eq!(out["sets"][0]["code"], "slz");

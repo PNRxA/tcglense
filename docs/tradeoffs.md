@@ -307,9 +307,13 @@ and write.
     identities) because a calendar page renders them; that is thousands of tokens for a big
     set. The tool keeps identity, date, size and links, plus the first 10 precon / 8 product
     names beside exact counts, and caps each list at 100 entries with `*_omitted` counts (a
-    year can hold well over a hundred drops; the cut ones are the latest, so the assistant
-    asks again from a later `from`). The window rules stay the core's — the tool never
-    re-decides a default or a cap.
+    year can hold well over a hundred drops; the cut ones are the latest). Beside each count
+    rides `*_next_from`, the **first left-out entry's** date, and the assistant continues with
+    `from` set to it — not the day after the last listed entry, because a cut can land inside
+    one day (a superdrop puts many drops on one Monday) and a later `from` would skip that
+    day's left-out entries. The price is that entries already listed on that date come back
+    in the next answer; the description says so. The window rules stay the core's — the tool
+    never re-decides a default or a cap.
   - **A drop's first date rides a `serde(skip)` field.** The REST payload signals a straggler
     listing (a drop that began before the window) only by `sale: null`, which also means "not
     a Monday". The tool reports the real first date in words, so `release_calendar` carries

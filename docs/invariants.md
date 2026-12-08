@@ -283,7 +283,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (`truncated`); `search_art_tags` 1–20 queries of 1–100 characters, `limit` 1–25
   (descriptions cut to 200 characters); `search_keywords` 1–20 queries of 1–100 characters,
   `limit` 1–25 (default 3); `list_releases` the core's window (≤ 366 days), at most 100 sets
-  and 100 drops (the rest counted in `sets_omitted` / `secret_lair_drops_omitted`), at most
+  and 100 drops (the rest counted in `sets_omitted` / `secret_lair_drops_omitted`, with
+  `sets_next_from` / `secret_lair_drops_next_from` = the first left-out entry's date, where a
+  continuation call's `from` starts — a cut can split one day, so never the day after), at most
   10 precon and 8 product names per entry (exact counts beside them); `get_holdings` 1–100 ids;
   `add_cards`/`remove_cards` 1–50 items, quantity 1–100 per item; a 256 KiB request body.
 - **Stateless JSON only.** `with_legacy_session_mode(false)` + `with_json_response(true)`:

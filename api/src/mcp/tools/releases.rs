@@ -28,8 +28,12 @@ pub const NAME: &str = "list_releases";
 
 /// Most sets, and separately most Secret Lair drops, one call reports; the rest (the latest
 /// ones — both lists are date-ascending) are counted in `sets_omitted` /
-/// `secret_lair_drops_omitted`. A year holds a few dozen sets but can hold well over a hundred
-/// drops; an assistant that sees a cut asks again from a later `from`.
+/// `secret_lair_drops_omitted`, and `sets_next_from` / `secret_lair_drops_next_from` carry the
+/// first left-out entry's date. A year holds a few dozen sets but can hold well over a hundred
+/// drops; an assistant that sees a cut asks again with `from` set to that date. The cut can
+/// land inside one day (a superdrop puts many drops on one Monday), so that date — not the
+/// day after the last listed entry — is where to resume, and entries already listed on it
+/// appear again.
 pub const MAX_ENTRIES: usize = 100;
 /// Most preconstructed-deck names listed per set (the exact total is `precon_count`).
 pub const MAX_PRECON_NAMES: usize = 10;
@@ -68,11 +72,19 @@ pub struct ListReleasesOutput {
     /// Sets past [`MAX_ENTRIES`] left out (the latest ones); absent when none were.
     #[serde(skip_serializing_if = "is_zero")]
     pub sets_omitted: usize,
+    /// The first left-out set's `released_at`: call again with `from` = this to continue
+    /// (sets already listed on this date appear again). Absent when none were left out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sets_next_from: Option<String>,
     /// Secret Lair drops with cards releasing inside the window, date then title ascending.
     pub secret_lair_drops: Vec<DropRelease>,
     /// Drops past [`MAX_ENTRIES`] left out (the latest ones); absent when none were.
     #[serde(skip_serializing_if = "is_zero")]
     pub secret_lair_drops_omitted: usize,
+    /// The first left-out drop's `released_at`: call again with `from` = this to continue
+    /// (drops already listed on this date appear again). Absent when none were left out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secret_lair_drops_next_from: Option<String>,
 }
 
 /// One set's release.
@@ -160,8 +172,10 @@ pub fn tool() -> Tool {
          (`first_released_at` appears when the drop actually began earlier); `usual_sale` is \
          when Wizards' online sale usually opens (queue, then start) — a convention, not an \
          announced time, so call it the usual schedule. At most 100 sets and 100 drops: \
-         `sets_omitted` / `secret_lair_drops_omitted` count the latest ones left out — ask \
-         again with a later `from`. Use a set's `code` in search_cards' `filter` as \
+         `sets_omitted` / `secret_lair_drops_omitted` count the latest ones left out, and \
+         `sets_next_from` / `secret_lair_drops_next_from` give the first left-out entry's \
+         date — to continue, call again with `from` set to that date (entries already listed \
+         on that date appear again, so skip repeats). Use a set's `code` in search_cards' `filter` as \
          `set:<code>` to list its cards.",
         input_schema::<ListReleasesInput>(),
     )
@@ -185,8 +199,12 @@ pub async fn run(
 /// Project the calendar response to the tool's compact shape (pure, so the caps are
 /// unit-testable).
 fn project(links: &Links, game: &str, calendar: ReleaseCalendarResponse) -> ListReleasesOutput {
-    let (sets, sets_omitted) = capped(calendar.sets, MAX_ENTRIES);
-    let (drops, drops_omitted) = capped(calendar.secret_lair_drops, MAX_ENTRIES);
+    let (sets, sets_omitted, sets_next_from) =
+        capped(calendar.sets, MAX_ENTRIES, |set| &set.released_at);
+    let (drops, drops_omitted, drops_next_from) =
+        capped(calendar.secret_lair_drops, MAX_ENTRIES, |drop| {
+            &drop.released_at
+        });
     ListReleasesOutput {
         calendar_url: links.releases_page(game),
         from: calendar.from,
@@ -196,11 +214,13 @@ fn project(links: &Links, game: &str, calendar: ReleaseCalendarResponse) -> List
             .map(|release| set_release(links, game, release))
             .collect(),
         sets_omitted,
+        sets_next_from,
         secret_lair_drops: drops
             .into_iter()
             .map(|release| drop_release(links, game, release))
             .collect(),
         secret_lair_drops_omitted: drops_omitted,
+        secret_lair_drops_next_from: drops_next_from,
     }
 }
 
@@ -251,11 +271,17 @@ fn drop_release(links: &Links, game: &str, release: SecretLairDropReleaseRespons
     }
 }
 
-/// Keep the first `max` items; report how many were cut.
-fn capped<T>(mut items: Vec<T>, max: usize) -> (Vec<T>, usize) {
+/// Keep the first `max` items; report how many were cut and the date (`date_of`) of the first
+/// one cut — where a continuation call resumes (`None` when nothing was cut).
+fn capped<T>(
+    mut items: Vec<T>,
+    max: usize,
+    date_of: impl Fn(&T) -> &String,
+) -> (Vec<T>, usize, Option<String>) {
     let omitted = items.len().saturating_sub(max);
+    let next_from = items.get(max).map(|item| date_of(item).clone());
     items.truncate(max);
-    (items, omitted)
+    (items, omitted, next_from)
 }
 
 /// The exact count of `items`, and the first `max` of them.
@@ -269,10 +295,169 @@ mod tests {
     use super::*;
 
     #[test]
-    fn capped_reports_what_it_cut() {
-        assert_eq!(capped(vec![1, 2, 3], 5), (vec![1, 2, 3], 0));
-        assert_eq!(capped(vec![1, 2, 3], 2), (vec![1, 2], 1));
-        assert_eq!(capped(Vec::<i32>::new(), 2), (vec![], 0));
+    fn capped_reports_what_it_cut_and_where_to_resume() {
+        let dated = |days: &[&str]| days.iter().map(|d| d.to_string()).collect::<Vec<_>>();
+        fn id(d: &String) -> &String {
+            d
+        }
+        let all = dated(&["2026-01-01", "2026-01-02", "2026-01-02"]);
+        assert_eq!(capped(all.clone(), 5, id), (all.clone(), 0, None));
+        assert_eq!(
+            capped(all.clone(), 2, id),
+            (all[..2].to_vec(), 1, Some("2026-01-02".to_string()))
+        );
+        assert_eq!(capped(Vec::new(), 2, id), (vec![], 0, None));
+    }
+
+    fn set(code: &str, released_at: &str) -> SetReleaseResponse {
+        SetReleaseResponse {
+            set: crate::handlers::catalog::SetResponse {
+                code: code.into(),
+                name: code.to_uppercase(),
+                set_type: Some("expansion".into()),
+                released_at: Some(released_at.into()),
+                card_count: 1,
+                icon_svg_uri: None,
+                parent_set_code: None,
+                has_drops: false,
+                drop_noun: None,
+                has_subtypes: false,
+            },
+            released_at: released_at.into(),
+            secret_lair: false,
+            precons: Vec::new(),
+            products: Vec::new(),
+        }
+    }
+
+    fn precon(name: String) -> crate::handlers::precons::PreconDeckResponse {
+        crate::handlers::precons::PreconDeckResponse {
+            slug: name.to_lowercase().replace(' ', "-"),
+            game: "mtg".into(),
+            name,
+            set_code: "big".into(),
+            set_name: None,
+            deck_type: "Commander Deck".into(),
+            released_at: None,
+            color_identity: None,
+            card_count: 100,
+            sideboard_count: 0,
+            price_usd: None,
+            face_card: None,
+        }
+    }
+
+    fn product(name: String) -> crate::handlers::shared::ProductResponse {
+        crate::handlers::shared::ProductResponse {
+            id: name.clone(),
+            name,
+            set_code: "big".into(),
+            set_name: None,
+            product_type: "booster_box".into(),
+            url: None,
+            has_image: false,
+            prices: crate::handlers::shared::product_holdings::ProductPricesResponse {
+                usd: None,
+                usd_foil: None,
+            },
+            msrp: None,
+            released_at: None,
+        }
+    }
+
+    fn sld_drop(title: String, released_at: &str) -> SecretLairDropReleaseResponse {
+        SecretLairDropReleaseResponse {
+            slug: title.to_lowercase().replace(' ', "-"),
+            title,
+            set_code: "sld".into(),
+            released_at: released_at.into(),
+            first_released_at: released_at.into(),
+            products: Vec::new(),
+            sale: None,
+        }
+    }
+
+    /// The caps through `project` itself: each list cut at [`MAX_ENTRIES`] with the count and
+    /// the first left-out entry's date (the drops' cut lands inside one shared date, so
+    /// resuming the day after the last listed drop would lose entries), and a set's name lists
+    /// cut beside their exact counts.
+    #[test]
+    fn project_caps_each_list_and_names_where_to_resume() {
+        let links = Links::new("https://cards.example");
+        // Sets: one a day through 2025, the last (omitted) one on a distinct, known date.
+        let base = chrono::NaiveDate::from_ymd_opt(2025, 1, 1).expect("date");
+        let mut sets: Vec<SetReleaseResponse> = (0..MAX_ENTRIES)
+            .map(|i| {
+                let day = base + chrono::Duration::days(i as i64);
+                set(&format!("s{i:03}"), &day.to_string())
+            })
+            .collect();
+        sets.push(set("last", "2025-12-31"));
+        sets[0].precons = (0..=MAX_PRECON_NAMES)
+            .map(|i| precon(format!("Deck {i:02}")))
+            .collect();
+        sets[0].products = (0..=MAX_PRODUCT_NAMES)
+            .map(|i| product(format!("Box {i:02}")))
+            .collect();
+        // Drops: 98 on the first Monday, then four on a superdrop Monday — the cut (after 100)
+        // lands between them, leaving two of that day's drops out.
+        let mut drops: Vec<SecretLairDropReleaseResponse> = (0..MAX_ENTRIES - 2)
+            .map(|i| sld_drop(format!("Drop {i:03}"), "2026-03-02"))
+            .collect();
+        drops.extend((0..4).map(|i| sld_drop(format!("Super {i}"), "2026-03-09")));
+        assert_eq!(drops.len(), MAX_ENTRIES + 2);
+
+        let out = project(
+            &links,
+            "mtg",
+            ReleaseCalendarResponse {
+                from: "2025-01-01".into(),
+                to: "2026-01-01".into(),
+                sets,
+                secret_lair_drops: drops,
+            },
+        );
+        assert_eq!(out.sets.len(), MAX_ENTRIES);
+        assert_eq!(out.sets_omitted, 1);
+        assert_eq!(out.sets_next_from.as_deref(), Some("2025-12-31"));
+        assert_eq!(out.secret_lair_drops.len(), MAX_ENTRIES);
+        assert_eq!(out.secret_lair_drops_omitted, 2);
+        assert_eq!(
+            out.secret_lair_drops_next_from.as_deref(),
+            Some("2026-03-09")
+        );
+        assert_eq!(
+            out.secret_lair_drops.last().map(|d| d.released_at.as_str()),
+            Some("2026-03-09"),
+            "the cut lands inside the shared date, so resuming must start on it"
+        );
+
+        let big = &out.sets[0];
+        assert_eq!(big.precon_count, MAX_PRECON_NAMES + 1);
+        assert_eq!(big.precons.len(), MAX_PRECON_NAMES);
+        assert_eq!(big.product_count, MAX_PRODUCT_NAMES + 1);
+        assert_eq!(big.products.len(), MAX_PRODUCT_NAMES);
+
+        // Nothing cut: no counts and no continuation dates on the wire.
+        let uncut = project(
+            &links,
+            "mtg",
+            ReleaseCalendarResponse {
+                from: "2025-01-01".into(),
+                to: "2025-01-31".into(),
+                sets: vec![set("one", "2025-01-10")],
+                secret_lair_drops: vec![sld_drop("Only".into(), "2025-01-13")],
+            },
+        );
+        let json = serde_json::to_value(&uncut).expect("serializes");
+        for key in [
+            "sets_omitted",
+            "sets_next_from",
+            "secret_lair_drops_omitted",
+            "secret_lair_drops_next_from",
+        ] {
+            assert!(json.get(key).is_none(), "{key}: {json}");
+        }
     }
 
     #[test]
