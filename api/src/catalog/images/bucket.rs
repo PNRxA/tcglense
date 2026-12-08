@@ -12,7 +12,11 @@
 //! clean `200` with a non-empty body is a miss (the caller then fetches from the
 //! provider), and a failed upload is logged and ignored — the freshly downloaded bytes are
 //! still served. Those warnings are throttled ([`WARN_INTERVAL`]) so a bad key can't log a
-//! line per image view.
+//! line per image view. Uploads run in a background task, so a slow store never holds a
+//! response. A transport-level failure (connect error, reset, timeout — not an HTTP status,
+//! which answers fast) puts the bucket on a [`TRANSPORT_COOLDOWN`] during which it is
+//! skipped outright (reads miss, writes are dropped), so a hung or unreachable store costs
+//! at most one request timeout per window instead of one per image miss.
 //!
 //! Requests are SigV4-presigned by `rusty-s3` (sans-IO) and sent on the cache's existing
 //! `image_http` client. A presigned URL carries the access key id and a signature in its
@@ -47,22 +51,40 @@ const BUCKET_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// `docs/tradeoffs.md`, issue #214, on per-view log spam).
 const WARN_INTERVAL: Duration = Duration::from_secs(60);
 
+/// How long the bucket is skipped after a transport-level failure (see the module docs).
+const TRANSPORT_COOLDOWN: Duration = Duration::from_secs(30);
+
 /// An S3-compatible bucket the image cache reads and writes objects in.
 pub struct ImageBucket {
     bucket: Bucket,
     credentials: Credentials,
     warnings: WarnThrottle,
+    /// Until when the bucket is skipped after a transport failure (monotonic clock).
+    cooling_until: Mutex<Option<Instant>>,
+    cooldown: Duration,
+}
+
+/// Why a bucket request failed: an HTTP answer (fast — just log it) or a transport-level
+/// error (connect / reset / timeout — log it **and** start the cooldown).
+enum Failure {
+    Status(String),
+    Transport(String),
+}
+
+impl Failure {
+    fn transport(err: reqwest::Error) -> Self {
+        Self::Transport(err.without_url().to_string())
+    }
 }
 
 /// What a bucket GET found.
-#[derive(Debug, PartialEq, Eq)]
 enum Lookup {
     Hit(Vec<u8>),
     /// The object isn't there (`404`) — the normal first-view miss, not logged.
     Miss,
     /// Anything else (bad credentials, `5xx`, network, timeout, an empty object): also
     /// treated as a miss, but worth a (throttled) warning.
-    Failed(String),
+    Failed(Failure),
 }
 
 impl ImageBucket {
@@ -89,18 +111,48 @@ impl ImageBucket {
                 config.secret_access_key.clone(),
             ),
             warnings: WarnThrottle::new(WARN_INTERVAL),
+            cooling_until: Mutex::new(None),
+            cooldown: TRANSPORT_COOLDOWN,
         })
+    }
+
+    /// Test seam: a shorter transport cooldown.
+    #[cfg(test)]
+    pub(super) fn with_cooldown(mut self, cooldown: Duration) -> Self {
+        self.cooldown = cooldown;
+        self
+    }
+
+    /// Whether the bucket is currently being skipped after a transport failure.
+    fn cooling(&self) -> bool {
+        let until = self.cooling_until.lock().unwrap_or_else(|e| e.into_inner());
+        until.is_some_and(|at| Instant::now() < at)
+    }
+
+    /// Record a failure: start the cooldown for a transport error, then warn (throttled).
+    fn fail(&self, op: &'static str, key: &str, failure: Failure) {
+        match failure {
+            Failure::Status(error) => self.warn(op, key, &error, false),
+            Failure::Transport(error) => {
+                *self.cooling_until.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some(Instant::now() + self.cooldown);
+                self.warn(op, key, &error, true);
+            }
+        }
     }
 
     /// The bytes stored under `key`, or `None` on any kind of miss (a failure is logged,
     /// throttled). An empty object is never served: it's treated as a miss so the caller
     /// re-fetches and overwrites it.
     pub(super) async fn get(&self, client: &Client, key: &str) -> Option<Vec<u8>> {
+        if self.cooling() {
+            return None;
+        }
         match self.lookup(client, key).await {
             Lookup::Hit(bytes) => Some(bytes),
             Lookup::Miss => None,
-            Lookup::Failed(error) => {
-                self.warn("read", key, &error);
+            Lookup::Failed(failure) => {
+                self.fail("read", key, failure);
                 None
             }
         }
@@ -113,19 +165,21 @@ impl ImageBucket {
             .sign(PRESIGN_TTL);
         let response = match client.get(url).timeout(BUCKET_REQUEST_TIMEOUT).send().await {
             Ok(response) => response,
-            Err(err) => return Lookup::Failed(err.without_url().to_string()),
+            Err(err) => return Lookup::Failed(Failure::transport(err)),
         };
         let status = response.status();
         if status == StatusCode::NOT_FOUND {
             return Lookup::Miss;
         }
         if !status.is_success() {
-            return Lookup::Failed(format!("HTTP {status}"));
+            return Lookup::Failed(Failure::Status(format!("HTTP {status}")));
         }
         match response.bytes().await {
-            Ok(bytes) if bytes.is_empty() => Lookup::Failed("empty object".to_string()),
+            Ok(bytes) if bytes.is_empty() => {
+                Lookup::Failed(Failure::Status("empty object".to_string()))
+            }
             Ok(bytes) => Lookup::Hit(bytes.to_vec()),
-            Err(err) => Lookup::Failed(err.without_url().to_string()),
+            Err(err) => Lookup::Failed(Failure::transport(err)),
         }
     }
 
@@ -133,9 +187,13 @@ impl ImageBucket {
     /// Never called with an empty body or for anything but a successful provider download.
     /// A failure is logged (throttled) and otherwise ignored: the caller serves its bytes
     /// either way. No ACL is sent, so the object inherits the bucket's (private) policy.
+    /// Skipped (a no-op) while the bucket is cooling down after a transport failure.
     pub(super) async fn put(&self, client: &Client, key: &str, content_type: &str, bytes: &[u8]) {
-        if let Err(error) = self.store(client, key, content_type, bytes).await {
-            self.warn("write", key, &error);
+        if self.cooling() {
+            return;
+        }
+        if let Err(failure) = self.store(client, key, content_type, bytes).await {
+            self.fail("write", key, failure);
         }
     }
 
@@ -145,7 +203,7 @@ impl ImageBucket {
         key: &str,
         content_type: &str,
         bytes: &[u8],
-    ) -> Result<(), String> {
+    ) -> Result<(), Failure> {
         let mut action = self.bucket.put_object(Some(&self.credentials), key);
         // Signed, so it must be sent with exactly this value (it is, below).
         action.headers_mut().insert("content-type", content_type);
@@ -157,27 +215,30 @@ impl ImageBucket {
             .body(bytes.to_vec())
             .send()
             .await
-            .map_err(|err| err.without_url().to_string())?;
+            .map_err(Failure::transport)?;
         let status = response.status();
         if status.is_success() {
             Ok(())
         } else {
-            Err(format!("HTTP {status}"))
+            Err(Failure::Status(format!("HTTP {status}")))
         }
     }
 
     /// Log a bucket failure at warn, at most once per [`WARN_INTERVAL`]. Names only the
     /// bucket and object key — never a (presigned) URL or a credential.
-    fn warn(&self, op: &'static str, key: &str, error: &dyn Display) {
+    fn warn(&self, op: &'static str, key: &str, error: &dyn Display, cooling: bool) {
         if let Some(suppressed) = self.warnings.admit() {
+            let cooldown_secs = if cooling { self.cooldown.as_secs() } else { 0 };
             tracing::warn!(
                 bucket = %self.bucket.name(),
                 op,
                 key = %key,
                 error = %error,
                 suppressed,
-                "image bucket {op} failed; falling back to the provider (further bucket \
-                 failures are summarised at most once a minute)"
+                cooldown_secs,
+                "image bucket {op} failed; falling back to the provider (a transport \
+                 failure skips the bucket for cooldown_secs; further bucket failures are \
+                 summarised at most once a minute)"
             );
         }
     }

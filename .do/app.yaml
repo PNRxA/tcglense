@@ -101,15 +101,15 @@ services:
       # rules: the CDN stays the first line; the bucket overrides CDN_MODE as the store.
       #
       # The five are ALL-OR-NOTHING: a partial set refuses to boot. So this block stays
-      # commented out until the two Spaces keys exist — uncommenting the plain values while
-      # the secrets are unset would crash-loop the app. To turn it on, either
-      #   (a) dashboard: App → Settings → web → Environment Variables, add all five in ONE
-      #       save (the two keys as Encrypt), or
-      #   (b) uncomment this block, `doctl apps update <APP_ID> --spec .do/app.yaml`, then set
-      #       the two secret values in the dashboard (the app won't boot in between, so (a)
-      #       is the zero-downtime path).
+      # commented out (reference values only). Turn it on from the DASHBOARD: App → Settings
+      # → web → Environment Variables, add all five in ONE save (the two keys as Encrypt).
+      # Do NOT apply this repo file with `doctl apps update --spec` to do it: that pushes the
+      # whole committed spec and overwrites the console-set secrets and domain. If you must
+      # use the CLI, export the LIVE spec (`doctl apps spec get <APP_ID>`), add the five
+      # entries to that file, and apply that one.
       # Releases run `doctl apps create-deployment` (this spec is not re-applied), so values
-      # set in the dashboard survive them. Guide: docs/deploy-app-platform.md § Image bucket.
+      # set in the dashboard survive them. The endpoint is the bare region endpoint, NOT the
+      # bucket's Origin Endpoint (boot refuses that). Guide: docs/deploy-app-platform.md.
       # - key: IMAGE_BUCKET_ENDPOINT
       #   scope: RUN_TIME
       #   value: https://nyc3.digitaloceanspaces.com

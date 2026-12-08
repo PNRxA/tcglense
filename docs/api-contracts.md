@@ -1032,6 +1032,9 @@ Scryfall still sends it. The response is `image/webp`, `image/jpeg` or `image/pn
 from `size`. `size=png` falls back to the `large` rendition when the card has no PNG or
 the provider definitively refuses it (Scryfall ends PNG hotlinking on 1 January 2027);
 the refusal is negatively cached, so the fallback costs no extra upstream request per view.
+A fallback response carries `Cache-Control: public, max-age=21600` (the 6h negative-cache
+window, not `immutable`), so caches don't pin the substitute to the `?size=png` URL; every
+direct hit keeps the 30-day `immutable` header.
 On first request the image is downloaded from Scryfall
 (HTTPS, host allow-listed to `scryfall.io`, redirects disabled), written under
 `<DATA_DIR>/images/<game>/<size>/`, and served from disk thereafter (`Cache-Control:
@@ -1047,17 +1050,18 @@ With an **object-storage bucket** configured (`IMAGE_BUCKET_*`, any S3-compatibl
 DigitalOcean Spaces, R2, AWS S3, MinIO) the bucket *is* the store, taking precedence over
 both the disk directory and `CDN_MODE` (`<DATA_DIR>/images` is never touched): the origin
 GETs `<game>/<size>/<key>.<ext>` (the disk layout's relative path) from the bucket, and on
-a `404` downloads from the provider as above, PUTs the bytes with their `Content-Type`,
-then serves them — so each asset is fetched upstream once, ever, surviving redeploys.
+a `404` downloads from the provider as above, serves the bytes and PUTs them with their
+`Content-Type` in the background — so each asset is fetched upstream once, ever, surviving redeploys.
 Requests are SigV4-presigned and sent on the same no-redirect client; objects get no ACL
 (the bucket stays private). The store fails open: any other bucket outcome (bad
 credentials, `5xx`, timeout, an empty object) is treated as a miss and a failed PUT still
-serves the download, with a throttled warning (≤ 1/min). Nothing is stored for a failed or
-`4xx` provider fetch, or for an empty body. The wire response is identical in every mode.
+serves the download, with a throttled warning (≤ 1/min); a transport-level failure also
+skips the bucket for 30 s. Nothing is stored for a failed, `3xx` or `4xx` provider fetch,
+or for an empty body. The wire response is identical in every mode.
 
 Not every id has an image upstream — the TCGplayer product CDN, for one, `403`s the URL
 for a product with no art (its `has_image` flag is only a best-effort hint). When the
-provider says an asset isn't there (a definitive `4xx`), the proxy returns **404** and
+provider says an asset isn't there (a definitive `4xx`, or a `3xx` — redirects are disabled), the proxy returns **404** and
 remembers the miss in-process for 6h (the negative cache), so a dead URL isn't re-fetched
 or re-logged on every view; a *transient* upstream failure (`5xx` / rate-limit / network)
 is a **502** and isn't cached, so it retries next request. The SPA falls back to a

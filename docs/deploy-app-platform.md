@@ -164,14 +164,17 @@ cache rules** — the CDN is still the first line. Any bucket failure falls back
 
 | Variable | Value |
 |---|---|
-| `IMAGE_BUCKET_ENDPOINT` | `https://<region>.digitaloceanspaces.com` (the bare region endpoint, no bucket name) |
+| `IMAGE_BUCKET_ENDPOINT` | `https://<region>.digitaloceanspaces.com` — the bare region endpoint, **not** the bucket's Origin Endpoint (`https://<bucket>.<region>…`, refused at boot) |
 | `IMAGE_BUCKET_NAME` | the bucket name |
 | `IMAGE_BUCKET_REGION` | the region slug, e.g. `nyc3` |
 | `IMAGE_BUCKET_ACCESS_KEY_ID` | the key's Access Key — **Encrypt** |
 | `IMAGE_BUCKET_SECRET_ACCESS_KEY` | the key's Secret — **Encrypt** |
 
 The same block, commented out with the production values, is in
-[`.do/app.yaml`](../.do/app.yaml). The boot log line `image cache stores in an
+[`.do/app.yaml`](../.do/app.yaml) for reference only — enable it from the dashboard as
+above, never by applying the repo spec with `doctl apps update --spec .do/app.yaml` (that
+overwrites the console-set secrets and domain; with the CLI, edit and apply the live spec
+from `doctl apps spec get <APP_ID>` instead). The boot log line `image cache stores in an
 object-storage bucket` confirms it's on; objects appear under `mtg/<size>/…` as images are
 viewed.
 

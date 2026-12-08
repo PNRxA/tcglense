@@ -4,9 +4,12 @@
 //! *why* (e.g. a WAF's "Sorry, you have been blocked …").
 //!
 //! Level policy ([`is_routine_unavailable`]): the TCGplayer product CDN `403`/`404`ing a
-//! product with no art is routine and stays at **debug** (issue #214). Anything else — a
-//! Scryfall host refusing art the catalog says exists, or an unusual TCGplayer status — is
-//! abnormal and logs at **warn**. The line is emitted only when the provider was actually
+//! product with no art is routine and stays at **debug** (issue #214), and so does Scryfall
+//! refusing a `/png/` rendition (it ends PNG hotlinking on 1 January 2027; the proxy falls
+//! back to `large`). Anything else — a Scryfall host refusing art the catalog says exists,
+//! or an unusual TCGplayer status — is abnormal and logs at **warn**. When the line would
+//! be routine and debug is off for this module, nothing is captured at all
+//! ([`wants_detail`]), so the common case reads no body. The line is emitted only when the provider was actually
 //! asked (the miss is then negatively cached), so it fires once per asset per negative-cache
 //! window, never once per view.
 
@@ -66,10 +69,14 @@ impl UnavailableDetail {
 
     /// Emit the line at the level [`is_routine_unavailable`] picks.
     pub(super) fn log(&self) {
-        let host = reqwest::Url::parse(&self.url)
-            .ok()
+        let parsed = reqwest::Url::parse(&self.url).ok();
+        let host = parsed
+            .as_ref()
             .and_then(|u| u.host_str().map(str::to_string))
             .unwrap_or_default();
+        let routine = parsed
+            .as_ref()
+            .is_some_and(|u| is_routine_unavailable(u, self.status));
         macro_rules! emit {
             ($level:ident) => {
                 tracing::$level!(
@@ -83,7 +90,7 @@ impl UnavailableDetail {
                 )
             };
         }
-        if is_routine_unavailable(&host, self.status) {
+        if routine {
             emit!(debug);
         } else {
             emit!(warn);
@@ -93,9 +100,27 @@ impl UnavailableDetail {
 
 /// Whether a definitive `4xx` from `host` is routine (debug) rather than abnormal (warn):
 /// only the TCGplayer product CDN's `403`/`404` for a product with no art is routine.
-pub(super) fn is_routine_unavailable(host: &str, status: StatusCode) -> bool {
-    host.eq_ignore_ascii_case("tcgplayer-cdn.tcgplayer.com")
-        && matches!(status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND)
+pub(super) fn is_routine_unavailable(url: &reqwest::Url, status: StatusCode) -> bool {
+    let host = url.host_str().unwrap_or_default();
+    let tcgplayer_no_art = host.eq_ignore_ascii_case("tcgplayer-cdn.tcgplayer.com")
+        && matches!(status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND);
+    // Scryfall's PNG rendition is going away for hotlinking-style use; the card-image
+    // handler already serves `large` instead, so a refusal there is expected, not news.
+    let scryfall_png = host.eq_ignore_ascii_case("cards.scryfall.io")
+        && url.path().starts_with("/png/")
+        && (status.is_client_error() || status.is_redirection());
+    tcgplayer_no_art || scryfall_png
+}
+
+/// Whether to capture [`UnavailableDetail`] for a definitive refusal of `url`: always for
+/// a warn-level line; for a routine (debug) one only when debug is enabled for **this**
+/// module — the same target [`UnavailableDetail::log`] emits on — so the common TCGplayer
+/// no-art `403` reads no body and logs nothing at the default level.
+pub(super) fn wants_detail(url: &str, status: StatusCode) -> bool {
+    let routine = reqwest::Url::parse(url)
+        .ok()
+        .is_some_and(|u| is_routine_unavailable(&u, status));
+    !routine || tracing::enabled!(tracing::Level::DEBUG)
 }
 
 /// Up to `limit` bytes of the body, reading chunk by chunk (never the whole body) within
@@ -159,34 +184,67 @@ fn truncate_chars(text: &str, max: usize) -> String {
 mod tests {
     use reqwest::StatusCode;
 
-    use super::{SNIPPET_CHARS, is_routine_unavailable, read_prefix, sanitize_snippet};
+    use super::{
+        SNIPPET_CHARS, is_routine_unavailable, read_prefix, sanitize_snippet, wants_detail,
+    };
+
+    fn routine(url: &str, status: StatusCode) -> bool {
+        is_routine_unavailable(&reqwest::Url::parse(url).expect("url"), status)
+    }
+
+    const TCG: &str = "https://tcgplayer-cdn.tcgplayer.com/product/1_in_1000x1000.jpg";
 
     #[test]
-    fn level_policy_quiets_only_tcgplayer_missing_art() {
+    fn level_policy_quiets_only_tcgplayer_missing_art_and_scryfall_png() {
         assert!(
-            !is_routine_unavailable("cards.scryfall.io", StatusCode::FORBIDDEN),
-            "a Scryfall 403 is abnormal → warn"
+            !routine(
+                "https://cards.scryfall.io/large/front/a/b/x.jpg?1",
+                StatusCode::FORBIDDEN
+            ),
+            "a Scryfall art 403 is abnormal → warn"
         );
-        assert!(!is_routine_unavailable(
-            "svgs.scryfall.io",
+        assert!(!routine(
+            "https://svgs.scryfall.io/sets/dsk.svg",
             StatusCode::NOT_FOUND
         ));
         assert!(
-            is_routine_unavailable("tcgplayer-cdn.tcgplayer.com", StatusCode::FORBIDDEN),
+            routine(
+                "https://cards.scryfall.io/png/front/a/b/x.png?1",
+                StatusCode::FORBIDDEN
+            ),
+            "a refused PNG is expected after the cutoff (the proxy falls back) → debug"
+        );
+        assert!(
+            !routine(
+                "https://cards.scryfall.io/large/png/x.jpg",
+                StatusCode::FORBIDDEN
+            ),
+            "only a /png/ path prefix counts"
+        );
+        assert!(
+            routine(TCG, StatusCode::FORBIDDEN),
             "TCGplayer 403 = product with no art → debug"
         );
-        assert!(is_routine_unavailable(
-            "tcgplayer-cdn.tcgplayer.com",
-            StatusCode::NOT_FOUND
-        ));
+        assert!(routine(TCG, StatusCode::NOT_FOUND));
         assert!(
-            !is_routine_unavailable("tcgplayer-cdn.tcgplayer.com", StatusCode::UNAUTHORIZED),
+            !routine(TCG, StatusCode::UNAUTHORIZED),
             "any other TCGplayer status → warn"
         );
-        assert!(!is_routine_unavailable(
-            "tcgplayer-cdn.tcgplayer.com",
-            StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS
-        ));
+        assert!(!routine(TCG, StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS));
+    }
+
+    #[test]
+    fn a_warn_level_refusal_always_captures_detail() {
+        // With debug off (no subscriber), a routine line captures nothing; a warn-level
+        // one still does.
+        let none = tracing::subscriber::NoSubscriber::default();
+        tracing::subscriber::with_default(none, || {
+            assert!(wants_detail(
+                "https://cards.scryfall.io/large/front/a/b/x.jpg",
+                StatusCode::FORBIDDEN
+            ));
+            assert!(!wants_detail(TCG, StatusCode::FORBIDDEN));
+        });
     }
 
     #[test]

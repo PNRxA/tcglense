@@ -459,6 +459,23 @@ fn resolve_image_bucket(
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-')
         && name.starts_with(|c: char| c.is_ascii_alphanumeric())
         && name.ends_with(|c: char| c.is_ascii_alphanumeric());
+    // Virtual-hosted style prefixes the name onto the endpoint host itself, so an endpoint
+    // that already carries it (the Spaces "Origin Endpoint",
+    // `https://<bucket>.nyc3.digitaloceanspaces.com`) would address `<bucket>.<bucket>.…`
+    // and every request would fail open with only a throttled warning. Refuse it at boot.
+    if !path_style
+        && name_ok
+        && endpoint
+            .host_str()
+            .is_some_and(|host| host.to_ascii_lowercase().starts_with(&format!("{name}.")))
+    {
+        return Err(
+            "IMAGE_BUCKET_ENDPOINT already includes the bucket name; use the bare region \
+             endpoint (e.g. https://nyc3.digitaloceanspaces.com), not the bucket's Origin \
+             Endpoint"
+                .to_string(),
+        );
+    }
     if !name_ok {
         return Err(
             "IMAGE_BUCKET_NAME must be a valid bucket name: 3-63 characters of lowercase \
@@ -1302,6 +1319,19 @@ mod tests {
         assert!(
             with_endpoint("http://127.0.0.1:9000", false).is_err(),
             "an IP host can't carry a virtual-hosted bucket name"
+        );
+        // The Spaces "Origin Endpoint" already carries the bucket name: refused (virtual-hosted
+        // style would prefix it twice), naming the fix — but fine for path style.
+        let err = with_endpoint("https://tcglense-images.nyc3.digitaloceanspaces.com", false)
+            .unwrap_err();
+        assert!(err.contains("already includes the bucket name"), "{err}");
+        assert!(
+            with_endpoint("https://TCGLENSE-IMAGES.nyc3.digitaloceanspaces.com", false).is_err()
+        );
+        assert!(with_endpoint("https://tcglense-images.nyc3.digitaloceanspaces.com", true).is_ok());
+        assert!(
+            with_endpoint("https://tcglense-images-cdn.example.com", false).is_ok(),
+            "only a `<name>.` host prefix counts"
         );
         // A trailing slash is still a bare origin; surrounding whitespace is trimmed.
         assert!(with_endpoint(" https://nyc3.digitaloceanspaces.com/ ", false).is_ok());

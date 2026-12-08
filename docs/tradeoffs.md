@@ -2037,7 +2037,10 @@ interesting decisions are the ones *not* taken:
   fix). The store is an optimisation, never a point of failure: every non-`200`/`404`
   bucket answer is a miss that falls through to the provider, a failed PUT still serves,
   and both log at warn throttled to one line a minute (a bad key must not log per view —
-  the #214 lesson below). Two simultaneous misses may both download and PUT the same
+  the #214 lesson below). The PUT runs in a background task so a slow store never holds a
+  response, and a transport-level failure (connect/reset/timeout, not an HTTP status)
+  skips the bucket for 30 s so a hung store costs one timeout per window, not one per miss.
+  Two simultaneous misses may both download and PUT the same
   object; that's idempotent, and cheaper than a second bucket round-trip on every miss.
   Signing is `rusty-s3` (sans-IO presigned URLs on the existing `image_http` client), so no
   second HTTP stack or crypto provider; credentials are boot-validated all-or-nothing and
@@ -2084,7 +2087,11 @@ interesting decisions are the ones *not* taken:
   asked, so at most once per asset per window — at **warn** for a Scryfall host (the
   catalog says that art exists, so a refusal is abnormal; during an upstream outage the
   snippet is what names the cause) or an unusual status, at debug for the TCGplayer CDN's
-  routine `403`/`404`. A negative-cache hit never re-logs above debug.
+  routine `403`/`404` and for a refused Scryfall `/png/` rendition (expected after the
+  2027 cutoff; the proxy falls back to `large`). A routine line whose debug level is off
+  captures nothing — no body read. A negative-cache hit never re-logs above debug. With
+  redirects disabled, a `3xx` is definitive too (`Unavailable`, negatively cached): its
+  HTML stub is never served, written or uploaded as an image.
 - **Mana symbols (`mana-font`):** card `{…}` symbols render via the bundled `mana-font`
   icon font (`ManaSymbols.vue` + `lib/mana.ts`), so they work offline and aren't
   hotlinked from Scryfall. Two trade-offs: (1) the package's shipped `@font-face` lists

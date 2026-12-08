@@ -14,7 +14,11 @@ use axum::routing::get;
 use reqwest::{Client, StatusCode};
 use url::Url;
 
-use super::tests::{spawn_counting_server, unique_tmp_dir};
+use std::time::Duration;
+
+use super::tests::{
+    no_redirect_client, spawn_counting_server, spawn_redirect_server, unique_tmp_dir,
+};
 use super::{ImageBucket, ImageCache, ImageError};
 use crate::config::ImageBucketConfig;
 
@@ -37,6 +41,10 @@ struct FakeS3 {
     objects: Mutex<HashMap<String, (Vec<u8>, String)>>,
     gets: AtomicU64,
     puts: AtomicU64,
+    /// PUTs the fake has finished handling — uploads run in a background task, so tests
+    /// wait on this ([`FakeS3::wait_for_puts`]) rather than sleeping.
+    puts_done: AtomicU64,
+    put_done: tokio::sync::Notify,
     fail_get: AtomicU16,
     fail_put: AtomicU16,
     seen: Mutex<Vec<Seen>>,
@@ -59,6 +67,22 @@ impl FakeS3 {
             query: query.unwrap_or_default(),
             headers,
         });
+    }
+
+    /// Wait (bounded) until `n` PUTs have been handled.
+    async fn wait_for_puts(&self, n: u64) {
+        let wait = async {
+            loop {
+                let notified = self.put_done.notified();
+                if self.puts_done.load(Ordering::SeqCst) >= n {
+                    return;
+                }
+                notified.await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), wait)
+            .await
+            .expect("the background bucket PUT did not complete in time");
     }
 
     fn object(&self, key: &str) -> Option<(Vec<u8>, String)> {
@@ -96,6 +120,19 @@ async fn fake_get(
 
 async fn fake_put(
     State(s3): State<Arc<FakeS3>>,
+    path: Path<(String, String)>,
+    query: RawQuery,
+    headers: HeaderMap,
+    body: Bytes,
+) -> AxumStatus {
+    let status = handle_put(&s3, path, query, headers, body);
+    s3.puts_done.fetch_add(1, Ordering::SeqCst);
+    s3.put_done.notify_waiters();
+    status
+}
+
+fn handle_put(
+    s3: &FakeS3,
     Path((bucket, key)): Path<(String, String)>,
     RawQuery(query): RawQuery,
     headers: HeaderMap,
@@ -164,6 +201,7 @@ async fn miss_fetches_once_stores_and_a_redeploy_serves_from_the_bucket() {
     assert_eq!(first.bytes, b"CARD-ART");
     assert_eq!(first.content_type, "image/jpeg");
     assert_eq!(hits.load(Ordering::SeqCst), 1);
+    s3.wait_for_puts(1).await;
     assert_eq!(s3.puts.load(Ordering::SeqCst), 1);
     let (stored, content_type) = s3
         .object("mtg/normal/abc.jpg")
@@ -253,6 +291,7 @@ async fn a_failed_upload_still_serves_the_download() {
         .expect("a failed PUT must not fail the image");
     assert_eq!(image.bytes, b"FRESH");
     assert_eq!(hits.load(Ordering::SeqCst), 1);
+    s3.wait_for_puts(1).await;
     assert_eq!(s3.puts.load(Ordering::SeqCst), 1);
     assert!(s3.object("mtg/normal/k.jpg").is_none());
 }
@@ -323,6 +362,7 @@ async fn empty_bodies_are_never_stored_or_served() {
         .expect("empty object = miss");
     assert_eq!(image.bytes, b"REAL");
     assert_eq!(hits.load(Ordering::SeqCst), 1);
+    s3.wait_for_puts(1).await;
     assert_eq!(s3.object("mtg/normal/z.jpg").expect("rewritten").0, b"REAL");
 }
 
@@ -338,6 +378,7 @@ async fn svg_round_trips_with_its_content_type() {
         .await
         .expect("svg miss");
     assert_eq!(icon.content_type, "image/svg+xml");
+    s3.wait_for_puts(1).await;
     let (bytes, content_type) = s3.object("mtg/sets/dsk.svg").expect("svg stored");
     assert_eq!(bytes, b"<svg/>");
     assert_eq!(content_type, "image/svg+xml");
@@ -362,6 +403,7 @@ async fn bucket_requests_are_sigv4_signed_and_never_carry_the_secret() {
         .get("mtg", "large", "sig", &format!("http://{upstream}/s.jpg"))
         .await
         .expect("fetch");
+    s3.wait_for_puts(1).await;
 
     let seen = s3.seen.lock().expect("seen lock");
     let methods: Vec<&str> = seen.iter().map(|s| s.method).collect();
@@ -407,6 +449,7 @@ async fn a_webp_source_is_stored_and_served_as_webp() {
         .await
         .expect("miss");
     assert_eq!(image.content_type, "image/webp");
+    s3.wait_for_puts(1).await;
     let (bytes, content_type) = s3.object("mtg/large/abc.webp").expect("webp key");
     assert_eq!(bytes, b"RIFF-WEBP");
     assert_eq!(content_type, "image/webp");
@@ -417,4 +460,90 @@ async fn a_webp_source_is_stored_and_served_as_webp() {
         .expect("bucket hit");
     assert_eq!(again.content_type, "image/webp");
     assert_eq!(hits.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn an_upstream_redirect_is_unavailable_and_never_stored() {
+    // Redirects are disabled on the image client, so a 3xx (with a body) is a definitive
+    // "not here": never served, never uploaded, negatively cached.
+    let (upstream, hits) = spawn_redirect_server().await;
+    let (s3_addr, s3) = spawn_fake_s3().await;
+    let dir = unique_tmp_dir("bucket-302");
+    let cache = ImageCache::new(dir.clone(), no_redirect_client(), true)
+        .with_bucket(Some(bucket_at(s3_addr)));
+    let url = format!("http://{upstream}/moved.jpg");
+
+    for _ in 0..2 {
+        let out = cache.get("mtg", "normal", "moved", &url).await;
+        assert!(matches!(out, Err(ImageError::Unavailable(s)) if s == StatusCode::FOUND));
+    }
+    assert_eq!(hits.load(Ordering::SeqCst), 1, "negatively cached");
+    assert_eq!(
+        s3.puts.load(Ordering::SeqCst),
+        0,
+        "nothing uploaded for a 3xx"
+    );
+}
+
+/// A "bucket" that accepts each connection and drops it straight away — a transport-level
+/// failure every time — counting the connections it saw.
+async fn spawn_dropping_bucket() -> (SocketAddr, Arc<AtomicU64>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind dropping bucket");
+    let addr = listener.local_addr().expect("addr");
+    let accepted = Arc::new(AtomicU64::new(0));
+    let counter = accepted.clone();
+    tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            counter.fetch_add(1, Ordering::SeqCst);
+            drop(socket);
+        }
+    });
+    (addr, accepted)
+}
+
+#[tokio::test]
+async fn a_transport_failure_skips_the_bucket_for_the_cooldown() {
+    let (upstream, hits) = spawn_counting_server(500, 0, b"UP".to_vec()).await;
+    let (bucket_addr, accepted) = spawn_dropping_bucket().await;
+    let dir = unique_tmp_dir("bucket-cooldown");
+    let bucket = bucket_at(bucket_addr).with_cooldown(Duration::from_millis(300));
+    let cache = ImageCache::new(dir.clone(), Client::new(), true).with_bucket(Some(bucket));
+    let url = |k: &str| format!("http://{upstream}/{k}.jpg");
+
+    // First miss: the bucket GET fails at the transport level → cooldown starts; the image
+    // is still served from the provider, and the background PUT is skipped.
+    let first = cache
+        .get("mtg", "normal", "a", &url("a"))
+        .await
+        .expect("served");
+    assert_eq!(first.bytes, b"UP");
+    let after_first = accepted.load(Ordering::SeqCst);
+    assert!(after_first >= 1, "the first GET reached the bucket");
+
+    // Within the cooldown the bucket is not contacted at all (neither GET nor PUT).
+    cache
+        .get("mtg", "normal", "b", &url("b"))
+        .await
+        .expect("served");
+    tokio::task::yield_now().await;
+    assert_eq!(
+        accepted.load(Ordering::SeqCst),
+        after_first,
+        "skipped while cooling"
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+    // After it, the bucket is tried again.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    cache
+        .get("mtg", "normal", "c", &url("c"))
+        .await
+        .expect("served");
+    assert!(
+        accepted.load(Ordering::SeqCst) > after_first,
+        "re-tried after the cooldown"
+    );
+    assert!(!dir.exists());
 }

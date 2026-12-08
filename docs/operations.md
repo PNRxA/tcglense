@@ -439,7 +439,8 @@ must route `/api/mcp` to the API like the rest of `/api/*` and also proxy the
   S3-compatible bucket (Spaces, R2, S3, MinIO) as the image cache's durable store,
   overriding the disk dir **and** `CDN_MODE` — each asset is fetched from the provider
   once, ever, and survives redeploys. The endpoint is a bare `https` origin (e.g.
-  `https://nyc3.digitaloceanspaces.com`; `http` only on loopback), the name a valid bucket
+  `https://nyc3.digitaloceanspaces.com`; `http` only on loopback; **not** the bucket's
+  Origin Endpoint `https://<bucket>.<region>…`, refused at boot), the name a valid bucket
   name; both keys are redacted in logs. Give the key read+write (incl. list) on the bucket
   so a missing object answers `404`, not `403`. Bucket failures fail open to the provider
   with a warning at most once a minute — see `docs/api-contracts.md` § Image proxy.

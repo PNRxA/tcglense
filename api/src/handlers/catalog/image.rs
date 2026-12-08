@@ -33,6 +33,7 @@ pub async fn card_image(
     let card = load_card(&state, &game, &id).await?;
     let size = normalize_size(params.size.as_deref());
 
+    let mut fell_back = false;
     let image = match fetch_card_image(&state, &game, &card, &id, params.face, size).await {
         // One fallback step, to a fixed non-png size — it can't loop. A png the provider
         // refused is negatively cached under its own key, so later views skip the upstream
@@ -40,6 +41,7 @@ pub async fn card_image(
         Err(FetchFailure::NoSource(_) | FetchFailure::Image(ImageError::Unavailable(_)))
             if size == "png" =>
         {
+            fell_back = true;
             fetch_card_image(&state, &game, &card, &id, params.face, PNG_FALLBACK_SIZE).await
         }
         other => other,
@@ -52,7 +54,14 @@ pub async fn card_image(
     Ok((
         [
             (header::CONTENT_TYPE, image.content_type),
-            (header::CACHE_CONTROL, IMAGE_CACHE_CONTROL),
+            (
+                header::CACHE_CONTROL,
+                if fell_back {
+                    PNG_FALLBACK_CACHE_CONTROL
+                } else {
+                    IMAGE_CACHE_CONTROL
+                },
+            ),
         ],
         image.bytes,
     )
@@ -61,6 +70,13 @@ pub async fn card_image(
 
 /// The size `size=png` falls back to when no PNG can be served.
 pub(super) const PNG_FALLBACK_SIZE: &str = "large";
+
+/// `Cache-Control` for a `size=png` response that is really the fallback rendition:
+/// short and **not** `immutable`, so a CDN/browser doesn't pin the substitute to the
+/// `?size=png` URL for 30 days while the proxy re-probes the PNG after the negative-cache
+/// window. 21600 s = 6 h = `catalog::images::NEGATIVE_TTL` (a test pins the two together).
+/// A pre-set header wins over the router's cache-group layer (`handlers::cache`).
+pub(super) const PNG_FALLBACK_CACHE_CONTROL: &str = "public, max-age=21600";
 
 /// Why a card image couldn't be produced: no usable source URL (already an [`AppError`]),
 /// or the image cache's error (mapped by [`image_error_response`] at the end).
