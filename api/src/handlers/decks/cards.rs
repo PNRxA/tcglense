@@ -342,8 +342,6 @@ pub(crate) async fn move_deck_card_between(
 /// `cards.id`, the deck section it is filed under, and the deltas to its regular and foil
 /// counts (`+1` adds a copy, `-1` removes one). Plain values, so an in-process caller needs
 /// nothing from the HTTP layer.
-// `allow(dead_code)` only until the MCP deck tools construct it — drop it then.
-#[allow(dead_code)]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DeckCardDelta {
     /// Internal `cards.id` (the caller has already resolved the external id).
@@ -379,8 +377,6 @@ pub(crate) struct DeckCardDelta {
 /// `remove_deck_cards` tools (quantities over MCP are always deltas). The caller has already
 /// proved the deck is theirs ([`load_deck`]), every section is this deck's, and every card
 /// exists.
-// `allow(dead_code)` only until the MCP deck tools call it — drop it then.
-#[allow(dead_code)]
 pub(crate) async fn adjust_deck_cards(
     state: &AppState,
     deck: &deck::Model,

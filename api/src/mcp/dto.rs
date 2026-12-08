@@ -6,6 +6,17 @@ use serde::Serialize;
 
 use crate::handlers::shared::{CardResponse, CollectionQuantities};
 
+/// Cut `text` to at most `max` characters, ending in an ellipsis when it was cut (on a char
+/// boundary, never mid-codepoint). Assistants pay per token, and the first sentence carries
+/// the meaning — shared by the art-tag and deck descriptions.
+pub fn truncate_chars(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let kept: String = text.chars().take(max.saturating_sub(1)).collect();
+    format!("{}…", kept.trim_end())
+}
+
 /// One printing of a card, as every MCP tool reports it.
 #[derive(Debug, Clone, Serialize)]
 pub struct CardSummary {
@@ -24,6 +35,39 @@ pub struct CardSummary {
     pub image_url: Option<String>,
     /// An absolute link to the card's page on the site.
     pub url: String,
+}
+
+/// A card inside a decklist or a product's card list — cheaper than [`CardSummary`]: no
+/// image or page link (search_cards / list_printings give those), just what identifies the
+/// printing and what a deck builder reads off it.
+#[derive(Debug, Clone, Serialize)]
+pub struct CardLine {
+    /// The card's external id — the `card_id` every other tool takes.
+    pub id: String,
+    pub name: String,
+    pub set_code: String,
+    pub collector_number: String,
+    pub type_line: Option<String>,
+    pub mana_cost: Option<String>,
+    /// Market price of a regular copy, USD, as a decimal string.
+    pub usd: Option<String>,
+    /// Market price of a foil copy, USD, as a decimal string.
+    pub usd_foil: Option<String>,
+}
+
+impl From<CardResponse> for CardLine {
+    fn from(card: CardResponse) -> Self {
+        Self {
+            id: card.id,
+            name: card.name,
+            set_code: card.set_code,
+            collector_number: card.collector_number,
+            type_line: card.type_line,
+            mana_cost: card.mana_cost,
+            usd: card.prices.usd,
+            usd_foil: card.prices.usd_foil,
+        }
+    }
 }
 
 /// Builds the absolute links a [`CardSummary`] carries, from `PUBLIC_SITE_URL` (a bare
@@ -54,6 +98,32 @@ impl Links {
     pub fn card_page(&self, game: &str, id: &str) -> String {
         format!(
             "{}/cards/{}/cards/{}",
+            self.base,
+            encode_segment(game),
+            encode_segment(id)
+        )
+    }
+
+    /// The SPA's deck page: `/decks/{game}/{deck_id}` (`web/src/router/index.ts`).
+    pub fn deck_page(&self, game: &str, deck_id: i32) -> String {
+        format!("{}/decks/{}/{deck_id}", self.base, encode_segment(game))
+    }
+
+    /// The SPA's precon page: `/decks/{game}/precons/{slug}` (`web/src/router/index.ts`).
+    pub fn precon_page(&self, game: &str, slug: &str) -> String {
+        format!(
+            "{}/decks/{}/precons/{}",
+            self.base,
+            encode_segment(game),
+            encode_segment(slug)
+        )
+    }
+
+    /// The SPA's sealed-product page: `/sealed/{game}/{id}` (`web/src/router/index.ts`) —
+    /// our page, never the provider link a `ProductResponse` carries.
+    pub fn product_page(&self, game: &str, id: &str) -> String {
+        format!(
+            "{}/sealed/{}/{}",
             self.base,
             encode_segment(game),
             encode_segment(id)
@@ -127,5 +197,27 @@ mod tests {
             links.card_page("mtg", "a b/c"),
             "https://cards.example/cards/mtg/cards/a%20b%2Fc"
         );
+        assert_eq!(
+            links.deck_page("mtg", 42),
+            "https://cards.example/decks/mtg/42"
+        );
+        assert_eq!(
+            links.precon_page("mtg", "a b/c"),
+            "https://cards.example/decks/mtg/precons/a%20b%2Fc"
+        );
+        assert_eq!(
+            links.product_page("m tg", "900001"),
+            "https://cards.example/sealed/m%20tg/900001"
+        );
+    }
+
+    #[test]
+    fn long_text_is_cut_on_a_char_boundary() {
+        assert_eq!(truncate_chars("short", 10), "short");
+        let exact = "é".repeat(10);
+        assert_eq!(truncate_chars(&exact, 10), exact);
+        let cut = truncate_chars(&"é".repeat(60), 10);
+        assert_eq!(cut.chars().count(), 10);
+        assert!(cut.ends_with('…'));
     }
 }

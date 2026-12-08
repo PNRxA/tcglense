@@ -52,11 +52,7 @@ pub(crate) use read::{face_cards, search_precons};
 // The in-process cores the MCP precon / sealed-product tools (`crate::mcp::tools`) share
 // with the REST handlers: the browse page, the detail, the copy, and the reverse
 // product -> precons link (no REST twin; the detail carries the forward one).
-//
-// `allow(unused_imports)` only until the MCP tools import them — drop it then.
-#[allow(unused_imports)]
 pub(crate) use copy::copy_precon_into_decks;
-#[allow(unused_imports)]
 pub(crate) use read::{precon_detail, precon_page, precons_shipped_in};
 pub use to_collection::add_precon_to_collection;
 

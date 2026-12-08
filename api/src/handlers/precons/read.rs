@@ -112,8 +112,6 @@ pub(crate) async fn precon_page(
 /// rides the `game` prefix of the game-scoped indexes over a table bounded at a few
 /// thousand rows, the same scale the grouped listing reads whole. The caller has already
 /// validated `game`.
-// `allow(dead_code)` only until the MCP product tool calls it — drop it then.
-#[allow(dead_code)]
 pub(crate) async fn precons_shipped_in(
     state: &AppState,
     game: &str,

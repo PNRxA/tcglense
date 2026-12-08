@@ -133,6 +133,10 @@ pub(crate) use analysis::{
 // command zone and the sideboard are found by NAME, so a rename that still compiles would
 // silently report "no commander" for every Commander precon.
 pub(crate) use analysis::rules::{DeckZone, deck_zone};
+// The legality verdict's parts, named by the MCP `get_deck` tool, which folds the
+// `/legality` read into its answer (compactly: no per-printing `card_statuses`).
+pub(crate) use analysis::legality::DeckIssueStatus;
+pub(crate) use analysis::rules::DeckRuleViolation;
 
 // The `deck_id`-parameterised detail core, reused by the public sharing handler
 // (`crate::handlers::sharing::decks`) so a public deck read shares the exact query/shaping.
@@ -143,15 +147,9 @@ pub(crate) use read::deck_detail;
 // lists, creates, edits or deletes goes through the exact validation, caps and side effects
 // the deck page's own requests do. `adjust_deck_cards` is the one with no REST twin yet —
 // quantities over MCP are always signed deltas.
-//
-// `allow(unused_imports)` only until the MCP deck tools import them — drop it then.
-#[allow(unused_imports)]
 pub(crate) use cards::{DeckCardDelta, adjust_deck_cards, move_deck_card_between};
-#[allow(unused_imports)]
 pub(crate) use read::user_decks;
-#[allow(unused_imports)]
 pub(crate) use sections::create_section_in;
-#[allow(unused_imports)]
 pub(crate) use write::{create_deck_for, delete_deck_row, update_deck_meta};
 
 // ---------- Limits + defaults ----------

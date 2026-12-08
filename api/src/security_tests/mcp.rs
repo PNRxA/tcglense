@@ -12,7 +12,10 @@ use super::oauth::{
     PW, REDIRECT, VERIFIER, access_of, approve, connected, form, form_post, new_client, params,
     with,
 };
-use crate::entities::{card, card_art_tag, collection_item, prelude::CollectionItem};
+use crate::entities::{
+    card, card_art_tag, collection_item,
+    prelude::{CollectionItem, Deck},
+};
 
 const MCP: &str = "/api/mcp";
 const HOST: &str = "sitemap.test";
@@ -20,12 +23,24 @@ const CHALLENGE: &str = "Bearer resource_metadata=\"https://sitemap.test/.well-k
 const LEGACY: &str = "2025-06-18";
 const MODERN: &str = "2026-07-28";
 const API_RESOURCE: &str = "https://sitemap.test/api";
-const WHITE_SENTINEL: &str = "dummy-dmb-0001";
-const BLUE_DRAKE: &str = "dummy-dmb-0002";
+pub(super) const WHITE_SENTINEL: &str = "dummy-dmb-0001";
+pub(super) const BLUE_DRAKE: &str = "dummy-dmb-0002";
 const RELIC_DMB: &str = "dummy-dmb-0080";
 const RELIC_DMU: &str = "dummy-dmu-0013";
 /// The artwork both relic printings share (the dummy art-tag seed tags it).
 const RELIC_ART: &str = "dummy-illustration-relic-0001";
+
+/// Every write tool — the list `server.rs`'s `is_write_tool` admits.
+pub(super) const WRITE_TOOLS: [&str; 8] = [
+    "add_cards",
+    "remove_cards",
+    "create_deck",
+    "update_deck",
+    "delete_deck",
+    "add_deck_cards",
+    "remove_deck_cards",
+    "move_deck_cards",
+];
 
 // ---------- helpers ----------
 
@@ -48,7 +63,7 @@ fn mcp_request(token: Option<&str>, body: &Value, extra: &[(&str, &str)]) -> Req
 }
 
 /// A legacy-era request (after `initialize`, a client sends `MCP-Protocol-Version`).
-fn legacy(token: &str, method: &str, params: Value) -> Request<Body> {
+pub(super) fn legacy(token: &str, method: &str, params: Value) -> Request<Body> {
     mcp_request(
         Some(token),
         &json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }),
@@ -80,7 +95,7 @@ fn modern(token: &str, method: &str, mut params: Value, name: Option<&str>) -> R
 }
 
 /// Call a tool (legacy era) and return the JSON-RPC `result`.
-async fn call(app: &TestApp, token: &str, tool: &str, arguments: Value) -> Value {
+pub(super) async fn call(app: &TestApp, token: &str, tool: &str, arguments: Value) -> Value {
     let (status, _, body) = send(
         app,
         legacy(
@@ -96,7 +111,7 @@ async fn call(app: &TestApp, token: &str, tool: &str, arguments: Value) -> Value
 }
 
 /// A successful tool result's structured content (asserting the text block mirrors it).
-fn structured(result: &Value) -> Value {
+pub(super) fn structured(result: &Value) -> Value {
     assert_eq!(result["isError"], json!(false), "{result:?}");
     let structured = result["structuredContent"].clone();
     let text = result["content"][0]["text"].as_str().expect("text block");
@@ -105,7 +120,7 @@ fn structured(result: &Value) -> Value {
 }
 
 /// A failed tool result's message.
-fn tool_error(result: &Value) -> String {
+pub(super) fn tool_error(result: &Value) -> String {
     assert_eq!(result["isError"], json!(true), "{result:?}");
     result["content"][0]["text"]
         .as_str()
@@ -113,14 +128,14 @@ fn tool_error(result: &Value) -> String {
         .to_string()
 }
 
-async fn mcp_app() -> TestApp {
+pub(super) async fn mcp_app() -> TestApp {
     let app = test_app_with_mcp().await;
     crate::catalog::seed_all(&app.state.db).await;
     app
 }
 
 /// Sign up and mint an API key of `scope`: `(session, key)`.
-async fn user_with_key(app: &TestApp, email: &str, scope: &str) -> (String, String) {
+pub(super) async fn user_with_key(app: &TestApp, email: &str, scope: &str) -> (String, String) {
     let (session, _) = register(app, email, PW).await;
     let key = api_key(app, &session, scope).await;
     (session, key)
@@ -143,7 +158,12 @@ async fn api_key(app: &TestApp, session: &str, scope: &str) -> String {
 
 /// Approve a grant of `scope` for `resource` as `session` and exchange it:
 /// `(client_id, access_token)`.
-async fn token_for(app: &TestApp, session: &str, scope: &str, resource: &str) -> (String, String) {
+pub(super) async fn token_for(
+    app: &TestApp,
+    session: &str,
+    scope: &str,
+    resource: &str,
+) -> (String, String) {
     let client_id = new_client(app, REDIRECT).await;
     let request = with(
         with(params(&client_id), "scope", json!(scope)),
@@ -400,7 +420,7 @@ async fn the_legacy_handshake_is_served_statelessly_as_json() {
 }
 
 #[tokio::test]
-async fn tools_list_names_exactly_the_six_tools_with_schemas_and_annotations() {
+async fn tools_list_names_exactly_the_eighteen_tools_with_schemas_and_annotations() {
     let app = mcp_app().await;
     let (_, key) = user_with_key(&app, "mcp-list@example.com", "read").await;
     let (status, headers, body) = send(&app, legacy(&key, "tools/list", json!({}))).await;
@@ -416,7 +436,19 @@ async fn tools_list_names_exactly_the_six_tools_with_schemas_and_annotations() {
             "search_art_tags",
             "get_holdings",
             "add_cards",
-            "remove_cards"
+            "remove_cards",
+            "search_precons",
+            "get_precon",
+            "search_products",
+            "get_product",
+            "list_decks",
+            "get_deck",
+            "create_deck",
+            "update_deck",
+            "delete_deck",
+            "add_deck_cards",
+            "remove_deck_cards",
+            "move_deck_cards",
         ]
     );
     for tool in tools {
@@ -430,13 +462,13 @@ async fn tools_list_names_exactly_the_six_tools_with_schemas_and_annotations() {
         );
         let annotations = &tool["annotations"];
         assert_eq!(annotations["openWorldHint"], false, "{name}");
-        let writes = matches!(name, "add_cards" | "remove_cards");
+        let writes = WRITE_TOOLS.contains(&name);
         assert_eq!(annotations["readOnlyHint"], !writes, "{name}");
         if writes {
             assert_eq!(annotations["idempotentHint"], false, "{name}");
             assert_eq!(
                 annotations["destructiveHint"],
-                name == "remove_cards",
+                matches!(name, "remove_cards" | "remove_deck_cards" | "delete_deck"),
                 "{name}"
             );
             assert!(
@@ -466,6 +498,25 @@ async fn tools_list_names_exactly_the_six_tools_with_schemas_and_annotations() {
     let add = &tools[4]["inputSchema"];
     assert_eq!(add["properties"]["items"]["maxItems"], 50);
     assert_eq!(add["required"], json!(["items"]));
+
+    let by_name = |name: &str| {
+        tools
+            .iter()
+            .find(|t| t["name"] == name)
+            .map(|t| t["inputSchema"].clone())
+            .expect(name)
+    };
+    let deck_add = by_name("add_deck_cards");
+    assert_eq!(deck_add["properties"]["items"]["maxItems"], 100);
+    assert_eq!(deck_add["required"], json!(["deck_id", "items"]));
+    let product = by_name("get_product");
+    let sections = product["properties"]["section"].to_string();
+    for key in ["contains", "exclusive", "booster", "variable"] {
+        assert!(sections.contains(key), "{sections}");
+    }
+    let precons = by_name("search_precons");
+    assert_eq!(precons["properties"]["limit"]["maximum"], 25);
+    assert!(precons["properties"]["type"].is_object(), "{precons:?}");
 }
 
 // ---------- protocol: the modern (2026-07-28, stateless) era ----------
@@ -495,7 +546,7 @@ async fn the_2026_07_28_era_discovers_lists_and_calls_statelessly() {
     let (status, _, body) = send(&app, modern(&key, "tools/list", json!({}), None)).await;
     assert_eq!(status, StatusCode::OK, "{body:?}");
     assert_eq!(body["result"]["resultType"], "complete");
-    assert_eq!(body["result"]["tools"].as_array().unwrap().len(), 6);
+    assert_eq!(body["result"]["tools"].as_array().unwrap().len(), 18);
 
     let (status, _, body) = send(
         &app,
@@ -1039,6 +1090,18 @@ async fn read_only_credentials_can_read_but_never_write() {
     let app = mcp_app().await;
     let (session, key) = user_with_key(&app, "mcp-ro@example.com", "read").await;
     let (_, token) = token_for(&app, &session, "read", "https://sitemap.test/api/mcp").await;
+    let (status, _, deck) = send(
+        &app,
+        json_with_bearer(
+            "POST",
+            "/api/decks/mtg",
+            &session,
+            json!({ "name": "Read-only target" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{deck:?}");
+    let deck_id = deck["id"].as_i64().expect("deck id");
 
     for (credential, hint) in [(&key, "read_write API key"), (&token, "reconnect")] {
         let result = call(
@@ -1065,19 +1128,50 @@ async fn read_only_credentials_can_read_but_never_write() {
         )
         .await;
         structured(&result);
-        for tool in ["add_cards", "remove_cards"] {
+        // Every read tool answers a read-only credential.
+        for (tool, arguments) in [
+            ("search_precons", json!({})),
+            (
+                "get_precon",
+                json!({ "slug": "dummy-universe-commander-dmu" }),
+            ),
+            ("search_products", json!({})),
+            ("get_product", json!({ "product_id": "900004" })),
+            ("list_decks", json!({})),
+            ("get_deck", json!({ "deck_id": deck_id })),
+        ] {
+            let result = call(&app, credential, tool, arguments).await;
+            structured(&result);
+        }
+        // Every write tool is refused, whatever its arguments.
+        for tool in WRITE_TOOLS {
             let result = call(
                 &app,
                 credential,
                 tool,
-                json!({ "items": [{ "card_id": WHITE_SENTINEL }] }),
+                json!({
+                    "deck_id": deck_id,
+                    "name": "Renamed",
+                    "items": [{ "card_id": WHITE_SENTINEL, "to_section": "Lands" }]
+                }),
             )
             .await;
             let message = tool_error(&result);
-            assert!(message.contains("read-only"), "{message}");
-            assert!(message.contains(hint), "{message}");
+            assert!(message.contains("read-only"), "{tool}: {message}");
+            assert!(message.contains("nothing was changed"), "{tool}: {message}");
+            assert!(message.contains(hint), "{tool}: {message}");
         }
     }
+    // Nothing was written: the deck is as the session made it, and there is no other.
+    let (status, _, deck) = send(
+        &app,
+        get_with_bearer(&format!("/api/decks/mtg/{deck_id}"), &session),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(deck["name"], "Read-only target");
+    assert_eq!(deck["cards"], json!([]));
+    assert_eq!(Deck::find().count(&app.state.db).await.unwrap(), 1);
     let held = holdings(&app, &key, &[WHITE_SENTINEL]).await;
     assert_eq!(held[0]["collection"]["quantity"], 0);
     assert_eq!(
