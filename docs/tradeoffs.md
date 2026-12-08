@@ -206,8 +206,8 @@ tell an assistant "add these cards to my collection" and have it search, confirm
 and write.
 
 - **In-process in the API binary, not a separate service.** Every tool is a thin wrapper
-  over a core the REST handlers already use (the search card leg, `/prints`, the batch
-  counts, the atomic `adjust`). A separate MCP service would either call the REST API over
+  over a core the REST handlers already use (the search card leg, the all-cards listing's
+  query builder, `/prints`, the art-tag lookup, the batch counts, the atomic `adjust`). A separate MCP service would either call the REST API over
   HTTP (a second hop, a second auth translation, and a service that drifts from the API) or
   duplicate the query logic. In-process, a tool gets the exact REST semantics for free, the
   endpoint shares the API's auth seams, rate limiters, DB pool and deploy, and self-hosters
@@ -265,6 +265,35 @@ and write.
   a set code to pin it. A query word that is exactly a set code does pin that set, even when
   it is also part of the name (`eld` / "Shi**eld**breaker"); a set-*name* word several sets
   share keeps the card leg's pick among them.
+- **One search tool: `search_cards` with an optional `filter`, plus `search_art_tags`.** A
+  user also describes cards by what they look like or do ("the Avatar card with a fish in
+  the art", "a blue squirrel"), not only by name. Rather than a tool per criterion (an
+  art-tag tool, a set input, …), `search_cards` takes `filter`: the all-cards listing's own
+  search grammar, compiled by its compiler and run through its builder, with `art:` as just
+  one leaf beside `set:`, `t:`, `c:`, `year`, `a:`, `o:`. One compiler and no second
+  vocabulary: the grammar is documented, tested on both backends and familiar to assistants
+  from Scryfall, and a filter or sort added to the listing is automatically in the tool.
+  - **The no-filter mode is kept intact** — the card leg, the newest-printing swap and the
+    set-code pin — because "add these named cards" is the flow the tool exists for, and its
+    printing rules match the importers'.
+  - **Filter mode skips the newest-printing swap.** The printing a filter matched (the
+    tagged artwork, the `set:` asked for) is the answer; swapping in the newest printing of
+    the name would replace it with one that may not match. For the same reason a query word
+    is only a name word there — sets and numbers are `set:` / `cn:`.
+  - **Defaults `unique:cards` + EDHREC order, directives honoured.** One printing per card
+    (a printing that matched, since the fold runs over the filtered rows), most popular first,
+    is what "which card is this?" wants; `unique:prints` (every matching printing — "every
+    Sol Ring with that art"), `unique:art` and `order:` / `direction:` override exactly as on
+    the listing, because this is the general search. `has_more` is one row of over-fetch, no
+    `COUNT(*)`.
+  - **An unknown art tag or set code is an empty result, not an error** (Scryfall's
+    behaviour, and the compiler's). That is the accepted cost of reusing the grammar; it is
+    mitigated by a static `note` on every empty filter result pointing at `search_art_tags`.
+  - **`search_art_tags` is kept** because Tagger slugs can't be guessed (`sword` or
+    `swords`? `squirrel-warrior`?): it maps each depicted thing to candidate slugs with their
+    artwork counts, through the tag browser's own `?q=` lookup. Slugs are singular and the
+    match is a substring, so its description steers the assistant to singular base words
+    and to read an empty list as "try a shorter form", not "no such art".
 - **No CORS, so no browser-based clients.** Beyond the app-wide Vite dev-origin allowance
   (`router::cors_layer` admits only `http://localhost:5173`, on every route), nothing sends
   `Access-Control-Allow-Origin`, so a page on any real origin can't call the MCP or OAuth

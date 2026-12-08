@@ -195,14 +195,19 @@ impl PgTestDb {
 /// harness, but with a caller-supplied `db`). Passes `None` for the Redis connection —
 /// the in-memory limiter is exercised, identical behaviour, matching `harness.rs`.
 fn pg_router(db: DatabaseConnection) -> Router {
+    build_router(pg_state(db))
+}
+
+/// The Postgres-backed `AppState` [`pg_router`] serves, for a test that drives an
+/// in-process core (an MCP tool's) rather than an HTTP route.
+fn pg_state(db: DatabaseConnection) -> AppState {
     let config = Config {
         data_dir: std::env::temp_dir().join("tcglense-it-pg"),
         ..crate::test_support::test_config()
     };
     let http = reqwest::Client::builder().build().expect("http");
     let image_http = reqwest::Client::builder().build().expect("image http");
-    let state = AppState::new(config, db, http, image_http, None).expect("state");
-    build_router(state)
+    AppState::new(config, db, http, image_http, None).expect("state")
 }
 
 /// Drive one GET through the router and return `(status, json_body)`.
@@ -1234,6 +1239,133 @@ async fn unique_cards_dedupes_on_pg() {
         Some(1),
         "unique:cards de-dups the shared oracle_id"
     );
+
+    db.teardown().await;
+}
+
+/// Run the MCP `search_cards` filter mode's core the way the tool does: the filter compiled
+/// once by the listing's compiler, then the listing's builder with the tool's defaults.
+async fn filter_mode(
+    state: &AppState,
+    filter: &str,
+    name: Option<&str>,
+    limit: usize,
+) -> Vec<(String, String)> {
+    use crate::handlers::catalog::{CardFilter, filter_cards};
+    let filter = CardFilter::parse("mtg", filter, state.dialect()).expect("filter compiles");
+    let group = filter_cards(state, "mtg", &filter, name, limit)
+        .await
+        .expect("filter mode");
+    group
+        .data
+        .into_iter()
+        .map(|card| (card.id, card.name))
+        .collect()
+}
+
+#[tokio::test]
+#[ignore = "requires a live Postgres; set TCGLENSE_TEST_POSTGRES_URL, run with --ignored"]
+async fn mcp_search_cores_on_pg() {
+    use crate::handlers::catalog::search_art_tags;
+
+    let Some(base) = test_pg_url() else {
+        return;
+    };
+    let db = PgTestDb::create(&base).await;
+    catalog::seed_all(db.conn()).await;
+    let state = pg_state(db.conn().clone());
+    const RELIC_DMB: &str = "dummy-dmb-0080";
+    const RELIC_DMU: &str = "dummy-dmu-0013";
+    let ids = |rows: &[(String, String)]| rows.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>();
+    let names = |rows: &[(String, String)]| rows.iter().map(|(_, n)| n.clone()).collect::<Vec<_>>();
+
+    // The `?q=` lookup core: starts-with first, then the substring matches by count.
+    let tags = search_art_tags(&state, "mtg", "stone", 10)
+        .await
+        .expect("lookup");
+    let found: Vec<&str> = tags.iter().map(|t| t.slug.as_str()).collect();
+    assert_eq!(found, ["stone", "gemstone", "carved-stone"]);
+
+    // Filter mode: the `art:` leaf ($N-renumbered binds) ANDed, folded one per card by the
+    // `unique:cards` default — the min-id IN-subquery rewrite on Postgres.
+    let rows = filter_mode(&state, "art:relic art:glowing-rune", None, 10).await;
+    assert_eq!(names(&rows), ["Dummy Reprinted Relic"], "one row per card");
+    assert!(
+        filter_mode(&state, "art:relic art:squirrel", None, 10)
+            .await
+            .is_empty()
+    );
+    // The fold runs over the filtered rows, so `set:` shows that set's printing.
+    for (set, id) in [("dmu", RELIC_DMU), ("dmb", RELIC_DMB)] {
+        let rows = filter_mode(&state, &format!("art:relic set:{set}"), None, 10).await;
+        assert_eq!(ids(&rows), [id], "{set}");
+    }
+    assert!(
+        filter_mode(&state, "art:relic set:zzz", None, 10)
+            .await
+            .is_empty()
+    );
+    // `unique:prints` + `order:`/`direction:` override the defaults; a name query narrows.
+    let rows = filter_mode(
+        &state,
+        "art:relic unique:prints order:released direction:desc",
+        Some("reprinted RELIC"),
+        10,
+    )
+    .await;
+    assert_eq!(ids(&rows), [RELIC_DMU, RELIC_DMB]);
+    let rows = filter_mode(
+        &state,
+        "art:relic unique:prints order:released direction:asc",
+        None,
+        10,
+    )
+    .await;
+    assert_eq!(ids(&rows), [RELIC_DMB, RELIC_DMU]);
+
+    // The default EDHREC order over two ranked cards: tag the relic painting `animal` too and
+    // rank its printings (10) above the sentinel (42); the relic leads.
+    {
+        use crate::entities::{card, card_art_tag};
+        use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, Set, sea_query::Expr};
+        card_art_tag::Entity::insert(card_art_tag::ActiveModel {
+            id: sea_orm::NotSet,
+            game: Set("mtg".to_string()),
+            tag_slug: Set("animal".to_string()),
+            illustration_id: Set("dummy-illustration-relic-0001".to_string()),
+        })
+        .exec(db.conn())
+        .await
+        .expect("tag relic animal");
+        card::Entity::update_many()
+            .col_expr(card::Column::EdhrecRank, Expr::value(10))
+            .filter(card::Column::ExternalId.is_in([RELIC_DMB, RELIC_DMU]))
+            .exec(db.conn())
+            .await
+            .expect("rank relic");
+    }
+    let rows = filter_mode(&state, "art:animal", None, 10).await;
+    assert_eq!(
+        names(&rows),
+        ["Dummy Reprinted Relic", "Dummy White Sentinel"]
+    );
+    {
+        use crate::entities::card;
+        use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, sea_query::Expr};
+        card::Entity::update_many()
+            .col_expr(card::Column::EdhrecRank, Expr::value(100))
+            .filter(card::Column::ExternalId.is_in([RELIC_DMB, RELIC_DMU]))
+            .exec(db.conn())
+            .await
+            .expect("re-rank relic");
+    }
+    let rows = filter_mode(&state, "art:animal", None, 10).await;
+    assert_eq!(
+        names(&rows),
+        ["Dummy White Sentinel", "Dummy Reprinted Relic"]
+    );
+    let rows = filter_mode(&state, "art:animal -t:artifact", None, 10).await;
+    assert_eq!(names(&rows), ["Dummy White Sentinel"]);
 
     db.teardown().await;
 }

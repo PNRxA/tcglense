@@ -3,6 +3,9 @@
 //! lookup behind the card page's "Artwork tags" panel. Tag data comes from the
 //! ingested `art_tags` metadata table (`crate::scryfall::art_tags`); the search filter
 //! itself (`art:`) is compiled by `crate::scryfall::search` against `card_art_tags`.
+//!
+//! The `q` lookup behind [`list_art_tags`] is the in-process core [`search_art_tags`], shared
+//! with the MCP server's `search_art_tags` tool (`crate::mcp::tools::art_tags`).
 
 use axum::{Json, extract::State};
 use sea_orm::{ColumnTrait, EntityTrait, Order, QueryFilter, QueryOrder, QuerySelect};
@@ -86,53 +89,65 @@ pub async fn list_art_tags(
     Query(params): Query<ArtTagParams>,
 ) -> Result<Json<DataBody<Vec<ArtTagEntry>>>, AppError> {
     require_game(&game)?;
-    let mut query = ArtTag::find().filter(art_tag::Column::Game.eq(game.as_str()));
-
-    match trim_query(params.q.as_deref()) {
+    let data = match trim_query(params.q.as_deref()) {
         // No search term: the whole vocabulary, slug-ordered, for the tag browser.
         None => {
-            query = query
+            let query = ArtTag::find()
+                .filter(art_tag::Column::Game.eq(game.as_str()))
                 .order_by_asc(art_tag::Column::Slug)
                 .limit(FULL_LIST_MAX);
+            collect_entries(&state, query).await?
         }
         Some(term) => {
             let limit = params
                 .limit
                 .unwrap_or(DEFAULT_TAG_SUGGESTIONS)
                 .clamp(1, MAX_TAG_SUGGESTIONS);
-            // Case-insensitive literal substring over slug OR label, metacharacters
-            // escaped (same posture as the card-name autocomplete). `to_ascii_lowercase`
-            // matches SQLite's ASCII `LOWER()`; the table is ~10k narrow rows, so a scan
-            // is fine on both backends.
-            let escaped = escape_like(term).to_ascii_lowercase();
-            let dialect = state.dialect();
-            let matches = |pattern: &str| {
-                cust_vals(
-                    dialect,
-                    "LOWER(slug) LIKE ? ESCAPE '\\'",
-                    [pattern.to_string()],
-                )
-                .or(cust_vals(
-                    dialect,
-                    "LOWER(label) LIKE ? ESCAPE '\\'",
-                    [pattern.to_string()],
-                ))
-            };
-            // Boolean sort key: DESC puts matches first on both backends (Postgres
-            // orders true > false; SQLite orders 1 > 0).
-            let starts_with = matches(&format!("{escaped}%"));
-            query = query
-                .filter(matches(&format!("%{escaped}%")))
-                .order_by(starts_with, Order::Desc)
-                .order_by_desc(art_tag::Column::TaggingsCount)
-                .order_by_asc(art_tag::Column::Slug)
-                .limit(limit);
+            search_art_tags(&state, &game, term, limit).await?
         }
-    }
-
-    let data = collect_entries(&state, query).await?;
+    };
 
     Ok(Json(DataBody { data }))
+}
+
+/// The `q` lookup core, shared by [`list_art_tags`] and the MCP `search_art_tags` tool: up
+/// to `limit` of `game`'s tags whose slug or label contains `term` (case-insensitively),
+/// starts-with matches first, then by how many artworks carry the tag, then by slug. `term`
+/// arrives trimmed and non-empty; `limit` is the caller's own, already clamped.
+pub(crate) async fn search_art_tags(
+    state: &AppState,
+    game: &str,
+    term: &str,
+    limit: u64,
+) -> Result<Vec<ArtTagEntry>, AppError> {
+    // Case-insensitive literal substring over slug OR label, metacharacters escaped (same
+    // posture as the card-name autocomplete). `to_ascii_lowercase` matches SQLite's ASCII
+    // `LOWER()`; the table is ~10k narrow rows, so a scan is fine on both backends.
+    let escaped = escape_like(term).to_ascii_lowercase();
+    let dialect = state.dialect();
+    let matches = |pattern: &str| {
+        cust_vals(
+            dialect,
+            "LOWER(slug) LIKE ? ESCAPE '\\'",
+            [pattern.to_string()],
+        )
+        .or(cust_vals(
+            dialect,
+            "LOWER(label) LIKE ? ESCAPE '\\'",
+            [pattern.to_string()],
+        ))
+    };
+    // Boolean sort key: DESC puts matches first on both backends (Postgres orders
+    // true > false; SQLite orders 1 > 0).
+    let starts_with = matches(&format!("{escaped}%"));
+    let query = ArtTag::find()
+        .filter(art_tag::Column::Game.eq(game))
+        .filter(matches(&format!("%{escaped}%")))
+        .order_by(starts_with, Order::Desc)
+        .order_by_desc(art_tag::Column::TaggingsCount)
+        .order_by_asc(art_tag::Column::Slug)
+        .limit(limit);
+    collect_entries(state, query).await
 }
 
 /// Get a card's art tags

@@ -5,7 +5,8 @@ use std::collections::HashMap;
 
 use axum::{Json, extract::State};
 use sea_orm::{
-    ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Select,
+    ColumnTrait, Condition, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect,
+    Select,
 };
 
 use crate::entities::card;
@@ -13,13 +14,14 @@ use crate::error::AppError;
 use crate::extract::{Path, Query};
 use crate::handlers::shared::{
     CardDetailResponse, CardResponse, DataBody, Page, SearchGroup, SortField, apply_card_sort,
-    build_page, load_card, require_game, trim_query,
+    build_page, every_word_matches_with, load_card, require_game, trim_query,
 };
+use crate::scryfall::search::UniqueMode;
 use crate::state::AppState;
 
 use super::{
-    ListParams, NameSuggestParams, apply_search, apply_unique, card_name_search_query,
-    catalog_cards, name_suggestions_query, prints_query,
+    CardFilter, ListParams, NameSuggestParams, SearchShape, apply_unique, card_name_search_query,
+    catalog_cards, indexed_name_like, name_suggestions_query, parse_search, prints_query,
 };
 
 /// Default / max number of name suggestions the autocomplete endpoint returns.
@@ -126,24 +128,116 @@ pub async fn preview_cards(
 /// ([`super::export::export_cards`]) so "export these results" / "the first few of these
 /// results" is provably the *same* search as the grid the visitor is looking at — a filter
 /// or sort added to one is automatically in the others. Only the page/row limit differs
-/// between the callers.
+/// between the callers. Built by [`card_search_query`] with the listing's defaults (every
+/// printing, by name), the same builder the MCP `search_cards` filter mode runs.
 pub(super) fn all_cards_query(
     game: &str,
     game_meta: &crate::catalog::Game,
     params: &ListParams,
     dialect: crate::db::Dialect,
 ) -> Result<Select<card::Entity>, AppError> {
-    let query = catalog_cards(game);
-    let (mut query, shape) = apply_search(query, game_meta, params, dialect)?;
+    let filter = params
+        .search()
+        .map(|search| {
+            parse_search(game_meta, search, dialect)
+                .map(|(condition, shape)| CardFilter { condition, shape })
+        })
+        .transpose()?;
     // Optional exact-name scope (the quick-add "printings of this name" step): an
     // equality bind, so a name full of punctuation/quotes matches literally and
     // there's no injection surface. ANDed with any `q`.
-    if let Some(name) = params.exact_name() {
-        query = query.filter(card::Column::Name.eq(name));
+    let exact_name = params
+        .exact_name()
+        .map(|name| Condition::all().add(card::Column::Name.eq(name)));
+    card_search_query(game, params, filter, exact_name, LISTING_SHAPE, dialect)
+}
+
+/// The result shape a card search falls back to when neither the request's `sort`/`dir`
+/// nor the filter's own `order:` / `direction:` / `unique:` directives name one.
+#[derive(Clone, Copy)]
+struct ShapeDefaults {
+    sort: SortField,
+    unique: Option<UniqueMode>,
+}
+
+/// The listing's defaults: every printing (no fold), by name.
+const LISTING_SHAPE: ShapeDefaults = ShapeDefaults {
+    sort: SortField::Name,
+    unique: None,
+};
+
+/// The MCP `search_cards` filter mode's defaults: one printing per card (`unique:cards`),
+/// most popular first (EDHREC rank ascending, unranked last).
+const TOOL_SHAPE: ShapeDefaults = ShapeDefaults {
+    sort: SortField::Edhrec,
+    unique: Some(UniqueMode::Cards),
+};
+
+/// The **one** card-search builder behind the all-cards listing ([`all_cards_query`]) and
+/// the MCP `search_cards` filter mode ([`filter_cards`]), which differ only in `defaults`
+/// and in the extra `narrow` condition each ANDs on (the listing's exact name, the tool's
+/// every-word name). From [`catalog_cards`] (no folded foil-★ variant), AND the compiled
+/// `filter`, AND `narrow`; then the fold — the filter's `unique:` or else the default —
+/// over the already-filtered rows (so a folded group's representative is a row that
+/// matched), and the sort, resolved URL `sort`/`dir` > the filter's `order:`/`direction:` >
+/// the default. The listing passes its defaults (no fold, by name), so its SQL is the
+/// query it built before this was shared.
+fn card_search_query(
+    game: &str,
+    params: &ListParams,
+    filter: Option<CardFilter>,
+    narrow: Option<Condition>,
+    defaults: ShapeDefaults,
+    dialect: crate::db::Dialect,
+) -> Result<Select<card::Entity>, AppError> {
+    let mut query = catalog_cards(game);
+    let mut shape = SearchShape::default();
+    if let Some(filter) = filter {
+        query = query.filter(filter.condition);
+        shape = filter.shape;
     }
-    let (sort, dir) = params.sort_spec_with(SortField::Name, shape.order, shape.direction)?;
-    let query = apply_unique(query, shape.unique, dialect);
+    if let Some(narrow) = narrow {
+        query = query.filter(narrow);
+    }
+    let (sort, dir) = params.sort_spec_with(defaults.sort, shape.order, shape.direction)?;
+    let query = apply_unique(query, shape.unique.or(defaults.unique), dialect);
     Ok(apply_card_sort(query, sort, dir, false, dialect))
+}
+
+/// The MCP `search_cards` tool's filter mode: up to `limit` cards matching `filter` (the
+/// listing's own grammar, compiled once up front — [`CardFilter::parse`]) whose name, when
+/// `name` is given, carries every one of its words, plus whether more matched. The query is
+/// [`card_search_query`] — the listing's builder — with the tool's defaults (one printing
+/// per card, most popular first), which the filter's own `unique:` / `order:` /
+/// `direction:` override exactly as on the listing; the name is the every-word rule
+/// ([`every_word_matches_with`]) spelled through [`indexed_name_like`] so it rides the
+/// trigram index (a word is never read as a set code or collector number here — that is
+/// `set:` / `cn:` in the filter). `has_more` is one row of over-fetch
+/// ([`SearchGroup::from_overfetch`]), never a `COUNT(*)`.
+pub(crate) async fn filter_cards(
+    state: &AppState,
+    game: &str,
+    filter: &CardFilter,
+    name: Option<&str>,
+    limit: usize,
+) -> Result<SearchGroup<CardResponse>, AppError> {
+    let dialect = state.dialect();
+    let narrow = name
+        .map(|name| every_word_matches_with(name, |pattern| indexed_name_like(dialect, pattern)))
+        .transpose()?;
+    let rows = card_search_query(
+        game,
+        &ListParams::default(),
+        Some(filter.clone()),
+        narrow,
+        TOOL_SHAPE,
+        dialect,
+    )?
+    .limit(limit as u64 + 1)
+    .all(&state.db)
+    .await?;
+    let data: Vec<CardResponse> = rows.into_iter().map(CardResponse::from).collect();
+    Ok(SearchGroup::from_overfetch(data, limit))
 }
 
 /// List card names

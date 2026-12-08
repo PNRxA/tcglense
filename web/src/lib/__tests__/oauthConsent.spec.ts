@@ -116,7 +116,7 @@ describe('resource-kind wording', () => {
   const levelText = (level: { lead: string; items: readonly string[] }) =>
     [level.lead, ...level.items].join(' ')
 
-  it('describes an assistant (MCP) by its five tools: collection, wish list and catalog', () => {
+  it('describes an assistant (MCP) by its six tools: collection, wish list and catalog', () => {
     const mcp = accessDescriptions('mcp')
     expect(mcp.read.lead).toBe('View your collection and wish list, and search the card catalog.')
     expect(mcp.write.lead).toBe('Add and remove cards in your collection and wish list.')
