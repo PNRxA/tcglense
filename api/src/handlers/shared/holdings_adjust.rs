@@ -76,8 +76,10 @@ impl From<AdjustQuantitiesRequest> for HoldingDelta {
 impl HoldingDelta {
     /// `422` for a no-op (both zero — a caller bug) or a delta whose magnitude exceeds the
     /// per-bucket maximum the `PUT` enforces (no single call can move a count further than a
-    /// count may be).
-    fn validate(self) -> Result<Self, AppError> {
+    /// count may be). Shared with the sealed-product twin
+    /// ([`super::product_holdings_adjust::adjust_product_holding`]), so both adjusts refuse
+    /// the same deltas with the same messages.
+    pub(crate) fn validate(self) -> Result<Self, AppError> {
         if self.quantity == 0 && self.foil_quantity == 0 {
             return Err(AppError::Validation(
                 "quantity_delta and foil_quantity_delta must not both be zero".to_string(),

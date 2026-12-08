@@ -49,6 +49,8 @@ pub(super) const WRITE_TOOLS: &[&str] = &[
     "delete_deck_section",
     "reorder_deck_sections",
     "change_deck_card_printings",
+    "add_products",
+    "remove_products",
 ];
 
 // ---------- helpers ----------
@@ -470,6 +472,10 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
             "delete_deck_section",
             "reorder_deck_sections",
             "change_deck_card_printings",
+            "get_product_holdings",
+            "list_product_holdings",
+            "add_products",
+            "remove_products",
         ]
     );
     for tool in tools {
@@ -500,6 +506,7 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
                         | "update_deck_section"
                         | "delete_deck_section"
                         | "change_deck_card_printings"
+                        | "remove_products"
                 ),
                 "{name}"
             );
@@ -1350,6 +1357,8 @@ async fn read_only_credentials_can_read_but_never_write() {
             ("get_product", json!({ "product_id": "900004" })),
             ("list_decks", json!({})),
             ("get_deck", json!({ "deck_id": deck_id })),
+            ("get_product_holdings", json!({ "product_ids": ["900001"] })),
+            ("list_product_holdings", json!({})),
         ] {
             let result = call(&app, credential, tool, arguments).await;
             structured(&result);

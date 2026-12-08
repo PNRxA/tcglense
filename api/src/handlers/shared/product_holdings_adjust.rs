@@ -13,9 +13,10 @@
 //! the game exactly as the `PUT` resolves it ([`load_product`] — unknown = `404`),
 //! `updated_at` moves on every write, and a write owes the surface's
 //! [`after_product_write`] (the side-effect seam the `PUT` goes through too).
+//!
+//! [`MAX_CARD_QUANTITY`]: crate::entities::collection_item::MAX_CARD_QUANTITY
 
 use crate::analytics_cache::HoldingsSurface;
-use crate::entities::collection_item::MAX_CARD_QUANTITY;
 use crate::entities::{collection_product_item, wishlist_product_item};
 use crate::error::AppError;
 use crate::state::AppState;
@@ -67,39 +68,18 @@ impl CardHoldingTable for wishlist_product_item::Entity {
     const UPDATED_AT: Self::Column = wishlist_product_item::Column::UpdatedAt;
 }
 
-/// `422` for a no-op (both zero — a caller bug) or a delta whose magnitude exceeds the
-/// per-bucket maximum (no single call can move a count further than a count may be).
-/// The same rule, and the same messages, as the card adjust's validation.
-fn validate_delta(delta: HoldingDelta) -> Result<HoldingDelta, AppError> {
-    if delta.quantity == 0 && delta.foil_quantity == 0 {
-        return Err(AppError::Validation(
-            "quantity_delta and foil_quantity_delta must not both be zero".to_string(),
-        ));
-    }
-    for (value, field) in [
-        (delta.quantity, "quantity_delta"),
-        (delta.foil_quantity, "foil_quantity_delta"),
-    ] {
-        if value.unsigned_abs() > MAX_CARD_QUANTITY.unsigned_abs() {
-            return Err(AppError::Validation(format!(
-                "{field} must be between -{MAX_CARD_QUANTITY} and {MAX_CARD_QUANTITY}"
-            )));
-        }
-    }
-    Ok(delta)
-}
-
 /// Adjust one sealed product's held counts on `surface` by `delta`, atomically, and
 /// return the resulting absolute counts (zeros when the product ends up — or already was —
 /// not held) plus whether anything was written.
 ///
 /// `external_id` is the provider's (TCGplayer) product id, resolved exactly as the `PUT`
-/// resolves it (unknown game or product → `404`). `422` for a no-op or oversized delta, or
-/// for a result over [`MAX_CARD_QUANTITY`] (nothing is written). A removal saturates at
+/// resolves it (unknown game or product → `404`). `422` for a no-op or oversized delta (the
+/// card adjust's own [`HoldingDelta::validate`] — one rule, one set of messages), or for a
+/// result over [`MAX_CARD_QUANTITY`] (nothing is written). A removal saturates at
 /// zero; a pure removal on an unheld product writes nothing and answers zeros; both counts
 /// zero deletes the row. Only a write owes the surface's side effects.
-// Consumed by the MCP product tools (issue #751).
-#[allow(dead_code)]
+///
+/// [`MAX_CARD_QUANTITY`]: crate::entities::collection_item::MAX_CARD_QUANTITY
 pub(crate) async fn adjust_product_holding(
     state: &AppState,
     surface: HoldingsSurface,
@@ -109,7 +89,7 @@ pub(crate) async fn adjust_product_holding(
     delta: HoldingDelta,
 ) -> Result<AdjustOutcome, AppError> {
     require_game(game)?;
-    let delta = validate_delta(delta)?;
+    let delta = delta.validate()?;
     let product = load_product(state, game, external_id).await?;
 
     let outcome = match surface {
@@ -138,6 +118,7 @@ mod tests {
     use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 
     use super::*;
+    use crate::entities::collection_item::MAX_CARD_QUANTITY;
     use crate::entities::prelude::{CollectionProductItem, WishlistProductItem};
     use crate::test_support::{insert_product, insert_user, migrated_memory_db, test_config};
 
@@ -304,7 +285,11 @@ mod tests {
             assert!(matches!(err, AppError::Validation(_)), "{bad:?}: {err:?}");
         }
         assert_eq!(owned(&state.db, user, id).await, None);
-        assert!(validate_delta(delta(MAX_CARD_QUANTITY, -MAX_CARD_QUANTITY)).is_ok());
+        assert!(
+            delta(MAX_CARD_QUANTITY, -MAX_CARD_QUANTITY)
+                .validate()
+                .is_ok()
+        );
     }
 
     #[tokio::test]

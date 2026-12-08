@@ -66,7 +66,9 @@ pub use write::{adjust_wishlist_entry, set_wishlist_entry};
 // (`crate::handlers::sharing::public`) so a public wish-list read shares the exact
 // query/shaping logic — only how `user_id` is resolved differs (issue #493). The wish-list
 // twins of the `collection::owned_*` cores.
-pub(crate) use products::{wanted_product_sets, wanted_product_summary, wanted_products_page};
+pub(crate) use products::{
+    wanted_product_counts, wanted_product_sets, wanted_product_summary, wanted_products_page,
+};
 pub(crate) use read::{summary, wanted_counts_map, wanted_list_page};
 pub(crate) use sets::{wanted_drop_page, wanted_sets, wanted_subtype_page};
 

@@ -155,7 +155,7 @@ pub struct ProductSummary {
 }
 
 impl ProductSummary {
-    fn new(links: &Links, game: &str, product: ProductResponse) -> Self {
+    pub(super) fn new(links: &Links, game: &str, product: ProductResponse) -> Self {
         Self {
             url: links.product_page(game, &product.id),
             id: product.id,
