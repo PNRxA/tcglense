@@ -170,7 +170,21 @@ pub async fn collection_value_change(
     Query(params): Query<ValueChangeParams>,
 ) -> Result<axum::response::Response, AppError> {
     require_game(&game)?;
+    Ok(json_body_response(
+        value_change_body(&state, &user, &game, &params).await?,
+    ))
+}
 
+/// The value-change read behind [`collection_value_change`], callable without the
+/// extractors (the MCP `get_holdings_analysis` tool calls it too): validates `window`, then
+/// answers the cached JSON body — the exact bytes the route serves — through the analytics
+/// response cache. The caller has already checked `game`.
+pub(crate) async fn value_change_body(
+    state: &AppState,
+    user: &crate::entities::user::Model,
+    game: &str,
+    params: &ValueChangeParams,
+) -> Result<Vec<u8>, AppError> {
     // Blank/absent `window` -> the week default; a value picks the window. Unknown values
     // are a 422, mirroring the movers' `window` and value-history's `range`.
     let window = match params
@@ -189,12 +203,12 @@ pub async fn collection_value_change(
     // independently. `None` key = cache degraded, compute as normal.
     let cache_key = state
         .analytics_cache
-        .body_key(user.id, &game, "value-change", window.token())
+        .body_key(user.id, game, "value-change", window.token())
         .await;
     let body = state
         .analytics_cache
         .get_or_compute(cache_key, || {
-            let (state, user, game) = (state.clone(), user.clone(), game.clone());
+            let (state, user, game) = (state.clone(), user.clone(), game.to_string());
             async move {
                 let payload = value_change_payload(state, user, game, window).await?;
                 serde_json::to_vec(&payload)
@@ -202,7 +216,7 @@ pub async fn collection_value_change(
             }
         })
         .await?;
-    Ok(json_body_response(body))
+    Ok(body)
 }
 
 /// Compute the payload (the handler above wraps this in the analytics response cache).

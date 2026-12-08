@@ -353,7 +353,21 @@ pub async fn collection_movers(
     crate::extract::Query(params): crate::extract::Query<MoversParams>,
 ) -> Result<axum::response::Response, AppError> {
     require_game(&game)?;
+    Ok(json_body_response(
+        movers_body(&state, &user, &game, &params).await?,
+    ))
+}
 
+/// The movers read behind [`collection_movers`], callable without the extractors (the MCP
+/// `get_holdings_analysis` tool calls it too): validates `window`, then answers the cached
+/// JSON body — the exact bytes the route serves — through the analytics response cache.
+/// The caller has already checked `game`.
+pub(crate) async fn movers_body(
+    state: &AppState,
+    user: &crate::entities::user::Model,
+    game: &str,
+    params: &MoversParams,
+) -> Result<Vec<u8>, AppError> {
     // Blank/absent `window` -> every window (the original all-windows response, kept for
     // API-key consumers); a value scopes the computation + response to that one date range.
     // Unknown values are a 422, mirroring value-history's `range`.
@@ -377,7 +391,7 @@ pub async fn collection_movers(
         .analytics_cache
         .body_key(
             user.id,
-            &game,
+            game,
             "movers",
             window.map_or("", MoverWindowSel::token),
         )
@@ -385,7 +399,7 @@ pub async fn collection_movers(
     let body = state
         .analytics_cache
         .get_or_compute(cache_key, || {
-            let (state, user, game) = (state.clone(), user.clone(), game.clone());
+            let (state, user, game) = (state.clone(), user.clone(), game.to_string());
             async move {
                 let payload = movers_payload(state, user, game, window).await?;
                 serde_json::to_vec(&payload)
@@ -393,7 +407,7 @@ pub async fn collection_movers(
             }
         })
         .await?;
-    Ok(json_body_response(body))
+    Ok(body)
 }
 
 /// Compute the movers payload (the handler above wraps this in the analytics

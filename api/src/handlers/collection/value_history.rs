@@ -108,7 +108,21 @@ pub async fn collection_value_history(
     Query(params): Query<PriceParams>,
 ) -> Result<axum::response::Response, AppError> {
     require_game(&game)?;
+    Ok(json_body_response(
+        value_history_body(&state, &user, &game, &params).await?,
+    ))
+}
 
+/// The value-history read behind [`collection_value_history`], callable without the
+/// extractors (the MCP `get_holdings_analysis` tool calls it too): validates `range`, then
+/// answers the cached JSON body — the exact bytes the route serves — through the analytics
+/// response cache. The caller has already checked `game`.
+pub(crate) async fn value_history_body(
+    state: &AppState,
+    user: &crate::entities::user::Model,
+    game: &str,
+    params: &PriceParams,
+) -> Result<Vec<u8>, AppError> {
     // Blank/absent range -> the full daily series; an explicit range windows + downsamples.
     // Unknown values 422, like a bad `sort` (mirrors the per-card price endpoint).
     let range = match params
@@ -130,7 +144,7 @@ pub async fn collection_value_history(
         .analytics_cache
         .body_key(
             user.id,
-            &game,
+            game,
             "value-history",
             range.map_or("full", PriceRange::token),
         )
@@ -138,7 +152,7 @@ pub async fn collection_value_history(
     let body = state
         .analytics_cache
         .get_or_compute(cache_key, || {
-            let (state, user, game) = (state.clone(), user.clone(), game.clone());
+            let (state, user, game) = (state.clone(), user.clone(), game.to_string());
             async move {
                 let payload = value_history_payload(state, user, game, range).await?;
                 serde_json::to_vec(&payload)
@@ -146,7 +160,7 @@ pub async fn collection_value_history(
             }
         })
         .await?;
-    Ok(json_body_response(body))
+    Ok(body)
 }
 
 /// Compute the value-history payload (the handler above wraps this in the

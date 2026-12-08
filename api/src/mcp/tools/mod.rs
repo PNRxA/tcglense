@@ -21,6 +21,8 @@ pub mod deck_to_collection;
 pub mod deck_write;
 pub mod decks;
 pub mod holdings;
+pub mod holdings_analysis;
+pub mod holdings_list;
 pub mod keywords;
 pub mod life;
 pub mod precons;

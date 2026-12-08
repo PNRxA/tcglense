@@ -38,6 +38,15 @@ pub const COLLECTION_ADD: Budget = Budget {
     untouched: "nothing was added",
 };
 
+/// `get_holdings_analysis`' breakdown and collection-analytics kinds: the REST
+/// `…/breakdown`, `value-history`, `value-change` and `movers` reads' Analytics class.
+pub const HOLDINGS_ANALYSIS: Budget = Budget {
+    class: StricterClass::Analytics,
+    work: "collection and wish-list analytics",
+    shared_with: "the collection and wish-list analytics in the TCGLense app",
+    untouched: "nothing was computed",
+};
+
 impl Budget {
     /// The sentence a tool's description states the budget with.
     pub fn sentence(&self) -> String {

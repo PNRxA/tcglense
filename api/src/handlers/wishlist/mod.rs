@@ -72,6 +72,10 @@ pub(crate) use products::{
 pub(crate) use read::{summary, wanted_counts_map, wanted_list_page};
 pub(crate) use sets::{wanted_drop_page, wanted_sets, wanted_subtype_page};
 
+// The breakdown's extractor-free core (the cached JSON body the route serves), reused by the
+// MCP `get_holdings_analysis` tool so it rides the same analytics cache.
+pub(crate) use breakdown::breakdown_body;
+
 // The `#[utoipa::path]`-generated route metadata structs, re-exported so
 // `crate::openapi::ApiDoc` can name them at `crate::handlers::wishlist::__path_<fn>`
 // (see the note in `crate::handlers::catalog`).

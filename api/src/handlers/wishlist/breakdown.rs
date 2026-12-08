@@ -52,16 +52,30 @@ pub async fn wishlist_breakdown(
     Query(params): Query<BreakdownParams>,
 ) -> Result<axum::response::Response, AppError> {
     require_game(&game)?;
+    Ok(json_body_response(
+        breakdown_body(&state, user.id, &game, &params).await?,
+    ))
+}
 
+/// The breakdown read behind [`wishlist_breakdown`], callable without the extractors (the
+/// MCP `get_holdings_analysis` tool calls it too): the cached JSON body — the exact bytes the
+/// route serves — through the analytics response cache, under the Wishlist surface's
+/// holdings version. The caller has already checked `game`.
+pub(crate) async fn breakdown_body(
+    state: &AppState,
+    user_id: i32,
+    game: &str,
+    params: &BreakdownParams,
+) -> Result<Vec<u8>, AppError> {
     let cache_key =
-        breakdown_cache_key(&state, HoldingsSurface::Wishlist, user.id, &game, &params).await;
+        breakdown_cache_key(state, HoldingsSurface::Wishlist, user_id, game, params).await;
     let bulk_threshold_cents = params.bulk_threshold_cents();
     let body = state
         .analytics_cache
         .get_or_compute(cache_key, || {
-            let (state, game) = (state.clone(), game.clone());
+            let (state, game) = (state.clone(), game.to_string());
             async move {
-                let rows = wanted_breakdown_rows(user.id, &game).all(&state.db).await?;
+                let rows = wanted_breakdown_rows(user_id, &game).all(&state.db).await?;
                 let folded = fold_breakdown(&rows, bulk_threshold_cents, TOP_HOLDINGS);
                 let payload = finish_breakdown(&state.db, folded).await?;
                 serde_json::to_vec(&payload).map_err(|err| {
@@ -70,7 +84,7 @@ pub async fn wishlist_breakdown(
             }
         })
         .await?;
-    Ok(json_body_response(body))
+    Ok(body)
 }
 
 /// The breakdown's rows for a user + game: the same per-user scope and LEFT JOIN as
