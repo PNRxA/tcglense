@@ -22,7 +22,7 @@ async fn change(app: &TestApp, key: &str, tool: &str, deck_id: i64, items: Value
 }
 
 /// One card's row in one section, as REST reads the deck: `(quantity, foil_quantity)`.
-async fn rest_counts(
+pub(super) async fn rest_counts(
     app: &TestApp,
     session: &str,
     deck_id: i64,

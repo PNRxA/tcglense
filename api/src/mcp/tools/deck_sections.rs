@@ -72,6 +72,67 @@ impl DeckSections {
         )
     }
 
+    /// The section [`crate::handlers::decks::delete_section_in`] re-files section `id`'s
+    /// cards into: the first other section in display order (lowest position, ties lowest
+    /// id — the core's own rule), whatever its name or maybeboard flag. `None` when `id` is
+    /// the deck's only section.
+    pub fn fallback_for(&self, id: i32) -> Option<&deck_section::Model> {
+        self.sections.iter().find(|s| s.id != id)
+    }
+
+    /// Resolve a whole new order — every name by [`find_by_name`]'s rule — to section ids,
+    /// requiring it to name each of the deck's sections exactly once. Anything else (an
+    /// unknown name, a section named twice, a section left out) is an `Err` naming what is
+    /// wrong and the deck's sections, for a call that then writes nothing.
+    pub fn resolve_order(&self, names: &[String]) -> Result<Vec<i32>, String> {
+        let mut ids: Vec<i32> = Vec::with_capacity(names.len());
+        let mut unknown: Vec<&str> = Vec::new();
+        let mut repeated: Vec<&str> = Vec::new();
+        for name in names {
+            match self.find(name) {
+                Some(section) if ids.contains(&section.id) => {
+                    if !repeated.contains(&section.name.as_str()) {
+                        repeated.push(&section.name);
+                    }
+                }
+                Some(section) => ids.push(section.id),
+                None => unknown.push(name.trim()),
+            }
+        }
+        let missing: Vec<&str> = self
+            .sections
+            .iter()
+            .filter(|s| !ids.contains(&s.id))
+            .map(|s| s.name.as_str())
+            .collect();
+        if unknown.is_empty() && repeated.is_empty() && missing.is_empty() {
+            return Ok(ids);
+        }
+        let quoted = |names: &[&str]| {
+            names
+                .iter()
+                .map(|n| format!("'{n}'"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let mut problems = Vec::new();
+        if !unknown.is_empty() {
+            problems.push(format!("no section named {}", quoted(&unknown)));
+        }
+        if !repeated.is_empty() {
+            problems.push(format!("named more than once: {}", quoted(&repeated)));
+        }
+        if !missing.is_empty() {
+            problems.push(format!("missing: {}", quoted(&missing)));
+        }
+        Err(format!(
+            "sections must name each of this deck's sections exactly once ({}); nothing was \
+             changed. Its sections are: {}",
+            problems.join("; "),
+            self.names()
+        ))
+    }
+
     /// Add a stand-in for a section a call is about to create, for a dry run over a copy
     /// ([`Clone`]) — never on the instance whose sections are then written to. It gets a
     /// negative id (no real section has one), unique within this instance, and is returned.
@@ -202,6 +263,49 @@ mod tests {
         assert_eq!(sections.find(" RAMP ").map(|s| s.id), Some(3));
         assert!(sections.find("Removal").is_none());
         assert!(sections.unknown("Removal").contains("lands, Lands, Ramp"));
+    }
+
+    #[test]
+    fn a_new_order_names_every_section_exactly_once() {
+        let sections = DeckSections {
+            sections: vec![
+                section(1, "Creatures"),
+                section(2, "Lands"),
+                section(3, "Ramp"),
+            ],
+        };
+        let names = |list: &[&str]| list.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            sections.resolve_order(&names(&["ramp", " Lands ", "Creatures"])),
+            Ok(vec![3, 2, 1])
+        );
+        let missing = sections
+            .resolve_order(&names(&["Ramp", "Lands"]))
+            .unwrap_err();
+        assert!(missing.contains("missing: 'Creatures'"), "{missing}");
+        assert!(missing.contains("Creatures, Lands, Ramp"), "{missing}");
+        let repeated = sections
+            .resolve_order(&names(&["Ramp", "ramp", "Lands", "Creatures"]))
+            .unwrap_err();
+        assert!(repeated.contains("more than once: 'Ramp'"), "{repeated}");
+        let unknown = sections
+            .resolve_order(&names(&["Ramp", "Lands", "Creatures", "Tokens"]))
+            .unwrap_err();
+        assert!(unknown.contains("no section named 'Tokens'"), "{unknown}");
+        assert!(sections.resolve_order(&[]).is_err());
+    }
+
+    #[test]
+    fn the_fallback_is_the_first_other_section() {
+        let sections = DeckSections {
+            sections: vec![section(1, "Commander"), section(2, "Lands")],
+        };
+        assert_eq!(sections.fallback_for(1).map(|s| s.id), Some(2));
+        assert_eq!(sections.fallback_for(2).map(|s| s.id), Some(1));
+        let only = DeckSections {
+            sections: vec![section(1, "Commander")],
+        };
+        assert!(only.fallback_for(1).is_none());
     }
 
     #[test]

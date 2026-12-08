@@ -127,9 +127,12 @@ impl DeckSummary {
 }
 
 /// One section of a deck: every section, in order, empty ones included.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct SectionSummary {
     pub name: String,
+    /// The section's sort key: sections are listed by it, lowest first (ties keep their
+    /// creation order).
+    pub position: i32,
     /// The section sits outside the deck (it counts toward nothing).
     pub is_maybeboard: bool,
     /// Copies (regular + foil) in the section.
@@ -148,6 +151,7 @@ pub fn section_summaries(detail: &DeckDetail) -> Vec<SectionSummary> {
         .iter()
         .map(|section| SectionSummary {
             name: section.name.clone(),
+            position: section.position,
             is_maybeboard: section.is_maybeboard,
             card_count: counts.get(&section.id).copied().unwrap_or(0),
         })
