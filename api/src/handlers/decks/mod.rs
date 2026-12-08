@@ -138,6 +138,16 @@ pub(crate) use analysis::rules::{DeckZone, deck_zone};
 // (`crate::handlers::sharing::decks`) so a public deck read shares the exact query/shaping.
 pub(crate) use read::deck_detail;
 
+// The in-process cores the MCP deck tools (`crate::mcp::tools`) share with the REST
+// handlers above: each handler is a thin wrapper over one of these, so a deck an assistant
+// lists, creates, edits or deletes goes through the exact validation, caps and side effects
+// the deck page's own requests do. `adjust_deck_cards` is the one with no REST twin yet —
+// quantities over MCP are always signed deltas.
+pub(crate) use cards::{DeckCardDelta, adjust_deck_cards, move_deck_card_between};
+pub(crate) use read::user_decks;
+pub(crate) use sections::create_section_in;
+pub(crate) use write::{create_deck_for, delete_deck_row, update_deck_meta};
+
 // ---------- Limits + defaults ----------
 
 /// The default sections seeded into a new deck (Archidekt-flavoured): the common
@@ -193,10 +203,12 @@ const MAX_SECTIONS_PER_DECK: u64 = 200;
 /// Cap on deck folders per `(user, game)`.
 const MAX_FOLDERS_PER_GAME: u64 = 500;
 
-const MAX_DECK_NAME: usize = 200;
-const MAX_DECK_DESCRIPTION: usize = 4_000;
-const MAX_FORMAT: usize = 50;
-const MAX_SECTION_NAME: usize = 100;
+// The deck text caps are crate-visible because the MCP deck tools mirror them in their
+// input schemas (and the precon copy validates a caller-chosen name against the deck rule).
+pub(crate) const MAX_DECK_NAME: usize = 200;
+pub(crate) const MAX_DECK_DESCRIPTION: usize = 4_000;
+pub(crate) const MAX_FORMAT: usize = 50;
+pub(crate) const MAX_SECTION_NAME: usize = 100;
 const MAX_FOLDER_NAME: usize = 100;
 
 // ---------- Response DTOs ----------

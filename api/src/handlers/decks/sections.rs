@@ -15,7 +15,7 @@ use sea_orm::{
 use crate::auth::extractor::WritableUser;
 use crate::entities::collection_item::MAX_CARD_QUANTITY;
 use crate::entities::prelude::{DeckCard, DeckSection};
-use crate::entities::{deck_card, deck_section};
+use crate::entities::{deck, deck_card, deck_section};
 use crate::error::AppError;
 use crate::extract::{JsonBody, Path};
 use crate::handlers::shared::{DataBody, require_game};
@@ -60,7 +60,24 @@ pub async fn create_section(
 ) -> Result<Json<DeckSectionResponse>, AppError> {
     require_game(&game)?;
     let deck = load_deck(&state, user.id, &game, deck_id).await?;
-    let name = validate_name(&payload.name, "name", MAX_SECTION_NAME)?;
+    let section = create_section_in(&state, &deck, &payload.name, payload.is_maybeboard).await?;
+    Ok(Json(DeckSectionResponse::from(section)))
+}
+
+/// Append a section named `name` to `deck`: validate the name, enforce the per-deck section
+/// cap and per-deck name uniqueness (`409` on a clash), place it after the current last
+/// section, and bump the deck's `updated_at`. Returns the new section row.
+///
+/// The core behind [`create_section`], shared with the MCP deck-card tools, which create a
+/// named target section that doesn't exist yet through exactly this path. The caller has
+/// already proved the deck is theirs ([`load_deck`]).
+pub(crate) async fn create_section_in(
+    state: &AppState,
+    deck: &deck::Model,
+    name: &str,
+    is_maybeboard: bool,
+) -> Result<deck_section::Model, AppError> {
+    let name = validate_name(name, "name", MAX_SECTION_NAME)?;
 
     let count = DeckSection::find()
         .filter(deck_section::Column::DeckId.eq(deck.id))
@@ -71,7 +88,7 @@ pub async fn create_section(
             "a deck can have at most {MAX_SECTIONS_PER_DECK} sections"
         )));
     }
-    ensure_unique_name(&state, deck.id, &name, None).await?;
+    ensure_unique_name(state, deck.id, &name, None).await?;
 
     // Append after the current last section.
     let last = DeckSection::find()
@@ -86,7 +103,7 @@ pub async fn create_section(
         deck_id: Set(deck.id),
         name: Set(name),
         position: Set(position),
-        is_maybeboard: Set(payload.is_maybeboard),
+        is_maybeboard: Set(is_maybeboard),
         created_at: Set(now),
         updated_at: Set(now),
         ..Default::default()
@@ -95,7 +112,7 @@ pub async fn create_section(
     .await?;
     touch_deck(&state.db, deck.id, now).await?;
 
-    Ok(Json(DeckSectionResponse::from(section)))
+    Ok(section)
 }
 
 /// Update deck section

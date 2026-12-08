@@ -2,6 +2,9 @@
 //! it), and move a card between sections (merging on a collision). Writes take
 //! [`WritableUser`]; card ids in the path are the external id, resolved to the internal
 //! `cards.id` on write.
+//!
+//! Also the in-process deck-card cores the MCP deck tools share: the move's transactional
+//! body ([`move_deck_card_between`]) and the batched, signed-delta [`adjust_deck_cards`].
 
 use axum::{Json, extract::State};
 use chrono::Utc;
@@ -10,7 +13,7 @@ use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set, Tran
 
 use crate::auth::extractor::WritableUser;
 use crate::entities::collection_item::MAX_CARD_QUANTITY;
-use crate::entities::deck_card;
+use crate::entities::{deck, deck_card};
 use crate::entities::prelude::DeckCard;
 use crate::error::AppError;
 use crate::extract::{JsonBody, Path};
@@ -254,31 +257,52 @@ pub async fn move_deck_card(
     let from = load_section(&state, deck.id, payload.from_section_id).await?;
     let to = load_section(&state, deck.id, payload.to_section_id).await?;
     let card = load_card(&state, &game, &id).await?;
+    let result = move_deck_card_between(&state, &deck, card.id, from.id, to.id).await?;
+    Ok(Json(result))
+}
 
+/// Move internal card `card_id`'s row in `deck` from section `from_section_id` to
+/// `to_section_id`, merging (both counts summed, capped at [`MAX_CARD_QUANTITY`]) into a row
+/// the target already holds, and return the resulting counts in the target section. `404`
+/// when the source section doesn't hold the card; moving onto the same section is a no-op
+/// that reports the current counts.
+///
+/// The transactional body of [`move_deck_card`], shared with the MCP `move_deck_cards`
+/// tool. The caller has already proved the deck is theirs ([`load_deck`]), that both
+/// sections are this deck's, and that the card exists — this only writes. `touch_deck` is
+/// the first statement, as on every deck-card write, so the deck row serialises the move
+/// against every other mutation of the deck's cards.
+pub(crate) async fn move_deck_card_between(
+    state: &AppState,
+    deck: &deck::Model,
+    card_id: i32,
+    from_section_id: i32,
+    to_section_id: i32,
+) -> Result<CollectionQuantities, AppError> {
     let txn = state.db.begin().await?;
     let now = Utc::now();
     touch_deck(&txn, deck.id, now).await?;
     let source = DeckCard::find()
         .filter(deck_card::Column::DeckId.eq(deck.id))
-        .filter(deck_card::Column::CardId.eq(card.id))
-        .filter(deck_card::Column::SectionId.eq(from.id))
+        .filter(deck_card::Column::CardId.eq(card_id))
+        .filter(deck_card::Column::SectionId.eq(from_section_id))
         .one(&txn)
         .await?
         .ok_or_else(|| AppError::NotFound("card not in that section".to_string()))?;
 
     // No-op move: same section.
-    if from.id == to.id {
+    if from_section_id == to_section_id {
         txn.commit().await?;
-        return Ok(Json(CollectionQuantities {
+        return Ok(CollectionQuantities {
             quantity: source.quantity,
             foil_quantity: source.foil_quantity,
-        }));
+        });
     }
 
     let existing = DeckCard::find()
         .filter(deck_card::Column::DeckId.eq(deck.id))
-        .filter(deck_card::Column::CardId.eq(card.id))
-        .filter(deck_card::Column::SectionId.eq(to.id))
+        .filter(deck_card::Column::CardId.eq(card_id))
+        .filter(deck_card::Column::SectionId.eq(to_section_id))
         .one(&txn)
         .await?;
 
@@ -301,7 +325,7 @@ pub async fn move_deck_card(
         let quantity = source.quantity;
         let foil_quantity = source.foil_quantity;
         let mut active: deck_card::ActiveModel = source.into();
-        active.section_id = Set(to.id);
+        active.section_id = Set(to_section_id);
         active.updated_at = Set(now);
         active.update(&txn).await?;
         CollectionQuantities {
@@ -311,5 +335,348 @@ pub async fn move_deck_card(
     };
     txn.commit().await?;
 
-    Ok(Json(result))
+    Ok(result)
+}
+
+/// One signed change to a deck card row, for [`adjust_deck_cards`]: the **internal**
+/// `cards.id`, the deck section it is filed under, and the deltas to its regular and foil
+/// counts (`+1` adds a copy, `-1` removes one). Plain values, so an in-process caller needs
+/// nothing from the HTTP layer.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DeckCardDelta {
+    /// Internal `cards.id` (the caller has already resolved the external id).
+    pub card_id: i32,
+    /// A section of the deck (the caller has already proved it is this deck's).
+    pub section_id: i32,
+    /// Change to the regular (non-foil) count.
+    pub quantity: i32,
+    /// Change to the foil count.
+    pub foil_quantity: i32,
+}
+
+/// Apply a batch of signed [`DeckCardDelta`]s to `deck`'s card rows in **one** transaction
+/// and return each item's resulting `(section, card)` counts, in input order.
+///
+/// The delta twin of [`set_deck_card`]'s absolute `PUT`, with the semantics
+/// `handlers::shared::holdings_adjust` gives the collection's `…/adjust`: each count moves
+/// by its delta and **saturates at zero** (removing three of one leaves none — "remove one"
+/// is a safe undo for a caller that can't read first), both counts reaching zero deletes the
+/// row, and a removal on a row that doesn't exist writes nothing and reports `0/0`. A result
+/// over [`MAX_CARD_QUANTITY`] is a `422` and rolls back the **whole batch** — nothing of the
+/// call is written. Two items naming the same `(card, section)` compose: the second sees the
+/// first's result.
+///
+/// Unlike `holdings_adjust` (which must fold read-modify-write into one upsert because
+/// nothing else serialises a holding row), this reads each row inside the transaction and
+/// writes it back, which is safe because [`touch_deck`] is the transaction's **first**
+/// statement — the write that serialises every mutation of this deck's card rows (a
+/// Postgres row lock on the deck, SQLite's writer lock), exactly as [`set_deck_card`] and
+/// [`move_deck_card`] take it.
+///
+/// No REST route calls this yet: it is the core of the MCP `add_deck_cards` /
+/// `remove_deck_cards` tools (quantities over MCP are always deltas). The caller has already
+/// proved the deck is theirs ([`load_deck`]), every section is this deck's, and every card
+/// exists.
+pub(crate) async fn adjust_deck_cards(
+    state: &AppState,
+    deck: &deck::Model,
+    items: &[DeckCardDelta],
+) -> Result<Vec<CollectionQuantities>, AppError> {
+    let txn = state.db.begin().await?;
+    let now = Utc::now();
+    touch_deck(&txn, deck.id, now).await?;
+
+    let mut results = Vec::with_capacity(items.len());
+    for item in items {
+        let existing = DeckCard::find()
+            .filter(deck_card::Column::DeckId.eq(deck.id))
+            .filter(deck_card::Column::CardId.eq(item.card_id))
+            .filter(deck_card::Column::SectionId.eq(item.section_id))
+            .one(&txn)
+            .await?;
+        let (old_quantity, old_foil) = existing
+            .as_ref()
+            .map_or((0, 0), |row| (row.quantity, row.foil_quantity));
+
+        // i64 so an extreme delta can't overflow before the cap check sees it.
+        let quantity = (i64::from(old_quantity) + i64::from(item.quantity)).max(0);
+        let foil_quantity = (i64::from(old_foil) + i64::from(item.foil_quantity)).max(0);
+        for (value, field) in [(quantity, "quantity"), (foil_quantity, "foil_quantity")] {
+            if value > i64::from(MAX_CARD_QUANTITY) {
+                txn.rollback().await?;
+                return Err(AppError::Validation(format!(
+                    "{field} would exceed {MAX_CARD_QUANTITY}"
+                )));
+            }
+        }
+        // Both bounded by the check above, so the narrowing is lossless.
+        let (quantity, foil_quantity) = (quantity as i32, foil_quantity as i32);
+
+        match existing {
+            // Holding zero of both is "not in this section": drop the row, as the PUT does.
+            Some(row) if quantity == 0 && foil_quantity == 0 => {
+                DeckCard::delete_by_id(row.id).exec(&txn).await?;
+            }
+            Some(row) => {
+                if (quantity, foil_quantity) != (row.quantity, row.foil_quantity) {
+                    let mut active: deck_card::ActiveModel = row.into();
+                    active.quantity = Set(quantity);
+                    active.foil_quantity = Set(foil_quantity);
+                    active.updated_at = Set(now);
+                    active.update(&txn).await?;
+                }
+            }
+            // Removing from nothing stays nothing: no row is created.
+            None if quantity == 0 && foil_quantity == 0 => {}
+            None => {
+                deck_card::ActiveModel {
+                    deck_id: Set(deck.id),
+                    section_id: Set(item.section_id),
+                    card_id: Set(item.card_id),
+                    quantity: Set(quantity),
+                    foil_quantity: Set(foil_quantity),
+                    created_at: Set(now),
+                    updated_at: Set(now),
+                    ..Default::default()
+                }
+                .insert(&txn)
+                .await?;
+            }
+        }
+        results.push(CollectionQuantities {
+            quantity,
+            foil_quantity,
+        });
+    }
+    txn.commit().await?;
+    Ok(results)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use sea_orm::DatabaseConnection;
+
+    use super::*;
+    use crate::entities::prelude::{Deck, DeckSection};
+    use crate::entities::{deck, deck_section};
+    use crate::handlers::decks::{CreateDeckRequest, create_deck_for};
+    use crate::test_support::{insert_card, insert_user, migrated_memory_db, test_config};
+
+    /// An [`AppState`] over a fresh migrated in-memory DB (no network is touched).
+    fn state_over(db: DatabaseConnection) -> AppState {
+        AppState::new(
+            test_config(),
+            db,
+            reqwest::Client::new(),
+            reqwest::Client::new(),
+            None,
+        )
+        .expect("assemble test state")
+    }
+
+    /// A state with one user, one freshly created deck (default sections seeded through the
+    /// real create core), and two cards. Returns `(state, deck, section ids by name, cards)`.
+    async fn fixture() -> (AppState, deck::Model, HashMap<String, i32>, [i32; 2]) {
+        let db = migrated_memory_db().await;
+        let user = insert_user(&db, "deck-adjust@example.com").await;
+        let a = insert_card(&db, "adjust-a").await;
+        let b = insert_card(&db, "adjust-b").await;
+        let state = state_over(db);
+        let deck = create_deck_for(
+            &state,
+            user,
+            "mtg",
+            CreateDeckRequest {
+                name: "Adjust me".to_string(),
+                description: None,
+                format: None,
+                folder_id: None,
+            },
+        )
+        .await
+        .expect("create deck");
+        let sections = DeckSection::find()
+            .filter(deck_section::Column::DeckId.eq(deck.id))
+            .all(&state.db)
+            .await
+            .expect("sections")
+            .into_iter()
+            .map(|s| (s.name, s.id))
+            .collect();
+        (state, deck, sections, [a, b])
+    }
+
+    fn delta(card_id: i32, section_id: i32, quantity: i32, foil_quantity: i32) -> DeckCardDelta {
+        DeckCardDelta {
+            card_id,
+            section_id,
+            quantity,
+            foil_quantity,
+        }
+    }
+
+    fn pairs(results: &[CollectionQuantities]) -> Vec<(i32, i32)> {
+        results
+            .iter()
+            .map(|r| (r.quantity, r.foil_quantity))
+            .collect()
+    }
+
+    /// Every stored `(card, section, quantity, foil)` row of the deck, sorted.
+    async fn rows(state: &AppState, deck_id: i32) -> Vec<(i32, i32, i32, i32)> {
+        let mut rows: Vec<(i32, i32, i32, i32)> = DeckCard::find()
+            .filter(deck_card::Column::DeckId.eq(deck_id))
+            .all(&state.db)
+            .await
+            .expect("deck rows")
+            .into_iter()
+            .map(|r| (r.card_id, r.section_id, r.quantity, r.foil_quantity))
+            .collect();
+        rows.sort_unstable();
+        rows
+    }
+
+    #[tokio::test]
+    async fn deltas_accumulate_across_calls_and_finishes() {
+        let (state, deck, sections, [a, _]) = fixture().await;
+        let creatures = sections["Creatures"];
+
+        let out = adjust_deck_cards(&state, &deck, &[delta(a, creatures, 2, 0)])
+            .await
+            .unwrap();
+        assert_eq!(pairs(&out), vec![(2, 0)]);
+        let out = adjust_deck_cards(&state, &deck, &[delta(a, creatures, 1, 1)])
+            .await
+            .unwrap();
+        assert_eq!(pairs(&out), vec![(3, 1)]);
+        assert_eq!(rows(&state, deck.id).await, vec![(a, creatures, 3, 1)]);
+    }
+
+    #[tokio::test]
+    async fn a_removal_saturates_at_zero_and_both_zero_deletes_the_row() {
+        let (state, deck, sections, [a, _]) = fixture().await;
+        let lands = sections["Lands"];
+        adjust_deck_cards(&state, &deck, &[delta(a, lands, 1, 2)])
+            .await
+            .unwrap();
+
+        // Removing three regular copies of one leaves none, without an error; foils kept.
+        let out = adjust_deck_cards(&state, &deck, &[delta(a, lands, -3, 0)])
+            .await
+            .unwrap();
+        assert_eq!(pairs(&out), vec![(0, 2)]);
+        assert_eq!(rows(&state, deck.id).await, vec![(a, lands, 0, 2)]);
+
+        // Removing more foils than held empties the row: it is gone.
+        let out = adjust_deck_cards(&state, &deck, &[delta(a, lands, 0, -5)])
+            .await
+            .unwrap();
+        assert_eq!(pairs(&out), vec![(0, 0)]);
+        assert!(rows(&state, deck.id).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_removal_on_an_absent_row_writes_nothing() {
+        let (state, deck, sections, [a, b]) = fixture().await;
+        let creatures = sections["Creatures"];
+        let lands = sections["Lands"];
+        // The card is in the deck — but in another section, which this must not touch.
+        adjust_deck_cards(&state, &deck, &[delta(a, lands, 1, 0)])
+            .await
+            .unwrap();
+
+        let out = adjust_deck_cards(
+            &state,
+            &deck,
+            &[delta(a, creatures, -1, -1), delta(b, creatures, -2, 0)],
+        )
+        .await
+        .unwrap();
+        assert_eq!(pairs(&out), vec![(0, 0), (0, 0)]);
+        assert_eq!(rows(&state, deck.id).await, vec![(a, lands, 1, 0)]);
+    }
+
+    #[tokio::test]
+    async fn items_naming_the_same_row_compose_within_one_call() {
+        let (state, deck, sections, [a, b]) = fixture().await;
+        let creatures = sections["Creatures"];
+
+        let out = adjust_deck_cards(
+            &state,
+            &deck,
+            &[
+                delta(a, creatures, 2, 0),
+                delta(b, creatures, 0, 1),
+                // Sees the first item's 2, not the stored 0.
+                delta(a, creatures, -1, 1),
+                // Takes the row to zero and back up within the batch.
+                delta(b, creatures, 0, -1),
+                delta(b, creatures, 4, 0),
+            ],
+        )
+        .await
+        .unwrap();
+        assert_eq!(pairs(&out), vec![(2, 0), (0, 1), (1, 1), (0, 0), (4, 0)]);
+        assert_eq!(
+            rows(&state, deck.id).await,
+            vec![(a, creatures, 1, 1), (b, creatures, 4, 0)]
+        );
+    }
+
+    #[tokio::test]
+    async fn over_the_maximum_fails_and_rolls_back_the_whole_batch() {
+        let (state, deck, sections, [a, b]) = fixture().await;
+        let creatures = sections["Creatures"];
+        adjust_deck_cards(&state, &deck, &[delta(a, creatures, MAX_CARD_QUANTITY, 0)])
+            .await
+            .unwrap();
+        let before = rows(&state, deck.id).await;
+
+        // The first item alone would apply; the second overflows, so neither may be written.
+        let err = adjust_deck_cards(
+            &state,
+            &deck,
+            &[delta(b, creatures, 3, 0), delta(a, creatures, 1, 0)],
+        )
+        .await
+        .unwrap_err();
+        match err {
+            AppError::Validation(message) => {
+                assert_eq!(message, format!("quantity would exceed {MAX_CARD_QUANTITY}"))
+            }
+            other => panic!("expected a validation error, got {other:?}"),
+        }
+        assert_eq!(rows(&state, deck.id).await, before);
+
+        // An extreme delta can't overflow the arithmetic on its way to the same refusal.
+        let err = adjust_deck_cards(&state, &deck, &[delta(a, creatures, 0, i32::MAX)])
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AppError::Validation(_)), "{err:?}");
+        let out = adjust_deck_cards(&state, &deck, &[delta(a, creatures, i32::MIN, 0)])
+            .await
+            .unwrap();
+        assert_eq!(pairs(&out), vec![(0, 0)]);
+    }
+
+    #[tokio::test]
+    async fn a_write_bumps_the_decks_updated_at() {
+        let (state, deck, sections, [a, _]) = fixture().await;
+        let stale: chrono::DateTime<Utc> = "2020-01-01T00:00:00Z".parse().unwrap();
+        let mut active: deck::ActiveModel = deck.clone().into();
+        active.updated_at = Set(stale);
+        let deck = active.update(&state.db).await.unwrap();
+
+        adjust_deck_cards(&state, &deck, &[delta(a, sections["Creatures"], 1, 0)])
+            .await
+            .unwrap();
+        let after = Deck::find_by_id(deck.id)
+            .one(&state.db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(after.updated_at > stale, "{:?}", after.updated_at);
+    }
 }

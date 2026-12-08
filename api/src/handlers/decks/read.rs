@@ -42,17 +42,29 @@ pub async fn list_decks(
     Path(game): Path<String>,
 ) -> Result<Json<DataBody<Vec<DeckResponse>>>, AppError> {
     require_game(&game)?;
+    let data = user_decks(&state, user.id, &game).await?;
+    Ok(Json(DataBody { data }))
+}
 
+/// Every deck `user_id` has for `game`, most-recently-updated first (id breaking the tie),
+/// each dressed as a list header through [`deck_headers`].
+///
+/// The core behind [`list_decks`], shared with the MCP `list_decks` tool so an assistant
+/// reads the deck list in exactly the order and shape the deck page does. The caller has
+/// already validated `game`.
+pub(crate) async fn user_decks(
+    state: &AppState,
+    user_id: i32,
+    game: &str,
+) -> Result<Vec<DeckResponse>, AppError> {
     let decks = Deck::find()
-        .filter(deck::Column::UserId.eq(user.id))
-        .filter(deck::Column::Game.eq(&game))
+        .filter(deck::Column::UserId.eq(user_id))
+        .filter(deck::Column::Game.eq(game))
         .order_by_desc(deck::Column::UpdatedAt)
         .order_by_desc(deck::Column::Id)
         .all(&state.db)
         .await?;
-
-    let data = deck_headers(&state.db, &decks).await?;
-    Ok(Json(DataBody { data }))
+    deck_headers(&state.db, &decks).await
 }
 
 /// Get deck
