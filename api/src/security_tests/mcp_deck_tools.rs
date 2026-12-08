@@ -285,8 +285,8 @@ async fn copy_deck_refuses_bad_arguments_and_read_only_credentials_writing_nothi
             "at most 200",
         ),
         (
-            json!({ "deck_id": deck_id, "handle": "h".repeat(33) }),
-            "at most 32",
+            json!({ "deck_id": deck_id, "handle": "h".repeat(26) }),
+            "handle must be at most 25 characters",
         ),
         (
             json!({ "deck_id": deck_id, "game": "pokemon" }),

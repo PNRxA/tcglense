@@ -22,7 +22,9 @@ use serde::{Deserialize, Serialize};
 use crate::handlers::decks::{NeedMode, NeededCard, NeededParams, NeededTotals, needed_cards_for};
 
 use super::super::dto::CardLine;
-use super::{ToolContext, ToolFailure, input_schema, read_only, resolve_deck_id, resolve_game};
+use super::{
+    ToolContext, ToolFailure, check_range, input_schema, read_only, resolve_deck_id, resolve_game,
+};
 
 pub const NAME: &str = "get_needed_cards";
 /// Cards per page when the call names no `limit`.
@@ -159,18 +161,8 @@ pub fn tool() -> Tool {
 
 /// The validated page window: `(page, limit)`.
 fn window(input: &GetNeededCardsInput) -> Result<(u32, u8), ToolFailure> {
-    let limit = input.limit.unwrap_or(DEFAULT_LIMIT);
-    if !(1..=MAX_LIMIT).contains(&limit) {
-        return Err(ToolFailure::new(format!(
-            "limit must be between 1 and {MAX_LIMIT}"
-        )));
-    }
-    let page = input.page.unwrap_or(1);
-    if !(1..=MAX_PAGE).contains(&page) {
-        return Err(ToolFailure::new(format!(
-            "page must be between 1 and {MAX_PAGE}"
-        )));
-    }
+    let limit = check_range("limit", input.limit.unwrap_or(DEFAULT_LIMIT), MAX_LIMIT)?;
+    let page = check_range("page", input.page.unwrap_or(1), MAX_PAGE)?;
     Ok((page, limit))
 }
 

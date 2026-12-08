@@ -73,8 +73,9 @@ impl From<CardResponse> for CardLine {
 }
 
 /// Builds the absolute links the tools carry (a [`CardSummary`]'s image and card page, and
-/// the deck, precon, sealed-product, set, drop, release-calendar and keyword-glossary pages,
-/// and a tracked life-counter game's page), from `PUBLIC_SITE_URL` (a bare origin — config
+/// the deck, precon, sealed-product, set, drop, release-calendar, keyword-glossary and
+/// price-alert pages, a tracked life-counter game's page and the public profile, collection,
+/// wish-list and deck pages), from `PUBLIC_SITE_URL` (a bare origin — config
 /// load normalises it to no trailing slash).
 #[derive(Debug, Clone)]
 pub struct Links {
@@ -174,6 +175,12 @@ impl Links {
     /// (`web/src/router/index.ts`, route `life-session`).
     pub fn life_game(&self, game: &str, id: i32) -> String {
         format!("{}/tools/{}/life/{id}", self.base, encode_segment(game))
+    }
+
+    /// The app page where the user manages price alerts and sets up their delivery
+    /// channels: `/alerts`.
+    pub fn alerts_page(&self) -> String {
+        format!("{}/alerts", self.base)
     }
 
     /// A user's public profile: `/u/{handle}` (`web/src/router/index.ts`, `public-profile`).
@@ -306,6 +313,7 @@ mod tests {
             links.keyword_page("mtg", "first-strike"),
             "https://cards.example/keywords/mtg/first-strike"
         );
+        assert_eq!(links.alerts_page(), "https://cards.example/alerts");
     }
 
     #[test]

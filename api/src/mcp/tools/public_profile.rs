@@ -2,21 +2,15 @@
 //! through the public sharing surface's own cores
 //! ([`crate::handlers::sharing::public::public_profile_for`], the `GET /api/u/{handle}`
 //! read, and [`crate::handlers::sharing::decks::public_decks_for`], `GET
-//! /api/u/{handle}/decks`). Also home to the `handle` argument every handle-addressed read
-//! shares ([`public_handle`]) and the one not-found those reads answer
-//! ([`not_public`]).
-//!
-//! Private and unknown are indistinguishable (`docs/invariants.md` § "Collection & wish
-//! list"): the REST cores already answer an unknown handle and a handle that shares nothing
-//! with the same `404`, and [`not_public`] turns that into one message per surface, so a tool
-//! result never says which of the two it was.
+//! /api/u/{handle}/decks`), its `handle` argument and not-found through the shared
+//! [`super::public_handle`] seam: an unknown handle, a malformed one and a player who shares
+//! nothing answer the same not-found.
 
 use rmcp::model::Tool;
 use rmcp::schemars::JsonSchema;
 use sea_orm::prelude::DateTimeUtc;
 use serde::{Deserialize, Serialize};
 
-use crate::auth::username::MAX_USERNAME_LEN;
 use crate::error::AppError;
 use crate::handlers::sharing::PublicGameSummary;
 use crate::handlers::sharing::decks::public_decks_for;
@@ -24,72 +18,20 @@ use crate::handlers::sharing::public::public_profile_for;
 
 use super::super::dto::{Links, truncate_chars};
 use super::decks::{DeckSummary, MAX_DESCRIPTION_CHARS};
-use super::{ToolContext, ToolFailure, check_len, input_schema, read_only, resolve_game, trimmed};
+use super::public_handle::{MAX_HANDLE_CHARS, PublicSurface, not_public, public_handle};
+use super::{ToolContext, ToolFailure, input_schema, read_only, resolve_game};
 
 pub const NAME: &str = "get_public_profile";
-/// Longest `handle` accepted, in characters: a username (at most 20) plus `-` and the
-/// four-digit discriminator. A longer one cannot name anyone.
-pub const MAX_HANDLE_CHARS: usize = MAX_USERNAME_LEN + 5;
 /// Most public decks `get_public_profile` lists; `list_decks` with the `handle` lists up
 /// to 100.
 pub const MAX_PROFILE_DECKS: usize = 25;
-
-/// What a handle-addressed read can find nothing public in — each surface's one not-found.
-#[derive(Debug, Clone, Copy)]
-pub enum PublicSurface {
-    Profile,
-    Collection,
-    Wishlist,
-    Decks,
-}
-
-/// The optional `handle` argument, trimmed (blank counts as absent) and bounded.
-pub fn public_handle(handle: Option<&str>) -> Result<Option<&str>, ToolFailure> {
-    let handle = trimmed(handle);
-    if let Some(handle) = handle {
-        check_len("handle", handle, MAX_HANDLE_CHARS)?;
-    }
-    Ok(handle)
-}
-
-/// A public core's failure as the tool reports it: its `404` — an unknown handle or one
-/// that shares nothing there, which the core never tells apart — becomes the surface's one
-/// message; any other error passes through.
-pub fn not_public(
-    handle: &str,
-    game: &str,
-    surface: PublicSurface,
-) -> impl Fn(AppError) -> ToolFailure {
-    let message = match surface {
-        PublicSurface::Profile => format!(
-            "no public profile found for '{handle}' (the handle is unknown, or its owner \
-             shares nothing)"
-        ),
-        PublicSurface::Collection => format!(
-            "no public collection found for '{handle}' in {game} (the handle is unknown, or \
-             its owner does not share their collection)"
-        ),
-        PublicSurface::Wishlist => format!(
-            "no public wish list found for '{handle}' in {game} (the handle is unknown, or \
-             its owner does not share their wish list)"
-        ),
-        PublicSurface::Decks => format!(
-            "no public decks found for '{handle}' (the handle is unknown, or its owner \
-             shares no deck)"
-        ),
-    };
-    move |error| match error {
-        AppError::NotFound(_) => ToolFailure::new(message.clone()),
-        other => ToolFailure::from(other),
-    }
-}
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct GetPublicProfileInput {
     /// The player's public handle — their username, a dash and four digits, e.g.
     /// "alice-0001" (the handle in a TCGLense /u/… link).
-    #[schemars(length(min = 1, max = 25))]
+    #[schemars(length(min = 1, max = MAX_HANDLE_CHARS))]
     pub handle: String,
     /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
     #[serde(default)]
@@ -223,44 +165,4 @@ pub async fn run(
         deck_count,
         decks_truncated: deck_count > MAX_PROFILE_DECKS,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_handle_is_trimmed_and_bounded() {
-        assert_eq!(public_handle(None).ok(), Some(None));
-        assert_eq!(public_handle(Some("   ")).ok(), Some(None));
-        assert_eq!(
-            public_handle(Some(" alice-0001 ")).ok(),
-            Some(Some("alice-0001"))
-        );
-        let longest = format!("{}-0001", "a".repeat(MAX_USERNAME_LEN));
-        assert_eq!(longest.chars().count(), MAX_HANDLE_CHARS);
-        assert!(public_handle(Some(&longest)).is_ok());
-        assert!(public_handle(Some(&format!("{longest}1"))).is_err());
-    }
-
-    #[test]
-    fn not_public_is_one_message_per_surface_and_passes_other_errors() {
-        let map = not_public("bob-0002", "mtg", PublicSurface::Collection);
-        // The core's unknown-handle and not-shared 404s read the same.
-        let unknown = map(AppError::NotFound("collection not found".into()));
-        let private = map(AppError::NotFound("something else".into()));
-        assert_eq!(unknown.0, private.0);
-        assert!(unknown.0.contains("bob-0002"), "{}", unknown.0);
-        assert!(unknown.0.contains("the handle is unknown"), "{}", unknown.0);
-        let other = map(AppError::BadRequest("nope".into()));
-        assert!(!other.0.contains("bob-0002"));
-        for surface in [
-            PublicSurface::Profile,
-            PublicSurface::Wishlist,
-            PublicSurface::Decks,
-        ] {
-            let message = not_public("x-0001", "mtg", surface)(AppError::NotFound(String::new())).0;
-            assert!(message.contains("the handle is unknown"), "{message}");
-        }
-    }
 }

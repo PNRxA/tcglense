@@ -32,7 +32,7 @@ pub mod holdings_export;
 
 use serde::Serialize;
 
-use super::ToolFailure;
+use super::{ToolFailure, check_range};
 
 /// The sentence `import_collection`'s description ends with: the user sees where the cards
 /// come from, how they are applied, and — for `replace` — that everything else is removed.
@@ -66,18 +66,12 @@ impl Paging {
     /// The `page` / `limit` arguments, defaulted and range-checked (the schema's bounds are
     /// documentation, not enforcement).
     pub fn new(page: Option<u32>, limit: Option<u16>) -> Result<Self, ToolFailure> {
-        let page = page.unwrap_or(1);
-        if !(1..=MAX_EXPORT_PAGE).contains(&page) {
-            return Err(ToolFailure::new(format!(
-                "page must be between 1 and {MAX_EXPORT_PAGE}"
-            )));
-        }
-        let limit = limit.unwrap_or(DEFAULT_EXPORT_LIMIT);
-        if !(1..=MAX_EXPORT_LIMIT).contains(&limit) {
-            return Err(ToolFailure::new(format!(
-                "limit must be between 1 and {MAX_EXPORT_LIMIT}"
-            )));
-        }
+        let page = check_range("page", page.unwrap_or(1), MAX_EXPORT_PAGE)?;
+        let limit = check_range(
+            "limit",
+            limit.unwrap_or(DEFAULT_EXPORT_LIMIT),
+            MAX_EXPORT_LIMIT,
+        )?;
         Ok(Self {
             page,
             limit: usize::from(limit),

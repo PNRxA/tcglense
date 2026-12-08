@@ -25,8 +25,8 @@ use super::deck_needed::Matching;
 use super::precons::MAX_SET_CHARS;
 use super::search::MAX_FILTER_CHARS;
 use super::{
-    ToolContext, ToolFailure, check_len, input_schema, rate, read_only, resolve_deck_id,
-    resolve_game, trimmed,
+    ToolContext, ToolFailure, check_len, check_range, input_schema, rate, read_only,
+    resolve_deck_id, resolve_game, trimmed,
 };
 
 pub const NAME: &str = "get_buy_list";
@@ -191,18 +191,8 @@ enum Request {
 }
 
 fn request(input: &GetBuyListInput) -> Result<(Request, u32, u16), ToolFailure> {
-    let limit = input.limit.unwrap_or(DEFAULT_LIMIT);
-    if !(1..=MAX_LIMIT).contains(&limit) {
-        return Err(ToolFailure::new(format!(
-            "limit must be between 1 and {MAX_LIMIT}"
-        )));
-    }
-    let page = input.page.unwrap_or(1);
-    if !(1..=MAX_PAGE).contains(&page) {
-        return Err(ToolFailure::new(format!(
-            "page must be between 1 and {MAX_PAGE}"
-        )));
-    }
+    let limit = check_range("limit", input.limit.unwrap_or(DEFAULT_LIMIT), MAX_LIMIT)?;
+    let page = check_range("page", input.page.unwrap_or(1), MAX_PAGE)?;
     let filter = trimmed(input.filter.as_deref());
     let set = trimmed(input.set.as_deref());
     let request = match input.source {

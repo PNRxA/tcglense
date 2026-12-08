@@ -7,12 +7,14 @@
 //! loads, read-only credentials refused, and private and unknown answering the same
 //! not-found everywhere.
 
-use sea_orm::{EntityTrait, PaginatorTrait};
+use sea_orm::sea_query::Expr;
+use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter};
 
 use super::harness::*;
 use super::mcp::{call, mcp_app, structured, tool_error, user_with_key};
 use super::mcp_decks::{COMMANDER_SLUG, new_deck};
-use crate::entities::prelude::{CollectionVisibility, Deck};
+use crate::entities::deck;
+use crate::entities::prelude::{CollectionItem, CollectionVisibility, Deck};
 
 /// Dummy Base Set Collector Booster Box (`dmb`).
 const COLLECTOR_BOX: &str = "900001";
@@ -794,4 +796,70 @@ async fn list_product_holdings_reads_another_players_public_lists_by_handle() {
     );
     assert_eq!(without(&hidden, &handle), without(&ghost, "ghost-0001"));
     assert!(hidden.contains("no public collection"), "{hidden}");
+}
+
+#[tokio::test]
+async fn every_deck_tool_answers_one_not_found_for_another_games_public_deck() {
+    let app = mcp_app().await;
+    let (_, owner_key, handle) = named_user(&app, "mcp-public-game@example.com", "Gamer").await;
+    let deck_id = new_deck(
+        &app,
+        &owner_key,
+        json!({ "from_precon": COMMANDER_SLUG, "name": "Elsewhere" }),
+    )
+    .await;
+    share(
+        &app,
+        &owner_key,
+        json!({ "target": "deck", "deck_id": deck_id, "public": true }),
+    )
+    .await;
+    let (_, viewer) = user_with_key(&app, "mcp-public-game-viewer@example.com", "read_write").await;
+
+    // Public and readable in its own game first, so what follows is the game check alone.
+    let read = structured(
+        &call(
+            &app,
+            &viewer,
+            "get_deck",
+            json!({ "handle": handle, "deck_id": deck_id }),
+        )
+        .await,
+    );
+    assert_eq!(read["deck"]["deck_id"], deck_id);
+
+    // The same public deck, filed under another game (only one game is registered, so the
+    // row is moved directly): every handle-taking deck tool answers the one not-found.
+    Deck::update_many()
+        .col_expr(deck::Column::Game, Expr::value("other-game"))
+        .filter(deck::Column::Id.eq(i32::try_from(deck_id).unwrap()))
+        .exec(&app.state.db)
+        .await
+        .unwrap();
+    let decks_before = Deck::find().count(&app.state.db).await.unwrap();
+    let items_before = CollectionItem::find().count(&app.state.db).await.unwrap();
+    for (tool, arguments) in [
+        ("get_deck", json!({ "handle": handle, "deck_id": deck_id })),
+        (
+            "get_deck_analysis",
+            json!({ "handle": handle, "deck_id": deck_id, "kind": "stats" }),
+        ),
+        ("copy_deck", json!({ "handle": handle, "deck_id": deck_id })),
+        (
+            "add_deck_to_collection",
+            json!({ "handle": handle, "deck_id": deck_id }),
+        ),
+    ] {
+        let message = tool_error(&call(&app, &viewer, tool, arguments).await);
+        assert_eq!(message, "deck not found", "{tool}");
+    }
+    // Nothing was copied or added.
+    assert_eq!(
+        Deck::find().count(&app.state.db).await.unwrap(),
+        decks_before
+    );
+    assert_eq!(
+        CollectionItem::find().count(&app.state.db).await.unwrap(),
+        items_before
+    );
 }

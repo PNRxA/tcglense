@@ -405,8 +405,8 @@ async fn another_users_public_deck_goes_into_the_callers_collection_by_handle() 
             "exactly one",
         ),
         (
-            json!({ "deck_id": public, "handle": "h".repeat(33) }),
-            "at most 32",
+            json!({ "deck_id": public, "handle": "h".repeat(26) }),
+            "handle must be at most 25 characters",
         ),
     ] {
         let message = tool_error(&call(&app, &bob, TOOL, arguments.clone()).await);

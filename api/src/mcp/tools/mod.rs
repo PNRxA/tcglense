@@ -38,6 +38,7 @@ pub mod product_adjust;
 pub mod product_analysis;
 pub mod product_holdings;
 pub mod products;
+pub mod public_handle;
 pub mod public_profile;
 pub mod rate;
 pub mod releases;
@@ -171,6 +172,40 @@ pub fn check_len(field: &str, value: &str, max: usize) -> Result<(), ToolFailure
     Ok(())
 }
 
+/// Refuse a numeric argument outside `1..=max` — a `limit`, a `page` or a count — with the
+/// one wording every tool uses (`"{field} must be between 1 and {max}"`); the schema's
+/// `minimum` / `maximum` restated, as [`check_len`] restates `maxLength`. Returns the value.
+pub fn check_range<T>(field: &str, value: T, max: T) -> Result<T, ToolFailure>
+where
+    T: Copy + PartialOrd + From<u8> + std::fmt::Display,
+{
+    if !(T::from(1)..=max).contains(&value) {
+        return Err(ToolFailure::new(format!(
+            "{field} must be between 1 and {max}"
+        )));
+    }
+    Ok(value)
+}
+
+/// Each of a search tool's `queries`, trimmed and `1..=max_chars` characters long — one
+/// blank or over-long query refuses the whole call (`"each query must be 1 to {max_chars}
+/// characters"`). The count of queries is the caller's rule.
+pub fn trimmed_queries(queries: &[String], max_chars: usize) -> Result<Vec<String>, ToolFailure> {
+    queries
+        .iter()
+        .map(|query| {
+            let query = query.trim();
+            let chars = query.chars().count();
+            if chars == 0 || chars > max_chars {
+                return Err(ToolFailure::new(format!(
+                    "each query must be 1 to {max_chars} characters"
+                )));
+            }
+            Ok(query.to_string())
+        })
+        .collect()
+}
+
 /// A required string argument, trimmed: blank is `"{field} must not be empty"` (the REST
 /// cores' own wording) and over `max` characters is [`check_len`]'s refusal.
 pub fn required<'a>(field: &str, value: &'a str, max: usize) -> Result<&'a str, ToolFailure> {
@@ -260,6 +295,34 @@ mod tests {
         for bad in [0, -1, i64::from(i32::MAX) + 1, i64::MIN, i64::MAX] {
             assert!(resolve_deck_id(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_range_is_one_to_max_inclusive() {
+        assert_eq!(check_range("limit", 1u8, 50).ok(), Some(1));
+        assert_eq!(check_range("limit", 50u8, 50).ok(), Some(50));
+        assert_eq!(
+            check_range("limit", 0u8, 50).expect_err("zero").0,
+            "limit must be between 1 and 50"
+        );
+        assert!(check_range("page", 10_001u32, 10_000).is_err());
+        assert!(check_range("cards_seen", -1i64, 30).is_err());
+    }
+
+    #[test]
+    fn each_query_is_trimmed_and_bounded() {
+        let queries = [" bolt ".to_string(), "é".repeat(3)];
+        assert_eq!(
+            trimmed_queries(&queries, 3).ok(),
+            Some(vec!["bolt".to_string(), "é".repeat(3)])
+        );
+        for bad in [["  ".to_string()], ["four".to_string()]] {
+            assert_eq!(
+                trimmed_queries(&bad, 3).expect_err("refused").0,
+                "each query must be 1 to 3 characters"
+            );
+        }
+        assert_eq!(trimmed_queries(&[], 3).ok(), Some(vec![]));
     }
 
     #[test]

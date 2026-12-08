@@ -26,12 +26,14 @@ use crate::handlers::decks::{
     deck_header, load_analysis, load_deck, user_decks,
 };
 
-use crate::handlers::sharing::decks::{load_public_deck, public_decks_for};
+use crate::handlers::sharing::decks::public_decks_for;
 
 use super::super::dto::{CardLine, Links, truncate_chars};
 use super::deck_analysis::legality_summary;
 use super::deck_sections::find_by_name;
-use super::public_profile::{PublicSurface, not_public, public_handle};
+use super::public_handle::{
+    MAX_HANDLE_CHARS, PublicSurface, not_public, public_deck, public_handle,
+};
 use super::{
     MAX_LIST_CARDS, ToolContext, ToolFailure, check_len, input_schema, read_only, resolve_deck_id,
     resolve_game, trimmed,
@@ -60,7 +62,7 @@ pub struct ListDecksInput {
     pub query: Option<String>,
     /// Another player's public handle (e.g. "alice-0001"): list their **public** decks
     /// instead of the user's own. Omit for the user's own decks.
-    #[schemars(length(max = 25))]
+    #[schemars(length(max = MAX_HANDLE_CHARS))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub handle: Option<String>,
@@ -79,7 +81,7 @@ pub struct GetDeckInput {
     pub deck_id: i64,
     /// Another player's public handle (e.g. "alice-0001"): read their **public** deck
     /// `deck_id` instead of one of the user's own. Omit for the user's own decks.
-    #[schemars(length(max = 25))]
+    #[schemars(length(max = MAX_HANDLE_CHARS))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub handle: Option<String>,
@@ -358,10 +360,7 @@ pub async fn get(ctx: &ToolContext<'_>, input: GetDeckInput) -> Result<GetDeckOu
         // Another player's public deck, through the public read's own gate: an unknown
         // handle, a private deck and another game's are the one "deck not found".
         Some(handle) => {
-            let (owner, deck) = load_public_deck(ctx.state, handle, deck_id).await?;
-            if deck.game != game {
-                return Err(ToolFailure::new("deck not found"));
-            }
+            let (owner, deck) = public_deck(ctx, handle, deck_id, &game).await?;
             (deck, handle_of(&owner))
         }
     };

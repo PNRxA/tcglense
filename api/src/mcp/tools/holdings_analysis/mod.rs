@@ -17,7 +17,7 @@
 //!
 //! `handle` reads another user's public list for the two kinds the public API mirrors
 //! (`summary`, `sets`), through the public routes' visibility gate
-//! ([`super::holdings_list::public_owner`]).
+//! ([`super::public_handle::public_list_owner`]).
 //!
 //! The answer is one envelope, `{ list, kind, handle, <kind>: {...} }`; the compact,
 //! bounded projections are in [`project`].
@@ -34,9 +34,11 @@ use crate::handlers::shared::{PriceParams, resolve_set_scope};
 use crate::handlers::{collection, wishlist};
 
 use super::adjust::HoldingList;
-use super::holdings_list::{MAX_HANDLE_CHARS, MAX_SET_CHARS, handle_arg, public_owner};
+use super::holdings_list::MAX_SET_CHARS;
+use super::public_handle::{MAX_HANDLE_CHARS, public_handle, public_list_owner};
 use super::{
-    ToolContext, ToolFailure, check_len, input_schema, rate, read_only, resolve_game, trimmed,
+    ToolContext, ToolFailure, check_len, check_range, input_schema, rate, read_only, resolve_game,
+    trimmed,
 };
 
 use project::{MAX_HISTORY_POINTS, SETS_PER_PAGE};
@@ -286,7 +288,7 @@ fn kind_inputs(input: &GetHoldingsAnalysisInput) -> Result<KindInputs, ToolFailu
             kind.as_str()
         )));
     }
-    let handle = handle_arg(input.handle.as_deref())?;
+    let handle = public_handle(input.handle.as_deref())?.map(str::to_string);
     if handle.is_some() && !kind.public() {
         return refuse(
             "`handle`",
@@ -303,12 +305,7 @@ fn kind_inputs(input: &GetHoldingsAnalysisInput) -> Result<KindInputs, ToolFailu
     if input.page.is_some() && kind != K::Sets {
         return refuse("`page`", "kind \"sets\"");
     }
-    let page = input.page.unwrap_or(1);
-    if !(1..=MAX_PAGE).contains(&page) {
-        return Err(ToolFailure::new(format!(
-            "page must be between 1 and {MAX_PAGE}"
-        )));
-    }
+    let page = check_range("page", input.page.unwrap_or(1), MAX_PAGE)?;
     if input.range.is_some() && kind != K::ValueHistory {
         return refuse("`range`", "kind \"value_history\"");
     }
@@ -345,7 +342,7 @@ pub async fn run(
     let state = ctx.state;
     let user = &ctx.principal.user;
     let user_id = match &inputs.handle {
-        Some(handle) => public_owner(ctx, list, handle, &game).await?,
+        Some(handle) => public_list_owner(ctx, list, handle, &game).await?,
         None => user.id,
     };
     // The bulk cutoff is the app's default ($1): every read below takes the REST default.

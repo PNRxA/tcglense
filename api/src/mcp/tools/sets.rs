@@ -22,7 +22,8 @@ use crate::handlers::shared::{MAX_DROP_PAGE_SIZE, load_set, require_game};
 
 use super::super::dto::Links;
 use super::{
-    ToolContext, ToolFailure, check_len, input_schema, read_only, required, resolve_game, trimmed,
+    ToolContext, ToolFailure, check_len, check_range, input_schema, read_only, required,
+    resolve_game, trimmed,
 };
 
 pub const LIST_NAME: &str = "list_sets";
@@ -260,18 +261,8 @@ fn list_filter(input: &ListSetsInput) -> Result<SetFilter, ToolFailure> {
     if let Some(set_type) = set_type {
         check_len("set_type", set_type, MAX_SET_TYPE_CHARS)?;
     }
-    let limit = input.limit.unwrap_or(DEFAULT_LIMIT);
-    if !(1..=MAX_LIMIT).contains(&limit) {
-        return Err(ToolFailure::new(format!(
-            "limit must be between 1 and {MAX_LIMIT}"
-        )));
-    }
-    let page = input.page.unwrap_or(1);
-    if !(1..=MAX_PAGE).contains(&page) {
-        return Err(ToolFailure::new(format!(
-            "page must be between 1 and {MAX_PAGE}"
-        )));
-    }
+    let limit = check_range("limit", input.limit.unwrap_or(DEFAULT_LIMIT), MAX_LIMIT)?;
+    let page = check_range("page", input.page.unwrap_or(1), MAX_PAGE)?;
     let lower = query.map(str::to_lowercase);
     Ok(SetFilter {
         words: lower
@@ -352,12 +343,7 @@ pub async fn get(ctx: &ToolContext<'_>, input: GetSetInput) -> Result<GetSetOutp
     if let Some(drop) = drop {
         check_len("drop", drop, MAX_DROP_CHARS)?;
     }
-    let drops_page = input.drops_page.unwrap_or(1);
-    if !(1..=MAX_PAGE).contains(&drops_page) {
-        return Err(ToolFailure::new(format!(
-            "drops_page must be between 1 and {MAX_PAGE}"
-        )));
-    }
+    let drops_page = check_range("drops_page", input.drops_page.unwrap_or(1), MAX_PAGE)?;
     let game_meta = require_game(&game)?;
 
     let row = load_set(ctx.state, &game, code).await?;

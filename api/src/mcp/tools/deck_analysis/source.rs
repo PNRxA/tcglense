@@ -7,8 +7,9 @@
 //!   runs `load_deck`: another user's, another game's or unknown is `"deck not found"`);
 //! * **precon** — the `precon_*_for` cores behind `/api/games/{game}/precons/{slug}/<kind>`
 //!   (an unknown slug is their `"preconstructed deck not found"`);
-//! * **public deck** — `load_public_deck` (the `/api/u/{handle}/decks/{id}` gate: an unknown
-//!   handle and a private or absent deck are one `"deck not found"`), then the
+//! * **public deck** — `public_handle::public_deck` (`load_public_deck`, the
+//!   `/api/u/{handle}/decks/{id}` gate: an unknown handle and a private or absent deck are one
+//!   `"deck not found"`, held to the game), then the
 //!   `public_deck_*_for` cores behind its `/<kind>` routes. A public deck of another game is
 //!   the same not-found, as every other deck tool answers.
 //!
@@ -26,12 +27,12 @@ use crate::handlers::precons::{
     precon_mana_for, precon_roles_for, precon_stats_for, precon_tokens_for,
 };
 use crate::handlers::sharing::decks::{
-    load_public_deck, public_deck_bracket_for, public_deck_combos_for, public_deck_goldfish_for,
+    public_deck_bracket_for, public_deck_combos_for, public_deck_goldfish_for,
     public_deck_legality_for, public_deck_mana_for, public_deck_pricing_for, public_deck_roles_for,
     public_deck_stats_for, public_deck_tokens_for,
 };
 use crate::mcp::tools::precons::MAX_SLUG_CHARS;
-use crate::mcp::tools::public_profile::MAX_HANDLE_CHARS;
+use crate::mcp::tools::public_handle::{public_deck, public_handle};
 use crate::mcp::tools::{ToolContext, ToolFailure, check_len, resolve_deck_id, trimmed};
 
 use super::{AnalysisKind, AnalysisResult, GetDeckAnalysisInput, KindInputs};
@@ -69,17 +70,14 @@ const ALL_KINDS: [AnalysisKind; 10] = [
 /// Exactly one source, range- and length-checked — no DB work. A blank `handle` / `precon`
 /// counts as absent (some clients send `""` for an unfilled optional).
 pub(super) fn source(input: &GetDeckAnalysisInput) -> Result<Source<'_>, ToolFailure> {
-    let handle = trimmed(input.handle.as_deref());
+    let handle = public_handle(input.handle.as_deref())?;
     let precon = trimmed(input.precon.as_deref());
     match (input.deck_id, handle, precon) {
         (Some(deck_id), None, None) => Ok(Source::Own(resolve_deck_id(deck_id)?)),
-        (Some(deck_id), Some(handle), None) => {
-            check_len("handle", handle, MAX_HANDLE_CHARS)?;
-            Ok(Source::Public {
-                handle,
-                deck_id: resolve_deck_id(deck_id)?,
-            })
-        }
+        (Some(deck_id), Some(handle), None) => Ok(Source::Public {
+            handle,
+            deck_id: resolve_deck_id(deck_id)?,
+        }),
         (None, None, Some(slug)) => {
             check_len("precon", slug, MAX_SLUG_CHARS)?;
             Ok(Source::Precon(slug))
@@ -269,12 +267,9 @@ pub(super) async fn public(
     inputs: &KindInputs,
 ) -> Result<AnalysisResult, ToolFailure> {
     let state = ctx.state;
-    let (_owner, deck) = load_public_deck(state, handle, deck_id).await?;
     // Another game's public deck is the same not-found as a private one: every deck tool is
     // scoped to its `game`.
-    if deck.game != game {
-        return Err(ToolFailure::new("deck not found"));
-    }
+    let (_owner, deck) = public_deck(ctx, handle, deck_id, game).await?;
     Ok(match kind {
         AnalysisKind::Stats => AnalysisResult::Stats(project::stats(
             public_deck_stats_for(state, &deck, &stats_params(inputs)).await?,
@@ -371,7 +366,7 @@ mod tests {
         // Ranges and lengths, per source.
         assert!(source(&input(Some(0), None, None)).is_err());
         assert!(source(&input(Some(0), Some("alice-0001"), None)).is_err());
-        let long_handle = "x".repeat(MAX_HANDLE_CHARS + 1);
+        let long_handle = "x".repeat(crate::mcp::tools::public_handle::MAX_HANDLE_CHARS + 1);
         assert!(
             source(&input(Some(1), Some(&long_handle), None))
                 .unwrap_err()

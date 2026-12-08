@@ -14,21 +14,17 @@ use rmcp::model::Tool;
 use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::auth::username::{MAX_USERNAME_LEN, handle_of};
-use crate::error::AppError;
+use crate::auth::username::handle_of;
 use crate::handlers::decks::{MAX_DECK_NAME, copy_deck_into_decks, deck_detail, load_deck};
-use crate::handlers::sharing::decks::load_public_deck;
 
 use super::decks::{DeckSummary, SectionSummary, section_summaries};
+use super::public_handle::{MAX_HANDLE_CHARS, public_deck, public_handle};
 use super::{
     ToolContext, ToolFailure, check_len, input_schema, resolve_deck_id, resolve_game, trimmed,
     write,
 };
 
 pub const NAME: &str = "copy_deck";
-
-/// Longest `handle` accepted, in characters: a username, `-`, and a discriminator.
-pub const MAX_HANDLE_CHARS: usize = MAX_USERNAME_LEN + 12;
 
 /// The sentence `copy_deck`'s description ends with: the user sees which deck is copied
 /// (and whose, for a public one) and what the copy will be called, and confirms it first.
@@ -46,7 +42,7 @@ pub struct CopyDeckInput {
     /// Another user's public handle (e.g. "alice-0001", as their public profile and deck
     /// links show it), to copy their public deck `deck_id`. Omit to copy one of the user's
     /// own decks.
-    #[schemars(length(max = 32))]
+    #[schemars(length(max = MAX_HANDLE_CHARS))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub handle: Option<String>,
@@ -103,20 +99,16 @@ pub fn tool() -> Tool {
     .with_annotations(write("Copy deck", false))
 }
 
-/// The other user's public deck `deck_id` under `handle`, through the public routes' own
-/// resolver (an unknown handle and a private deck are one "deck not found"), held to `game`
-/// (the deck tools are per game, so another game's public deck is that same answer), with
-/// the owner's handle as their profile spells it. Shared with `add_deck_to_collection`.
+/// The other user's public deck `deck_id` under `handle` ([`public_deck`]: an unknown
+/// handle, a private deck and another game's public deck are one "deck not found"), with the
+/// owner's handle as their profile spells it. Shared with `add_deck_to_collection`.
 pub async fn load_public_source(
     ctx: &ToolContext<'_>,
     handle: &str,
     deck_id: i32,
     game: &str,
 ) -> Result<(String, crate::entities::deck::Model), ToolFailure> {
-    let (owner, deck) = load_public_deck(ctx.state, handle, deck_id).await?;
-    if deck.game != game {
-        return Err(AppError::NotFound("deck not found".to_string()).into());
-    }
+    let (owner, deck) = public_deck(ctx, handle, deck_id, game).await?;
     let handle = handle_of(&owner).unwrap_or_else(|| handle.to_string());
     Ok((handle, deck))
 }
@@ -131,10 +123,7 @@ struct Plan<'a> {
 
 fn plan(input: &CopyDeckInput) -> Result<Plan<'_>, ToolFailure> {
     let deck_id = resolve_deck_id(input.deck_id)?;
-    let handle = trimmed(input.handle.as_deref());
-    if let Some(handle) = handle {
-        check_len("handle", handle, MAX_HANDLE_CHARS)?;
-    }
+    let handle = public_handle(input.handle.as_deref())?;
     // A name the caller gives is held to the deck-name rule; blank is refused rather than
     // silently falling back to the default (the user asked for a name).
     let name = match input.name.as_deref() {

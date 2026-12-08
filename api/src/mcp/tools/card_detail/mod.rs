@@ -23,7 +23,9 @@ use crate::handlers::shared::dto::split_csv;
 use crate::handlers::shared::{CardDetailResponse, load_card};
 
 use super::super::dto::Links;
-use super::{ToolContext, ToolFailure, input_schema, read_only, required, resolve_game};
+use super::{
+    ToolContext, ToolFailure, check_range, input_schema, read_only, required, resolve_game,
+};
 use sections::{ArtTagsOut, CombosOut, PreconsOut, PriceHistoryOut, ProductsOut, RulingOut};
 
 pub use sections::{
@@ -286,11 +288,7 @@ fn requested(input: &GetCardInput) -> Result<Vec<CardSection>, ToolFailure> {
                 "`precons_page` applies only with include \"precons\"",
             ));
         }
-        if !(1..=MAX_PRECONS_PAGE).contains(&page) {
-            return Err(ToolFailure::new(format!(
-                "precons_page must be between 1 and {MAX_PRECONS_PAGE}"
-            )));
-        }
+        check_range("precons_page", page, MAX_PRECONS_PAGE)?;
     }
     Ok(wanted)
 }

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::handlers::alerts::{MAX_ALERTS_PER_USER, alert_rows_for, build_alert_responses};
 
-use super::super::{ToolContext, ToolFailure, input_schema, read_only, resolve_game};
+use super::super::{ToolContext, ToolFailure, check_range, input_schema, read_only, resolve_game};
 use super::{AlertSummary, Delivery};
 
 pub const LIST_NAME: &str = "list_price_alerts";
@@ -83,18 +83,12 @@ pub async fn list(
     input: ListPriceAlertsInput,
 ) -> Result<ListPriceAlertsOutput, ToolFailure> {
     let game = resolve_game(input.game.as_deref())?;
-    let limit = usize::from(input.limit.unwrap_or(DEFAULT_LIMIT));
-    if !(1..=usize::from(MAX_LIMIT)).contains(&limit) {
-        return Err(ToolFailure::new(format!(
-            "limit must be between 1 and {MAX_LIMIT}"
-        )));
-    }
-    let page = input.page.unwrap_or(1);
-    if !(1..=MAX_PAGE).contains(&page) {
-        return Err(ToolFailure::new(format!(
-            "page must be between 1 and {MAX_PAGE}"
-        )));
-    }
+    let limit = usize::from(check_range(
+        "limit",
+        input.limit.unwrap_or(DEFAULT_LIMIT),
+        MAX_LIMIT,
+    )?);
+    let page = check_range("page", input.page.unwrap_or(1), MAX_PAGE)?;
 
     // At most the per-user cap of rows, undressed; only the page is dressed (one catalog
     // read per target kind).

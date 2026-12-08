@@ -10,22 +10,24 @@
 //! user holds — the description says so, because `is:foil` in `query` reads like it would.
 //!
 //! A `handle` read goes through the public routes' own visibility gate
-//! (`require_public_handle` / `require_public_wishlist_handle`): an unknown handle and a
-//! list its owner has not made public are the same "not found" ([`public_owner`]), never an
-//! existence oracle.
+//! ([`public_list_owner`]): an unknown handle and a list its owner has not made public are
+//! the list's one not-found — the same message `list_product_holdings` gives for that list —
+//! never an existence oracle.
 
 use rmcp::model::Tool;
 use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::error::AppError;
 use crate::handlers::shared::{ListParams, require_game};
-use crate::handlers::sharing::{require_public_handle, require_public_wishlist_handle};
 use crate::handlers::{collection, wishlist};
 
 use super::super::dto::CardLine;
 use super::adjust::HoldingList;
-use super::{ToolContext, ToolFailure, check_len, input_schema, read_only, resolve_game, trimmed};
+use super::public_handle::{MAX_HANDLE_CHARS, public_handle, public_list_owner};
+use super::{
+    ToolContext, ToolFailure, check_len, check_range, input_schema, read_only, resolve_game,
+    trimmed,
+};
 
 pub const NAME: &str = "list_holdings";
 /// Cards per page when the call names no `limit`.
@@ -38,8 +40,6 @@ pub const MAX_PAGE: u32 = 10_000;
 pub const MAX_QUERY_CHARS: usize = 200;
 /// Longest `set` code, in characters.
 pub const MAX_SET_CHARS: usize = 20;
-/// Longest `handle`, in characters (a real handle is a username plus `-NNNN`).
-pub const MAX_HANDLE_CHARS: usize = 64;
 
 /// How the page is ordered (the REST listing's `sort` keys an assistant needs).
 #[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
@@ -224,46 +224,6 @@ pub fn tool() -> Tool {
     .with_annotations(read_only("List holdings"))
 }
 
-/// A trimmed, bounded `handle` argument (blank counts as absent).
-pub(super) fn handle_arg(handle: Option<&str>) -> Result<Option<String>, ToolFailure> {
-    let Some(handle) = trimmed(handle) else {
-        return Ok(None);
-    };
-    check_len("handle", handle, MAX_HANDLE_CHARS)?;
-    Ok(Some(handle.to_string()))
-}
-
-/// The owner of a public `list` at `handle`, through the public routes' own visibility gate.
-/// An unknown handle and a list that is not public are one failure (the REST route's single
-/// 404), so the answer never says which.
-pub(super) async fn public_owner(
-    ctx: &ToolContext<'_>,
-    list: HoldingList,
-    handle: &str,
-    game: &str,
-) -> Result<i32, ToolFailure> {
-    let owner = match list {
-        HoldingList::Collection => require_public_handle(ctx.state, handle, game).await,
-        HoldingList::Wishlist => require_public_wishlist_handle(ctx.state, handle, game).await,
-    };
-    owner.map_err(|error| match error {
-        AppError::NotFound(_) => ToolFailure::new(format!(
-            "no public {} found for that handle (the handle is unknown or that list is not \
-             shared)",
-            noun(list)
-        )),
-        other => other.into(),
-    })
-}
-
-/// The list's name in a sentence.
-fn noun(list: HoldingList) -> &'static str {
-    match list {
-        HoldingList::Collection => "collection",
-        HoldingList::Wishlist => "wish list",
-    }
-}
-
 /// Validate a call before it reads anything, into the REST listing's own params. The
 /// copy-count bounds' own rules (not negative, ceiling ≥ floor) are the core's to enforce.
 fn list_params(input: &ListHoldingsInput) -> Result<ListParams, ToolFailure> {
@@ -275,18 +235,8 @@ fn list_params(input: &ListHoldingsInput) -> Result<ListParams, ToolFailure> {
     if let Some(set) = set {
         check_len("set", set, MAX_SET_CHARS)?;
     }
-    let limit = input.limit.unwrap_or(DEFAULT_LIMIT);
-    if !(1..=MAX_LIMIT).contains(&limit) {
-        return Err(ToolFailure::new(format!(
-            "limit must be between 1 and {MAX_LIMIT}"
-        )));
-    }
-    let page = input.page.unwrap_or(1);
-    if !(1..=MAX_PAGE).contains(&page) {
-        return Err(ToolFailure::new(format!(
-            "page must be between 1 and {MAX_PAGE}"
-        )));
-    }
+    let limit = check_range("limit", input.limit.unwrap_or(DEFAULT_LIMIT), MAX_LIMIT)?;
+    let page = check_range("page", input.page.unwrap_or(1), MAX_PAGE)?;
     Ok(ListParams {
         page: Some(u64::from(page)),
         page_size: Some(u64::from(limit)),
@@ -316,11 +266,11 @@ pub async fn run(
     let game = resolve_game(input.game.as_deref())?;
     let meta = require_game(&game)?;
     let list = input.list.unwrap_or_default();
-    let handle = handle_arg(input.handle.as_deref())?;
+    let handle = public_handle(input.handle.as_deref())?;
     let params = list_params(&input)?;
 
-    let user_id = match &handle {
-        Some(handle) => public_owner(ctx, list, handle, &game).await?,
+    let user_id = match handle {
+        Some(handle) => public_list_owner(ctx, list, handle, &game).await?,
         None => ctx.principal.user.id,
     };
     let page = match list {
@@ -334,7 +284,7 @@ pub async fn run(
 
     Ok(ListHoldingsOutput {
         list,
-        handle,
+        handle: handle.map(str::to_string),
         cards: page
             .data
             .into_iter()
@@ -398,7 +348,7 @@ mod tests {
             ..input()
         };
         assert!(list_params(&call).is_err());
-        assert!(handle_arg(Some(&"h".repeat(MAX_HANDLE_CHARS + 1))).is_err());
+        assert!(public_handle(Some(&"h".repeat(MAX_HANDLE_CHARS + 1))).is_err());
     }
 
     #[test]
@@ -440,10 +390,10 @@ mod tests {
             (params.page, params.page_size),
             (Some(1), Some(u64::from(DEFAULT_LIMIT)))
         );
-        assert_eq!(handle_arg(Some("  ")).ok(), Some(None));
+        assert_eq!(public_handle(Some("  ")).ok(), Some(None));
         assert_eq!(
-            handle_arg(Some(" alice-0001 ")).ok(),
-            Some(Some("alice-0001".into()))
+            public_handle(Some(" alice-0001 ")).ok(),
+            Some(Some("alice-0001"))
         );
     }
 

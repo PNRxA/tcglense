@@ -15,7 +15,9 @@ use serde::{Deserialize, Serialize};
 use crate::catalog::keywords::{self, KeywordEntry, KeywordKind};
 use crate::mcp::dto::Links;
 
-use super::{ToolContext, ToolFailure, input_schema, read_only, resolve_game};
+use super::{
+    ToolContext, ToolFailure, check_range, input_schema, read_only, resolve_game, trimmed_queries,
+};
 
 pub const NAME: &str = "search_keywords";
 
@@ -119,23 +121,12 @@ fn validate_search(input: &SearchKeywordsInput) -> Result<(Vec<String>, usize), 
             "queries must contain between 1 and {MAX_QUERIES} entries"
         )));
     }
-    let mut queries = Vec::with_capacity(input.queries.len());
-    for query in &input.queries {
-        let query = query.trim();
-        let chars = query.chars().count();
-        if chars == 0 || chars > MAX_QUERY_CHARS {
-            return Err(ToolFailure::new(format!(
-                "each query must be 1 to {MAX_QUERY_CHARS} characters"
-            )));
-        }
-        queries.push(query.to_string());
-    }
-    let limit = input.limit.unwrap_or(DEFAULT_KEYWORD_LIMIT);
-    if !(1..=MAX_KEYWORD_LIMIT).contains(&limit) {
-        return Err(ToolFailure::new(format!(
-            "limit must be between 1 and {MAX_KEYWORD_LIMIT}"
-        )));
-    }
+    let queries = trimmed_queries(&input.queries, MAX_QUERY_CHARS)?;
+    let limit = check_range(
+        "limit",
+        input.limit.unwrap_or(DEFAULT_KEYWORD_LIMIT),
+        MAX_KEYWORD_LIMIT,
+    )?;
     Ok((queries, usize::from(limit)))
 }
 

@@ -24,8 +24,9 @@ use crate::handlers::decks::{
 use crate::handlers::precons::{add_precon_cards_to_collection, load_precon};
 
 use super::deck_cards::{DeckRef, deck_ref};
-use super::deck_copy::{MAX_HANDLE_CHARS, load_public_source};
+use super::deck_copy::load_public_source;
 use super::precons::MAX_SLUG_CHARS;
+use super::public_handle::{MAX_HANDLE_CHARS, public_handle};
 use super::{
     COLLECTION_ADD_CONFIRMATION, ToolContext, ToolFailure, check_len, input_schema, rate,
     resolve_deck_id, resolve_game, trimmed, write,
@@ -44,7 +45,7 @@ pub struct AddDeckToCollectionInput {
     pub deck_id: Option<i64>,
     /// Another user's public handle (e.g. "alice-0001"), to add their public deck `deck_id`
     /// to the user's own collection. Only with `deck_id`.
-    #[schemars(length(max = 32))]
+    #[schemars(length(max = MAX_HANDLE_CHARS))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub handle: Option<String>,
@@ -154,14 +155,11 @@ enum Target<'a> {
 /// `deck_id` — no DB work. A blank `precon` or `handle` counts as absent (some clients send
 /// `""` for an unfilled optional).
 fn target(input: &AddDeckToCollectionInput) -> Result<Target<'_>, ToolFailure> {
-    let handle = trimmed(input.handle.as_deref());
-    if let Some(handle) = handle {
-        if input.deck_id.is_none() {
-            return Err(ToolFailure::new(
-                "handle names whose public deck to add: give it with that deck's deck_id",
-            ));
-        }
-        check_len("handle", handle, MAX_HANDLE_CHARS)?;
+    let handle = public_handle(input.handle.as_deref())?;
+    if handle.is_some() && input.deck_id.is_none() {
+        return Err(ToolFailure::new(
+            "handle names whose public deck to add: give it with that deck's deck_id",
+        ));
     }
     match (input.deck_id, trimmed(input.precon.as_deref())) {
         (Some(_), Some(_)) | (None, None) => Err(ToolFailure::new(

@@ -35,9 +35,10 @@ use crate::handlers::decks::MAX_CARDS_SEEN;
 use crate::mcp::tools::decks::LegalitySummary;
 
 use super::precons::MAX_SLUG_CHARS;
-use super::public_profile::MAX_HANDLE_CHARS;
+use super::public_handle::MAX_HANDLE_CHARS;
 use super::{
-    ToolContext, ToolFailure, check_len, input_schema, rate, read_only, resolve_game, trimmed,
+    ToolContext, ToolFailure, check_len, check_range, input_schema, rate, read_only, resolve_game,
+    trimmed,
 };
 use source::Source;
 
@@ -250,12 +251,8 @@ fn kind_inputs(input: &GetDeckAnalysisInput) -> Result<KindInputs, ToolFailure> 
     if let Some(card) = card {
         check_len("card", card, MAX_CARD_NAME_CHARS)?;
     }
-    if let Some(seen) = input.cards_seen
-        && !(1..=MAX_CARDS_SEEN).contains(&seen)
-    {
-        return Err(ToolFailure::new(format!(
-            "cards_seen must be between 1 and {MAX_CARDS_SEEN}"
-        )));
+    if let Some(seen) = input.cards_seen {
+        check_range("cards_seen", seen, MAX_CARDS_SEEN)?;
     }
     let seed = input
         .seed

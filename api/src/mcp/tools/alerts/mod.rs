@@ -36,14 +36,6 @@ pub const ALERT_CONFIRMATION: &str = "Only call this after showing the user the 
      and for a change or deletion which existing alert (its alert_id and current settings) — \
      and getting their explicit confirmation.";
 
-/// The app page where the user manages alerts and sets up their delivery channels.
-pub(crate) fn alerts_page(ctx: &ToolContext<'_>) -> String {
-    format!(
-        "{}/alerts",
-        ctx.state.config.public_site_url.trim_end_matches('/')
-    )
-}
-
 /// What [`Delivery::note`] says when no channel delivers.
 pub const NO_CHANNEL_NOTE: &str = "No notification channel is set up, so no alert can reach \
      the user yet: tell them to set up Discord, Telegram or email on the alerts page in the \
@@ -176,7 +168,7 @@ impl Delivery {
             checked_every_minutes: config
                 .alerts_enabled
                 .then(|| config.alerts_interval_minutes.max(1)),
-            settings_url: alerts_page(ctx),
+            settings_url: ctx.links.alerts_page(),
             note: (!status.any()).then_some(NO_CHANNEL_NOTE),
         }
     }

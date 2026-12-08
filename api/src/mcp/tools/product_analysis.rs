@@ -27,7 +27,9 @@ use crate::handlers::shared::{load_product, product_response, set_name_map};
 use super::card_detail::PriceRangeArg;
 use super::card_detail::newest;
 use super::products::ProductSummary;
-use super::{ToolContext, ToolFailure, input_schema, read_only, required, resolve_game};
+use super::{
+    ToolContext, ToolFailure, check_range, input_schema, read_only, required, resolve_game,
+};
 
 pub const NAME: &str = "get_product_analysis";
 /// Longest `product_id`, in characters.
@@ -325,12 +327,7 @@ fn kind_inputs(input: &GetProductAnalysisInput) -> Result<(Option<u32>, u32), To
                 .map_err(|_| ToolFailure::new("seed must be between 0 and 4294967295"))
         })
         .transpose()?;
-    let copies = input.copies.unwrap_or(1);
-    if !(1..=MAX_PACKS_PER_OPENING).contains(&copies) {
-        return Err(ToolFailure::new(format!(
-            "copies must be between 1 and {MAX_PACKS_PER_OPENING}"
-        )));
-    }
+    let copies = check_range("copies", input.copies.unwrap_or(1), MAX_PACKS_PER_OPENING)?;
     Ok((seed, copies))
 }
 

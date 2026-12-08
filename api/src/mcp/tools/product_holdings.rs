@@ -31,8 +31,11 @@ use crate::handlers::{collection, wishlist};
 use super::super::dto::Counts;
 use super::adjust::HoldingList;
 use super::products::{MAX_ID_CHARS, MAX_QUERY_CHARS, MAX_SET_CHARS, ProductSummary};
-use super::public_profile::{PublicSurface, not_public, public_handle};
-use super::{ToolContext, ToolFailure, check_len, input_schema, read_only, resolve_game, trimmed};
+use super::public_handle::{MAX_HANDLE_CHARS, PublicSurface, not_public, public_handle};
+use super::{
+    ToolContext, ToolFailure, check_len, check_range, input_schema, read_only, resolve_game,
+    trimmed,
+};
 
 pub const GET_NAME: &str = "get_product_holdings";
 pub const LIST_NAME: &str = "list_product_holdings";
@@ -105,7 +108,7 @@ pub struct ListProductHoldingsInput {
     pub page: Option<u32>,
     /// Another player's public handle (e.g. "alice-0001"): read their **public** collection
     /// or wish list instead of the user's own. Omit for the user's own.
-    #[schemars(length(max = 25))]
+    #[schemars(length(max = MAX_HANDLE_CHARS))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub handle: Option<String>,
@@ -241,18 +244,8 @@ fn list_params(input: &ListProductHoldingsInput) -> Result<ProductHoldingListPar
     if let Some(set) = set {
         check_len("set", set, MAX_SET_CHARS)?;
     }
-    let limit = input.limit.unwrap_or(DEFAULT_LIMIT);
-    if !(1..=MAX_LIMIT).contains(&limit) {
-        return Err(ToolFailure::new(format!(
-            "limit must be between 1 and {MAX_LIMIT}"
-        )));
-    }
-    let page = input.page.unwrap_or(1);
-    if !(1..=MAX_PAGE).contains(&page) {
-        return Err(ToolFailure::new(format!(
-            "page must be between 1 and {MAX_PAGE}"
-        )));
-    }
+    let limit = check_range("limit", input.limit.unwrap_or(DEFAULT_LIMIT), MAX_LIMIT)?;
+    let page = check_range("page", input.page.unwrap_or(1), MAX_PAGE)?;
     Ok(ProductHoldingListParams {
         page: Some(u64::from(page)),
         page_size: Some(u64::from(limit)),

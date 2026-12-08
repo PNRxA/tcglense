@@ -276,8 +276,8 @@ async fn list_holdings_refuses_bad_arguments_whole() {
         ),
         (json!({ "set": "s".repeat(21) }), "set must be at most 20"),
         (
-            json!({ "handle": "h".repeat(65) }),
-            "handle must be at most 64",
+            json!({ "handle": "h".repeat(26) }),
+            "handle must be at most 25",
         ),
         (
             json!({ "min_copies": -1 }),
@@ -354,12 +354,14 @@ async fn a_handle_reads_only_a_public_list() {
             &app,
             &key,
             LIST,
-            json!({ "handle": "x", "list": "wishlist" }),
+            json!({ "handle": "not-a-handle", "list": "wishlist" }),
         )
         .await,
     );
-    assert_eq!(private, unknown);
-    assert_eq!(private, malformed);
+    // Each echoes the handle it was given; past that, one message.
+    let blank = |message: &str, handle: &str| message.replace(handle, "<handle>");
+    assert_eq!(blank(&private, &handle), blank(&unknown, "nobody-0001"));
+    assert_eq!(blank(&private, &handle), blank(&malformed, "not-a-handle"));
     assert!(private.contains("no public wish list found"), "{private}");
     let unknown_collection =
         tool_error(&raw(&app, &key, LIST, json!({ "handle": "nobody-0001" })).await);
@@ -367,6 +369,24 @@ async fn a_handle_reads_only_a_public_list() {
         unknown_collection.contains("no public collection found"),
         "{unknown_collection}"
     );
+    // The sealed products on the same list answer word for word as its cards do.
+    for (arguments, cards) in [
+        (json!({ "handle": handle, "list": "wishlist" }), &private),
+        (json!({ "handle": "nobody-0001" }), &unknown_collection),
+    ] {
+        let sealed = tool_error(&raw(&app, &key, "list_product_holdings", arguments.clone()).await);
+        assert_eq!(&sealed, cards, "{arguments}");
+    }
+    let unknown_summary = tool_error(
+        &raw(
+            &app,
+            &key,
+            ANALYSIS,
+            json!({ "kind": "summary", "handle": "nobody-0001" }),
+        )
+        .await,
+    );
+    assert_eq!(unknown_summary, unknown_collection);
     let private_summary = tool_error(
         &raw(
             &app,
