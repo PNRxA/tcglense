@@ -556,14 +556,28 @@ pub async fn product_prices(
 ) -> Result<Json<DataBody<Vec<ProductPricePoint>>>, AppError> {
     require_game(&game)?;
     let product = load_product(&state, &game, &id).await?;
+    let data = product_price_history(&state, &game, &product, params.range.as_deref()).await?;
+    Ok(Json(DataBody { data }))
+}
 
-    let range = match trim_query(params.range.as_deref()) {
+/// The `/products/{id}/prices` core: `product`'s price history in `game`, oldest first —
+/// the full daily series for a blank/absent `range`, else windowed and downsampled (an
+/// unknown `range` is a 422). Shared by [`product_prices`] and the MCP
+/// `get_product_analysis` tool; the caller has validated the game and loaded `product`
+/// ([`load_product`]).
+pub(crate) async fn product_price_history(
+    state: &AppState,
+    game: &str,
+    product: &product::Model,
+    range: Option<&str>,
+) -> Result<Vec<ProductPricePoint>, AppError> {
+    let range = match trim_query(range) {
         None => None,
         Some(value) => Some(PriceRange::parse(value)?),
     };
 
     let mut query = ProductPriceHistory::find()
-        .filter(product_price_history::Column::Game.eq(game.as_str()))
+        .filter(product_price_history::Column::Game.eq(game))
         .filter(product_price_history::Column::ProductId.eq(product.id));
     if let Some(cutoff) = range.and_then(|r| cutoff_date(Utc::now().date_naive(), r)) {
         query = query.filter(product_price_history::Column::AsOfDate.gte(cutoff));
@@ -576,8 +590,7 @@ pub async fn product_prices(
     let kept = downsample_rows(rows, range.map_or(1, PriceRange::bucket_days), |r| {
         r.as_of_date.as_str()
     });
-    let data: Vec<ProductPricePoint> = kept.into_iter().map(ProductPricePoint::from).collect();
-    Ok(Json(DataBody { data }))
+    Ok(kept.into_iter().map(ProductPricePoint::from).collect())
 }
 
 /// `GET /api/games/{game}/products/{id}/image?size=` -> the product image, proxied +
@@ -747,15 +760,27 @@ pub async fn card_sealed(
 ) -> Result<Json<DataBody<Vec<SealedProductRef>>>, AppError> {
     require_game(&game)?;
     let card = load_card(&state, &game, &id).await?;
+    let data = card_sealed_refs(&state, &game, &card).await?;
+    Ok(Json(DataBody { data }))
+}
 
+/// The `/cards/{id}/sealed` core: the sealed products `card` is found in (or can be pulled
+/// from) in `game`, `contains` → `booster` → `variable`, then by product name. Shared by
+/// [`card_sealed`] and the MCP `get_card` tool; the caller has validated the game and
+/// loaded `card` ([`load_card`]).
+pub(crate) async fn card_sealed_refs(
+    state: &AppState,
+    game: &str,
+    card: &card::Model,
+) -> Result<Vec<SealedProductRef>, AppError> {
     // Every membership row for this card (hits idx_sealed_contents_game_card).
     let rows = SealedContent::find()
-        .filter(sealed_content::Column::Game.eq(game.as_str()))
+        .filter(sealed_content::Column::Game.eq(game))
         .filter(sealed_content::Column::CardId.eq(card.id))
         .all(&state.db)
         .await?;
     if rows.is_empty() {
-        return Ok(Json(DataBody { data: Vec::new() }));
+        return Ok(Vec::new());
     }
 
     // Collapse to one entry per (product, membership): a product holding both a foil and
@@ -779,7 +804,7 @@ pub async fn card_sealed(
         ids
     };
     let products: HashMap<i32, product::Model> = Product::find()
-        .filter(product::Column::Game.eq(game.as_str()))
+        .filter(product::Column::Game.eq(game))
         .filter(product::Column::Id.is_in(product_ids))
         .all(&state.db)
         .await?
@@ -787,7 +812,7 @@ pub async fn card_sealed(
         .map(|p| (p.id, p))
         .collect();
 
-    let names = set_name_map(&state, &game).await?;
+    let names = set_name_map(state, game).await?;
     let mut data: Vec<SealedProductRef> = groups
         .into_iter()
         .filter_map(|((product_id, membership), foil)| {
@@ -808,7 +833,7 @@ pub async fn card_sealed(
             .then_with(|| a.product.name.cmp(&b.product.name))
     });
 
-    Ok(Json(DataBody { data }))
+    Ok(data)
 }
 
 /// Get product contents
@@ -956,12 +981,24 @@ pub async fn product_containers(
 ) -> Result<Json<DataBody<Vec<ProductContainer>>>, AppError> {
     require_game(&game)?;
     let child = load_product(&state, &game, &id).await?;
+    let data = product_container_list(&state, &game, &child).await?;
+    Ok(Json(DataBody { data }))
+}
 
+/// The `/products/{id}/containers` core: the sealed products in `game` whose direct
+/// composition includes `child`, each with how many it holds, by name. Shared by
+/// [`product_containers`] and the MCP `get_product_analysis` tool; the caller has validated
+/// the game and loaded `child` ([`load_product`]).
+pub(crate) async fn product_container_list(
+    state: &AppState,
+    game: &str,
+    child: &product::Model,
+) -> Result<Vec<ProductContainer>, AppError> {
     // A parent normally references a child once, but summing duplicate component rows
     // keeps the reverse list to one stable entry per parent if upstream models the same
     // child in more than one line item.
     let rows = SealedComponent::find()
-        .filter(sealed_component::Column::Game.eq(game.as_str()))
+        .filter(sealed_component::Column::Game.eq(game))
         .filter(sealed_component::Column::Kind.eq(ComponentKind::Sealed.as_str()))
         .filter(sealed_component::Column::ChildProductId.eq(child.id))
         .all(&state.db)
@@ -975,13 +1012,13 @@ pub async fn product_containers(
             .or_insert(quantity);
     }
     if quantities.is_empty() {
-        return Ok(Json(DataBody { data: Vec::new() }));
+        return Ok(Vec::new());
     }
 
     let parent_ids: Vec<i32> = quantities.keys().copied().collect();
-    let names = set_name_map(&state, &game).await?;
+    let names = set_name_map(state, game).await?;
     let mut data: Vec<ProductContainer> = Product::find()
-        .filter(product::Column::Game.eq(game.as_str()))
+        .filter(product::Column::Game.eq(game))
         .filter(product::Column::Id.is_in(parent_ids))
         .all(&state.db)
         .await?
@@ -995,7 +1032,7 @@ pub async fn product_containers(
         .collect();
     data.sort_by(|a, b| a.product.name.cmp(&b.product.name));
 
-    Ok(Json(DataBody { data }))
+    Ok(data)
 }
 
 /// SQLite caps host parameters per statement (as few as 999 on old builds), so the

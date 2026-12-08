@@ -5,8 +5,8 @@ use axum::{Json, extract::State};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 use serde::Serialize;
 
-use crate::entities::card_ruling;
 use crate::entities::prelude::CardRuling;
+use crate::entities::{card, card_ruling};
 use crate::error::AppError;
 use crate::extract::Path;
 use crate::handlers::shared::{DataBody, load_card, require_game};
@@ -58,12 +58,23 @@ pub async fn card_rulings(
 ) -> Result<Json<DataBody<Vec<Ruling>>>, AppError> {
     require_game(&game)?;
     let card = load_card(&state, &game, &id).await?;
+    let data = card_ruling_list(&state, &game, &card).await?;
+    Ok(Json(DataBody { data }))
+}
 
+/// The `/cards/{id}/rulings` core: `card`'s rulings in `game`, oldest first. Shared by
+/// [`card_rulings`] and the MCP `get_card` tool; the caller has validated the game and
+/// loaded `card` ([`load_card`]).
+pub(crate) async fn card_ruling_list(
+    state: &AppState,
+    game: &str,
+    card: &card::Model,
+) -> Result<Vec<Ruling>, AppError> {
     // Rulings key on the gameplay identity (oracle_id); a card without one (e.g. a token)
     // has none.
-    let data = match card.oracle_id.as_deref() {
+    Ok(match card.oracle_id.as_deref() {
         Some(oracle_id) => CardRuling::find()
-            .filter(card_ruling::Column::Game.eq(game.as_str()))
+            .filter(card_ruling::Column::Game.eq(game))
             .filter(card_ruling::Column::OracleId.eq(oracle_id))
             .order_by_asc(card_ruling::Column::PublishedAt)
             .order_by_asc(card_ruling::Column::Id)
@@ -73,6 +84,5 @@ pub async fn card_rulings(
             .map(Ruling::from)
             .collect(),
         None => Vec::new(),
-    };
-    Ok(Json(DataBody { data }))
+    })
 }

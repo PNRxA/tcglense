@@ -7,7 +7,7 @@ use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
 use serde::Serialize;
 
 use crate::entities::prelude::{Combo, ComboPiece};
-use crate::entities::{combo, combo_piece};
+use crate::entities::{card, combo, combo_piece};
 use crate::error::AppError;
 use crate::extract::Path;
 use crate::handlers::shared::combos::{
@@ -60,7 +60,17 @@ pub async fn card_combos(
 ) -> Result<Json<CardCombos>, AppError> {
     require_game(&game)?;
     let card = load_card(&state, &game, &id).await?;
+    Ok(Json(card_combo_list(&state, &game, &card).await?))
+}
 
+/// The `/cards/{id}/combos` core: the combos `card` is a piece of in `game`, most-played
+/// first (at most [`MAX_CARD_COMBOS`]; `total` exact). Shared by [`card_combos`] and the
+/// MCP `get_card` tool; the caller has validated the game and loaded `card` ([`load_card`]).
+pub(crate) async fn card_combo_list(
+    state: &AppState,
+    game: &str,
+    card: &card::Model,
+) -> Result<CardCombos, AppError> {
     let mut response = CardCombos {
         combos: Vec::new(),
         total: 0,
@@ -69,15 +79,15 @@ pub async fn card_combos(
     };
     // Combos key on the gameplay identity; a card without one (a token) is in none.
     let Some(oracle_id) = card.oracle_id.as_deref() else {
-        return Ok(Json(response));
+        return Ok(response);
     };
 
     let matches = ComboPiece::find()
-        .filter(combo_piece::Column::Game.eq(game.as_str()))
+        .filter(combo_piece::Column::Game.eq(game))
         .filter(combo_piece::Column::OracleId.eq(oracle_id));
     response.total = i64::try_from(matches.clone().count(&state.db).await?).unwrap_or(i64::MAX);
     if response.total == 0 {
-        return Ok(Json(response));
+        return Ok(response);
     }
     // The most-played first: the piece rows joined to their parent for the popularity.
     let ids: Vec<i32> = matches
@@ -92,12 +102,12 @@ pub async fn card_combos(
         .all(&state.db)
         .await?;
 
-    let rows = load_combos(&state.db, &game, &ids).await?;
+    let rows = load_combos(&state.db, game, &ids).await?;
     let oracle_ids: Vec<String> = rows
         .iter()
         .flat_map(|(_, pieces)| pieces.iter().map(|p| p.oracle_id.clone()))
         .collect();
-    let mut printings = representative_printings(&state.db, &game, &oracle_ids).await?;
+    let mut printings = representative_printings(&state.db, game, &oracle_ids).await?;
     // The viewed card's own piece links to *this* printing, so the page never sends the
     // reader to a sibling printing of the card they are already on (the SPA tells "the
     // card being viewed" apart by exactly this id).
@@ -119,5 +129,5 @@ pub async fn card_combos(
                 .collect(),
         })
         .collect();
-    Ok(Json(response))
+    Ok(response)
 }

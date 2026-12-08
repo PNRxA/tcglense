@@ -452,6 +452,9 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
             "search_art_tags",
             "search_keywords",
             "list_releases",
+            "get_card",
+            "list_sets",
+            "get_set",
             "get_holdings",
             "add_cards",
             "remove_cards",
@@ -463,6 +466,7 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
             "get_precon",
             "search_products",
             "get_product",
+            "get_product_analysis",
             "list_decks",
             "get_deck",
             "get_deck_analysis",
@@ -553,8 +557,8 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
         "{:?}",
         tools[0]["inputSchema"]
     );
-    let add = &tools[6]["inputSchema"];
-    assert_eq!(tools[6]["name"], "add_cards");
+    let add = &tools[9]["inputSchema"];
+    assert_eq!(tools[9]["name"], "add_cards");
     let keywords = &tools[3]["inputSchema"]["properties"];
     assert_eq!(keywords["queries"]["maxItems"], 20);
     assert_eq!(keywords["limit"]["maximum"], 25);
@@ -1406,6 +1410,13 @@ async fn read_only_credentials_can_read_but_never_write() {
             ("list_deck_folders", json!({})),
             ("list_life_games", json!({})),
             ("get_deck_records", json!({})),
+            ("get_card", json!({ "card_id": WHITE_SENTINEL })),
+            ("list_sets", json!({})),
+            ("get_set", json!({ "code": "dmb" })),
+            (
+                "get_product_analysis",
+                json!({ "product_id": "900002", "kind": "containers" }),
+            ),
         ];
         // Between them (and the three `search_*` calls above), the reads and the write
         // refusals below cover every listed tool.

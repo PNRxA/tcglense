@@ -10,6 +10,7 @@
 
 pub mod adjust;
 pub mod art_tags;
+pub mod card_detail;
 pub mod deck_analysis;
 pub mod deck_cards;
 pub mod deck_folders;
@@ -26,11 +27,13 @@ pub mod life;
 pub mod precons;
 pub mod printings;
 pub mod product_adjust;
+pub mod product_analysis;
 pub mod product_holdings;
 pub mod products;
 pub mod rate;
 pub mod releases;
 pub mod search;
+pub mod sets;
 
 use std::collections::HashMap;
 use std::sync::Arc;
