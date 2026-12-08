@@ -73,8 +73,9 @@ impl From<CardResponse> for CardLine {
 }
 
 /// Builds the absolute links the tools carry (a [`CardSummary`]'s image and card page, and
-/// the deck, precon, sealed-product, set, drop, release-calendar and keyword-glossary pages),
-/// from `PUBLIC_SITE_URL` (a bare origin — config load normalises it to no trailing slash).
+/// the deck, precon, sealed-product, set, drop, release-calendar and keyword-glossary pages,
+/// and a tracked life-counter game's page), from `PUBLIC_SITE_URL` (a bare origin — config
+/// load normalises it to no trailing slash).
 #[derive(Debug, Clone)]
 pub struct Links {
     base: String,
@@ -169,6 +170,12 @@ impl Links {
         )
     }
 
+    /// The SPA's page for one tracked life-counter game: `/tools/{game}/life/{id}`
+    /// (`web/src/router/index.ts`, route `life-session`).
+    pub fn life_game(&self, game: &str, id: i32) -> String {
+        format!("{}/tools/{}/life/{id}", self.base, encode_segment(game))
+    }
+
     /// Summarise one catalog card.
     pub fn summary(&self, game: &str, card: CardResponse) -> CardSummary {
         let image_url = card.has_image.then(|| self.image(game, &card.id));
@@ -247,6 +254,10 @@ mod tests {
         assert_eq!(
             links.product_page("m tg", "900001"),
             "https://cards.example/sealed/m%20tg/900001"
+        );
+        assert_eq!(
+            links.life_game("mtg", 42),
+            "https://cards.example/tools/mtg/life/42"
         );
         assert_eq!(
             links.set_page("mtg", "fdn"),

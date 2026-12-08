@@ -23,8 +23,8 @@ use super::dto::Links;
 use super::tools::{
     ToolContext, ToolFailure,
     adjust::{self, Direction},
-    art_tags, deck_cards, deck_move, deck_write, decks, holdings, keywords, precons, printings,
-    products, releases, search,
+    art_tags, deck_cards, deck_move, deck_write, decks, holdings, keywords, life, precons,
+    printings, products, releases, search,
 };
 
 /// Shown to the assistant at connect (`initialize` / `server/discover`).
@@ -40,16 +40,24 @@ recently (sets, precon decks, Secret Lair drops), call list_releases with a date
 dates are the catalog's own, and a drop's sale time is only the usual one. Always show the \
 user the exact cards you intend to change — name, set, collector number, quantity, foil or \
 not, and the image link — and get their explicit confirmation before every add_cards or \
-remove_cards call. Quantities are deltas, never absolute counts; foil goes in `foil: true`; after a change, report the resulting counts the tool \
-returned. To work on decks use list_decks and get_deck: a deck is addressed by its deck_id, its \
-sections by name, and the deck's commander sits in the section named Commander. \
-search_precons and get_precon read published preconstructed decklists (create_deck with \
-from_precon starts a deck from one); search_products and get_product read sealed products, and \
-only a product's `contains` cards are guaranteed contents. Before every call that changes \
-anything (add_cards, remove_cards, create_deck, update_deck, delete_deck, add_deck_cards, \
-remove_deck_cards, move_deck_cards) show the user exactly what will change — for deck cards: \
-name, set, collector number, quantity, foil or not, section, and which deck — and get their \
-explicit confirmation; deleting a deck cannot be undone.";
+remove_cards call. Quantities are deltas, never absolute counts; foil goes in `foil: true`; \
+after a change, report the resulting counts the tool returned. To work on decks use list_decks \
+and get_deck: a deck is addressed by its deck_id, its sections by name, and the deck's \
+commander sits in the section named Commander. search_precons and get_precon read published \
+preconstructed decklists (create_deck with from_precon starts a deck from one); search_products \
+and get_product read sealed products, and only a product's `contains` cards are guaranteed \
+contents. Before every call that changes anything (add_cards, remove_cards, create_deck, \
+update_deck, delete_deck, add_deck_cards, remove_deck_cards, move_deck_cards, start_life_game, \
+finish_life_game) show the user exactly what will change — for deck cards: name, set, collector \
+number, quantity, foil or not, section, and which deck — and get their explicit confirmation; \
+deleting a deck cannot be undone. TCGLense also tracks games with its life counter: to find the \
+game being played, call list_life_games with status \"active\" — player ids come from that \
+game; a player's deck is its deck_id from list_decks. Before start_life_game show the players, \
+their decks or commanders, the format and starting life; before finish_life_game show the \
+winner or draw (a finished game cannot be edited). The only exception to confirming first is \
+change_life and undo_life_change, which need no second confirmation: call them only for a \
+change the user has explicitly stated, never one you inferred or guessed, ask when the player, \
+counter or amount is ambiguous, and report the resulting totals.";
 
 /// The message a read-only credential gets from a write tool (nothing is written).
 fn read_only_message(via: CredentialKind) -> &'static str {
@@ -107,6 +115,13 @@ pub fn tool_list() -> Vec<Tool> {
         deck_cards::add_tool(),
         deck_cards::remove_tool(),
         deck_move::tool(),
+        life::read::list_tool(),
+        life::read::get_tool(),
+        life::read::records_tool(),
+        life::start::tool(),
+        life::change::change_tool(),
+        life::change::undo_tool(),
+        life::finish::tool(),
     ]
 }
 
@@ -122,6 +137,10 @@ fn is_write_tool(name: &str) -> bool {
             | deck_cards::ADD_NAME
             | deck_cards::REMOVE_NAME
             | deck_move::NAME
+            | life::start::NAME
+            | life::change::CHANGE_NAME
+            | life::change::UNDO_NAME
+            | life::finish::NAME
     )
 }
 
@@ -204,6 +223,15 @@ impl TcgLenseMcp {
                 deck_cards::run(&ctx, parse(arguments)?, deck_cards::Direction::Remove).await,
             ),
             deck_move::NAME => finish(deck_move::run(&ctx, parse(arguments)?).await),
+            life::read::LIST_NAME => finish(life::read::list(&ctx, parse(arguments)?).await),
+            life::read::GET_NAME => finish(life::read::get(&ctx, parse(arguments)?).await),
+            life::read::RECORDS_NAME => finish(life::read::records(&ctx, parse(arguments)?).await),
+            life::start::NAME => finish(life::start::run(&ctx, parse(arguments)?).await),
+            life::change::CHANGE_NAME => {
+                finish(life::change::change(&ctx, parse(arguments)?).await)
+            }
+            life::change::UNDO_NAME => finish(life::change::undo(&ctx, parse(arguments)?).await),
+            life::finish::NAME => finish(life::finish::run(&ctx, parse(arguments)?).await),
             _ => Err(ErrorData::invalid_params(
                 format!("unknown tool: {name}"),
                 None,
@@ -256,6 +284,10 @@ impl ServerHandler for TcgLenseMcp {
 mod tests {
     use super::*;
 
+    fn description(tool: &Tool) -> &str {
+        tool.description.as_deref().unwrap_or_default()
+    }
+
     #[test]
     fn the_tool_list_is_fixed_and_writes_are_flagged() {
         let names: Vec<String> = tool_list().iter().map(|t| t.name.to_string()).collect();
@@ -282,6 +314,35 @@ mod tests {
                 "add_deck_cards",
                 "remove_deck_cards",
                 "move_deck_cards",
+                "list_life_games",
+                "get_life_game",
+                "get_deck_records",
+                "start_life_game",
+                "change_life",
+                "undo_life_change",
+                "finish_life_game",
+            ]
+        );
+        let writes: Vec<String> = tool_list()
+            .iter()
+            .filter(|t| is_write_tool(&t.name))
+            .map(|t| t.name.to_string())
+            .collect();
+        assert_eq!(
+            writes,
+            [
+                "add_cards",
+                "remove_cards",
+                "create_deck",
+                "update_deck",
+                "delete_deck",
+                "add_deck_cards",
+                "remove_deck_cards",
+                "move_deck_cards",
+                "start_life_game",
+                "change_life",
+                "undo_life_change",
+                "finish_life_game",
             ]
         );
         for tool in tool_list() {
@@ -299,7 +360,11 @@ mod tests {
                     annotations.destructive_hint,
                     Some(matches!(
                         tool.name.as_ref(),
-                        "remove_cards" | "remove_deck_cards" | "delete_deck" | "update_deck"
+                        "remove_cards"
+                            | "remove_deck_cards"
+                            | "delete_deck"
+                            | "update_deck"
+                            | "undo_life_change"
                     )),
                     "{}",
                     tool.name
@@ -311,9 +376,13 @@ mod tests {
                 .iter()
                 .filter(|t| is_write_tool(&t.name))
                 .count(),
-            8
+            12
         );
     }
+
+    /// The only write tools that do not ask for explicit confirmation first: the user's own
+    /// stated life change is the instruction (`tools::life::STATED_CHANGE`).
+    const STATED_CHANGE_TOOLS: [&str; 2] = ["change_life", "undo_life_change"];
 
     #[test]
     fn instructions_and_write_tools_require_confirmation() {
@@ -333,18 +402,26 @@ mod tests {
             "add_deck_cards",
             "remove_deck_cards",
             "move_deck_cards",
+            "start_life_game",
+            "finish_life_game",
         ] {
             assert!(INSTRUCTIONS.contains(name), "{name}");
         }
+        // Every write tool requires explicit confirmation — except exactly the stated-change
+        // carve-out, pinned here so a new write tool cannot silently join it.
+        let mut exempt = Vec::new();
         for tool in tool_list().into_iter().filter(|t| is_write_tool(&t.name)) {
+            if STATED_CHANGE_TOOLS.contains(&tool.name.as_ref()) {
+                exempt.push(tool.name.to_string());
+                continue;
+            }
             assert!(
-                tool.description
-                    .as_deref()
-                    .is_some_and(|d| d.contains("explicit confirmation")),
+                description(&tool).contains("explicit confirmation"),
                 "{}",
                 tool.name
             );
         }
+        assert_eq!(exempt, STATED_CHANGE_TOOLS);
         // The deck write tools carry the deck wording itself, not just "explicit
         // confirmation": the fields the user is shown, the section and the deck included.
         assert!(tools::DECK_CONFIRMATION.contains("section, and which deck"));
@@ -377,5 +454,64 @@ mod tests {
                 .as_deref()
                 .is_some_and(|d| d.contains("cannot be undone"))
         );
+        // The life-counter writes that confirm carry their own wording.
+        assert!(description(&life::start::tool()).contains(tools::life::START_CONFIRMATION));
+        assert!(description(&life::finish::tool()).contains(tools::life::FINISH_CONFIRMATION));
+        assert!(description(&life::finish::tool()).contains("cannot be edited afterwards"));
+        for phrase in ["seat", "deck or commander", "format", "starting life"] {
+            assert!(
+                description(&life::start::tool()).contains(phrase),
+                "start_life_game must show {phrase}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_life_change_carve_out_is_the_stated_instruction_and_never_claims_confirmation() {
+        let carve_out = [life::change::change_tool(), life::change::undo_tool()];
+        assert_eq!(
+            carve_out
+                .iter()
+                .map(|t| t.name.as_ref())
+                .collect::<Vec<_>>(),
+            STATED_CHANGE_TOOLS
+        );
+        for tool in carve_out {
+            let text = description(&tool);
+            assert!(text.contains(life::STATED_CHANGE), "{}", tool.name);
+            assert!(text.contains("explicitly stated"), "{}", tool.name);
+            assert!(
+                text.contains("never one you inferred or guessed"),
+                "{}",
+                tool.name
+            );
+            assert!(text.contains("ambiguous"), "{}", tool.name);
+            assert!(
+                text.contains("report the resulting totals"),
+                "{}",
+                tool.name
+            );
+            assert!(!text.contains("explicit confirmation"), "{}", tool.name);
+        }
+        // The instructions carry the same carve-out, scoped to exactly these two tools.
+        assert!(INSTRUCTIONS.contains(
+            "The only exception to confirming first is change_life and undo_life_change, which \
+             need no second confirmation"
+        ));
+        assert!(INSTRUCTIONS.contains("explicitly stated, never one you inferred or guessed"));
+        assert!(INSTRUCTIONS.contains("list_life_games with status"));
+        // A seat's deck comes from the deck-listing tool — there is no second way to name one.
+        assert!(INSTRUCTIONS.contains("a player's deck is its deck_id from list_decks"));
+        assert!(description(&life::start::tool()).contains("deck_id from list_decks"));
+    }
+
+    #[test]
+    fn the_read_only_message_names_the_fix_for_every_write() {
+        for via in [CredentialKind::OAuth, CredentialKind::ApiKey] {
+            let message = read_only_message(via);
+            assert!(message.contains("read-only"));
+            assert!(message.contains("nothing was changed"));
+            assert!(message.contains("To make changes"));
+        }
     }
 }

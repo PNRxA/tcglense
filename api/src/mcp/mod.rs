@@ -3,7 +3,9 @@
 //! (claude.ai, ChatGPT, Claude Code, …) search the card catalog, its preconstructed decks and
 //! its sealed products, read the signed-in user's collection, wish list and decks, and — with
 //! the user's confirmation — add or remove cards in the collection or wish list and create,
-//! edit and delete decks and the cards in them.
+//! edit and delete decks and the cards in them; and keep a game on their life counter (start
+//! and finish it with confirmation; change and undo life totals and counters as the user
+//! states them).
 //!
 //! The protocol is the official `rmcp` SDK's ([`rmcp::transport::streamable_http_server`]);
 //! this module only supplies what is TCGLense's:

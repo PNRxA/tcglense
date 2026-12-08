@@ -1,0 +1,434 @@
+//! The compact shapes the life tools answer with, built from the REST cores' DTOs. They drop
+//! what only the SPA draws (the seat `layout`/`rotation`, `position`, the header timestamps
+//! nobody asks an assistant about) and fold what the SPA folds client-side (non-life counters
+//! per seat, names for the ids in the history), so an assistant reads one game without
+//! re-implementing the replay. Pure: no I/O, unit-tested below.
+
+use std::collections::HashMap;
+
+use sea_orm::prelude::DateTimeUtc;
+use serde::Serialize;
+
+use crate::handlers::tools::life::counters::{
+    COUNTER_COMMANDER_DAMAGE, COUNTER_ENERGY, COUNTER_EXPERIENCE, COUNTER_POISON,
+};
+use crate::handlers::tools::life::{
+    LifeCounterResponse, LifeEventResponse, LifeSeatResponse, LifeSessionDetail,
+    LifeSessionResponse,
+};
+
+use crate::mcp::dto::Links;
+
+/// Most history entries `get_life_game` (and every write that answers with a game) returns —
+/// the newest ones, oldest of them first.
+pub const MAX_HISTORY: usize = 30;
+
+/// One tracked game: its header and seats.
+#[derive(Debug, Serialize)]
+pub struct LifeGame {
+    /// The game's id — the `game_id` every other life tool takes.
+    pub id: i32,
+    pub name: Option<String>,
+    pub format: Option<String>,
+    /// `active` (still being played; accepts changes) or `finished` (immutable).
+    pub status: String,
+    /// The life a new seat in this game starts on.
+    pub starting_life: i32,
+    /// Counters tracked beyond life (`commander_damage` / `poison` / `energy` /
+    /// `experience`); life is always tracked.
+    pub counters: Vec<String>,
+    pub started_at: DateTimeUtc,
+    pub finished_at: Option<DateTimeUtc>,
+    /// An absolute link to the game's page on the site.
+    pub url: String,
+    /// The seats, in table order.
+    pub players: Vec<LifePlayer>,
+}
+
+/// One seat.
+#[derive(Debug, Serialize)]
+pub struct LifePlayer {
+    /// The seat's id — the `player_id` / `source_player_id` / `winner_player_id` to pass.
+    pub id: i32,
+    pub name: String,
+    pub life: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deck_id: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deck_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commander_card_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commander_name: Option<String>,
+    /// `none` while the game is active, then `win` / `loss` / `draw`.
+    pub result: String,
+    /// The seat's counters beyond life — on a single game's read, absent from the list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub counters: Option<PlayerCounters>,
+}
+
+/// A seat's non-life counters. A counter appears when the game tracks it or the seat has a
+/// recorded value for it (a value outlives switching its counter off); absent otherwise.
+#[derive(Debug, Default, Serialize, PartialEq, Eq)]
+pub struct PlayerCounters {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub poison: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub energy: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub experience: Option<i32>,
+    /// Commander damage taken, per source seat (21 from **one** commander is lethal).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub commander_damage: Vec<CommanderDamage>,
+}
+
+/// Commander damage one seat has taken from one other seat's commander.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct CommanderDamage {
+    pub from_player_id: i32,
+    /// `null` when the source seat has since left the table.
+    pub from_player_name: Option<String>,
+    pub value: i32,
+}
+
+/// One game in full: header + seats with their counters + the recent history.
+#[derive(Debug, Serialize)]
+pub struct LifeGameDetail {
+    #[serde(flatten)]
+    pub game: LifeGame,
+    /// The most recent changes (at most 30), oldest of them first.
+    pub history: Vec<HistoryEntry>,
+    /// Whether older changes exist beyond `history`.
+    pub history_truncated: bool,
+}
+
+/// One recorded change.
+#[derive(Debug, Serialize)]
+pub struct HistoryEntry {
+    /// The change's id — the `event_id` `undo_life_change` takes.
+    pub event_id: i32,
+    pub player_id: i32,
+    pub player_name: Option<String>,
+    /// `life` / `poison` / `energy` / `experience` / `commander_damage`.
+    pub counter: String,
+    /// How far the counter actually moved (after clamping).
+    pub delta: i32,
+    /// The counter's value after this change.
+    pub value_after: i32,
+    /// `adjust` (relative) or `set` (an absolute correction).
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_player_id: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_player_name: Option<String>,
+    pub at: DateTimeUtc,
+}
+
+fn player(seat: LifeSeatResponse, counters: Option<PlayerCounters>) -> LifePlayer {
+    LifePlayer {
+        id: seat.id,
+        name: seat.name,
+        life: seat.life,
+        deck_id: seat.deck_id,
+        deck_name: seat.deck_name,
+        commander_card_id: seat.commander_card_id,
+        commander_name: seat.commander_name,
+        result: seat.result,
+        counters,
+    }
+}
+
+/// The list shape: header + seats, no counters (the list read carries no history to fold).
+pub fn game(links: &Links, session: LifeSessionResponse) -> LifeGame {
+    let h = session_header(&session);
+    let players = session
+        .players
+        .into_iter()
+        .map(|seat| player(seat, None))
+        .collect();
+    header(links, h, players)
+}
+
+/// The header fields, split out so [`game`] and [`detail`] share them.
+struct Header {
+    id: i32,
+    game: String,
+    name: Option<String>,
+    format: Option<String>,
+    status: String,
+    starting_life: i32,
+    counters: Vec<String>,
+    started_at: DateTimeUtc,
+    finished_at: Option<DateTimeUtc>,
+}
+
+fn session_header(session: &LifeSessionResponse) -> Header {
+    Header {
+        id: session.id,
+        game: session.game.clone(),
+        name: session.name.clone(),
+        format: session.format.clone(),
+        status: session.status.clone(),
+        starting_life: session.starting_life,
+        counters: session.counters.clone(),
+        started_at: session.started_at,
+        finished_at: session.finished_at,
+    }
+}
+
+fn header(links: &Links, h: Header, players: Vec<LifePlayer>) -> LifeGame {
+    LifeGame {
+        url: links.life_game(&h.game, h.id),
+        id: h.id,
+        name: h.name,
+        format: h.format,
+        status: h.status,
+        starting_life: h.starting_life,
+        counters: h.counters,
+        started_at: h.started_at,
+        finished_at: h.finished_at,
+        players,
+    }
+}
+
+/// One seat's counters, from the game's folded counter state.
+fn counters_for(
+    player_id: i32,
+    tracked: &[String],
+    folded: &[LifeCounterResponse],
+    names: &HashMap<i32, String>,
+) -> PlayerCounters {
+    let is_tracked = |counter: &str| tracked.iter().any(|t| t == counter);
+    let value_of = |counter: &str| -> Option<i32> {
+        let recorded = folded
+            .iter()
+            .find(|c| c.player_id == player_id && c.counter == counter)
+            .map(|c| c.value);
+        recorded.or_else(|| is_tracked(counter).then_some(0))
+    };
+    let commander_damage = folded
+        .iter()
+        .filter(|c| c.player_id == player_id && c.counter == COUNTER_COMMANDER_DAMAGE)
+        .filter_map(|c| {
+            c.source_player_id.map(|source| CommanderDamage {
+                from_player_id: source,
+                from_player_name: names.get(&source).cloned(),
+                value: c.value,
+            })
+        })
+        .collect();
+    PlayerCounters {
+        poison: value_of(COUNTER_POISON),
+        energy: value_of(COUNTER_ENERGY),
+        experience: value_of(COUNTER_EXPERIENCE),
+        commander_damage,
+    }
+}
+
+fn history_entry(event: LifeEventResponse, names: &HashMap<i32, String>) -> HistoryEntry {
+    HistoryEntry {
+        event_id: event.id,
+        player_id: event.player_id,
+        player_name: names.get(&event.player_id).cloned(),
+        counter: event.counter,
+        delta: event.delta,
+        value_after: event.life_after,
+        kind: event.kind,
+        source_player_name: event
+            .source_player_id
+            .and_then(|id| names.get(&id).cloned()),
+        source_player_id: event.source_player_id,
+        at: event.created_at,
+    }
+}
+
+/// The single-game shape: header, seats with their counters, and the newest
+/// [`MAX_HISTORY`] changes.
+pub fn detail(links: &Links, detail: LifeSessionDetail) -> LifeGameDetail {
+    let LifeSessionDetail {
+        session,
+        events,
+        counters,
+    } = detail;
+    let names: HashMap<i32, String> = session
+        .players
+        .iter()
+        .map(|seat| (seat.id, seat.name.clone()))
+        .collect();
+    let h = session_header(&session);
+    let players = session
+        .players
+        .into_iter()
+        .map(|seat| {
+            let folded = counters_for(seat.id, &h.counters, &counters, &names);
+            player(seat, Some(folded))
+        })
+        .collect();
+
+    let history_truncated = events.len() > MAX_HISTORY;
+    let skip = events.len().saturating_sub(MAX_HISTORY);
+    let history = events
+        .into_iter()
+        .skip(skip)
+        .map(|event| history_entry(event, &names))
+        .collect();
+    LifeGameDetail {
+        game: header(links, h, players),
+        history,
+        history_truncated,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at() -> DateTimeUtc {
+        "2026-01-01T00:00:00Z".parse().unwrap()
+    }
+
+    fn seat(id: i32, name: &str) -> LifeSeatResponse {
+        LifeSeatResponse {
+            id,
+            position: id,
+            name: name.to_string(),
+            deck_id: None,
+            deck_name: None,
+            commander_card_id: None,
+            commander_name: None,
+            starting_life: 40,
+            life: 40,
+            rotation: 0,
+            result: "none".to_string(),
+        }
+    }
+
+    fn session(counters: &[&str], players: Vec<LifeSeatResponse>) -> LifeSessionResponse {
+        LifeSessionResponse {
+            id: 7,
+            game: "mtg".to_string(),
+            name: None,
+            format: Some("commander".to_string()),
+            starting_life: 40,
+            layout: "facing".to_string(),
+            counters: counters.iter().map(|c| c.to_string()).collect(),
+            status: "active".to_string(),
+            players,
+            started_at: at(),
+            finished_at: None,
+            created_at: at(),
+            updated_at: at(),
+        }
+    }
+
+    fn event(id: i32, player_id: i32) -> LifeEventResponse {
+        LifeEventResponse {
+            id,
+            player_id,
+            delta: -1,
+            life_after: 40 - id,
+            kind: "adjust".to_string(),
+            counter: "life".to_string(),
+            source_player_id: None,
+            created_at: at(),
+        }
+    }
+
+    #[test]
+    fn the_history_keeps_the_newest_thirty_oldest_first() {
+        let links = Links::new("https://cards.example");
+        let events: Vec<LifeEventResponse> = (1..=45).map(|id| event(id, 1)).collect();
+        let out = detail(
+            &links,
+            LifeSessionDetail {
+                session: session(&[], vec![seat(1, "Ann"), seat(2, "Bo")]),
+                events,
+                counters: Vec::new(),
+            },
+        );
+        assert!(out.history_truncated);
+        assert_eq!(out.history.len(), MAX_HISTORY);
+        assert_eq!(out.history.first().unwrap().event_id, 16);
+        assert_eq!(out.history.last().unwrap().event_id, 45);
+        assert_eq!(out.history[0].player_name.as_deref(), Some("Ann"));
+        assert_eq!(out.game.url, "https://cards.example/tools/mtg/life/7");
+
+        let short = detail(
+            &links,
+            LifeSessionDetail {
+                session: session(&[], vec![seat(1, "Ann")]),
+                events: vec![event(1, 1)],
+                counters: Vec::new(),
+            },
+        );
+        assert!(!short.history_truncated);
+        assert_eq!(short.history.len(), 1);
+    }
+
+    #[test]
+    fn counters_fold_per_seat_with_commander_damage_named_by_source() {
+        let links = Links::new("https://cards.example");
+        let folded = vec![
+            LifeCounterResponse {
+                player_id: 1,
+                counter: "commander_damage".to_string(),
+                source_player_id: Some(2),
+                value: 7,
+            },
+            LifeCounterResponse {
+                player_id: 1,
+                counter: "commander_damage".to_string(),
+                // A seat that has left the table: its damage stays, nameless.
+                source_player_id: Some(9),
+                value: 3,
+            },
+            // Recorded against a counter the game no longer tracks: still shown.
+            LifeCounterResponse {
+                player_id: 2,
+                counter: "energy".to_string(),
+                source_player_id: None,
+                value: 4,
+            },
+        ];
+        let out = detail(
+            &links,
+            LifeSessionDetail {
+                session: session(
+                    &["commander_damage", "poison"],
+                    vec![seat(1, "Ann"), seat(2, "Bo")],
+                ),
+                events: Vec::new(),
+                counters: folded,
+            },
+        );
+        let ann = out.game.players[0].counters.as_ref().unwrap();
+        assert_eq!(ann.poison, Some(0), "tracked but untouched reads as 0");
+        assert_eq!(ann.energy, None, "untracked and untouched is absent");
+        assert_eq!(
+            ann.commander_damage,
+            vec![
+                CommanderDamage {
+                    from_player_id: 2,
+                    from_player_name: Some("Bo".to_string()),
+                    value: 7
+                },
+                CommanderDamage {
+                    from_player_id: 9,
+                    from_player_name: None,
+                    value: 3
+                },
+            ]
+        );
+        let bo = out.game.players[1].counters.as_ref().unwrap();
+        assert_eq!(bo.energy, Some(4));
+        assert!(bo.commander_damage.is_empty());
+
+        // The list shape carries no counters at all.
+        let listed = game(&links, session(&["poison"], vec![seat(1, "Ann")]));
+        assert!(listed.players[0].counters.is_none());
+        let json = serde_json::to_value(&listed).unwrap();
+        assert!(json["players"][0].get("counters").is_none());
+        assert!(json["players"][0].get("rotation").is_none());
+        assert!(json.get("layout").is_none());
+    }
+}

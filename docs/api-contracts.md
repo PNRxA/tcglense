@@ -620,15 +620,23 @@ up art-tag slugs with `search_art_tags` and then call `search_cards` with a `fil
 find cards that have one with `kw:<name>` in `search_cards`' `filter`), to answer what is
 releasing soon or recently with `list_releases` (its dates are the catalog's own, a drop's
 sale time only the usual one), show the user the exact cards (name, set, collector
-number, quantity, foil, image link) and get explicit confirmation before every change, treat
-quantities as deltas, and report the resulting counts. It then adds the deck guidance: decks
-are read with `list_decks` / `get_deck`, a deck's sections are addressed by name and the
+number, quantity, foil, image link) and get explicit confirmation before every card change,
+treat quantities as deltas, and report the resulting counts. It then adds the deck guidance:
+decks are read with `list_decks` / `get_deck`, a deck's sections are addressed by name and the
 commander sits in the section named `Commander`; `search_precons` / `get_precon` read
 published preconstructed decklists (`create_deck` with `from_precon` starts a deck from one)
 and `search_products` / `get_product` read sealed products, of which only the `contains`
-cards are guaranteed contents; before **every** call that changes anything (the eight write
-tools) the assistant shows the user exactly what will change and gets explicit confirmation,
-and deleting a deck cannot be undone.
+cards are guaranteed contents; before **every** call that changes anything (the eight card and
+deck write tools, plus `start_life_game` / `finish_life_game`) the assistant shows the user
+exactly what will change and gets explicit confirmation, and deleting a deck cannot be undone.
+For the life counter it says to find the game being played with `list_life_games`
+`status: "active"` (player ids come from that game) and that a player's deck is its `deck_id`
+from `list_decks`; to show the players, decks or commanders, format and starting life before
+`start_life_game`, and the winner or draw before `finish_life_game` (a finished game cannot be
+edited); and that the **only** exception to confirming first is `change_life` /
+`undo_life_change`, which need no second confirmation but may only be called for a change the
+user explicitly stated — never inferred or guessed — asking when the player, counter or amount
+is ambiguous, and reporting the resulting totals.
 
 **Tools.** Every tool takes an optional `game` (default `"mtg"`). A result carries the output
 below as `structuredContent` and the same JSON as one text block. A validation failure (a
@@ -739,6 +747,53 @@ foil or not, section and which deck, and get explicit confirmation). The read-on
 rate-limit bucket apply to these exactly as to the eight above, and they are all
 `openWorldHint: false` (every write tool `idempotentHint: false`, through the one
 `tools::write` annotation helper).
+
+**Life counter.** Seven more tools, listed last in this fixed order: `list_life_games`,
+`get_life_game`, `get_deck_records`, `start_life_game`, `change_life`, `undo_life_change`,
+`finish_life_game`. `start_life_game` and `finish_life_game` require explicit confirmation
+(`tools::life::START_CONFIRMATION` / `FINISH_CONFIRMATION`); `change_life` and
+`undo_life_change` are the one carve-out — their descriptions carry `tools::life::STATED_CHANGE`
+(call only for a change the user explicitly stated) and never claim confirmation.
+
+| Tool | Annotations | Input | Output |
+|------|-------------|-------|--------|
+| `list_life_games` | read-only | `status?: "active" \| "finished"` (default both), `limit?: 1–20` (default 10) | `{ games: LifeGame[] }`, newest started first (`list_sessions_for`); players carry no `counters` here |
+| `get_life_game` | read-only | `game_id` | `LifeGameDetail` (`get_session_for`) |
+| `get_deck_records` | read-only | `deck_id?` | `{ records: [{ deck_id, deck_name, games, wins, losses, draws, win_rate, last_played_at }], truncated }` — the REST `LifeDeckRecord` rows (`deck_records_for`: finished games only, most-played first), at most 50 |
+| `start_life_game` | not read-only, not destructive, not idempotent | `name?` (≤ 200), `format?` (≤ 50), `starting_life?: 1–9999`, `counters?: ("commander_damage" \| "poison" \| "energy" \| "experience")[]`, `players: [{ name?, deck_id?, commander_card_id?, starting_life? }]` (≤ 12; empty only with `from_game_id`), `from_game_id?` (rematch = REST `from_session_id`) | `LifeGameDetail` of the new game (`create_session_for`; layout/rotation are never inputs — a new game, or a rematch given a new seat list, gets the default layout for its player count; a rematch that copies the seats keeps the earlier game's layout and rotations). At most one of `deck_id` / `commander_card_id` per player (else refused before anything is read). A seat's deck is a `deck_id` from `list_decks` — the one way to name a deck; a foreign or unknown one is not found |
+| `change_life` | not read-only, not destructive, not idempotent | `game_id`, `changes: [{ player_id, delta?: −1000…1000, set_to?, counter?: "life" \| "poison" \| "energy" \| "experience" \| "commander_damage" (default life), source_player_id? }]` (1–20) | `{ game_id, changes: [{ player_id, player_name, counter, source_player_id?, source_player_name?, value, event_id, error? }] }` — `value` is the counter's resulting value, `event_id` the change to undo; on a failed item both `null` and `error` set. Exactly one of `delta` / `set_to` (`set_to` within the counter's range: life −9999…9999, others 0…999), `source_player_id` required for and only for `commander_damage` and never the player itself — all validated before anything is written (one bad item refuses the call, `change N: …`). Then the game's ownership (foreign/unknown = not found) and active status (finished = conflict) are checked once for the whole call, and each item goes through `adjust_life_for` as its own event: an unknown player or untracked counter fails on its item and the others still apply. A commander-damage change never moves life |
+| `undo_life_change` | not read-only, destructive, not idempotent | `game_id`, `event_id` | `LifeGameDetail` after the undo (`undo_life_event_for`: any change, the seat re-folded); a finished game is `isError` |
+| `finish_life_game` | not read-only, not destructive, not idempotent | `game_id`, exactly one of `winner_player_id` or `draw: true` | `LifeGameDetail` of the finished game (`finish_session_for`: the winner `win`, everyone else `loss`, or `draw` for all); already finished is `isError` |
+
+`LifeGame` (the life tools' game shape — the REST `LifeSession` minus `game`, `layout`, seat
+`position`/`rotation`/`starting_life` and the `created_at`/`updated_at` stamps, plus an absolute
+`url`):
+
+```json
+{ "id": 12, "name": null, "format": "commander", "status": "active", "starting_life": 40,
+  "counters": ["commander_damage"], "started_at": "…", "finished_at": null,
+  "url": "{PUBLIC_SITE_URL}/tools/mtg/life/12",
+  "players": [{ "id": 31, "name": "Me", "life": 35, "deck_id": 4, "deck_name": "Atraxa Superfriends",
+                "result": "none", "counters": {} },
+              { "id": 32, "name": "Sam", "life": 40, "commander_card_id": "…", "commander_name": "…",
+                "result": "none",
+                "counters": { "commander_damage": [{ "from_player_id": 31, "from_player_name": "Me", "value": 5 }] } }] }
+```
+
+`deck_id`/`deck_name`/`commander_card_id`/`commander_name` are omitted when absent.
+`counters` (only on a single game, never in `list_life_games`) has `poison` / `energy` /
+`experience` when the game tracks that counter or the player has a recorded value for it
+(`0` when tracked and untouched), and `commander_damage` (omitted when empty) per source
+player — `from_player_name` is `null` for a seat that has left. `LifeGameDetail` is `LifeGame`
+plus `history` — the newest **30** changes, oldest of them first, each `{ event_id, player_id,
+player_name, counter, delta, value_after, kind: "adjust" | "set", source_player_id?,
+source_player_name?, at }` — and `history_truncated` (older changes exist).
+
+The life tools ride the life counter's cores, so their errors are those of the
+[REST routes](#tools-api-contract--life-counter) (a foreign or unknown game, seat, event, deck
+or card is not found; a finished game is a conflict; a value out of range is a validation
+error), reported as `isError: true` with the core's message. The read-only refusal, the General
+rate-limit bucket and `openWorldHint: false` apply to them as to the tools above.
 
 ## Card catalog API contract
 

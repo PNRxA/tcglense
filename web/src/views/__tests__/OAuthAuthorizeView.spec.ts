@@ -120,12 +120,12 @@ describe('OAuthAuthorizeView', () => {
       'It will connect as an AI assistant (MCP).',
     )
     expect(text).toContain(
-      'View your collection, wish list and decks, and search the card catalog, ' +
-        'preconstructed decks and sealed products.',
+      'View your collection, wish list, decks, life-counter games and deck win/loss ' +
+        'records, and search the card catalog, preconstructed decks and sealed products.',
     )
     expect(text).toContain(
-      'Add and remove cards in your collection and wish list, and create, edit and ' +
-        'delete your decks.',
+      'Add and remove cards in your collection and wish list, create, edit and delete ' +
+        'your decks, and start, update and finish life-counter games.',
     )
     // An assistant's levels are one line each — no lists.
     expect(wrapper.findAll('li')).toHaveLength(0)

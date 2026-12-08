@@ -17,6 +17,7 @@ pub mod deck_write;
 pub mod decks;
 pub mod holdings;
 pub mod keywords;
+pub mod life;
 pub mod precons;
 pub mod printings;
 pub mod products;

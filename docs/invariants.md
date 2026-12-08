@@ -84,10 +84,11 @@ handlers `api/src/handlers/oauth/`, wire shapes in
 - **The consent wording covers everything the grant can do.** The consent page's text for
   each resource kind (`web/src/lib/oauthConsent.ts` `OAUTH_ACCESS_DESCRIPTIONS`) is the
   user's informed consent, so it must describe every power the token gets: for `mcp`, what
-  the twenty MCP tools can read and write (read — the collection, wish list and decks, the
-  card catalog (its keyword glossary and release calendar included), precons and sealed
-  products; write — collection / wish-list card counts and
-  creating, editing and deleting decks and their cards); for `api`, **every `AuthUser` route** (read — the
+  the twenty-seven MCP tools can read and write (read — the collection, wish list and decks,
+  the card catalog (its keyword glossary and release calendar included), precons and sealed
+  products, and the life counter's tracked games and per-deck win/loss records; write —
+  collection / wish-list card counts, creating, editing and deleting decks and their cards,
+  and starting, updating and finishing life-counter games); for `api`, **every `AuthUser` route** (read — the
   account details including the email address, the collection / wish list / sealed
   products, decks, the life counter, catalog search) and **every `WritableUser` route**
   (write — including importing into or replacing the collection, creating and deleting
@@ -240,23 +241,36 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   the extractor. `mcp/server.rs`'s dispatch refuses every write tool (`is_write_tool`) for a
   read-only credential (a `read` key or `read` grant) **before** its arguments are read,
   answering `isError: true` with a message that names the fix — nothing is written. The
-  eight write tools are `add_cards`, `remove_cards`, `create_deck`, `update_deck`,
-  `delete_deck`, `add_deck_cards`, `remove_deck_cards` and `move_deck_cards`; a new write tool
-  must be added to `is_write_tool` (a test pins every tool's `readOnlyHint` to that
-  predicate, and `delete_deck` / `remove_cards` / `remove_deck_cards` / `update_deck` as
-  destructive — `update_deck` overwrites or clears a stored name, format or description).
-- **The user confirms every change.** The server `instructions` and **every** write tool's
-  description require explicit confirmation before each write call: `add_cards` /
-  `remove_cards` show the exact cards (name, set, collector number, quantity, foil, image
-  link — `tools::adjust::CONFIRMATION`); the deck write tools show the exact change (cards:
-  name, set, collector number, quantity, foil or not, section, and which deck; no image link
-  required) through the shared `tools::DECK_CONFIRMATION`, and `delete_deck` also shows the
-  deck's name and card count and says it cannot be undone. A unit test pins the instructions
-  and iterates over every tool `is_write_tool` admits, so a new write tool without the
-  wording fails it; it also pins that every deck write tool's description carries
-  `DECK_CONFIRMATION` verbatim, that `DECK_CONFIRMATION` keeps "section, and which deck" and
-  "explicit confirmation", and that the instructions keep "section, and which deck" and
-  "cannot be undone". Never soften that wording.
+  twelve write tools are `add_cards`, `remove_cards`, `create_deck`, `update_deck`,
+  `delete_deck`, `add_deck_cards`, `remove_deck_cards`, `move_deck_cards`, `start_life_game`,
+  `change_life`, `undo_life_change` and `finish_life_game`; a new write tool must be added to
+  `is_write_tool` (a test pins every tool's `readOnlyHint` to that predicate, and
+  `delete_deck` / `remove_cards` / `remove_deck_cards` / `update_deck` / `undo_life_change` as
+  destructive — `update_deck` overwrites or clears a stored name, format or description,
+  `undo_life_change` removes a recorded change).
+- **The user confirms every change — with one owner-approved carve-out.** The server
+  `instructions` and **every** write tool's description but two require explicit
+  confirmation before each write call: `add_cards` / `remove_cards` show the exact cards
+  (name, set, collector number, quantity, foil, image link — `tools::adjust::CONFIRMATION`);
+  the deck write tools show the exact change (cards: name, set, collector number, quantity,
+  foil or not, section, and which deck; no image link required) through the shared
+  `tools::DECK_CONFIRMATION`, and `delete_deck` also shows the deck's name and card count and
+  says it cannot be undone; `start_life_game` shows the seats, decks/commanders, format and
+  starting life (`tools::life::START_CONFIRMATION`), and `finish_life_game` the winner or draw
+  and that a finished game cannot be edited (`tools::life::FINISH_CONFIRMATION`). The
+  carve-out is exactly **`change_life` and `undo_life_change`**: no second confirmation,
+  because the user's own statement of the change ("I'm at 34", "undo that") is the
+  instruction — but their descriptions and the instructions say to call them only for a
+  change the user explicitly stated, never one the assistant inferred or guessed, to ask when
+  the player/counter/amount is ambiguous, and to report the resulting totals
+  (`tools::life::STATED_CHANGE`). A unit test pins the instructions and iterates over every
+  tool `is_write_tool` admits, so a new write tool without the wording fails it — the only
+  tools it skips are the two named in its `STATED_CHANGE_TOOLS`, and it asserts exactly those
+  two were skipped (they carry `STATED_CHANGE` and never claim confirmation); it also pins
+  that every deck write tool's description carries `DECK_CONFIRMATION` verbatim, that
+  `DECK_CONFIRMATION` keeps "section, and which deck" and "explicit confirmation", and that
+  the instructions keep "section, and which deck" and "cannot be undone". Never soften the
+  card, deck or start/finish wording, and never widen the carve-out to another tool.
 - **Tools call the in-process cores, never HTTP and never a copy.** `search_cards` without a
   `filter` = the universal search's card leg (`handlers::catalog::search_cards`), with each hit the query
   matched by name alone (every word in the card's name) swapped for the newest non-★
@@ -304,7 +318,21 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `precons_shipped_in` (a filter on `precon_decks.game` + `product_id` with no dedicated
   index — the table is a few thousand rows). Validation happens before anything is
   written: an out-of-range call is refused whole; an unknown card id is a per-item error and
-  the other items still apply.
+  the other items still apply. The life tools ride the life counter's own cores
+  (`handlers::tools::life`): `list_life_games` = `list_sessions_for`, `get_life_game` =
+  `get_session_for`, `get_deck_records` = `deck_records_for`, `start_life_game` =
+  `create_session_for` (a seat's deck is a `deck_id` from `list_decks` — there is no second
+  way to name one — and the core's ownership check makes a foreign deck not-found),
+  `change_life` = `adjust_life_for` once **per item** (each its own undoable event; shapes and
+  ranges validated up front so a malformed call writes nothing, the game's ownership and
+  active status checked once, then a per-item failure such as an unknown player or untracked
+  counter reported on its item while the others apply), `undo_life_change` =
+  `undo_life_event_for`, `finish_life_game` = `finish_session_for`. So a foreign or unknown
+  game id is the cores' not-found and a finished game the cores' conflict (`isError: true`);
+  layout/rotation are never arguments — a new game, or a rematch given a new seat list, gets
+  the default layout for its player count (`start.rs` sends it explicitly for such a rematch;
+  the REST core is unchanged), and a rematch that copies the seats keeps the earlier game's
+  layout and rotations.
 - **A deck is addressed by id and loaded first.** Every deck tool takes a `deck_id` (an
   integer in `1..=i32::MAX`, checked by `tools::resolve_deck_id`) and runs `decks::load_deck`
   (the caller's, this game's) before reading anything else; a deck that is not the caller's,
@@ -403,7 +431,11 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   every length counts characters after trimming, a blank optional string counts as absent
   (except in `update_deck`: an empty `format` / `description` clears the field, a blank
   `name` is refused), and every cap is re-checked in the tool (the schema's bounds are documentation, not
-  enforcement); a 256 KiB request body.
+  enforcement); `list_life_games` `limit` 1–20 (default 10); `get_life_game` (and every life
+  write that answers with a game) the newest 30 history entries (`history_truncated`);
+  `get_deck_records` at most 50 (`truncated`); `start_life_game` at most 12 players;
+  `change_life` 1–20 changes, `delta` −1000…1000, `set_to` within the counter's own range; a
+  256 KiB request body.
 - **Stateless JSON only.** `with_legacy_session_mode(false)` + `with_json_response(true)`:
   no `Mcp-Session-Id`, one `application/json` body per request (the production origin sits
   behind Cloudflare — no long-lived streams), notifications `202`, GET/DELETE `405`. Both
@@ -1118,6 +1150,12 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   same `(seat, counter, source)` chain the server folds, so a 7-point commander hit is one row) and
   deliberately does **not** retry a failed commit — a request that failed in transit may still
   have applied, so re-sending could double the loss.
+  **The MCP life tools** (`api/src/mcp/tools/life/`, see [MCP server](#mcp-server)) ride the
+  same cores the REST handlers call (`list_sessions_for`, `get_session_for`,
+  `deck_records_for`, `create_session_for`, `adjust_life_for`, `undo_life_event_for`,
+  `finish_session_for`), so the four invariants above hold there unchanged — a foreign game is
+  not-found, a finished one refuses every change, `life` is written only by those two cores,
+  and a seat is a deck xor a commander. Extend a core, never a tool, when the rules change.
 
 ## Tools: the online table (play)
 
