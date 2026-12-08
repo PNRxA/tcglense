@@ -336,40 +336,22 @@ pub(crate) fn set_codes_matching(word: &str, sets: &HashMap<String, String>) -> 
 /// length — this is the one place a short word counts, since `of` and `the` are what a
 /// set name is made of), or the term is a set's code. The card leg's gate: such a term is
 /// the sets group's question, and the card leg answers it with the plain name rule alone
-/// (see [`every_word_in_name_or_set_with`]). A blank term names nothing. Exactly "the list
-/// [`sets_named_by_term`] answers is non-empty" — one rule, two shapes.
+/// (see [`every_word_in_name_or_set_with`]). A blank term names nothing.
 pub(crate) fn term_names_a_set(term: &str, sets: &HashMap<String, String>) -> bool {
-    !sets_named_by_term(term, sets).is_empty()
-}
-
-/// The codes of the sets the whole term names, under [`term_names_a_set`]'s rule: a term
-/// that **is** a set's code (case-insensitively, whole) names that set alone; otherwise every
-/// set whose name contains every whitespace-separated word, of any length, under the same
-/// ASCII lower-case fold. Sorted, so a bound `set_code IN (…)` built from it is
-/// deterministic; empty for a blank term or one that names no set. The MCP
-/// `find_cards_by_art` tool resolves its `set` input through here.
-pub(crate) fn sets_named_by_term(term: &str, sets: &HashMap<String, String>) -> Vec<String> {
     let words: Vec<String> = term
         .split_whitespace()
         .map(str::to_ascii_lowercase)
         .collect();
     if words.is_empty() {
-        return Vec::new();
+        return false;
     }
     let whole = words.join(" ");
-    if let Some(code) = sets.keys().find(|code| code.eq_ignore_ascii_case(&whole)) {
-        return vec![code.clone()];
-    }
-    let mut codes: Vec<String> = sets
-        .iter()
-        .filter(|(_, name)| {
+    sets.iter().any(|(code, name)| {
+        code.eq_ignore_ascii_case(&whole) || {
             let name = name.to_ascii_lowercase();
             words.iter().all(|word| name.contains(word.as_str()))
-        })
-        .map(|(code, _)| code.clone())
-        .collect();
-    codes.sort();
-    codes
+        }
+    })
 }
 
 /// A sort key that surfaces the rows whose name **starts with** the whole search text
@@ -505,24 +487,6 @@ mod tests {
         let short = HashMap::from([("5e".to_string(), "Fifth Edition".to_string())]);
         assert_eq!(set_codes_matching("5E", &short), vec!["5e"]);
         assert!(set_codes_matching("zzz", &sets()).is_empty());
-    }
-
-    #[test]
-    fn sets_named_by_term_pins_a_whole_code_else_every_word_in_the_name() {
-        assert_eq!(sets_named_by_term("CMR", &sets()), vec!["cmr"]);
-        assert_eq!(sets_named_by_term("oath of the", &sets()), vec!["ogw"]);
-        assert!(sets_named_by_term("zzz", &sets()).is_empty());
-        assert!(sets_named_by_term("   ", &sets()).is_empty());
-        let legends = sets_named_by_term("legends", &sets());
-        assert!(legends.len() > 1 && legends.windows(2).all(|w| w[0] < w[1]));
-        // One rule, two shapes.
-        for term in ["oath of", "cmr", "sol ring cmr", "zzz"] {
-            assert_eq!(
-                term_names_a_set(term, &sets()),
-                !sets_named_by_term(term, &sets()).is_empty(),
-                "{term}"
-            );
-        }
     }
 
     #[test]

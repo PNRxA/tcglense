@@ -63,9 +63,8 @@ pub(crate) use product_holdings::{
     ProductHoldingListParams, ProductResponse, load_product, product_response, set_name_map,
 };
 pub(crate) use search::{
-    MAX_SET_CODES_PER_WORD, every_word_in_name_or_set_with, every_word_matches,
-    every_word_matches_with, leading_words_rank, search_condition, set_codes_matching,
-    sets_named_by_term, starts_with_rank, term_names_a_set,
+    every_word_in_name_or_set_with, every_word_matches, every_word_matches_with,
+    leading_words_rank, search_condition, set_codes_matching, starts_with_rank, term_names_a_set,
 };
 pub(crate) use sort::{SortDir, SortField, apply_card_sort};
 pub(crate) use type_line::split_type_line;
