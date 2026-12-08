@@ -797,3 +797,108 @@ fn drop_page_and_size_clamps() {
     };
     assert_eq!(d.drop_page_and_size(), (1, DEFAULT_DROP_PAGE_SIZE));
 }
+
+/// `size=png` falls back to the `large` rendition (and says so in its `Content-Type`) when
+/// the card has no PNG or the provider refused it; any other size never falls back.
+mod png_fallback {
+    use axum::body::to_bytes;
+    use axum::extract::State;
+    use axum::http::{StatusCode, header};
+    use sea_orm::{ActiveModelTrait, ActiveValue::Set, EntityTrait};
+
+    use super::super::ImageParams;
+    use super::super::image::card_image;
+    use crate::entities::card;
+    use crate::extract::{Path, Query};
+    use crate::state::AppState;
+
+    const LARGE: &str = "https://cards.scryfall.io/display/front/a/b/ext-png.webp?1";
+    const PNG: &str = "https://cards.scryfall.io/png/front/a/b/ext-png.png?1";
+
+    /// State over a temp data dir whose disk cache already holds the card's `large` WebP,
+    /// so nothing here touches the network.
+    async fn setup(image_png: Option<&str>) -> (AppState, std::path::PathBuf) {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let data_dir =
+            std::env::temp_dir().join(format!("tcglense-png-fallback-{}-{n}", std::process::id()));
+        let large_dir = data_dir.join("images").join("mtg").join("large");
+        std::fs::create_dir_all(&large_dir).expect("create cache dir");
+        std::fs::write(large_dir.join("ext-png.webp"), b"LARGE-WEBP").expect("seed large");
+
+        let db = crate::test_support::migrated_memory_db().await;
+        let id = crate::test_support::insert_card(&db, "ext-png").await;
+        let mut row: card::ActiveModel = card::Entity::find_by_id(id)
+            .one(&db)
+            .await
+            .expect("load")
+            .expect("card")
+            .into();
+        row.image_large = Set(Some(LARGE.to_string()));
+        row.image_png = Set(image_png.map(str::to_string));
+        row.update(&db).await.expect("update card");
+
+        let config = crate::config::Config {
+            data_dir: data_dir.clone(),
+            ..crate::test_support::test_config()
+        };
+        let client = reqwest::Client::new();
+        let state = AppState::new(config, db, client.clone(), client, None).expect("state");
+        (state, data_dir)
+    }
+
+    async fn request(state: &AppState, size: &str) -> Result<(String, Vec<u8>), StatusCode> {
+        let response = card_image(
+            State(state.clone()),
+            Path(("mtg".to_string(), "ext-png".to_string())),
+            Query(ImageParams {
+                size: Some(size.to_string()),
+                face: None,
+            }),
+        )
+        .await
+        .map_err(|err| axum::response::IntoResponse::into_response(err).status())?;
+        let content_type = response.headers()[header::CONTENT_TYPE]
+            .to_str()
+            .expect("content type")
+            .to_string();
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        Ok((content_type, body.to_vec()))
+    }
+
+    #[tokio::test]
+    async fn png_without_a_stored_png_serves_large() {
+        let (state, dir) = setup(None).await;
+        let (content_type, body) = request(&state, "png").await.expect("fallback");
+        assert_eq!(content_type, "image/webp");
+        assert_eq!(body, b"LARGE-WEBP");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn png_refused_upstream_serves_large_without_reprobing() {
+        let (state, dir) = setup(Some(PNG)).await;
+        // The provider refused the PNG (as a definitive 4xx would record it). Repeated views
+        // are answered from the negative cache — no upstream probe — then from large.
+        state.images.seed_unavailable("mtg", "png", "ext-png", PNG);
+        for _ in 0..2 {
+            let (content_type, body) = request(&state, "png").await.expect("fallback");
+            assert_eq!(content_type, "image/webp");
+            assert_eq!(body, b"LARGE-WEBP");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn other_sizes_never_fall_back() {
+        let (state, dir) = setup(None).await;
+        assert_eq!(
+            request(&state, "small").await.err(),
+            Some(StatusCode::NOT_FOUND),
+            "no small image stored → 404, not some other rendition"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

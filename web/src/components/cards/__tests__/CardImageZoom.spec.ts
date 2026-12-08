@@ -57,9 +57,10 @@ describe('CardImageZoom', () => {
     const dialog = document.body.querySelector('[role="dialog"]')
     expect(dialog).not.toBeNull()
 
-    // The enlarged image requests the `png` (highest-res) size.
+    // The enlarged image requests the `large` rendition — never the PNG.
     const enlarged = dialog?.querySelector('img')
-    expect(enlarged?.getAttribute('src')).toContain('/api/games/mtg/cards/abc-123/image?size=png')
+    expect(enlarged?.getAttribute('src')).toContain('/api/games/mtg/cards/abc-123/image?size=large')
+    expect(enlarged?.getAttribute('src')).not.toContain('size=png')
     // A labelled close button is present for dismissal.
     expect(document.body.querySelector('[aria-label="Close"]')).not.toBeNull()
   })
@@ -71,6 +72,6 @@ describe('CardImageZoom', () => {
     await wrapper.get('button').trigger('click')
     await flushPromises()
     const enlarged = document.body.querySelector('[role="dialog"] img')
-    expect(enlarged?.getAttribute('src')).toContain('size=png&face=1')
+    expect(enlarged?.getAttribute('src')).toContain('size=large&face=1')
   })
 })

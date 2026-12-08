@@ -22,7 +22,9 @@ flate2 = "1.1.9"
 futures-util = "0.3.32"
 governor = "0.10.4"
 hex = "0.4.3"
-image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+# `webp`: Scryfall's `small` slot (the fingerprint build's source) is a WebP `thumb` from
+# 2027 on. It's the pure-Rust `image-webp` codec (+ `quick-error`) — no C library or build tool.
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 indicatif = "0.18"
 # This service signs only HS256 tokens. Use jsonwebtoken's aws-lc provider (already
 # linked by rustls below) so the unused RSA implementation is not pulled into the

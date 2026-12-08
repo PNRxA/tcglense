@@ -567,6 +567,27 @@ mod tests {
     }
 
     #[test]
+    fn hash_image_bytes_decodes_webp() {
+        // The `small` slot is Scryfall's WebP `thumb` from 2027 on: a lossless WebP of the
+        // same pixels must decode and hash exactly like the raw RGBA.
+        let (w, h) = (48u32, 64u32);
+        let mut buf = image::RgbaImage::new(w, h);
+        for (x, y, px) in buf.enumerate_pixels_mut() {
+            let v = ((x * 7 + y * 2) % 256) as u8;
+            *px = image::Rgba([v, 255 - v, v / 2, 255]);
+        }
+        let raw = buf.as_raw().clone();
+        let mut webp = Vec::new();
+        image::codecs::webp::WebPEncoder::new_lossless(&mut webp)
+            .write_image(&raw, w, h, ExtendedColorType::Rgba8)
+            .expect("encode webp");
+        assert_eq!(&webp[..4], b"RIFF");
+
+        let via_bytes = hash_image_bytes(&webp).expect("webp decodes");
+        assert_eq!(via_bytes, phash_from_rgba(&raw, w as usize, h as usize));
+    }
+
+    #[test]
     fn hash_image_bytes_rejects_non_image() {
         assert!(hash_image_bytes(b"not an image").is_none());
     }

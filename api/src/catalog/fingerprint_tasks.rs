@@ -18,6 +18,12 @@ use crate::state::AppState;
 
 /// Image size the fingerprint build fetches: the smallest useful crop (146×204), so a
 /// full-catalogue pass moves the least bytes and keeps the whole disambiguating frame.
+/// The `small` slot is Scryfall's WebP `thumb` once ingest has re-pointed it (the legacy
+/// JPEG `small` before) — `image`'s `webp` feature decodes it. Same scan, same 146×204, so
+/// the perceptual hash agrees with the JPEG's to within a few bits: no
+/// `FINGERPRINT_ALGO_VERSION` bump, already-fingerprinted cards aren't re-fetched.
+/// Failures stay at debug on this path (`fetch_bytes` logs nothing itself), so an upstream
+/// outage during a full build can't flood the log with one line per card.
 const FINGERPRINT_SOURCE_SIZE: &str = "small";
 
 /// Cards read per DB batch while walking for un-fingerprinted cards (bounded + resumable).

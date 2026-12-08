@@ -394,3 +394,27 @@ async fn bucket_requests_are_sigv4_signed_and_never_carry_the_secret() {
         put.query
     );
 }
+
+#[tokio::test]
+async fn a_webp_source_is_stored_and_served_as_webp() {
+    let (upstream, hits) = spawn_counting_server(500, 0, b"RIFF-WEBP".to_vec()).await;
+    let (s3_addr, s3) = spawn_fake_s3().await;
+    let dir = unique_tmp_dir("bucket-webp");
+    let url = format!("http://{upstream}/display/front/a/b/abc.webp?1783922244");
+
+    let image = cache_with_bucket(&dir, s3_addr, true)
+        .get("mtg", "large", "abc", &url)
+        .await
+        .expect("miss");
+    assert_eq!(image.content_type, "image/webp");
+    let (bytes, content_type) = s3.object("mtg/large/abc.webp").expect("webp key");
+    assert_eq!(bytes, b"RIFF-WEBP");
+    assert_eq!(content_type, "image/webp");
+
+    let again = cache_with_bucket(&dir, s3_addr, true)
+        .get("mtg", "large", "abc", "http://127.0.0.1:1/gone/abc.webp")
+        .await
+        .expect("bucket hit");
+    assert_eq!(again.content_type, "image/webp");
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+}

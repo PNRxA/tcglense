@@ -32,9 +32,12 @@ const cardQuery = useCardQuery(game, id)
 const card = computed(() => cardQuery.data.value)
 
 // Absolute URL of the card's image (via the caching proxy) for the social preview
-// and JSON-LD; undefined when the card has no image.
+// and JSON-LD; undefined when the card has no image. `normal` because it is the one size
+// that stays a JPEG (`large` is a WebP, which some link-preview scrapers don't render).
 const cardImage = computed(() =>
-  card.value?.has_image ? absoluteUrl(cardImageUrl(game.value, card.value.id, 'large')) : undefined,
+  card.value?.has_image
+    ? absoluteUrl(cardImageUrl(game.value, card.value.id, 'normal'))
+    : undefined,
 )
 
 // Home › Cards › {Set} › {Card}, shared by the visible trail and the JSON-LD breadcrumb.

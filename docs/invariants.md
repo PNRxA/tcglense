@@ -1446,6 +1446,14 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   image path** — the one sanctioned exception is the opt-in fingerprint build
   (`FINGERPRINT_BUILD_ENABLED`, default off); read `docs/tradeoffs.md` §Visual card
   scanner before touching it.
+- **Card image slots are semantic sizes; the format is whatever the provider URL says.**
+  `cards.image_*` / `StoredFace.image_*` are filled from Scryfall's `image_uris` by the one
+  `ImageUris::slot_*` mapping (new WebP/`jpeg` keys first, legacy JPEG keys as fallback) —
+  never read a raw `image_uris` key elsewhere. The image cache derives extension,
+  `Content-Type` and cache identity (disk path, bucket key, negative-cache key) from the
+  resolved URL (`images::image_format`), **never from the requested `size`**. `size=png`
+  falls back to `large` (one step, never recursive). Rationale: `docs/tradeoffs.md`
+  §Images & assets.
 - **The optional image bucket (`IMAGE_BUCKET_*`) is the same lazy cache, durable.** When
   configured it is the store (over disk and `CDN_MODE`; `base_dir` untouched), keyed exactly
   like the disk layout (`<game>/<size>/<key>.<ext>`, the negative-cache identity). An object

@@ -86,7 +86,8 @@ enum ImageStore {
     /// immutable image responses.
     Passthrough,
     /// Objects at `<game>/<size>/<key>.<ext>` in an S3-compatible bucket.
-    Bucket(ImageBucket),
+    /// Boxed: the bucket client is much larger than the other variants.
+    Bucket(Box<ImageBucket>),
 }
 
 /// Lazy image cache: on disk at `<base_dir>/<game>/<size>/<key>.<ext>` by default, in an
@@ -139,7 +140,7 @@ impl ImageCache {
     /// (`None` leaves the store as [`new`](Self::new) chose it).
     pub fn with_bucket(mut self, bucket: Option<ImageBucket>) -> Self {
         if let Some(bucket) = bucket {
-            self.store = ImageStore::Bucket(bucket);
+            self.store = ImageStore::Bucket(Box::new(bucket));
         }
         self
     }
@@ -177,6 +178,11 @@ impl ImageCache {
     /// Return the cached card image for `(game, size, key)`, downloading it from
     /// `source_url` on a miss and persisting it first. `source_url` is resolved
     /// by the caller from trusted stored data, never from user input.
+    ///
+    /// The stored size slots are *semantic* sizes; the format is whatever the provider URL
+    /// says, so the extension, `Content-Type` and cache identity (disk path, bucket key,
+    /// negative-cache key) all come from [`image_format`] of `source_url` — never from
+    /// `size`.
     pub async fn get(
         &self,
         game: &str,
@@ -184,12 +190,24 @@ impl ImageCache {
         key: &str,
         source_url: &str,
     ) -> Result<CachedImage, ImageError> {
-        let (ext, content_type) = match size {
-            "png" => ("png", "image/png"),
-            _ => ("jpg", "image/jpeg"),
-        };
+        let (ext, content_type) = image_format(source_url);
         self.get_cached(game, size, key, ext, content_type, source_url)
             .await
+    }
+
+    /// Test seam: record that `source_url` (for `(game, size, key)`) is unavailable
+    /// upstream, exactly as a definitive `4xx` from [`get`](Self::get) would — so handler
+    /// tests can drive the negative cache without a reachable allow-listed host.
+    #[cfg(test)]
+    pub(crate) fn seed_unavailable(&self, game: &str, size: &str, key: &str, source_url: &str) {
+        let (ext, _) = image_format(source_url);
+        let neg_key = format!(
+            "{}/{}/{}.{ext}",
+            sanitize(game),
+            sanitize(size),
+            sanitize(key)
+        );
+        self.record_negative(neg_key, StatusCode::FORBIDDEN);
     }
 
     /// Return a cached SVG (e.g. a set icon) under `<base>/<game>/<category>/`,
@@ -464,6 +482,23 @@ pub(crate) fn is_allowed_image_url(url: &str) -> bool {
                 })
         }
         Err(_) => false,
+    }
+}
+
+/// The cache extension and `Content-Type` for a raster image, from the extension of the
+/// URL's **path** (the `?<timestamp>` query Scryfall appends is ignored; case-insensitive):
+/// `.webp` → WebP, `.png` → PNG, anything else (`.jpg`, `.jpeg`, none, unparseable) → JPEG —
+/// the historical default, so product images and pre-WebP card URLs are unchanged.
+pub(crate) fn image_format(url: &str) -> (&'static str, &'static str) {
+    let ext = reqwest::Url::parse(url).ok().and_then(|parsed| {
+        let file = parsed.path_segments()?.next_back()?.to_string();
+        let (_, ext) = file.rsplit_once('.')?;
+        Some(ext.to_ascii_lowercase())
+    });
+    match ext.as_deref() {
+        Some("webp") => ("webp", "image/webp"),
+        Some("png") => ("png", "image/png"),
+        _ => ("jpg", "image/jpeg"),
     }
 }
 
@@ -777,6 +812,75 @@ mod tests {
             .await
             .expect("disk cache hit");
         assert_eq!(served.bytes, b"DISK-IMAGE-BYTES");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn image_format_follows_the_url_path_extension() {
+        use super::image_format;
+        let webp = ("webp", "image/webp");
+        let png = ("png", "image/png");
+        let jpg = ("jpg", "image/jpeg");
+        assert_eq!(
+            image_format("https://cards.scryfall.io/thumb/front/0/0/abc.webp?1783922244"),
+            webp
+        );
+        assert_eq!(
+            image_format("https://cards.scryfall.io/png/front/0/0/abc.png?17"),
+            png
+        );
+        assert_eq!(
+            image_format("https://cards.scryfall.io/normal/front/0/0/abc.jpg?17"),
+            jpg
+        );
+        assert_eq!(
+            image_format("https://x.scryfall.io/a/B.WEBP"),
+            webp,
+            "case-insensitive"
+        );
+        assert_eq!(image_format("https://x.scryfall.io/a/b.jpeg"), jpg);
+        assert_eq!(
+            image_format("https://x.scryfall.io/a/noext"),
+            jpg,
+            "no extension"
+        );
+        assert_eq!(
+            image_format("https://x.scryfall.io/a.webp/b"),
+            jpg,
+            "last segment only"
+        );
+        assert_eq!(
+            image_format("https://x.scryfall.io/a/b.jpg?f=x.webp"),
+            jpg,
+            "query ignored"
+        );
+        assert_eq!(image_format("not a url"), jpg);
+        assert_eq!(
+            image_format("https://tcgplayer-cdn.tcgplayer.com/product/1_in_1000x1000.jpg"),
+            jpg,
+            "product images unchanged"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_webp_source_is_cached_and_served_as_webp() {
+        let addr = spawn_image_server(b"RIFF-WEBP".to_vec()).await;
+        let dir = unique_tmp_dir("webp");
+        let cache = ImageCache::new(dir.clone(), Client::new(), false);
+        let url = format!("http://{addr}/thumb/front/a/b/abc.webp?1783922244");
+
+        let image = cache.get("mtg", "small", "abc", &url).await.expect("fetch");
+        assert_eq!(image.content_type, "image/webp");
+        assert!(dir.join("mtg").join("small").join("abc.webp").exists());
+        assert!(!dir.join("mtg").join("small").join("abc.jpg").exists());
+
+        let served = cache
+            .get("mtg", "small", "abc", "http://127.0.0.1:1/gone/abc.webp")
+            .await
+            .expect("disk hit");
+        assert_eq!(served.bytes, b"RIFF-WEBP");
+        assert_eq!(served.content_type, "image/webp");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
