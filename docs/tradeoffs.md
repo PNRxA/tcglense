@@ -208,8 +208,9 @@ and write.
 - **In-process in the API binary, not a separate service.** Every tool is a thin wrapper
   over an in-process core — one the REST handlers already use (the search card leg,
   `/prints`, the art-tag lookup, the batch counts, the atomic `adjust`) or, for
-  `find_cards_by_art`, one composed only from the card listing's own seams (`catalog_cards`,
-  the `art:` leaf's probe, the `unique:art` fold, the listing sorts). A separate MCP service
+  `find_cards_by_art`, one composed from the card listing's own seams (`catalog_cards`, the
+  `art:` leaf's probe, the `q` compiler `compile_card_filter`, the `unique:art` fold, the
+  listing sorts) plus the universal search's whole-term set rule (`sets_named_by_term`). A separate MCP service
   would either call the REST API over HTTP (a second hop, a second auth translation, and a
   service that drifts from the API) or duplicate the query logic. In-process, a tool shares
   the REST semantics of the cores and seams it is built from rather than re-deriving them, the
@@ -304,8 +305,11 @@ and write.
     user says "the Avatar fish card", not "`tla`", so `set` takes a code *or* set-name words
     and resolves them through the universal search's own whole-term rule
     (`sets_named_by_term`: a whole code pins one set, else every set whose name has all the
-    words) into a bound `set_code IN (…)`; the resolved sets are echoed so the assistant can
-    say what was searched, and a set nothing matches is an error rather than an empty list.
+    words) into a bound `set_code IN (…)` of up to 256 codes (more is refused); the resolved
+    sets are echoed so the assistant can say what was searched — at most 20, with
+    `sets_matched` the total, since a broad term ("the", "commander") names a hundred sets
+    and the echo would otherwise cost thousands of tokens while every other part of the
+    output is capped — and a set nothing matches is an error rather than an empty list.
     Everything else (type, colour, rarity, year, artist, rules text) goes through `filter`,
     the listing's own `q` grammar and compiler, rather than a typed parameter each: the
     grammar is already documented, tested on both backends and known to assistants from

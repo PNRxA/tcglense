@@ -58,6 +58,10 @@ pub const MAX_SET_CHARS: usize = 100;
 /// word may name ([`MAX_SET_CODES_PER_WORD`]), since both become one bound `set_code IN (…)`.
 /// A wider `set` is refused (asking for a more specific one), never silently truncated.
 pub const MAX_SETS: usize = MAX_SET_CODES_PER_WORD;
+/// Most resolved sets echoed back in `sets` (the search itself covers all of them, up to
+/// [`MAX_SETS`]): a broad `set` can name a hundred sets, and assistants pay per token for
+/// an echo they only need to sample. `sets_matched` carries the total.
+pub const MAX_SET_ECHO: usize = 20;
 /// Longest `filter`, in characters (after trimming).
 pub const MAX_FILTER_CHARS: usize = 200;
 /// Cards returned when the call names no `limit`.
@@ -265,9 +269,13 @@ pub struct FindCardsByArtOutput {
     /// The tags the search required, in the order given, with how many artworks carry
     /// each — a large `count` on every tag means adding another tag would narrow.
     pub tags: Vec<TagEcho>,
-    /// The sets `set` resolved to (absent when no `set` was given).
+    /// The sets `set` resolved to, code order, at most 20 (absent when no `set` was given).
+    /// Every matched set was searched, even when this list is shorter.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sets: Option<Vec<SetEcho>>,
+    /// How many sets `set` matched and were searched (absent when no `set` was given).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sets_matched: Option<usize>,
 }
 
 #[derive(Debug, Serialize)]
@@ -293,7 +301,7 @@ pub fn find_tool() -> Tool {
          `name`, each artwork is shown once, as one example printing of it, most popular \
          first — call again with that card's `name` to list every printing carrying that \
          art. With `name`, every matching printing is listed, newest first. Narrow with \
-         `set` (a code or words of the set's name; the sets searched are echoed) and \
+         `set` (a code or words of the set's name; the sets searched are echoed, at most 20, with `sets_matched` the total) and \
          `filter` (search syntax such as `t:fish` or `c:blue`). `has_more` says more \
          matched — add a tag, `set`, `filter` or `name` to narrow; the echoed tag counts \
          show how broad each tag is. An unknown slug is an error: look it up with \
@@ -407,9 +415,15 @@ pub async fn run_find(
         Some(set) => Some(resolve_sets(ctx, &game, set).await?),
         None => None,
     };
+    // Every resolved code is searched; only the echo is capped (below).
     let set_codes: Option<Vec<String>> = sets
         .as_ref()
         .map(|sets| sets.iter().map(|set| set.code.clone()).collect());
+    let sets_matched = sets.as_ref().map(Vec::len);
+    let sets = sets.map(|mut sets| {
+        sets.truncate(MAX_SET_ECHO);
+        sets
+    });
 
     let group = cards_by_art_tags(
         ctx.state,
@@ -444,6 +458,7 @@ pub async fn run_find(
         has_more: group.has_more,
         tags,
         sets,
+        sets_matched,
     })
 }
 

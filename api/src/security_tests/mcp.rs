@@ -853,6 +853,7 @@ async fn find_cards_by_art_narrows_by_set_and_filter() {
     // Without `set`, no `sets` key.
     let out = structured(&find(json!({ "tags": ["relic"] })).await);
     assert!(out.get("sets").is_none(), "{out:?}");
+    assert!(out.get("sets_matched").is_none(), "{out:?}");
 
     // Words from a set's name: every set whose name has all of them (the base set and its
     // token set), echoed so the assistant can say which were searched.
@@ -915,9 +916,47 @@ async fn find_cards_by_art_narrows_by_set_and_filter() {
         !message.is_empty() && !message.contains("internal"),
         "{message}"
     );
-    let message =
-        tool_error(&find(json!({ "tags": ["relic"], "filter": "t:artifact order:name" })).await);
-    assert!(message.contains("order:"), "{message}");
+    for filter in [
+        "t:artifact order:name",
+        "direction:asc",
+        "unique:prints",
+        "t:artifact unique:art",
+    ] {
+        let message = tool_error(&find(json!({ "tags": ["relic"], "filter": filter })).await);
+        assert!(message.contains("order:"), "{filter}: {message}");
+    }
+
+    // A broad `set` searches every matched set but echoes at most 20, with the total.
+    use sea_orm::ActiveModelTrait;
+    let now = chrono::Utc::now();
+    for i in 0..25 {
+        crate::entities::card_set::ActiveModel {
+            game: sea_orm::Set("mtg".to_string()),
+            code: sea_orm::Set(format!("zq{i:02}")),
+            name: sea_orm::Set(format!("Zquux Anthology {i:02}")),
+            card_count: sea_orm::Set(0),
+            digital: sea_orm::Set(false),
+            created_at: sea_orm::Set(now),
+            updated_at: sea_orm::Set(now),
+            ..Default::default()
+        }
+        .insert(&app.state.db)
+        .await
+        .unwrap();
+    }
+    let out = structured(&find(json!({ "tags": ["relic"], "set": "zquux anthology" })).await);
+    assert_eq!(out["sets_matched"], 25);
+    let echoed: Vec<&str> = out["sets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["code"].as_str().unwrap())
+        .collect();
+    let first_twenty: Vec<String> = (0..20).map(|i| format!("zq{i:02}")).collect();
+    assert_eq!(echoed, first_twenty, "code order, capped at 20");
+    assert_eq!(out["cards"], json!([]));
+    let out = structured(&find(json!({ "tags": ["relic"], "set": "dmu" })).await);
+    assert_eq!(out["sets_matched"], 1);
 }
 
 #[tokio::test]

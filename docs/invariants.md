@@ -279,7 +279,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `list_printings` at most 60 printings (`truncated`); `search_art_tags` 1–20 queries of
   1–100 characters, `limit` 1–25 (descriptions cut to 200 characters); `find_cards_by_art`
   1–8 tags of 1–100 characters, `name` ≤ 200 characters, `set` ≤ 100 characters resolving to
-  1–256 sets (`MAX_SET_CODES_PER_WORD`; more is refused, never truncated), `filter` ≤ 200
+  1–256 sets (`MAX_SET_CODES_PER_WORD`; more is refused, never truncated — every one is
+  searched, but only the first 20 are echoed in `sets`, with `sets_matched` the total),
+  `filter` ≤ 200
   characters, `limit` 1–25; `get_holdings` 1–100 ids;
   `add_cards`/`remove_cards` 1–50 items, quantity 1–100 per item; a 256 KiB request body.
 - **Stateless JSON only.** `with_legacy_session_mode(false)` + `with_json_response(true)`:
