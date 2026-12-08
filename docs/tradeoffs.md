@@ -294,6 +294,28 @@ and write.
     artwork counts, through the tag browser's own `?q=` lookup. Slugs are singular and the
     match is a substring, so its description steers the assistant to singular base words
     and to read an empty list as "try a shorter form", not "no such art".
+- **`search_keywords` and `list_releases`: catalog facts, not new vocabularies.** Both are
+  read-only and the same for every caller. `search_keywords` is the glossary's own name
+  search (the universal search's keyword leg), so "flying" answers Flying first through the
+  existing prefix rank rather than a special exact-name path, and it matches names only — an
+  assistant asking "what does X do" has the name. It omits the entry's `slug` and
+  `match_mode` (the link carries the slug; `match_mode` is the SPA's text-matcher hint), and
+  the default `limit` is 3 because the exact keyword leads. Cards *with* a keyword stay in
+  `search_cards`' `filter` (`kw:`), not a second card search.
+  - **`list_releases` projects the calendar response instead of returning it.** The REST
+    payload nests every set's precons and sealed products whole (prices, images, colour
+    identities) because a calendar page renders them; that is thousands of tokens for a big
+    set. The tool keeps identity, date, size and links, plus the first 10 precon / 8 product
+    names beside exact counts, and caps each list at 100 entries with `*_omitted` counts (a
+    year can hold well over a hundred drops; the cut ones are the latest, so the assistant
+    asks again from a later `from`). The window rules stay the core's — the tool never
+    re-decides a default or a cap.
+  - **A drop's first date rides a `serde(skip)` field.** The REST payload signals a straggler
+    listing (a drop that began before the window) only by `sale: null`, which also means "not
+    a Monday". The tool reports the real first date in words, so `release_calendar` carries
+    `first_released_at` on the drop DTO with `#[serde(skip)]`: the JSON, the OpenAPI schema
+    and the ts-rs type are unchanged (verified identical), and no second query or core is
+    needed.
 - **No CORS, so no browser-based clients.** Beyond the app-wide Vite dev-origin allowance
   (`router::cors_layer` admits only `http://localhost:5173`, on every route), nothing sends
   `Access-Control-Allow-Origin`, so a page on any real origin can't call the MCP or OAuth

@@ -263,6 +263,11 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   a static `note` on an empty result (an unknown art tag or set code matches nothing);
   `list_printings` = the `/prints` core (`handlers::catalog::other_printings`),
   `search_art_tags` = the `GET /art-tags?q=` lookup core (`handlers::catalog::search_art_tags`),
+  `search_keywords` = the glossary's own name search (`catalog::keywords::search`, the
+  universal search's keyword leg — no second matcher), `list_releases` = the release
+  calendar's core (`handlers::catalog::release_calendar`, which `GET /releases` wraps — the
+  window's defaults, 366-day cap and messages are decided there, never in the tool; the tool
+  only projects the response to a compact shape),
   `get_holdings` = the twins'
   batch-count cores (`owned_counts_map` / `wanted_counts_map`), `add_cards`/`remove_cards` =
   `handlers::shared::adjust_card_holding` — signed **deltas**, saturating at zero, never an
@@ -276,7 +281,10 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
 - **Caps.** `search_cards` 1–20 queries of 1–200 characters and/or a `filter` of ≤ 200
   characters (at least one of the two), `limit` 1–10; `list_printings` at most 60 printings
   (`truncated`); `search_art_tags` 1–20 queries of 1–100 characters, `limit` 1–25
-  (descriptions cut to 200 characters); `get_holdings` 1–100 ids;
+  (descriptions cut to 200 characters); `search_keywords` 1–20 queries of 1–100 characters,
+  `limit` 1–25 (default 3); `list_releases` the core's window (≤ 366 days), at most 100 sets
+  and 100 drops (the rest counted in `sets_omitted` / `secret_lair_drops_omitted`), at most
+  10 precon and 8 product names per entry (exact counts beside them); `get_holdings` 1–100 ids;
   `add_cards`/`remove_cards` 1–50 items, quantity 1–100 per item; a 256 KiB request body.
 - **Stateless JSON only.** `with_legacy_session_mode(false)` + `with_json_response(true)`:
   no `Mcp-Session-Id`, one `application/json` body per request (the production origin sits

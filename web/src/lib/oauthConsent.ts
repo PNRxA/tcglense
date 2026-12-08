@@ -87,8 +87,9 @@ export type OAuthAccessDescriptions = {
  * informed consent, so it must cover everything the grant can do** (docs/invariants.md §
  * OAuth authorization server):
  *
- * - `mcp`: the MCP server's six tools — `search_cards` / `list_printings` /
- *   `search_art_tags` (the public catalog, incl. art tags),
+ * - `mcp`: the MCP server's eight tools — `search_cards` / `list_printings` /
+ *   `search_art_tags` / `search_keywords` / `list_releases` (the public catalog, incl. art
+ *   tags, the keyword glossary and the release calendar),
  *   `get_holdings` (counts in the collection and wish list) and `add_cards` /
  *   `remove_cards` (card counts in the collection or wish list). Nothing else.
  * - `api`: an API-audience token has API-key semantics wholesale — every `AuthUser` route
