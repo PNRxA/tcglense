@@ -14,6 +14,7 @@ pub mod deck_cards;
 pub mod deck_folders;
 pub mod deck_move;
 pub mod deck_sections;
+pub mod deck_to_collection;
 pub mod deck_write;
 pub mod decks;
 pub mod holdings;
@@ -59,6 +60,13 @@ pub const DECK_CONFIRMATION: &str = "Only call this after showing the user exact
 pub const FOLDER_CONFIRMATION: &str = "Only call this after showing the user exactly what \
      will change — which folder or deck, and its new name or place — and getting their \
      explicit confirmation.";
+
+/// The sentence `add_deck_to_collection`'s description ends with (neither a card-list nor a
+/// folder change: the user sees which deck or precon and how many cards go into their
+/// collection, and that a repeat adds them again, and confirms it first).
+pub const COLLECTION_ADD_CONFIRMATION: &str = "Only call this after showing the user which \
+     deck or precon and how many cards will be added to their collection, and that calling \
+     it again adds them again, and getting their explicit confirmation.";
 
 /// What every tool call runs with.
 pub struct ToolContext<'a> {

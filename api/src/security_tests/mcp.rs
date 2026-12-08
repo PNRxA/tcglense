@@ -44,6 +44,7 @@ pub(super) const WRITE_TOOLS: &[&str] = &[
     "rename_deck_folder",
     "delete_deck_folder",
     "move_deck_to_folder",
+    "add_deck_to_collection",
 ];
 
 // ---------- helpers ----------
@@ -460,6 +461,7 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
             "rename_deck_folder",
             "delete_deck_folder",
             "move_deck_to_folder",
+            "add_deck_to_collection",
         ]
     );
     for tool in tools {
