@@ -245,7 +245,7 @@ pub(crate) async fn art_tags_by_slug(
 
 /// The MCP `find_cards_by_art` core: `game`'s cards whose artwork carries **every** one of
 /// `query.slugs` (already normalised — `scryfall::search::normalize_slug` — and non-empty),
-/// in one of `query.set_codes` and matching `query.filter` when given, up to `query.limit`,
+/// matching `query.filter` when given (e.g. `set:tla`), up to `query.limit`,
 /// plus whether more matched. Two shapes, picked by `name`:
 ///
 /// - **Without `name`** — "which paintings show this?": **one row per distinct artwork**,
@@ -263,9 +263,8 @@ pub(crate) async fn art_tags_by_slug(
 /// probe ([`art_tag_exists`] — one seam for the leaf and the index it rides, and
 /// hierarchy-expanded at ingest, so a parent tag matches its descendants' artworks); the
 /// name is the every-word rule ([`every_word_matches_with`]) spelled through
-/// [`indexed_name_like`] so it rides the trigram index; the set is a bound `set_code IN (…)`
-/// the `(game, set_code, …)` indexes answer; the filter is the listing's own compiled `q`
-/// condition; the per-artwork fold — run over the already-narrowed rows — is
+/// [`indexed_name_like`] so it rides the trigram index; the filter is the listing's own
+/// compiled `q` condition; the per-artwork fold — run over the already-narrowed rows — is
 /// `unique:art` ([`apply_unique`]); and the row order is a listing sort through
 /// [`apply_card_sort`] — [`SortField::Edhrec`] ascending without `name` (unranked last), or
 /// [`SortField::Released`] descending with it (undated last) — each ending name, then id,
@@ -296,9 +295,6 @@ pub(crate) struct ArtCardsQuery<'a> {
     pub slugs: &'a [String],
     /// Words the card's name must all contain; selects the unfolded, newest-first shape.
     pub name: Option<&'a str>,
-    /// Set codes a row's set must be one of — already resolved and bounded by the caller
-    /// (`handlers::shared::sets_named_by_term`), bound as one `set_code IN (…)`.
-    pub set_codes: Option<&'a [String]>,
     /// An extra row condition in the listing's grammar, compiled by
     /// [`super::compile_card_filter`] (directives refused there).
     pub filter: Option<Condition>,
@@ -322,9 +318,6 @@ fn cards_by_art_tags_query(
     let mut filter = Condition::all();
     for slug in query.slugs {
         filter = filter.add(art_tag_exists(dialect, slug));
-    }
-    if let Some(codes) = query.set_codes {
-        filter = filter.add(card::Column::SetCode.is_in(codes.iter().cloned()));
     }
     if let Some(extra) = query.filter {
         filter = filter.add(extra);

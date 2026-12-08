@@ -1243,13 +1243,12 @@ async fn unique_cards_dedupes_on_pg() {
     db.teardown().await;
 }
 
-/// Run the MCP `find_cards_by_art` core the way the tool does: owned slugs/set codes, the
+/// Run the MCP `find_cards_by_art` core the way the tool does: owned slugs, the
 /// filter compiled by the listing's own compiler.
 async fn art_cards(
     state: &AppState,
     slugs: &[&str],
     name: Option<&str>,
-    set_codes: Option<&[&str]>,
     filter: Option<&str>,
     limit: usize,
 ) -> Result<
@@ -1258,8 +1257,6 @@ async fn art_cards(
 > {
     use crate::handlers::catalog::{ArtCardsQuery, cards_by_art_tags, compile_card_filter};
     let slugs: Vec<String> = slugs.iter().map(|s| s.to_string()).collect();
-    let set_codes: Option<Vec<String>> =
-        set_codes.map(|codes| codes.iter().map(|c| c.to_string()).collect());
     let filter = filter
         .map(|f| compile_card_filter("mtg", f, state.dialect()))
         .transpose()?;
@@ -1269,7 +1266,6 @@ async fn art_cards(
         ArtCardsQuery {
             slugs: &slugs,
             name,
-            set_codes: set_codes.as_deref(),
             filter,
             limit,
         },
@@ -1299,20 +1295,20 @@ async fn mcp_art_tag_cores_on_pg() {
     // `find_cards_by_art`'s core: the `art:` probes ($N-renumbered binds) ANDed, the
     // every-word indexed name rule, and (without a name) the `unique:art` fold — the min-id
     // IN-subquery rewrite on Postgres — collapsing the relic's two printings to one row.
-    let group = art_cards(&state, &["relic", "glowing-rune"], None, None, None, 10)
+    let group = art_cards(&state, &["relic", "glowing-rune"], None, None, 10)
         .await
         .expect("find");
     assert_eq!(group.data.len(), 1, "one row per artwork");
     assert_eq!(group.data[0].name, "Dummy Reprinted Relic");
     assert!(!group.has_more);
-    let group = art_cards(&state, &["object"], Some("reprinted RELIC"), None, None, 10)
+    let group = art_cards(&state, &["object"], Some("reprinted RELIC"), None, 10)
         .await
         .expect("find by name");
     // With a name: unfolded — both relic printings — newest release first.
     let ids: Vec<&str> = group.data.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(ids, ["dummy-dmu-0013", "dummy-dmb-0080"]);
     assert!(!group.has_more);
-    let group = art_cards(&state, &["relic", "squirrel"], None, None, None, 10)
+    let group = art_cards(&state, &["relic", "squirrel"], None, None, 10)
         .await
         .expect("find none");
     assert!(group.data.is_empty(), "no artwork carries both");
@@ -1338,33 +1334,41 @@ async fn mcp_art_tag_cores_on_pg() {
             .await
             .expect("rank relic");
     }
-    let group = art_cards(&state, &["animal"], None, None, None, 10)
+    let group = art_cards(&state, &["animal"], None, None, 10)
         .await
         .expect("find by popularity");
     let names: Vec<&str> = group.data.iter().map(|c| c.name.as_str()).collect();
     assert_eq!(names, ["Dummy Reprinted Relic", "Dummy White Sentinel"]);
-    let group = art_cards(&state, &["animal"], None, None, None, 1)
+    let group = art_cards(&state, &["animal"], None, None, 1)
         .await
         .expect("find first");
     assert_eq!(group.data[0].name, "Dummy Reprinted Relic");
     assert!(group.has_more);
 
-    // `set` and `filter` narrow before the fold, so the example printing of the shared relic
-    // painting is the one in the set asked for — the MIN(id) subquery clones the filtered
-    // query, so it can't pick the other set's printing.
+    // `filter` narrows before the fold, so the example printing of the shared relic painting
+    // is the one in the set asked for (`set:<code>`) — the MIN(id) subquery clones the
+    // filtered query, so it can't pick the other set's printing.
     for set in ["dmu", "dmb"] {
-        let group = art_cards(&state, &["relic"], None, Some(&[set]), None, 10)
+        let filter = format!("set:{set}");
+        let group = art_cards(&state, &["relic"], None, Some(&filter), 10)
             .await
             .expect("find in set");
         assert_eq!(group.data.len(), 1, "{set}");
         assert_eq!(group.data[0].set_code, set);
     }
-    let group = art_cards(&state, &["animal"], None, None, Some("t:artifact"), 10)
+    let group = art_cards(&state, &["relic"], None, Some("set:zzz"), 10)
+        .await
+        .expect("unknown set code");
+    assert!(
+        group.data.is_empty(),
+        "an unknown set code is an empty answer"
+    );
+    let group = art_cards(&state, &["animal"], None, Some("t:artifact"), 10)
         .await
         .expect("find by filter");
     let names: Vec<&str> = group.data.iter().map(|c| c.name.as_str()).collect();
     assert_eq!(names, ["Dummy Reprinted Relic"]);
-    let group = art_cards(&state, &["animal"], None, None, Some("-t:artifact"), 10)
+    let group = art_cards(&state, &["animal"], None, Some("-t:artifact"), 10)
         .await
         .expect("find by negated filter");
     let names: Vec<&str> = group.data.iter().map(|c| c.name.as_str()).collect();

@@ -210,8 +210,7 @@ and write.
   `/prints`, the art-tag lookup, the batch counts, the atomic `adjust`) or, for
   `find_cards_by_art`, one composed from the card listing's own seams (`catalog_cards`, the
   `art:` leaf's probe, the `q` compiler `compile_card_filter`, the `unique:art` fold, the
-  listing sorts) plus the universal search's whole-term set rule (`sets_named_by_term`). A separate MCP service
-  would either call the REST API over HTTP (a second hop, a second auth translation, and a
+  listing sorts). A separate MCP service would either call the REST API over HTTP (a second hop, a second auth translation, and a
   service that drifts from the API) or duplicate the query logic. In-process, a tool shares
   the REST semantics of the cores and seams it is built from rather than re-deriving them, the
   endpoint shares the API's auth seams, rate limiters, DB pool and deploy, and self-hosters
@@ -301,26 +300,19 @@ and write.
     ("the Sol Ring with a hand in the art") switches the fold off: the name already narrows
     to a card or two, and every printing carrying the art comes back, newest release first
     (undated last, then name and id), under the same cap and `has_more`.
-  - **Narrowing: a typed `set` resolved by name, plus the listing grammar as `filter`.** A
-    user says "the Avatar fish card", not "`tla`", so `set` takes a code *or* set-name words
-    and resolves them through the universal search's own whole-term rule
-    (`sets_named_by_term`: a whole code pins one set, else every set whose name has all the
-    words) into a bound `set_code IN (…)` of up to 256 codes (more is refused); the resolved
-    sets are echoed so the assistant can say what was searched — at most 20, with
-    `sets_matched` the total, since a broad term ("the", "commander") names a hundred sets
-    and the echo would otherwise cost thousands of tokens while every other part of the
-    output is capped — and a set nothing matches is an error rather than an empty list.
-    Everything else (type, colour, rarity, year, artist, rules text) goes through `filter`,
-    the listing's own `q` grammar and compiler, rather than a typed parameter each: the
-    grammar is already documented, tested on both backends and known to assistants from
-    Scryfall, and a dozen typed params would each be a second spelling of a leaf. Exposing
-    *only* `q` was the other extreme — but set names are the one criterion users say in
-    words the grammar matches poorly (`set:` takes codes), and the fold/sort must stay the
-    tool's, so directives (`order:`/`direction:`/`unique:`) are refused, and only the `name`
-    parameter (never bare words in `filter`) selects the unfolded mode. All narrowings apply
-    before the fold, so the example printing of an artwork is always one that satisfies
-    them (SQLite groups the filtered rows; Postgres's `MIN(id)` subquery clones the filtered
-    query).
+  - **Narrowing beyond tags and name is the listing's own grammar, as `filter`.** Type,
+    colour, rarity, year, artist, rules text and set all go through one `filter` input
+    compiled by the listing's own `q` compiler (`compile_card_filter`) — one compiler and no
+    second vocabulary, already documented, tested on both backends and known to assistants
+    from Scryfall — rather than a typed parameter each, every one of which would be a
+    second spelling of a leaf. A set is named by code through `set:` in it (`set:tla`). A
+    typed set-by-name input (resolving "avatar" to its sets) was built and left out to keep
+    the tool small; the known cost is that a wrong or unknown code is an empty result, not
+    an error, so the assistant has to know the code. The fold and sort stay the tool's:
+    directives (`order:`/`direction:`/`unique:`) are refused, and only the `name`
+    parameter (never bare words in `filter`) selects the unfolded mode. The filter applies
+    before the fold, so the example printing of an artwork always satisfies it (SQLite
+    groups the filtered rows; Postgres's `MIN(id)` subquery clones the filtered query).
   - **The tag condition is the `art:` leaf's own probe** (`scryfall::search::art_tag_exists`),
     not a re-parsed `q` string or a second copy of the SQL, so the tool and the search box
     can never disagree about what a tag matches or which index serves it.

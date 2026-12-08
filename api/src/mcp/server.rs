@@ -32,8 +32,8 @@ call search_cards once with all the names the user gave and pick the best match 
 first result is the newest printing unless you named a set, so when the user wants a particular \
 printing put its set code (and collector number) in the query or use list_printings. When the \
 user describes a card by its artwork, call search_art_tags with the things depicted, then \
-find_cards_by_art with the chosen slugs (add tags, a set or a filter to narrow; add the card's \
-name to list every printing with that art). Always show the user the exact cards you intend to change — \
+find_cards_by_art with the chosen slugs (add tags or a filter such as set:<code> to \
+narrow; add the card's name to list every printing with that art). Always show the user the exact cards you intend to change — \
 name, set, collector number, quantity, foil or not, and the image link — and get their explicit \
 confirmation before every add_cards or remove_cards call. Quantities are deltas, never absolute \
 counts; foil goes in `foil: true`; after a change, report the resulting counts the tool \
