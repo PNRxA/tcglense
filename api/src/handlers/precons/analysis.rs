@@ -181,8 +181,19 @@ pub async fn precon_stats(
     Path((game, slug)): Path<(String, String)>,
     Query(params): Query<StatsParams>,
 ) -> Result<Json<DeckAnalytics>, AppError> {
-    let (_, input, _) = load(&state, &game, &slug).await?;
-    Ok(Json(analyse_stats(&input, &params)?))
+    Ok(Json(precon_stats_for(&state, &game, &slug, &params).await?))
+}
+
+/// The core behind [`precon_stats`]: the published decklist's composition and draw odds for
+/// `params`. `404` for an unknown game or precon, `422` for a malformed section list.
+pub(crate) async fn precon_stats_for(
+    state: &AppState,
+    game: &str,
+    slug: &str,
+    params: &StatsParams,
+) -> Result<DeckAnalytics, AppError> {
+    let (_, input, _) = load(state, game, slug).await?;
+    analyse_stats(&input, params)
 }
 
 /// Preconstructed deck legality
@@ -207,13 +218,23 @@ pub async fn precon_legality(
     State(state): State<AppState>,
     Path((game, slug)): Path<(String, String)>,
 ) -> Result<Json<DataBody<Option<DeckLegality>>>, AppError> {
-    let (precon, input, _) = load(&state, &game, &slug).await?;
-    let format = precon_format(&precon.deck_type);
     // `DataBody` because the answer is nullable, exactly as the deck and public mirrors wrap
     // theirs — the SPA reads all three through the same hooks.
     Ok(Json(DataBody {
-        data: analyse_legality(format.as_deref(), &input),
+        data: precon_legality_for(&state, &game, &slug).await?,
     }))
+}
+
+/// The core behind [`precon_legality`]: the verdict against the format the precon's deck
+/// type states, or `None` when it states none.
+pub(crate) async fn precon_legality_for(
+    state: &AppState,
+    game: &str,
+    slug: &str,
+) -> Result<Option<DeckLegality>, AppError> {
+    let (precon, input, _) = load(state, game, slug).await?;
+    let format = precon_format(&precon.deck_type);
+    Ok(analyse_legality(format.as_deref(), &input))
 }
 
 /// Preconstructed deck bracket estimate
@@ -237,11 +258,21 @@ pub async fn precon_bracket(
     State(state): State<AppState>,
     Path((game, slug)): Path<(String, String)>,
 ) -> Result<Json<DataBody<Option<DeckBracketEstimate>>>, AppError> {
-    let (precon, input, _) = load(&state, &game, &slug).await?;
-    let format = precon_format(&precon.deck_type);
     Ok(Json(DataBody {
-        data: analyse_bracket(format.as_deref(), &input),
+        data: precon_bracket_for(&state, &game, &slug).await?,
     }))
+}
+
+/// The core behind [`precon_bracket`]: the estimated Commander bracket, or `None` unless the
+/// precon's deck type states Commander.
+pub(crate) async fn precon_bracket_for(
+    state: &AppState,
+    game: &str,
+    slug: &str,
+) -> Result<Option<DeckBracketEstimate>, AppError> {
+    let (precon, input, _) = load(state, game, slug).await?;
+    let format = precon_format(&precon.deck_type);
+    Ok(analyse_bracket(format.as_deref(), &input))
 }
 
 /// Preconstructed deck card roles
@@ -266,8 +297,17 @@ pub async fn precon_roles(
     State(state): State<AppState>,
     Path((game, slug)): Path<(String, String)>,
 ) -> Result<Json<DeckRoles>, AppError> {
-    let (_, input, _) = load(&state, &game, &slug).await?;
-    Ok(Json(analyse_roles(&input)))
+    Ok(Json(precon_roles_for(&state, &game, &slug).await?))
+}
+
+/// The core behind [`precon_roles`]: the published decklist's role counts.
+pub(crate) async fn precon_roles_for(
+    state: &AppState,
+    game: &str,
+    slug: &str,
+) -> Result<DeckRoles, AppError> {
+    let (_, input, _) = load(state, game, slug).await?;
+    Ok(analyse_roles(&input))
 }
 
 /// Tokens a preconstructed deck makes
@@ -292,8 +332,17 @@ pub async fn precon_tokens(
     State(state): State<AppState>,
     Path((game, slug)): Path<(String, String)>,
 ) -> Result<Json<DeckTokens>, AppError> {
-    let (_, input, _) = load(&state, &game, &slug).await?;
-    Ok(Json(analyse_tokens(&state, &game, &input).await?))
+    Ok(Json(precon_tokens_for(&state, &game, &slug).await?))
+}
+
+/// The core behind [`precon_tokens`]: the tokens and emblems the published decklist makes.
+pub(crate) async fn precon_tokens_for(
+    state: &AppState,
+    game: &str,
+    slug: &str,
+) -> Result<DeckTokens, AppError> {
+    let (_, input, _) = load(state, game, slug).await?;
+    analyse_tokens(state, game, &input).await
 }
 
 /// Preconstructed deck combos
@@ -319,11 +368,19 @@ pub async fn precon_combos(
     State(state): State<AppState>,
     Path((game, slug)): Path<(String, String)>,
 ) -> Result<Json<DeckCombos>, AppError> {
-    let (precon, input, _) = load(&state, &game, &slug).await?;
+    Ok(Json(precon_combos_for(&state, &game, &slug).await?))
+}
+
+/// The core behind [`precon_combos`]: the combos the published decklist can assemble and the
+/// ones it is one card short of, judged against the format its deck type states.
+pub(crate) async fn precon_combos_for(
+    state: &AppState,
+    game: &str,
+    slug: &str,
+) -> Result<DeckCombos, AppError> {
+    let (precon, input, _) = load(state, game, slug).await?;
     let format = precon_format(&precon.deck_type);
-    Ok(Json(
-        analyse_combos(&state, &game, format.as_deref(), &input).await?,
-    ))
+    analyse_combos(state, game, format.as_deref(), &input).await
 }
 
 /// Preconstructed deck mana base
@@ -348,9 +405,19 @@ pub async fn precon_mana(
     State(state): State<AppState>,
     Path((game, slug)): Path<(String, String)>,
 ) -> Result<Json<DeckManaBase>, AppError> {
-    let (precon, input, _) = load(&state, &game, &slug).await?;
+    Ok(Json(precon_mana_for(&state, &game, &slug).await?))
+}
+
+/// The core behind [`precon_mana`]: the published decklist's mana base, judged against the
+/// deck size its type states.
+pub(crate) async fn precon_mana_for(
+    state: &AppState,
+    game: &str,
+    slug: &str,
+) -> Result<DeckManaBase, AppError> {
+    let (precon, input, _) = load(state, game, slug).await?;
     let format = precon_format(&precon.deck_type);
-    Ok(Json(analyse_mana(format.as_deref(), &input)))
+    Ok(analyse_mana(format.as_deref(), &input))
 }
 
 /// Preconstructed deck sample hand
@@ -384,8 +451,7 @@ pub async fn precon_goldfish(
     Query(params): Query<GoldfishParams>,
 ) -> Result<Response, AppError> {
     let seedless = params.seed.is_none();
-    let (_, input, models) = load(&state, &game, &slug).await?;
-    let hand = analyse_goldfish(&input, &models, &params)?;
+    let hand = precon_goldfish_for(&state, &game, &slug, &params).await?;
 
     let mut response = Json(hand).into_response();
     if seedless {
@@ -395,6 +461,19 @@ pub async fn precon_goldfish(
         );
     }
     Ok(response)
+}
+
+/// The core behind [`precon_goldfish`]: a hand dealt from the published decklist for
+/// `params` (a `None` seed draws a fresh random one, echoed back in the hand). `422` for an
+/// out-of-range parameter or an oversized library.
+pub(crate) async fn precon_goldfish_for(
+    state: &AppState,
+    game: &str,
+    slug: &str,
+    params: &GoldfishParams,
+) -> Result<GoldfishHand, AppError> {
+    let (_, input, models) = load(state, game, slug).await?;
+    analyse_goldfish(&input, &models, params)
 }
 
 #[cfg(test)]

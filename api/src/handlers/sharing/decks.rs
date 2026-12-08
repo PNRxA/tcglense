@@ -190,8 +190,17 @@ pub async fn public_deck_stats(
     Query(params): Query<StatsParams>,
 ) -> Result<Json<DeckAnalytics>, AppError> {
     let (_, deck) = load_public_deck(&state, &handle, deck_id).await?;
-    let input = load_analysis(&state, deck.id).await?;
-    Ok(Json(analyse_stats(&input, &params)?))
+    Ok(Json(public_deck_stats_for(&state, &deck, &params).await?))
+}
+
+/// The core behind [`public_deck_stats`], for a deck [`load_public_deck`] already resolved.
+pub(crate) async fn public_deck_stats_for(
+    state: &AppState,
+    deck: &deck::Model,
+    params: &StatsParams,
+) -> Result<DeckAnalytics, AppError> {
+    let input = load_analysis(state, deck.id).await?;
+    analyse_stats(&input, params)
 }
 
 /// Public deck legality
@@ -217,10 +226,19 @@ pub async fn public_deck_legality(
     Path((handle, deck_id)): Path<(String, i32)>,
 ) -> Result<Json<DataBody<Option<DeckLegality>>>, AppError> {
     let (_, deck) = load_public_deck(&state, &handle, deck_id).await?;
-    let input = load_analysis(&state, deck.id).await?;
     Ok(Json(DataBody {
-        data: analyse_legality(deck.format.as_deref(), &input),
+        data: public_deck_legality_for(&state, &deck).await?,
     }))
+}
+
+/// The core behind [`public_deck_legality`], for a deck [`load_public_deck`] already
+/// resolved: `None` when its format isn't one legality is tracked for.
+pub(crate) async fn public_deck_legality_for(
+    state: &AppState,
+    deck: &deck::Model,
+) -> Result<Option<DeckLegality>, AppError> {
+    let input = load_analysis(state, deck.id).await?;
+    Ok(analyse_legality(deck.format.as_deref(), &input))
 }
 
 /// Public deck bracket
@@ -246,10 +264,19 @@ pub async fn public_deck_bracket(
     Path((handle, deck_id)): Path<(String, i32)>,
 ) -> Result<Json<DataBody<Option<DeckBracketEstimate>>>, AppError> {
     let (_, deck) = load_public_deck(&state, &handle, deck_id).await?;
-    let input = load_analysis(&state, deck.id).await?;
     Ok(Json(DataBody {
-        data: analyse_bracket(deck.format.as_deref(), &input),
+        data: public_deck_bracket_for(&state, &deck).await?,
     }))
+}
+
+/// The core behind [`public_deck_bracket`], for a deck [`load_public_deck`] already
+/// resolved: `None` unless its format is Commander.
+pub(crate) async fn public_deck_bracket_for(
+    state: &AppState,
+    deck: &deck::Model,
+) -> Result<Option<DeckBracketEstimate>, AppError> {
+    let input = load_analysis(state, deck.id).await?;
+    Ok(analyse_bracket(deck.format.as_deref(), &input))
 }
 
 /// Public deck card roles
@@ -275,8 +302,16 @@ pub async fn public_deck_roles(
     Path((handle, deck_id)): Path<(String, i32)>,
 ) -> Result<Json<DeckRoles>, AppError> {
     let (_, deck) = load_public_deck(&state, &handle, deck_id).await?;
-    let input = load_analysis(&state, deck.id).await?;
-    Ok(Json(analyse_roles(&input)))
+    Ok(Json(public_deck_roles_for(&state, &deck).await?))
+}
+
+/// The core behind [`public_deck_roles`], for a deck [`load_public_deck`] already resolved.
+pub(crate) async fn public_deck_roles_for(
+    state: &AppState,
+    deck: &deck::Model,
+) -> Result<DeckRoles, AppError> {
+    let input = load_analysis(state, deck.id).await?;
+    Ok(analyse_roles(&input))
 }
 
 /// Tokens a public deck makes
@@ -302,10 +337,18 @@ pub async fn public_deck_tokens(
     Path((handle, deck_id)): Path<(String, i32)>,
 ) -> Result<Json<DeckTokens>, AppError> {
     let (_, deck) = load_public_deck(&state, &handle, deck_id).await?;
-    let input = load_analysis(&state, deck.id).await?;
+    Ok(Json(public_deck_tokens_for(&state, &deck).await?))
+}
+
+/// The core behind [`public_deck_tokens`], for a deck [`load_public_deck`] already resolved.
+pub(crate) async fn public_deck_tokens_for(
+    state: &AppState,
+    deck: &deck::Model,
+) -> Result<DeckTokens, AppError> {
+    let input = load_analysis(state, deck.id).await?;
     // The deck row's own game, not a path segment — this surface addresses a deck by handle
     // and id alone.
-    Ok(Json(analyse_tokens(&state, &deck.game, &input).await?))
+    analyse_tokens(state, &deck.game, &input).await
 }
 
 /// Public deck mana base
@@ -331,8 +374,16 @@ pub async fn public_deck_mana(
     Path((handle, deck_id)): Path<(String, i32)>,
 ) -> Result<Json<DeckManaBase>, AppError> {
     let (_, deck) = load_public_deck(&state, &handle, deck_id).await?;
-    let input = load_analysis(&state, deck.id).await?;
-    Ok(Json(analyse_mana(deck.format.as_deref(), &input)))
+    Ok(Json(public_deck_mana_for(&state, &deck).await?))
+}
+
+/// The core behind [`public_deck_mana`], for a deck [`load_public_deck`] already resolved.
+pub(crate) async fn public_deck_mana_for(
+    state: &AppState,
+    deck: &deck::Model,
+) -> Result<DeckManaBase, AppError> {
+    let input = load_analysis(state, deck.id).await?;
+    Ok(analyse_mana(deck.format.as_deref(), &input))
 }
 
 /// Combos in a public deck
@@ -359,10 +410,16 @@ pub async fn public_deck_combos(
     Path((handle, deck_id)): Path<(String, i32)>,
 ) -> Result<Json<DeckCombos>, AppError> {
     let (_, deck) = load_public_deck(&state, &handle, deck_id).await?;
-    let input = load_analysis(&state, deck.id).await?;
-    Ok(Json(
-        analyse_combos(&state, &deck.game, deck.format.as_deref(), &input).await?,
-    ))
+    Ok(Json(public_deck_combos_for(&state, &deck).await?))
+}
+
+/// The core behind [`public_deck_combos`], for a deck [`load_public_deck`] already resolved.
+pub(crate) async fn public_deck_combos_for(
+    state: &AppState,
+    deck: &deck::Model,
+) -> Result<DeckCombos, AppError> {
+    let input = load_analysis(state, deck.id).await?;
+    analyse_combos(state, &deck.game, deck.format.as_deref(), &input).await
 }
 
 /// Public deck pricing breakdown
@@ -389,12 +446,18 @@ pub async fn public_deck_pricing(
     Path((handle, deck_id)): Path<(String, i32)>,
 ) -> Result<Json<DeckPricing>, AppError> {
     let (_, deck) = load_public_deck(&state, &handle, deck_id).await?;
-    let (input, models) = load_analysis_with_cards(&state, deck.id).await?;
+    Ok(Json(public_deck_pricing_for(&state, &deck).await?))
+}
+
+/// The core behind [`public_deck_pricing`], for a deck [`load_public_deck`] already resolved.
+pub(crate) async fn public_deck_pricing_for(
+    state: &AppState,
+    deck: &deck::Model,
+) -> Result<DeckPricing, AppError> {
+    let (input, models) = load_analysis_with_cards(state, deck.id).await?;
     // The deck row's own game, as the token mirror reads it — this surface addresses a deck
     // by handle and id alone.
-    Ok(Json(
-        analyse_pricing(&state, &deck.game, &input, &models).await?,
-    ))
+    analyse_pricing(state, &deck.game, &input, &models).await
 }
 
 /// Goldfish a public deck
@@ -424,14 +487,13 @@ pub async fn public_deck_goldfish(
     Query(params): Query<GoldfishParams>,
 ) -> Result<Response, AppError> {
     let (_, deck) = load_public_deck(&state, &handle, deck_id).await?;
-    let (input, models) = load_analysis_with_cards(&state, deck.id).await?;
     // This route sits in the CDN-cacheable `public_holdings` group, which is right for every
     // *seeded* request: the hand is a pure function of the URL, so caching it caches the
     // answer. Without `?seed=` the server mints a random one, and the first response would
     // then be pinned as "the" hand for every visitor for the CDN's whole TTL. The cache
     // layer defers to a header set here, so opt that one case out.
     let volatile = params.seed.is_none();
-    let hand = analyse_goldfish(&input, &models, &params)?;
+    let hand = public_deck_goldfish_for(&state, &deck, &params).await?;
     let mut response = Json(hand).into_response();
     if volatile {
         response
@@ -439,4 +501,17 @@ pub async fn public_deck_goldfish(
             .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
     Ok(response)
+}
+
+/// The core behind [`public_deck_goldfish`], for a deck [`load_public_deck`] already
+/// resolved: a hand dealt for `params` (a `None` seed draws a fresh random one, echoed back
+/// in the hand). `422` for an out-of-range parameter, an oversized library or a bottomed card
+/// not in the hand.
+pub(crate) async fn public_deck_goldfish_for(
+    state: &AppState,
+    deck: &deck::Model,
+    params: &GoldfishParams,
+) -> Result<GoldfishHand, AppError> {
+    let (input, models) = load_analysis_with_cards(state, deck.id).await?;
+    analyse_goldfish(&input, &models, params)
 }

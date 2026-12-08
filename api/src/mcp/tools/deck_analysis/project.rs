@@ -5,10 +5,10 @@
 //! presentation-only fields (chart colours and labels, the bracket ladder, section ids, the
 //! roles' per-printing filter map) and full card payloads, which become [`CardLine`]s.
 //!
-//! This file holds the reads about the deck's shape (stats, mana, roles, bracket) and the
-//! shared caps; [`super::cards`] the ones that list cards (tokens, combos, pricing,
-//! goldfish), and [`super::suggestions`] the suggestions, which arrive as the analytics
-//! cache's JSON body.
+//! This file holds the reads about the deck's shape (stats, mana, roles, bracket, and
+//! legality in `get_deck`'s own compact shape) and the shared caps; [`super::cards`] the
+//! ones that list cards (tokens, combos, pricing, goldfish), and [`super::suggestions`] the
+//! suggestions, which arrive as the analytics cache's JSON body.
 //!
 //! [`CardLine`]: crate::mcp::dto::CardLine
 
@@ -16,9 +16,10 @@ use serde::Serialize;
 
 use crate::handlers::decks::{
     DeckAnalytics, DeckBracketCard, DeckBracketCategory, DeckBracketEstimate, DeckBracketSignal,
-    DeckComposition, DeckManaBase, DeckManaColor, DeckManaDemandCard, DeckManaSource,
+    DeckComposition, DeckLegality, DeckManaBase, DeckManaColor, DeckManaDemandCard, DeckManaSource,
     DeckManaStatus, DeckRole, DeckRoleCard, DeckRoleGroup, DeckRoles, DeckStatItem,
 };
+use crate::mcp::tools::decks::{LegalityIssue, LegalitySummary};
 
 /// Most names listed per composition's copies-by-name list (`distinct_names` is exact).
 pub const MAX_LISTED_NAMES: usize = 20;
@@ -382,6 +383,31 @@ pub fn bracket(estimate: DeckBracketEstimate) -> BracketOut {
             .map(bracket_category)
             .collect(),
         exhibition_possible: estimate.exhibition_possible,
+    }
+}
+
+// ---------- legality ----------
+
+/// The `/legality` verdict in the shape `get_deck` embeds ([`LegalitySummary`]), so the two
+/// tools read the same: the format, `legal`, the offending cards (by name, with copies), the
+/// deck-wide breaches and `unknown_count`. The per-printing `card_statuses` map (a filter
+/// aid for the deck page) is dropped. Uncapped, as in `get_deck`: one issue per distinct
+/// offending name and a handful of deck-wide breaches.
+pub fn legality(verdict: DeckLegality) -> LegalitySummary {
+    LegalitySummary {
+        format: verdict.format_label,
+        legal: verdict.legal,
+        issues: verdict
+            .issues
+            .into_iter()
+            .map(|issue| LegalityIssue {
+                name: issue.name,
+                status: issue.status,
+                quantity: issue.quantity,
+            })
+            .collect(),
+        violations: verdict.violations,
+        unknown_count: verdict.unknown_count,
     }
 }
 

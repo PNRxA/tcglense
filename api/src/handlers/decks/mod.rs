@@ -161,9 +161,9 @@ pub(crate) use {
     },
     // The owner's-deck analysis reads (`load_deck` + load + analyse) it runs.
     analysis::{
-        owned_deck_bracket, owned_deck_combos, owned_deck_goldfish, owned_deck_mana,
-        owned_deck_pricing, owned_deck_roles, owned_deck_stats, owned_deck_suggestions_body,
-        owned_deck_tokens,
+        owned_deck_bracket, owned_deck_combos, owned_deck_goldfish, owned_deck_legality,
+        owned_deck_mana, owned_deck_pricing, owned_deck_roles, owned_deck_stats,
+        owned_deck_suggestions_body, owned_deck_tokens,
     },
     // A deck's cards (deltas, moves, printing swaps), its folder, its sections, the deck
     // itself and its cards into the collection.
