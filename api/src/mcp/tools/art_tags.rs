@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::handlers::catalog::{ArtTagEntry, search_art_tags};
 
+use super::super::dto::truncate_chars;
+
 use super::{ToolContext, ToolFailure, app_error_message, input_schema, read_only, resolve_game};
 
 pub const NAME: &str = "search_art_tags";
@@ -167,16 +169,9 @@ pub async fn run(
 }
 
 /// Cut `description` to at most [`MAX_DESCRIPTION_CHARS`] characters, ending in an
-/// ellipsis when it was cut (on a char boundary, never mid-codepoint).
+/// ellipsis when it was cut (the shared [`truncate_chars`] rule).
 fn truncate_description(description: &str) -> String {
-    if description.chars().count() <= MAX_DESCRIPTION_CHARS {
-        return description.to_string();
-    }
-    let kept: String = description
-        .chars()
-        .take(MAX_DESCRIPTION_CHARS - 1)
-        .collect();
-    format!("{}…", kept.trim_end())
+    truncate_chars(description, MAX_DESCRIPTION_CHARS)
 }
 
 #[cfg(test)]

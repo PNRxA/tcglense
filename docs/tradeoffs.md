@@ -202,12 +202,15 @@ for two protected resources: the MCP endpoint and the REST API.
 ## MCP server
 
 `MCP_ENABLED` turns on `/api/mcp`, a remote Model Context Protocol endpoint, so a user can
-tell an assistant "add these cards to my collection" and have it search, confirm with them,
-and write.
+tell an assistant "add these cards to my collection" — or "start a deck from this precon and
+swap in these cards" — and have it search, confirm with them, and write.
 
 - **In-process in the API binary, not a separate service.** Every tool is a thin wrapper
   over a core the REST handlers already use (the search card leg, the all-cards listing's
-  query builder, `/prints`, the art-tag lookup, the batch counts, the atomic `adjust`). A separate MCP service would either call the REST API over
+  query builder, `/prints`, the art-tag lookup, the batch counts, the atomic `adjust`, and the
+  precon, sealed-product and deck handlers' bodies split out as `pub(crate)` cores — a pure
+  move, so REST and the tool cannot drift; only `adjust_deck_cards` and `precons_shipped_in`
+  are new cores with no REST route over them yet). A separate MCP service would either call the REST API over
   HTTP (a second hop, a second auth translation, and a service that drifts from the API) or
   duplicate the query logic. In-process, a tool gets the exact REST semantics for free, the
   endpoint shares the API's auth seams, rate limiters, DB pool and deploy, and self-hosters
@@ -249,9 +252,10 @@ and write.
 - **Batch tools.** A user dictates a pile ("a Sol Ring, two Arcane Signets, the foil
   Commander's Sphere…"); one `search_cards` call with every name and one `add_cards` call
   with every item is two round-trips instead of dozens, which is what makes the flow usable
-  (and cheap) for an assistant. The caps (20 queries, 50 items, 100 copies per item) bound
-  each call's work.
-- **Deltas, not absolute counts.** The write tools go through the `adjust` core: an
+  (and cheap) for an assistant. The caps (20 queries, 50 items, 100 copies per item; 100
+  items for the deck card tools) bound each call's work.
+- **Deltas, not absolute counts.** The holdings write tools go through the `adjust` core
+  (the deck card tools through `adjust_deck_cards`, below): an
   assistant that means "add two" cannot accidentally overwrite a count it never read, two
   concurrent calls cannot lose an update, and removal saturates at zero so "remove one" is a
   safe undo. The tool returns the resulting counts for the assistant to report.
@@ -320,6 +324,88 @@ and write.
     `first_released_at` on the drop DTO with `#[serde(skip)]`: the JSON, the OpenAPI schema
     and the ts-rs type are unchanged (verified identical), and no second query or core is
     needed.
+- **Deck card edits are deltas too, through a new core with no REST twin yet.** The deck
+  page's REST write is an absolute `PUT …/cards/{id}` (the add-cards box knows the row's
+  current counts because it renders them); an assistant usually has not read the row, so an
+  absolute set would let "add two" overwrite a count it never saw and let two calls lose an
+  update — the reason the holdings tools are deltas. `decks::adjust_deck_cards` applies a
+  whole batch in one transaction, `touch_deck` first (the same per-deck serialisation the PUT
+  and the move use), so a 100-item edit's **card writes** are all-or-nothing on a cap breach
+  and two items on one row compose. No REST route exposes it yet because the SPA has no caller
+  that wants deltas; adding one later is a thin handler over the same core.
+- **A deck tool call is not one transaction, on purpose.** What rides the card transaction
+  is the card deltas; the steps before it reuse REST cores that each commit on their own — a
+  missing section through `create_section_in`, a new deck through `create_deck_for` /
+  `copy_precon_into_decks` (whose `insert_deck_with_cards` seam owns its own transaction).
+  Threading one transaction through all of them would fork those cores for the tool, which
+  is exactly the drift the shared-core rule exists to prevent. So every check that needs no
+  DB runs first, and a later failure leaves the created sections (or the new deck) in place
+  and reports the error — an empty section or a deck without its extra `cards` is visible
+  and harmless — and `create_deck`'s error names the deck and its `deck_id` and says to use
+  `add_deck_cards`, because the assistant's natural retry (`create_deck` again) would make a
+  duplicate. A move is the REST move core per item, so each item is its own transaction
+  and one item's "card not in that section" is that item's error. Before any write, a move
+  call dry-runs its items in order over in-memory copies of the deck's sections and
+  holders, so a printing moved twice in one call is found where the first item put it and a
+  target section is created only for an item that can move; that costs one holder read for
+  every resolved card rather than a transaction around the call, and leaves only a
+  concurrent edit (or a failure inside the core) able to strand a new empty section.
+- **Sections by name, created on demand.** Section ids mean nothing to a user, and a user
+  says "put it in the sideboard" or "a Ramp section"; names are unique per deck, so the name
+  is the address (exact, then case-insensitive). Adding to or moving into a section the deck
+  lacks creates it — through the REST create's core, maybeboard flag seeded by the same name
+  rule import uses — instead of failing and making the assistant learn a second "create
+  section" tool for the common case; the created names are reported so the user sees them.
+  Removing never creates (there is nothing to remove from), and a printing held in several
+  sections is a per-item question back to the user rather than a guess. The command zone is
+  simply the section named `Commander`, because that is what the legality and colour readers
+  key on (in a format with a command zone) — the descriptions say so rather than inventing a
+  "commander" input. For the same reason a precon's tile field is `face_card`, not
+  `commander`: the browse tile's face card is the first card upstream lists when the deck has
+  no command zone (a Jumpstart theme), and only `get_precon`'s `board: "commander"` rows say
+  what the command zone holds.
+- **Deck descriptions are whole except in the list; the list is narrowed by name.**
+  `update_deck` replaces a description whole, so every tool an assistant would edit from
+  (`get_deck`, and the create/update echoes) returns the stored text whole (≤ 4000
+  characters) — a cut read followed by a whole write would silently drop the rest. Only
+  `list_decks` cuts it to 200 characters, since it is up to 100 decks of summary. The list
+  stays capped at 100 with no offset; a `query` (the precon/product every-word name rule,
+  applied in `user_decks`' query before any header is built) is how an assistant reaches an
+  older deck, which is how a user names one anyway. `update_deck` is annotated destructive
+  because it can overwrite or clear those fields.
+- **`get_deck` folds legality in; the other analysis reads stay off.** The question an
+  assistant gets after an edit is "is it legal now?", so `get_deck` carries the `/legality`
+  verdict (`null` without a tracked format) through the same `analyse_legality` core. The
+  stats, bracket, mana base, tokens, roles, goldfish, pricing, combos and suggestions reads
+  are deliberately not tools: each is a large payload built for a panel, and nine more tools
+  would crowd every assistant's tool list for questions users rarely ask over chat. They can
+  be added one at a time through the same `analyse_*` cores if transcripts show demand.
+- **A compact `CardLine` without links.** A decklist is up to 500 rows and a sealed page 100;
+  `CardSummary`'s two absolute URLs (image + page) per row roughly double the tokens for links
+  the assistant rarely shows. `CardLine` keeps what a decklist reads (name, set, number, type,
+  cost, prices) and the descriptions point at `search_cards` / `list_printings` for a card's
+  links when the user wants to check a printing.
+- **Deck writes ride the General bucket.** MCP deck writes are ordinary deck edits, not
+  imports, so they share the per-user General bucket like every other MCP call rather than a
+  class of their own; the caps (100 items, 100 copies) bound each call's work.
+- **Existing MCP grants gain the deck powers without re-consent.** Scopes stay `read` /
+  `write`, and a grant names a scope, not a tool list, so an assistant connected before the
+  deck tools shipped can read and (with `write`) create, edit and delete decks without the
+  user seeing the new consent wording — that text (`lib/oauthConsent.ts`) changes for new
+  grants only. Accepted deliberately: the powers are the same kind the grant already had
+  (the user's own library, every change behind the assistant's explicit-confirmation
+  instructions), per-tool scopes would fragment the consent page and the read/write model
+  every client understands, and a user can revoke a grant from the profile at any time.
+  If a future tool reaches beyond the user's own library (publishing, account settings),
+  that is the point to add a scope and force re-consent.
+- **Deliberately not exposed.** Deck folders; visibility / publishing (a deck made public is
+  readable by anyone — not a step to take from a chat); swapping a row's printing; renaming,
+  deleting or reordering sections; sealed-product holdings; adding a deck or precon to the
+  collection (on REST it is the `Import` rate class doing an importer's merge, additive and
+  not idempotent — too easy to double from a chat); duplicating, diffing or exporting a
+  deck; and the analysis reads above. Each can be
+  a later tool over its existing core; leaving them out keeps the tool list and the consent
+  wording to what users actually ask an assistant for.
 - **No CORS, so no browser-based clients.** Beyond the app-wide Vite dev-origin allowance
   (`router::cors_layer` admits only `http://localhost:5173`, on every route), nothing sends
   `Access-Control-Allow-Origin`, so a page on any real origin can't call the MCP or OAuth

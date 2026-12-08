@@ -360,8 +360,10 @@ be edge-cached), alongside `/api/collection/*` and `/api/wishlist/*`.
 ### Connecting an assistant (MCP)
 
 With `MCP_ENABLED=true` (see the entry below) the instance serves a remote MCP endpoint at
-**`{PUBLIC_SITE_URL}/api/mcp`**: an assistant can search the catalog and, after the user
-confirms, add or remove cards in their collection or wish list (tools and wire shapes:
+**`{PUBLIC_SITE_URL}/api/mcp`**: an assistant can search the catalog (cards, preconstructed
+decks, sealed products), read the user's holdings and decks and, after the user confirms,
+add or remove cards in their collection or wish list or create, edit and delete their decks
+(tools and wire shapes:
 `docs/api-contracts.md` § *MCP server*).
 
 - **claude.ai / ChatGPT custom connectors:** add a custom connector with the URL

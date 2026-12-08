@@ -23,7 +23,8 @@ use super::dto::Links;
 use super::tools::{
     ToolContext, ToolFailure,
     adjust::{self, Direction},
-    art_tags, holdings, keywords, printings, releases, search,
+    art_tags, deck_cards, deck_move, deck_write, decks, holdings, keywords, precons, printings,
+    products, releases, search,
 };
 
 /// Shown to the assistant at connect (`initialize` / `server/discover`).
@@ -39,20 +40,27 @@ recently (sets, precon decks, Secret Lair drops), call list_releases with a date
 dates are the catalog's own, and a drop's sale time is only the usual one. Always show the \
 user the exact cards you intend to change — name, set, collector number, quantity, foil or \
 not, and the image link — and get their explicit confirmation before every add_cards or \
-remove_cards call. Quantities are deltas, never absolute \
-counts; foil goes in `foil: true`; after a change, report the resulting counts the tool \
-returned.";
+remove_cards call. Quantities are deltas, never absolute counts; foil goes in `foil: true`; after a change, report the resulting counts the tool \
+returned. To work on decks use list_decks and get_deck: a deck is addressed by its deck_id, its \
+sections by name, and the deck's commander sits in the section named Commander. \
+search_precons and get_precon read published preconstructed decklists (create_deck with \
+from_precon starts a deck from one); search_products and get_product read sealed products, and \
+only a product's `contains` cards are guaranteed contents. Before every call that changes \
+anything (add_cards, remove_cards, create_deck, update_deck, delete_deck, add_deck_cards, \
+remove_deck_cards, move_deck_cards) show the user exactly what will change — for deck cards: \
+name, set, collector number, quantity, foil or not, section, and which deck — and get their \
+explicit confirmation; deleting a deck cannot be undone.";
 
 /// The message a read-only credential gets from a write tool (nothing is written).
 fn read_only_message(via: CredentialKind) -> &'static str {
     match via {
         CredentialKind::OAuth => {
-            "This connection is read-only, so nothing was changed. To add or remove cards, \
-             reconnect TCGLense and allow changes (the write permission)."
+            "This connection is read-only, so nothing was changed. To make changes, reconnect \
+             TCGLense and allow changes (the write permission)."
         }
         CredentialKind::ApiKey => {
-            "This API key is read-only, so nothing was changed. To add or remove cards, \
-             connect with a read_write API key."
+            "This API key is read-only, so nothing was changed. To make changes, connect \
+             with a read_write API key."
         }
     }
 }
@@ -87,12 +95,34 @@ pub fn tool_list() -> Vec<Tool> {
         holdings::tool(),
         adjust::add_tool(),
         adjust::remove_tool(),
+        precons::search_tool(),
+        precons::get_tool(),
+        products::search_tool(),
+        products::get_tool(),
+        decks::list_tool(),
+        decks::get_tool(),
+        deck_write::create_tool(),
+        deck_write::update_tool(),
+        deck_write::delete_tool(),
+        deck_cards::add_tool(),
+        deck_cards::remove_tool(),
+        deck_move::tool(),
     ]
 }
 
 /// Whether a tool writes — the one list the dispatch's scope check reads.
 fn is_write_tool(name: &str) -> bool {
-    matches!(name, adjust::ADD_NAME | adjust::REMOVE_NAME)
+    matches!(
+        name,
+        adjust::ADD_NAME
+            | adjust::REMOVE_NAME
+            | deck_write::CREATE_NAME
+            | deck_write::UPDATE_NAME
+            | deck_write::DELETE_NAME
+            | deck_cards::ADD_NAME
+            | deck_cards::REMOVE_NAME
+            | deck_move::NAME
+    )
 }
 
 /// A successful result: `structuredContent` plus the same JSON as a text block.
@@ -158,6 +188,22 @@ impl TcgLenseMcp {
             adjust::REMOVE_NAME => {
                 finish(adjust::run(&ctx, parse(arguments)?, Direction::Remove).await)
             }
+            precons::SEARCH_NAME => finish(precons::search(&ctx, parse(arguments)?).await),
+            precons::GET_NAME => finish(precons::get(&ctx, parse(arguments)?).await),
+            products::SEARCH_NAME => finish(products::search(&ctx, parse(arguments)?).await),
+            products::GET_NAME => finish(products::get(&ctx, parse(arguments)?).await),
+            decks::LIST_NAME => finish(decks::list(&ctx, parse(arguments)?).await),
+            decks::GET_NAME => finish(decks::get(&ctx, parse(arguments)?).await),
+            deck_write::CREATE_NAME => finish(deck_write::create(&ctx, parse(arguments)?).await),
+            deck_write::UPDATE_NAME => finish(deck_write::update(&ctx, parse(arguments)?).await),
+            deck_write::DELETE_NAME => finish(deck_write::delete(&ctx, parse(arguments)?).await),
+            deck_cards::ADD_NAME => {
+                finish(deck_cards::run(&ctx, parse(arguments)?, deck_cards::Direction::Add).await)
+            }
+            deck_cards::REMOVE_NAME => finish(
+                deck_cards::run(&ctx, parse(arguments)?, deck_cards::Direction::Remove).await,
+            ),
+            deck_move::NAME => finish(deck_move::run(&ctx, parse(arguments)?).await),
             _ => Err(ErrorData::invalid_params(
                 format!("unknown tool: {name}"),
                 None,
@@ -223,7 +269,19 @@ mod tests {
                 "list_releases",
                 "get_holdings",
                 "add_cards",
-                "remove_cards"
+                "remove_cards",
+                "search_precons",
+                "get_precon",
+                "search_products",
+                "get_product",
+                "list_decks",
+                "get_deck",
+                "create_deck",
+                "update_deck",
+                "delete_deck",
+                "add_deck_cards",
+                "remove_deck_cards",
+                "move_deck_cards",
             ]
         );
         for tool in tool_list() {
@@ -235,13 +293,50 @@ mod tests {
                 tool.name
             );
             assert_eq!(annotations.open_world_hint, Some(false));
+            if is_write_tool(&tool.name) {
+                assert_eq!(annotations.idempotent_hint, Some(false), "{}", tool.name);
+                assert_eq!(
+                    annotations.destructive_hint,
+                    Some(matches!(
+                        tool.name.as_ref(),
+                        "remove_cards" | "remove_deck_cards" | "delete_deck" | "update_deck"
+                    )),
+                    "{}",
+                    tool.name
+                );
+            }
         }
+        assert_eq!(
+            tool_list()
+                .iter()
+                .filter(|t| is_write_tool(&t.name))
+                .count(),
+            8
+        );
     }
 
     #[test]
     fn instructions_and_write_tools_require_confirmation() {
+        use crate::mcp::tools;
+
         assert!(INSTRUCTIONS.contains("explicit confirmation"));
-        for tool in [adjust::add_tool(), adjust::remove_tool()] {
+        assert!(
+            INSTRUCTIONS
+                .contains("name, set, collector number, quantity, foil or not, and the image link")
+        );
+        for name in [
+            "add_cards",
+            "remove_cards",
+            "create_deck",
+            "update_deck",
+            "delete_deck",
+            "add_deck_cards",
+            "remove_deck_cards",
+            "move_deck_cards",
+        ] {
+            assert!(INSTRUCTIONS.contains(name), "{name}");
+        }
+        for tool in tool_list().into_iter().filter(|t| is_write_tool(&t.name)) {
             assert!(
                 tool.description
                     .as_deref()
@@ -250,5 +345,37 @@ mod tests {
                 tool.name
             );
         }
+        // The deck write tools carry the deck wording itself, not just "explicit
+        // confirmation": the fields the user is shown, the section and the deck included.
+        assert!(tools::DECK_CONFIRMATION.contains("section, and which deck"));
+        assert!(tools::DECK_CONFIRMATION.contains("explicit confirmation"));
+        assert!(INSTRUCTIONS.contains("section, and which deck"));
+        assert!(INSTRUCTIONS.contains("cannot be undone"));
+        for name in [
+            "create_deck",
+            "update_deck",
+            "delete_deck",
+            "add_deck_cards",
+            "remove_deck_cards",
+            "move_deck_cards",
+        ] {
+            let tool = tool_list()
+                .into_iter()
+                .find(|t| t.name == name)
+                .unwrap_or_else(|| panic!("{name} is listed"));
+            assert!(
+                tool.description
+                    .as_deref()
+                    .is_some_and(|d| d.contains(tools::DECK_CONFIRMATION)),
+                "{name}"
+            );
+        }
+        let delete = deck_write::delete_tool();
+        assert!(
+            delete
+                .description
+                .as_deref()
+                .is_some_and(|d| d.contains("cannot be undone"))
+        );
     }
 }

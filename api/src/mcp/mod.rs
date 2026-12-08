@@ -1,7 +1,9 @@
 //! The remote MCP server (`/api/mcp`, `MCP_ENABLED`): a stateless Streamable-HTTP
 //! [Model Context Protocol](https://modelcontextprotocol.io) endpoint that lets an assistant
-//! (claude.ai, ChatGPT, Claude Code, …) search the card catalog and — with the user's
-//! confirmation — add or remove cards in the signed-in user's collection or wish list.
+//! (claude.ai, ChatGPT, Claude Code, …) search the card catalog, its preconstructed decks and
+//! its sealed products, read the signed-in user's collection, wish list and decks, and — with
+//! the user's confirmation — add or remove cards in the collection or wish list and create,
+//! edit and delete decks and the cards in them.
 //!
 //! The protocol is the official `rmcp` SDK's ([`rmcp::transport::streamable_http_server`]);
 //! this module only supplies what is TCGLense's:
@@ -45,8 +47,9 @@ use server::TcgLenseMcp;
 /// The path the endpoint is mounted at (the MCP resource is `{PUBLIC_SITE_URL}` + this).
 pub const MCP_PATH: &str = "/api/mcp";
 
-/// Cap on one JSON-RPC POST body. The largest legitimate call (`add_cards` with 50 items,
-/// or 20 search queries of 200 characters) is a few KiB.
+/// Cap on one JSON-RPC POST body. The largest legitimate call (`add_deck_cards` or
+/// `create_deck` with 100 items, a 4000-character deck description, or 20 search queries of
+/// 200 characters) is a few tens of KiB at most.
 pub const MAX_REQUEST_BODY_BYTES: usize = 256 * 1024;
 
 /// Loopback host names always accepted in `Host` (local development, and tooling such as

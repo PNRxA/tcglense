@@ -87,11 +87,16 @@ export type OAuthAccessDescriptions = {
  * informed consent, so it must cover everything the grant can do** (docs/invariants.md §
  * OAuth authorization server):
  *
- * - `mcp`: the MCP server's eight tools — `search_cards` / `list_printings` /
+ * - `mcp`: the MCP server's twenty tools. Read: `search_cards` / `list_printings` /
  *   `search_art_tags` / `search_keywords` / `list_releases` (the public catalog, incl. art
- *   tags, the keyword glossary and the release calendar),
- *   `get_holdings` (counts in the collection and wish list) and `add_cards` /
- *   `remove_cards` (card counts in the collection or wish list). Nothing else.
+ *   tags, the keyword glossary and the release calendar), `search_precons` / `get_precon`
+ *   (preconstructed decklists), `search_products` / `get_product` (sealed products),
+ *   `get_holdings` (counts in the collection and wish list) and `list_decks` / `get_deck`
+ *   (the user's decks, with legality). Write: `add_cards` / `remove_cards` (card counts in
+ *   the collection or wish list) and `create_deck` (incl. from a precon) / `update_deck` /
+ *   `delete_deck` / `add_deck_cards` / `remove_deck_cards` / `move_deck_cards` (the user's
+ *   decks and their cards). Nothing else — no folders, publishing, sealed-product holdings
+ *   or imports.
  * - `api`: an API-audience token has API-key semantics wholesale — every `AuthUser` route
  *   (read) and, with write, every `WritableUser` route in `api/src/router.rs`. The lists
  *   below group those routes: account (`/api/auth/me` returns the email; username,
@@ -104,10 +109,17 @@ export type OAuthAccessDescriptions = {
 export const OAUTH_ACCESS_DESCRIPTIONS = {
   mcp: {
     read: {
-      lead: 'View your collection and wish list, and search the card catalog.',
+      lead:
+        'View your collection, wish list and decks, and search the card catalog, ' +
+        'preconstructed decks and sealed products.',
       items: [],
     },
-    write: { lead: 'Add and remove cards in your collection and wish list.', items: [] },
+    write: {
+      lead:
+        'Add and remove cards in your collection and wish list, and create, edit and ' +
+        'delete your decks.',
+      items: [],
+    },
   },
   api: {
     read: {

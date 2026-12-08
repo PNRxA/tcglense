@@ -119,8 +119,14 @@ describe('OAuthAuthorizeView', () => {
     expect(wrapper.find('[data-test="resource-kind"]').text()).toBe(
       'It will connect as an AI assistant (MCP).',
     )
-    expect(text).toContain('View your collection and wish list, and search the card catalog.')
-    expect(text).toContain('Add and remove cards in your collection and wish list.')
+    expect(text).toContain(
+      'View your collection, wish list and decks, and search the card catalog, ' +
+        'preconstructed decks and sealed products.',
+    )
+    expect(text).toContain(
+      'Add and remove cards in your collection and wish list, and create, edit and ' +
+        'delete your decks.',
+    )
     // An assistant's levels are one line each — no lists.
     expect(wrapper.findAll('li')).toHaveLength(0)
     expect(text).toContain('Allow changes')
