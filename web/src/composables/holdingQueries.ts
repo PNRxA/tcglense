@@ -397,8 +397,8 @@ export function makeHoldingQueries(cfg: HoldingQueriesConfig) {
       // The user's bulk-threshold preference decides the cutoff the server splits the bulk
       // value at. It's in the query key (as a computed ref) so changing it (in Settings or the
       // landing's in-place cog) refetches the summary — keeping the previous figures up
-      // meanwhile (`keepAcrossBulkThresholdChange`); the store default matches the server's, so a signed-out /
-      // never-changed user gets the standard $1 split.
+      // meanwhile (`keepAcrossBulkThresholdChange`); the store default matches the server's,
+      // so a signed-out / never-changed user gets the standard $1 split.
       const bulkThreshold = useBulkThresholdStore()
       const bulkMaxCents = computed(() => bulkThreshold.cents)
       const options = {

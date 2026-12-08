@@ -75,7 +75,7 @@ describe('collection summary across a bulk-threshold change', () => {
     setActivePinia(createPinia())
     localStorage.clear()
     const pending: Array<(value: CollectionSummary) => void> = []
-    const getSummary = vi.fn(
+    const getSummary = vi.fn<(...args: unknown[]) => Promise<CollectionSummary>>(
       () => new Promise<CollectionSummary>((resolve) => pending.push(resolve)),
     )
     const summary = (bulk: string) =>
