@@ -44,6 +44,21 @@ and add the one-line summary to `AGENTS.md`.
 - Rate limiting **fails open** (Redis outage, unresolvable IP); CAPTCHA fails
   **closed**. `TRUST_PROXY_HEADERS=true` only behind a proxy that overwrites
   `X-Forwarded-For` (else clients spoof their IP).
+- **A stricter per-user class charged in-process goes through the limiter's own check.**
+  The per-user class is picked from the request path (`UserRoute::from_path`), so work done
+  behind a General-class path — the one `/api/mcp` route — that a REST route would do under
+  `Analytics` or `Import` charges that class itself through
+  `ratelimit::charge_user_class(state, StricterClass::{Analytics, Import}, user_id)`. It and
+  the `user_rate_limit` middleware share one private `charge` (`ratelimit/per_user.rs`), so
+  the same `RATE_LIMIT_ENABLED` switch, the same `rl:user:<class>:<uid>` buckets and quotas
+  (Analytics 30/min, Import 10/min) and the same Redis fail-open apply, and the in-process
+  caller and the REST routes drain **one** budget both ways. `StricterClass` has no General
+  variant: the middleware has already charged General for the request, so the seam can never
+  charge it twice. The charge comes after the argument-shape checks (which read nothing) and
+  **before** any DB read or write; an `Err(retry_after)` means refuse the work — nothing
+  computed or written. Couplings: a new MCP tool (or other in-process caller) that does the
+  work of an `Analytics` / `Import` REST route must charge that class; a new stricter class
+  that such a caller needs is a new `StricterClass` variant, never a General charge.
 
 ## OAuth authorization server
 
@@ -84,11 +99,14 @@ handlers `api/src/handlers/oauth/`, wire shapes in
 - **The consent wording covers everything the grant can do.** The consent page's text for
   each resource kind (`web/src/lib/oauthConsent.ts` `OAUTH_ACCESS_DESCRIPTIONS`) is the
   user's informed consent, so it must describe every power the token gets: for `mcp`, what
-  the twenty-seven MCP tools can read and write (read — the collection, wish list and decks,
-  the card catalog (its keyword glossary and release calendar included), precons and sealed
-  products, and the life counter's tracked games and per-deck win/loss records; write —
-  collection / wish-list card counts, creating, editing and deleting decks and their cards,
-  and starting, updating and finishing life-counter games); for `api`, **every `AuthUser` route** (read — the
+  the forty-three MCP tools can read and write (read — the collection and wish list, cards and
+  sealed products both, the user's decks, deck folders and deck analysis, the card catalog (its
+  keyword glossary and release calendar included), precons and sealed products, and the life
+  counter's tracked games and per-deck win/loss records; write — collection / wish-list card
+  and sealed-product counts, adding every card of one of the user's decks or a precon to the
+  collection, creating, editing and deleting decks, their cards, sections and printings,
+  creating, renaming and deleting deck folders and moving decks between them, and starting,
+  updating and finishing life-counter games); for `api`, **every `AuthUser` route** (read — the
   account details including the email address, the collection / wish list / sealed
   products, decks, the life counter, catalog search) and **every `WritableUser` route**
   (write — including importing into or replacing the collection, creating and deleting
@@ -240,37 +258,52 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
 - **Write scope lives in one seam.** `/api/mcp` is a single POST route, so scope cannot be
   the extractor. `mcp/server.rs`'s dispatch refuses every write tool (`is_write_tool`) for a
   read-only credential (a `read` key or `read` grant) **before** its arguments are read,
-  answering `isError: true` with a message that names the fix — nothing is written. The
-  twelve write tools are `add_cards`, `remove_cards`, `create_deck`, `update_deck`,
-  `delete_deck`, `add_deck_cards`, `remove_deck_cards`, `move_deck_cards`, `start_life_game`,
-  `change_life`, `undo_life_change` and `finish_life_game`; a new write tool must be added to
-  `is_write_tool` (a test pins every tool's `readOnlyHint` to that predicate, and
-  `delete_deck` / `remove_cards` / `remove_deck_cards` / `update_deck` / `undo_life_change` as
-  destructive — `update_deck` overwrites or clears a stored name, format or description,
-  `undo_life_change` removes a recorded change).
+  answering `isError: true` with a message that names the fix — nothing is written. Of the
+  forty-three tools, nineteen read and twenty-four write: `add_cards`, `remove_cards`,
+  `add_products`, `remove_products`, `create_deck`, `update_deck`, `delete_deck`,
+  `add_deck_cards`, `remove_deck_cards`, `move_deck_cards`, `change_deck_card_printings`,
+  `create_deck_section`, `update_deck_section`, `delete_deck_section`, `reorder_deck_sections`,
+  `create_deck_folder`, `rename_deck_folder`, `delete_deck_folder`, `move_deck_to_folder`,
+  `add_deck_to_collection`, `start_life_game`, `change_life`, `undo_life_change` and
+  `finish_life_game`; a new write tool must be added to `is_write_tool` (a test pins every
+  tool's `readOnlyHint` to that predicate, the write list and its count, and which writes are
+  destructive: `remove_cards`, `remove_products`, `remove_deck_cards`, `delete_deck`,
+  `update_deck` — it overwrites or clears a stored name, format or description —
+  `change_deck_card_printings`, `update_deck_section`, `delete_deck_section`,
+  `rename_deck_folder`, `delete_deck_folder` and `undo_life_change` — it removes a recorded
+  change). `get_deck_analysis` is a **read** tool even though it spends the Analytics budget.
 - **The user confirms every change — with one owner-approved carve-out.** The server
-  `instructions` and **every** write tool's description but two require explicit
-  confirmation before each write call: `add_cards` / `remove_cards` show the exact cards
-  (name, set, collector number, quantity, foil, image link — `tools::adjust::CONFIRMATION`);
-  the deck write tools show the exact change (cards: name, set, collector number, quantity,
-  foil or not, section, and which deck; no image link required) through the shared
-  `tools::DECK_CONFIRMATION`, and `delete_deck` also shows the deck's name and card count and
-  says it cannot be undone; `start_life_game` shows the seats, decks/commanders, format and
-  starting life (`tools::life::START_CONFIRMATION`), and `finish_life_game` the winner or draw
-  and that a finished game cannot be edited (`tools::life::FINISH_CONFIRMATION`). The
-  carve-out is exactly **`change_life` and `undo_life_change`**: no second confirmation,
-  because the user's own statement of the change ("I'm at 34", "undo that") is the
-  instruction — but their descriptions and the instructions say to call them only for a
-  change the user explicitly stated, never one the assistant inferred or guessed, to ask when
-  the player/counter/amount is ambiguous, and to report the resulting totals
-  (`tools::life::STATED_CHANGE`). A unit test pins the instructions and iterates over every
-  tool `is_write_tool` admits, so a new write tool without the wording fails it — the only
-  tools it skips are the two named in its `STATED_CHANGE_TOOLS`, and it asserts exactly those
-  two were skipped (they carry `STATED_CHANGE` and never claim confirmation); it also pins
-  that every deck write tool's description carries `DECK_CONFIRMATION` verbatim, that
-  `DECK_CONFIRMATION` keeps "section, and which deck" and "explicit confirmation", and that
-  the instructions keep "section, and which deck" and "cannot be undone". Never soften the
-  card, deck or start/finish wording, and never widen the carve-out to another tool.
+  `instructions` and **every** write tool's description but two require explicit confirmation
+  before each write call, and each write tool's description **ends with** its kind's sentence:
+  `add_cards` / `remove_cards` show the exact cards (name, set, collector number, quantity,
+  foil, image link — `tools::CARD_CONFIRMATION`); the deck write tools show the exact change
+  (cards: name, set, collector number, quantity, foil or not, section, and which deck; no image
+  link required) through the shared `tools::DECK_CONFIRMATION` (`change_deck_card_printings`
+  included), and `delete_deck` also shows the deck's name and card count and says it cannot be
+  undone; the folder tools `FOLDER_CONFIRMATION` (which folder or deck, its new name or place),
+  the section tools `SECTION_CONFIRMATION` ("which deck and section", its new name, place or
+  flag), `add_products` / `remove_products` `PRODUCT_CONFIRMATION` (name, set, quantity, foil
+  or not, and "which list"), `add_deck_to_collection` `COLLECTION_ADD_CONFIRMATION` (which deck
+  or precon, how many cards, and that a second call adds them again); `start_life_game` shows
+  the seats, decks/commanders, format and starting life (`tools::life::START_CONFIRMATION`),
+  and `finish_life_game` the winner or draw and that a finished game cannot be edited
+  (`tools::life::FINISH_CONFIRMATION`). The carve-out is exactly **`change_life` and
+  `undo_life_change`**: no second confirmation, because the user's own statement of the change
+  ("I'm at 34", "undo that") is the instruction — but their descriptions (ending with
+  `tools::life::STATED_CHANGE`) and the instructions say to call them only for a change the
+  user explicitly stated, never one the assistant inferred or guessed, to ask when the
+  player/counter/amount is ambiguous, and to report the resulting totals. A unit test reads the
+  write set off `is_write_tool`: the instructions must name every tool, their closing "before
+  every call that changes anything (…)" list must name exactly the write tools outside the
+  carve-out (twenty-two), and every write tool's description must end with the sentence its row
+  of the test's tool → sentence table gives (a new write tool with no row fails it); every
+  sentence but `STATED_CHANGE` contains "explicit confirmation", and the tools whose
+  description lacks it must be exactly the two in `STATED_CHANGE_TOOLS`. It also pins what each
+  sentence shows ("image link", "section, and which deck", "which deck and section", "which
+  list", "its new name or place", "calling it again adds them again") and that the instructions
+  keep "section, and which deck" and "cannot be undone". Never soften the card, deck, sealed,
+  folder, section, add-to-collection or start/finish wording, and never widen the carve-out to
+  another tool.
 - **Tools call the in-process cores, never HTTP and never a copy.** `search_cards` without a
   `filter` = the universal search's card leg (`handlers::catalog::search_cards`), with each hit the query
   matched by name alone (every word in the card's name) swapped for the newest non-★
@@ -311,10 +344,30 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `create_deck` = `create_deck_for` (or, with `from_precon`, `copy_precon_into_decks`),
   `update_deck` = `update_deck_meta`, `delete_deck` = `delete_deck_row`, a missing section =
   `create_section_in`, `add_deck_cards` / `remove_deck_cards` = `adjust_deck_cards`,
-  `move_deck_cards` = `move_deck_card_between`. Each of those but two is the REST handler's
-  own body split out as a `pub(crate)` core (a pure move: same statuses, OpenAPI and ts-rs
-  types), so a rule added to the REST route is in the tool too; the two new cores are
-  `adjust_deck_cards` (the delta twin of the absolute deck-card `PUT`, no REST route yet) and
+  `move_deck_cards` = `move_deck_card_between`. The folder tools: `list_deck_folders` /
+  `create_deck_folder` / `rename_deck_folder` / `delete_deck_folder` = `list_folders_for` /
+  `create_folder_for` / `rename_folder_for` / `delete_folder_for`, `move_deck_to_folder` =
+  `set_deck_folder` (after `load_deck`), `create_deck`'s `folder_id` = `create_deck_for`'s own
+  folder argument. The section tools: `create_deck_section` / `update_deck_section` /
+  `delete_deck_section` / `reorder_deck_sections` = `create_section_in` / `update_section_in`
+  / `delete_section_in` / `reorder_sections_in`; `change_deck_card_printings` =
+  `change_deck_card_printing_in`. `get_deck_analysis` = the analysis reads' `owned_deck_stats`
+  / `_mana` / `_roles` / `_bracket` / `_tokens` / `_combos` / `_pricing` / `_goldfish` and
+  `owned_deck_suggestions_body` (each runs `load_deck` itself). `add_deck_to_collection` =
+  `decks::add_deck_cards_to_collection` (after `load_deck`) or
+  `precons::add_precon_cards_to_collection` — both `add_rows_to_collection`, i.e.
+  `collection_import::merge_holdings`. The sealed-product holdings: `get_product_holdings` =
+  `collection::owned_product_counts` / `wishlist::wanted_product_counts`,
+  `list_product_holdings` = `owned_products_page` / `wanted_products_page` +
+  `owned_product_summary` / `wanted_product_summary` (its `query` rides
+  `ProductHoldingListParams.name`, a `#[serde(skip)]` field REST can never set, applied
+  through `every_word_matches` in the one `product_filter` both repositories' `page` take),
+  `add_products` / `remove_products` = `handlers::shared::adjust_product_holding`. Each of
+  those but three is the REST handler's own body split out as a `pub(crate)` core (a pure
+  move: same statuses, OpenAPI and ts-rs types), so a rule added to the REST route is in the
+  tool too; the three new cores are `adjust_deck_cards` (the delta twin of the absolute
+  deck-card `PUT`, no REST route yet), `adjust_product_holding` (the delta twin of the
+  sealed-product `PUT`, no REST route yet — § Collection and wish list) and
   `precons_shipped_in` (a filter on `precon_decks.game` + `product_id` with no dedicated
   index — the table is a few thousand rows). Validation happens before anything is
   written: an out-of-range call is refused whole; an unknown card id is a per-item error and
@@ -338,9 +391,15 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (the caller's, this game's) before reading anything else; a deck that is not the caller's,
   another game's or unknown is the same `"deck not found"` tool error — never a different
   message, so no tool is an existence oracle.
-- **Sections are addressed by name.** Names are unique per deck; a lookup is exact first,
-  then ASCII-case-insensitive (`tools::deck_sections::find_by_name`, the one rule `get_deck`'s
-  `section` filter reads too), the deck's sections loaded once per call. `add_deck_cards` / `move_deck_cards`
+- **Sections are addressed by name.** Names are unique per deck **exactly** (REST allows
+  "Lands" beside "lands"); a lookup is exact first, then ASCII-case-insensitive only when
+  that finds **one** — several case-insensitive matches and no exact one is the item's or
+  call's "ambiguous" error naming them, never a guess (`tools::deck_sections::find_by_name`,
+  the one rule every by-name tool and `get_deck`'s `section` filter read; an add/move never
+  creates a third variant of an ambiguous name), the deck's sections loaded once per call.
+  `create_deck_section` and `update_deck_section`'s `new_name` refuse a name another of the
+  deck's sections has ignoring case (`DeckSections::check_new_name`), so MCP never makes
+  such a pair. `add_deck_cards` / `move_deck_cards`
   (and `create_deck`'s `cards`) **create** a missing target section through
   `create_section_in` (the REST create's cap, uniqueness and append position), with its
   maybeboard flag seeded by `decks::is_maybeboard_section_name` — the untyped-text rule
@@ -392,7 +451,97 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   alongside `from_precon` is refused whole, nothing written (the copy takes the precon's;
   change them with `update_deck`); a blank one counts as absent, like every optional string
   argument outside `update_deck`. A `cards` list is validated against the caps **before** the deck is
-  created, then applied through exactly the `add_deck_cards` path.
+  created, then applied through exactly the `add_deck_cards` path. A `folder_id` alongside
+  `from_precon` is refused whole too (a precon copy starts in no folder; file it afterwards
+  with `move_deck_to_folder`); without `from_precon` it goes to `create_deck_for`, which
+  proves the folder is the caller's.
+- **The section tools are the REST section cores, by name, and never create a section
+  they were not asked to.** Only `create_deck_section` creates one (`create_section_in` — the
+  REST create's cap, uniqueness and append position; an omitted `is_maybeboard` is seeded by
+  `is_maybeboard_section_name`, as for an add/move-created section; a given one wins over the
+  name — a section's name never makes it a maybeboard, so `update_deck_section`'s rename
+  changes only the command-zone / sideboard meaning, and its description says to set
+  `is_maybeboard` explicitly when renaming to or from a maybeboard name); `update_deck_section`,
+  `delete_deck_section` and `reorder_deck_sections` resolve every name through
+  `deck_sections::find_by_name` and an unknown one is the whole call's `isError`, listing the
+  deck's sections. `update_deck_section` takes at least one of `new_name`, `is_maybeboard`,
+  `position` (0–10000 over MCP, `MAX_SECTION_POSITION`; REST takes any `i32`; only that
+  section moves). `delete_deck_section` re-files the section's cards into the **fallback** —
+  `delete_section_in`'s own rule, the deck's first other section in display order (lowest
+  `position`, ties lowest id), whatever its name or maybeboard flag — merged with rows of the
+  same printing already there; the tool restates that rule only to report `moved_to`
+  (`DeckSections::fallback_for`, read before the delete), never to decide it, and the last
+  section is the core's `409`. `reorder_deck_sections` must name every section of the deck
+  exactly once (`DeckSections::resolve_order` — an unknown, repeated or missing name refuses
+  the call, nothing written) before `reorder_sections_in` numbers them `0..n` in one
+  transaction. Every answer carries the deck's sections as they now stand, each
+  `SectionSummary` with its `position`.
+- **The folder tools are the REST folder cores.** A folder is addressed by `folder_id`
+  (`1..=i32::MAX`, `tools::resolve_folder_id`); one that is not the caller's, another game's
+  or unknown is the core's one `"folder not found"`, and `move_deck_to_folder` runs
+  `load_deck` **first**, so someone else's deck is `"deck not found"` whatever the folder —
+  neither is an existence oracle. Deleting a folder keeps its decks (the FK's
+  `ON DELETE SET NULL` unfiles them; the tool reports `decks_unfiled`); an omitted
+  `folder_id` on `move_deck_to_folder` unfiles the deck. `DeckSummary` carries the deck's
+  `folder_id` (`null` = none).
+- **A printing swap is per item, each its own transaction.** `change_deck_card_printings`
+  sends each item to `change_deck_card_printing_in` (the REST printing-change core:
+  `touch_deck` first, the same-card check — same `oracle_id`, or the same name when neither
+  has one — before any write, regular and foil counts preserved, a row of the new printing
+  already in the section merged into, counts summed). The call is not atomic: one item's
+  failure (an unknown id, a card not in the section, a different card) is that item's
+  `error` and the others still apply. The source section follows the removal rule — a named
+  `section` must exist **and** hold the printing, an omitted one is the single section
+  holding it — resolved against a holder map updated after each successful swap, so a
+  printing swapped in by one item can be swapped again by a later one. It never creates a
+  section.
+- **`get_deck_analysis` keeps every caveat the REST reads carry.** One tool with a `kind`
+  (`stats | mana | roles | bracket | tokens | combos | pricing | suggestions | goldfish`);
+  `card` / `cards_seen` (1–30) belong to `stats` and `seed` (0–4294967295) / `mulligans`
+  (0–6) to `goldfish`, and an input given with another kind refuses the call. The answer is
+  `{ deck_id, kind, <kind>: … }`, a compact projection (`tools/deck_analysis/`) of the REST
+  DTO that drops presentation-only fields and full card payloads (cards become `CardLine`s)
+  but never a caveat: a `null` stays `null` (unknown, never zero or `[]`), the bracket stays
+  a floor (2, 3 or 4) with a static note and is `null` off Commander, combos keep
+  `available: false` ≠ "no combos", mana keeps its `caveats` and `unchecked_count`, pricing's
+  `total_usd` is the deck's value, the goldfish echoes its seed, and every capped list keeps
+  its exact count beside it with `truncated` (`MAX_LISTED_NAMES` 20, `MAX_LISTED_CARDS` 25,
+  `MAX_LISTED_TOKENS` 50 with 10 sources each, `MAX_LISTED_COMBOS` 25 per list with text cut
+  to 400 characters, `MAX_LISTED_PRICE_LINES` 50). `suggestions` reads the very
+  `analytics_cache` memo the REST read stores (`owned_deck_suggestions_body` answers the
+  serialised body) and parses it through a private mirror of the `DeckSuggestions` wire
+  shape, so a change to that DTO's kept fields must keep `tools/deck_analysis/suggestions.rs`
+  in step. Legality stays in `get_deck`.
+- **The stricter rate classes are charged in the tool.** `get_deck_analysis` charges
+  `StricterClass::Analytics` and `add_deck_to_collection` `StricterClass::Import` through the
+  one tool seam `tools/rate.rs` (a `Budget` per kind of work — `ANALYSIS`, `COLLECTION_ADD` —
+  over `ratelimit::charge_user_class`, § Auth, email, API keys and rate limiting) — after the
+  argument-shape checks, before `load_deck` or any other DB work — so a refused call is
+  `isError` in one shape (what is limited, the per-minute budget and that the app shares it,
+  that nothing was computed / added, and the whole seconds to wait — the limiter's floored
+  `Retry-After` plus one, so waiting what it says is always enough; REST's header is unchanged) and computes or writes
+  nothing, and the budget is the REST routes' own, shared both ways. The figure in that
+  refusal and in both descriptions is read off the class's own quota
+  (`StricterClass::per_minute`), so neither restates 30 or 10. Like REST, a charged call that then fails (an unknown deck)
+  has spent its unit. Every other tool rides only the General bucket.
+- **`add_deck_to_collection` is the REST add-to-collection.** Exactly one of `deck_id` (the
+  caller's deck, after `load_deck`; the deck proper plus its sideboard, maybeboards skipped)
+  or `precon` (a slug, every board) — both or neither refuses the call. It goes through
+  `add_rows_to_collection` → `collection_import::merge_holdings` (§ Decks), so it is
+  **additive and not idempotent**: a second call adds every card again, which its
+  description and confirmation sentence say. So every read the answer needs (the deck's
+  `DeckRef`, the precon's name) happens **before** the merge — a read failing after it would
+  report an error for cards already added, and a retry would add them twice.
+- **Sealed-product holdings are counted in sealed copies, never cards.**
+  `get_product_holdings` / `list_product_holdings` / `add_products` / `remove_products`
+  report a product's regular and foil sealed-copy counts; every output carries the static
+  `note` (`tools::product_holdings::NOTE`) saying the counts are sealed copies, never the
+  cards inside, and adding a product never adds its cards (that is `add_cards` with
+  `get_product`'s ids, or `add_deck_to_collection`). The writes are signed deltas through
+  `adjust_product_holding` — saturating at zero, both counts zero deletes the row, one call
+  per item (an unknown `product_id` is that item's error), each item answering its
+  resulting counts (no "changed" flag, as with the card tools — the core's `wrote` is true
+  for an UPDATE that moved no count); no tool sets an absolute count.
 - **`get_product` keeps the sealed wording rule.** § Sealed products applies to the tool as
   to the page: only `contains` is a guarantee; `exclusive` / `booster` are a pull pool and
   `variable` "may be included"; a section's count is named `distinct_cards` (never a count of
@@ -407,7 +556,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `isError: true` and the message (an `AppError::Internal` is logged and reported
   generically); JSON-RPC errors only for an unknown tool or arguments that do not
   deserialise (`-32602` — including an enum argument with an unknown value, such as
-  `get_product`'s `section` or `search_precons`' `sort`, and a non-integer `deck_id`). No `unwrap`/`expect`/`panic!` on these paths.
+  `get_product`'s `section`, `search_precons`' `sort`, `get_deck_analysis`' `kind` or a
+  holdings tool's `list`, and a non-integer `deck_id` / `folder_id`). No `unwrap`/`expect`/`panic!` on these paths.
 - **Caps.** `search_cards` 1–20 queries of 1–200 characters and/or a `filter` of ≤ 200
   characters (at least one of the two), `limit` 1–10; `list_printings` at most 60 printings
   (`truncated`); `search_art_tags` 1–20 queries of 1–100 characters, `limit` 1–25
@@ -431,11 +581,19 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   every length counts characters after trimming, a blank optional string counts as absent
   (except in `update_deck`: an empty `format` / `description` clears the field, a blank
   `name` is refused), and every cap is re-checked in the tool (the schema's bounds are documentation, not
-  enforcement); `list_life_games` `limit` 1–20 (default 10); `get_life_game` (and every life
-  write that answers with a game) the newest 30 history entries (`history_truncated`);
-  `get_deck_records` at most 50 (`truncated`); `start_life_game` at most 12 players;
-  `change_life` 1–20 changes, `delta` −1000…1000, `set_to` within the counter's own range; a
-  256 KiB request body.
+  enforcement); folder names 1–100 (the core's `MAX_FOLDER_NAME`); `reorder_deck_sections`
+  1–200 names (`MAX_REORDER_SECTIONS`, the core's per-deck section cap);
+  `update_deck_section`'s `position` 0–10000; `change_deck_card_printings` 1–100 items with
+  both ids ≤ 200; `get_deck_analysis` `card` ≤ 200, `cards_seen` 1–30 (the stats read's
+  `MAX_CARDS_SEEN`), `seed` 0–4294967295, `mulligans` 0–6 and the list caps above;
+  `get_product_holdings` 1–100 product ids (each ≤ 200); `list_product_holdings` `limit` 1–25
+  (default 10), `page` 1–10000, `query` ≤ 200, `set` ≤ 20; `add_products` / `remove_products`
+  1–50 items, quantity 1–100 per item, product ids ≤ 200 (the card adjust's caps, through its
+  own `check_item_count` / `item_delta`); `add_deck_to_collection`'s `precon` ≤ 200;
+  `list_life_games` `limit` 1–20 (default 10); `get_life_game` (and every life write that
+  answers with a game) the newest 30 history entries (`history_truncated`); `get_deck_records`
+  at most 50 (`truncated`); `start_life_game` at most 12 players; `change_life` 1–20 changes,
+  `delta` −1000…1000, `set_to` within the counter's own range; a 256 KiB request body.
 - **Stateless JSON only.** `with_legacy_session_mode(false)` + `with_json_response(true)`:
   no `Mcp-Session-Id`, one `application/json` body per request (the production origin sits
   behind Cloudflare — no long-lived streams), notifications `202`, GET/DELETE `405`. Both
@@ -462,7 +620,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   would then answer every unmatched path in the app with its 401). The limits: the per-user
   General bucket (300/min, shared with the user's session, keys and REST tokens) and
   `IpRoute::Mcp` (600/min per IP, a deliberately generous unauthenticated-flood backstop —
-  hosted assistants share egress).
+  hosted assistants share egress); `get_deck_analysis` and `add_deck_to_collection` also
+  charge their REST routes' stricter class in the tool (above).
 - **An unmatched path is the router's own 404, whatever is enabled.** `Router::merge` keeps
   the fallback of the router merged **last**, so `build_router` merges an empty
   `unmatched` group (per-IP limited, `no-store`) after every flag-gated group; without it
@@ -529,6 +688,25 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   serialise every transaction; a control test shows the pool catches the forbidden shape),
   and `integration_pg::holdings_adjust_is_atomic_on_pg` in the Postgres CI job. A new side
   effect of the card PUT lands in the core too.
+- **The sealed-product `adjust` is the product twin of the card one, on the same engine.**
+  `handlers::shared::adjust_product_holding` (`shared/product_holdings_adjust.rs`) moves one
+  product's counts by a signed delta on either surface — one core dispatched by
+  `HoldingsSurface`, with no REST route over it yet (its caller is the MCP `add_products` /
+  `remove_products`). It does not re-implement the write: the two product holding entities
+  implement `CardHoldingTable` (their `product_id` is the engine's key column), so
+  `holdings_adjust::apply_delta`'s write-first transaction, saturation at zero, rollback over
+  `MAX_CARD_QUANTITY` and both-zero delete are the card adjust's very statement, and
+  `HoldingDelta::validate` gives both adjusts the same `422`s. The product resolves through
+  the `PUT`'s own `load_product` (unknown = `404`). **Side effects have one seam:**
+  `shared::product_holdings::after_product_write`, which the absolute `PUT`
+  (`set_product_holding`, via `ProductHoldingRepository::SURFACE`) and the adjust (only when
+  it wrote) both call — the Collection surface bumps `analytics_cache`
+  (`bump_surface_holdings(Collection, …)`, since collection value history, value change and
+  movers include sealed products), and a **wish-list product write bumps nothing**, as the
+  wish-list product `PUT` never has: the wish list's only cached analytics read, the
+  breakdown, covers cards only. A new side effect of a product write lands in
+  `after_product_write`; a sealed-product read added to the wish-list breakdown (or any other
+  wish-list analytics) must make its wish-list arm bump.
 
 ## Sealed products and booster odds
 
@@ -919,7 +1097,10 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   board of a precon, and all three entry points share
   `decks::to_collection::add_rows_to_collection` — a fourth source belongs there, and lands in
   the per-user **`Import`** rate-limit class (`ratelimit/per_user.rs`'s `from_path` keys on the
-  `…/collection` tail; its classification test pins both paths), because it does the import's work.
+  `…/collection` tail; its classification test pins both paths), because it does the import's work —
+  the MCP `add_deck_to_collection`, behind the General-class `/api/mcp` path, charges that
+  class itself (`ratelimit::charge_user_class`, § MCP server) and calls the deck and precon
+  routes' cores (`add_deck_cards_to_collection`, `add_precon_cards_to_collection`).
   Deck **import/export** (issue #389) lives in the sibling
   `deck_import/` pipeline: categories/boards become exact sections and a new deck is written
   whole, never through the `collection_items` reconcile engine. It reuses the lower provider

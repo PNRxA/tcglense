@@ -97,6 +97,9 @@ pub struct DeckSummary {
     pub updated_at: DateTimeUtc,
     /// An absolute link to the deck's page on the site.
     pub url: String,
+    /// The folder the deck is filed under (a `folder_id` from list_deck_folders), or `null`
+    /// when it is in none.
+    pub folder_id: Option<i32>,
 }
 
 impl DeckSummary {
@@ -114,6 +117,7 @@ impl DeckSummary {
             value_usd: deck.value_usd,
             is_public: deck.is_public,
             updated_at: deck.updated_at,
+            folder_id: deck.folder_id,
         }
     }
 
@@ -127,9 +131,12 @@ impl DeckSummary {
 }
 
 /// One section of a deck: every section, in order, empty ones included.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct SectionSummary {
     pub name: String,
+    /// The section's sort key: sections are listed by it, lowest first (ties keep their
+    /// creation order).
+    pub position: i32,
     /// The section sits outside the deck (it counts toward nothing).
     pub is_maybeboard: bool,
     /// Copies (regular + foil) in the section.
@@ -148,6 +155,7 @@ pub fn section_summaries(detail: &DeckDetail) -> Vec<SectionSummary> {
         .iter()
         .map(|section| SectionSummary {
             name: section.name.clone(),
+            position: section.position,
             is_maybeboard: section.is_maybeboard,
             card_count: counts.get(&section.id).copied().unwrap_or(0),
         })
@@ -226,7 +234,8 @@ pub fn list_tool() -> Tool {
          get_deck returns it whole). `query` keeps only the decks whose name contains every \
          one of its words. `truncated: true` means more decks matched than were returned — \
          narrow with `query` (a word of the deck's name) to reach the others. Use a deck's \
-         `deck_id` with get_deck and the deck write tools.",
+         `deck_id` with get_deck and the deck write tools. A deck's `folder_id` is the \
+         folder it is filed under (list_deck_folders names them), `null` for none.",
         input_schema::<ListDecksInput>(),
     )
     .with_title("List decks")
@@ -291,6 +300,7 @@ pub async fn get(ctx: &ToolContext<'_>, input: GetDeckInput) -> Result<GetDeckOu
     let only = match section {
         Some(name) => Some(
             find_by_name(&detail.sections, name, |s| &s.name)
+                .map_err(ToolFailure::new)?
                 .map(|s| s.id)
                 .ok_or_else(|| {
                     let names: Vec<&str> =

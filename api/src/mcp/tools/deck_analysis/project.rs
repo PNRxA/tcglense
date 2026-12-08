@@ -1,0 +1,404 @@
+//! The compact per-kind shapes `get_deck_analysis` answers with, projected from the REST
+//! analysis DTOs. Every caveat a DTO carries survives: a `null` stays `null` (unknown, never
+//! zero or empty), exact counts stay beside every capped list (with `truncated`), the
+//! bracket stays a floor, combos keep `available`, the goldfish echoes its seed. What goes:
+//! presentation-only fields (chart colours and labels, the bracket ladder, section ids, the
+//! roles' per-printing filter map) and full card payloads, which become [`CardLine`]s.
+//!
+//! This file holds the reads about the deck's shape (stats, mana, roles, bracket) and the
+//! shared caps; [`super::cards`] the ones that list cards (tokens, combos, pricing,
+//! goldfish), and [`super::suggestions`] the suggestions, which arrive as the analytics
+//! cache's JSON body.
+//!
+//! [`CardLine`]: crate::mcp::dto::CardLine
+
+use serde::Serialize;
+
+use crate::handlers::decks::{
+    DeckAnalytics, DeckBracketCard, DeckBracketCategory, DeckBracketEstimate, DeckBracketSignal,
+    DeckComposition, DeckManaBase, DeckManaColor, DeckManaDemandCard, DeckManaSource,
+    DeckManaStatus, DeckRole, DeckRoleCard, DeckRoleGroup, DeckRoles, DeckStatItem,
+};
+
+/// Most names listed per composition's copies-by-name list (`distinct_names` is exact).
+pub const MAX_LISTED_NAMES: usize = 20;
+/// Most cards listed per role, bracket category or colour's sources (their counts are exact).
+pub const MAX_LISTED_CARDS: usize = 25;
+/// Most tokens listed (`total` is exact).
+pub const MAX_LISTED_TOKENS: usize = 50;
+/// Most source cards listed per token (`source_count` is exact).
+pub const MAX_LISTED_TOKEN_SOURCES: usize = 10;
+/// Most combos listed in each of `combos` and `almost` (their counts are exact).
+pub const MAX_LISTED_COMBOS: usize = 25;
+/// A combo's description and prerequisites are cut to this many characters (its `url` has
+/// the whole text).
+pub const MAX_COMBO_TEXT_CHARS: usize = 400;
+/// Most pricing rows listed — most expensive first, so the cut keeps the ones that matter.
+pub const MAX_LISTED_PRICE_LINES: usize = 50;
+
+/// The bracket's standing caveat, on every bracket result.
+pub const BRACKET_NOTE: &str = "An estimate and a floor, not a verdict: the lowest bracket \
+     (2, 3 or 4) the deck's cards do not rule out. Brackets 1 and 5 are about intent, which a \
+     list cannot show; read `reasons` and `caveats`.";
+
+/// The first `max` of `items`, and whether any were left out.
+pub(super) fn capped<T>(items: Vec<T>, max: usize) -> (Vec<T>, bool) {
+    let truncated = items.len() > max;
+    (items.into_iter().take(max).collect(), truncated)
+}
+
+/// Whether a list capped below an exact `count` left any out.
+pub(super) fn short_of(listed: usize, count: i64) -> bool {
+    i64::try_from(listed).unwrap_or(i64::MAX) < count
+}
+
+// ---------- stats ----------
+
+#[derive(Debug, Serialize)]
+pub struct StatsOut {
+    /// The deck proper (maybeboards excluded; command zone and sideboard included).
+    pub deck: CompositionOut,
+    /// The library the odds are drawn from: everything but maybeboards, the command zone and
+    /// the sideboard.
+    pub library: CompositionOut,
+    /// Draw odds for `card` (or the library's most-copied card); `null` only when the
+    /// library is empty.
+    pub odds: Option<OddsOut>,
+    /// Whether `card` named a card in the library (exact name); `null` when no card was
+    /// asked for. When `false` the odds are for the most-copied card instead.
+    pub card_found: Option<bool>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CompositionOut {
+    /// Copies, regular + foil.
+    pub total_copies: i64,
+    /// Distinct printings.
+    pub unique_cards: i64,
+    pub land_copies: i64,
+    /// Copy-weighted mean mana value of the nonlands; `null` when there are none.
+    pub average_mana_value: Option<f64>,
+    /// Nonland copies by mana value: keys "0".."6", then "7+" — every mana value of 7 or more.
+    pub mana_curve: Vec<Bucket>,
+    /// Copies per colour-identity letter (a card counts once per colour; "C" colourless).
+    pub colors: Vec<Bucket>,
+    /// Copies per card type on the front face.
+    pub card_types: Vec<Bucket>,
+    /// Copies by card name, most-copied first, capped.
+    pub most_copied: Vec<NameCopies>,
+    /// Distinct card names (exact).
+    pub distinct_names: usize,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Bucket {
+    pub key: String,
+    pub count: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct NameCopies {
+    pub name: String,
+    pub copies: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct OddsOut {
+    pub name: String,
+    /// Copies of it in the library.
+    pub copies: i64,
+    pub library_size: i64,
+    /// Cards seen the headline figure assumes (after clamping).
+    pub cards_seen: i64,
+    /// P(at least one copy) after `cards_seen` cards.
+    pub at_least_one: f64,
+    /// `curve[i]` = P(at least one copy) after `i + 1` cards, up to 30.
+    pub curve: Vec<f64>,
+}
+
+/// The mana curve keyed by its **label** — the REST curve's last bucket is `key: "7"`,
+/// `label: "7+"` (every mana value of 7 or more), and a bare "7" would read as exactly seven.
+fn curve_buckets(items: Vec<DeckStatItem>) -> Vec<Bucket> {
+    items
+        .into_iter()
+        .map(|item| Bucket {
+            key: item.label,
+            count: item.count,
+        })
+        .collect()
+}
+
+fn buckets(items: Vec<DeckStatItem>) -> Vec<Bucket> {
+    items
+        .into_iter()
+        .map(|item| Bucket {
+            key: item.key,
+            count: item.count,
+        })
+        .collect()
+}
+
+fn composition(composition: DeckComposition) -> CompositionOut {
+    let distinct_names = composition.card_odds.len();
+    let (most_copied, truncated) = capped(composition.card_odds, MAX_LISTED_NAMES);
+    CompositionOut {
+        total_copies: composition.total_copies,
+        unique_cards: composition.unique_cards,
+        land_copies: composition.land_copies,
+        average_mana_value: composition.average_mana_value,
+        mana_curve: curve_buckets(composition.mana_curve),
+        colors: buckets(composition.colors),
+        card_types: buckets(composition.card_types),
+        most_copied: most_copied
+            .into_iter()
+            .map(|odds| NameCopies {
+                name: odds.name,
+                copies: odds.copies,
+            })
+            .collect(),
+        distinct_names,
+        truncated,
+    }
+}
+
+pub fn stats(analytics: DeckAnalytics, card: Option<&str>) -> StatsOut {
+    let odds = analytics.odds.map(|odds| OddsOut {
+        name: odds.name,
+        copies: odds.copies,
+        library_size: odds.library_size,
+        cards_seen: odds.cards_seen,
+        at_least_one: odds.at_least_one,
+        curve: odds.curve,
+    });
+    let card_found = card.map(|card| odds.as_ref().is_some_and(|odds| odds.name == card));
+    StatsOut {
+        deck: composition(analytics.deck),
+        library: composition(analytics.library),
+        odds,
+        card_found,
+    }
+}
+
+// ---------- mana ----------
+
+#[derive(Debug, Serialize)]
+pub struct ManaOut {
+    /// Copies the spells are cast from: the library plus the command zone.
+    pub deck_size: i64,
+    /// The Karsten table column judged against (40, 60, 80 or 99).
+    pub table_size: i64,
+    /// Copies in the library — the sources' pool.
+    pub library_size: i64,
+    pub land_count: i64,
+    /// One ledger per colour demanded or produced, WUBRG then colourless.
+    pub colors: Vec<ManaColorOut>,
+    /// Library cards not yet checked for what they produce; while non-zero every source
+    /// count is a floor.
+    pub unchecked_count: i64,
+    /// What the numbers assume (never empty).
+    pub caveats: Vec<String>,
+    /// Where the thresholds come from.
+    pub source: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ManaColorOut {
+    pub color: String,
+    pub label: String,
+    /// Hard pips of this colour, copy-weighted.
+    pub pips: i64,
+    /// Hybrid / twobrid / Phyrexian pips this colour could pay — reported, never counted.
+    pub hybrid_pips: i64,
+    /// Distinct cards with a hard pip of this colour (exact).
+    pub demand_count: i64,
+    /// The most demanding of them.
+    pub demand: Vec<DeckManaDemandCard>,
+    pub demand_truncated: bool,
+    /// Sources in the library, copy-weighted (lands and nonland producers).
+    pub sources: i64,
+    pub land_sources: i64,
+    pub nonland_sources: i64,
+    /// Distinct cards producing this colour (exact).
+    pub source_count: i64,
+    /// Those cards, lands first, capped.
+    pub source_cards: Vec<DeckManaSource>,
+    pub source_cards_truncated: bool,
+    /// Sources the most demanding spell needs; `null` when nothing demands the colour.
+    pub sources_needed: Option<i64>,
+    pub shortfall: i64,
+    pub status: DeckManaStatus,
+    pub verdict: String,
+}
+
+fn mana_color(color: DeckManaColor) -> ManaColorOut {
+    let demand_truncated = short_of(color.demand.len(), color.demand_count);
+    let source_cards: Vec<DeckManaSource> = color
+        .source_cards
+        .into_iter()
+        .take(MAX_LISTED_CARDS)
+        .collect();
+    ManaColorOut {
+        source_cards_truncated: short_of(source_cards.len(), color.source_count),
+        source_cards,
+        color: color.color,
+        label: color.label,
+        pips: color.pips,
+        hybrid_pips: color.hybrid_pips,
+        demand_count: color.demand_count,
+        demand: color.demand,
+        demand_truncated,
+        sources: color.sources,
+        land_sources: color.land_sources,
+        nonland_sources: color.nonland_sources,
+        source_count: color.source_count,
+        sources_needed: color.sources_needed,
+        shortfall: color.shortfall,
+        status: color.status,
+        verdict: color.verdict,
+    }
+}
+
+pub fn mana(base: DeckManaBase) -> ManaOut {
+    ManaOut {
+        deck_size: base.deck_size,
+        table_size: base.table_size,
+        library_size: base.library_size,
+        land_count: base.land_count,
+        colors: base.colors.into_iter().map(mana_color).collect(),
+        unchecked_count: base.unchecked_count,
+        caveats: base.caveats,
+        source: base.source,
+    }
+}
+
+// ---------- roles ----------
+
+#[derive(Debug, Serialize)]
+pub struct RolesOut {
+    /// Every role, in a stable order, whether or not the deck holds any.
+    pub roles: Vec<RoleOut>,
+    /// Distinct card names in the deck proper.
+    pub card_count: i64,
+    /// Distinct names that matched no role — the roles are not a partition of the deck.
+    pub unclassified_count: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RoleOut {
+    pub role: DeckRole,
+    pub label: String,
+    /// What the role counts, and the near-miss it deliberately doesn't.
+    pub description: String,
+    /// Distinct card names in the role (exact).
+    pub count: i64,
+    /// Copies across those names.
+    pub copies: i64,
+    pub cards: Vec<DeckRoleCard>,
+    pub truncated: bool,
+}
+
+fn role(group: DeckRoleGroup) -> RoleOut {
+    let cards: Vec<DeckRoleCard> = group.cards.into_iter().take(MAX_LISTED_CARDS).collect();
+    RoleOut {
+        truncated: short_of(cards.len(), group.count),
+        cards,
+        role: group.role,
+        label: group.label,
+        description: group.description,
+        count: group.count,
+        copies: group.copies,
+    }
+}
+
+pub fn roles(roles: DeckRoles) -> RolesOut {
+    RolesOut {
+        roles: roles.roles.into_iter().map(role).collect(),
+        card_count: roles.card_count,
+        unclassified_count: roles.unclassified_count,
+    }
+}
+
+// ---------- bracket ----------
+
+#[derive(Debug, Serialize)]
+pub struct BracketOut {
+    /// What the number is (and is not).
+    pub note: &'static str,
+    /// The format it was estimated for (always Commander).
+    pub format: String,
+    /// 2, 3 or 4 — the floor.
+    pub bracket: i32,
+    pub label: String,
+    pub description: String,
+    /// Why it landed where it did, most decisive first.
+    pub reasons: Vec<String>,
+    /// What the estimate could not see (never empty).
+    pub caveats: Vec<String>,
+    /// Every category, whether or not the deck holds any.
+    pub categories: Vec<BracketCategoryOut>,
+    /// Whether the deck also clears bracket 1's extra bar — still the builder's call.
+    pub exhibition_possible: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BracketCategoryOut {
+    pub signal: DeckBracketSignal,
+    pub label: String,
+    pub description: String,
+    /// Distinct card names in the category (exact).
+    pub count: i64,
+    /// Whether this category set the estimate.
+    pub decisive: bool,
+    pub cards: Vec<DeckBracketCard>,
+    pub truncated: bool,
+}
+
+fn bracket_category(category: DeckBracketCategory) -> BracketCategoryOut {
+    let cards: Vec<DeckBracketCard> = category.cards.into_iter().take(MAX_LISTED_CARDS).collect();
+    BracketCategoryOut {
+        truncated: short_of(cards.len(), category.count),
+        cards,
+        signal: category.signal,
+        label: category.label,
+        description: category.description,
+        count: category.count,
+        decisive: category.decisive,
+    }
+}
+
+pub fn bracket(estimate: DeckBracketEstimate) -> BracketOut {
+    BracketOut {
+        note: BRACKET_NOTE,
+        format: estimate.format_label,
+        bracket: estimate.bracket,
+        label: estimate.label,
+        description: estimate.description,
+        reasons: estimate.reasons,
+        caveats: estimate.caveats,
+        categories: estimate
+            .categories
+            .into_iter()
+            .map(bracket_category)
+            .collect(),
+        exhibition_possible: estimate.exhibition_possible,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn caps_report_what_they_left_out() {
+        assert_eq!(capped(vec![1, 2, 3], 2), (vec![1, 2], true));
+        assert_eq!(capped(vec![1, 2], 2), (vec![1, 2], false));
+        assert!(short_of(25, 26));
+        assert!(!short_of(3, 3));
+    }
+
+    #[test]
+    fn the_bracket_note_says_floor() {
+        assert!(BRACKET_NOTE.contains("a floor, not a verdict"));
+    }
+}

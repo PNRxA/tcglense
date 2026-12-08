@@ -2,6 +2,11 @@
 //! ([`load_deck`]) and then hands off to the same `analyse_*` entry point the public
 //! mirror in [`crate::handlers::sharing::decks`] calls, so a shared deck and its owner's
 //! copy can never disagree about the deck's own analysis.
+//!
+//! Each handler is a thin wrapper over an `owned_deck_*` core — load the caller's deck,
+//! load its analysis input, analyse (and, for suggestions, memoise) — that the MCP deck
+//! tools share. Every core answers `404` ("deck not found") for a deck that is unknown,
+//! another game's or someone else's, and expects `game` already validated.
 
 use std::hash::{Hash, Hasher};
 
@@ -54,9 +59,24 @@ pub async fn deck_stats(
     Query(params): Query<StatsParams>,
 ) -> Result<Json<DeckAnalytics>, AppError> {
     require_game(&game)?;
-    let deck = load_deck(&state, user.id, &game, deck_id).await?;
-    let input = load_analysis(&state, deck.id).await?;
-    Ok(Json(analyse_stats(&input, &params)?))
+    Ok(Json(
+        owned_deck_stats(&state, user.id, &game, deck_id, &params).await?,
+    ))
+}
+
+/// The core behind [`deck_stats`]: `user_id`'s deck's composition, library fold and draw
+/// odds for `params` (`card` = the card name the odds are for, `cards_seen` = the headline
+/// depth, `sections` = the library override). `422` for a non-numeric section id.
+pub(crate) async fn owned_deck_stats(
+    state: &AppState,
+    user_id: i32,
+    game: &str,
+    deck_id: i32,
+    params: &StatsParams,
+) -> Result<DeckAnalytics, AppError> {
+    let deck = load_deck(state, user_id, game, deck_id).await?;
+    let input = load_analysis(state, deck.id).await?;
+    analyse_stats(&input, params)
 }
 
 /// Deck legality
@@ -122,11 +142,22 @@ pub async fn deck_bracket(
     Path((game, deck_id)): Path<(String, i32)>,
 ) -> Result<Json<DataBody<Option<DeckBracketEstimate>>>, AppError> {
     require_game(&game)?;
-    let deck = load_deck(&state, user.id, &game, deck_id).await?;
-    let input = load_analysis(&state, deck.id).await?;
     Ok(Json(DataBody {
-        data: analyse_bracket(deck.format.as_deref(), &input),
+        data: owned_deck_bracket(&state, user.id, &game, deck_id).await?,
     }))
+}
+
+/// The core behind [`deck_bracket`]: `user_id`'s deck's estimated Commander bracket, or
+/// `None` unless the deck's format is Commander.
+pub(crate) async fn owned_deck_bracket(
+    state: &AppState,
+    user_id: i32,
+    game: &str,
+    deck_id: i32,
+) -> Result<Option<DeckBracketEstimate>, AppError> {
+    let deck = load_deck(state, user_id, game, deck_id).await?;
+    let input = load_analysis(state, deck.id).await?;
+    Ok(analyse_bracket(deck.format.as_deref(), &input))
 }
 
 /// Card roles
@@ -157,9 +188,21 @@ pub async fn deck_roles(
     Path((game, deck_id)): Path<(String, i32)>,
 ) -> Result<Json<DeckRoles>, AppError> {
     require_game(&game)?;
-    let deck = load_deck(&state, user.id, &game, deck_id).await?;
-    let input = load_analysis(&state, deck.id).await?;
-    Ok(Json(analyse_roles(&input)))
+    Ok(Json(
+        owned_deck_roles(&state, user.id, &game, deck_id).await?,
+    ))
+}
+
+/// The core behind [`deck_roles`]: `user_id`'s deck's role counts and the cards behind each.
+pub(crate) async fn owned_deck_roles(
+    state: &AppState,
+    user_id: i32,
+    game: &str,
+    deck_id: i32,
+) -> Result<DeckRoles, AppError> {
+    let deck = load_deck(state, user_id, game, deck_id).await?;
+    let input = load_analysis(state, deck.id).await?;
+    Ok(analyse_roles(&input))
 }
 
 /// Tokens the deck makes
@@ -190,9 +233,21 @@ pub async fn deck_tokens(
     Path((game, deck_id)): Path<(String, i32)>,
 ) -> Result<Json<DeckTokens>, AppError> {
     require_game(&game)?;
-    let deck = load_deck(&state, user.id, &game, deck_id).await?;
-    let input = load_analysis(&state, deck.id).await?;
-    Ok(Json(analyse_tokens(&state, &game, &input).await?))
+    Ok(Json(
+        owned_deck_tokens(&state, user.id, &game, deck_id).await?,
+    ))
+}
+
+/// The core behind [`deck_tokens`]: the tokens and emblems `user_id`'s deck makes.
+pub(crate) async fn owned_deck_tokens(
+    state: &AppState,
+    user_id: i32,
+    game: &str,
+    deck_id: i32,
+) -> Result<DeckTokens, AppError> {
+    let deck = load_deck(state, user_id, game, deck_id).await?;
+    let input = load_analysis(state, deck.id).await?;
+    analyse_tokens(state, game, &input).await
 }
 
 /// Deck mana base
@@ -224,9 +279,21 @@ pub async fn deck_mana(
     Path((game, deck_id)): Path<(String, i32)>,
 ) -> Result<Json<DeckManaBase>, AppError> {
     require_game(&game)?;
-    let deck = load_deck(&state, user.id, &game, deck_id).await?;
-    let input = load_analysis(&state, deck.id).await?;
-    Ok(Json(analyse_mana(deck.format.as_deref(), &input)))
+    Ok(Json(
+        owned_deck_mana(&state, user.id, &game, deck_id).await?,
+    ))
+}
+
+/// The core behind [`deck_mana`]: `user_id`'s deck's mana base against Karsten's table.
+pub(crate) async fn owned_deck_mana(
+    state: &AppState,
+    user_id: i32,
+    game: &str,
+    deck_id: i32,
+) -> Result<DeckManaBase, AppError> {
+    let deck = load_deck(state, user_id, game, deck_id).await?;
+    let input = load_analysis(state, deck.id).await?;
+    Ok(analyse_mana(deck.format.as_deref(), &input))
 }
 
 /// Goldfish a sample hand
@@ -260,9 +327,24 @@ pub async fn deck_goldfish(
     Query(params): Query<GoldfishParams>,
 ) -> Result<Json<GoldfishHand>, AppError> {
     require_game(&game)?;
-    let deck = load_deck(&state, user.id, &game, deck_id).await?;
-    let (input, models) = load_analysis_with_cards(&state, deck.id).await?;
-    Ok(Json(analyse_goldfish(&input, &models, &params)?))
+    Ok(Json(
+        owned_deck_goldfish(&state, user.id, &game, deck_id, &params).await?,
+    ))
+}
+
+/// The core behind [`deck_goldfish`]: a hand dealt from `user_id`'s deck for `params`. A
+/// `None` seed draws a fresh random one (echoed back in the hand); `422` for an
+/// out-of-range parameter, an oversized library or a bottomed card not in the hand.
+pub(crate) async fn owned_deck_goldfish(
+    state: &AppState,
+    user_id: i32,
+    game: &str,
+    deck_id: i32,
+    params: &GoldfishParams,
+) -> Result<GoldfishHand, AppError> {
+    let deck = load_deck(state, user_id, game, deck_id).await?;
+    let (input, models) = load_analysis_with_cards(state, deck.id).await?;
+    analyse_goldfish(&input, &models, params)
 }
 
 /// Combos in a deck
@@ -296,11 +378,22 @@ pub async fn deck_combos(
     Path((game, deck_id)): Path<(String, i32)>,
 ) -> Result<Json<DeckCombos>, AppError> {
     require_game(&game)?;
-    let deck = load_deck(&state, user.id, &game, deck_id).await?;
-    let input = load_analysis(&state, deck.id).await?;
     Ok(Json(
-        analyse_combos(&state, &game, deck.format.as_deref(), &input).await?,
+        owned_deck_combos(&state, user.id, &game, deck_id).await?,
     ))
+}
+
+/// The core behind [`deck_combos`]: the combos `user_id`'s deck can assemble and the ones
+/// it is one card short of.
+pub(crate) async fn owned_deck_combos(
+    state: &AppState,
+    user_id: i32,
+    game: &str,
+    deck_id: i32,
+) -> Result<DeckCombos, AppError> {
+    let deck = load_deck(state, user_id, game, deck_id).await?;
+    let input = load_analysis(state, deck.id).await?;
+    analyse_combos(state, game, deck.format.as_deref(), &input).await
 }
 
 /// Deck pricing breakdown
@@ -332,9 +425,22 @@ pub async fn deck_pricing(
     Path((game, deck_id)): Path<(String, i32)>,
 ) -> Result<Json<DeckPricing>, AppError> {
     require_game(&game)?;
-    let deck = load_deck(&state, user.id, &game, deck_id).await?;
-    let (input, models) = load_analysis_with_cards(&state, deck.id).await?;
-    Ok(Json(analyse_pricing(&state, &game, &input, &models).await?))
+    Ok(Json(
+        owned_deck_pricing(&state, user.id, &game, deck_id).await?,
+    ))
+}
+
+/// The core behind [`deck_pricing`]: `user_id`'s deck priced as held, with each row's
+/// cheapest printing and the totals.
+pub(crate) async fn owned_deck_pricing(
+    state: &AppState,
+    user_id: i32,
+    game: &str,
+    deck_id: i32,
+) -> Result<DeckPricing, AppError> {
+    let deck = load_deck(state, user_id, game, deck_id).await?;
+    let (input, models) = load_analysis_with_cards(state, deck.id).await?;
+    analyse_pricing(state, game, &input, &models).await
 }
 
 /// Cards you own that this deck could play
@@ -367,8 +473,22 @@ pub async fn deck_suggestions(
     Path((game, deck_id)): Path<(String, i32)>,
 ) -> Result<axum::response::Response, AppError> {
     require_game(&game)?;
-    let deck = load_deck(&state, user.id, &game, deck_id).await?;
-    let (input, models) = load_analysis_with_cards(&state, deck.id).await?;
+    let body = owned_deck_suggestions_body(&state, user.id, &game, deck_id).await?;
+    Ok(json_body_response(body))
+}
+
+/// The core behind [`deck_suggestions`]: the cards in `user_id`'s collection that their deck
+/// could play, as the **serialised JSON body** of a [`DeckSuggestions`] — the form the
+/// analytics cache memoises it in, so a hit is served without a re-serialise. Parse it back
+/// (e.g. into a `serde_json::Value`) to read it.
+pub(crate) async fn owned_deck_suggestions_body(
+    state: &AppState,
+    user_id: i32,
+    game: &str,
+    deck_id: i32,
+) -> Result<Vec<u8>, AppError> {
+    let deck = load_deck(state, user_id, game, deck_id).await?;
+    let (input, models) = load_analysis_with_cards(state, deck.id).await?;
 
     // Memoised in the analytics cache (issues #413/#365): the answer is a function of the
     // caller's holdings (the holdings version), the catalog's prices (the price epoch, since
@@ -381,27 +501,26 @@ pub async fn deck_suggestions(
     let cache_key = state
         .analytics_cache
         .body_key(
-            user.id,
-            &game,
+            user_id,
+            game,
             "deck-suggestions",
             &format!("{}:{fingerprint:016x}", deck.id),
         )
         .await;
-    let body = state
+    state
         .analytics_cache
         .get_or_compute(cache_key, || {
-            let (state, game) = (state.clone(), game.clone());
+            let (state, game) = (state.clone(), game.to_string());
             // The deck's side of the question — the roles grammar over the deck among it —
             // is read here, inside the miss, so a cache hit pays only the fingerprint.
             let side = deck_side(deck.format.as_deref(), &input, &models);
             async move {
-                let payload = analyse_suggestions(&state, user.id, &game, side).await?;
+                let payload = analyse_suggestions(&state, user_id, &game, side).await?;
                 serde_json::to_vec(&payload)
                     .map_err(|err| AppError::Internal(format!("serialize suggestions: {err}")))
             }
         })
-        .await?;
-    Ok(json_body_response(body))
+        .await
 }
 
 /// A stable digest of everything about the deck the suggestions read depends on: its format

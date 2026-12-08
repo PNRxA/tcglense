@@ -211,8 +211,8 @@ life totals by voice through the life counter.
   query builder, `/prints`, the art-tag lookup, the batch counts, the atomic `adjust`, the
   life counter's `*_for` cores, and the precon, sealed-product and deck handlers' bodies split
   out as `pub(crate)` cores — a pure move, so REST and the tool cannot drift; only
-  `adjust_deck_cards` and `precons_shipped_in` are new cores with no REST route over them
-  yet). A separate MCP service would either call the REST API over
+  `adjust_deck_cards`, `adjust_product_holding` and `precons_shipped_in` are new cores with no
+  REST route over them yet). A separate MCP service would either call the REST API over
   HTTP (a second hop, a second auth translation, and a service that drifts from the API) or
   duplicate the query logic. In-process, a tool gets the exact REST semantics for free, the
   endpoint shares the API's auth seams, rate limiters, DB pool and deploy, and self-hosters
@@ -356,10 +356,14 @@ life totals by voice through the life counter.
   concurrent edit (or a failure inside the core) able to strand a new empty section.
 - **Sections by name, created on demand.** Section ids mean nothing to a user, and a user
   says "put it in the sideboard" or "a Ramp section"; names are unique per deck, so the name
-  is the address (exact, then case-insensitive). Adding to or moving into a section the deck
+  is the address (exact, then case-insensitive — but REST's uniqueness is exact, so when a
+  name matches several sections only ignoring case the tools refuse it as ambiguous rather
+  than pick the first, which for `delete_deck_section` would delete the wrong one; and the
+  MCP section tools refuse to create or rename into such a pair). Adding to or moving into a section the deck
   lacks creates it — through the REST create's core, maybeboard flag seeded by the same name
   rule import uses — instead of failing and making the assistant learn a second "create
-  section" tool for the common case; the created names are reported so the user sees them.
+  section" tool for the common case (`create_deck_section` exists for an empty section or an
+  explicit maybeboard flag); the created names are reported so the user sees them.
   Removing never creates (there is nothing to remove from), and a printing held in several
   sections is a per-item question back to the user rather than a guess. The command zone is
   simply the section named `Commander`, because that is what the legality and colour readers
@@ -377,39 +381,109 @@ life totals by voice through the life counter.
   applied in `user_decks`' query before any header is built) is how an assistant reaches an
   older deck, which is how a user names one anyway. `update_deck` is annotated destructive
   because it can overwrite or clear those fields.
-- **`get_deck` folds legality in; the other analysis reads stay off.** The question an
-  assistant gets after an edit is "is it legal now?", so `get_deck` carries the `/legality`
-  verdict (`null` without a tracked format) through the same `analyse_legality` core. The
-  stats, bracket, mana base, tokens, roles, goldfish, pricing, combos and suggestions reads
-  are deliberately not tools: each is a large payload built for a panel, and nine more tools
-  would crowd every assistant's tool list for questions users rarely ask over chat. They can
-  be added one at a time through the same `analyse_*` cores if transcripts show demand.
+- **`get_deck` folds legality in; the other analysis reads are one tool with a `kind`.** The
+  question an assistant gets after an edit is "is it legal now?", so `get_deck` carries the
+  `/legality` verdict (`null` without a tracked format) through the same `analyse_legality`
+  core. The nine other reads (stats, mana, roles, bracket, tokens, combos, pricing,
+  suggestions, goldfish) are `get_deck_analysis { deck_id, kind }` rather than nine tools:
+  nine more entries would crowd every assistant's tool list for questions users ask now and
+  then, the reads share one input (a deck) and one rate class, and the few kind-specific
+  inputs (`card` / `cards_seen`, `seed` / `mulligans`) are refused on the wrong kind rather
+  than silently ignored. One tool also means one place that charges the Analytics class.
+- **Compact projections with caps, not the REST DTOs.** Each analysis DTO is built for a
+  panel: chart colours and labels, the bracket ladder, section ids, full `Card` payloads per
+  row. Returned whole, a 100-card deck's roles or pricing is a large payload the assistant
+  pays for on every call and mostly never reads. The tool projects each kind to a compact shape (`CardLine`s, the presentation fields
+  dropped) and caps every per-card list (20–50 entries, combo text at 400 characters) — but
+  the cut is never silent: every capped list keeps its **exact count** beside it with a
+  `truncated` flag, and no caveat is dropped (a `null` stays unknown, the bracket stays a
+  floor with its note, combos keep `available`, mana keeps its caveats, the goldfish echoes
+  its seed), because the caveats are what stop an assistant from over-reading the numbers.
+  Suggestions is the exception in mechanism, not in rule: its core answers the
+  `analytics_cache`'s serialised body (the REST read's exact bytes), so the tool parses that
+  body through a narrow private mirror of the wire shape rather than recomputing it or
+  changing what the cache stores — the cost is one more place to keep in step when
+  `DeckSuggestions`' kept fields change.
 - **A compact `CardLine` without links.** A decklist is up to 500 rows and a sealed page 100;
   `CardSummary`'s two absolute URLs (image + page) per row roughly double the tokens for links
   the assistant rarely shows. `CardLine` keeps what a decklist reads (name, set, number, type,
   cost, prices) and the descriptions point at `search_cards` / `list_printings` for a card's
   links when the user wants to check a printing.
-- **Deck writes ride the General bucket.** MCP deck writes are ordinary deck edits, not
-  imports, so they share the per-user General bucket like every other MCP call rather than a
-  class of their own; the caps (100 items, 100 copies) bound each call's work.
-- **Existing MCP grants gain the deck powers without re-consent.** Scopes stay `read` /
+- **Deck writes ride the General bucket.** MCP deck writes — cards, sections, folders,
+  printings — are ordinary deck edits, not imports, so they share the per-user General bucket
+  like every other MCP call rather than a class of their own; the caps (100 items, 100
+  copies) bound each call's work.
+- **The stricter classes are charged in the tool, not by classifying `/api/mcp`.** On REST
+  the per-user class is picked from the path (`UserRoute::from_path`): the analysis reads
+  are Analytics (30/min) and an add-to-collection is Import (10/min), because each does far
+  more work than a page read. `/api/mcp` is one path for forty-three tools, so classifying it
+  would put every search under the analysis or import quota, and peeking into the JSON-RPC
+  body from the limiter would couple the middleware to the protocol. Instead the two tools
+  that do that work charge the class themselves through `ratelimit::charge_user_class`,
+  which runs the middleware's own private `charge` — same switch, same
+  `rl:user:<class>:<uid>` buckets, same Redis fail-open — so the assistant and the app drain
+  **one** budget and an MCP connection cannot multiply a user's analysis or import rate.
+  `StricterClass` has no General variant (the middleware already charged General for the
+  request, and a second charge would count every MCP call twice). The charge comes after the
+  argument checks — they read nothing, and a malformed call is the caller's to fix whatever
+  its budget (REST, which charges by path, spends a unit even on those) — and before any DB
+  read, so a refused call is an `isError` naming the wait with nothing computed or written.
+  A tool result rather than a `429` for the read-only refusal's reason: it reaches the user
+  through the assistant on every client, and the other tools stay usable.
+- **`add_deck_to_collection` is exposed, behind its own warning.** On REST it is the
+  importer's merge (`collection_import::merge_holdings`), additive and not idempotent, in the
+  Import rate class. That made it risky to hand to a chat (a retry doubles the cards), but "I
+  bought this precon, add it" is one of the most natural requests, and the alternative — the
+  assistant reading a 100-card list and calling `add_cards` in batches of 50 — is slower,
+  bypasses the one merge the REST routes use, and doubles just as easily on a retry. So
+  the tool is the REST core with the guard rails restated: exactly one of `deck_id` /
+  `precon`, the Import class charged in the tool, and a description and confirmation sentence
+  that say a second call adds everything again.
+- **Sealed-product holdings are deltas through the card adjust's engine.** The same reason
+  the card tools are deltas (an assistant has not read the count it would overwrite; two
+  calls must not lose an update) applies to sealed products, so `add_products` /
+  `remove_products` go through a new delta core, `adjust_product_holding`. It is not a second
+  write path: the two product holding tables implement the card engine's `CardHoldingTable`,
+  so the write-first `ON CONFLICT DO UPDATE` with its saturating `CASE`, the rollback over the
+  per-row maximum and the both-zero delete are the card adjust's one tested statement on both
+  backends, and `HoldingDelta::validate` gives both the same `422`s. A per-table copy would
+  have been a second place for the Postgres lost-update bug the engine exists to prevent. The
+  core is dispatched by `HoldingsSurface` (one function, not one per twin) and has no REST
+  route yet, like `adjust_deck_cards`.
+- **A wish-list product write bumps nothing.** The product write's side effects live in one
+  seam, `after_product_write`, which the absolute `PUT` and the delta core share. Its
+  Collection arm bumps `analytics_cache`, because collection value history, value change and
+  movers include sealed products; its wish-list arm is empty — as the wish-list product `PUT`
+  always was — because the wish list's only cached analytics read, the breakdown, covers
+  cards only. Bumping anyway would orphan the cached wish-list breakdown for nothing; a
+  wish-list analytics read that starts reading products is the point to add the bump there.
+- **Section deletion re-files into the REST core's fallback, unchanged.** `delete_deck_section`
+  moves the cards to the deck's first remaining section in display order, whatever it is —
+  even `Commander` or a maybeboard — because that is `delete_section_in`'s rule and the deck
+  page's; a smarter MCP-only target (say, `Mainboard` when present) would make the same
+  deletion land cards in different places depending on the client. Instead the tool reports
+  where they went (`moved_to`, computed by restating the core's rule before the delete), and
+  its description tells the assistant to move the cards with `move_deck_cards` first when
+  they should go elsewhere. The last section stays (the core's `409`); update, delete and
+  reorder never create a section, and a reorder must name every section once, so a partial
+  list is refused rather than guessed at.
+- **Existing MCP grants gain the new powers without re-consent.** Scopes stay `read` /
   `write`, and a grant names a scope, not a tool list, so an assistant connected before the
-  deck tools shipped can read and (with `write`) create, edit and delete decks without the
-  user seeing the new consent wording — that text (`lib/oauthConsent.ts`) changes for new
-  grants only. Accepted deliberately: the powers are the same kind the grant already had
-  (the user's own library, every change behind the assistant's explicit-confirmation
-  instructions), per-tool scopes would fragment the consent page and the read/write model
+  deck tools shipped — or before the folder, section, printing, analysis, add-to-collection
+  and sealed-product holding tools — can read and (with `write`) use them without the user
+  seeing the new consent wording; that text (`lib/oauthConsent.ts`) changes for new grants
+  only. Accepted deliberately: the powers are the same kind the grant already had (the
+  user's own library, every change behind the assistant's explicit-confirmation
+  instructions — the life-change carve-out below aside), per-tool scopes would fragment the consent page and the read/write model
   every client understands, and a user can revoke a grant from the profile at any time.
   If a future tool reaches beyond the user's own library (publishing, account settings),
   that is the point to add a scope and force re-consent.
-- **Deliberately not exposed.** Deck folders; visibility / publishing (a deck made public is
-  readable by anyone — not a step to take from a chat); swapping a row's printing; renaming,
-  deleting or reordering sections; sealed-product holdings; adding a deck or precon to the
-  collection (on REST it is the `Import` rate class doing an importer's merge, additive and
-  not idempotent — too easy to double from a chat); duplicating, diffing or exporting a
-  deck; and the analysis reads above. Each can be
-  a later tool over its existing core; leaving them out keeps the tool list and the consent
-  wording to what users actually ask an assistant for.
+- **Deliberately not exposed.** Visibility / publishing (a deck made public is readable by
+  anyone — not a step to take from a chat, and the one power that would reach beyond the
+  user's own library); duplicating, diffing, exporting or importing a deck; precon analysis;
+  the deck's needed-cards list; and the collection analytics reads (value history, movers,
+  breakdown). Each can be a later tool over its existing core; leaving them out keeps the
+  tool list and the consent wording to what users actually ask an assistant for.
 - **The life counter is exposed, but life changes skip the per-call confirmation.** A user
   at the table says "I'm at 34" or "Sam took 5 commander damage from me" a dozen times a
   game; an assistant that answered each with "shall I record that? (yes/no)" would make the

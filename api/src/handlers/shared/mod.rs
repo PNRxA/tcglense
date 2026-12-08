@@ -22,6 +22,7 @@ pub(crate) mod lookup;
 pub(crate) mod pagination;
 pub(crate) mod pricing;
 pub(crate) mod product_holdings;
+pub(crate) mod product_holdings_adjust;
 pub(crate) mod rng;
 pub(crate) mod search;
 pub(crate) mod sort;
@@ -62,6 +63,7 @@ pub(crate) use pricing::{PriceParams, PriceRange, cutoff_date, downsample_rows};
 pub(crate) use product_holdings::{
     ProductHoldingListParams, ProductResponse, load_product, product_response, set_name_map,
 };
+pub(crate) use product_holdings_adjust::adjust_product_holding;
 pub(crate) use search::{
     every_word_in_name_or_set_with, every_word_matches, every_word_matches_with,
     leading_words_rank, search_condition, set_codes_matching, starts_with_rank, term_names_a_set,

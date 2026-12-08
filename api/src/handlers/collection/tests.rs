@@ -1153,10 +1153,16 @@ async fn product_page_total_excludes_orphaned_holdings() {
         o.insert(&db).await.expect("insert collection product row");
     }
 
-    let (total, rows) =
-        super::products::CollectionProductRepository::page(&db, 1, "mtg", None, 1, 60)
-            .await
-            .expect("page");
+    let (total, rows) = super::products::CollectionProductRepository::page(
+        &db,
+        1,
+        "mtg",
+        sea_orm::Condition::all(),
+        1,
+        60,
+    )
+    .await
+    .expect("page");
     assert_eq!(total, 1, "the orphan is excluded from the count");
     assert_eq!(rows.len(), 1, "…and from the rows, so the two agree");
     assert_eq!(

@@ -31,15 +31,27 @@ const RELIC_DMU: &str = "dummy-dmu-0013";
 const RELIC_ART: &str = "dummy-illustration-relic-0001";
 
 /// Every write tool — the list `server.rs`'s `is_write_tool` admits.
-pub(super) const WRITE_TOOLS: [&str; 12] = [
+pub(super) const WRITE_TOOLS: &[&str] = &[
     "add_cards",
     "remove_cards",
+    "add_products",
+    "remove_products",
     "create_deck",
     "update_deck",
     "delete_deck",
     "add_deck_cards",
     "remove_deck_cards",
     "move_deck_cards",
+    "change_deck_card_printings",
+    "create_deck_section",
+    "update_deck_section",
+    "delete_deck_section",
+    "reorder_deck_sections",
+    "create_deck_folder",
+    "rename_deck_folder",
+    "delete_deck_folder",
+    "move_deck_to_folder",
+    "add_deck_to_collection",
     "start_life_game",
     "change_life",
     "undo_life_change",
@@ -424,7 +436,7 @@ async fn the_legacy_handshake_is_served_statelessly_as_json() {
 }
 
 #[tokio::test]
-async fn tools_list_names_exactly_the_twenty_seven_tools_with_schemas_and_annotations() {
+async fn tools_list_names_every_tool_with_schemas_and_annotations() {
     let app = mcp_app().await;
     let (_, key) = user_with_key(&app, "mcp-list@example.com", "read").await;
     let (status, headers, body) = send(&app, legacy(&key, "tools/list", json!({}))).await;
@@ -443,18 +455,34 @@ async fn tools_list_names_exactly_the_twenty_seven_tools_with_schemas_and_annota
             "get_holdings",
             "add_cards",
             "remove_cards",
+            "get_product_holdings",
+            "list_product_holdings",
+            "add_products",
+            "remove_products",
             "search_precons",
             "get_precon",
             "search_products",
             "get_product",
             "list_decks",
             "get_deck",
+            "get_deck_analysis",
             "create_deck",
             "update_deck",
             "delete_deck",
             "add_deck_cards",
             "remove_deck_cards",
             "move_deck_cards",
+            "change_deck_card_printings",
+            "create_deck_section",
+            "update_deck_section",
+            "delete_deck_section",
+            "reorder_deck_sections",
+            "list_deck_folders",
+            "create_deck_folder",
+            "rename_deck_folder",
+            "delete_deck_folder",
+            "move_deck_to_folder",
+            "add_deck_to_collection",
             "list_life_games",
             "get_life_game",
             "get_deck_records",
@@ -484,9 +512,15 @@ async fn tools_list_names_exactly_the_twenty_seven_tools_with_schemas_and_annota
                 matches!(
                     name,
                     "remove_cards"
-                        | "remove_deck_cards"
-                        | "delete_deck"
+                        | "remove_products"
                         | "update_deck"
+                        | "delete_deck"
+                        | "remove_deck_cards"
+                        | "change_deck_card_printings"
+                        | "update_deck_section"
+                        | "delete_deck_section"
+                        | "rename_deck_folder"
+                        | "delete_deck_folder"
                         | "undo_life_change"
                 ),
                 "{name}"
@@ -552,6 +586,25 @@ async fn tools_list_names_exactly_the_twenty_seven_tools_with_schemas_and_annota
     let precons = by_name("search_precons");
     assert_eq!(precons["properties"]["limit"]["maximum"], 25);
     assert!(precons["properties"]["type"].is_object(), "{precons:?}");
+    let analysis = by_name("get_deck_analysis");
+    assert_eq!(analysis["required"], json!(["deck_id", "kind"]));
+    let kinds = analysis["properties"]["kind"].to_string();
+    for kind in [
+        "stats",
+        "mana",
+        "roles",
+        "bracket",
+        "tokens",
+        "combos",
+        "pricing",
+        "suggestions",
+        "goldfish",
+    ] {
+        assert!(kinds.contains(kind), "{kinds}");
+    }
+    assert_eq!(analysis["properties"]["cards_seen"]["maximum"], 30);
+    assert_eq!(analysis["properties"]["mulligans"]["maximum"], 6);
+    assert_eq!(analysis["properties"]["card"]["maxLength"], 200);
 }
 
 // ---------- protocol: the modern (2026-07-28, stateless) era ----------
@@ -581,7 +634,10 @@ async fn the_2026_07_28_era_discovers_lists_and_calls_statelessly() {
     let (status, _, body) = send(&app, modern(&key, "tools/list", json!({}), None)).await;
     assert_eq!(status, StatusCode::OK, "{body:?}");
     assert_eq!(body["result"]["resultType"], "complete");
-    assert_eq!(body["result"]["tools"].as_array().unwrap().len(), 27);
+    assert_eq!(
+        body["result"]["tools"].as_array().unwrap().len(),
+        crate::mcp::server::tool_list().len()
+    );
 
     let (status, _, body) = send(
         &app,
@@ -1324,7 +1380,8 @@ async fn read_only_credentials_can_read_but_never_write() {
         .await;
         structured(&result);
         // Every read tool answers a read-only credential.
-        for (tool, arguments) in [
+        let reads = [
+            ("list_printings", json!({ "card_id": WHITE_SENTINEL })),
             ("search_keywords", json!({ "queries": ["flying"] })),
             (
                 "list_releases",
@@ -1339,9 +1396,31 @@ async fn read_only_credentials_can_read_but_never_write() {
             ("get_product", json!({ "product_id": "900004" })),
             ("list_decks", json!({})),
             ("get_deck", json!({ "deck_id": deck_id })),
+            ("get_holdings", json!({ "card_ids": [WHITE_SENTINEL] })),
+            ("get_product_holdings", json!({ "product_ids": ["900001"] })),
+            ("list_product_holdings", json!({})),
+            (
+                "get_deck_analysis",
+                json!({ "deck_id": deck_id, "kind": "tokens" }),
+            ),
+            ("list_deck_folders", json!({})),
             ("list_life_games", json!({})),
             ("get_deck_records", json!({})),
-        ] {
+        ];
+        // Between them (and the three `search_*` calls above), the reads and the write
+        // refusals below cover every listed tool.
+        let mut covered: Vec<&str> = reads.iter().map(|(tool, _)| *tool).collect();
+        // `get_life_game` needs a game, so its read-only call is in `mcp_life`'s own suite
+        // (`read_only_credentials_can_read_games_but_every_life_write_is_refused`).
+        covered.extend(["search_cards", "search_art_tags", "get_life_game"]);
+        covered.extend(WRITE_TOOLS);
+        for name in crate::mcp::server::tool_list()
+            .iter()
+            .map(|t| t.name.to_string())
+        {
+            assert!(covered.contains(&name.as_str()), "{name} is not exercised");
+        }
+        for (tool, arguments) in reads {
             let result = call(&app, credential, tool, arguments).await;
             structured(&result);
         }

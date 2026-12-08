@@ -30,7 +30,7 @@ use super::deck_sections::{DeckSections, holding_sections, sole_holder};
 use super::decks::MAX_SECTION_CHARS;
 use super::{
     DECK_CONFIRMATION, ToolContext, ToolFailure, app_error_message, cards_by_external_id,
-    input_schema, resolve_deck_id, resolve_game, trimmed, write,
+    input_schema, item_id, resolve_deck_id, resolve_game, trimmed, write,
 };
 
 pub const NAME: &str = "move_deck_cards";
@@ -105,15 +105,7 @@ fn plan(input: &MoveDeckCardsInput) -> Result<Vec<Planned>, ToolFailure> {
         .items
         .iter()
         .map(|item| {
-            let card_id = item.card_id.trim();
-            if card_id.is_empty() {
-                return Err(ToolFailure::new("every item needs a card_id"));
-            }
-            if card_id.chars().count() > MAX_CARD_ID_CHARS {
-                return Err(ToolFailure::new(format!(
-                    "card_id must be at most {MAX_CARD_ID_CHARS} characters"
-                )));
-            }
+            let card_id = item_id("card_id", &item.card_id, MAX_CARD_ID_CHARS)?;
             let Some(to_section) = trimmed(Some(&item.to_section)) else {
                 return Err(ToolFailure::new(format!(
                     "every item needs a to_section (card_id {card_id})"
@@ -181,10 +173,16 @@ pub async fn run(
             }
         };
         let to_id = match dry_sections.find(&item.to_section) {
-            Some(section) => section.id,
-            None => {
+            Ok(Some(section)) => section.id,
+            Ok(None) => {
                 to_create.push(item.to_section.clone());
                 dry_sections.placeholder(&deck, &item.to_section)
+            }
+            // Several sections match only ignoring case: name them, never pick (or add a
+            // third variant).
+            Err(error) => {
+                checks.push(Err(error));
+                continue;
             }
         };
         record_move(&mut dry_holders, card.id, from_id, to_id);
@@ -214,13 +212,12 @@ pub async fn run(
                     continue;
                 }
             };
-        let Some(target) = sections.find(&item.to_section) else {
-            items.push(DeckCardResult::failed(
-                item.card_id,
-                line,
-                sections.unknown(&item.to_section),
-            ));
-            continue;
+        let target = match sections.get(&item.to_section) {
+            Ok(target) => target,
+            Err(error) => {
+                items.push(DeckCardResult::failed(item.card_id, line, error));
+                continue;
+            }
         };
         match move_deck_card_between(ctx.state, &deck, card.id, from_id, target.id).await {
             Ok(counts) => {
@@ -260,7 +257,7 @@ fn resolve_source(
     let held = holders.get(&card_id);
     match from_section {
         Some(name) => {
-            let section = sections.find(name).ok_or_else(|| sections.unknown(name))?;
+            let section = sections.get(name)?;
             if held.is_some_and(|ids| ids.contains(&section.id)) {
                 Ok(section.id)
             } else {

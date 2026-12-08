@@ -26,7 +26,7 @@ use super::super::dto::CardLine;
 use super::deck_sections::{DeckSections, FALLBACK_SECTION, holding_sections, sole_holder};
 use super::decks::MAX_SECTION_CHARS;
 use super::{
-    DECK_CONFIRMATION, ToolContext, ToolFailure, cards_by_external_id, input_schema,
+    DECK_CONFIRMATION, ToolContext, ToolFailure, cards_by_external_id, input_schema, item_id,
     resolve_deck_id, resolve_game, trimmed, write,
 };
 
@@ -206,15 +206,7 @@ pub fn plan(
     items
         .iter()
         .map(|item| {
-            let card_id = item.card_id.trim();
-            if card_id.is_empty() {
-                return Err(ToolFailure::new("every item needs a card_id"));
-            }
-            if card_id.chars().count() > MAX_CARD_ID_CHARS {
-                return Err(ToolFailure::new(format!(
-                    "card_id must be at most {MAX_CARD_ID_CHARS} characters"
-                )));
-            }
+            let card_id = item_id("card_id", &item.card_id, MAX_CARD_ID_CHARS)?;
             let quantity = item.quantity.unwrap_or(1);
             if !(1..=MAX_ITEM_QUANTITY).contains(&quantity) {
                 return Err(ToolFailure::new(format!(
@@ -339,20 +331,24 @@ pub async fn apply(
                     .or_else(|| preset_section(card.type_line.as_deref()).map(str::to_string))
                     .unwrap_or_else(|| FALLBACK_SECTION.to_string());
                 match sections.find(&name) {
-                    Some(section) => Ok((section.name.clone(), SectionKey::Existing(section.id))),
-                    None => {
+                    Ok(Some(section)) => {
+                        Ok((section.name.clone(), SectionKey::Existing(section.id)))
+                    }
+                    Ok(None) => {
                         if !to_create.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
                             to_create.push(name.clone());
                         }
                         Ok((name.clone(), SectionKey::Created(name)))
                     }
+                    // Several sections match only ignoring case: the item names them rather
+                    // than picking one or creating a third variant.
+                    Err(error) => Err(error),
                 }
             }
             Direction::Remove => match &item.section {
                 Some(name) => sections
-                    .find(name)
-                    .map(|s| (s.name.clone(), SectionKey::Existing(s.id)))
-                    .ok_or_else(|| sections.unknown(name)),
+                    .get(name)
+                    .map(|s| (s.name.clone(), SectionKey::Existing(s.id))),
                 None => sole_holder(&sections, holders.get(&card.id), "section")
                     .map(|s| (s.name.clone(), SectionKey::Existing(s.id))),
             },
@@ -383,7 +379,7 @@ pub async fn apply(
         let section_id = match &item.section_key {
             SectionKey::Existing(id) => *id,
             SectionKey::Created(name) => {
-                let section = sections.find(name).ok_or_else(|| {
+                let section = sections.get(name).map_err(|_| {
                     ToolFailure::new(format!("section '{name}' could not be created"))
                 })?;
                 item.section_name = section.name.clone();

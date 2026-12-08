@@ -23,11 +23,14 @@ use super::dto::Links;
 use super::tools::{
     ToolContext, ToolFailure,
     adjust::{self, Direction},
-    art_tags, deck_cards, deck_move, deck_write, decks, holdings, keywords, life, precons,
-    printings, products, releases, search,
+    art_tags, deck_analysis, deck_cards, deck_folders, deck_move, deck_printings,
+    deck_section_write, deck_to_collection, deck_write, decks, holdings, keywords, life, precons,
+    printings, product_adjust, product_holdings, products, releases, search,
 };
 
-/// Shown to the assistant at connect (`initialize` / `server/discover`).
+/// Shown to the assistant at connect (`initialize` / `server/discover`). It orients and
+/// states the rules; each tool's own description carries its detail. The closing sentence
+/// names every write tool (a unit test holds it to `is_write_tool`).
 pub const INSTRUCTIONS: &str = "TCGLense is a trading-card collection tracker. To add cards, \
 call search_cards once with all the names the user gave and pick the best match per name: the \
 first result is the newest printing unless you named a set, so when the user wants a particular \
@@ -41,23 +44,42 @@ dates are the catalog's own, and a drop's sale time is only the usual one. Alway
 user the exact cards you intend to change — name, set, collector number, quantity, foil or \
 not, and the image link — and get their explicit confirmation before every add_cards or \
 remove_cards call. Quantities are deltas, never absolute counts; foil goes in `foil: true`; \
-after a change, report the resulting counts the tool returned. To work on decks use list_decks \
-and get_deck: a deck is addressed by its deck_id, its sections by name, and the deck's \
-commander sits in the section named Commander. search_precons and get_precon read published \
-preconstructed decklists (create_deck with from_precon starts a deck from one); search_products \
-and get_product read sealed products, and only a product's `contains` cards are guaranteed \
-contents. Before every call that changes anything (add_cards, remove_cards, create_deck, \
-update_deck, delete_deck, add_deck_cards, remove_deck_cards, move_deck_cards, start_life_game, \
-finish_life_game) show the user exactly what will change — for deck cards: name, set, collector \
-number, quantity, foil or not, section, and which deck — and get their explicit confirmation; \
-deleting a deck cannot be undone. TCGLense also tracks games with its life counter: to find the \
-game being played, call list_life_games with status \"active\" — player ids come from that \
-game; a player's deck is its deck_id from list_decks. Before start_life_game show the players, \
-their decks or commanders, the format and starting life; before finish_life_game show the \
-winner or draw (a finished game cannot be edited). The only exception to confirming first is \
-change_life and undo_life_change, which need no second confirmation: call them only for a \
-change the user has explicitly stated, never one you inferred or guessed, ask when the player, \
-counter or amount is ambiguous, and report the resulting totals.";
+after a change, report the resulting counts the tool returned; get_holdings reads the \
+counts held now. search_products and get_product read sealed products (only a product's \
+`contains` cards are guaranteed contents); get_product_holdings, list_product_holdings, \
+add_products and remove_products read and change the sealed copies the user holds, never \
+the cards inside: adding a product does not add its cards. search_precons and get_precon read published preconstructed \
+decklists. To work on decks use list_decks and get_deck: a deck is addressed by its deck_id, \
+its sections by name (the deck's commander sits in the section named Commander), and a \
+folder by its folder_id from list_deck_folders; a deck is filed in at most one folder, and \
+deleting a folder keeps its decks. create_deck with from_precon starts a deck from a precon. \
+The section tools create, rename, flag, move and delete a deck's sections by name; deleting \
+one re-files its cards into the deck's first remaining section. change_deck_card_printings \
+swaps cards for another printing of the same card. get_deck_analysis runs one `kind` per \
+call (stats, mana, roles, bracket, tokens, combos, pricing, suggestions, goldfish): the \
+bracket is a floor, not a verdict, and combos with `available: false` are unknown, not \
+none. add_deck_to_collection adds every card of a deck or precon to the collection: \
+additive, not idempotent. get_deck_analysis and add_deck_to_collection are rate limited \
+(a budget shared with the TCGLense app). TCGLense also tracks games with its life counter: \
+to find the game being played, call list_life_games with status \"active\" — player ids \
+come from that game (get_life_game reads one in full, get_deck_records a deck's results); \
+a player's deck is its deck_id from list_decks. Before every call that changes anything \
+(add_cards, remove_cards, add_products, remove_products, create_deck, update_deck, \
+delete_deck, add_deck_cards, remove_deck_cards, move_deck_cards, \
+change_deck_card_printings, create_deck_section, update_deck_section, delete_deck_section, \
+reorder_deck_sections, create_deck_folder, rename_deck_folder, delete_deck_folder, \
+move_deck_to_folder, add_deck_to_collection, start_life_game, finish_life_game) show the \
+user exactly what will change — for deck cards: name, set, collector number, quantity, \
+foil or not, section, and which deck; for sealed products: name, set, quantity, foil or \
+not, and which list; for a section or folder: which one, and its new name or place; for \
+add_deck_to_collection: which deck or precon, how many cards, and that calling it again \
+adds them again; before start_life_game the players, their decks or commanders, the \
+format and starting life; before finish_life_game the winner or draw (a finished game \
+cannot be edited) — and get their explicit confirmation; deleting a deck cannot be \
+undone. The only exception to confirming first is change_life and undo_life_change, which \
+need no second confirmation: call them only for a change the user has explicitly stated, \
+never one you inferred or guessed, ask when the player, counter or amount is ambiguous, \
+and report the resulting totals.";
 
 /// The message a read-only credential gets from a write tool (nothing is written).
 fn read_only_message(via: CredentialKind) -> &'static str {
@@ -92,29 +114,60 @@ impl TcgLenseMcp {
     }
 }
 
-/// Every tool, in a fixed order (the spec asks for a deterministic list).
+/// Every tool, in a fixed order (the spec asks for a deterministic list), grouped by what it
+/// works on: the card catalog, the user's cards, the user's sealed products, the precon and
+/// product catalog, then decks — read and analyse, the deck itself, its cards and printings,
+/// its sections, folders, and into the collection — and last the life counter. `is_write_tool`, the dispatch `match` and
+/// the tests' lists keep this order.
 pub fn tool_list() -> Vec<Tool> {
     vec![
+        // The card catalog.
         search::tool(),
         printings::tool(),
         art_tags::tool(),
         keywords::tool(),
         releases::tool(),
+        // The user's cards.
         holdings::tool(),
         adjust::add_tool(),
         adjust::remove_tool(),
+        // The user's sealed products.
+        product_holdings::get_tool(),
+        product_holdings::list_tool(),
+        product_adjust::add_tool(),
+        product_adjust::remove_tool(),
+        // Precons and sealed products in the catalog.
         precons::search_tool(),
         precons::get_tool(),
         products::search_tool(),
         products::get_tool(),
+        // Decks: read and analyse.
         decks::list_tool(),
         decks::get_tool(),
+        deck_analysis::tool(),
+        // A deck itself.
         deck_write::create_tool(),
         deck_write::update_tool(),
         deck_write::delete_tool(),
+        // A deck's cards and printings.
         deck_cards::add_tool(),
         deck_cards::remove_tool(),
         deck_move::tool(),
+        deck_printings::tool(),
+        // A deck's sections.
+        deck_section_write::create_tool(),
+        deck_section_write::update_tool(),
+        deck_section_write::delete_tool(),
+        deck_section_write::reorder_tool(),
+        // Deck folders.
+        deck_folders::list_tool(),
+        deck_folders::create_tool(),
+        deck_folders::rename_tool(),
+        deck_folders::delete_tool(),
+        deck_folders::move_tool(),
+        // A deck or precon into the collection.
+        deck_to_collection::tool(),
+        // The life counter: read, then play a game.
         life::read::list_tool(),
         life::read::get_tool(),
         life::read::records_tool(),
@@ -131,12 +184,24 @@ fn is_write_tool(name: &str) -> bool {
         name,
         adjust::ADD_NAME
             | adjust::REMOVE_NAME
+            | product_adjust::ADD_NAME
+            | product_adjust::REMOVE_NAME
             | deck_write::CREATE_NAME
             | deck_write::UPDATE_NAME
             | deck_write::DELETE_NAME
             | deck_cards::ADD_NAME
             | deck_cards::REMOVE_NAME
             | deck_move::NAME
+            | deck_printings::NAME
+            | deck_section_write::CREATE_NAME
+            | deck_section_write::UPDATE_NAME
+            | deck_section_write::DELETE_NAME
+            | deck_section_write::REORDER_NAME
+            | deck_folders::CREATE_NAME
+            | deck_folders::RENAME_NAME
+            | deck_folders::DELETE_NAME
+            | deck_folders::MOVE_NAME
+            | deck_to_collection::NAME
             | life::start::NAME
             | life::change::CHANGE_NAME
             | life::change::UNDO_NAME
@@ -197,25 +262,45 @@ impl TcgLenseMcp {
         };
         let arguments = request.arguments;
         match name {
+            // The card catalog.
             search::NAME => finish(search::run(&ctx, parse(arguments)?).await),
             printings::NAME => finish(printings::run(&ctx, parse(arguments)?).await),
             art_tags::NAME => finish(art_tags::run(&ctx, parse(arguments)?).await),
             keywords::NAME => finish(keywords::run(&ctx, parse(arguments)?).await),
             releases::NAME => finish(releases::run(&ctx, parse(arguments)?).await),
+            // The user's cards.
             holdings::NAME => finish(holdings::run(&ctx, parse(arguments)?).await),
             adjust::ADD_NAME => finish(adjust::run(&ctx, parse(arguments)?, Direction::Add).await),
             adjust::REMOVE_NAME => {
                 finish(adjust::run(&ctx, parse(arguments)?, Direction::Remove).await)
             }
+            // The user's sealed products.
+            product_holdings::GET_NAME => {
+                finish(product_holdings::get(&ctx, parse(arguments)?).await)
+            }
+            product_holdings::LIST_NAME => {
+                finish(product_holdings::list(&ctx, parse(arguments)?).await)
+            }
+            product_adjust::ADD_NAME => {
+                finish(product_adjust::run(&ctx, parse(arguments)?, Direction::Add).await)
+            }
+            product_adjust::REMOVE_NAME => {
+                finish(product_adjust::run(&ctx, parse(arguments)?, Direction::Remove).await)
+            }
+            // Precons and sealed products in the catalog.
             precons::SEARCH_NAME => finish(precons::search(&ctx, parse(arguments)?).await),
             precons::GET_NAME => finish(precons::get(&ctx, parse(arguments)?).await),
             products::SEARCH_NAME => finish(products::search(&ctx, parse(arguments)?).await),
             products::GET_NAME => finish(products::get(&ctx, parse(arguments)?).await),
+            // Decks: read and analyse.
             decks::LIST_NAME => finish(decks::list(&ctx, parse(arguments)?).await),
             decks::GET_NAME => finish(decks::get(&ctx, parse(arguments)?).await),
+            deck_analysis::NAME => finish(deck_analysis::run(&ctx, parse(arguments)?).await),
+            // A deck itself.
             deck_write::CREATE_NAME => finish(deck_write::create(&ctx, parse(arguments)?).await),
             deck_write::UPDATE_NAME => finish(deck_write::update(&ctx, parse(arguments)?).await),
             deck_write::DELETE_NAME => finish(deck_write::delete(&ctx, parse(arguments)?).await),
+            // A deck's cards and printings.
             deck_cards::ADD_NAME => {
                 finish(deck_cards::run(&ctx, parse(arguments)?, deck_cards::Direction::Add).await)
             }
@@ -223,6 +308,39 @@ impl TcgLenseMcp {
                 deck_cards::run(&ctx, parse(arguments)?, deck_cards::Direction::Remove).await,
             ),
             deck_move::NAME => finish(deck_move::run(&ctx, parse(arguments)?).await),
+            deck_printings::NAME => finish(deck_printings::run(&ctx, parse(arguments)?).await),
+            // A deck's sections.
+            deck_section_write::CREATE_NAME => {
+                finish(deck_section_write::create(&ctx, parse(arguments)?).await)
+            }
+            deck_section_write::UPDATE_NAME => {
+                finish(deck_section_write::update(&ctx, parse(arguments)?).await)
+            }
+            deck_section_write::DELETE_NAME => {
+                finish(deck_section_write::delete(&ctx, parse(arguments)?).await)
+            }
+            deck_section_write::REORDER_NAME => {
+                finish(deck_section_write::reorder(&ctx, parse(arguments)?).await)
+            }
+            // Deck folders.
+            deck_folders::LIST_NAME => finish(deck_folders::list(&ctx, parse(arguments)?).await),
+            deck_folders::CREATE_NAME => {
+                finish(deck_folders::create(&ctx, parse(arguments)?).await)
+            }
+            deck_folders::RENAME_NAME => {
+                finish(deck_folders::rename(&ctx, parse(arguments)?).await)
+            }
+            deck_folders::DELETE_NAME => {
+                finish(deck_folders::delete(&ctx, parse(arguments)?).await)
+            }
+            deck_folders::MOVE_NAME => {
+                finish(deck_folders::move_deck(&ctx, parse(arguments)?).await)
+            }
+            // A deck or precon into the collection.
+            deck_to_collection::NAME => {
+                finish(deck_to_collection::run(&ctx, parse(arguments)?).await)
+            }
+            // The life counter.
             life::read::LIST_NAME => finish(life::read::list(&ctx, parse(arguments)?).await),
             life::read::GET_NAME => finish(life::read::get(&ctx, parse(arguments)?).await),
             life::read::RECORDS_NAME => finish(life::read::records(&ctx, parse(arguments)?).await),
@@ -283,9 +401,22 @@ impl ServerHandler for TcgLenseMcp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mcp::tools::life::{FINISH_CONFIRMATION, START_CONFIRMATION, STATED_CHANGE};
+    use crate::mcp::tools::{
+        CARD_CONFIRMATION, COLLECTION_ADD_CONFIRMATION, DECK_CONFIRMATION, FOLDER_CONFIRMATION,
+        PRODUCT_CONFIRMATION, SECTION_CONFIRMATION,
+    };
 
-    fn description(tool: &Tool) -> &str {
-        tool.description.as_deref().unwrap_or_default()
+    /// The listed tool called `name`.
+    fn tool(name: &str) -> Tool {
+        tool_list()
+            .into_iter()
+            .find(|t| t.name == name)
+            .unwrap_or_else(|| panic!("{name} is listed"))
+    }
+
+    fn description(name: &str) -> String {
+        tool(name).description.unwrap_or_default().to_string()
     }
 
     #[test]
@@ -302,18 +433,34 @@ mod tests {
                 "get_holdings",
                 "add_cards",
                 "remove_cards",
+                "get_product_holdings",
+                "list_product_holdings",
+                "add_products",
+                "remove_products",
                 "search_precons",
                 "get_precon",
                 "search_products",
                 "get_product",
                 "list_decks",
                 "get_deck",
+                "get_deck_analysis",
                 "create_deck",
                 "update_deck",
                 "delete_deck",
                 "add_deck_cards",
                 "remove_deck_cards",
                 "move_deck_cards",
+                "change_deck_card_printings",
+                "create_deck_section",
+                "update_deck_section",
+                "delete_deck_section",
+                "reorder_deck_sections",
+                "list_deck_folders",
+                "create_deck_folder",
+                "rename_deck_folder",
+                "delete_deck_folder",
+                "move_deck_to_folder",
+                "add_deck_to_collection",
                 "list_life_games",
                 "get_life_game",
                 "get_deck_records",
@@ -333,12 +480,24 @@ mod tests {
             [
                 "add_cards",
                 "remove_cards",
+                "add_products",
+                "remove_products",
                 "create_deck",
                 "update_deck",
                 "delete_deck",
                 "add_deck_cards",
                 "remove_deck_cards",
                 "move_deck_cards",
+                "change_deck_card_printings",
+                "create_deck_section",
+                "update_deck_section",
+                "delete_deck_section",
+                "reorder_deck_sections",
+                "create_deck_folder",
+                "rename_deck_folder",
+                "delete_deck_folder",
+                "move_deck_to_folder",
+                "add_deck_to_collection",
                 "start_life_game",
                 "change_life",
                 "undo_life_change",
@@ -361,9 +520,15 @@ mod tests {
                     Some(matches!(
                         tool.name.as_ref(),
                         "remove_cards"
-                            | "remove_deck_cards"
-                            | "delete_deck"
+                            | "remove_products"
                             | "update_deck"
+                            | "delete_deck"
+                            | "remove_deck_cards"
+                            | "change_deck_card_printings"
+                            | "update_deck_section"
+                            | "delete_deck_section"
+                            | "rename_deck_folder"
+                            | "delete_deck_folder"
                             | "undo_life_change"
                     )),
                     "{}",
@@ -371,12 +536,13 @@ mod tests {
                 );
             }
         }
+        // A deliberate tripwire: a new write tool must be added here on purpose.
         assert_eq!(
             tool_list()
                 .iter()
                 .filter(|t| is_write_tool(&t.name))
                 .count(),
-            12
+            24
         );
     }
 
@@ -384,85 +550,151 @@ mod tests {
     /// stated life change is the instruction (`tools::life::STATED_CHANGE`).
     const STATED_CHANGE_TOOLS: [&str; 2] = ["change_life", "undo_life_change"];
 
+    /// The sentence a write tool's description ends with — one per kind of change (cards,
+    /// sealed products, a deck or its cards, a section, a folder, a deck into the collection,
+    /// starting or finishing a life-counter game), or the stated-change carve-out.
+    fn closing_sentence_of(name: &str) -> &'static str {
+        match name {
+            "add_cards" | "remove_cards" => CARD_CONFIRMATION,
+            "add_products" | "remove_products" => PRODUCT_CONFIRMATION,
+            "create_deck"
+            | "update_deck"
+            | "delete_deck"
+            | "add_deck_cards"
+            | "remove_deck_cards"
+            | "move_deck_cards"
+            | "change_deck_card_printings" => DECK_CONFIRMATION,
+            "create_deck_section"
+            | "update_deck_section"
+            | "delete_deck_section"
+            | "reorder_deck_sections" => SECTION_CONFIRMATION,
+            "create_deck_folder"
+            | "rename_deck_folder"
+            | "delete_deck_folder"
+            | "move_deck_to_folder" => FOLDER_CONFIRMATION,
+            "add_deck_to_collection" => COLLECTION_ADD_CONFIRMATION,
+            "start_life_game" => START_CONFIRMATION,
+            "finish_life_game" => FINISH_CONFIRMATION,
+            "change_life" | "undo_life_change" => STATED_CHANGE,
+            other => panic!("{other} has no closing sentence: add it to this table"),
+        }
+    }
+
     #[test]
     fn instructions_and_write_tools_require_confirmation() {
-        use crate::mcp::tools;
-
         assert!(INSTRUCTIONS.contains("explicit confirmation"));
         assert!(
             INSTRUCTIONS
                 .contains("name, set, collector number, quantity, foil or not, and the image link")
         );
-        for name in [
-            "add_cards",
-            "remove_cards",
-            "create_deck",
-            "update_deck",
-            "delete_deck",
-            "add_deck_cards",
-            "remove_deck_cards",
-            "move_deck_cards",
-            "start_life_game",
-            "finish_life_game",
-        ] {
-            assert!(INSTRUCTIONS.contains(name), "{name}");
-        }
-        // Every write tool requires explicit confirmation — except exactly the stated-change
-        // carve-out, pinned here so a new write tool cannot silently join it.
-        let mut exempt = Vec::new();
-        for tool in tool_list().into_iter().filter(|t| is_write_tool(&t.name)) {
-            if STATED_CHANGE_TOOLS.contains(&tool.name.as_ref()) {
-                exempt.push(tool.name.to_string());
-                continue;
-            }
-            assert!(
-                description(&tool).contains("explicit confirmation"),
-                "{}",
-                tool.name
-            );
-        }
-        assert_eq!(exempt, STATED_CHANGE_TOOLS);
-        // The deck write tools carry the deck wording itself, not just "explicit
-        // confirmation": the fields the user is shown, the section and the deck included.
-        assert!(tools::DECK_CONFIRMATION.contains("section, and which deck"));
-        assert!(tools::DECK_CONFIRMATION.contains("explicit confirmation"));
         assert!(INSTRUCTIONS.contains("section, and which deck"));
         assert!(INSTRUCTIONS.contains("cannot be undone"));
-        for name in [
-            "create_deck",
-            "update_deck",
-            "delete_deck",
-            "add_deck_cards",
-            "remove_deck_cards",
-            "move_deck_cards",
+        // What the user is shown for the other kinds of change.
+        for phrase in [
+            "name, set, quantity, foil or not, and which list",
+            "which one, and its new name or place",
+            "which deck or precon, how many cards, and that calling it again adds them again",
+            "before start_life_game the players, their decks or commanders, the format and \
+             starting life",
+            "before finish_life_game the winner or draw (a finished game cannot be edited)",
         ] {
-            let tool = tool_list()
-                .into_iter()
-                .find(|t| t.name == name)
-                .unwrap_or_else(|| panic!("{name} is listed"));
-            assert!(
-                tool.description
-                    .as_deref()
-                    .is_some_and(|d| d.contains(tools::DECK_CONFIRMATION)),
-                "{name}"
-            );
+            assert!(INSTRUCTIONS.contains(phrase), "{phrase}");
         }
-        let delete = deck_write::delete_tool();
-        assert!(
-            delete
-                .description
-                .as_deref()
-                .is_some_and(|d| d.contains("cannot be undone"))
-        );
-        // The life-counter writes that confirm carry their own wording.
-        assert!(description(&life::start::tool()).contains(tools::life::START_CONFIRMATION));
-        assert!(description(&life::finish::tool()).contains(tools::life::FINISH_CONFIRMATION));
-        assert!(description(&life::finish::tool()).contains("cannot be edited afterwards"));
+
+        // The instructions orient on every tool, and their closing "before every call that
+        // changes anything (…)" list names exactly the write tools that confirm first — every
+        // write but the stated-change carve-out — read off the tool list, so a new tool
+        // cannot be missed.
+        let (_, list) = INSTRUCTIONS
+            .split_once("Before every call that changes anything (")
+            .expect("the closing confirmation sentence");
+        let (list, _) = list.split_once(')').expect("the list closes");
+        let listed: Vec<&str> = list.split(", ").collect();
+        for tool in tool_list() {
+            let name = tool.name.as_ref();
+            assert!(INSTRUCTIONS.contains(name), "the instructions omit {name}");
+            let confirms_first = is_write_tool(name) && !STATED_CHANGE_TOOLS.contains(&name);
+            assert_eq!(listed.contains(&name), confirms_first, "{name}");
+        }
+        assert_eq!(listed.len(), 22, "{listed:?}");
+
+        // Every confirmation sentence asks for explicit confirmation; every write tool's
+        // description ends with its kind's sentence — and only the carve-out lacks one.
+        for sentence in [
+            CARD_CONFIRMATION,
+            PRODUCT_CONFIRMATION,
+            DECK_CONFIRMATION,
+            SECTION_CONFIRMATION,
+            FOLDER_CONFIRMATION,
+            COLLECTION_ADD_CONFIRMATION,
+            START_CONFIRMATION,
+            FINISH_CONFIRMATION,
+        ] {
+            assert!(sentence.contains("explicit confirmation"), "{sentence}");
+        }
+        let mut exempt = Vec::new();
+        for tool in tool_list().into_iter().filter(|t| is_write_tool(&t.name)) {
+            let name = tool.name.to_string();
+            let text = description(&name);
+            assert!(text.ends_with(closing_sentence_of(&name)), "{name}");
+            if text.contains("explicit confirmation") {
+                continue;
+            }
+            exempt.push(name);
+        }
+        // Pinned so a new write tool cannot silently join the carve-out.
+        assert_eq!(exempt, STATED_CHANGE_TOOLS);
+        // What each sentence makes the assistant show.
+        assert!(CARD_CONFIRMATION.contains("image link"));
+        assert!(PRODUCT_CONFIRMATION.contains("which list"));
+        assert!(DECK_CONFIRMATION.contains("section, and which deck"));
+        assert!(SECTION_CONFIRMATION.contains("which deck and section"));
+        assert!(FOLDER_CONFIRMATION.contains("its new name or place"));
+        assert!(COLLECTION_ADD_CONFIRMATION.contains("calling it again adds them again"));
+        let start = description("start_life_game");
         for phrase in ["seat", "deck or commander", "format", "starting life"] {
-            assert!(
-                description(&life::start::tool()).contains(phrase),
-                "start_life_game must show {phrase}"
-            );
+            assert!(start.contains(phrase), "start_life_game must show {phrase}");
+        }
+        assert!(description("finish_life_game").contains("cannot be edited afterwards"));
+    }
+
+    #[test]
+    fn the_write_descriptions_state_what_a_change_does_not_undo() {
+        assert!(description("delete_deck").contains("cannot be undone"));
+        // Deleting a section re-files its cards, and the last section stays; the update says
+        // what the flag means.
+        let delete = description("delete_deck_section");
+        assert!(delete.contains("re-filed into the deck's first remaining section"));
+        assert!(delete.contains("merged with copies"));
+        assert!(delete.contains("last section of a deck cannot be deleted"));
+        assert!(description("update_deck_section").contains("don't count as part of the deck"));
+        // Deleting a folder keeps its decks.
+        let delete = description("delete_deck_folder");
+        assert!(delete.contains("decks are kept"), "{delete}");
+        assert!(delete.contains("unfiled"), "{delete}");
+        // A sealed product is never its cards.
+        for name in ["add_products", "remove_products"] {
+            assert!(description(name).contains("never the cards"), "{name}");
+        }
+    }
+
+    #[test]
+    fn add_deck_to_collection_is_an_additive_write_that_warns_it_repeats() {
+        assert!(is_write_tool("add_deck_to_collection"));
+        let annotations = tool("add_deck_to_collection")
+            .annotations
+            .expect("annotated");
+        assert_eq!(annotations.destructive_hint, Some(false));
+        assert_eq!(annotations.idempotent_hint, Some(false));
+        let description = description("add_deck_to_collection");
+        for phrase in [
+            "maybeboards don't count",
+            "NOT idempotent",
+            "twice adds everything twice",
+            "does not touch the wish list or the deck",
+            "10 calls a minute",
+        ] {
+            assert!(description.contains(phrase), "{phrase}: {description}");
         }
     }
 
@@ -477,8 +709,8 @@ mod tests {
             STATED_CHANGE_TOOLS
         );
         for tool in carve_out {
-            let text = description(&tool);
-            assert!(text.contains(life::STATED_CHANGE), "{}", tool.name);
+            let text = tool.description.as_deref().unwrap_or_default();
+            assert!(text.contains(STATED_CHANGE), "{}", tool.name);
             assert!(text.contains("explicitly stated"), "{}", tool.name);
             assert!(
                 text.contains("never one you inferred or guessed"),
@@ -502,7 +734,7 @@ mod tests {
         assert!(INSTRUCTIONS.contains("list_life_games with status"));
         // A seat's deck comes from the deck-listing tool — there is no second way to name one.
         assert!(INSTRUCTIONS.contains("a player's deck is its deck_id from list_decks"));
-        assert!(description(&life::start::tool()).contains("deck_id from list_decks"));
+        assert!(description("start_life_game").contains("deck_id from list_decks"));
     }
 
     #[test]

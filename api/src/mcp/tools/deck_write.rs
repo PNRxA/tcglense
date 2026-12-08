@@ -24,7 +24,7 @@ use super::decks::{DeckSummary, SectionSummary, section_summaries};
 use super::precons::MAX_SLUG_CHARS;
 use super::{
     DECK_CONFIRMATION, ToolContext, ToolFailure, check_len, input_schema, resolve_deck_id,
-    resolve_game, trimmed, write,
+    resolve_folder_id, resolve_game, trimmed, write,
 };
 
 pub const CREATE_NAME: &str = "create_deck";
@@ -65,6 +65,12 @@ pub struct CreateDeckInput {
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
+    /// A folder to file the new deck under (a `folder_id` from list_deck_folders). Omitted =
+    /// in no folder. Not with `from_precon` (a precon copy starts in no folder).
+    #[schemars(range(min = 1))]
+    #[serde(default)]
+    #[schemars(with = "i64")]
+    pub folder_id: Option<i64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -142,7 +148,9 @@ pub fn create_tool() -> Tool {
              update_deck). `cards` (optional, as add_deck_cards takes them) are added once the \
              deck exists; if adding them fails the deck still exists — the error gives its \
              `deck_id`, so add them with add_deck_cards rather than calling create_deck \
-             again. {DECK_CONFIRMATION}"
+             again. `folder_id` (optional, from list_deck_folders) files a named deck under \
+             that folder; a precon copy starts in no folder, so file it afterwards with \
+             move_deck_to_folder. {DECK_CONFIRMATION}"
         ),
         input_schema::<CreateDeckInput>(),
     )
@@ -206,6 +214,13 @@ pub async fn create(
     check_text("from_precon", from_precon, MAX_SLUG_CHARS)?;
     let planned = plan(&input.cards, Direction::Add, 0)?;
     let has_cards = !planned.is_empty();
+    let folder_id = input.folder_id.map(resolve_folder_id).transpose()?;
+    if from_precon.is_some() && folder_id.is_some() {
+        return Err(ToolFailure::new(
+            "folder_id cannot be given with from_precon: a precon copy starts in no folder; \
+             file it afterwards with move_deck_to_folder",
+        ));
+    }
     let user_id = ctx.principal.user.id;
 
     let deck = match from_precon {
@@ -235,7 +250,7 @@ pub async fn create(
                     name,
                     description: input.description,
                     format: input.format,
-                    folder_id: None,
+                    folder_id,
                 },
             )
             .await?

@@ -249,14 +249,27 @@ pub async fn move_deck_to_folder(
 ) -> Result<Json<DeckResponse>, AppError> {
     require_game(&game)?;
     let deck = load_deck(&state, user.id, &game, deck_id).await?;
-    let folder_id = resolve_folder_ref(&state, user.id, &game, payload.folder_id).await?;
+    let updated = set_deck_folder(&state, deck, payload.folder_id).await?;
+    Ok(Json(deck_header(&state.db, &updated).await?))
+}
+
+/// File `deck` under folder `folder_id`, or loosen it with `None`, and bump its
+/// `updated_at`, returning the updated row. A `Some` folder must be one of the deck owner's
+/// folders for the deck's game — `404` ("folder not found") otherwise, nothing written.
+///
+/// The core behind [`move_deck_to_folder`]. The caller has already proved the deck is
+/// theirs ([`load_deck`]), so the folder is checked against the deck's own owner and game.
+pub(crate) async fn set_deck_folder(
+    state: &AppState,
+    deck: deck::Model,
+    folder_id: Option<i32>,
+) -> Result<deck::Model, AppError> {
+    let folder_id = resolve_folder_ref(state, deck.user_id, &deck.game, folder_id).await?;
 
     let mut active: deck::ActiveModel = deck.into();
     active.folder_id = Set(folder_id);
     active.updated_at = Set(Utc::now());
-    let updated = active.update(&state.db).await?;
-
-    Ok(Json(deck_header(&state.db, &updated).await?))
+    Ok(active.update(&state.db).await?)
 }
 
 /// Set deck visibility

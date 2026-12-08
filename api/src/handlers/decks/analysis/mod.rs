@@ -84,6 +84,13 @@ pub use read::{
     __path_deck_suggestions, __path_deck_tokens, deck_bracket, deck_combos, deck_goldfish,
     deck_legality, deck_mana, deck_pricing, deck_roles, deck_stats, deck_suggestions, deck_tokens,
 };
+// The owner's-deck cores behind those handlers (`load_deck` + load + analyse), shared with
+// the MCP deck tools so an assistant reads the analysis the deck page shows.
+pub(crate) use read::{
+    owned_deck_bracket, owned_deck_combos, owned_deck_goldfish, owned_deck_mana,
+    owned_deck_pricing, owned_deck_roles, owned_deck_stats, owned_deck_suggestions_body,
+    owned_deck_tokens,
+};
 
 // The public-sharing mirrors (`/api/u/{handle}/decks/{deck_id}/…`) drive these directly, so
 // a shared deck's analysis is the identical computation the owner sees.

@@ -8,9 +8,10 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
-use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QuerySelect};
+use sea_orm::{ColumnTrait, Condition, DatabaseConnection, EntityTrait, QueryFilter, QuerySelect};
 use serde::{Deserialize, Serialize};
 
+use crate::analytics_cache::HoldingsSurface;
 use crate::entities::prelude::{CardSet, Product};
 use crate::entities::{card_set, product};
 use crate::error::AppError;
@@ -21,7 +22,10 @@ use super::holdings::{
     SetQuantitiesRequest, dedupe_ids, validate_quantity,
 };
 use super::lookup::require_game;
-use super::pagination::{DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, Page, build_page, resolve_page};
+use super::pagination::{
+    DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, Page, build_page, resolve_page, trim_query,
+};
+use super::search::every_word_matches;
 use super::valuation::Valuation;
 
 /// A sealed product's market prices (USD only — TCGCSV carries no eur/tix).
@@ -92,14 +96,37 @@ pub(crate) struct ProductHoldingSet {
     pub total_value_usd: Option<String>,
 }
 
-/// Query parameters for a fixed recency-sorted product holding list: page, page size, and an
-/// optional single set-code filter.
+/// Query parameters for a fixed recency-sorted product holding list: page, page size, an
+/// optional single set-code filter and, for in-process callers only, an optional name query.
 #[derive(Debug, Deserialize)]
 pub(crate) struct ProductHoldingListParams {
     pub page: Option<u64>,
     pub page_size: Option<u64>,
     /// Restrict the list to one set code; an unknown/unheld code yields an empty page.
     pub set: Option<String>,
+    /// Restrict the list to products whose name holds every word of this query — the
+    /// catalog product search's own rule ([`every_word_matches`] over `products.name`).
+    /// In-process only (the MCP `list_product_holdings` tool): `serde(skip)` keeps it off
+    /// the REST query string, so the REST lists never set it.
+    #[serde(skip)]
+    pub name: Option<String>,
+}
+
+/// The product-side condition a holding list page is narrowed by: the set code and the
+/// name query, each only when given (an empty condition narrows nothing). Built once here
+/// so the two repositories apply exactly the same filter.
+fn product_filter(params: &ProductHoldingListParams) -> Result<Condition, AppError> {
+    let mut condition = Condition::all();
+    if let Some(set) = params.set.as_deref() {
+        condition = condition.add(product::Column::SetCode.eq(set));
+    }
+    if let Some(name) = trim_query(params.name.as_deref()) {
+        condition = condition.add(every_word_matches(
+            (product::Entity, product::Column::Name),
+            name,
+        )?);
+    }
+    Ok(condition)
 }
 
 /// Entity-neutral fields from a collection/wish-list sealed-product row.
@@ -112,11 +139,17 @@ pub(crate) struct ProductHoldingRow {
 
 /// The table-specific persistence operations behind the shared handler engine.
 pub(crate) trait ProductHoldingRepository {
+    /// Which holdings surface this table is, deciding the side effects every write owes
+    /// ([`after_product_write`]).
+    const SURFACE: HoldingsSurface;
+
+    /// One page of the surface's holdings, newest first, narrowed by `filter` — a condition
+    /// on the joined `products` row ([`product_filter`]).
     async fn page(
         db: &DatabaseConnection,
         user_id: i32,
         game: &str,
-        set: Option<&str>,
+        filter: Condition,
         page: u64,
         page_size: u64,
     ) -> Result<(u64, Vec<(ProductHoldingRow, Option<product::Model>)>), AppError>;
@@ -156,6 +189,31 @@ pub(crate) trait ProductHoldingRepository {
         quantity: i32,
         foil_quantity: i32,
     ) -> Result<(), AppError>;
+}
+
+/// The side effects of a successful sealed-product write on `surface` — shared by the
+/// absolute `PUT` ([`set_product_holding`]) and the additive core
+/// ([`super::product_holdings_adjust::adjust_product_holding`]) so the two can't drift.
+///
+/// Collection analytics (value history, value change, movers) include sealed products,
+/// so a collection write orphans the user's cached collection analytics bodies (#413).
+/// The wish list's only cached analytics read is the cards-only breakdown (#680), so a
+/// wish-list product write owes no bump.
+pub(super) async fn after_product_write(
+    state: &AppState,
+    surface: HoldingsSurface,
+    user_id: i32,
+    game: &str,
+) {
+    match surface {
+        HoldingsSurface::Collection => {
+            state
+                .analytics_cache
+                .bump_surface_holdings(HoldingsSurface::Collection, user_id, game)
+                .await;
+        }
+        HoldingsSurface::Wishlist => {}
+    }
 }
 
 /// Resolve a product by external provider id within one game.
@@ -283,15 +341,8 @@ pub(crate) async fn list_product_holdings<R: ProductHoldingRepository>(
         DEFAULT_PAGE_SIZE,
         MAX_PAGE_SIZE,
     );
-    let (total, rows) = R::page(
-        &state.db,
-        user_id,
-        game,
-        params.set.as_deref(),
-        page,
-        page_size,
-    )
-    .await?;
+    let filter = product_filter(&params)?;
+    let (total, rows) = R::page(&state.db, user_id, game, filter, page, page_size).await?;
     let names = set_name_map(state, game).await?;
     let data = rows
         .into_iter()
@@ -499,6 +550,7 @@ pub(crate) async fn set_product_holding<R: ProductHoldingRepository>(
         )
         .await?;
     }
+    after_product_write(state, R::SURFACE, user_id, game).await;
     Ok(CollectionQuantities {
         quantity,
         foil_quantity,

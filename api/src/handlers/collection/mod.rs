@@ -65,7 +65,9 @@ pub use write::{adjust_collection_entry, set_collection_entry};
 // The `user_id`-parameterised read cores, reused by the public sharing handlers
 // (`crate::handlers::sharing::public`) so a public collection read shares the exact
 // query/shaping logic — only how `user_id` is resolved differs.
-pub(crate) use products::{owned_product_sets, owned_product_summary, owned_products_page};
+pub(crate) use products::{
+    owned_product_counts, owned_product_sets, owned_product_summary, owned_products_page,
+};
 pub(crate) use read::{owned_counts_map, owned_list_page, summary};
 pub(crate) use sets::{owned_drop_page, owned_sets, owned_subtype_page};
 

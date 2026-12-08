@@ -4,10 +4,11 @@ use axum::{Json, extract::State};
 use chrono::Utc;
 use sea_orm::sea_query::OnConflict;
 use sea_orm::{
-    ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
-    SelectTwo, Set,
+    ColumnTrait, Condition, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter,
+    QueryOrder, SelectTwo, Set,
 };
 
+use crate::analytics_cache::HoldingsSurface;
 use crate::auth::extractor::{AuthUser, WritableUser};
 use crate::entities::prelude::{Product, WishlistProductItem};
 use crate::entities::{product, wishlist_product_item};
@@ -49,11 +50,13 @@ fn row(item: wishlist_product_item::Model) -> ProductHoldingRow {
 pub(super) struct WishlistProductRepository;
 
 impl ProductHoldingRepository for WishlistProductRepository {
+    const SURFACE: HoldingsSurface = HoldingsSurface::Wishlist;
+
     async fn page(
         db: &DatabaseConnection,
         user_id: i32,
         game: &str,
-        set: Option<&str>,
+        filter: Condition,
         page: u64,
         page_size: u64,
     ) -> Result<(u64, Vec<(ProductHoldingRow, Option<product::Model>)>), AppError> {
@@ -61,13 +64,11 @@ impl ProductHoldingRepository for WishlistProductRepository {
         // delete can orphan a holding (FK-less `product_id`), and `num_items()` counts the
         // LEFT-joined orphan while the handler's `filter_map` drops it — leaving `total`/
         // `has_more` promising entries the list can never return and disagreeing with the
-        // orphan-skipping summary. The set-scoped branch below is already implicitly
-        // orphan-free (its joined-column predicate is NULL-false).
-        let mut query =
-            wanted_products_query(user_id, game).filter(product::Column::Id.is_not_null());
-        if let Some(set) = set {
-            query = query.filter(product::Column::SetCode.eq(set));
-        }
+        // orphan-skipping summary. A non-empty `filter` (set code, name — predicates on the
+        // joined product columns) is NULL-false on an orphan anyway.
+        let query = wanted_products_query(user_id, game)
+            .filter(product::Column::Id.is_not_null())
+            .filter(filter);
         let paginator = query.paginate(db, page_size);
         let total = paginator.num_items().await?;
         let rows = paginator
@@ -216,6 +217,23 @@ pub(crate) async fn wanted_product_summary(
     game: &str,
 ) -> Result<ProductHoldingSummary, AppError> {
     summarize_product_holdings::<WishlistProductRepository>(state, user_id, game).await
+}
+
+/// The batch wanted-count read behind `POST …/products/counts`, for in-process callers (the
+/// MCP `get_product_holdings` tool): unheld or unknown ids are absent from `data`.
+pub(crate) async fn wanted_product_counts(
+    state: &AppState,
+    user_id: i32,
+    game: &str,
+    ids: Vec<String>,
+) -> Result<OwnedCountsResponse, AppError> {
+    product_holding_counts::<WishlistProductRepository>(
+        state,
+        user_id,
+        game,
+        OwnedCountsRequest { ids },
+    )
+    .await
 }
 
 /// List wanted sealed products
@@ -376,4 +394,50 @@ pub async fn set_wishlist_product_entry(
         set_product_holding::<WishlistProductRepository>(&state, user.id, &game, &id, payload)
             .await?,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{insert_product, insert_user, migrated_memory_db, test_config};
+
+    /// The wish-list `PUT` owes no analytics bump (its only cached analytics read, the
+    /// breakdown, is cards-only) — pinned here because the additive core shares the seam.
+    #[tokio::test]
+    async fn the_put_core_bumps_no_analytics() {
+        let db = migrated_memory_db().await;
+        let http = reqwest::Client::builder().build().expect("http");
+        let state = AppState::new(test_config(), db, http.clone(), http, None).expect("state");
+        let user = insert_user(&state.db, "wput@example.com").await;
+        insert_product(&state.db, "2002", "Box", "tst", "Booster Box", None).await;
+        let key = |surface| {
+            let state = &state;
+            async move {
+                state
+                    .analytics_cache
+                    .surface_body_key(surface, user, "mtg", "breakdown", "")
+                    .await
+                    .expect("in-memory analytics cache")
+            }
+        };
+        let (collection, wishlist) = (
+            key(HoldingsSurface::Collection).await,
+            key(HoldingsSurface::Wishlist).await,
+        );
+
+        set_product_holding::<WishlistProductRepository>(
+            &state,
+            user,
+            "mtg",
+            "2002",
+            SetQuantitiesRequest {
+                quantity: 1,
+                foil_quantity: 0,
+            },
+        )
+        .await
+        .expect("put");
+        assert_eq!(key(HoldingsSurface::Collection).await, collection);
+        assert_eq!(key(HoldingsSurface::Wishlist).await, wishlist);
+    }
 }

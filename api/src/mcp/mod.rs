@@ -1,9 +1,11 @@
 //! The remote MCP server (`/api/mcp`, `MCP_ENABLED`): a stateless Streamable-HTTP
 //! [Model Context Protocol](https://modelcontextprotocol.io) endpoint that lets an assistant
 //! (claude.ai, ChatGPT, Claude Code, …) search the card catalog, its preconstructed decks and
-//! its sealed products, read the signed-in user's collection, wish list and decks, and — with
-//! the user's confirmation — add or remove cards in the collection or wish list and create,
-//! edit and delete decks and the cards in them; and keep a game on their life counter (start
+//! its sealed products, read the signed-in user's collection, wish list (cards and sealed
+//! products), decks, deck folders and deck analysis, and — with the user's confirmation — add
+//! or remove cards and sealed products in the collection or wish list, add a deck or precon
+//! to the collection, and create, edit and delete decks, their cards and sections and deck
+//! folders; and keep a game on their life counter (start
 //! and finish it with confirmation; change and undo life totals and counters as the user
 //! states them).
 //!
