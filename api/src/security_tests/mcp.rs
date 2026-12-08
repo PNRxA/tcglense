@@ -56,6 +56,12 @@ pub(super) const WRITE_TOOLS: &[&str] = &[
     "change_life",
     "undo_life_change",
     "finish_life_game",
+    "update_life_game",
+    "delete_life_game",
+    "add_life_player",
+    "update_life_player",
+    "remove_life_player",
+    "reorder_life_players",
 ];
 
 // ---------- helpers ----------
@@ -490,6 +496,12 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
             "change_life",
             "undo_life_change",
             "finish_life_game",
+            "update_life_game",
+            "delete_life_game",
+            "add_life_player",
+            "update_life_player",
+            "remove_life_player",
+            "reorder_life_players",
         ]
     );
     for tool in tools {
@@ -522,6 +534,10 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
                         | "rename_deck_folder"
                         | "delete_deck_folder"
                         | "undo_life_change"
+                        | "update_life_game"
+                        | "delete_life_game"
+                        | "update_life_player"
+                        | "remove_life_player"
                 ),
                 "{name}"
             );

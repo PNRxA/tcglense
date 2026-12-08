@@ -63,20 +63,27 @@ additive, not idempotent. get_deck_analysis and add_deck_to_collection are rate 
 (a budget shared with the TCGLense app). TCGLense also tracks games with its life counter: \
 to find the game being played, call list_life_games with status \"active\" — player ids \
 come from that game (get_life_game reads one in full, get_deck_records a deck's results); \
-a player's deck is its deck_id from list_decks. Before every call that changes anything \
+a player's deck is its deck_id from list_decks. update_life_game edits a game's name, format \
+or tracked counters and delete_life_game deletes it; add_life_player, update_life_player, \
+remove_life_player and reorder_life_players change an active game's players, never their \
+life. Before every call that changes anything \
 (add_cards, remove_cards, add_products, remove_products, create_deck, update_deck, \
 delete_deck, add_deck_cards, remove_deck_cards, move_deck_cards, \
 change_deck_card_printings, create_deck_section, update_deck_section, delete_deck_section, \
 reorder_deck_sections, create_deck_folder, rename_deck_folder, delete_deck_folder, \
-move_deck_to_folder, add_deck_to_collection, start_life_game, finish_life_game) show the \
+move_deck_to_folder, add_deck_to_collection, start_life_game, finish_life_game, \
+update_life_game, delete_life_game, add_life_player, update_life_player, remove_life_player, \
+reorder_life_players) show the \
 user exactly what will change — for deck cards: name, set, collector number, quantity, \
 foil or not, section, and which deck; for sealed products: name, set, quantity, foil or \
 not, and which list; for a section or folder: which one, and its new name or place; for \
 add_deck_to_collection: which deck or precon, how many cards, and that calling it again \
 adds them again; before start_life_game the players, their decks or commanders, the \
 format and starting life; before finish_life_game the winner or draw (a finished game \
-cannot be edited) — and get their explicit confirmation; deleting a deck cannot be \
-undone. The only exception to confirming first is change_life and undo_life_change, which \
+cannot be edited); before update_life_game which game and its new settings; before the \
+player tools which game, which player and what changes; before delete_life_game or \
+remove_life_player that it cannot be undone — and get their explicit confirmation; deleting \
+a deck cannot be undone. The only exception to confirming first is change_life and undo_life_change, which \
 need no second confirmation: call them only for a change the user has explicitly stated, \
 never one you inferred or guessed, ask when the player, counter or amount is ambiguous, \
 and report the resulting totals.";
@@ -175,6 +182,12 @@ pub fn tool_list() -> Vec<Tool> {
         life::change::change_tool(),
         life::change::undo_tool(),
         life::finish::tool(),
+        life::manage::update_tool(),
+        life::manage::delete_tool(),
+        life::players::add_tool(),
+        life::players::update_tool(),
+        life::players::remove_tool(),
+        life::players::reorder_tool(),
     ]
 }
 
@@ -206,6 +219,12 @@ fn is_write_tool(name: &str) -> bool {
             | life::change::CHANGE_NAME
             | life::change::UNDO_NAME
             | life::finish::NAME
+            | life::manage::UPDATE_NAME
+            | life::manage::DELETE_NAME
+            | life::players::ADD_NAME
+            | life::players::UPDATE_NAME
+            | life::players::REMOVE_NAME
+            | life::players::REORDER_NAME
     )
 }
 
@@ -350,6 +369,22 @@ impl TcgLenseMcp {
             }
             life::change::UNDO_NAME => finish(life::change::undo(&ctx, parse(arguments)?).await),
             life::finish::NAME => finish(life::finish::run(&ctx, parse(arguments)?).await),
+            life::manage::UPDATE_NAME => {
+                finish(life::manage::update(&ctx, parse(arguments)?).await)
+            }
+            life::manage::DELETE_NAME => {
+                finish(life::manage::delete(&ctx, parse(arguments)?).await)
+            }
+            life::players::ADD_NAME => finish(life::players::add(&ctx, parse(arguments)?).await),
+            life::players::UPDATE_NAME => {
+                finish(life::players::update(&ctx, parse(arguments)?).await)
+            }
+            life::players::REMOVE_NAME => {
+                finish(life::players::remove(&ctx, parse(arguments)?).await)
+            }
+            life::players::REORDER_NAME => {
+                finish(life::players::reorder(&ctx, parse(arguments)?).await)
+            }
             _ => Err(ErrorData::invalid_params(
                 format!("unknown tool: {name}"),
                 None,
@@ -401,7 +436,10 @@ impl ServerHandler for TcgLenseMcp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mcp::tools::life::{FINISH_CONFIRMATION, START_CONFIRMATION, STATED_CHANGE};
+    use crate::mcp::tools::life::{
+        FINISH_CONFIRMATION, GAME_DELETE_CONFIRMATION, GAME_EDIT_CONFIRMATION, PLAYER_CONFIRMATION,
+        PLAYER_REMOVE_CONFIRMATION, START_CONFIRMATION, STATED_CHANGE,
+    };
     use crate::mcp::tools::{
         CARD_CONFIRMATION, COLLECTION_ADD_CONFIRMATION, DECK_CONFIRMATION, FOLDER_CONFIRMATION,
         PRODUCT_CONFIRMATION, SECTION_CONFIRMATION,
@@ -468,6 +506,12 @@ mod tests {
                 "change_life",
                 "undo_life_change",
                 "finish_life_game",
+                "update_life_game",
+                "delete_life_game",
+                "add_life_player",
+                "update_life_player",
+                "remove_life_player",
+                "reorder_life_players",
             ]
         );
         let writes: Vec<String> = tool_list()
@@ -502,6 +546,12 @@ mod tests {
                 "change_life",
                 "undo_life_change",
                 "finish_life_game",
+                "update_life_game",
+                "delete_life_game",
+                "add_life_player",
+                "update_life_player",
+                "remove_life_player",
+                "reorder_life_players",
             ]
         );
         for tool in tool_list() {
@@ -530,6 +580,10 @@ mod tests {
                             | "rename_deck_folder"
                             | "delete_deck_folder"
                             | "undo_life_change"
+                            | "update_life_game"
+                            | "delete_life_game"
+                            | "update_life_player"
+                            | "remove_life_player"
                     )),
                     "{}",
                     tool.name
@@ -542,7 +596,7 @@ mod tests {
                 .iter()
                 .filter(|t| is_write_tool(&t.name))
                 .count(),
-            24
+            30
         );
     }
 
@@ -575,6 +629,12 @@ mod tests {
             "add_deck_to_collection" => COLLECTION_ADD_CONFIRMATION,
             "start_life_game" => START_CONFIRMATION,
             "finish_life_game" => FINISH_CONFIRMATION,
+            "update_life_game" => GAME_EDIT_CONFIRMATION,
+            "delete_life_game" => GAME_DELETE_CONFIRMATION,
+            "add_life_player" | "update_life_player" | "reorder_life_players" => {
+                PLAYER_CONFIRMATION
+            }
+            "remove_life_player" => PLAYER_REMOVE_CONFIRMATION,
             "change_life" | "undo_life_change" => STATED_CHANGE,
             other => panic!("{other} has no closing sentence: add it to this table"),
         }
@@ -616,7 +676,7 @@ mod tests {
             let confirms_first = is_write_tool(name) && !STATED_CHANGE_TOOLS.contains(&name);
             assert_eq!(listed.contains(&name), confirms_first, "{name}");
         }
-        assert_eq!(listed.len(), 22, "{listed:?}");
+        assert_eq!(listed.len(), 28, "{listed:?}");
 
         // Every confirmation sentence asks for explicit confirmation; every write tool's
         // description ends with its kind's sentence — and only the carve-out lacks one.
@@ -629,6 +689,10 @@ mod tests {
             COLLECTION_ADD_CONFIRMATION,
             START_CONFIRMATION,
             FINISH_CONFIRMATION,
+            GAME_EDIT_CONFIRMATION,
+            GAME_DELETE_CONFIRMATION,
+            PLAYER_CONFIRMATION,
+            PLAYER_REMOVE_CONFIRMATION,
         ] {
             assert!(sentence.contains("explicit confirmation"), "{sentence}");
         }
