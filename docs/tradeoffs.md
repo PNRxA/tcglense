@@ -203,16 +203,20 @@ for two protected resources: the MCP endpoint and the REST API.
 
 `MCP_ENABLED` turns on `/api/mcp`, a remote Model Context Protocol endpoint, so a user can
 tell an assistant "add these cards to my collection" — or "start a deck from this precon and
-swap in these cards" — and have it search, confirm with them, and write, or keep a game's
-life totals by voice through the life counter.
+swap in these cards", "import my Archidekt collection", "what does my deck still need, and
+give me a TCGplayer link", "tell me when this drops under $5" — and have it search, confirm
+with them, and write, or keep a game's life totals by voice through the life counter. Its
+seventy-two tools cover nearly everything the REST API does for the user's own library; what
+it deliberately leaves out is listed at the end of this section.
 
 - **In-process in the API binary, not a separate service.** Every tool is a thin wrapper
   over a core the REST handlers already use (the search card leg, the all-cards listing's
   query builder, `/prints`, the art-tag lookup, the batch counts, the atomic `adjust`, the
-  life counter's `*_for` cores, and the precon, sealed-product and deck handlers' bodies split
-  out as `pub(crate)` cores — a pure move, so REST and the tool cannot drift; only
-  `adjust_deck_cards`, `adjust_product_holding` and `precons_shipped_in` are new cores with no
-  REST route over them yet). A separate MCP service would either call the REST API over
+  life counter's `*_for` cores, and the catalog, holdings, import/export, precon,
+  sealed-product, deck, sharing and price-alert handlers' bodies split out as `pub(crate)`
+  cores — a pure move, so REST and the tool cannot drift; only `adjust_deck_cards`,
+  `adjust_product_holding`, `precons_shipped_in`, `holdings_export_page` and
+  `delivery_status_for` are new cores with no REST route over them yet). A separate MCP service would either call the REST API over
   HTTP (a second hop, a second auth translation, and a service that drifts from the API) or
   duplicate the query logic. In-process, a tool gets the exact REST semantics for free, the
   endpoint shares the API's auth seams, rate limiters, DB pool and deploy, and self-hosters
@@ -381,15 +385,32 @@ life totals by voice through the life counter.
   applied in `user_decks`' query before any header is built) is how an assistant reaches an
   older deck, which is how a user names one anyway. `update_deck` is annotated destructive
   because it can overwrite or clear those fields.
-- **`get_deck` folds legality in; the other analysis reads are one tool with a `kind`.** The
+- **`get_deck` folds legality in; the analysis reads are one tool with a `kind`.** The
   question an assistant gets after an edit is "is it legal now?", so `get_deck` carries the
   `/legality` verdict (`null` without a tracked format) through the same `analyse_legality`
-  core. The nine other reads (stats, mana, roles, bracket, tokens, combos, pricing,
-  suggestions, goldfish) are `get_deck_analysis { deck_id, kind }` rather than nine tools:
-  nine more entries would crowd every assistant's tool list for questions users ask now and
+  core. The reads (stats, legality, mana, roles, bracket, tokens, combos, pricing,
+  suggestions, goldfish) are `get_deck_analysis { source, kind }` rather than ten tools:
+  ten more entries would crowd every assistant's tool list for questions users ask now and
   then, the reads share one input (a deck) and one rate class, and the few kind-specific
   inputs (`card` / `cards_seen`, `seed` / `mulligans`) are refused on the wrong kind rather
   than silently ignored. One tool also means one place that charges the Analytics class.
+  `legality` became a kind too once the tool could analyse a precon or a public deck — sources
+  `get_deck` does not read — and it is the same projection as `get_deck`'s, so the two cannot
+  disagree.
+- **Precons and public decks are sources of `get_deck_analysis`, not tools of their own.**
+  "Is this precon any good in a bracket-3 pod?" should not require copying it into the user's
+  decks first, and a public deck someone links is the same question. A `source` (exactly one of
+  `deck_id`, `deck_id` + `handle`, `precon`) keeps one tool and one projection; each source
+  serves exactly the kinds its REST surface does — `suggestions` reads the caller's own
+  collection and is memoised per deck, and a precon has no pricing route (its value is
+  `get_precon`'s `price_usd`) — refused with the reason rather than approximated.
+- **Precon and public-deck analysis charge the Analytics budget, unlike their REST
+  mirrors.** On REST those routes are anonymous, CDN-cached reads under a per-IP public class.
+  An MCP call passes through neither the CDN nor that per-IP class (only `IpRoute::Mcp`'s
+  generous 600/min), so without the charge a token could drive an uncached whole-deck fold —
+  token, combo and price lookups included — at the General 300/min. The work is the owner's
+  analysis's, which *is* Analytics; one rule for every source also keeps the description, the
+  refusal and the tests uniform.
 - **Compact projections with caps, not the REST DTOs.** Each analysis DTO is built for a
   panel: chart colours and labels, the bracket ladder, section ids, full `Card` payloads per
   row. Returned whole, a 100-card deck's roles or pricing is a large payload the assistant
@@ -416,10 +437,12 @@ life totals by voice through the life counter.
 - **The stricter classes are charged in the tool, not by classifying `/api/mcp`.** On REST
   the per-user class is picked from the path (`UserRoute::from_path`): the analysis reads
   are Analytics (30/min) and an add-to-collection is Import (10/min), because each does far
-  more work than a page read. `/api/mcp` is one path for forty-three tools, so classifying it
+  more work than a page read. `/api/mcp` is one path for seventy-two tools, so classifying it
   would put every search under the analysis or import quota, and peeking into the JSON-RPC
-  body from the limiter would couple the middleware to the protocol. Instead the two tools
-  that do that work charge the class themselves through `ratelimit::charge_user_class`,
+  body from the limiter would couple the middleware to the protocol. Instead the seven tools
+  that do that work (`get_deck_analysis`, `get_holdings_analysis`' analytics kinds,
+  `get_buy_list` and `export_holdings` → Analytics; `add_deck_to_collection`,
+  `import_collection` and `import_deck` → Import) charge the class themselves through `ratelimit::charge_user_class`,
   which runs the middleware's own private `charge` — same switch, same
   `rl:user:<class>:<uid>` buckets, same Redis fail-open — so the assistant and the app drain
   **one** budget and an MCP connection cannot multiply a user's analysis or import rate.
@@ -476,14 +499,86 @@ life totals by voice through the life counter.
   user's own library, every change behind the assistant's explicit-confirmation
   instructions — the life-change carve-out below aside), per-tool scopes would fragment the consent page and the read/write model
   every client understands, and a user can revoke a grant from the profile at any time.
-  If a future tool reaches beyond the user's own library (publishing, account settings),
-  that is the point to add a scope and force re-consent.
-- **Deliberately not exposed.** Visibility / publishing (a deck made public is readable by
-  anyone — not a step to take from a chat, and the one power that would reach beyond the
-  user's own library); duplicating, diffing, exporting or importing a deck; precon analysis;
-  the deck's needed-cards list; and the collection analytics reads (value history, movers,
-  breakdown). Each can be a later tool over its existing core; leaving them out keeps the
-  tool list and the consent wording to what users actually ask an assistant for.
+  This bullet once said that a tool reaching beyond the user's own library (publishing,
+  account settings) would be the point to add a scope and force re-consent. `set_sharing`
+  shipped under the existing `write` scope instead: an API-audience `write` grant already
+  covered the REST visibility toggles, a third scope would split the one read/write model
+  every client and the consent page use, and the publish is held behind the strongest guard
+  rails the server has (annotated destructive, its confirmation naming the public URL and
+  "visible to anyone on the internet", a username required first). New grants see publishing
+  in the consent wording; older grants pick it up without re-consent like every other tool —
+  an accepted cost a future owner may revisit by adding a scope. Account settings stay out
+  (below).
+- **`set_sharing` is annotated destructive.** It deletes nothing, but it overwrites a stored
+  flag (the convention `update_deck` and `rename_deck_folder` follow), and a publish cannot be
+  fully undone: whatever someone saw or copied while a list or deck was public stays out after
+  it is made private again. Hosts that put destructive tools behind an extra prompt should do so
+  for a publish; for an unpublish the cost is only an extra click.
+- **A `handle` argument on the existing reads, not a parallel `list_public_*` family.** A
+  public profile's lists and decks are the same shapes as the user's own, so `list_holdings`,
+  `get_holdings_analysis`, `list_product_holdings`, `list_decks`, `get_deck`,
+  `get_deck_analysis`, `copy_deck` and `add_deck_to_collection` take an optional `handle`
+  instead of a second family of near-identical tools — the tool list stays short, the
+  assistant learns one shape, and only `get_public_profile` (the one shape with no private
+  twin) is new. The reads go through the public routes' own resolvers, so "private" and
+  "unknown" stay indistinguishable exactly as on REST, and one validation helper with one cap
+  serves every tool.
+- **Public reads over MCP ride General, not REST's per-IP public class.** That class exists to
+  bound anonymous, CDN-cached traffic per address. An MCP call is authenticated, never
+  CDN-cached, and already behind `IpRoute::Mcp` and the per-user General bucket, so a second
+  per-IP charge would only throttle the users of a hosted assistant together (they share
+  egress). Where a public read does heavy work, the work's own class is charged (analysis →
+  Analytics, add-to-collection → Import).
+- **Price-alert rules over MCP; channels never.** Alerts were session-only because the
+  `alert_channels` row holds delivery credentials (a Discord webhook URL, a Telegram bot
+  token): a leaked credential must not read or redirect a user's notifications. That reason is
+  about the *channels*, not the *rules* — a rule is a card id, a finish, a direction and a
+  threshold, no more sensitive than a collection row, and "tell me when this drops under $5"
+  is exactly what users ask an assistant. So the MCP server exposes the rules, through the REST
+  cores so nothing forks, while the channels stay session-only: the worst a leaked MCP
+  credential can do is create, change or delete alerts, never learn where they are delivered or
+  send them elsewhere. The tools still need to say when an alert cannot reach the user, so they
+  read the channels as booleans only (`delivery_status_for`, which never returns the row) plus
+  the app's alerts URL; setting a channel up stays a signed-in task in the app. The REST routes
+  were deliberately *not* opened to API keys or API-audience tokens: that would need a new scope
+  or splitting the channel routes' extractor, and the MCP surface was the one asked for.
+- **Replace-mode collection import is exposed, destructive and confirm-first.** "Make my
+  TCGLense collection match my ManaBox export" is a real request, and replace is the only mode
+  that answers it; leaving it out would push users to delete cards one call at a time. It is
+  the REST import (same wipe guard — an import matching no card changes nothing), annotated
+  destructive, and its confirmation sentence makes the assistant say that every card not in the
+  import will be removed. A REST input the route would silently ignore (a `provider` beside
+  pasted content, a `name` beside a deck link) is refused instead, so what the user confirmed is
+  what runs.
+- **Link imports are asynchronous, polled with `get_import_job`.** A collection link import is
+  REST's background job (provider fetches, one import at a time across the server); holding the
+  tool call open for it would outlast hosted clients' timeouts, so `import_collection` answers
+  `queued` with a `job_id` and the assistant polls. The job stays in process memory as on REST
+  (gone 15 minutes after it finishes or on a restart) — no new persistence for a status the
+  user reads once. Pasted content is imported inline, as REST's text/CSV upload is.
+- **Exports are bounded pages, not streams.** The REST card export is an uncapped streamed
+  download, which an MCP result (one JSON body read by a model) cannot be. `export_holdings`
+  and `export_deck` return a page of up to 500 rows with `next_page`, each page importable on
+  its own (a CSV repeats its header, a deck page restates its section), and a filename marked
+  `-part-N`. `holdings_export_page` is the drain's own two-phase read bounded to one page, so
+  the "never hold a connection while awaiting anything but the DB" rule holds; paging is by
+  offset over a fresh read, so an edit between pages can shift rows — accepted for a one-off
+  export. `export_holdings` charges Analytics on every page, as REST charges every export
+  request.
+- **`get_buy_list` rebuilds the TCGplayer Mass Entry link server-side.** REST returns rows and
+  leaves the store links to the SPA (`lib/bulkBuy.ts`). An assistant has no SPA, and asking a
+  model to percent-encode a few hundred rows under a byte budget invites a broken link, so the
+  tool builds the same link in Rust — a mirror the invariants pin to `bulkBuy.ts`. MTG Mate's
+  paste list is not built: its rows are name + quantity, which the assistant can write itself.
+- **Deliberately not exposed.** Account settings (username, email, password, currency and
+  display preferences — `set_sharing` says to choose a username in the app); API keys and
+  OAuth grants (an MCP credential must never mint or revoke credentials); the price-alert
+  **channels** and release heads-ups (above) and test notifications; the online table (a
+  realtime WebSocket surface, not a request/response tool); card scanning (an image upload);
+  absolute quantity sets (every count change is a delta — no tool "sets" a count); a deck
+  diff against a public deck; and every MCP protocol feature beyond `tools` (no resources,
+  prompts, sampling, subscriptions or SSE). Each omission keeps the consent wording honest and
+  the credential's blast radius inside the user's library and their own public pages.
 - **The life counter is exposed, but life changes skip the per-call confirmation.** A user
   at the table says "I'm at 34" or "Sam took 5 commander damage from me" a dozen times a
   game; an assistant that answered each with "shall I record that? (yes/no)" would make the
@@ -496,8 +591,12 @@ life totals by voice through the life counter.
   is caught at once. `start_life_game` and `finish_life_game` keep explicit confirmation:
   starting seats decks and commanders the user should see before play, and finishing is
   irreversible — a finished game is immutable and feeds every seated deck's win/loss record,
-  so a wrong winner can only be fixed by deleting the game in the SPA. Card writes keep it
-  too: a wrong printing or count is quiet, lasting damage to the collection's value.
+  so a wrong winner can only be fixed by deleting the game (`delete_life_game`, or the SPA).
+  Card writes keep it too: a wrong printing or count is quiet, lasting damage to the
+  collection's value. The management writes (editing a game's header, deleting a game, adding,
+  editing, removing and reordering players) confirm first as well: they are structural edits a
+  user asks for once, not the mid-game stream the carve-out exists for, and two of them cannot
+  be undone.
 - **Existing grants pick up the life tools without re-consent; no new scope.** The repo
   owner's call: tracked games are low-stakes records the user dictates; a `read write`
   REST/API-audience grant already covers the whole life counter; and a separate `life` scope
@@ -506,11 +605,20 @@ life totals by voice through the life counter.
   and read games and is refused every write — and the consent page's MCP wording
   (`web/src/lib/oauthConsent.ts`) is updated going forward to name the life counter.
 - **A seat's deck is a `deck_id` from `list_decks`** — the one way an assistant names a deck.
-- **Deliberately not exposed for the life counter:** deleting a game (irreversible, and it rewrites deck
-  records), adding/removing/reordering/editing seats, layout and rotation (pure SPA
-  presentation for a device on a table), and editing a game's header (name, format, tracked
-  counters). Those are rare, deliberate edits made in the SPA; an assistant mid-game needs to
-  start, read, change, undo and finish. `start_life_game` never takes a layout or rotation:
+- **The life counter's management is exposed; layout and rotation are not.** Deleting a game,
+  editing its header (name, format, tracked counters) and adding, editing, removing and
+  reordering seats are exposed, each behind explicit confirmation (`delete_life_game` and
+  `remove_life_player` say they cannot be undone, and a deleted finished game leaves its decks'
+  records). Still **not exposed: layout and rotation** — pure SPA presentation for a device on a
+  table. `update_life_game` takes no `layout`: changing a started game's layout through the
+  REST `PUT` does not re-rotate its seats, and the stored rotations override the layout's
+  defaults in the SPA, so an assistant changing it would leave tiles facing the wrong edges
+  with no rotation tool to fix them (the SPA itself never edits a started game's layout).
+  `add_life_player` takes the layout's default rotation for the new position, and
+  `update_life_player` — a patch over the seat `PUT`'s full replace — always resends the stored
+  rotation, so an MCP edit never re-seats anyone; a seat's starting life is not editable either
+  (REST's seat `PUT` does not take it; a wrong total is corrected through the life change).
+  `start_life_game` never takes a layout or rotation:
   a new game, or a rematch given a new seat list, gets the default layout for its player count
   (the tool states it explicitly for such a rematch, since the core would otherwise inherit the
   source's — a 4-seat `pinwheel` on two players is a table the SPA never offers); a rematch that
