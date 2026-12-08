@@ -138,16 +138,26 @@ export interface HoldingQueriesConfig {
  * The placeholder's `isSuccess` is true; only the bulk figures can differ from it (the
  * counts and total value don't depend on the threshold), which is what makes reading it
  * through `isSuccess` gates (the landing's `hasStats`, the browse header) safe.
+ *
+ * It returns a `computed` that builds a **fresh function per scope value** (vue-query unwraps
+ * a ref option before handing it to query-core). The identity change is load-bearing: while a
+ * placeholder is already showing, query-core (`QueryObserver.createResult`) reuses it as-is
+ * without calling `placeholderData` again as long as the option is the *same function* — so
+ * with one stable callback, "threshold change (placeholder up) → game/set change before that
+ * refetch lands" would keep the old scope's figures on screen. A new scope means a new
+ * function, which query-core does re-ask, and this one then declines.
  */
 export function keepAcrossBulkThresholdChange<T>(scope: () => readonly unknown[]) {
-  return (previous: T | undefined, previousQuery?: { queryKey: readonly unknown[] }) => {
-    if (previous === undefined || !previousQuery) return undefined
-    const prevKey = previousQuery.queryKey
+  return computed(() => {
     const now = scope()
-    const sameScope =
-      prevKey.length === now.length + 1 && now.every((part, i) => Object.is(part, prevKey[i]))
-    return sameScope ? previous : undefined
-  }
+    return (previous: T | undefined, previousQuery?: { queryKey: readonly unknown[] }) => {
+      if (previous === undefined || !previousQuery) return undefined
+      const prevKey = previousQuery.queryKey
+      const sameScope =
+        prevKey.length === now.length + 1 && now.every((part, i) => Object.is(part, prevKey[i]))
+      return sameScope ? previous : undefined
+    }
+  })
 }
 
 /**

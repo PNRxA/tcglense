@@ -3,7 +3,12 @@ import { defineComponent, h, nextTick, ref, type Ref } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
-import type { CollectionQuantities, CollectionSummary } from '@/lib/api'
+import type {
+  CollectionQuantities,
+  CollectionSet,
+  CollectionSummary,
+  HoldingBreakdown,
+} from '@/lib/api'
 import { makeHoldingQueries } from '@/composables/holdingQueries'
 import { useBulkThresholdStore } from '@/stores/bulkThreshold'
 
@@ -120,5 +125,141 @@ describe('collection summary across a bulk-threshold change', () => {
     await flushPromises()
     expect(query.isPending.value).toBe(true)
     expect(query.data.value).toBeUndefined()
+  })
+})
+
+// A pending-promise fetcher: every call parks its resolver so a spec decides when (and with
+// what) each fetch lands — the window where a placeholder is (or isn't) showing.
+function deferredFetcher<T>() {
+  const pending: Array<(value: T) => void> = []
+  const fn = vi.fn<(...args: unknown[]) => Promise<T>>(
+    () => new Promise<T>((resolve) => pending.push(resolve)),
+  )
+  const resolveNext = (value: T) => pending.shift()!(value)
+  return { fn, resolveNext }
+}
+
+// Mount a host running `use` (a hook from a fresh collection factory), with a fresh pinia and
+// an empty localStorage so the threshold starts at the $1 default.
+async function mountHook<R>(use: () => R): Promise<R> {
+  setActivePinia(createPinia())
+  localStorage.clear()
+  let result!: R
+  const Host = defineComponent({
+    setup() {
+      result = use()
+      return () => h('div')
+    },
+  })
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  mount(Host, { global: { plugins: [[VueQueryPlugin, { queryClient: client }]] } })
+  await flushPromises()
+  return result
+}
+
+async function settle() {
+  await nextTick()
+  await flushPromises()
+}
+
+const summaryWith = (bulk: string) =>
+  ({
+    unique_cards: 3,
+    total_cards: 4,
+    total_value_usd: '10.00',
+    bulk_value_usd: bulk,
+  }) as CollectionSummary
+
+describe('the bulk-threshold placeholder never crosses a scope', () => {
+  it('drops a showing placeholder when the game changes before its refetch lands', async () => {
+    // query-core reuses a showing placeholder without re-asking the `placeholderData`
+    // function while that function's identity is unchanged — so a scope change mid-refetch
+    // must hand it a new function, or the old game's figures stick.
+    const { fn: getSummary, resolveNext } = deferredFetcher<CollectionSummary>()
+    const game = ref('mtg')
+    const query = await mountHook(() =>
+      queries('collection', { getSummary }).useSummaryQuery(game as Ref<string>),
+    )
+    resolveNext(summaryWith('1.00'))
+    await flushPromises()
+
+    useBulkThresholdStore().setCents(250)
+    await settle()
+    expect(query.isPlaceholderData.value).toBe(true)
+
+    game.value = 'other'
+    await settle()
+    expect(getSummary).toHaveBeenLastCalledWith('token', 'other', undefined, false, 250)
+    expect(query.isPlaceholderData.value).toBe(false)
+    expect(query.data.value).toBeUndefined()
+    expect(query.isPending.value).toBe(true)
+  })
+
+  it('gives a set-code change on the summary no placeholder', async () => {
+    const { fn: getSummary, resolveNext } = deferredFetcher<CollectionSummary>()
+    const set = ref<string | undefined>(undefined)
+    const query = await mountHook(() =>
+      queries('collection', { getSummary }).useSummaryQuery(ref('mtg'), set),
+    )
+    resolveNext(summaryWith('1.00'))
+    await flushPromises()
+
+    set.value = 'neo'
+    await settle()
+    expect(query.isPlaceholderData.value).toBe(false)
+    expect(query.data.value).toBeUndefined()
+    expect(query.isPending.value).toBe(true)
+  })
+
+  it('gives an include-related change on the summary no placeholder', async () => {
+    const { fn: getSummary, resolveNext } = deferredFetcher<CollectionSummary>()
+    const includeRelated = ref(false)
+    const query = await mountHook(() =>
+      queries('collection', { getSummary }).useSummaryQuery(ref('mtg'), ref('neo'), {
+        includeRelated,
+      }),
+    )
+    resolveNext(summaryWith('1.00'))
+    await flushPromises()
+
+    includeRelated.value = true
+    await settle()
+    expect(query.isPlaceholderData.value).toBe(false)
+    expect(query.data.value).toBeUndefined()
+    expect(query.isPending.value).toBe(true)
+  })
+})
+
+describe('sets and breakdown across a bulk-threshold change', () => {
+  it('keeps the previous sets for a threshold-only change', async () => {
+    const { fn: getSets, resolveNext } = deferredFetcher<{ data: CollectionSet[] }>()
+    const query = await mountHook(() => queries('collection', { getSets }).useSetsQuery(ref('mtg')))
+    const first = { data: [] as CollectionSet[] }
+    resolveNext(first)
+    await flushPromises()
+
+    useBulkThresholdStore().setCents(500)
+    await settle()
+    expect(getSets).toHaveBeenLastCalledWith('token', 'mtg', 500)
+    expect(query.isPending.value).toBe(false)
+    expect(query.isPlaceholderData.value).toBe(true)
+    expect(query.data.value).toEqual(first)
+  })
+
+  it('keeps the previous breakdown for a threshold-only change', async () => {
+    const { fn: getBreakdown, resolveNext } = deferredFetcher<HoldingBreakdown>()
+    const query = await mountHook(() =>
+      queries('collection', { getBreakdown }).useBreakdownQuery(ref('mtg')),
+    )
+    const first = { summary: summaryWith('1.00') } as unknown as HoldingBreakdown
+    resolveNext(first)
+    await flushPromises()
+
+    useBulkThresholdStore().setCents(500)
+    await settle()
+    expect(getBreakdown).toHaveBeenLastCalledWith('token', 'mtg', 500)
+    expect(query.isPending.value).toBe(false)
+    expect(query.isPlaceholderData.value).toBe(true)
+    expect(query.data.value).toEqual(first)
   })
 })
