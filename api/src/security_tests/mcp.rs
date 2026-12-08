@@ -56,6 +56,9 @@ pub(super) const WRITE_TOOLS: &[&str] = &[
     "change_life",
     "undo_life_change",
     "finish_life_game",
+    "create_price_alert",
+    "update_price_alert",
+    "delete_price_alert",
 ];
 
 // ---------- helpers ----------
@@ -490,6 +493,10 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
             "change_life",
             "undo_life_change",
             "finish_life_game",
+            "list_price_alerts",
+            "create_price_alert",
+            "update_price_alert",
+            "delete_price_alert",
         ]
     );
     for tool in tools {
@@ -522,6 +529,8 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
                         | "rename_deck_folder"
                         | "delete_deck_folder"
                         | "undo_life_change"
+                        | "update_price_alert"
+                        | "delete_price_alert"
                 ),
                 "{name}"
             );
@@ -1406,6 +1415,7 @@ async fn read_only_credentials_can_read_but_never_write() {
             ("list_deck_folders", json!({})),
             ("list_life_games", json!({})),
             ("get_deck_records", json!({})),
+            ("list_price_alerts", json!({})),
         ];
         // Between them (and the three `search_*` calls above), the reads and the write
         // refusals below cover every listed tool.

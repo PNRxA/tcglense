@@ -9,6 +9,7 @@
 //! arguments do not deserialise (`-32602`, in `server.rs`).
 
 pub mod adjust;
+pub mod alerts;
 pub mod art_tags;
 pub mod deck_analysis;
 pub mod deck_cards;

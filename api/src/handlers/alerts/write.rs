@@ -33,6 +33,16 @@ pub async fn create_alert(
     SessionUser(user): SessionUser,
     JsonBody(payload): JsonBody<CreateAlertRequest>,
 ) -> Result<Json<AlertResponse>, AppError> {
+    Ok(Json(create_alert_for(&state, user.id, &payload).await?))
+}
+
+/// The create's core (shared with the MCP `create_price_alert` tool): validate, resolve the
+/// target, enforce the per-user cap, insert, and dress the new row.
+pub(crate) async fn create_alert_for(
+    state: &AppState,
+    user_id: i32,
+    payload: &CreateAlertRequest,
+) -> Result<AlertResponse, AppError> {
     require_game(&payload.game)?;
     let kind = validate_target_kind(&payload.target_kind)?;
     let finish = validate_finish(kind, &payload.finish)?;
@@ -43,17 +53,17 @@ pub async fn create_alert(
     // target is unknown), storing the internal id like the collection/wish-list holdings.
     let (card_id, product_id) = match kind {
         "card" => {
-            let card = load_card(&state, &payload.game, &payload.external_id).await?;
+            let card = load_card(state, &payload.game, &payload.external_id).await?;
             (Some(card.id), None)
         }
         _ => {
-            let product = load_product(&state, &payload.game, &payload.external_id).await?;
+            let product = load_product(state, &payload.game, &payload.external_id).await?;
             (None, Some(product.id))
         }
     };
 
     let count = PriceAlert::find()
-        .filter(price_alert::Column::UserId.eq(user.id))
+        .filter(price_alert::Column::UserId.eq(user_id))
         .count(&state.db)
         .await?;
     if count >= MAX_ALERTS_PER_USER {
@@ -64,7 +74,7 @@ pub async fn create_alert(
 
     let now = Utc::now();
     let alert = price_alert::ActiveModel {
-        user_id: Set(user.id),
+        user_id: Set(user_id),
         game: Set(payload.game.clone()),
         target_kind: Set(kind.to_string()),
         card_id: Set(card_id),
@@ -83,8 +93,8 @@ pub async fn create_alert(
     .insert(&state.db)
     .await?;
 
-    let mut responses = build_alert_responses(&state, vec![alert]).await?;
-    Ok(Json(responses.remove(0)))
+    let mut responses = build_alert_responses(state, vec![alert]).await?;
+    Ok(responses.remove(0))
 }
 
 /// Update alert
@@ -99,6 +109,17 @@ pub async fn update_alert(
     JsonBody(payload): JsonBody<UpdateAlertRequest>,
 ) -> Result<Json<AlertResponse>, AppError> {
     let alert = load_alert(&state, user.id, id).await?;
+    Ok(Json(update_alert_for(&state, alert, &payload).await?))
+}
+
+/// The update's core (shared with the MCP `update_price_alert` tool), over an alert the
+/// caller already proved is theirs ([`load_alert`]): apply the present fields, re-arm the
+/// latch when the condition changed, stamp `updated_at`, and dress the stored row.
+pub(crate) async fn update_alert_for(
+    state: &AppState,
+    alert: price_alert::Model,
+    payload: &UpdateAlertRequest,
+) -> Result<AlertResponse, AppError> {
     let kind = alert.target_kind.clone();
 
     let mut active: price_alert::ActiveModel = alert.into();
@@ -129,8 +150,8 @@ pub async fn update_alert(
     active.updated_at = Set(Utc::now());
     let updated = active.update(&state.db).await?;
 
-    let mut responses = build_alert_responses(&state, vec![updated]).await?;
-    Ok(Json(responses.remove(0)))
+    let mut responses = build_alert_responses(state, vec![updated]).await?;
+    Ok(responses.remove(0))
 }
 
 /// Delete alert
@@ -142,8 +163,18 @@ pub async fn delete_alert(
     Path(id): Path<i32>,
 ) -> Result<StatusCode, AppError> {
     let alert = load_alert(&state, user.id, id).await?;
-    PriceAlert::delete_by_id(alert.id).exec(&state.db).await?;
+    delete_alert_for(&state, alert).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// The delete's core (shared with the MCP `delete_price_alert` tool), over an alert the
+/// caller already proved is theirs ([`load_alert`]).
+pub(crate) async fn delete_alert_for(
+    state: &AppState,
+    alert: price_alert::Model,
+) -> Result<(), AppError> {
+    PriceAlert::delete_by_id(alert.id).exec(&state.db).await?;
+    Ok(())
 }
 
 /// Trim a submitted credential/id field: blank collapses to `None`.

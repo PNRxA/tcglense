@@ -39,6 +39,7 @@ mod keywords;
 mod life_counter;
 mod login;
 mod mcp;
+mod mcp_alerts;
 mod mcp_catalog;
 mod mcp_deck_analysis;
 mod mcp_deck_cards;

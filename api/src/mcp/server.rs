@@ -20,6 +20,7 @@ use crate::state::AppState;
 
 use super::auth::{CredentialKind, McpPrincipal};
 use super::dto::Links;
+use super::tools::alerts;
 use super::tools::{
     ToolContext, ToolFailure,
     adjust::{self, Direction},
@@ -63,19 +64,27 @@ additive, not idempotent. get_deck_analysis and add_deck_to_collection are rate 
 (a budget shared with the TCGLense app). TCGLense also tracks games with its life counter: \
 to find the game being played, call list_life_games with status \"active\" — player ids \
 come from that game (get_life_game reads one in full, get_deck_records a deck's results); \
-a player's deck is its deck_id from list_decks. Before every call that changes anything \
+a player's deck is its deck_id from list_decks. list_price_alerts reads the user's price \
+alerts (a card or sealed product, a USD threshold below or above which it notifies) and \
+whether any notification channel is set up; create_price_alert, update_price_alert and \
+delete_price_alert change the alerts. Notification channels (Discord, Telegram, email) \
+cannot be read or changed here: when none is set up, tell the user to set one up in the \
+TCGLense app, or no alert reaches them. Before every call that changes anything \
 (add_cards, remove_cards, add_products, remove_products, create_deck, update_deck, \
 delete_deck, add_deck_cards, remove_deck_cards, move_deck_cards, \
 change_deck_card_printings, create_deck_section, update_deck_section, delete_deck_section, \
 reorder_deck_sections, create_deck_folder, rename_deck_folder, delete_deck_folder, \
-move_deck_to_folder, add_deck_to_collection, start_life_game, finish_life_game) show the \
+move_deck_to_folder, add_deck_to_collection, start_life_game, finish_life_game, \
+create_price_alert, update_price_alert, delete_price_alert) show the \
 user exactly what will change — for deck cards: name, set, collector number, quantity, \
 foil or not, section, and which deck; for sealed products: name, set, quantity, foil or \
 not, and which list; for a section or folder: which one, and its new name or place; for \
 add_deck_to_collection: which deck or precon, how many cards, and that calling it again \
 adds them again; before start_life_game the players, their decks or commanders, the \
 format and starting life; before finish_life_game the winner or draw (a finished game \
-cannot be edited) — and get their explicit confirmation; deleting a deck cannot be \
+cannot be edited); for a price alert: the card or sealed product (name, set), the finish, \
+the direction and the threshold in USD, and for a change or deletion which existing alert \
+— and get their explicit confirmation; deleting a deck cannot be \
 undone. The only exception to confirming first is change_life and undo_life_change, which \
 need no second confirmation: call them only for a change the user has explicitly stated, \
 never one you inferred or guessed, ask when the player, counter or amount is ambiguous, \
@@ -175,6 +184,11 @@ pub fn tool_list() -> Vec<Tool> {
         life::change::change_tool(),
         life::change::undo_tool(),
         life::finish::tool(),
+        // Price alerts.
+        alerts::read::list_tool(),
+        alerts::write::create_tool(),
+        alerts::write::update_tool(),
+        alerts::write::delete_tool(),
     ]
 }
 
@@ -206,6 +220,9 @@ fn is_write_tool(name: &str) -> bool {
             | life::change::CHANGE_NAME
             | life::change::UNDO_NAME
             | life::finish::NAME
+            | alerts::write::CREATE_NAME
+            | alerts::write::UPDATE_NAME
+            | alerts::write::DELETE_NAME
     )
 }
 
@@ -350,6 +367,17 @@ impl TcgLenseMcp {
             }
             life::change::UNDO_NAME => finish(life::change::undo(&ctx, parse(arguments)?).await),
             life::finish::NAME => finish(life::finish::run(&ctx, parse(arguments)?).await),
+            // Price alerts.
+            alerts::read::LIST_NAME => finish(alerts::read::list(&ctx, parse(arguments)?).await),
+            alerts::write::CREATE_NAME => {
+                finish(alerts::write::create(&ctx, parse(arguments)?).await)
+            }
+            alerts::write::UPDATE_NAME => {
+                finish(alerts::write::update(&ctx, parse(arguments)?).await)
+            }
+            alerts::write::DELETE_NAME => {
+                finish(alerts::write::delete(&ctx, parse(arguments)?).await)
+            }
             _ => Err(ErrorData::invalid_params(
                 format!("unknown tool: {name}"),
                 None,
@@ -401,6 +429,7 @@ impl ServerHandler for TcgLenseMcp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mcp::tools::alerts::ALERT_CONFIRMATION;
     use crate::mcp::tools::life::{FINISH_CONFIRMATION, START_CONFIRMATION, STATED_CHANGE};
     use crate::mcp::tools::{
         CARD_CONFIRMATION, COLLECTION_ADD_CONFIRMATION, DECK_CONFIRMATION, FOLDER_CONFIRMATION,
@@ -468,6 +497,10 @@ mod tests {
                 "change_life",
                 "undo_life_change",
                 "finish_life_game",
+                "list_price_alerts",
+                "create_price_alert",
+                "update_price_alert",
+                "delete_price_alert",
             ]
         );
         let writes: Vec<String> = tool_list()
@@ -502,6 +535,9 @@ mod tests {
                 "change_life",
                 "undo_life_change",
                 "finish_life_game",
+                "create_price_alert",
+                "update_price_alert",
+                "delete_price_alert",
             ]
         );
         for tool in tool_list() {
@@ -530,6 +566,8 @@ mod tests {
                             | "rename_deck_folder"
                             | "delete_deck_folder"
                             | "undo_life_change"
+                            | "update_price_alert"
+                            | "delete_price_alert"
                     )),
                     "{}",
                     tool.name
@@ -542,7 +580,7 @@ mod tests {
                 .iter()
                 .filter(|t| is_write_tool(&t.name))
                 .count(),
-            24
+            27
         );
     }
 
@@ -576,6 +614,9 @@ mod tests {
             "start_life_game" => START_CONFIRMATION,
             "finish_life_game" => FINISH_CONFIRMATION,
             "change_life" | "undo_life_change" => STATED_CHANGE,
+            "create_price_alert" | "update_price_alert" | "delete_price_alert" => {
+                ALERT_CONFIRMATION
+            }
             other => panic!("{other} has no closing sentence: add it to this table"),
         }
     }
@@ -616,7 +657,7 @@ mod tests {
             let confirms_first = is_write_tool(name) && !STATED_CHANGE_TOOLS.contains(&name);
             assert_eq!(listed.contains(&name), confirms_first, "{name}");
         }
-        assert_eq!(listed.len(), 22, "{listed:?}");
+        assert_eq!(listed.len(), 25, "{listed:?}");
 
         // Every confirmation sentence asks for explicit confirmation; every write tool's
         // description ends with its kind's sentence — and only the carve-out lacks one.
@@ -629,6 +670,7 @@ mod tests {
             COLLECTION_ADD_CONFIRMATION,
             START_CONFIRMATION,
             FINISH_CONFIRMATION,
+            ALERT_CONFIRMATION,
         ] {
             assert!(sentence.contains("explicit confirmation"), "{sentence}");
         }
