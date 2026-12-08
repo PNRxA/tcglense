@@ -60,13 +60,19 @@ pub use analysis::{
 };
 pub use cards::{change_deck_card_printing, move_deck_card, set_deck_card};
 pub use containing::decks_containing_card;
+pub(crate) use containing::decks_containing_for;
 pub use copy::{copy_deck, copy_public_deck};
 // The diff DTOs are collected into the OpenAPI doc from the route's response body, like the
 // analysis DTOs; the fold itself stays module-private.
 pub use diff::diff_deck;
+pub(crate) use diff::{
+    DeckDiff, DeckDiffChange, DeckDiffEntry, DeckDiffSide, DeckDiffSummary, diff_decks_for,
+};
 // The whole-deck write seam, shared with the precon copy (`handlers::precons::copy`) — both
 // duplicate a source whose card ids are already internal, so both write through it.
-pub(crate) use copy::{NewDeck, NewDeckCard, NewDeckSection, insert_deck_with_cards};
+pub(crate) use copy::{
+    NewDeck, NewDeckCard, NewDeckSection, copy_deck_into_decks, insert_deck_with_cards,
+};
 pub use export::export_deck;
 // The deck list's derived facets (colour identity + command zone). `DeckCommanderResponse`
 // is public because it rides `DeckResponse`; the query + the facet bundle stay crate-local.
@@ -75,6 +81,7 @@ pub(crate) use facets::{DeckFacets, deck_facets_by_deck};
 pub use folders::{create_folder, delete_folder, list_folders, update_folder};
 pub use import::{MAX_DECK_UPLOAD_BYTES, import_deck};
 pub use needed::{needed_buy_list, needed_cards};
+pub(crate) use needed::{needed_buy_list_for, needed_cards_for};
 pub use read::{get_deck, list_decks};
 pub use sections::{create_section, delete_section, reorder_sections, update_section};
 // The add-to-collection write + the seam the precon entry point (`handlers::precons::to_collection`)

@@ -46,6 +46,7 @@ mod mcp_deck_folders;
 mod mcp_deck_printings;
 mod mcp_deck_sections;
 mod mcp_deck_to_collection;
+mod mcp_deck_tools;
 mod mcp_decks;
 mod mcp_life;
 mod mcp_products;

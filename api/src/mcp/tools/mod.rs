@@ -10,10 +10,15 @@
 
 pub mod adjust;
 pub mod art_tags;
+pub mod buy_list;
 pub mod deck_analysis;
 pub mod deck_cards;
+pub mod deck_compare;
+pub mod deck_containing;
+pub mod deck_copy;
 pub mod deck_folders;
 pub mod deck_move;
+pub mod deck_needed;
 pub mod deck_printings;
 pub mod deck_section_write;
 pub mod deck_sections;

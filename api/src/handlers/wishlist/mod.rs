@@ -53,6 +53,7 @@ mod tests;
 
 pub use breakdown::wishlist_breakdown;
 pub use buy_list::wishlist_buy_list;
+pub(crate) use buy_list::wishlist_buy_list_for;
 pub use export::export_wishlist_cards;
 pub use products::{
     get_wishlist_product_entry, list_wishlist_product_sets, list_wishlist_products,
