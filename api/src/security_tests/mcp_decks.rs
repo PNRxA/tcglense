@@ -4,10 +4,12 @@
 //! the precon copy, legality, isolation between users and the input caps. The card tools
 //! (`add_deck_cards` / `remove_deck_cards` / `move_deck_cards`) are in `mcp_deck_cards`.
 
-use sea_orm::{EntityTrait, PaginatorTrait};
+use chrono::{Duration, Utc};
+use sea_orm::{ActiveValue::Set, EntityTrait, PaginatorTrait};
 
 use super::harness::*;
 use super::mcp::{call, mcp_app, structured, tool_error, user_with_key};
+use crate::entities::deck;
 use crate::entities::prelude::{Deck, DeckCard};
 
 pub(super) const COMMANDER_SLUG: &str = "dummy-universe-commander-dmu";
@@ -479,4 +481,160 @@ async fn deck_input_caps_are_enforced_and_nothing_is_written() {
     // No section was created either (the defaults only).
     let listed = structured(&call(&app, &key, "get_deck", json!({ "deck_id": deck_id })).await);
     assert_eq!(listed["sections"].as_array().unwrap().len(), 19);
+}
+
+#[tokio::test]
+async fn deck_descriptions_are_whole_except_in_the_list() {
+    let app = mcp_app().await;
+    let (_, key) = deck_user(&app, "mcp-deck-description@example.com").await;
+    let description = format!("{} the end.", "Long notes. ".repeat(30));
+    assert!(description.chars().count() > 300);
+
+    // The create echo shows what was stored, whole.
+    let created = structured(
+        &call(
+            &app,
+            &key,
+            "create_deck",
+            json!({ "name": "Wordy", "description": description }),
+        )
+        .await,
+    );
+    assert_eq!(created["deck"]["description"], description);
+    let deck_id = created["deck"]["deck_id"].as_i64().unwrap();
+
+    // get_deck returns it whole, so an edit can start from the real text.
+    let read = structured(&call(&app, &key, "get_deck", json!({ "deck_id": deck_id })).await);
+    assert_eq!(read["deck"]["description"], description);
+    let edited = format!("{description} One more line.");
+    let updated = structured(
+        &call(
+            &app,
+            &key,
+            "update_deck",
+            json!({ "deck_id": deck_id, "description": edited }),
+        )
+        .await,
+    );
+    assert_eq!(updated["description"], edited);
+
+    // Only the list cuts it.
+    let listed = structured(&call(&app, &key, "list_decks", json!({})).await);
+    let cut = listed["decks"][0]["description"].as_str().unwrap();
+    assert_eq!(cut.chars().count(), 200, "{cut}");
+    assert!(cut.ends_with('…'), "{cut}");
+}
+
+#[tokio::test]
+async fn list_decks_query_reaches_decks_past_the_cap() {
+    let app = mcp_app().await;
+    let (_, key) = deck_user(&app, "mcp-deck-query@example.com").await;
+    let dragons = new_deck(&app, &key, json!({ "name": "Dragon Tribal" })).await;
+    let user_id = Deck::find_by_id(i32::try_from(dragons).unwrap())
+        .one(&app.state.db)
+        .await
+        .unwrap()
+        .expect("the deck")
+        .user_id;
+    // 101 decks updated after it push it out of the newest 100.
+    let later = Utc::now() + Duration::hours(1);
+    let fillers = (0..101).map(|i| deck::ActiveModel {
+        user_id: Set(user_id),
+        game: Set("mtg".to_string()),
+        folder_id: Set(None),
+        name: Set(format!("Filler {i}")),
+        description: Set(None),
+        format: Set(None),
+        is_public: Set(false),
+        created_at: Set(later),
+        updated_at: Set(later + Duration::seconds(i)),
+        ..Default::default()
+    });
+    Deck::insert_many(fillers)
+        .exec(&app.state.db)
+        .await
+        .unwrap();
+
+    let ids = |listed: &Value| -> Vec<i64> {
+        listed["decks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["deck_id"].as_i64().unwrap())
+            .collect()
+    };
+    let all = structured(&call(&app, &key, "list_decks", json!({})).await);
+    assert_eq!(all["truncated"], true);
+    assert_eq!(ids(&all).len(), 100);
+    assert!(!ids(&all).contains(&dragons));
+
+    // Every word, any order, any case — applied before the cap.
+    let found = structured(
+        &call(
+            &app,
+            &key,
+            "list_decks",
+            json!({ "query": " TRIBAL dragon " }),
+        )
+        .await,
+    );
+    assert_eq!(found["truncated"], false);
+    assert_eq!(ids(&found), [dragons]);
+    let fillers = structured(&call(&app, &key, "list_decks", json!({ "query": "filler" })).await);
+    assert_eq!(fillers["truncated"], true);
+    assert_eq!(ids(&fillers).len(), 100);
+    let none = structured(
+        &call(
+            &app,
+            &key,
+            "list_decks",
+            json!({ "query": "dragon filler" }),
+        )
+        .await,
+    );
+    assert_eq!(none["decks"], json!([]));
+    assert_eq!(none["truncated"], false);
+    // A blank query is no filter; an over-long one is refused.
+    let blank = structured(&call(&app, &key, "list_decks", json!({ "query": "  " })).await);
+    assert_eq!(blank["truncated"], true);
+    let message = tool_error(
+        &call(
+            &app,
+            &key,
+            "list_decks",
+            json!({ "query": "q".repeat(201) }),
+        )
+        .await,
+    );
+    assert!(message.contains("query"), "{message}");
+}
+
+#[tokio::test]
+async fn an_out_of_range_deck_id_is_refused_before_any_lookup() {
+    let app = mcp_app().await;
+    let (_, key) = deck_user(&app, "mcp-deck-id-range@example.com").await;
+    for deck_id in [
+        json!(0),
+        json!(-1),
+        json!(2_147_483_648_i64),
+        json!(i64::MAX),
+    ] {
+        for (tool, extra) in [
+            ("get_deck", json!({})),
+            ("update_deck", json!({ "name": "x" })),
+            ("delete_deck", json!({})),
+            (
+                "move_deck_cards",
+                json!({ "items": [{ "card_id": "dummy-dmb-0001", "to_section": "Lands" }] }),
+            ),
+        ] {
+            let mut arguments = extra;
+            arguments["deck_id"] = deck_id.clone();
+            let message = tool_error(&call(&app, &key, tool, arguments).await);
+            assert_eq!(
+                message, "deck_id must be a positive integer",
+                "{tool} {deck_id}"
+            );
+        }
+    }
 }

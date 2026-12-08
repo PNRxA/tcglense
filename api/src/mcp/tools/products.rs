@@ -114,13 +114,15 @@ pub struct GetProductInput {
     /// The product's `id`, as returned by search_products.
     #[schemars(length(min = 1, max = 200))]
     pub product_id: String,
-    /// Which card section to page: "contains" (default), "exclusive", "booster" or
-    /// "variable" — see `sections` for the ones this product has.
+    /// Which card section to page: "contains", "exclusive", "booster" or "variable" — see
+    /// `sections` for the ones this product has. Omitted = "contains", or with `component`
+    /// every section of that component.
     #[serde(default)]
     #[schemars(with = "ProductSection")]
     pub section: Option<ProductSection>,
     /// Restrict the page to the cards packed in one unlisted box component — a `component`
-    /// value from `sections`.
+    /// value from `sections`. Without `section` the page covers the whole component (each
+    /// card's `membership` says how certain it is).
     #[schemars(length(max = 200))]
     #[serde(default)]
     #[schemars(with = "String")]
@@ -234,7 +236,8 @@ pub struct SectionLine {
 /// A page of a product's cards.
 #[derive(Debug, Serialize)]
 pub struct CardPage {
-    pub section: ProductSection,
+    /// The section paged; `null` for a whole component (`component` without `section`).
+    pub section: Option<ProductSection>,
     pub component: Option<String>,
     pub page: u64,
     pub has_more: bool,
@@ -270,7 +273,8 @@ pub fn get_tool() -> Tool {
     Tool::new(
         GET_NAME,
         "Read one sealed product: what is in the box (`components`), the preconstructed decks \
-         it ships (`precons`), its card sections and one page of 100 cards from one section. \
+         it ships (`precons`), its card sections and one page of 100 cards from one section (default \
+         `contains`) or one `component` (all its sections unless `section` is given). \
          Only `contains` cards are guaranteed in every copy; `exclusive` and `booster` cards \
          are the pool its boosters can open and `variable` cards may be included — never \
          describe those as contents. A section lists each distinct card once with no \
@@ -351,7 +355,13 @@ pub async fn get(
             "page must be between 1 and {MAX_CARD_PAGE}"
         )));
     }
-    let section = input.section.unwrap_or_default();
+    // A component alone pages the whole component (as REST's `?component=` does); the
+    // product alone pages its guaranteed contents.
+    let section = match (input.section, &component) {
+        (Some(section), _) => Some(section),
+        (None, Some(_)) => None,
+        (None, None) => Some(ProductSection::Contains),
+    };
 
     let product = load_product(ctx.state, &game, product_id).await?;
     let components = product_components(ctx.state, &game, &product)
@@ -396,7 +406,7 @@ pub async fn get(
         &ProductCardsParams {
             page: Some(u64::from(page)),
             page_size: Some(CARD_PAGE_SIZE),
-            section: Some(section.as_str().to_string()),
+            section: section.map(|s| s.as_str().to_string()),
             component: component.clone(),
             ..ProductCardsParams::default()
         },

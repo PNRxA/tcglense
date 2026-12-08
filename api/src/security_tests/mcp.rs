@@ -468,7 +468,10 @@ async fn tools_list_names_exactly_the_eighteen_tools_with_schemas_and_annotation
             assert_eq!(annotations["idempotentHint"], false, "{name}");
             assert_eq!(
                 annotations["destructiveHint"],
-                matches!(name, "remove_cards" | "remove_deck_cards" | "delete_deck"),
+                matches!(
+                    name,
+                    "remove_cards" | "remove_deck_cards" | "delete_deck" | "update_deck"
+                ),
                 "{name}"
             );
             assert!(

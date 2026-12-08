@@ -358,3 +358,106 @@ async fn move_deck_cards_merges_rows_and_creates_the_target() {
     );
     assert!(message.contains("to_section"), "{message}");
 }
+
+#[tokio::test]
+async fn move_deck_cards_follows_earlier_moves_and_never_strands_a_new_section() {
+    let app = mcp_app().await;
+    let (session, key) = deck_user(&app, "mcp-move-chain@example.com").await;
+    let deck_id = new_deck(
+        &app,
+        &key,
+        json!({
+            "name": "Chains",
+            "cards": [
+                { "card_id": WHITE_SENTINEL, "quantity": 2 },
+                { "card_id": BLUE_DRAKE },
+                { "card_id": BLUE_DRAKE, "section": "Sideboard", "foil": true }
+            ]
+        }),
+    )
+    .await;
+
+    // A named source that exists but does not hold the card: the item's error, and its
+    // missing target is never created.
+    let refused = change(
+        &app,
+        &key,
+        "move_deck_cards",
+        deck_id,
+        json!([{ "card_id": WHITE_SENTINEL, "from_section": "Lands", "to_section": "Pile" }]),
+    )
+    .await;
+    assert_eq!(refused["created_sections"], json!([]));
+    let error = refused["items"][0]["error"].as_str().unwrap();
+    assert!(error.contains("not in the section 'Lands'"), "{error}");
+    let deck = structured(&call(&app, &key, "get_deck", json!({ "deck_id": deck_id })).await);
+    let names: Vec<&str> = deck["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    assert!(!names.contains(&"Pile"), "{names:?}");
+
+    let moved = change(
+        &app,
+        &key,
+        "move_deck_cards",
+        deck_id,
+        json!([
+            // The same printing twice, the source omitted: the second finds it where the
+            // first put it.
+            { "card_id": WHITE_SENTINEL, "to_section": "Pile" },
+            { "card_id": WHITE_SENTINEL, "to_section": "Considering" },
+            // Merging the drake's two rows, then moving the merged row with no source named:
+            // not a "several sections" ambiguity any more.
+            { "card_id": BLUE_DRAKE, "from_section": "Sideboard", "to_section": "Instants" },
+            { "card_id": BLUE_DRAKE, "to_section": "Pile" },
+            // A named source created by an earlier item of the call.
+            { "card_id": WHITE_SENTINEL, "from_section": "considering", "to_section": "Creatures" },
+            // A failing item after them all creates nothing.
+            { "card_id": WHITE_SENTINEL, "from_section": "Pile", "to_section": "Stray" }
+        ]),
+    )
+    .await;
+    assert_eq!(moved["created_sections"], json!(["Pile", "Considering"]));
+    let items = moved["items"].as_array().unwrap();
+    for (index, section) in ["Pile", "Considering", "Instants", "Pile", "Creatures"]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(items[index]["section"], section, "{items:?}");
+        assert!(
+            items[index].get("error").is_none_or(Value::is_null),
+            "{items:?}"
+        );
+    }
+    assert_eq!(items[3]["quantity"], 1);
+    assert_eq!(items[3]["foil_quantity"], 1);
+    assert_eq!(items[4]["quantity"], 2);
+    assert!(
+        items[5]["error"]
+            .as_str()
+            .unwrap()
+            .contains("not in the section 'Pile'"),
+        "{items:?}"
+    );
+
+    assert_eq!(
+        rest_counts(&app, &session, deck_id, WHITE_SENTINEL, "Creatures").await,
+        Some((2, 0))
+    );
+    assert_eq!(
+        rest_counts(&app, &session, deck_id, BLUE_DRAKE, "Pile").await,
+        Some((1, 1))
+    );
+    let (_, rest) = rest_deck(&app, &session, deck_id).await;
+    assert!(
+        rest["sections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["name"] != "Stray"),
+        "{rest:?}"
+    );
+}

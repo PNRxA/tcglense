@@ -33,14 +33,23 @@ pub const LIST_NAME: &str = "list_decks";
 pub const GET_NAME: &str = "get_deck";
 /// Most decks `list_decks` returns; more sets `truncated`.
 pub const MAX_DECKS_LISTED: usize = 100;
-/// A deck description longer than this many characters is cut (with an ellipsis).
+/// In `list_decks`, a deck description longer than this many characters is cut (with an
+/// ellipsis); every other deck tool returns it whole.
 pub const MAX_DESCRIPTION_CHARS: usize = 200;
+/// Longest `list_decks` `query`, in characters (after trimming).
+pub const MAX_QUERY_CHARS: usize = 200;
 /// Longest section name, in characters (the deck rule).
 pub const MAX_SECTION_CHARS: usize = crate::handlers::decks::MAX_SECTION_NAME;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct ListDecksInput {
+    /// Only the decks whose name contains every word of this (case-insensitive), e.g.
+    /// "dragon tribal".
+    #[schemars(length(max = 200))]
+    #[serde(default)]
+    #[schemars(with = "String")]
+    pub query: Option<String>,
     /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
     #[serde(default)]
     #[schemars(with = "String")]
@@ -71,7 +80,7 @@ pub struct DeckSummary {
     pub deck_id: i32,
     pub name: String,
     pub format: Option<String>,
-    /// Cut to 200 characters.
+    /// The whole description, except in list_decks (cut to 200 characters there).
     pub description: Option<String>,
     /// Copies in the deck (regular + foil), maybeboard excluded.
     pub card_count: i64,
@@ -91,16 +100,14 @@ pub struct DeckSummary {
 }
 
 impl DeckSummary {
+    /// The deck's header, its description whole (`list_decks` cuts it itself).
     pub fn new(links: &Links, deck: DeckResponse) -> Self {
         Self {
             url: links.deck_page(&deck.game, deck.id),
             deck_id: deck.id,
             name: deck.name,
             format: deck.format,
-            description: deck
-                .description
-                .as_deref()
-                .map(|d| truncate_chars(d, MAX_DESCRIPTION_CHARS)),
+            description: deck.description,
             card_count: deck.card_count,
             color_identity: deck.color_identity,
             commanders: deck.commanders.into_iter().map(|c| c.name).collect(),
@@ -151,7 +158,7 @@ pub fn section_summaries(detail: &DeckDetail) -> Vec<SectionSummary> {
 pub struct ListDecksOutput {
     /// Most recently updated first.
     pub decks: Vec<DeckSummary>,
-    /// Whether the user has more decks than were returned.
+    /// Whether more decks matched than were returned (narrow with `query`).
     pub truncated: bool,
 }
 
@@ -215,8 +222,11 @@ pub fn list_tool() -> Tool {
     Tool::new(
         LIST_NAME,
         "List the user's decks, most recently updated first (up to 100): name, format, card \
-         count, colours, commanders and value. Use a deck's `deck_id` with get_deck and the \
-         deck write tools.",
+         count, colours, commanders, value and the description (cut to 200 characters; \
+         get_deck returns it whole). `query` keeps only the decks whose name contains every \
+         one of its words. `truncated: true` means more decks matched than were returned — \
+         narrow with `query` (a word of the deck's name) to reach the others. Use a deck's \
+         `deck_id` with get_deck and the deck write tools.",
         input_schema::<ListDecksInput>(),
     )
     .with_title("List decks")
@@ -226,7 +236,9 @@ pub fn list_tool() -> Tool {
 pub fn get_tool() -> Tool {
     Tool::new(
         GET_NAME,
-        "Read one of the user's decks: its sections (in order, with copy counts), its cards \
+        "Read one of the user's decks: its header (name, format and the whole description — \
+         update_deck replaces a description whole, so edit this text, never a cut one), its \
+         sections (in order, with copy counts), its cards \
          (each row one printing in one section, with regular and foil counts; up to 500, or \
          only `section`'s), the maybeboard's totals and the deck's legality in its format. \
          The command zone is the section named \"Commander\" — in a format with a command \
@@ -244,13 +256,23 @@ pub async fn list(
     input: ListDecksInput,
 ) -> Result<ListDecksOutput, ToolFailure> {
     let game = resolve_game(input.game.as_deref())?;
-    let decks = user_decks(ctx.state, ctx.principal.user.id, &game).await?;
+    let query = trimmed(input.query.as_deref());
+    if let Some(query) = query {
+        check_len("query", query, MAX_QUERY_CHARS)?;
+    }
+    let decks = user_decks(ctx.state, ctx.principal.user.id, &game, query).await?;
     let truncated = decks.len() > MAX_DECKS_LISTED;
     Ok(ListDecksOutput {
         decks: decks
             .into_iter()
             .take(MAX_DECKS_LISTED)
-            .map(|deck| DeckSummary::new(ctx.links, deck))
+            .map(|deck| {
+                let mut summary = DeckSummary::new(ctx.links, deck);
+                summary.description = summary
+                    .description
+                    .map(|d| truncate_chars(&d, MAX_DESCRIPTION_CHARS));
+                summary
+            })
             .collect(),
         truncated,
     })

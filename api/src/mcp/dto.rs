@@ -8,7 +8,7 @@ use crate::handlers::shared::{CardResponse, CollectionQuantities};
 
 /// Cut `text` to at most `max` characters, ending in an ellipsis when it was cut (on a char
 /// boundary, never mid-codepoint). Assistants pay per token, and the first sentence carries
-/// the meaning — shared by the art-tag and deck descriptions.
+/// the meaning — shared by the art-tag descriptions and `list_decks`' deck descriptions.
 pub fn truncate_chars(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         return text.to_string();
@@ -17,7 +17,9 @@ pub fn truncate_chars(text: &str, max: usize) -> String {
     format!("{}…", kept.trim_end())
 }
 
-/// One printing of a card, as every MCP tool reports it.
+/// One printing of a card, as the search, printings and collection tools report it
+/// (`search_cards`, `list_printings`, `add_cards` / `remove_cards`); the decklist and
+/// product tools use the compact [`CardLine`].
 #[derive(Debug, Clone, Serialize)]
 pub struct CardSummary {
     /// The card's external id — the `card_id` every other tool takes.

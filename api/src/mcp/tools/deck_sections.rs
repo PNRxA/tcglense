@@ -23,7 +23,7 @@ use super::ToolFailure;
 pub const FALLBACK_SECTION: &str = "Mainboard";
 
 /// A deck's sections, in display order, looked up by name.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct DeckSections {
     sections: Vec<deck_section::Model>,
 }
@@ -70,6 +70,24 @@ impl DeckSections {
             name.trim(),
             self.names()
         )
+    }
+
+    /// Add a stand-in for a section a call is about to create, for a dry run over a copy
+    /// ([`Clone`]) — never on the instance whose sections are then written to. It gets a
+    /// negative id (no real section has one), unique within this instance, and is returned.
+    pub fn placeholder(&mut self, deck: &deck::Model, name: &str) -> i32 {
+        let id = -1 - i32::try_from(self.sections.len()).unwrap_or(i32::MAX - 1);
+        let now = chrono::Utc::now();
+        self.sections.push(deck_section::Model {
+            id,
+            deck_id: deck.id,
+            name: name.trim().to_string(),
+            position: i32::MAX,
+            is_maybeboard: is_maybeboard_section_name(name),
+            created_at: now,
+            updated_at: now,
+        });
+        id
     }
 
     /// Create every name in `wanted` the deck does not have yet (each once, in order,

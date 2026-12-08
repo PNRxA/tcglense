@@ -242,7 +242,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   eight write tools are `add_cards`, `remove_cards`, `create_deck`, `update_deck`,
   `delete_deck`, `add_deck_cards`, `remove_deck_cards` and `move_deck_cards`; a new write tool
   must be added to `is_write_tool` (a test pins every tool's `readOnlyHint` to that
-  predicate, and `delete_deck` / `remove_cards` / `remove_deck_cards` as destructive).
+  predicate, and `delete_deck` / `remove_cards` / `remove_deck_cards` / `update_deck` as
+  destructive — `update_deck` overwrites or clears a stored name, format or description).
 - **The user confirms every change.** The server `instructions` and **every** write tool's
   description require explicit confirmation before each write call: `add_cards` /
   `remove_cards` show the exact cards (name, set, collector number, quantity, foil, image
@@ -251,7 +252,10 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   required) through the shared `tools::DECK_CONFIRMATION`, and `delete_deck` also shows the
   deck's name and card count and says it cannot be undone. A unit test pins the instructions
   and iterates over every tool `is_write_tool` admits, so a new write tool without the
-  wording fails it. Never soften that wording.
+  wording fails it; it also pins that every deck write tool's description carries
+  `DECK_CONFIRMATION` verbatim, that `DECK_CONFIRMATION` keeps "section, and which deck" and
+  "explicit confirmation", and that the instructions keep "section, and which deck" and
+  "cannot be undone". Never soften that wording.
 - **Tools call the in-process cores, never HTTP and never a copy.** `search_cards` without a
   `filter` = the universal search's card leg (`handlers::catalog::search_cards`), with each hit the query
   matched by name alone (every word in the card's name) swapped for the newest non-★
@@ -281,7 +285,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `product_components`, `product_card_section_list`, `product_cards_page` (the
   `/products/{id}/…` handlers' bodies) plus `precons_shipped_in` (the precons whose
   `product_id` is that product, dressed like browse tiles). The deck tools:
-  `list_decks` = `user_decks` (the deck list's body), `get_deck` = `load_deck` +
+  `list_decks` = `user_decks` (the deck list's body; its optional name filter, `None` on
+  REST, is the shared `every_word_matches` rule in the query), `get_deck` = `load_deck` +
   `deck_detail` + `load_analysis` / `analyse_legality` (the `/legality` read's core),
   `create_deck` = `create_deck_for` (or, with `from_precon`, `copy_precon_into_decks`),
   `update_deck` = `update_deck_meta`, `delete_deck` = `delete_deck_row`, a missing section =
@@ -301,7 +306,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   message, so no tool is an existence oracle.
 - **Sections are addressed by name.** Names are unique per deck; a lookup is exact first,
   then ASCII-case-insensitive (`tools::deck_sections::find_by_name`, the one rule `get_deck`'s
-  `section` filter reads too), resolved once per call. `add_deck_cards` / `move_deck_cards`
+  `section` filter reads too), the deck's sections loaded once per call. `add_deck_cards` / `move_deck_cards`
   (and `create_deck`'s `cards`) **create** a missing target section through
   `create_section_in` (the REST create's cap, uniqueness and append position), with its
   maybeboard flag seeded by `decks::is_maybeboard_section_name` — the untyped-text rule
@@ -314,7 +319,15 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `remove_deck_cards` (and a move's `from_section`) **never creates**: an unknown name is a
   per-item error listing the deck's sections; omitted, the single section holding that exact
   printing is used, and none or several is a per-item error ("this card is not in this deck";
-  several names them and asks for `section` / `from_section`). The command zone is the
+  several names them and asks for `section` / `from_section`). A move's named `from_section`
+  must also **hold** the printing ("this card is not in the section 'X'"). A move's items
+  apply in order: `tools::deck_move` dry-runs every item over copies of the sections and the
+  holder map (each card's holding sections, loaded for every resolved card) as the earlier
+  items leave them — a stand-in for each section still to create — and only an item that
+  resolves there adds its `to_section` to the sections created; at apply time each source is
+  resolved again against the live holder map, updated after every successful move. So one
+  printing can be moved twice in a call, and a failed item never leaves an empty new section
+  (only a concurrent edit or a failure inside the move core can). The command zone is the
   section named `Commander` — the tool descriptions say so, because that name is what `rules`
   reads a deck's commander, colours and legality off (in a format with a command zone; a
   Modern deck's `Commander` section is part of the deck, and its `commanders` list is empty).
@@ -334,7 +347,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   card write, and `create_deck` creates the deck (`create_deck_for` /
   `copy_precon_into_decks`, each committing on its own) **before** its `cards` are applied — a
   later failure leaves the created sections / the deck in place and the call reports the
-  error. Everything that can be checked without the DB (every cap, every length) is checked
+  error (for `create_deck`, a message naming the deck and its `deck_id` that says to use
+  `add_deck_cards` on it, not `create_deck` again — a retry would make a second deck). Everything that can be checked without the DB (every cap, every length) is checked
   before the first write.
 - **`create_deck` with `from_precon` is the precon copy.** It goes through
   `copy_precon_into_decks` — the REST precon copy's body, so the `insert_deck_with_cards`
@@ -343,7 +357,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   override (validated by the deck-name rule). A **non-blank** `format` or `description`
   alongside `from_precon` is refused whole, nothing written (the copy takes the precon's;
   change them with `update_deck`); a blank one counts as absent, like every optional string
-  argument. A `cards` list is validated against the caps **before** the deck is
+  argument outside `update_deck`. A `cards` list is validated against the caps **before** the deck is
   created, then applied through exactly the `add_deck_cards` path.
 - **`get_product` keeps the sealed wording rule.** § Sealed products applies to the tool as
   to the page: only `contains` is a guarantee; `exclusive` / `booster` are a pull pool and
@@ -351,7 +365,10 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   a copy's cards) and card entries carry no quantities; every response carries the static
   `note` (`tools::products::NOTE`, pinned by a unit test) saying so, and the description
   states the same rule. Exact counts for a deck product
-  come from `get_precon` (its `precons` list).
+  come from `get_precon` (its `precons` list). `section` defaults to `contains` only without
+  `component`: a `component` alone pages the **whole** component (`product_cards_page` with
+  `section: None`, as REST's `?component=`), echoing `cards.section: null`, and every item
+  carries its `membership`, so a may-be-included card is listed but never read as contents.
 - **Errors.** A tool failure (validation, unknown card, a core's `AppError`) is a result with
   `isError: true` and the message (an `AppError::Internal` is logged and reported
   generically); JSON-RPC errors only for an unknown tool or arguments that do not
@@ -364,15 +381,17 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `add_cards`/`remove_cards` 1–50 items, quantity 1–100 per item; `search_precons` /
   `search_products` `limit` 1–25 (queries ≤ 200 characters); `get_precon` and `get_deck` at
   most 500 card rows (`tools::MAX_LIST_CARDS`, `truncated`); `list_decks` at most 100 decks
-  (`tools::decks::MAX_DECKS_LISTED`, `truncated`); `add_deck_cards` /
+  (`tools::decks::MAX_DECKS_LISTED`, `truncated` — narrowed by its `query`, ≤ 200
+  characters, every word in the deck's name, applied before the cap); `add_deck_cards` /
   `remove_deck_cards` / `move_deck_cards` 1–100 items (`tools::deck_cards::MAX_DECK_ITEMS`;
   `create_deck`'s `cards` 0–100), quantity 1–100 (`MAX_ITEM_QUANTITY`), `card_id` ≤ 200
   (`MAX_CARD_ID_CHARS`); `get_product` one card page of 100 (`tools::products::CARD_PAGE_SIZE`), `page` 1–10000
   (`MAX_CARD_PAGE`); precon slugs and product ids ≤ 200, set codes ≤ 20, types ≤ 100;
-  deck names 1–200, formats ≤ 50, descriptions ≤ 4000 (cut to 200 characters in every
-  `DeckSummary`), section names ≤ 100 characters — in the precon, product and deck tools
-  every length counts characters after trimming, a blank optional string counts as absent,
-  and every cap is re-checked in the tool (the schema's bounds are documentation, not
+  deck names 1–200, formats ≤ 50, descriptions ≤ 4000 (returned whole — `update_deck`
+  replaces one whole — except cut to 200 characters in `list_decks`), section names ≤ 100 characters — in the precon, product and deck tools
+  every length counts characters after trimming, a blank optional string counts as absent
+  (except in `update_deck`: an empty `format` / `description` clears the field, a blank
+  `name` is refused), and every cap is re-checked in the tool (the schema's bounds are documentation, not
   enforcement); a 256 KiB request body.
 - **Stateless JSON only.** `with_legacy_session_mode(false)` + `with_json_response(true)`:
   no `Mcp-Session-Id`, one `application/json` body per request (the production origin sits

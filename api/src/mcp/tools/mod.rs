@@ -152,12 +152,29 @@ pub fn read_only(title: &str) -> ToolAnnotations {
         .open_world(false)
 }
 
-/// Annotations for a write tool. Writes apply deltas, so a repeat is never a no-op
-/// (`idempotentHint: false`).
+/// Annotations for a write tool. None is marked idempotent (`idempotentHint: false`): the
+/// card writes apply deltas and a repeated `create_deck` makes a second deck, so a repeat is
+/// never assumed safe. A tool
+/// that can lose stored data — a removal, a deletion, `update_deck` overwriting or clearing
+/// a name, format or description — is `destructive`; one that only adds or relocates is not.
 pub fn write(title: &str, destructive: bool) -> ToolAnnotations {
     ToolAnnotations::with_title(title)
         .read_only(false)
         .destructive(destructive)
         .idempotent(false)
         .open_world(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_deck_id_must_fit_the_internal_id() {
+        assert_eq!(resolve_deck_id(1).ok(), Some(1));
+        assert_eq!(resolve_deck_id(i64::from(i32::MAX)).ok(), Some(i32::MAX));
+        for bad in [0, -1, i64::from(i32::MAX) + 1, i64::MIN, i64::MAX] {
+            assert!(resolve_deck_id(bad).is_err(), "{bad}");
+        }
+    }
 }

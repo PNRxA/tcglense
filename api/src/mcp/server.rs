@@ -290,7 +290,7 @@ mod tests {
                     annotations.destructive_hint,
                     Some(matches!(
                         tool.name.as_ref(),
-                        "remove_cards" | "remove_deck_cards" | "delete_deck"
+                        "remove_cards" | "remove_deck_cards" | "delete_deck" | "update_deck"
                     )),
                     "{}",
                     tool.name
@@ -308,6 +308,8 @@ mod tests {
 
     #[test]
     fn instructions_and_write_tools_require_confirmation() {
+        use crate::mcp::tools;
+
         assert!(INSTRUCTIONS.contains("explicit confirmation"));
         assert!(
             INSTRUCTIONS
@@ -332,6 +334,31 @@ mod tests {
                     .is_some_and(|d| d.contains("explicit confirmation")),
                 "{}",
                 tool.name
+            );
+        }
+        // The deck write tools carry the deck wording itself, not just "explicit
+        // confirmation": the fields the user is shown, the section and the deck included.
+        assert!(tools::DECK_CONFIRMATION.contains("section, and which deck"));
+        assert!(tools::DECK_CONFIRMATION.contains("explicit confirmation"));
+        assert!(INSTRUCTIONS.contains("section, and which deck"));
+        assert!(INSTRUCTIONS.contains("cannot be undone"));
+        for name in [
+            "create_deck",
+            "update_deck",
+            "delete_deck",
+            "add_deck_cards",
+            "remove_deck_cards",
+            "move_deck_cards",
+        ] {
+            let tool = tool_list()
+                .into_iter()
+                .find(|t| t.name == name)
+                .unwrap_or_else(|| panic!("{name} is listed"));
+            assert!(
+                tool.description
+                    .as_deref()
+                    .is_some_and(|d| d.contains(tools::DECK_CONFIRMATION)),
+                "{name}"
             );
         }
         let delete = deck_write::delete_tool();

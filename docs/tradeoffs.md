@@ -315,8 +315,15 @@ swap in these cards" — and have it search, confirm with them, and write.
   is exactly the drift the shared-core rule exists to prevent. So every check that needs no
   DB runs first, and a later failure leaves the created sections (or the new deck) in place
   and reports the error — an empty section or a deck without its extra `cards` is visible
-  and harmless. A move is the REST move core per item, so each item is its own transaction
-  and one item's "card not in that section" is that item's error.
+  and harmless — and `create_deck`'s error names the deck and its `deck_id` and says to use
+  `add_deck_cards`, because the assistant's natural retry (`create_deck` again) would make a
+  duplicate. A move is the REST move core per item, so each item is its own transaction
+  and one item's "card not in that section" is that item's error. Before any write, a move
+  call dry-runs its items in order over in-memory copies of the deck's sections and
+  holders, so a printing moved twice in one call is found where the first item put it and a
+  target section is created only for an item that can move; that costs one holder read for
+  every resolved card rather than a transaction around the call, and leaves only a
+  concurrent edit (or a failure inside the core) able to strand a new empty section.
 - **Sections by name, created on demand.** Section ids mean nothing to a user, and a user
   says "put it in the sideboard" or "a Ramp section"; names are unique per deck, so the name
   is the address (exact, then case-insensitive). Adding to or moving into a section the deck
@@ -331,6 +338,15 @@ swap in these cards" — and have it search, confirm with them, and write.
   `commander`: the browse tile's face card is the first card upstream lists when the deck has
   no command zone (a Jumpstart theme), and only `get_precon`'s `board: "commander"` rows say
   what the command zone holds.
+- **Deck descriptions are whole except in the list; the list is narrowed by name.**
+  `update_deck` replaces a description whole, so every tool an assistant would edit from
+  (`get_deck`, and the create/update echoes) returns the stored text whole (≤ 4000
+  characters) — a cut read followed by a whole write would silently drop the rest. Only
+  `list_decks` cuts it to 200 characters, since it is up to 100 decks of summary. The list
+  stays capped at 100 with no offset; a `query` (the precon/product every-word name rule,
+  applied in `user_decks`' query before any header is built) is how an assistant reaches an
+  older deck, which is how a user names one anyway. `update_deck` is annotated destructive
+  because it can overwrite or clear those fields.
 - **`get_deck` folds legality in; the other analysis reads stay off.** The question an
   assistant gets after an edit is "is it legal now?", so `get_deck` carries the `/legality`
   verdict (`null` without a tracked format) through the same `analyse_legality` core. The

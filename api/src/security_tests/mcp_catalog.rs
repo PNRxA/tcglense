@@ -334,8 +334,26 @@ async fn get_product_reads_composition_sections_and_one_page_with_the_note() {
         )
         .await,
     );
+    // A component alone is the whole component — its `contains` cards and the one it may
+    // include — each marked with its membership; no section is echoed.
     assert_eq!(lands["cards"]["component"], LAND_PACK);
-    assert_eq!(lands["cards"]["items"].as_array().unwrap().len(), 5);
+    assert!(lands["cards"]["section"].is_null(), "{lands:?}");
+    let land_items = lands["cards"]["items"].as_array().unwrap();
+    assert_eq!(land_items.len(), 6, "{land_items:?}");
+    let membership = |m: &str| land_items.iter().filter(|c| c["membership"] == m).count();
+    assert_eq!((membership("contains"), membership("variable")), (5, 1));
+    // With a section, just that section of the component.
+    let land_contains = structured(
+        &call(
+            &app,
+            &key,
+            "get_product",
+            json!({ "product_id": BUNDLE, "component": LAND_PACK, "section": "contains" }),
+        )
+        .await,
+    );
+    assert_eq!(land_contains["cards"]["section"], "contains");
+    assert_eq!(land_contains["cards"]["items"].as_array().unwrap().len(), 5);
     // A component that names nothing is simply an empty page.
     let none = structured(
         &call(

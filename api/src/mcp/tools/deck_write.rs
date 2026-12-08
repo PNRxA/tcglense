@@ -140,7 +140,9 @@ pub fn create_tool() -> Tool {
              sections, the commander in \"Commander\"; `name` optionally renames it; its format \
              and description come from the precon, so change them afterwards with \
              update_deck). `cards` (optional, as add_deck_cards takes them) are added once the \
-             deck exists. {DECK_CONFIRMATION}"
+             deck exists; if adding them fails the deck still exists — the error gives its \
+             `deck_id`, so add them with add_deck_cards rather than calling create_deck \
+             again. {DECK_CONFIRMATION}"
         ),
         input_schema::<CreateDeckInput>(),
     )
@@ -155,12 +157,13 @@ pub fn update_tool() -> Tool {
             "Rename one of the user's decks or change its format or description. Give at \
              least one of `name`, `format`, `description`; an omitted field is left as it is, \
              and an empty string clears `format` or `description` (a name cannot be blank). \
-             Returns the deck. {DECK_CONFIRMATION}"
+             A new description replaces the old one whole: to edit it, start from get_deck's \
+             text. Returns the deck as stored. {DECK_CONFIRMATION}"
         ),
         input_schema::<UpdateDeckInput>(),
     )
     .with_title("Update deck")
-    .with_annotations(write("Update deck", false))
+    .with_annotations(write("Update deck", true))
 }
 
 pub fn delete_tool() -> Tool {
@@ -240,7 +243,14 @@ pub async fn create(
     };
 
     let items = if has_cards {
-        Some(apply(ctx, &game, &deck, planned, Direction::Add).await?.1)
+        match apply(ctx, &game, &deck, planned, Direction::Add).await {
+            Ok((_, items)) => Some(items),
+            Err(failure) => {
+                return Err(ToolFailure::new(cards_not_added(
+                    deck.id, &deck.name, &failure.0,
+                )));
+            }
+        }
     } else {
         None
     };
@@ -250,6 +260,18 @@ pub async fn create(
         sections: section_summaries(&detail),
         items,
     })
+}
+
+/// The failure `create_deck` reports when its `cards` fail after the deck was created: the
+/// deck exists (a retry of create_deck would make a second one), none of the cards were
+/// added (the card write is one transaction), and add_deck_cards on its `deck_id` is the way
+/// on.
+fn cards_not_added(deck_id: i32, name: &str, error: &str) -> String {
+    format!(
+        "the deck '{name}' was created (deck_id {deck_id}), but its cards were not added: \
+         {error}. Do not call create_deck again — that would make a second deck; add the \
+         cards to deck_id {deck_id} with add_deck_cards instead."
+    )
 }
 
 pub async fn update(
@@ -302,4 +324,22 @@ pub async fn delete(
             card_count: header.card_count,
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_card_failure_after_create_names_the_deck_that_exists() {
+        let message = cards_not_added(42, "Dragons", "a deck can have at most 200 sections");
+        assert!(message.contains("deck_id 42"), "{message}");
+        assert!(message.contains("'Dragons' was created"), "{message}");
+        assert!(message.contains("at most 200 sections"), "{message}");
+        assert!(
+            message.contains("Do not call create_deck again"),
+            "{message}"
+        );
+        assert!(message.contains("add_deck_cards"), "{message}");
+    }
 }
