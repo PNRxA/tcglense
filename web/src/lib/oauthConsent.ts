@@ -87,8 +87,9 @@ export type OAuthAccessDescriptions = {
  * informed consent, so it must cover everything the grant can do** (docs/invariants.md §
  * OAuth authorization server):
  *
- * - `mcp`: the MCP server's thirteen tools. Read: `search_cards` / `list_printings` /
- *   `search_art_tags` (the public catalog, incl. art tags), `get_holdings` (counts in the
+ * - `mcp`: the MCP server's fifteen tools. Read: `search_cards` / `list_printings` /
+ *   `search_art_tags` / `search_keywords` / `list_releases` (the public catalog, incl. art
+ *   tags, the keyword glossary and the release calendar), `get_holdings` (counts in the
  *   collection and wish list), `list_life_games` / `get_life_game` (life-counter games with
  *   their seats, life totals, counters, history, results and linked deck / commander names)
  *   and `get_deck_records` (each deck's name and win/loss record — never its contents).

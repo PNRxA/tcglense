@@ -1370,6 +1370,51 @@ async fn mcp_search_cores_on_pg() {
     db.teardown().await;
 }
 
+/// The release calendar's core, as the MCP `list_releases` tool and the REST handler call
+/// it: a set with what its catalog group ships, the `sl`-prefix upgrade, and a Secret Lair
+/// drop dated off its `sld` cards — on Postgres. (The keyword glossary is a static table, so
+/// `search_keywords` has no database leg to exercise here.)
+#[tokio::test]
+#[ignore = "requires a live Postgres; set TCGLENSE_TEST_POSTGRES_URL, run with --ignored"]
+async fn mcp_release_calendar_core_on_pg() {
+    use crate::handlers::catalog::{ReleaseParams, release_calendar};
+
+    let Some(base) = test_pg_url() else {
+        return;
+    };
+    let db = PgTestDb::create(&base).await;
+    catalog::seed_all(db.conn()).await;
+    let state = pg_state(db.conn().clone());
+    let window = |from: &str, to: &str| ReleaseParams {
+        from: Some(from.to_string()),
+        to: Some(to.to_string()),
+    };
+
+    let june = release_calendar(&state, "mtg", &window("2024-06-01", "2024-06-30"))
+        .await
+        .expect("calendar");
+    assert_eq!(june.sets.len(), 1);
+    assert_eq!(june.sets[0].set.code, "dmu");
+    assert_eq!(june.sets[0].precons.len(), 1);
+    assert_eq!(june.sets[0].products.len(), 2);
+    assert!(june.secret_lair_drops.is_empty());
+
+    let september = release_calendar(&state, "mtg", &window("2026-09-01", "2026-09-30"))
+        .await
+        .expect("calendar");
+    assert_eq!(september.sets.len(), 1);
+    assert!(september.sets[0].secret_lair);
+    assert_eq!(september.secret_lair_drops.len(), 1);
+    assert_eq!(september.secret_lair_drops[0].title, "Eldraine Wonderland");
+    assert_eq!(september.secret_lair_drops[0].released_at, "2026-09-25");
+    assert_eq!(
+        september.secret_lair_drops[0].first_released_at,
+        "2026-09-25"
+    );
+
+    db.teardown().await;
+}
+
 #[tokio::test]
 #[ignore = "requires a live Postgres; set TCGLENSE_TEST_POSTGRES_URL, run with --ignored"]
 async fn order_usd_sorts_on_pg() {

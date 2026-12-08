@@ -116,7 +116,7 @@ describe('resource-kind wording', () => {
   const levelText = (level: { lead: string; items: readonly string[] }) =>
     [level.lead, ...level.items].join(' ')
 
-  it('describes an assistant (MCP) by its thirteen tools: holdings, life counter, catalog', () => {
+  it('describes an assistant (MCP) by its fifteen tools: holdings, life counter, catalog', () => {
     const mcp = accessDescriptions('mcp')
     const read = levelText(mcp.read)
     for (const covered of [

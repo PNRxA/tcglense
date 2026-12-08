@@ -34,6 +34,10 @@
 //! of how [`crate::catalog::sld_product_dates`] dates them — never by name, and never by date
 //! alone, since a superdrop releases many drops on one day.
 //!
+//! The handler is a thin wrapper over [`release_calendar`], the core the MCP server's
+//! `list_releases` tool also calls (it projects the response down to a compact shape), so the
+//! window's defaults, cap and validation are decided once for both.
+//!
 //! This is a **fact page**, not a spoiler feed: the catalog holds no preview data, and nothing
 //! here (or in the SPA) words one. Every date is the catalog's own, with one qualified
 //! exception: a drop's `sale` — the *usual* Secret Lair pre-queue and sale-start times —
@@ -136,6 +140,13 @@ pub struct SecretLairDropReleaseResponse {
     /// The drop's street date (`YYYY-MM-DD`): the earliest in-window `released_at` among its
     /// cards.
     pub released_at: String,
+    /// The drop's first date (`YYYY-MM-DD`), before the window as well as inside it
+    /// ([`SldDropRelease::first_released_at`]). **Not on the wire** (`serde(skip)`, so neither
+    /// the JSON, the OpenAPI schema nor the generated TS type carries it): the REST payload
+    /// says the same thing through `sale` being `null`, while the MCP tool, which projects
+    /// this response, reports a straggler listing's real first date in words.
+    #[serde(skip)]
+    pub first_released_at: String,
     /// The sealed products that *are* this drop (its foil / non-foil editions, a bundle that
     /// includes it), attributed through the cards they contain; empty when the catalog holds
     /// none yet.
@@ -233,24 +244,37 @@ pub async fn list_releases(
     Path(game): Path<String>,
     Query(params): Query<ReleaseParams>,
 ) -> Result<Json<ReleaseCalendarResponse>, AppError> {
-    require_game(&game)?;
-    let (from, to) = resolve_window(&params, Utc::now().date_naive())?;
+    Ok(Json(release_calendar(&state, &game, &params).await?))
+}
+
+/// The calendar core, shared by [`list_releases`] and the MCP `list_releases` tool
+/// (`crate::mcp::tools::releases`): resolves the window ([`resolve_window`] — its defaults,
+/// its 366-day cap and its `422` messages are decided here, once, for both) against today's
+/// UTC date, then assembles the sets and Secret Lair drops releasing inside it. An unknown
+/// game is a `404`.
+pub(crate) async fn release_calendar(
+    state: &AppState,
+    game: &str,
+    params: &ReleaseParams,
+) -> Result<ReleaseCalendarResponse, AppError> {
+    require_game(game)?;
+    let (from, to) = resolve_window(params, Utc::now().date_naive())?;
     let from = from.to_string();
     let to = to.to_string();
 
-    let sets = set_releases(&state, &game, &from, &to).await?;
+    let sets = set_releases(state, game, &from, &to).await?;
     let secret_lair_drops = if game == releases::GAME {
-        drop_releases(&state, &from, &to).await?
+        drop_releases(state, &from, &to).await?
     } else {
         Vec::new()
     };
 
-    Ok(Json(ReleaseCalendarResponse {
+    Ok(ReleaseCalendarResponse {
         from,
         to,
         sets,
         secret_lair_drops,
-    }))
+    })
 }
 
 /// The window's sets, each dressed as `/sets` dresses it and carrying what it ships.
@@ -388,6 +412,7 @@ async fn drop_releases(
             title: drop.title,
             set_code: SLD_SET_CODE.to_string(),
             released_at: drop.released_at,
+            first_released_at: drop.first_released_at,
         })
         .collect())
 }

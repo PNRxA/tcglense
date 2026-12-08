@@ -405,7 +405,7 @@ async fn the_legacy_handshake_is_served_statelessly_as_json() {
 }
 
 #[tokio::test]
-async fn tools_list_names_exactly_the_thirteen_tools_with_schemas_and_annotations() {
+async fn tools_list_names_exactly_the_fifteen_tools_with_schemas_and_annotations() {
     let app = mcp_app().await;
     let (_, key) = user_with_key(&app, "mcp-list@example.com", "read").await;
     let (status, headers, body) = send(&app, legacy(&key, "tools/list", json!({}))).await;
@@ -419,6 +419,8 @@ async fn tools_list_names_exactly_the_thirteen_tools_with_schemas_and_annotation
             "search_cards",
             "list_printings",
             "search_art_tags",
+            "search_keywords",
+            "list_releases",
             "get_holdings",
             "add_cards",
             "remove_cards",
@@ -487,7 +489,18 @@ async fn tools_list_names_exactly_the_thirteen_tools_with_schemas_and_annotation
         "{:?}",
         tools[0]["inputSchema"]
     );
-    let add = &tools[4]["inputSchema"];
+    let add = &tools[6]["inputSchema"];
+    assert_eq!(tools[6]["name"], "add_cards");
+    let keywords = &tools[3]["inputSchema"]["properties"];
+    assert_eq!(keywords["queries"]["maxItems"], 20);
+    assert_eq!(keywords["limit"]["maximum"], 25);
+    let releases = &tools[4]["inputSchema"];
+    assert!(releases["properties"]["from"].is_object());
+    assert!(releases["properties"]["to"].is_object());
+    assert!(
+        releases["required"].as_array().is_none_or(|r| r.is_empty()),
+        "{releases:?}"
+    );
     assert_eq!(add["properties"]["items"]["maxItems"], 50);
     assert_eq!(add["required"], json!(["items"]));
 }
@@ -519,7 +532,7 @@ async fn the_2026_07_28_era_discovers_lists_and_calls_statelessly() {
     let (status, _, body) = send(&app, modern(&key, "tools/list", json!({}), None)).await;
     assert_eq!(status, StatusCode::OK, "{body:?}");
     assert_eq!(body["result"]["resultType"], "complete");
-    assert_eq!(body["result"]["tools"].as_array().unwrap().len(), 13);
+    assert_eq!(body["result"]["tools"].as_array().unwrap().len(), 15);
 
     let (status, _, body) = send(
         &app,
@@ -758,6 +771,166 @@ async fn search_art_tags_maps_several_words_to_slugs_with_counts() {
             .len(),
         2
     );
+}
+
+/// `search_keywords`: the glossary's own name search per query — the exact keyword first,
+/// every word in any order, an empty list for no match, `limit` and `has_more` — with each
+/// entry's kind, explanation and glossary link.
+#[tokio::test]
+async fn search_keywords_explains_keywords_from_the_glossary() {
+    let app = mcp_app().await;
+    let (_, key) = user_with_key(&app, "mcp-keywords@example.com", "read").await;
+    let result = call(
+        &app,
+        &key,
+        "search_keywords",
+        json!({ "queries": ["  Flying ", "strike first", "zzzz no such keyword"] }),
+    )
+    .await;
+    let results = structured(&result)["results"].clone();
+    assert_eq!(results.as_array().unwrap().len(), 3);
+
+    assert_eq!(results[0]["query"], "Flying");
+    let flying = &results[0]["keywords"][0];
+    assert_eq!(flying["name"], "Flying", "the exact keyword leads");
+    assert_eq!(flying["kind"], "ability");
+    assert!(flying["text"].as_str().is_some_and(|t| t.contains("block")));
+    assert_eq!(
+        flying["url"], "https://sitemap.test/keywords/mtg/flying",
+        "an absolute link to the glossary page"
+    );
+    assert!(flying.get("slug").is_none(), "the link carries the slug");
+    assert!(results[0]["keywords"].as_array().unwrap().len() <= 3);
+
+    let names: Vec<&str> = results[1]["keywords"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|k| k["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"First strike"), "{names:?}");
+
+    assert_eq!(results[2]["keywords"], json!([]));
+    assert_eq!(results[2]["has_more"], false);
+    assert!(results[2].get("error").is_none());
+
+    // A parameterized keyword says so; `limit` caps a query and `has_more` reports the cut.
+    let out = structured(
+        &call(
+            &app,
+            &key,
+            "search_keywords",
+            json!({ "queries": ["ward", "cycling"], "limit": 1 }),
+        )
+        .await,
+    );
+    assert_eq!(out["results"][0]["keywords"][0]["name"], "Ward");
+    assert_eq!(out["results"][0]["keywords"][0]["parameterized"], true);
+    assert_eq!(out["results"][1]["keywords"].as_array().unwrap().len(), 1);
+    assert_eq!(out["results"][1]["keywords"][0]["name"], "Cycling");
+    assert_eq!(out["results"][1]["has_more"], true);
+}
+
+/// `list_releases`: the release calendar's core, projected — the resolved window echoed, each
+/// set with its link, card count and deck / product names beside exact counts, the `sl`-coded
+/// set flagged, and the Secret Lair drops with their links; `usual_sale` only on a drop's real
+/// first date, `first_released_at` only for a straggler listing. The seed is far below every
+/// cap, so this covers only the uncut shape; the caps are unit-tested through `project`.
+#[tokio::test]
+async fn list_releases_projects_the_release_calendar() {
+    let app = mcp_app().await;
+    let (_, key) = user_with_key(&app, "mcp-releases@example.com", "read").await;
+    let releases = |arguments: Value| {
+        let app = &app;
+        let key = &key;
+        async move { structured(&call(app, key, "list_releases", arguments).await) }
+    };
+
+    let out = releases(json!({ "from": "2024-06-01", "to": "2024-06-30" })).await;
+    assert_eq!(out["from"], "2024-06-01");
+    assert_eq!(out["to"], "2024-06-30");
+    assert_eq!(out["calendar_url"], "https://sitemap.test/releases/mtg");
+    let sets = out["sets"].as_array().unwrap();
+    assert_eq!(sets.len(), 1, "{sets:?}");
+    let dmu = &sets[0];
+    assert_eq!(dmu["code"], "dmu");
+    assert_eq!(dmu["name"], "Dummy Universe");
+    assert_eq!(dmu["released_at"], "2024-06-20");
+    assert!(dmu["card_count"].as_i64().unwrap() > 0);
+    assert_eq!(dmu["url"], "https://sitemap.test/cards/mtg/sets/dmu");
+    assert!(dmu.get("secret_lair").is_none(), "only a true flag is sent");
+    assert_eq!(dmu["precon_count"], 1);
+    assert_eq!(dmu["precons"], json!(["Dummy Universe Commander"]));
+    assert_eq!(dmu["product_count"], 2);
+    assert_eq!(
+        dmu["products"],
+        json!([
+            "Dummy Universe Commander Deck",
+            "Dummy Universe Draft Booster Box"
+        ])
+    );
+    assert_eq!(out["secret_lair_drops"], json!([]));
+    // Nothing is cut in this small window: no omitted counts and no continuation dates (the
+    // caps themselves are exercised through `project` in `mcp::tools::releases`' unit tests).
+    for key in [
+        "sets_omitted",
+        "sets_next_from",
+        "secret_lair_drops_omitted",
+        "secret_lair_drops_next_from",
+    ] {
+        assert!(out.get(key).is_none(), "{key}: {out}");
+    }
+
+    let out = releases(json!({ "from": "2026-09-01", "to": "2026-09-30" })).await;
+    assert_eq!(out["sets"][0]["code"], "slz");
+    assert_eq!(out["sets"][0]["secret_lair"], true);
+    let drops = out["secret_lair_drops"].as_array().unwrap();
+    assert_eq!(drops.len(), 1, "{drops:?}");
+    assert_eq!(drops[0]["title"], "Eldraine Wonderland");
+    assert_eq!(drops[0]["released_at"], "2026-09-25");
+    assert_eq!(
+        drops[0]["url"],
+        "https://sitemap.test/cards/mtg/sets/sld?drop=Eldraine%20Wonderland"
+    );
+    // A Friday: no usual sale; the window holds its first date, so no `first_released_at`.
+    assert!(drops[0].get("usual_sale").is_none(), "{:?}", drops[0]);
+    assert!(drops[0].get("first_released_at").is_none());
+
+    // The drop sells on Monday 09-28, with straggler cards on Monday 10-05.
+    for (numbers, date) in [
+        (["1", "2", "3"].as_slice(), "2026-09-28"),
+        (["4", "5"].as_slice(), "2026-10-05"),
+    ] {
+        card::Entity::update_many()
+            .col_expr(
+                card::Column::ReleasedAt,
+                sea_orm::sea_query::Expr::value(Some(date.to_string())),
+            )
+            .filter(card::Column::SetCode.eq("sld"))
+            .filter(card::Column::CollectorNumber.is_in(numbers.iter().copied()))
+            .exec(&app.state.db)
+            .await
+            .unwrap();
+    }
+    let out = releases(json!({ "from": "2026-09-01", "to": "2026-09-30" })).await;
+    let drop = &out["secret_lair_drops"][0];
+    assert_eq!(drop["released_at"], "2026-09-28");
+    assert_eq!(drop["usual_sale"]["starts_at"], "2026-09-28T16:00:00Z");
+    assert_eq!(drop["usual_sale"]["queue_opens_at"], "2026-09-28T15:00:00Z");
+    let out = releases(json!({ "from": "2026-10-01", "to": "2026-10-31" })).await;
+    let drop = &out["secret_lair_drops"][0];
+    assert_eq!(drop["released_at"], "2026-10-05");
+    assert_eq!(drop["first_released_at"], "2026-09-28");
+    assert!(
+        drop.get("usual_sale").is_none(),
+        "that sale already happened"
+    );
+
+    // No bounds: the core's default window, today through today + 90 days, echoed.
+    let out = releases(json!({})).await;
+    let from: chrono::NaiveDate = out["from"].as_str().unwrap().parse().unwrap();
+    let to: chrono::NaiveDate = out["to"].as_str().unwrap().parse().unwrap();
+    assert_eq!((to - from).num_days(), 90);
 }
 
 /// `search_cards` filter mode, the art-tag path: `art:` terms AND (hierarchy-expanded), one
@@ -1089,6 +1262,22 @@ async fn read_only_credentials_can_read_but_never_write() {
         )
         .await;
         structured(&result);
+        let result = call(
+            &app,
+            credential,
+            "search_keywords",
+            json!({ "queries": ["flying"] }),
+        )
+        .await;
+        structured(&result);
+        let result = call(
+            &app,
+            credential,
+            "list_releases",
+            json!({ "from": "2024-06-01", "to": "2024-06-30" }),
+        )
+        .await;
+        structured(&result);
         for tool in ["add_cards", "remove_cards"] {
             let result = call(
                 &app,
@@ -1182,6 +1371,54 @@ async fn input_caps_are_enforced_and_nothing_is_written() {
     )
     .await;
     assert!(tool_error(&result).contains("filter must be at most 200"));
+
+    let queries: Vec<String> = (0..21).map(|i| format!("q{i}")).collect();
+    let result = call(&app, &key, "search_keywords", json!({ "queries": queries })).await;
+    assert!(tool_error(&result).contains("between 1 and 20"));
+    let result = call(
+        &app,
+        &key,
+        "search_keywords",
+        json!({ "queries": ["a".repeat(101)] }),
+    )
+    .await;
+    assert!(tool_error(&result).contains("100 characters"));
+    let result = call(
+        &app,
+        &key,
+        "search_keywords",
+        json!({ "queries": ["x"], "limit": 26 }),
+    )
+    .await;
+    assert!(tool_error(&result).contains("limit"));
+
+    // The calendar's own window rules (the core's messages): over 366 days, malformed, and
+    // reversed are refused whole.
+    for (arguments, message) in [
+        (
+            json!({ "from": "2026-01-01", "to": "2027-01-02" }),
+            "at most 366 days",
+        ),
+        (json!({ "from": "next week" }), "YYYY-MM-DD"),
+        (json!({ "to": "2026/12/01" }), "YYYY-MM-DD"),
+        (
+            json!({ "from": "2026-02-01", "to": "2026-01-31" }),
+            "must not be earlier",
+        ),
+    ] {
+        let result = call(&app, &key, "list_releases", arguments.clone()).await;
+        assert!(tool_error(&result).contains(message), "{arguments}");
+    }
+    for tool in ["list_releases", "search_keywords"] {
+        let result = call(
+            &app,
+            &key,
+            tool,
+            json!({ "queries": ["x"], "game": "pokemon" }),
+        )
+        .await;
+        assert!(tool_error(&result).contains("unknown game"), "{tool}");
+    }
     let queries: Vec<String> = (0..21).map(|i| format!("q{i}")).collect();
     let result = call(
         &app,
