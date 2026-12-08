@@ -22,6 +22,7 @@ use super::auth::{CredentialKind, McpPrincipal};
 use super::dto::Links;
 use super::tools::deck_analysis;
 use super::tools::deck_folders;
+use super::tools::deck_to_collection;
 use super::tools::{
     ToolContext, ToolFailure,
     adjust::{self, Direction},
@@ -125,6 +126,7 @@ pub fn tool_list() -> Vec<Tool> {
         product_adjust::add_tool(),
         product_adjust::remove_tool(),
         deck_analysis::tool(),
+        deck_to_collection::tool(),
     ]
 }
 
@@ -151,6 +153,7 @@ fn is_write_tool(name: &str) -> bool {
             | deck_printings::NAME
             | product_adjust::ADD_NAME
             | product_adjust::REMOVE_NAME
+            | deck_to_collection::NAME
     )
 }
 
@@ -272,6 +275,9 @@ impl TcgLenseMcp {
                 finish(product_adjust::run(&ctx, parse(arguments)?, Direction::Remove).await)
             }
             deck_analysis::NAME => finish(deck_analysis::run(&ctx, parse(arguments)?).await),
+            deck_to_collection::NAME => {
+                finish(deck_to_collection::run(&ctx, parse(arguments)?).await)
+            }
             _ => Err(ErrorData::invalid_params(
                 format!("unknown tool: {name}"),
                 None,
@@ -365,6 +371,7 @@ mod tests {
                 "add_products",
                 "remove_products",
                 "get_deck_analysis",
+                "add_deck_to_collection",
             ]
         );
         for tool in tool_list() {
@@ -403,7 +410,7 @@ mod tests {
                 .iter()
                 .filter(|t| is_write_tool(&t.name))
                 .count(),
-            19
+            20
         );
     }
 
@@ -536,5 +543,31 @@ mod tests {
         let description = delete.description.as_deref().unwrap_or_default();
         assert!(description.contains("decks are kept"), "{description}");
         assert!(description.contains("unfiled"), "{description}");
+    }
+
+    #[test]
+    fn add_deck_to_collection_is_an_additive_write_that_warns_it_repeats() {
+        use crate::mcp::tools;
+
+        assert!(is_write_tool("add_deck_to_collection"));
+        assert!(tools::COLLECTION_ADD_CONFIRMATION.contains("explicit confirmation"));
+        let tool = deck_to_collection::tool();
+        let annotations = tool.annotations.clone().expect("annotated");
+        assert_eq!(annotations.destructive_hint, Some(false));
+        assert_eq!(annotations.idempotent_hint, Some(false));
+        let description = tool.description.as_deref().unwrap_or_default();
+        assert!(
+            description.ends_with(tools::COLLECTION_ADD_CONFIRMATION),
+            "{description}"
+        );
+        for phrase in [
+            "maybeboards don't count",
+            "NOT idempotent",
+            "twice adds everything twice",
+            "does not touch the wish list or the deck",
+            "10 a minute",
+        ] {
+            assert!(description.contains(phrase), "{phrase}: {description}");
+        }
     }
 }

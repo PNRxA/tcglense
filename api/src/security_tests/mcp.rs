@@ -51,6 +51,7 @@ pub(super) const WRITE_TOOLS: &[&str] = &[
     "change_deck_card_printings",
     "add_products",
     "remove_products",
+    "add_deck_to_collection",
 ];
 
 // ---------- helpers ----------
@@ -477,6 +478,7 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
             "add_products",
             "remove_products",
             "get_deck_analysis",
+            "add_deck_to_collection",
         ]
     );
     for tool in tools {
