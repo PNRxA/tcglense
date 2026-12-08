@@ -311,18 +311,18 @@ mod tests {
 
     #[test]
     fn each_query_is_trimmed_and_bounded() {
-        let queries = [" bolt ".to_string(), "é".repeat(3)];
+        let queries = [" bolt ".to_string(), "é".repeat(4)];
         assert_eq!(
-            trimmed_queries(&queries, 3).ok(),
-            Some(vec!["bolt".to_string(), "é".repeat(3)])
+            trimmed_queries(&queries, 4).ok(),
+            Some(vec!["bolt".to_string(), "é".repeat(4)])
         );
-        for bad in [["  ".to_string()], ["four".to_string()]] {
+        for bad in [["  ".to_string()], ["fives".to_string()]] {
             assert_eq!(
-                trimmed_queries(&bad, 3).expect_err("refused").0,
-                "each query must be 1 to 3 characters"
+                trimmed_queries(&bad, 4).expect_err("refused").0,
+                "each query must be 1 to 4 characters"
             );
         }
-        assert_eq!(trimmed_queries(&[], 3).ok(), Some(vec![]));
+        assert_eq!(trimmed_queries(&[], 4).ok(), Some(vec![]));
     }
 
     #[test]
