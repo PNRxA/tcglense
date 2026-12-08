@@ -116,7 +116,7 @@ describe('resource-kind wording', () => {
   const levelText = (level: { lead: string; items: readonly string[] }) =>
     [level.lead, ...level.items].join(' ')
 
-  it('describes an assistant (MCP) by its tools: collection, wish list, decks, catalog', () => {
+  it('describes an assistant (MCP) by its twenty tools: holdings, decks and catalog', () => {
     const mcp = accessDescriptions('mcp')
     expect(mcp.read.lead).toBe(
       'View your collection, wish list and decks, and search the card catalog, ' +
@@ -132,6 +132,8 @@ describe('resource-kind wording', () => {
     // deck-card tools) are covered, and so are the precon and sealed-product reads.
     expect(levelText(mcp.read)).toContain('decks')
     expect(levelText(mcp.read)).toContain('sealed products')
+    // search_keywords / list_releases read the public catalog's glossary and release calendar.
+    expect(levelText(mcp.read)).toContain('search the card catalog')
     expect(levelText(mcp.write)).toContain('delete your decks')
     // Powers the MCP tools do not have stay out: no publishing, imports or folders.
     for (const absent of ['public', 'import', 'folder']) {

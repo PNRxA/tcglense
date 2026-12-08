@@ -72,8 +72,9 @@ impl From<CardResponse> for CardLine {
     }
 }
 
-/// Builds the absolute links a [`CardSummary`] carries, from `PUBLIC_SITE_URL` (a bare
-/// origin — config load normalises it to no trailing slash).
+/// Builds the absolute links the tools carry (a [`CardSummary`]'s image and card page, and
+/// the deck, precon, sealed-product, set, drop, release-calendar and keyword-glossary pages),
+/// from `PUBLIC_SITE_URL` (a bare origin — config load normalises it to no trailing slash).
 #[derive(Debug, Clone)]
 pub struct Links {
     base: String,
@@ -115,6 +116,42 @@ impl Links {
     pub fn precon_page(&self, game: &str, slug: &str) -> String {
         format!(
             "{}/decks/{}/precons/{}",
+            self.base,
+            encode_segment(game),
+            encode_segment(slug)
+        )
+    }
+
+    /// The SPA's set page: `/cards/{game}/sets/{code}`.
+    pub fn set_page(&self, game: &str, code: &str) -> String {
+        format!(
+            "{}/cards/{}/sets/{}",
+            self.base,
+            encode_segment(game),
+            encode_segment(code)
+        )
+    }
+
+    /// A Secret Lair drop on its set page: `/cards/{game}/sets/{code}?drop={title}` — the
+    /// link the release calendar's own drop entries use (`entryPath` in
+    /// `web/src/lib/releases.ts`), which opens the set page's by-drop view at that drop.
+    pub fn drop_page(&self, game: &str, set_code: &str, title: &str) -> String {
+        format!(
+            "{}?drop={}",
+            self.set_page(game, set_code),
+            encode_segment(title)
+        )
+    }
+
+    /// The SPA's release calendar for a game: `/releases/{game}`.
+    pub fn releases_page(&self, game: &str) -> String {
+        format!("{}/releases/{}", self.base, encode_segment(game))
+    }
+
+    /// A keyword's glossary page: `/keywords/{game}/{slug}`.
+    pub fn keyword_page(&self, game: &str, slug: &str) -> String {
+        format!(
+            "{}/keywords/{}/{}",
             self.base,
             encode_segment(game),
             encode_segment(slug)
@@ -210,6 +247,22 @@ mod tests {
         assert_eq!(
             links.product_page("m tg", "900001"),
             "https://cards.example/sealed/m%20tg/900001"
+        );
+        assert_eq!(
+            links.set_page("mtg", "fdn"),
+            "https://cards.example/cards/mtg/sets/fdn"
+        );
+        assert_eq!(
+            links.drop_page("mtg", "sld", "Bob Ross & Friends"),
+            "https://cards.example/cards/mtg/sets/sld?drop=Bob%20Ross%20%26%20Friends"
+        );
+        assert_eq!(
+            links.releases_page("mtg"),
+            "https://cards.example/releases/mtg"
+        );
+        assert_eq!(
+            links.keyword_page("mtg", "first-strike"),
+            "https://cards.example/keywords/mtg/first-strike"
         );
     }
 

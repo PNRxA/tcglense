@@ -16,9 +16,11 @@ pub mod deck_sections;
 pub mod deck_write;
 pub mod decks;
 pub mod holdings;
+pub mod keywords;
 pub mod precons;
 pub mod printings;
 pub mod products;
+pub mod releases;
 pub mod search;
 
 use std::collections::HashMap;

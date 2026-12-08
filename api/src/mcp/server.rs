@@ -23,8 +23,8 @@ use super::dto::Links;
 use super::tools::{
     ToolContext, ToolFailure,
     adjust::{self, Direction},
-    art_tags, deck_cards, deck_move, deck_write, decks, holdings, precons, printings, products,
-    search,
+    art_tags, deck_cards, deck_move, deck_write, decks, holdings, keywords, precons, printings,
+    products, releases, search,
 };
 
 /// Shown to the assistant at connect (`initialize` / `server/discover`).
@@ -34,10 +34,13 @@ first result is the newest printing unless you named a set, so when the user wan
 printing put its set code (and collector number) in the query or use list_printings. When the \
 user describes a card by its artwork or other traits, call search_art_tags for the things \
 depicted, then search_cards with a filter such as art:<slug> set:<code> t:<type> (several \
-art: terms narrow). Always show the user the exact cards you intend to change — name, set, \
-collector number, quantity, foil or not, and the image link — and get their explicit \
-confirmation before every add_cards or remove_cards call. Quantities are deltas, never absolute \
-counts; foil goes in `foil: true`; after a change, report the resulting counts the tool \
+art: terms narrow). To explain a rules keyword (such as ward), call search_keywords with its \
+name; for cards that have one, filter search_cards with kw:<name>. For what is releasing soon or \
+recently (sets, precon decks, Secret Lair drops), call list_releases with a date window: its \
+dates are the catalog's own, and a drop's sale time is only the usual one. Always show the \
+user the exact cards you intend to change — name, set, collector number, quantity, foil or \
+not, and the image link — and get their explicit confirmation before every add_cards or \
+remove_cards call. Quantities are deltas, never absolute counts; foil goes in `foil: true`; after a change, report the resulting counts the tool \
 returned. To work on decks use list_decks and get_deck: a deck is addressed by its deck_id, its \
 sections by name, and the deck's commander sits in the section named Commander. \
 search_precons and get_precon read published preconstructed decklists (create_deck with \
@@ -87,6 +90,8 @@ pub fn tool_list() -> Vec<Tool> {
         search::tool(),
         printings::tool(),
         art_tags::tool(),
+        keywords::tool(),
+        releases::tool(),
         holdings::tool(),
         adjust::add_tool(),
         adjust::remove_tool(),
@@ -176,6 +181,8 @@ impl TcgLenseMcp {
             search::NAME => finish(search::run(&ctx, parse(arguments)?).await),
             printings::NAME => finish(printings::run(&ctx, parse(arguments)?).await),
             art_tags::NAME => finish(art_tags::run(&ctx, parse(arguments)?).await),
+            keywords::NAME => finish(keywords::run(&ctx, parse(arguments)?).await),
+            releases::NAME => finish(releases::run(&ctx, parse(arguments)?).await),
             holdings::NAME => finish(holdings::run(&ctx, parse(arguments)?).await),
             adjust::ADD_NAME => finish(adjust::run(&ctx, parse(arguments)?, Direction::Add).await),
             adjust::REMOVE_NAME => {
@@ -258,6 +265,8 @@ mod tests {
                 "search_cards",
                 "list_printings",
                 "search_art_tags",
+                "search_keywords",
+                "list_releases",
                 "get_holdings",
                 "add_cards",
                 "remove_cards",
