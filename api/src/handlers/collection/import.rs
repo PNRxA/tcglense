@@ -43,6 +43,23 @@ pub async fn import_collection(
     Path(game): Path<String>,
     JsonBody(payload): JsonBody<ImportRequest>,
 ) -> Result<(StatusCode, Json<ImportJobResponse>), AppError> {
+    let job_id = start_import_for(&state, user.id, game, payload)?;
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(ImportJobResponse::from_status(job_id, JobStatus::Queued)),
+    ))
+}
+
+/// The body of [`import_collection`] (`POST …/import`), split out so the MCP
+/// `import_collection` tool runs the very same validation and enqueue: the game and provider
+/// checks, the live-import gate (Moxfield's 422), the source parse, then the background job.
+/// Returns the new job's id (its status starts `queued`).
+pub(crate) fn start_import_for(
+    state: &AppState,
+    user_id: i32,
+    game: String,
+    payload: ImportRequest,
+) -> Result<u64, AppError> {
     require_game(&game)?;
     let provider = parse_provider(&payload.provider)?;
     if !provider.supports_game(&game) {
@@ -60,24 +77,19 @@ pub async fn import_collection(
     // fails later.
     let collection_id = collection_import::parse_source(provider, &payload.source)?;
 
-    let job_id = jobs::spawn_import_job(
+    jobs::spawn_import_job(
         state.db.clone(),
         state.http.clone(),
         state.imports.clone(),
         state.analytics_cache.clone(),
         jobs::ImportRequest {
-            user_id: user.id,
+            user_id,
             game,
             provider,
             collection_id,
             mode: payload.mode,
         },
-    )?;
-
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(ImportJobResponse::from_status(job_id, JobStatus::Queued)),
-    ))
+    )
 }
 
 /// Import collection from CSV
@@ -119,7 +131,16 @@ pub async fn import_collection_csv(
     Query(params): Query<CsvImportParams>,
     body: Bytes,
 ) -> Result<Json<ImportSummary>, AppError> {
-    run_file_import(state, user.id, game, params, body, "no file was uploaded").await
+    let summary = file_import_for(
+        &state,
+        user.id,
+        &game,
+        params.mode.as_deref(),
+        &body,
+        "no file was uploaded",
+    )
+    .await?;
+    Ok(Json(summary))
 }
 
 /// Import collection from pasted text
@@ -158,53 +179,55 @@ pub async fn import_collection_text(
     Query(params): Query<CsvImportParams>,
     body: Bytes,
 ) -> Result<Json<ImportSummary>, AppError> {
-    run_file_import(
-        state,
+    let summary = file_import_for(
+        &state,
         user.id,
-        game,
-        params,
-        body,
+        &game,
+        params.mode.as_deref(),
+        &body,
         "paste your collection first",
     )
-    .await
+    .await?;
+    Ok(Json(summary))
 }
 
 /// The shared body of the upload and paste imports: validate, run the sniffing importer,
 /// and bump the analytics cache. Only the "nothing was sent" message differs, so the two
-/// routes stay one behaviour with two entry points rather than two implementations.
-async fn run_file_import(
-    state: AppState,
+/// routes stay one behaviour with two entry points rather than two implementations — and
+/// the MCP `import_collection` tool's pasted `content` is a third entry point to the same
+/// body (`mode` is the query param's raw value, parsed here).
+pub(crate) async fn file_import_for(
+    state: &AppState,
     user_id: i32,
-    game: String,
-    params: CsvImportParams,
-    body: Bytes,
+    game: &str,
+    mode: Option<&str>,
+    body: &[u8],
     empty_message: &str,
-) -> Result<Json<ImportSummary>, AppError> {
-    require_game(&game)?;
+) -> Result<ImportSummary, AppError> {
+    require_game(game)?;
     // Every supported shape identifies Magic printings (Scryfall ids / set + collector
     // number / card names), so gate on the same provider/game support as the URL imports.
     if !Provider::ALL
         .iter()
-        .any(|provider| provider.supports_game(&game))
+        .any(|provider| provider.supports_game(game))
     {
         return Err(AppError::Validation(format!(
             "collection import is not available for '{game}'"
         )));
     }
-    let mode = parse_reconcile_mode(params.mode.as_deref())?;
+    let mode = parse_reconcile_mode(mode)?;
     if body.is_empty() {
         return Err(AppError::Validation(empty_message.to_string()));
     }
 
-    let result =
-        collection_import::execute_file_import(&state.db, user_id, &game, mode, &body).await;
+    let result = collection_import::execute_file_import(&state.db, user_id, game, mode, body).await;
     // Orphan the user's cached analytics bodies (#413) on success AND failure: the
     // reconcile commits mutations before its outcome is known (the star-holding
     // fold runs in its own transaction ahead of the plan apply), so a failed
     // import may still have changed the holdings. A spurious bump costs one cache
     // miss; a missed one serves stale analytics for the body TTL.
-    state.analytics_cache.bump_holdings(user_id, &game).await;
-    Ok(Json(result.map_err(AppError::from)?))
+    state.analytics_cache.bump_holdings(user_id, game).await;
+    result.map_err(AppError::from)
 }
 
 /// Get import job
@@ -232,12 +255,24 @@ pub async fn get_import_job(
     AuthUser(user): AuthUser,
     Path((game, job_id)): Path<(String, u64)>,
 ) -> Result<Json<ImportJobResponse>, AppError> {
-    require_game(&game)?;
+    Ok(Json(import_job_for(&state, user.id, &game, job_id)?))
+}
+
+/// The body of [`get_import_job`], shared with the MCP `get_import_job` tool: the job's
+/// status scoped to its owner and game — someone else's job and an unknown id are the same
+/// `404 "import job not found"`.
+pub(crate) fn import_job_for(
+    state: &AppState,
+    user_id: i32,
+    game: &str,
+    job_id: u64,
+) -> Result<ImportJobResponse, AppError> {
+    require_game(game)?;
     let view = state
         .imports
-        .view(job_id, user.id, &game)
+        .view(job_id, user_id, game)
         .ok_or_else(|| AppError::NotFound("import job not found".to_string()))?;
-    Ok(Json(ImportJobResponse::from_view(job_id, view)))
+    Ok(ImportJobResponse::from_view(job_id, view))
 }
 
 // ---------- Helpers ----------

@@ -72,6 +72,8 @@ pub(crate) use products::{
 };
 pub(crate) use read::{summary, wanted_counts_map, wanted_list_page};
 pub(crate) use sets::{wanted_drop_page, wanted_sets, wanted_subtype_page};
+// The card export's statement, split out as the core the MCP `export_holdings` tool pages.
+pub(crate) use export::wishlist_cards_export_statement;
 
 // The breakdown's extractor-free core (the cached JSON body the route serves), reused by the
 // MCP `get_holdings_analysis` tool so it rides the same analytics cache.

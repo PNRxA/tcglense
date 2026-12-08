@@ -23,9 +23,11 @@
 use axum::extract::State;
 use axum::response::Response;
 use csv::{QuoteStyle, Terminator, WriterBuilder};
+use sea_orm::sea_query::SelectStatement;
 use serde::Deserialize;
 
 use crate::auth::extractor::AuthUser;
+use crate::catalog::Game;
 use crate::entities::{card, collection_item};
 use crate::error::AppError;
 use crate::extract::{Path, Query};
@@ -47,7 +49,7 @@ pub struct ExportParams {
 
 /// The provider shape an export produces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ExportFormat {
+pub(crate) enum ExportFormat {
     Archidekt,
     Moxfield,
 }
@@ -55,7 +57,7 @@ enum ExportFormat {
 impl ExportFormat {
     /// Parse the `format` query value case-insensitively; absent/blank defaults to
     /// Archidekt. Anything else is a `422`.
-    fn parse(value: Option<&str>) -> Result<Self, AppError> {
+    pub(crate) fn parse(value: Option<&str>) -> Result<Self, AppError> {
         match value.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
             None | Some("") | Some("archidekt") => Ok(Self::Archidekt),
             Some("moxfield") => Ok(Self::Moxfield),
@@ -66,7 +68,7 @@ impl ExportFormat {
     }
 
     /// The provider id, used in the download filename.
-    fn slug(self) -> &'static str {
+    pub(crate) fn slug(self) -> &'static str {
         match self {
             Self::Archidekt => "archidekt",
             Self::Moxfield => "moxfield",
@@ -172,16 +174,26 @@ pub async fn export_collection(
     require_game(&game)?;
     let format = ExportFormat::parse(params.format.as_deref())?;
 
-    let mut rows = owned_with_cards(user.id, &game, None)
-        .all(&state.db)
-        .await?;
-    // Stable, alphabetical order (by card name, then set + collector number) so the file
-    // reads well and re-exports deterministically — the genuine exports are name-sorted.
-    rows.sort_by(|a, b| sort_key(a.1.as_ref()).cmp(&sort_key(b.1.as_ref())));
-
+    let rows = collection_csv_rows(&state, user.id, &game).await?;
     let body = build_csv(format, &rows)?;
     let filename = format!("tcglense-{game}-collection-{}.csv", format.slug());
     csv_download(body, &filename)
+}
+
+/// The rows [`export_collection`] writes, in its order: every holding of the game with its
+/// card row (`None` when a catalog re-import removed it — [`build_csv`] skips those), sorted
+/// by card name, then set + collector number. Shared with the MCP `export_holdings` tool,
+/// which writes a page of these through the same [`build_csv`].
+pub(crate) async fn collection_csv_rows(
+    state: &AppState,
+    user_id: i32,
+    game: &str,
+) -> Result<Vec<(collection_item::Model, Option<card::Model>)>, AppError> {
+    let mut rows = owned_with_cards(user_id, game, None).all(&state.db).await?;
+    // Stable, alphabetical order (by card name, then set + collector number) so the file
+    // reads well and re-exports deterministically — the genuine exports are name-sorted.
+    rows.sort_by(|a, b| sort_key(a.1.as_ref()).cmp(&sort_key(b.1.as_ref())));
+    Ok(rows)
 }
 
 /// Export collection card search results
@@ -224,25 +236,8 @@ pub async fn export_collection_cards(
 ) -> Result<Response, AppError> {
     let game_meta = require_game(&game)?;
     let format = params.export_format()?;
-    // The same resolution + query builder as `list_collection`, so the file is provably
-    // the search the browse grid rendered, never a second implementation.
-    let parts = resolve_holdings_list(&state, game_meta, &game, &params).await?;
-    let query = collection_query(
-        user.id,
-        &game,
-        parts.set_codes.as_deref(),
-        parts.search,
-        parts.copies,
-        parts.sort,
-        parts.dir,
-        state.dialect(),
-    );
-    let statement = narrow_export_statement(
-        query,
-        collection_item::Column::CardId,
-        collection_item::Column::Quantity,
-        collection_item::Column::FoilQuantity,
-    );
+    let statement =
+        collection_cards_export_statement(&state, game_meta, user.id, &game, &params).await?;
     // Scope-free filename (no set code): the holdings `?set=` is a filter param the
     // catalog-style canonicalisation doesn't apply to, and a filename must never carry
     // anything the visitor typed.
@@ -252,6 +247,36 @@ pub async fn export_collection_cards(
         format,
         &format!("tcglense-{game}-collection"),
     )
+}
+
+/// The narrowed `(card_id, quantity, foil_quantity)` statement [`export_collection_cards`]
+/// drains: the same resolution + query builder as `list_collection`, so the file is provably
+/// the search the browse grid rendered, never a second implementation. Shared with the MCP
+/// `export_holdings` tool, which renders one page of it.
+pub(crate) async fn collection_cards_export_statement(
+    state: &AppState,
+    game_meta: &'static Game,
+    user_id: i32,
+    game: &str,
+    params: &ListParams,
+) -> Result<SelectStatement, AppError> {
+    let parts = resolve_holdings_list(state, game_meta, game, params).await?;
+    let query = collection_query(
+        user_id,
+        game,
+        parts.set_codes.as_deref(),
+        parts.search,
+        parts.copies,
+        parts.sort,
+        parts.dir,
+        state.dialect(),
+    );
+    Ok(narrow_export_statement(
+        query,
+        collection_item::Column::CardId,
+        collection_item::Column::Quantity,
+        collection_item::Column::FoilQuantity,
+    ))
 }
 
 /// Order holdings by their card's name, then set code, then collector number (numeric run
@@ -271,7 +296,7 @@ fn sort_key(card: Option<&card::Model>) -> (String, String, i32, String) {
 
 /// Serialize the owned holdings to a CSV string in the given shape. One row per non-empty
 /// finish bucket; a holding whose card row is missing is skipped.
-fn build_csv(
+pub(crate) fn build_csv(
     format: ExportFormat,
     rows: &[(collection_item::Model, Option<card::Model>)],
 ) -> Result<String, AppError> {

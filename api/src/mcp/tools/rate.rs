@@ -56,6 +56,31 @@ pub const BUY_LIST: Budget = Budget {
     untouched: "nothing was read",
 };
 
+/// `import_collection`: the REST collection import routes' (link, upload, paste) Import class.
+pub const COLLECTION_IMPORT: Budget = Budget {
+    class: StricterClass::Import,
+    work: "importing into the collection",
+    shared_with: "imports in the TCGLense app",
+    untouched: "nothing was imported",
+};
+
+/// `import_deck`: the REST deck import route's Import class.
+pub const DECK_IMPORT: Budget = Budget {
+    class: StricterClass::Import,
+    work: "importing a deck",
+    shared_with: "imports in the TCGLense app",
+    untouched: "no deck was created",
+};
+
+/// `export_holdings`: the REST collection CSV and card-list exports' Analytics class (the
+/// wish-list card export's too).
+pub const HOLDINGS_EXPORT: Budget = Budget {
+    class: StricterClass::Analytics,
+    work: "exporting the collection or wish list",
+    shared_with: "the collection analytics and exports in the TCGLense app",
+    untouched: "nothing was exported",
+};
+
 impl Budget {
     /// The sentence a tool's description states the budget with.
     pub fn sentence(&self) -> String {

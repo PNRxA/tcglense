@@ -114,6 +114,11 @@ impl CardExportFormat {
             Self::Names => "card-names",
         }
     }
+
+    /// The download's filename: `{prefix}-{slug}.txt`.
+    pub(crate) fn filename(self, prefix: &str) -> String {
+        format!("{prefix}-{}.txt", self.slug())
+    }
 }
 
 /// What an export drains — the two query shapes the engine accepts. Both arrive
@@ -186,8 +191,70 @@ fn render_export(
         Body::from_stream(stream::unfold(rx, |mut rx| async move {
             rx.recv().await.map(|chunk| (chunk, rx))
         })),
-        &format!("{filename_prefix}-{}.txt", format.slug()),
+        &format.filename(filename_prefix),
     )
+}
+
+/// One bounded page of a holdings card export, for a caller that answers in one body
+/// rather than a download (the MCP `export_holdings` tool).
+pub(crate) struct HoldingsExportPage {
+    /// The page's lines, exactly as the streamed file renders them.
+    pub content: String,
+    /// What this page holds: holdings (printings) in `text`, card names in `names`.
+    pub rows: usize,
+    /// The same unit across the whole export.
+    pub total_rows: usize,
+}
+
+/// Render rows `offset..offset + limit` of an (already filtered + sorted + narrowed)
+/// holdings listing — the same two-phase read as [`drain`] (the row list in one query, then
+/// three card columns per chunk), each query giving its connection back before the next and
+/// nothing but the database awaited in between. In `text` a row is a holding (one line per
+/// non-empty finish; a holding whose card row is gone renders nothing, as in the file); in
+/// `names` a row is a distinct name, so the whole list's names are read to de-duplicate
+/// across pages exactly as the file does.
+pub(crate) async fn holdings_export_page(
+    db: &DatabaseConnection,
+    query: SelectStatement,
+    format: CardExportFormat,
+    offset: usize,
+    limit: usize,
+) -> Result<HoldingsExportPage, AppError> {
+    let items = export_items(db, Source::Holdings(query)).await?;
+    let mut writer = ChunkWriter::new(format);
+    match format {
+        CardExportFormat::Text => {
+            let start = offset.min(items.len());
+            let end = offset.saturating_add(limit).min(items.len());
+            for chunk in items[start..end].chunks(EXPORT_CHUNK_CARDS) {
+                for (row, quantity, foil_quantity) in &export_chunk(db, chunk).await? {
+                    writer.push(row, *quantity, *foil_quantity);
+                }
+            }
+            Ok(HoldingsExportPage {
+                content: String::from_utf8_lossy(&writer.finish()).into_owned(),
+                rows: end - start,
+                total_rows: items.len(),
+            })
+        }
+        CardExportFormat::Names => {
+            for chunk in items.chunks(EXPORT_CHUNK_CARDS) {
+                for (row, quantity, foil_quantity) in &export_chunk(db, chunk).await? {
+                    writer.push(row, *quantity, *foil_quantity);
+                }
+            }
+            let all = writer.finish();
+            let all = String::from_utf8_lossy(&all);
+            let names: Vec<&str> = all.lines().collect();
+            let page: Vec<&str> = names.iter().skip(offset).take(limit).copied().collect();
+            let content: String = page.iter().map(|name| format!("{name}\n")).collect();
+            Ok(HoldingsExportPage {
+                content,
+                rows: page.len(),
+                total_rows: names.len(),
+            })
+        }
+    }
 }
 
 /// The three card columns an export line is made of.

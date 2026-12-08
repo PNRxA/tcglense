@@ -55,6 +55,7 @@ mod mcp_life;
 mod mcp_life_manage;
 mod mcp_products;
 mod mcp_sharing;
+mod mcp_transfer;
 mod mirror;
 mod oauth;
 mod oauth_api;

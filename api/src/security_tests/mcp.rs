@@ -36,6 +36,8 @@ pub(super) const WRITE_TOOLS: &[&str] = &[
     "remove_cards",
     "add_products",
     "remove_products",
+    "import_collection",
+    "import_deck",
     "create_deck",
     "update_deck",
     "delete_deck",
@@ -475,6 +477,11 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
             "list_product_holdings",
             "add_products",
             "remove_products",
+            "import_collection",
+            "get_import_job",
+            "export_holdings",
+            "import_deck",
+            "export_deck",
             "search_precons",
             "get_precon",
             "search_products",
@@ -548,6 +555,7 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
                     name,
                     "remove_cards"
                         | "remove_products"
+                        | "import_collection"
                         | "update_deck"
                         | "delete_deck"
                         | "remove_deck_cards"
@@ -595,8 +603,15 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
         "{:?}",
         tools[0]["inputSchema"]
     );
-    let add = &tools[9]["inputSchema"];
-    assert_eq!(tools[9]["name"], "add_cards");
+    // Looked up by name, so a tool added ahead of it does not move the assertion.
+    let by_name = |name: &str| {
+        tools
+            .iter()
+            .find(|t| t["name"] == name)
+            .map(|t| t["inputSchema"].clone())
+            .expect(name)
+    };
+    let add = by_name("add_cards");
     let keywords = &tools[3]["inputSchema"]["properties"];
     assert_eq!(keywords["queries"]["maxItems"], 20);
     assert_eq!(keywords["limit"]["maximum"], 25);
@@ -610,13 +625,6 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
     assert_eq!(add["properties"]["items"]["maxItems"], 50);
     assert_eq!(add["required"], json!(["items"]));
 
-    let by_name = |name: &str| {
-        tools
-            .iter()
-            .find(|t| t["name"] == name)
-            .map(|t| t["inputSchema"].clone())
-            .expect(name)
-    };
     let deck_add = by_name("add_deck_cards");
     assert_eq!(deck_add["properties"]["items"]["maxItems"], 100);
     assert_eq!(deck_add["required"], json!(["deck_id", "items"]));
@@ -1471,6 +1479,8 @@ async fn read_only_credentials_can_read_but_never_write() {
                 json!({ "product_id": "900002", "kind": "containers" }),
             ),
             ("list_price_alerts", json!({})),
+            ("export_holdings", json!({})),
+            ("export_deck", json!({ "deck_id": deck_id })),
         ];
         // Between them (and the three `search_*` calls above), the reads and the write
         // refusals below cover every listed tool.
@@ -1482,6 +1492,9 @@ async fn read_only_credentials_can_read_but_never_write() {
         // `mcp_sharing`'s own suite
         // (`a_read_only_credential_reads_sharing_and_profiles_but_never_sets_sharing`).
         covered.extend(["get_public_profile"]);
+        // `get_import_job` needs a link import's job, so its read-only call is in
+        // `mcp_transfer`'s own suite (`a_read_only_credential_can_export_but_never_import`).
+        covered.push("get_import_job");
         covered.extend(WRITE_TOOLS);
         for name in crate::mcp::server::tool_list()
             .iter()

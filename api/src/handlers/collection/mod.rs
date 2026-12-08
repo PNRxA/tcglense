@@ -70,6 +70,13 @@ pub(crate) use products::{
 };
 pub(crate) use read::{owned_counts_map, owned_list_page, summary};
 pub(crate) use sets::{owned_drop_page, owned_sets, owned_subtype_page};
+// The import and export bodies, split out as cores the MCP import / export tools call
+// (`crate::mcp::tools::transfer`) so a rule added to a REST route is in the tool too.
+pub(crate) use export::{
+    ExportFormat as CollectionCsvFormat, build_csv as build_collection_csv,
+    collection_cards_export_statement, collection_csv_rows,
+};
+pub(crate) use import::{file_import_for, import_job_for, start_import_for};
 
 // The analytics reads' extractor-free cores (each answers the cached JSON body the route
 // serves), reused by the MCP `get_holdings_analysis` tool so it rides the same analytics

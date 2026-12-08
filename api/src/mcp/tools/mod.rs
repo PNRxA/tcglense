@@ -44,6 +44,7 @@ pub mod releases;
 pub mod search;
 pub mod sets;
 pub mod sharing;
+pub mod transfer;
 
 use std::collections::HashMap;
 use std::sync::Arc;
