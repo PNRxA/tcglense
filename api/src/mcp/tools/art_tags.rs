@@ -6,7 +6,8 @@
 //! ([`crate::handlers::catalog::search_art_tags`]) — and `find_cards_by_art` answers the cards
 //! whose artwork carries **every** chosen tag
 //! ([`crate::handlers::catalog::cards_by_art_tags`], built from the `art:` leaf's own probe),
-//! one result per distinct artwork, most popular first. A slug that is no tag is refused with
+//! — without a `name`, one example printing per distinct artwork, most popular first; with a
+//! `name`, every printing of that card carrying the art, newest first. A slug that is no tag is refused with
 //! a pointer back to `search_art_tags` rather than answered with an empty list (an unknown slug
 //! matches nothing, which reads as "no such card"). No `COUNT(*)`: `has_more` is one row of
 //! over-fetch, and each chosen tag's artwork `count` is echoed so the assistant can judge
@@ -58,7 +59,9 @@ pub const MAX_CARD_LIMIT: u8 = 25;
 #[schemars(crate = "rmcp::schemars")]
 pub struct SearchArtTagsInput {
     /// One word or short phrase per thing depicted in the artwork (1–20), e.g. ["squirrel",
-    /// "sword"]. Each matches tags whose slug or label contains it, case-insensitively.
+    /// "sword"]. Use singular base words ("squirrel", not "squirrels"): each matches tags
+    /// whose slug or label contains it, case-insensitively, and tags are singular. An empty
+    /// `tags` list means try a shorter or singular form, not that no such art exists.
     #[schemars(length(min = 1, max = 20), inner(length(min = 1, max = 100)))]
     pub queries: Vec<String>,
     /// Most tags to return per query (1–25, default 10).
@@ -123,7 +126,10 @@ pub fn search_tool() -> Tool {
          describes by its art. Pass one word or short phrase per thing in the artwork (up to \
          20 queries); each returns up to `limit` tags whose slug or label contains it, \
          starts-with matches first, then the most common. `count` is how many distinct \
-         artworks carry the tag. Then pass the chosen slugs to find_cards_by_art.",
+         artworks carry the tag. Use singular base words (\"squirrel\", not \"squirrels\"; \
+         \"sword\", not \"swords\"): tags are singular and matching is by substring, so an \
+         empty `tags` list for a query means try a shorter or singular form, not that no such \
+         art exists. Then pass the chosen slugs to find_cards_by_art.",
         input_schema::<SearchArtTagsInput>(),
     )
     .with_title("Search art tags")
@@ -205,8 +211,9 @@ pub struct FindCardsByArtInput {
     /// Art-tag slugs from search_art_tags (1–8). The artwork must carry **all** of them.
     #[schemars(length(min = 1, max = 8), inner(length(min = 1, max = 100)))]
     pub tags: Vec<String>,
-    /// Optional words the card's name must contain (every word, any order), to pick one
-    /// card's printing by its art, e.g. "sol ring" with tags ["hand"].
+    /// Optional words the card's name must contain (every word, any order), e.g. "sol ring"
+    /// with tags ["hand"]. With a name, every matching printing that carries the art is
+    /// listed, newest first (not one per artwork).
     #[schemars(length(max = 200))]
     #[serde(default)]
     #[schemars(with = "String")]
@@ -224,9 +231,10 @@ pub struct FindCardsByArtInput {
 
 #[derive(Debug, Serialize)]
 pub struct FindCardsByArtOutput {
-    /// One printing per distinct artwork, most popular card first.
+    /// Without `name`: each artwork once, as one example printing of it, most popular card
+    /// first. With `name`: every matching printing carrying the art, newest first.
     pub cards: Vec<CardSummary>,
-    /// Whether more artworks matched than were returned.
+    /// Whether more matched than were returned.
     pub has_more: bool,
     /// The tags the search required, in the order given, with how many artworks carry
     /// each — a large `count` on every tag means adding another tag would narrow.
@@ -246,11 +254,13 @@ pub fn find_tool() -> Tool {
         "Find cards whose artwork depicts ALL of the given art tags (slugs from \
          search_art_tags; community Tagger labels for what the art shows). Tags are \
          hierarchy-expanded, so a parent tag like `animal` also matches artworks tagged \
-         `squirrel`; a multi-faced card is matched by its front-face art only. Returns one \
-         card per distinct artwork, most popular first, with `has_more` when more matched — \
-         add another tag (or a `name`) to narrow; the echoed tag counts show how broad each \
-         tag is. An unknown slug is an error: look it up with search_art_tags. Use \
-         list_printings to see a result's other printings.",
+         `squirrel`; a multi-faced card is matched by its front-face art only. Without \
+         `name`, each artwork is shown once, as one example printing of it, most popular \
+         first — call again with that card's `name` to list every printing carrying that \
+         art. With `name`, every matching printing is listed, newest first. `has_more` says \
+         more matched — add another tag (or a `name`) to narrow; the echoed tag counts show \
+         how broad each tag is. An unknown slug is an error: look it up with \
+         search_art_tags.",
         input_schema::<FindCardsByArtInput>(),
     )
     .with_title("Find cards by art")

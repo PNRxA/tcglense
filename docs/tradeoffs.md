@@ -206,10 +206,13 @@ tell an assistant "add these cards to my collection" and have it search, confirm
 and write.
 
 - **In-process in the API binary, not a separate service.** Every tool is a thin wrapper
-  over a core the REST handlers already use (the search card leg, `/prints`, the art-tag
-  lookup, the batch counts, the atomic `adjust`). A separate MCP service would either call the REST API over
-  HTTP (a second hop, a second auth translation, and a service that drifts from the API) or
-  duplicate the query logic. In-process, a tool gets the exact REST semantics for free, the
+  over an in-process core — one the REST handlers already use (the search card leg,
+  `/prints`, the art-tag lookup, the batch counts, the atomic `adjust`) or, for
+  `find_cards_by_art`, one composed only from the card listing's own seams (`catalog_cards`,
+  the `art:` leaf's probe, the `unique:art` fold, the listing sorts). A separate MCP service
+  would either call the REST API over HTTP (a second hop, a second auth translation, and a
+  service that drifts from the API) or duplicate the query logic. In-process, a tool shares
+  the REST semantics of the cores and seams it is built from rather than re-deriving them, the
   endpoint shares the API's auth seams, rate limiters, DB pool and deploy, and self-hosters
   run nothing extra.
 - **The official `rmcp` SDK, not hand-rolled JSON-RPC.** MCP has had several revisions in
@@ -271,6 +274,9 @@ and write.
   (`sword` or `swords`? `squirrel-warrior`?). So `search_art_tags` maps each depicted thing to
   candidate tags (the tag browser's own `?q=` lookup, with each tag's artwork `count`), and
   `find_cards_by_art` takes the chosen slugs and answers artworks carrying **all** of them.
+  Tagger slugs are singular base forms and the lookup is a substring match, so the tool
+  description tells the assistant to search singular words and to read an empty list as
+  "try a shorter or singular form", not "no such art" — wording, not a stemmer.
   One fused "describe the art" tool would have to guess which tags the words meant and
   could not show the assistant the choice it made; two tools keep each step legible and let
   the assistant pick between near-synonyms with the counts in view.
@@ -281,14 +287,19 @@ and write.
     ones and pointing back at `search_art_tags`.
   - **No `COUNT(*)` — the echoed tag counts instead.** `has_more` is one row of over-fetch
     (the universal search's contract), so a broad tag (`animal`, thousands of artworks)
-    costs a bounded read. What the assistant needs to decide whether to narrow is how broad
+    gets a bounded response and no second counting pass — though the fold and the sort
+    still run over every matching artwork before the limit applies. What the assistant needs to decide whether to narrow is how broad
     each tag is, and that is a stored column it gets for free in the echoed `tags`.
-  - **One row per artwork, most popular first.** The question is "which painting", so the
-    result folds on `illustration_id` (the `unique:art` engine) — a reprint pair sharing a
-    painting is one row, and `list_printings` lists the rest. EDHREC rank ascending puts the
-    card the user most likely means first (unranked last, then name and id, so the order is
-    deterministic); an optional `name` narrows to one card's printings ("the Sol Ring with a
-    hand in the art").
+  - **Without a name, one row per artwork, most popular first; with a name, every
+    printing, newest first.** Without `name` the question is "which painting", so the result
+    folds on `illustration_id` (the `unique:art` engine): a reprint pair sharing a painting
+    is one row, shown as *one example printing* — whichever the fold keeps, not a chosen
+    one. EDHREC rank ascending puts the card the user most likely means first (unranked
+    last, then name and id, so the **row order** is deterministic). `list_printings` can't
+    finish the job — it lists every printing of the card, whatever its art — so a `name`
+    ("the Sol Ring with a hand in the art") switches the fold off: the name already narrows
+    to a card or two, and every printing carrying the art comes back, newest release first
+    (undated last, then name and id), under the same cap and `has_more`.
   - **The tag condition is the `art:` leaf's own probe** (`scryfall::search::art_tag_exists`),
     not a re-parsed `q` string or a second copy of the SQL, so the tool and the search box
     can never disagree about what a tag matches or which index serves it.

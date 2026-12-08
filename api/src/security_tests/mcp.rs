@@ -764,15 +764,30 @@ async fn find_cards_by_art_ands_the_tags_one_row_per_artwork() {
         .collect();
     assert_eq!(ids, [WHITE_SENTINEL]);
 
-    // `name` narrows by every word of the card's name.
+    // With `name` (every word, any order) the result is **not** folded by artwork: every
+    // printing of the card carrying the art, newest release first — the relic's two
+    // printings share one painting, so both come back, `dmu` (newer) before `dmb`.
+    let ids = |out: &Value| -> Vec<String> {
+        out["cards"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["id"].as_str().unwrap().to_string())
+            .collect()
+    };
     let out = find(json!({ "tags": ["object"], "name": "RELIC reprinted" })).await;
-    assert_eq!(out["cards"][0]["name"], "Dummy Reprinted Relic");
+    assert_eq!(ids(&out), [RELIC_DMU, RELIC_DMB], "{out:?}");
+    assert_eq!(out["has_more"], false);
+    let out = find(json!({ "tags": ["object"], "name": "relic", "limit": 1 })).await;
+    assert_eq!(ids(&out), [RELIC_DMU]);
+    assert_eq!(out["has_more"], true);
     let out = find(json!({ "tags": ["object"], "name": "sentinel" })).await;
     assert_eq!(out["cards"], json!([]));
 
-    // Tag the relic's painting `animal` too: two artworks now match, most popular first
-    // (the sentinel has an EDHREC rank, the relic none — unranked sorts last), and a
-    // `limit` below the match count says `has_more` without counting.
+    // Without `name`, two artworks: tag the relic's painting `animal` too, and rank both
+    // relic printings (10) above the sentinel (42). The expected order is the opposite of
+    // the fold's group-key order (`…base-0001` < `…relic-0001`), with both artworks ranked,
+    // so it only holds if the EDHREC sort runs, ascending.
     card_art_tag::Entity::insert(card_art_tag::ActiveModel {
         id: sea_orm::NotSet,
         game: sea_orm::Set("mtg".to_string()),
@@ -782,6 +797,15 @@ async fn find_cards_by_art_ands_the_tags_one_row_per_artwork() {
     .exec(&app.state.db)
     .await
     .unwrap();
+    card::Entity::update_many()
+        .col_expr(
+            card::Column::EdhrecRank,
+            sea_orm::sea_query::Expr::value(10),
+        )
+        .filter(card::Column::ExternalId.is_in([RELIC_DMB, RELIC_DMU]))
+        .exec(&app.state.db)
+        .await
+        .unwrap();
     let out = find(json!({ "tags": ["animal"] })).await;
     let names: Vec<&str> = out["cards"]
         .as_array()
@@ -789,11 +813,12 @@ async fn find_cards_by_art_ands_the_tags_one_row_per_artwork() {
         .iter()
         .map(|c| c["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["Dummy White Sentinel", "Dummy Reprinted Relic"]);
+    assert_eq!(names, ["Dummy Reprinted Relic", "Dummy White Sentinel"]);
     assert_eq!(out["has_more"], false);
+    // A `limit` below the match count says `has_more` without counting.
     let out = find(json!({ "tags": ["animal"], "limit": 1 })).await;
     assert_eq!(out["cards"].as_array().unwrap().len(), 1);
-    assert_eq!(out["cards"][0]["id"], WHITE_SENTINEL);
+    assert_eq!(out["cards"][0]["name"], "Dummy Reprinted Relic");
     assert_eq!(out["has_more"], true);
 }
 

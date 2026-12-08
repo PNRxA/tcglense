@@ -1264,8 +1264,8 @@ async fn mcp_art_tag_cores_on_pg() {
     assert_eq!(found, ["stone", "gemstone", "carved-stone"]);
 
     // `find_cards_by_art`'s core: the `art:` probes ($N-renumbered binds) ANDed, the
-    // every-word indexed name rule, and the `unique:art` fold — the min-id IN-subquery
-    // rewrite on Postgres — collapsing the relic's two printings to one row.
+    // every-word indexed name rule, and (without a name) the `unique:art` fold — the min-id
+    // IN-subquery rewrite on Postgres — collapsing the relic's two printings to one row.
     let group = cards_by_art_tags(&state, "mtg", &slugs(&["relic", "glowing-rune"]), None, 10)
         .await
         .expect("find");
@@ -1281,11 +1281,46 @@ async fn mcp_art_tag_cores_on_pg() {
     )
     .await
     .expect("find by name");
-    assert_eq!(group.data.len(), 1);
+    // With a name: unfolded — both relic printings — newest release first.
+    let ids: Vec<&str> = group.data.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(ids, ["dummy-dmu-0013", "dummy-dmb-0080"]);
+    assert!(!group.has_more);
     let group = cards_by_art_tags(&state, "mtg", &slugs(&["relic", "squirrel"]), None, 10)
         .await
         .expect("find none");
     assert!(group.data.is_empty(), "no artwork carries both");
+
+    // Without a name, the EDHREC order over two ranked artworks: tag the relic painting
+    // `animal` too and rank its printings (10) above the sentinel (42); the relic leads.
+    {
+        use crate::entities::{card, card_art_tag};
+        use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, Set, sea_query::Expr};
+        card_art_tag::Entity::insert(card_art_tag::ActiveModel {
+            id: sea_orm::NotSet,
+            game: Set("mtg".to_string()),
+            tag_slug: Set("animal".to_string()),
+            illustration_id: Set("dummy-illustration-relic-0001".to_string()),
+        })
+        .exec(db.conn())
+        .await
+        .expect("tag relic animal");
+        card::Entity::update_many()
+            .col_expr(card::Column::EdhrecRank, Expr::value(10))
+            .filter(card::Column::ExternalId.is_in(["dummy-dmb-0080", "dummy-dmu-0013"]))
+            .exec(db.conn())
+            .await
+            .expect("rank relic");
+    }
+    let group = cards_by_art_tags(&state, "mtg", &slugs(&["animal"]), None, 10)
+        .await
+        .expect("find by popularity");
+    let names: Vec<&str> = group.data.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["Dummy Reprinted Relic", "Dummy White Sentinel"]);
+    let group = cards_by_art_tags(&state, "mtg", &slugs(&["animal"]), None, 1)
+        .await
+        .expect("find first");
+    assert_eq!(group.data[0].name, "Dummy Reprinted Relic");
+    assert!(group.has_more);
 
     db.teardown().await;
 }

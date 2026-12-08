@@ -256,8 +256,10 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `GET /art-tags?q=` lookup core (`handlers::catalog::search_art_tags`), `find_cards_by_art` =
   `handlers::catalog::cards_by_art_tags` — `catalog_cards`, one `art:` probe per tag through
   the leaf's own seam (`scryfall::search::art_tag_exists`, tags spelled by its
-  `normalize_slug`), the every-word indexed name rule, the `unique:art` fold, the EDHREC
-  sort, one row of over-fetch (never a `COUNT(*)`) — with every slug first checked against
+  `normalize_slug`), then without a `name` the `unique:art` fold + the EDHREC sort (one
+  example printing per artwork), with a `name` the every-word indexed name rule and **no**
+  fold + newest-release sort (every matching printing), one row of over-fetch (never a
+  `COUNT(*)`) — with every slug first checked against
   `art_tags` in one batched read (`art_tags_by_slug`; an unknown slug is an error naming it,
   never an empty answer), `get_holdings` = the twins'
   batch-count cores (`owned_counts_map` / `wanted_counts_map`), `add_cards`/`remove_cards` =

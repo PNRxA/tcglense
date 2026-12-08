@@ -244,9 +244,18 @@ pub(crate) async fn art_tags_by_slug(
 }
 
 /// The MCP `find_cards_by_art` core: `game`'s cards whose artwork carries **every** one of
-/// `slugs` (already normalised — `scryfall::search::normalize_slug` — and non-empty), whose
-/// name, when `name` is given, carries every one of its words, **one row per distinct
-/// artwork**, most popular first — up to `limit`, plus whether more matched.
+/// `slugs` (already normalised — `scryfall::search::normalize_slug` — and non-empty), up to
+/// `limit`, plus whether more matched. Two shapes, picked by `name`:
+///
+/// - **Without `name`** — "which paintings show this?": **one row per distinct artwork**,
+///   most popular first. Each row is *one example printing* of that artwork (the
+///   `unique:art` fold's pick — SQLite's group representative, Postgres's lowest id — not a
+///   chosen one); a caller wanting every printing that carries the art asks again with the
+///   card's name.
+/// - **With `name`** (every whitespace-separated word must be in the card's name) — "which
+///   printings of this card show this?": **every** matching printing, unfolded, newest
+///   release first. The name already narrows to a card or two, so the rows are the answer
+///   rather than a sample, and `limit` + `has_more` still bound them.
 ///
 /// No new SQL — every piece is an existing seam: the base is [`catalog_cards`] (a folded
 /// foil-★ variant is never a result, as in every grid); each tag is the `art:` leaf's own
@@ -254,10 +263,12 @@ pub(crate) async fn art_tags_by_slug(
 /// hierarchy-expanded at ingest, so a parent tag matches its descendants' artworks); the
 /// name is the every-word rule ([`every_word_matches_with`]) spelled through
 /// [`indexed_name_like`] so it rides the trigram index; the per-artwork fold is
-/// `unique:art` ([`apply_unique`]); and the order is the listing's EDHREC sort
-/// ([`apply_card_sort`] with [`SortField::Edhrec`]: rank ascending, unranked last, then
-/// name, then id — deterministic). `has_more` is one row of over-fetch
-/// ([`SearchGroup::from_overfetch`]), never a `COUNT(*)`.
+/// `unique:art` ([`apply_unique`]); and the row order is a listing sort through
+/// [`apply_card_sort`] — [`SortField::Edhrec`] ascending without `name` (unranked last), or
+/// [`SortField::Released`] descending with it (undated last) — each ending name, then id,
+/// so the row order is deterministic. `has_more` is one row of over-fetch
+/// ([`SearchGroup::from_overfetch`]), never a `COUNT(*)`; the fold and sort still cover
+/// every matching row.
 ///
 /// Art tags key on `illustration_id`, which the ingest takes from a multi-faced card's
 /// front face, so such a card matches by its front-face art only. The probe binds the MTG
@@ -295,17 +306,35 @@ fn cards_by_art_tags_query(
     for slug in slugs {
         filter = filter.add(art_tag_exists(dialect, slug));
     }
-    if let Some(name) = name {
-        filter = filter.add(every_word_matches_with(name, |pattern| {
-            indexed_name_like(dialect, pattern)
-        })?);
-    }
-    let query = apply_unique(
-        catalog_cards(game).filter(filter),
-        Some(UniqueMode::Art),
-        dialect,
-    );
-    Ok(apply_card_sort(query, SortField::Edhrec, SortDir::Asc, false, dialect).limit(limit))
+    let name = name.map(str::trim).filter(|name| !name.is_empty());
+    let query = match name {
+        // Every printing of the named card(s) that carries the art, newest first.
+        Some(name) => {
+            filter = filter.add(every_word_matches_with(name, |pattern| {
+                indexed_name_like(dialect, pattern)
+            })?);
+            apply_card_sort(
+                catalog_cards(game).filter(filter),
+                SortField::Released,
+                SortDir::Desc,
+                false,
+                dialect,
+            )
+        }
+        // One example printing per artwork, most popular first.
+        None => apply_card_sort(
+            apply_unique(
+                catalog_cards(game).filter(filter),
+                Some(UniqueMode::Art),
+                dialect,
+            ),
+            SortField::Edhrec,
+            SortDir::Asc,
+            false,
+            dialect,
+        ),
+    };
+    Ok(query.limit(limit))
 }
 
 /// Run an already-filtered/ordered `art_tags` select, selecting just the wire columns.
