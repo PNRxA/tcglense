@@ -206,8 +206,8 @@ tell an assistant "add these cards to my collection" and have it search, confirm
 and write.
 
 - **In-process in the API binary, not a separate service.** Every tool is a thin wrapper
-  over a core the REST handlers already use (the search card leg, `/prints`, the batch
-  counts, the atomic `adjust`). A separate MCP service would either call the REST API over
+  over a core the REST handlers already use (the search card leg, `/prints`, the art-tag
+  lookup, the batch counts, the atomic `adjust`). A separate MCP service would either call the REST API over
   HTTP (a second hop, a second auth translation, and a service that drifts from the API) or
   duplicate the query logic. In-process, a tool gets the exact REST semantics for free, the
   endpoint shares the API's auth seams, rate limiters, DB pool and deploy, and self-hosters
@@ -265,6 +265,33 @@ and write.
   a set code to pin it. A query word that is exactly a set code does pin that set, even when
   it is also part of the name (`eld` / "Shi**eld**breaker"); a set-*name* word several sets
   share keeps the card leg's pick among them.
+- **Finding a card by its art is two tools: a vocabulary lookup, then an AND of tags.** A
+  user says "the one with a squirrel holding a sword", and the catalog can answer that from
+  the Tagger art tags — but only by slug, and an assistant cannot guess Tagger's slugs
+  (`sword` or `swords`? `squirrel-warrior`?). So `search_art_tags` maps each depicted thing to
+  candidate tags (the tag browser's own `?q=` lookup, with each tag's artwork `count`), and
+  `find_cards_by_art` takes the chosen slugs and answers artworks carrying **all** of them.
+  One fused "describe the art" tool would have to guess which tags the words meant and
+  could not show the assistant the choice it made; two tools keep each step legible and let
+  the assistant pick between near-synonyms with the counts in view.
+  - **An unknown slug is an error, not an empty result.** The `art:` leaf answers nothing for
+    a slug that isn't a tag (Scryfall's behaviour, right for a search box); for an assistant,
+    an empty list reads as "no such card" and it would tell the user so. The tool checks
+    every slug against `art_tags` first (one batched read) and refuses, naming the unknown
+    ones and pointing back at `search_art_tags`.
+  - **No `COUNT(*)` — the echoed tag counts instead.** `has_more` is one row of over-fetch
+    (the universal search's contract), so a broad tag (`animal`, thousands of artworks)
+    costs a bounded read. What the assistant needs to decide whether to narrow is how broad
+    each tag is, and that is a stored column it gets for free in the echoed `tags`.
+  - **One row per artwork, most popular first.** The question is "which painting", so the
+    result folds on `illustration_id` (the `unique:art` engine) — a reprint pair sharing a
+    painting is one row, and `list_printings` lists the rest. EDHREC rank ascending puts the
+    card the user most likely means first (unranked last, then name and id, so the order is
+    deterministic); an optional `name` narrows to one card's printings ("the Sol Ring with a
+    hand in the art").
+  - **The tag condition is the `art:` leaf's own probe** (`scryfall::search::art_tag_exists`),
+    not a re-parsed `q` string or a second copy of the SQL, so the tool and the search box
+    can never disagree about what a tag matches or which index serves it.
 - **No CORS, so no browser-based clients.** Beyond the app-wide Vite dev-origin allowance
   (`router::cors_layer` admits only `http://localhost:5173`, on every route), nothing sends
   `Access-Control-Allow-Origin`, so a page on any real origin can't call the MCP or OAuth

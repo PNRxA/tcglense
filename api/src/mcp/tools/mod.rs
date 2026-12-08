@@ -9,6 +9,7 @@
 //! arguments do not deserialise (`-32602`, in `server.rs`).
 
 pub mod adjust;
+pub mod art_tags;
 pub mod holdings;
 pub mod printings;
 pub mod search;

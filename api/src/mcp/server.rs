@@ -23,15 +23,17 @@ use super::dto::Links;
 use super::tools::{
     ToolContext, ToolFailure,
     adjust::{self, Direction},
-    holdings, printings, search,
+    art_tags, holdings, printings, search,
 };
 
 /// Shown to the assistant at connect (`initialize` / `server/discover`).
 pub const INSTRUCTIONS: &str = "TCGLense is a trading-card collection tracker. To add cards, \
 call search_cards once with all the names the user gave and pick the best match per name: the \
 first result is the newest printing unless you named a set, so when the user wants a particular \
-printing put its set code (and collector number) in the query or use list_printings. Always show the user the exact cards you intend to change — name, set, \
-collector number, quantity, foil or not, and the image link — and get their explicit \
+printing put its set code (and collector number) in the query or use list_printings. When the \
+user describes a card by its artwork, call search_art_tags with the things depicted, then \
+find_cards_by_art with the chosen slugs (add tags to narrow). Always show the user the exact \
+cards you intend to change — name, set, collector number, quantity, foil or not, and the image link — and get their explicit \
 confirmation before every add_cards or remove_cards call. Quantities are deltas, never absolute \
 counts; foil goes in `foil: true`; after a change, report the resulting counts the tool \
 returned.";
@@ -74,6 +76,8 @@ pub fn tool_list() -> Vec<Tool> {
     vec![
         search::tool(),
         printings::tool(),
+        art_tags::search_tool(),
+        art_tags::find_tool(),
         holdings::tool(),
         adjust::add_tool(),
         adjust::remove_tool(),
@@ -140,6 +144,8 @@ impl TcgLenseMcp {
         match name {
             search::NAME => finish(search::run(&ctx, parse(arguments)?).await),
             printings::NAME => finish(printings::run(&ctx, parse(arguments)?).await),
+            art_tags::SEARCH_NAME => finish(art_tags::run_search(&ctx, parse(arguments)?).await),
+            art_tags::FIND_NAME => finish(art_tags::run_find(&ctx, parse(arguments)?).await),
             holdings::NAME => finish(holdings::run(&ctx, parse(arguments)?).await),
             adjust::ADD_NAME => finish(adjust::run(&ctx, parse(arguments)?, Direction::Add).await),
             adjust::REMOVE_NAME => {
@@ -205,6 +211,8 @@ mod tests {
             [
                 "search_cards",
                 "list_printings",
+                "search_art_tags",
+                "find_cards_by_art",
                 "get_holdings",
                 "add_cards",
                 "remove_cards"

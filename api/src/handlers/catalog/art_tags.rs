@@ -3,18 +3,33 @@
 //! lookup behind the card page's "Artwork tags" panel. Tag data comes from the
 //! ingested `art_tags` metadata table (`crate::scryfall::art_tags`); the search filter
 //! itself (`art:`) is compiled by `crate::scryfall::search` against `card_art_tags`.
+//!
+//! The in-process cores here are shared with the MCP server's art tools
+//! (`crate::mcp::tools::art_tags`): [`search_art_tags`] is the `q` lookup behind
+//! [`list_art_tags`] (and `search_art_tags`), [`art_tags_by_slug`] the batched metadata read
+//! behind [`card_art_tags`] (and `find_cards_by_art`'s tag check), and
+//! [`cards_by_art_tags`] the "artwork carries every one of these tags" card read behind
+//! `find_cards_by_art`.
 
 use axum::{Json, extract::State};
-use sea_orm::{ColumnTrait, EntityTrait, Order, QueryFilter, QueryOrder, QuerySelect};
+use sea_orm::{
+    ColumnTrait, Condition, EntityTrait, Order, QueryFilter, QueryOrder, QuerySelect, Select,
+};
 use serde::{Deserialize, Serialize};
 
+use crate::db::Dialect;
 use crate::entities::prelude::{ArtTag, CardArtTag};
-use crate::entities::{art_tag, card_art_tag};
+use crate::entities::{art_tag, card, card_art_tag};
 use crate::error::AppError;
 use crate::extract::{Path, Query};
-use crate::handlers::shared::{DataBody, load_card, require_game, trim_query};
-use crate::scryfall::search::{cust_vals, escape_like};
+use crate::handlers::shared::{
+    CardResponse, DataBody, SearchGroup, SortDir, SortField, apply_card_sort,
+    every_word_matches_with, load_card, require_game, trim_query,
+};
+use crate::scryfall::search::{UniqueMode, art_tag_exists, cust_vals, escape_like};
 use crate::state::AppState;
+
+use super::{apply_unique, catalog_cards, indexed_name_like};
 
 /// Default / max number of tag suggestions a `q` lookup returns. The max is higher
 /// than the card-name autocomplete's: the tag browser's filter box also queries with
@@ -86,53 +101,65 @@ pub async fn list_art_tags(
     Query(params): Query<ArtTagParams>,
 ) -> Result<Json<DataBody<Vec<ArtTagEntry>>>, AppError> {
     require_game(&game)?;
-    let mut query = ArtTag::find().filter(art_tag::Column::Game.eq(game.as_str()));
-
-    match trim_query(params.q.as_deref()) {
+    let data = match trim_query(params.q.as_deref()) {
         // No search term: the whole vocabulary, slug-ordered, for the tag browser.
         None => {
-            query = query
+            let query = ArtTag::find()
+                .filter(art_tag::Column::Game.eq(game.as_str()))
                 .order_by_asc(art_tag::Column::Slug)
                 .limit(FULL_LIST_MAX);
+            collect_entries(&state, query).await?
         }
         Some(term) => {
             let limit = params
                 .limit
                 .unwrap_or(DEFAULT_TAG_SUGGESTIONS)
                 .clamp(1, MAX_TAG_SUGGESTIONS);
-            // Case-insensitive literal substring over slug OR label, metacharacters
-            // escaped (same posture as the card-name autocomplete). `to_ascii_lowercase`
-            // matches SQLite's ASCII `LOWER()`; the table is ~10k narrow rows, so a scan
-            // is fine on both backends.
-            let escaped = escape_like(term).to_ascii_lowercase();
-            let dialect = state.dialect();
-            let matches = |pattern: &str| {
-                cust_vals(
-                    dialect,
-                    "LOWER(slug) LIKE ? ESCAPE '\\'",
-                    [pattern.to_string()],
-                )
-                .or(cust_vals(
-                    dialect,
-                    "LOWER(label) LIKE ? ESCAPE '\\'",
-                    [pattern.to_string()],
-                ))
-            };
-            // Boolean sort key: DESC puts matches first on both backends (Postgres
-            // orders true > false; SQLite orders 1 > 0).
-            let starts_with = matches(&format!("{escaped}%"));
-            query = query
-                .filter(matches(&format!("%{escaped}%")))
-                .order_by(starts_with, Order::Desc)
-                .order_by_desc(art_tag::Column::TaggingsCount)
-                .order_by_asc(art_tag::Column::Slug)
-                .limit(limit);
+            search_art_tags(&state, &game, term, limit).await?
         }
-    }
-
-    let data = collect_entries(&state, query).await?;
+    };
 
     Ok(Json(DataBody { data }))
+}
+
+/// The `q` lookup core, shared by [`list_art_tags`] and the MCP `search_art_tags` tool: up
+/// to `limit` of `game`'s tags whose slug or label contains `term` (case-insensitively),
+/// starts-with matches first, then by how many artworks carry the tag, then by slug. `term`
+/// arrives trimmed and non-empty; `limit` is the caller's own, already clamped.
+pub(crate) async fn search_art_tags(
+    state: &AppState,
+    game: &str,
+    term: &str,
+    limit: u64,
+) -> Result<Vec<ArtTagEntry>, AppError> {
+    // Case-insensitive literal substring over slug OR label, metacharacters escaped (same
+    // posture as the card-name autocomplete). `to_ascii_lowercase` matches SQLite's ASCII
+    // `LOWER()`; the table is ~10k narrow rows, so a scan is fine on both backends.
+    let escaped = escape_like(term).to_ascii_lowercase();
+    let dialect = state.dialect();
+    let matches = |pattern: &str| {
+        cust_vals(
+            dialect,
+            "LOWER(slug) LIKE ? ESCAPE '\\'",
+            [pattern.to_string()],
+        )
+        .or(cust_vals(
+            dialect,
+            "LOWER(label) LIKE ? ESCAPE '\\'",
+            [pattern.to_string()],
+        ))
+    };
+    // Boolean sort key: DESC puts matches first on both backends (Postgres orders
+    // true > false; SQLite orders 1 > 0).
+    let starts_with = matches(&format!("{escaped}%"));
+    let query = ArtTag::find()
+        .filter(art_tag::Column::Game.eq(game))
+        .filter(matches(&format!("%{escaped}%")))
+        .order_by(starts_with, Order::Desc)
+        .order_by_desc(art_tag::Column::TaggingsCount)
+        .order_by_asc(art_tag::Column::Slug)
+        .limit(limit);
+    collect_entries(state, query).await
 }
 
 /// Get a card's art tags
@@ -186,20 +213,99 @@ pub async fn card_art_tags(
         return Ok(Json(DataBody { data: Vec::new() }));
     }
 
-    // Rarest tag first: `count` is how many stored artworks carry the tag, so ascending
-    // puts the specific labels (`goblin-shaman`) ahead of the broad ancestors (`creature`)
-    // they expanded from — which is the order a reader wants, and the order that makes the
-    // page's "show the first few" cut keep the descriptive ones. A slug with no metadata
-    // row can't happen (both tables are swapped in one transaction) and is dropped.
+    // A slug with no metadata row can't happen (both tables are swapped in one
+    // transaction) and is dropped.
+    Ok(Json(DataBody {
+        data: art_tags_by_slug(&state, &game, slugs).await?,
+    }))
+}
+
+/// The metadata of each of `slugs` that is one of `game`'s tags — one batched `IN` read —
+/// **rarest first**: `count` is how many stored artworks carry the tag, so ascending puts the
+/// specific labels (`goblin-shaman`) ahead of the broad ancestors (`creature`) they expanded
+/// from, which is the order a reader wants (and what makes the card page's "show the first
+/// few" cut keep the descriptive ones). A slug that is no tag is simply absent, which is how
+/// the MCP `find_cards_by_art` tool tells an unknown slug from a real one. Shared by
+/// [`card_art_tags`] and that tool.
+pub(crate) async fn art_tags_by_slug(
+    state: &AppState,
+    game: &str,
+    slugs: Vec<String>,
+) -> Result<Vec<ArtTagEntry>, AppError> {
+    if slugs.is_empty() {
+        return Ok(Vec::new());
+    }
     let query = ArtTag::find()
-        .filter(art_tag::Column::Game.eq(game.as_str()))
+        .filter(art_tag::Column::Game.eq(game))
         .filter(art_tag::Column::Slug.is_in(slugs))
         .order_by_asc(art_tag::Column::TaggingsCount)
         .order_by_asc(art_tag::Column::Slug);
+    collect_entries(state, query).await
+}
 
-    Ok(Json(DataBody {
-        data: collect_entries(&state, query).await?,
-    }))
+/// The MCP `find_cards_by_art` core: `game`'s cards whose artwork carries **every** one of
+/// `slugs` (already normalised — `scryfall::search::normalize_slug` — and non-empty), whose
+/// name, when `name` is given, carries every one of its words, **one row per distinct
+/// artwork**, most popular first — up to `limit`, plus whether more matched.
+///
+/// No new SQL — every piece is an existing seam: the base is [`catalog_cards`] (a folded
+/// foil-★ variant is never a result, as in every grid); each tag is the `art:` leaf's own
+/// probe ([`art_tag_exists`] — one seam for the leaf and the index it rides, and
+/// hierarchy-expanded at ingest, so a parent tag matches its descendants' artworks); the
+/// name is the every-word rule ([`every_word_matches_with`]) spelled through
+/// [`indexed_name_like`] so it rides the trigram index; the per-artwork fold is
+/// `unique:art` ([`apply_unique`]); and the order is the listing's EDHREC sort
+/// ([`apply_card_sort`] with [`SortField::Edhrec`]: rank ascending, unranked last, then
+/// name, then id — deterministic). `has_more` is one row of over-fetch
+/// ([`SearchGroup::from_overfetch`]), never a `COUNT(*)`.
+///
+/// Art tags key on `illustration_id`, which the ingest takes from a multi-faced card's
+/// front face, so such a card matches by its front-face art only. The probe binds the MTG
+/// game id (the only game with art tags), so another game simply answers no cards.
+pub(crate) async fn cards_by_art_tags(
+    state: &AppState,
+    game: &str,
+    slugs: &[String],
+    name: Option<&str>,
+    limit: usize,
+) -> Result<SearchGroup<CardResponse>, AppError> {
+    let rows = cards_by_art_tags_query(game, slugs, name, limit as u64 + 1, state.dialect())?
+        .all(&state.db)
+        .await?;
+    let data: Vec<CardResponse> = rows.into_iter().map(CardResponse::from).collect();
+    Ok(SearchGroup::from_overfetch(data, limit))
+}
+
+/// The query behind [`cards_by_art_tags`], with `limit` applied as given.
+fn cards_by_art_tags_query(
+    game: &str,
+    slugs: &[String],
+    name: Option<&str>,
+    limit: u64,
+    dialect: Dialect,
+) -> Result<Select<card::Entity>, AppError> {
+    if slugs.is_empty() {
+        // Zero tags would be "every card": never what a caller means.
+        return Err(AppError::Validation(
+            "at least one art tag is required".to_string(),
+        ));
+    }
+    // One flat AND (never a `.filter()` chain per tag — see `every_word_matches`).
+    let mut filter = Condition::all();
+    for slug in slugs {
+        filter = filter.add(art_tag_exists(dialect, slug));
+    }
+    if let Some(name) = name {
+        filter = filter.add(every_word_matches_with(name, |pattern| {
+            indexed_name_like(dialect, pattern)
+        })?);
+    }
+    let query = apply_unique(
+        catalog_cards(game).filter(filter),
+        Some(UniqueMode::Art),
+        dialect,
+    );
+    Ok(apply_card_sort(query, SortField::Edhrec, SortDir::Asc, false, dialect).limit(limit))
 }
 
 /// Run an already-filtered/ordered `art_tags` select, selecting just the wire columns.

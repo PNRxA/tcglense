@@ -84,7 +84,7 @@ handlers `api/src/handlers/oauth/`, wire shapes in
 - **The consent wording covers everything the grant can do.** The consent page's text for
   each resource kind (`web/src/lib/oauthConsent.ts` `OAUTH_ACCESS_DESCRIPTIONS`) is the
   user's informed consent, so it must describe every power the token gets: for `mcp`, what
-  the five MCP tools can read and write; for `api`, **every `AuthUser` route** (read — the
+  the seven MCP tools can read and write; for `api`, **every `AuthUser` route** (read — the
   account details including the email address, the collection / wish list / sealed
   products, decks, the life counter, catalog search) and **every `WritableUser` route**
   (write — including importing into or replacing the collection, creating and deleting
@@ -252,7 +252,14 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   that is **exactly a set code** pins that set even when it is also part of the name (the
   name's printing there, by collector number if one is named, else the newest; one batched
   fetch) — so "the first result is the newest printing unless you named a set"; `list_printings` = the
-  `/prints` core (`handlers::catalog::other_printings`), `get_holdings` = the twins'
+  `/prints` core (`handlers::catalog::other_printings`), `search_art_tags` = the
+  `GET /art-tags?q=` lookup core (`handlers::catalog::search_art_tags`), `find_cards_by_art` =
+  `handlers::catalog::cards_by_art_tags` — `catalog_cards`, one `art:` probe per tag through
+  the leaf's own seam (`scryfall::search::art_tag_exists`, tags spelled by its
+  `normalize_slug`), the every-word indexed name rule, the `unique:art` fold, the EDHREC
+  sort, one row of over-fetch (never a `COUNT(*)`) — with every slug first checked against
+  `art_tags` in one batched read (`art_tags_by_slug`; an unknown slug is an error naming it,
+  never an empty answer), `get_holdings` = the twins'
   batch-count cores (`owned_counts_map` / `wanted_counts_map`), `add_cards`/`remove_cards` =
   `handlers::shared::adjust_card_holding` — signed **deltas**, saturating at zero, never an
   absolute set (no tool may "set" a count). Validation happens before anything is written:
@@ -263,7 +270,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   generically); JSON-RPC errors only for an unknown tool or arguments that do not
   deserialise (`-32602`). No `unwrap`/`expect`/`panic!` on these paths.
 - **Caps.** `search_cards` 1–20 queries of 1–200 characters, `limit` 1–10;
-  `list_printings` at most 60 printings (`truncated`); `get_holdings` 1–100 ids;
+  `list_printings` at most 60 printings (`truncated`); `search_art_tags` 1–20 queries of
+  1–100 characters, `limit` 1–25 (descriptions cut to 200 characters); `find_cards_by_art`
+  1–8 tags of 1–100 characters, `name` ≤ 200 characters, `limit` 1–25; `get_holdings` 1–100 ids;
   `add_cards`/`remove_cards` 1–50 items, quantity 1–100 per item; a 256 KiB request body.
 - **Stateless JSON only.** `with_legacy_session_mode(false)` + `with_json_response(true)`:
   no `Mcp-Session-Id`, one `application/json` body per request (the production origin sits

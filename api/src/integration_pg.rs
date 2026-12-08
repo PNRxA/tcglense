@@ -195,14 +195,19 @@ impl PgTestDb {
 /// harness, but with a caller-supplied `db`). Passes `None` for the Redis connection —
 /// the in-memory limiter is exercised, identical behaviour, matching `harness.rs`.
 fn pg_router(db: DatabaseConnection) -> Router {
+    build_router(pg_state(db))
+}
+
+/// The Postgres-backed `AppState` [`pg_router`] serves, for a test that drives an
+/// in-process core (an MCP tool's) rather than an HTTP route.
+fn pg_state(db: DatabaseConnection) -> AppState {
     let config = Config {
         data_dir: std::env::temp_dir().join("tcglense-it-pg"),
         ..crate::test_support::test_config()
     };
     let http = reqwest::Client::builder().build().expect("http");
     let image_http = reqwest::Client::builder().build().expect("image http");
-    let state = AppState::new(config, db, http, image_http, None).expect("state");
-    build_router(state)
+    AppState::new(config, db, http, image_http, None).expect("state")
 }
 
 /// Drive one GET through the router and return `(status, json_body)`.
@@ -1234,6 +1239,53 @@ async fn unique_cards_dedupes_on_pg() {
         Some(1),
         "unique:cards de-dups the shared oracle_id"
     );
+
+    db.teardown().await;
+}
+
+#[tokio::test]
+#[ignore = "requires a live Postgres; set TCGLENSE_TEST_POSTGRES_URL, run with --ignored"]
+async fn mcp_art_tag_cores_on_pg() {
+    use crate::handlers::catalog::{cards_by_art_tags, search_art_tags};
+
+    let Some(base) = test_pg_url() else {
+        return;
+    };
+    let db = PgTestDb::create(&base).await;
+    catalog::seed_all(db.conn()).await;
+    let state = pg_state(db.conn().clone());
+    let slugs = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+
+    // The `?q=` lookup core: starts-with first, then the substring matches.
+    let tags = search_art_tags(&state, "mtg", "stone", 10)
+        .await
+        .expect("lookup");
+    let found: Vec<&str> = tags.iter().map(|t| t.slug.as_str()).collect();
+    assert_eq!(found, ["stone", "gemstone", "carved-stone"]);
+
+    // `find_cards_by_art`'s core: the `art:` probes ($N-renumbered binds) ANDed, the
+    // every-word indexed name rule, and the `unique:art` fold — the min-id IN-subquery
+    // rewrite on Postgres — collapsing the relic's two printings to one row.
+    let group = cards_by_art_tags(&state, "mtg", &slugs(&["relic", "glowing-rune"]), None, 10)
+        .await
+        .expect("find");
+    assert_eq!(group.data.len(), 1, "one row per artwork");
+    assert_eq!(group.data[0].name, "Dummy Reprinted Relic");
+    assert!(!group.has_more);
+    let group = cards_by_art_tags(
+        &state,
+        "mtg",
+        &slugs(&["object"]),
+        Some("reprinted RELIC"),
+        10,
+    )
+    .await
+    .expect("find by name");
+    assert_eq!(group.data.len(), 1);
+    let group = cards_by_art_tags(&state, "mtg", &slugs(&["relic", "squirrel"]), None, 10)
+        .await
+        .expect("find none");
+    assert!(group.data.is_empty(), "no artwork carries both");
 
     db.teardown().await;
 }

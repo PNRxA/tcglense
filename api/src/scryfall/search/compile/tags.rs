@@ -42,7 +42,11 @@ fn probe_binds(slug: &str) -> [Value; 2] {
 /// (`handlers::catalog::cards_by_art_tags`) ANDs one per tag, so the leaf and its index
 /// stay in one seam. Total (0/1): a card without an `illustration_id` never matches.
 pub(crate) fn art_tag_exists(dialect: Dialect, slug: &str) -> Condition {
-    raw_vals(dialect, format!("EXISTS ({ART_TAG_PROBE})"), probe_binds(slug))
+    raw_vals(
+        dialect,
+        format!("EXISTS ({ART_TAG_PROBE})"),
+        probe_binds(slug),
+    )
 }
 
 /// `art:` / `arttag:` / `atag:` — the card's artwork carries the given art tag.

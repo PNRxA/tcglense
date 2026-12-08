@@ -53,6 +53,7 @@ mod status;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use art_tags::{ArtTagEntry, art_tags_by_slug, cards_by_art_tags, search_art_tags};
 pub use art_tags::{card_art_tags, list_art_tags};
 pub use boosters::{open_product, product_ev};
 #[cfg(test)]

@@ -12,7 +12,7 @@ use super::oauth::{
     PW, REDIRECT, VERIFIER, access_of, approve, connected, form, form_post, new_client, params,
     with,
 };
-use crate::entities::{card, collection_item, prelude::CollectionItem};
+use crate::entities::{card, card_art_tag, collection_item, prelude::CollectionItem};
 
 const MCP: &str = "/api/mcp";
 const HOST: &str = "sitemap.test";
@@ -24,6 +24,8 @@ const WHITE_SENTINEL: &str = "dummy-dmb-0001";
 const BLUE_DRAKE: &str = "dummy-dmb-0002";
 const RELIC_DMB: &str = "dummy-dmb-0080";
 const RELIC_DMU: &str = "dummy-dmu-0013";
+/// The artwork both relic printings share (the dummy art-tag seed tags it).
+const RELIC_ART: &str = "dummy-illustration-relic-0001";
 
 // ---------- helpers ----------
 
@@ -398,7 +400,7 @@ async fn the_legacy_handshake_is_served_statelessly_as_json() {
 }
 
 #[tokio::test]
-async fn tools_list_names_exactly_the_five_tools_with_schemas_and_annotations() {
+async fn tools_list_names_exactly_the_seven_tools_with_schemas_and_annotations() {
     let app = mcp_app().await;
     let (_, key) = user_with_key(&app, "mcp-list@example.com", "read").await;
     let (status, headers, body) = send(&app, legacy(&key, "tools/list", json!({}))).await;
@@ -411,6 +413,8 @@ async fn tools_list_names_exactly_the_five_tools_with_schemas_and_annotations() 
         [
             "search_cards",
             "list_printings",
+            "search_art_tags",
+            "find_cards_by_art",
             "get_holdings",
             "add_cards",
             "remove_cards"
@@ -427,7 +431,7 @@ async fn tools_list_names_exactly_the_five_tools_with_schemas_and_annotations() 
         );
         let annotations = &tool["annotations"];
         assert_eq!(annotations["openWorldHint"], false, "{name}");
-        let writes = name.ends_with("_cards") && name != "search_cards";
+        let writes = matches!(name, "add_cards" | "remove_cards");
         assert_eq!(annotations["readOnlyHint"], !writes, "{name}");
         if writes {
             assert_eq!(annotations["idempotentHint"], false, "{name}");
@@ -449,7 +453,7 @@ async fn tools_list_names_exactly_the_five_tools_with_schemas_and_annotations() 
     assert_eq!(search["queries"]["maxItems"], 20);
     assert_eq!(search["queries"]["items"]["maxLength"], 200);
     assert_eq!(search["limit"]["maximum"], 10);
-    let add = &tools[3]["inputSchema"];
+    let add = &tools[5]["inputSchema"];
     assert_eq!(add["properties"]["items"]["maxItems"], 50);
     assert_eq!(add["required"], json!(["items"]));
 }
@@ -481,7 +485,7 @@ async fn the_2026_07_28_era_discovers_lists_and_calls_statelessly() {
     let (status, _, body) = send(&app, modern(&key, "tools/list", json!({}), None)).await;
     assert_eq!(status, StatusCode::OK, "{body:?}");
     assert_eq!(body["result"]["resultType"], "complete");
-    assert_eq!(body["result"]["tools"].as_array().unwrap().len(), 5);
+    assert_eq!(body["result"]["tools"].as_array().unwrap().len(), 7);
 
     let (status, _, body) = send(
         &app,
@@ -651,6 +655,167 @@ async fn list_printings_lists_the_card_then_its_other_printings() {
 }
 
 #[tokio::test]
+async fn search_art_tags_maps_several_words_to_slugs_with_counts() {
+    let app = mcp_app().await;
+    let (_, key) = user_with_key(&app, "mcp-art-tags@example.com", "read").await;
+    let result = call(
+        &app,
+        &key,
+        "search_art_tags",
+        json!({ "queries": ["  Squirrel ", "stone", "rel", "zzzz no such tag"] }),
+    )
+    .await;
+    let results = structured(&result)["results"].clone();
+    assert_eq!(results.as_array().unwrap().len(), 4);
+
+    assert_eq!(results[0]["query"], "Squirrel");
+    assert_eq!(
+        results[0]["tags"],
+        json!([{ "slug": "squirrel", "label": "Squirrel", "count": 23 }]),
+        "no description key when the tag has none"
+    );
+    // Starts-with first, then the substring matches by artwork count (the REST lookup's
+    // own order).
+    let stone: Vec<&str> = results[1]["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["slug"].as_str().unwrap())
+        .collect();
+    assert_eq!(stone, ["stone", "gemstone", "carved-stone"]);
+    assert_eq!(results[2]["tags"][0]["slug"], "relic");
+    assert_eq!(results[2]["tags"][0]["count"], 14);
+    assert!(results[2]["tags"][0]["description"].is_string());
+    assert_eq!(results[3]["tags"], json!([]));
+    assert!(results[3].get("error").is_none());
+
+    // `limit` caps each query.
+    let result = call(
+        &app,
+        &key,
+        "search_art_tags",
+        json!({ "queries": ["o"], "limit": 2 }),
+    )
+    .await;
+    assert_eq!(
+        structured(&result)["results"][0]["tags"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn find_cards_by_art_ands_the_tags_one_row_per_artwork() {
+    let app = mcp_app().await;
+    let (_, key) = user_with_key(&app, "mcp-art-find@example.com", "read").await;
+    let find = |arguments: Value| {
+        let app = &app;
+        let key = &key;
+        async move { structured(&call(app, key, "find_cards_by_art", arguments).await) }
+    };
+
+    // One tag: the relic's painting is printed twice, but answers once, with absolute links,
+    // and the tag is echoed with its artwork count.
+    let out = find(json!({ "tags": ["relic"] })).await;
+    let cards = out["cards"].as_array().unwrap();
+    assert_eq!(cards.len(), 1, "one row per artwork: {out:?}");
+    let relic = &cards[0];
+    assert_eq!(relic["name"], "Dummy Reprinted Relic");
+    let id = relic["id"].as_str().unwrap();
+    assert!([RELIC_DMB, RELIC_DMU].contains(&id), "{id}");
+    assert_eq!(
+        relic["url"],
+        format!("https://sitemap.test/cards/mtg/cards/{id}")
+    );
+    assert_eq!(out["has_more"], false);
+    assert_eq!(
+        out["tags"],
+        json!([{ "slug": "relic", "label": "Relic", "count": 14 }])
+    );
+
+    // Two tags are an AND, spelled the way the `art:` filter reads them (case, spaces).
+    let out = find(json!({ "tags": ["Relic", "glowing  rune", "relic"] })).await;
+    assert_eq!(out["cards"].as_array().unwrap().len(), 1);
+    assert_eq!(out["cards"][0]["name"], "Dummy Reprinted Relic");
+    let echoed: Vec<&str> = out["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["slug"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        echoed,
+        ["relic", "glowing-rune"],
+        "normalised, de-duplicated, in order"
+    );
+    let out = find(json!({ "tags": ["relic", "squirrel"] })).await;
+    assert_eq!(out["cards"], json!([]), "no artwork carries both");
+    assert_eq!(out["has_more"], false);
+
+    // A parent tag finds the child-tagged artwork (hierarchy expanded at ingest).
+    let out = find(json!({ "tags": ["animal"] })).await;
+    let ids: Vec<&str> = out["cards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, [WHITE_SENTINEL]);
+
+    // `name` narrows by every word of the card's name.
+    let out = find(json!({ "tags": ["object"], "name": "RELIC reprinted" })).await;
+    assert_eq!(out["cards"][0]["name"], "Dummy Reprinted Relic");
+    let out = find(json!({ "tags": ["object"], "name": "sentinel" })).await;
+    assert_eq!(out["cards"], json!([]));
+
+    // Tag the relic's painting `animal` too: two artworks now match, most popular first
+    // (the sentinel has an EDHREC rank, the relic none — unranked sorts last), and a
+    // `limit` below the match count says `has_more` without counting.
+    card_art_tag::Entity::insert(card_art_tag::ActiveModel {
+        id: sea_orm::NotSet,
+        game: sea_orm::Set("mtg".to_string()),
+        tag_slug: sea_orm::Set("animal".to_string()),
+        illustration_id: sea_orm::Set(RELIC_ART.to_string()),
+    })
+    .exec(&app.state.db)
+    .await
+    .unwrap();
+    let out = find(json!({ "tags": ["animal"] })).await;
+    let names: Vec<&str> = out["cards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Dummy White Sentinel", "Dummy Reprinted Relic"]);
+    assert_eq!(out["has_more"], false);
+    let out = find(json!({ "tags": ["animal"], "limit": 1 })).await;
+    assert_eq!(out["cards"].as_array().unwrap().len(), 1);
+    assert_eq!(out["cards"][0]["id"], WHITE_SENTINEL);
+    assert_eq!(out["has_more"], true);
+}
+
+#[tokio::test]
+async fn find_cards_by_art_names_unknown_tags_instead_of_answering_nothing() {
+    let app = mcp_app().await;
+    let (_, key) = user_with_key(&app, "mcp-art-unknown@example.com", "read").await;
+    let result = call(
+        &app,
+        &key,
+        "find_cards_by_art",
+        json!({ "tags": ["relic", "Sword Wielder", "no-such-tag"] }),
+    )
+    .await;
+    let message = tool_error(&result);
+    assert!(message.contains("sword-wielder"), "{message}");
+    assert!(message.contains("no-such-tag"), "{message}");
+    assert!(!message.contains("relic"), "{message}");
+    assert!(message.contains("search_art_tags"), "{message}");
+}
+
+#[tokio::test]
 async fn add_remove_and_get_holdings_move_the_right_list_and_bucket() {
     let app = mcp_app().await;
     let (_, key) = user_with_key(&app, "mcp-adjust@example.com", "read_write").await;
@@ -775,6 +940,22 @@ async fn read_only_credentials_can_read_but_never_write() {
         )
         .await;
         structured(&result);
+        let result = call(
+            &app,
+            credential,
+            "search_art_tags",
+            json!({ "queries": ["relic"] }),
+        )
+        .await;
+        structured(&result);
+        let result = call(
+            &app,
+            credential,
+            "find_cards_by_art",
+            json!({ "tags": ["relic"] }),
+        )
+        .await;
+        structured(&result);
         for tool in ["add_cards", "remove_cards"] {
             let result = call(
                 &app,
@@ -840,6 +1021,47 @@ async fn input_caps_are_enforced_and_nothing_is_written() {
     let ids: Vec<String> = (0..101).map(|i| format!("id{i}")).collect();
     let result = call(&app, &key, "get_holdings", json!({ "card_ids": ids })).await;
     assert!(tool_error(&result).contains("between 1 and 100"));
+
+    let queries: Vec<String> = (0..21).map(|i| format!("q{i}")).collect();
+    let result = call(&app, &key, "search_art_tags", json!({ "queries": queries })).await;
+    assert!(tool_error(&result).contains("between 1 and 20"));
+    let result = call(
+        &app,
+        &key,
+        "search_art_tags",
+        json!({ "queries": ["a".repeat(101)] }),
+    )
+    .await;
+    assert!(tool_error(&result).contains("100 characters"));
+    let result = call(
+        &app,
+        &key,
+        "search_art_tags",
+        json!({ "queries": ["x"], "limit": 26 }),
+    )
+    .await;
+    assert!(tool_error(&result).contains("limit"));
+    let tags: Vec<String> = (0..9).map(|i| format!("t{i}")).collect();
+    let result = call(&app, &key, "find_cards_by_art", json!({ "tags": tags })).await;
+    assert!(tool_error(&result).contains("between 1 and 8"));
+    let result = call(&app, &key, "find_cards_by_art", json!({ "tags": [] })).await;
+    assert!(tool_error(&result).contains("between 1 and 8"));
+    let result = call(
+        &app,
+        &key,
+        "find_cards_by_art",
+        json!({ "tags": ["relic"], "limit": 26 }),
+    )
+    .await;
+    assert!(tool_error(&result).contains("limit"));
+    let result = call(
+        &app,
+        &key,
+        "find_cards_by_art",
+        json!({ "tags": ["relic"], "name": "x".repeat(201) }),
+    )
+    .await;
+    assert!(tool_error(&result).contains("200 characters"));
     assert_eq!(
         CollectionItem::find().count(&app.state.db).await.unwrap(),
         0,
