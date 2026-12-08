@@ -27,14 +27,66 @@ pub async fn list_alerts(
     State(state): State<AppState>,
     SessionUser(user): SessionUser,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    let alerts = PriceAlert::find()
-        .filter(price_alert::Column::UserId.eq(user.id))
+    let alerts = alert_rows_for(&state, user.id).await?;
+    let responses = build_alert_responses(&state, alerts).await?;
+    Ok(Json(json!({ "data": responses })))
+}
+
+/// The list's core: every alert of `user_id`'s, across all games, most-recently-updated
+/// first (bounded by the per-user cap, [`super::MAX_ALERTS_PER_USER`]). Undressed — the
+/// caller dresses the rows it answers with through [`build_alert_responses`] (the MCP
+/// `list_price_alerts` tool dresses only the page it returns).
+pub(crate) async fn alert_rows_for(
+    state: &AppState,
+    user_id: i32,
+) -> Result<Vec<price_alert::Model>, AppError> {
+    Ok(PriceAlert::find()
+        .filter(price_alert::Column::UserId.eq(user_id))
         .order_by_desc(price_alert::Column::UpdatedAt)
         .order_by_desc(price_alert::Column::Id)
         .all(&state.db)
+        .await?)
+}
+
+/// Which delivery channels would carry a notification for a user right now — booleans
+/// only. The same "enabled **and** configured" gates [`crate::notifications::deliver_to_user`]
+/// applies (email also needs the deployment to offer it, [`email_available`]). Built for the
+/// MCP alert tools, which may say *whether* an alert can reach the user but never expose the
+/// settings themselves: the credentials never leave this function.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct DeliveryStatus {
+    pub discord: bool,
+    pub telegram: bool,
+    pub email: bool,
+}
+
+impl DeliveryStatus {
+    /// Whether any channel delivers.
+    pub(crate) fn any(self) -> bool {
+        self.discord || self.telegram || self.email
+    }
+}
+
+/// Read `user_id`'s [`DeliveryStatus`]: all false when they have saved no settings (no
+/// settings row = nothing delivers, as in `deliver_to_user`).
+pub(crate) async fn delivery_status_for(
+    state: &AppState,
+    user_id: i32,
+) -> Result<DeliveryStatus, AppError> {
+    let row = AlertChannel::find()
+        .filter(alert_channel::Column::UserId.eq(user_id))
+        .one(&state.db)
         .await?;
-    let responses = build_alert_responses(&state, alerts).await?;
-    Ok(Json(json!({ "data": responses })))
+    let Some(row) = row else {
+        return Ok(DeliveryStatus::default());
+    };
+    Ok(DeliveryStatus {
+        discord: row.discord_enabled && row.discord_webhook_url.is_some(),
+        telegram: row.telegram_enabled
+            && row.telegram_bot_token.is_some()
+            && row.telegram_chat_id.is_some(),
+        email: row.email_enabled && email_available(state),
+    })
 }
 
 /// Get alert channels
