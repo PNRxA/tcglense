@@ -116,14 +116,28 @@ describe('resource-kind wording', () => {
   const levelText = (level: { lead: string; items: readonly string[] }) =>
     [level.lead, ...level.items].join(' ')
 
-  it('describes an assistant (MCP) by its six tools: collection, wish list and catalog', () => {
+  it('describes an assistant (MCP) by its tools: collection, wish list, decks, catalog', () => {
     const mcp = accessDescriptions('mcp')
-    expect(mcp.read.lead).toBe('View your collection and wish list, and search the card catalog.')
-    expect(mcp.write.lead).toBe('Add and remove cards in your collection and wish list.')
+    expect(mcp.read.lead).toBe(
+      'View your collection, wish list and decks, and search the card catalog, ' +
+        'preconstructed decks and sealed products.',
+    )
+    expect(mcp.write.lead).toBe(
+      'Add and remove cards in your collection and wish list, and create, edit and ' +
+        'delete your decks.',
+    )
     expect(mcp.read.items).toEqual([])
     expect(mcp.write.items).toEqual([])
-    expect(levelText(mcp.read)).not.toContain('decks')
-    expect(levelText(mcp.write)).not.toContain('decks')
+    // The deck tools (list_decks / get_deck; create / update / delete_deck and the three
+    // deck-card tools) are covered, and so are the precon and sealed-product reads.
+    expect(levelText(mcp.read)).toContain('decks')
+    expect(levelText(mcp.read)).toContain('sealed products')
+    expect(levelText(mcp.write)).toContain('delete your decks')
+    // Powers the MCP tools do not have stay out: no publishing, imports or folders.
+    for (const absent of ['public', 'import', 'folder']) {
+      expect(levelText(mcp.read).toLowerCase()).not.toContain(absent)
+      expect(levelText(mcp.write).toLowerCase()).not.toContain(absent)
+    }
   })
 
   it('describes an API app by every power an API key has (AuthUser / WritableUser)', () => {

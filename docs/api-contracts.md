@@ -581,7 +581,8 @@ Content-Type: application/json
 
 (`, error="invalid_token"` is appended when a credential was presented but rejected.) A
 `read` key / `read` grant may call the read tools; the write tools answer it with
-`isError: true` ("this connection is read-only …") and write nothing.
+`isError: true` ("this connection is read-only …" — reconnect allowing changes, or use a
+`read_write` API key; nothing was changed) and write nothing.
 
 **Transport.**
 
@@ -617,7 +618,14 @@ query named a set) and, when the user describes a card by its artwork or other t
 up art-tag slugs with `search_art_tags` and then call `search_cards` with a `filter` such as
 `art:<slug> set:<code> t:<type>`, show the user the exact cards (name, set, collector
 number, quantity, foil, image link) and get explicit confirmation before every change, treat
-quantities as deltas, and report the resulting counts.
+quantities as deltas, and report the resulting counts. It then adds the deck guidance: decks
+are read with `list_decks` / `get_deck`, a deck's sections are addressed by name and the
+commander sits in the section named `Commander`; `search_precons` / `get_precon` read
+published preconstructed decklists (`create_deck` with `from_precon` starts a deck from one)
+and `search_products` / `get_product` read sealed products, of which only the `contains`
+cards are guaranteed contents; before **every** call that changes anything (the eight write
+tools) the assistant shows the user exactly what will change and gets explicit confirmation,
+and deleting a deck cannot be undone.
 
 **Tools.** Every tool takes an optional `game` (default `"mtg"`). A result carries the output
 below as `structuredContent` and the same JSON as one text block. A validation failure (a
@@ -625,7 +633,7 @@ cap exceeded, an unknown game, an empty query) or a core error is a result with
 `isError: true` and a message; arguments that do not deserialise, or an unknown tool, are a
 JSON-RPC `-32602`.
 
-`CardSummary` (every tool's card shape):
+`CardSummary` (the card shape of the search, printings and collection tools):
 
 ```json
 { "id": "…external card id…", "name": "Sol Ring", "set_code": "cmr", "set_name": "Commander Legends",
@@ -649,6 +657,62 @@ JSON-RPC `-32602`.
 All `openWorldHint: false`. Quantities are deltas applied through the holdings `adjust`
 core (atomic, saturating, both-zero deletes the row, analytics caches bumped). An input over
 a cap rejects the whole call and writes nothing.
+
+**Precons, sealed products and decks.** Twelve more tools, listed after the six above in
+this fixed order: `search_precons`, `get_precon`, `search_products`, `get_product`,
+`list_decks`, `get_deck`, `create_deck`, `update_deck`, `delete_deck`, `add_deck_cards`,
+`remove_deck_cards`, `move_deck_cards`. They share a compact card shape, `CardLine` — a card
+inside a decklist or a product list, cheaper than `CardSummary` (no image or page link; the
+descriptions say `id` is the `card_id` the other tools take and that `search_cards` /
+`list_printings` give a card's links):
+
+```json
+{ "id": "…external card id…", "name": "Sol Ring", "set_code": "cmr", "collector_number": "472",
+  "type_line": "Artifact", "mana_cost": "{1}", "usd": "1.25", "usd_foil": null }
+```
+
+Page links are absolute and segment-encoded like `CardSummary.url`: a deck
+`{PUBLIC_SITE_URL}/decks/{game}/{deck_id}`, a precon `{PUBLIC_SITE_URL}/decks/{game}/precons/{slug}`,
+a sealed product `{PUBLIC_SITE_URL}/sealed/{game}/{product_id}` (our page, never the
+provider's `ProductResponse.url`).
+
+`PreconSummary = { slug, name, set_code, set_name, deck_type, released_at, color_identity,
+card_count, sideboard_count, price_usd, commander, url }` (`commander` = the face card's
+name or `null`). `ProductSummary = { id, name, set_code, set_name, product_type,
+released_at, usd, url }` (`usd` = the product's market price). `DeckSummary = { deck_id,
+name, format, description, card_count, color_identity, commanders: string[], value_usd,
+is_public, updated_at, url }` (`description` cut to 200 characters with `…`).
+
+| Tool | Annotations | Input | Output |
+|------|-------------|-------|--------|
+| `search_precons` | read-only | all optional: `query?` (≤ 200 chars; every word must be in the deck's name), `set?` (set code, ≤ 20), `type?` (deck type exactly as returned, e.g. `"Commander Deck"`, ≤ 100), `sort?: "released" \| "name" \| "price"` (default `released`, newest first), `limit?: 1–25` (default 10) | `{ precons: PreconSummary[], total, has_more }` — page 1 of the precon browse (`precon_page`, the one `filtered_query`); no filter = the newest precons |
+| `get_precon` | read-only | `slug` (1–200 chars) | the `PreconSummary` fields + `format` + `cards: [{ ...CardLine, board: "commander" \| "main" \| "side", quantity, foil }]` (at most 500, `truncated`) + `product: { id, name, usd, url } \| null` (the sealed product it ships in). A row is a **single finish** — `foil: true` means that many foil copies, and one printing can appear twice. The description says to pass `slug` as `from_precon` to `create_deck`, or the card ids to `add_cards` / `add_deck_cards`. Unknown slug = `isError` |
+| `search_products` | read-only | all optional: `query?` (≤ 200 chars), `set?`, `type?` (product type exactly as returned), `limit?: 1–25` (default 10) | `{ products: ProductSummary[], total, has_more }` — page 1 of the sealed list (`product_page`, its default sort) |
+| `get_product` | read-only | `product_id` (1–200 chars), `section?: "contains" \| "exclusive" \| "booster" \| "variable"` (default `contains`), `component?` (a `component` value from `sections`, ≤ 200), `page?: ≥ 1` (default 1) | `{ product: ProductSummary, components: [{ kind, name, quantity, product_id?, card_id? }], precons: [{ slug, name, card_count }], sections: [{ key, distinct_cards, component, inherited }], cards: { section, component, page, has_more, items: [{ ...CardLine, membership, foil_only, exclusive }] }, note }` — the composition (`ProductComponent`; `quantity` counts pieces), the precons that ship in it, the card-section manifest and one page of 100 cards from the chosen section. `note` is a static string: only `contains` cards are guaranteed in every copy; `exclusive` / `booster` cards are the pool its boosters can open and `variable` cards may be included — not contents; card sections list each distinct card once with no quantities, and a deck product's exact counts come from `get_precon`. No field is "the number of cards in the product" (a section's count is `distinct_cards`). Unknown product = `isError`; an unknown section value = `-32602` (it does not deserialise) |
+| `list_decks` | read-only | only `game?` | `{ decks: DeckSummary[], truncated }` — the caller's decks for the game, most recently updated first (`user_decks`), at most 100 |
+| `get_deck` | read-only | `deck_id` (integer ≥ 1), `section?` (a section name, case-insensitive; restricts `cards` to it) | `{ deck: DeckSummary (card_count / value_usd from the deck's summary), sections: [{ name, is_maybeboard, card_count }] (every section in order, empty ones included; `card_count` = copies), cards: [{ ...CardLine, section, quantity, foil_quantity }] (at most 500, `truncated`), maybeboard: { card_count, value_usd }, legality: { format, legal, issues: [{ name, status, quantity }], violations: [{ message, severity, … }], unknown_count } \| null }` — `legality` is the `/legality` read's verdict, `null` when the deck's format is not legality-tracked. An unknown `section` is `isError` listing the deck's section names |
+| `create_deck` | not read-only, not destructive, not idempotent | `name?` (1–200; required unless `from_precon`), `format?` (≤ 50), `description?` (≤ 4000), `from_precon?` (a precon slug), `cards?` (0–100 items, the `add_deck_cards` item shape) | `{ deck: DeckSummary, sections: [{ name, is_maybeboard, card_count }], items?: [per-item results as add_deck_cards] }`. Without `from_precon`: a new deck with the default sections (`create_deck_for`). With it: a copy of the precon (`copy_precon_into_decks`; `name` overrides the precon's name) — `format` or `description` alongside `from_precon` is refused whole ("change them afterwards with update_deck"), nothing written. `cards` are validated against the caps **before** the deck is created, then applied exactly as `add_deck_cards` |
+| `update_deck` | not read-only, not destructive, not idempotent | `deck_id`, `name?` (1–200), `format?` (≤ 50), `description?` (≤ 4000) — at least one | the deck header (`DeckSummary`). An absent field is unchanged; an empty string clears `format` / `description`; a blank `name` is refused (`update_deck_meta`) |
+| `delete_deck` | not read-only, **destructive**, not idempotent | `deck_id` | `{ deleted: { deck_id, name, card_count } }` (counted before the delete). Deletes the deck with all its sections and cards — cannot be undone; the description requires showing the deck's name and card count and an explicit confirmation naming that deck |
+| `add_deck_cards` | not read-only, not destructive, not idempotent | `deck_id`, `items: [{ card_id (1–200 chars), quantity?: 1–100 (default 1), foil?: bool, section? (name, ≤ 100) }]` (1–100) | `{ deck: { deck_id, name, card_count, url }, created_sections: string[], items: [{ card_id, card: CardLine \| null, section, quantity, foil_quantity, error? }] }` — `card_count` after the change; `quantity` / `foil_quantity` are the card's resulting **absolute** counts in that section. Target section: the named one, else the card's type section (`preset_section`), else `Mainboard`; a section the deck lacks (case-insensitive) is created and listed in `created_sections` |
+| `remove_deck_cards` | not read-only, **destructive**, not idempotent | same as `add_deck_cards` | same (`created_sections` always empty). Target: the named section (unknown = that item's `error`, listing the deck's sections), else the single section holding that exact printing (none = "not in this deck"; several = an `error` naming them and asking for `section`). A count saturates at zero; both zero removes the row |
+| `move_deck_cards` | not read-only, not destructive, not idempotent | `deck_id`, `items: [{ card_id, to_section (name, 1–100), from_section? }]` (1–100) | like `add_deck_cards`, counts = the resulting counts in the target section. Moves the printing's whole row (regular + foil) and merges it into a row already there (the REST move, `move_deck_card_between`); `from_section` omitted = the single section holding it (the same per-item errors as remove); a missing `to_section` is created |
+
+Every deck tool loads the deck first: a deck that is not the caller's, another game's or
+unknown is `isError` `"deck not found"`, the same for all three. Sections are addressed by
+**name** (exact, then ASCII-case-insensitive); the descriptions say the command zone is the
+section named `Commander` (where the deck's commander, colours and legality are read),
+`Sideboard` the sideboard, and `Maybeboard` sits outside the deck. Quantities are signed
+**deltas**, never totals: `add_deck_cards` / `remove_deck_cards` apply every surviving item
+in **one** `adjust_deck_cards` transaction, items naming the same card and section compose,
+and a result over the per-row maximum fails the whole call with its message (nothing
+written). An unknown `card_id` is that item's `error` and the other items still apply; an
+input over a cap rejects the whole call. Each write tool's description ends with the shared
+confirmation rule (show name, set, collector number, quantity, foil or not, section and
+which deck, and get explicit confirmation). The read-only refusal and the General
+rate-limit bucket apply to these exactly as to the six above, and they are all
+`openWorldHint: false` (every write tool `idempotentHint: false`, through the one
+`tools::write` annotation helper).
 
 ## Card catalog API contract
 

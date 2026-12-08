@@ -202,12 +202,14 @@ for two protected resources: the MCP endpoint and the REST API.
 ## MCP server
 
 `MCP_ENABLED` turns on `/api/mcp`, a remote Model Context Protocol endpoint, so a user can
-tell an assistant "add these cards to my collection" and have it search, confirm with them,
-and write.
+tell an assistant "add these cards to my collection" — or "start a deck from this precon and
+swap in these cards" — and have it search, confirm with them, and write.
 
 - **In-process in the API binary, not a separate service.** Every tool is a thin wrapper
   over a core the REST handlers already use (the search card leg, the all-cards listing's
-  query builder, `/prints`, the art-tag lookup, the batch counts, the atomic `adjust`). A separate MCP service would either call the REST API over
+  query builder, `/prints`, the art-tag lookup, the batch counts, the atomic `adjust`, and the
+  precon, sealed-product and deck handlers' bodies split out as `pub(crate)` cores — a pure
+  move, so REST and the tool cannot drift). A separate MCP service would either call the REST API over
   HTTP (a second hop, a second auth translation, and a service that drifts from the API) or
   duplicate the query logic. In-process, a tool gets the exact REST semantics for free, the
   endpoint shares the API's auth seams, rate limiters, DB pool and deploy, and self-hosters
@@ -249,9 +251,10 @@ and write.
 - **Batch tools.** A user dictates a pile ("a Sol Ring, two Arcane Signets, the foil
   Commander's Sphere…"); one `search_cards` call with every name and one `add_cards` call
   with every item is two round-trips instead of dozens, which is what makes the flow usable
-  (and cheap) for an assistant. The caps (20 queries, 50 items, 100 copies per item) bound
-  each call's work.
-- **Deltas, not absolute counts.** The write tools go through the `adjust` core: an
+  (and cheap) for an assistant. The caps (20 queries, 50 items, 100 copies per item; 100
+  items for the deck card tools) bound each call's work.
+- **Deltas, not absolute counts.** The holdings write tools go through the `adjust` core
+  (the deck card tools through `adjust_deck_cards`, below): an
   assistant that means "add two" cannot accidentally overwrite a count it never read, two
   concurrent calls cannot lose an update, and removal saturates at zero so "remove one" is a
   safe undo. The tool returns the resulting counts for the assistant to report.
@@ -294,6 +297,58 @@ and write.
     artwork counts, through the tag browser's own `?q=` lookup. Slugs are singular and the
     match is a substring, so its description steers the assistant to singular base words
     and to read an empty list as "try a shorter form", not "no such art".
+- **Deck card edits are deltas too, through a new core with no REST twin yet.** The deck
+  page's REST write is an absolute `PUT …/cards/{id}` (the add-cards box knows the row's
+  current counts because it renders them); an assistant usually has not read the row, so an
+  absolute set would let "add two" overwrite a count it never saw and let two calls lose an
+  update — the reason the holdings tools are deltas. `decks::adjust_deck_cards` applies a
+  whole batch in one transaction, `touch_deck` first (the same per-deck serialisation the PUT
+  and the move use), so a 100-item edit is all-or-nothing on a cap breach and two items on one
+  row compose. No REST route exposes it yet because the SPA has no caller that wants
+  deltas; adding one later is a thin handler over the same core.
+- **Sections by name, created on demand.** Section ids mean nothing to a user, and a user
+  says "put it in the sideboard" or "a Ramp section"; names are unique per deck, so the name
+  is the address (exact, then case-insensitive). Adding to or moving into a section the deck
+  lacks creates it — through the REST create's core, maybeboard flag seeded by the same name
+  rule import uses — instead of failing and making the assistant learn a second "create
+  section" tool for the common case; the created names are reported so the user sees them.
+  Removing never creates (there is nothing to remove from), and a printing held in several
+  sections is a per-item question back to the user rather than a guess. The command zone is
+  simply the section named `Commander`, because that is what the legality and colour readers
+  key on — the descriptions say so rather than inventing a "commander" input.
+- **`get_deck` folds legality in; the other analysis reads stay off.** The question an
+  assistant gets after an edit is "is it legal now?", so `get_deck` carries the `/legality`
+  verdict (`null` without a tracked format) through the same `analyse_legality` core. The
+  stats, bracket, mana base, tokens, roles, goldfish, pricing, combos and suggestions reads
+  are deliberately not tools: each is a large payload built for a panel, and nine more tools
+  would crowd every assistant's tool list for questions users rarely ask over chat. They can
+  be added one at a time through the same `analyse_*` cores if transcripts show demand.
+- **A compact `CardLine` without links.** A decklist is up to 500 rows and a sealed page 100;
+  `CardSummary`'s two absolute URLs (image + page) per row roughly double the tokens for links
+  the assistant rarely shows. `CardLine` keeps what a decklist reads (name, set, number, type,
+  cost, prices) and the descriptions point at `search_cards` / `list_printings` for a card's
+  links when the user wants to check a printing.
+- **Deck writes ride the General bucket.** MCP deck writes are ordinary deck edits, not
+  imports, so they share the per-user General bucket like every other MCP call rather than a
+  class of their own; the caps (100 items, 100 copies) bound each call's work.
+- **Existing MCP grants gain the deck powers without re-consent.** Scopes stay `read` /
+  `write`, and a grant names a scope, not a tool list, so an assistant connected before the
+  deck tools shipped can read and (with `write`) create, edit and delete decks without the
+  user seeing the new consent wording — that text (`lib/oauthConsent.ts`) changes for new
+  grants only. Accepted deliberately: the powers are the same kind the grant already had
+  (the user's own library, every change behind the assistant's explicit-confirmation
+  instructions), per-tool scopes would fragment the consent page and the read/write model
+  every client understands, and a user can revoke a grant from the profile at any time.
+  If a future tool reaches beyond the user's own library (publishing, account settings),
+  that is the point to add a scope and force re-consent.
+- **Deliberately not exposed.** Deck folders; visibility / publishing (a deck made public is
+  readable by anyone — not a step to take from a chat); swapping a row's printing; renaming,
+  deleting or reordering sections; sealed-product holdings; adding a deck or precon to the
+  collection (on REST it is the `Import` rate class doing an importer's merge, additive and
+  not idempotent — too easy to double from a chat); duplicating, diffing or exporting a
+  deck; and the analysis reads above. Each can be
+  a later tool over its existing core; leaving them out keeps the tool list and the consent
+  wording to what users actually ask an assistant for.
 - **No CORS, so no browser-based clients.** Beyond the app-wide Vite dev-origin allowance
   (`router::cors_layer` admits only `http://localhost:5173`, on every route), nothing sends
   `Access-Control-Allow-Origin`, so a page on any real origin can't call the MCP or OAuth

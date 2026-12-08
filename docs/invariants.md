@@ -84,7 +84,9 @@ handlers `api/src/handlers/oauth/`, wire shapes in
 - **The consent wording covers everything the grant can do.** The consent page's text for
   each resource kind (`web/src/lib/oauthConsent.ts` `OAUTH_ACCESS_DESCRIPTIONS`) is the
   user's informed consent, so it must describe every power the token gets: for `mcp`, what
-  the six MCP tools can read and write; for `api`, **every `AuthUser` route** (read — the
+  the eighteen MCP tools can read and write (read — the collection, wish list and decks, the
+  card catalog, precons and sealed products; write — collection / wish-list card counts and
+  creating, editing and deleting decks and their cards); for `api`, **every `AuthUser` route** (read — the
   account details including the email address, the collection / wish list / sealed
   products, decks, the life counter, catalog search) and **every `WritableUser` route**
   (write — including importing into or replacing the collection, creating and deleting
@@ -236,13 +238,20 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
 - **Write scope lives in one seam.** `/api/mcp` is a single POST route, so scope cannot be
   the extractor. `mcp/server.rs`'s dispatch refuses every write tool (`is_write_tool`) for a
   read-only credential (a `read` key or `read` grant) **before** its arguments are read,
-  answering `isError: true` with a message that names the fix — nothing is written. A new
-  write tool must be added to `is_write_tool`.
-- **The user confirms every change.** The server `instructions` and the `add_cards` /
-  `remove_cards` descriptions require the assistant to show the exact cards (name, set,
-  collector number, quantity, foil, image link) and get explicit confirmation before each
-  write call (`server::INSTRUCTIONS`, `tools::adjust::CONFIRMATION`; a unit test pins both).
-  Never soften that wording.
+  answering `isError: true` with a message that names the fix — nothing is written. The
+  eight write tools are `add_cards`, `remove_cards`, `create_deck`, `update_deck`,
+  `delete_deck`, `add_deck_cards`, `remove_deck_cards` and `move_deck_cards`; a new write tool
+  must be added to `is_write_tool` (a test pins every tool's `readOnlyHint` to that
+  predicate, and `delete_deck` / `remove_cards` / `remove_deck_cards` as destructive).
+- **The user confirms every change.** The server `instructions` and **every** write tool's
+  description require explicit confirmation before each write call: `add_cards` /
+  `remove_cards` show the exact cards (name, set, collector number, quantity, foil, image
+  link — `tools::adjust::CONFIRMATION`); the deck write tools show the exact change (cards:
+  name, set, collector number, quantity, foil or not, section, and which deck; no image link
+  required) through their shared confirmation constant, and `delete_deck` also shows the
+  deck's name and card count and says it cannot be undone. A unit test pins the instructions
+  and iterates over every tool `is_write_tool` admits, so a new write tool without the
+  wording fails it. Never soften that wording.
 - **Tools call the in-process cores, never HTTP and never a copy.** `search_cards` without a
   `filter` = the universal search's card leg (`handlers::catalog::search_cards`), with each hit the query
   matched by name alone (every word in the card's name) swapped for the newest non-★
@@ -266,9 +275,63 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `get_holdings` = the twins'
   batch-count cores (`owned_counts_map` / `wanted_counts_map`), `add_cards`/`remove_cards` =
   `handlers::shared::adjust_card_holding` — signed **deltas**, saturating at zero, never an
-  absolute set (no tool may "set" a count). Validation happens before anything is written:
-  an out-of-range call is refused whole; an unknown card id is a per-item error and the other
-  items still apply.
+  absolute set (no tool may "set" a count). The catalog reads: `search_precons` /
+  `get_precon` = the precon browse's `precon_page` (still the one `filtered_query`) and
+  `precon_detail`; `search_products` / `get_product` = `product_page`, `load_product`,
+  `product_components`, `product_card_section_list`, `product_cards_page` (the
+  `/products/{id}/…` handlers' bodies) plus `precons_shipped_in` (the precons whose
+  `product_id` is that product, dressed like browse tiles). The deck tools:
+  `list_decks` = `user_decks` (the deck list's body), `get_deck` = `load_deck` +
+  `deck_detail` + `load_analysis` / `analyse_legality` (the `/legality` read's core),
+  `create_deck` = `create_deck_for` (or, with `from_precon`, `copy_precon_into_decks`),
+  `update_deck` = `update_deck_meta`, `delete_deck` = `delete_deck_row`, a missing section =
+  `create_section_in`, `add_deck_cards` / `remove_deck_cards` = `adjust_deck_cards`,
+  `move_deck_cards` = `move_deck_card_between`. Each of those is the REST handler's own body
+  split out as a `pub(crate)` core (a pure move: same statuses, OpenAPI and ts-rs types), so a
+  rule added to the REST route is in the tool too. Validation happens before anything is
+  written: an out-of-range call is refused whole; an unknown card id is a per-item error and
+  the other items still apply.
+- **A deck is addressed by id and loaded first.** Every deck tool takes a `deck_id` and runs
+  `decks::load_deck` (the caller's, this game's) before reading anything else; a deck that is
+  not the caller's, another game's or unknown is the same `"deck not found"` tool error —
+  never a different message, so no tool is an existence oracle.
+- **Sections are addressed by name.** Names are unique per deck; a lookup is exact first,
+  then ASCII-case-insensitive, resolved once per call. `add_deck_cards` / `move_deck_cards`
+  (and `create_deck`'s `cards`) **create** a missing target section through
+  `create_section_in` (the REST create's cap, uniqueness and append position), with its
+  maybeboard flag seeded by `decks::is_maybeboard_section_name` — the untyped-text rule
+  § Decks describes — and report it in `created_sections` (deduped per call; a section-cap
+  failure fails the call before any card is written). With no `section`, an added card is
+  filed by `deck_import::categorize::preset_section(type_line)`, else `Mainboard`.
+  `remove_deck_cards` (and a move's `from_section`) **never creates**: an unknown name is a
+  per-item error listing the deck's sections; omitted, the single section holding that exact
+  printing is used, and none or several is a per-item error (several names them and asks for
+  `section`). The command zone is the section named `Commander` — the tool descriptions say
+  so, because that name is what `rules` reads a deck's commander, colours and legality off.
+- **Deck card changes are deltas through one core.** `add_deck_cards` / `remove_deck_cards`
+  send every surviving item to `decks::adjust_deck_cards` in **one** call: one transaction,
+  `touch_deck` **first** (the write that serialises every mutation of the deck's card rows,
+  as in `set_deck_card` / `move_deck_card`), then per item read-inside-the-transaction,
+  floor each count at zero, both zero deletes the row (removing an absent row writes nothing
+  and reports 0/0), a result over `MAX_CARD_QUANTITY` rolls the whole batch back (the tool
+  fails whole with the core's message). Two items naming the same `(card, section)` compose.
+  The tools report the resulting **absolute** counts in that section; no tool sets one. A
+  move is the REST move core per item — the whole row (regular + foil) merged into the
+  target row.
+- **`create_deck` with `from_precon` is the precon copy.** It goes through
+  `copy_precon_into_decks` — the REST precon copy's body, so the `insert_deck_with_cards`
+  seam, the deck cap and § Preconstructed decks' board → section decision (`Commander` /
+  `Sideboard` / `preset_section`) and finish fold are stated once — with `name` as the only
+  override (validated by the deck-name rule). `format` or `description` alongside
+  `from_precon` is refused whole, nothing written (the copy takes the precon's; change them
+  with `update_deck`). A `cards` list is validated against the caps **before** the deck is
+  created, then applied through exactly the `add_deck_cards` path.
+- **`get_product` keeps the sealed wording rule.** § Sealed products applies to the tool as
+  to the page: only `contains` is a guarantee; `exclusive` / `booster` are a pull pool and
+  `variable` "may be included"; a section's count is named `distinct_cards` (never a count of
+  a copy's cards) and card entries carry no quantities; every response carries the static
+  `note` saying so, and the description states the same rule. Exact counts for a deck product
+  come from `get_precon` (its `precons` list).
 - **Errors.** A tool failure (validation, unknown card, a core's `AppError`) is a result with
   `isError: true` and the message (an `AppError::Internal` is logged and reported
   generically); JSON-RPC errors only for an unknown tool or arguments that do not
@@ -277,7 +340,13 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   characters (at least one of the two), `limit` 1–10; `list_printings` at most 60 printings
   (`truncated`); `search_art_tags` 1–20 queries of 1–100 characters, `limit` 1–25
   (descriptions cut to 200 characters); `get_holdings` 1–100 ids;
-  `add_cards`/`remove_cards` 1–50 items, quantity 1–100 per item; a 256 KiB request body.
+  `add_cards`/`remove_cards` 1–50 items, quantity 1–100 per item; `search_precons` /
+  `search_products` `limit` 1–25 (queries ≤ 200 characters); `get_precon` and `get_deck` at
+  most 500 card rows (`MAX_LIST_CARDS`, `truncated`); `get_product` one card page of 100;
+  `list_decks` at most 100 decks (`MAX_DECKS_LISTED`, `truncated`); `add_deck_cards` /
+  `remove_deck_cards` / `move_deck_cards` 1–100 items (`MAX_DECK_ITEMS`; `create_deck`'s
+  `cards` 0–100), quantity 1–100; deck names 1–200, formats ≤ 50, descriptions ≤ 4000,
+  section names ≤ 100 characters; a 256 KiB request body.
 - **Stateless JSON only.** `with_legacy_session_mode(false)` + `with_json_response(true)`:
   no `Mcp-Session-Id`, one `application/json` body per request (the production origin sits
   behind Cloudflare — no long-lived streams), notifications `202`, GET/DELETE `405`. Both
@@ -385,6 +454,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   used to claim. `sealed_contents` also has **no quantity column**, so a section total counts
   **distinct cards** (a precon's 30 Forests are one row); only `ProductComponent.quantity` counts
   pieces, which is why "N items in the box" sums quantities rather than line items.
+  The rule binds the MCP `get_product` tool as much as the page — it reads the same cores
+  (`product_components`, `product_card_section_list`, `product_cards_page`), names a section's
+  count `distinct_cards` and carries a static `note` with the certainty split (§ MCP server).
   `web/src/lib/productCounts.ts` is the single seam that folds a manifest into per-certainty
   counts and words the heading + the overview chips from them (shared so the two can't disagree);
   it **mirrors** `CardSection::classify`'s key set, display order, and unknown-key→`variable`
@@ -493,7 +565,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   so they don't ride `makeHoldingApi`/`makeHoldingQueries`; they live beside it and only reuse
   the *lower* seams (`deck_card::Model` impls `HoldingCounts`; the `Card` DTO). A `deck_card`
   has **no `user_id`** (it hangs off `deck_id`), so every deck route must `load_deck` to prove
-  ownership first — a deck that isn't the caller's is **404, not 403**. Per-deck sharing is an
+  ownership first — a deck that isn't the caller's is **404, not 403** (every MCP deck tool
+  too: the same `load_deck`, answered as `"deck not found"` — § MCP server). Per-deck sharing is an
   `is_public` **column** on the deck row (not a `collection_visibility`-style table — a deck is
   1:1 with the shareable unit), public at `/api/u/{handle}/decks/{id}` (username-first `409`,
   reusing #361's `resolve_public_user`). A **maybeboard** is likewise a column
@@ -731,7 +804,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   **Every deck clone goes through one seam** (`decks::copy::insert_deck_with_cards`): the public
   copy, the owner's own duplicate (`POST /api/decks/{game}/{deck_id}/copy`, issue #674 — `load_deck`
   first, lands in the source's folder, answers a `Deck` header through `deck_header`) and the precon
-  copy all write through it, so the deck cap, the transaction and the chunked insert are stated
+  copy (the REST route and MCP `create_deck`'s `from_precon`, both through
+  `precons::copy_precon_into_decks`) all write through it, so the deck cap, the transaction and the chunked insert are stated
   once; a deck-sourced clone also reads its sections through `copy::source_sections`. **The deck
   diff** (`GET …/{deck_id}/diff/{other_id}`, `decks::diff`) is a pure fold over two `DeckDetail`s
   that **folds by card name** across printings and finishes — the `analysis::fold_by_name`
@@ -817,7 +891,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   set's whole catalog group through the shared `load_group_set_codes` seam — offers all three,
   defaulting to **by type**, because it is the one shape holding several sets. All read through
   **one filter builder** server-side
-  (`filtered_query`), so a filter can only change the layout, never the matches; a grouping may
+  (`filtered_query`; MCP `search_precons` reads it too, through the browse's own `precon_page`
+  core), so a filter can only change the layout, never the matches; a grouping may
   reorder (by-type leads with the biggest category), which is why the test that pins this
   compares deck *sets*, not sequences. The nav registry carries precons in **Catalog**, not
   "Your library" — published game data, like a card — and it's the one item whose landing
