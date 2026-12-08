@@ -49,6 +49,7 @@ mod mcp_deck_to_collection;
 mod mcp_decks;
 mod mcp_life;
 mod mcp_products;
+mod mcp_sharing;
 mod mirror;
 mod oauth;
 mod oauth_api;

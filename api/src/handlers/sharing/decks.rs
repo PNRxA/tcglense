@@ -112,7 +112,18 @@ pub async fn public_decks(
     State(state): State<AppState>,
     Path(handle): Path<String>,
 ) -> Result<Json<DataBody<Vec<DeckResponse>>>, AppError> {
-    let user = resolve_or_not_here(&state, &handle).await?;
+    let data = public_decks_for(&state, &handle).await?;
+    Ok(Json(DataBody { data }))
+}
+
+/// `handle`'s public decks across games, newest first, or the one [`not_here`] `404` for
+/// an unknown handle and for a user with no public deck: the core behind [`public_decks`],
+/// shared with the MCP `list_decks` (`handle`) and `get_public_profile` tools.
+pub(crate) async fn public_decks_for(
+    state: &AppState,
+    handle: &str,
+) -> Result<Vec<DeckResponse>, AppError> {
+    let user = resolve_or_not_here(state, handle).await?;
     let decks = Deck::find()
         .filter(deck::Column::UserId.eq(user.id))
         .filter(deck::Column::IsPublic.eq(true))
@@ -124,8 +135,7 @@ pub async fn public_decks(
         return Err(not_here());
     }
 
-    let data = deck_headers(&state.db, &decks).await?;
-    Ok(Json(DataBody { data }))
+    deck_headers(&state.db, &decks).await
 }
 
 /// Get public deck

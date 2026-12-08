@@ -28,9 +28,11 @@ pub mod printings;
 pub mod product_adjust;
 pub mod product_holdings;
 pub mod products;
+pub mod public_profile;
 pub mod rate;
 pub mod releases;
 pub mod search;
+pub mod sharing;
 
 use std::collections::HashMap;
 use std::sync::Arc;

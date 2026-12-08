@@ -27,6 +27,7 @@ use super::tools::{
     deck_section_write, deck_to_collection, deck_write, decks, holdings, keywords, life, precons,
     printings, product_adjust, product_holdings, products, releases, search,
 };
+use super::tools::{public_profile, sharing};
 
 /// Shown to the assistant at connect (`initialize` / `server/discover`). It orients and
 /// states the rules; each tool's own description carries its detail. The closing sentence
@@ -63,17 +64,24 @@ additive, not idempotent. get_deck_analysis and add_deck_to_collection are rate 
 (a budget shared with the TCGLense app). TCGLense also tracks games with its life counter: \
 to find the game being played, call list_life_games with status \"active\" — player ids \
 come from that game (get_life_game reads one in full, get_deck_records a deck's results); \
-a player's deck is its deck_id from list_decks. Before every call that changes anything \
+a player's deck is its deck_id from list_decks. get_sharing reads what the user shares \
+publicly (their collection, wish list and decks; sharing needs a username) and set_sharing \
+makes one of them public or private. get_public_profile reads another player's public \
+profile by their handle (e.g. alice-0001), and list_decks, get_deck and \
+list_product_holdings take that `handle` to read their public decks and sealed products — \
+only what they made public. Before every call that changes anything \
 (add_cards, remove_cards, add_products, remove_products, create_deck, update_deck, \
 delete_deck, add_deck_cards, remove_deck_cards, move_deck_cards, \
 change_deck_card_printings, create_deck_section, update_deck_section, delete_deck_section, \
 reorder_deck_sections, create_deck_folder, rename_deck_folder, delete_deck_folder, \
-move_deck_to_folder, add_deck_to_collection, start_life_game, finish_life_game) show the \
+move_deck_to_folder, add_deck_to_collection, start_life_game, finish_life_game, \
+set_sharing) show the \
 user exactly what will change — for deck cards: name, set, collector number, quantity, \
 foil or not, section, and which deck; for sealed products: name, set, quantity, foil or \
 not, and which list; for a section or folder: which one, and its new name or place; for \
 add_deck_to_collection: which deck or precon, how many cards, and that calling it again \
-adds them again; before start_life_game the players, their decks or commanders, the \
+adds them again; for set_sharing: which list or deck becomes visible to anyone on the \
+internet (or stops being visible), and at which public URL; before start_life_game the players, their decks or commanders, the \
 format and starting life; before finish_life_game the winner or draw (a finished game \
 cannot be edited) — and get their explicit confirmation; deleting a deck cannot be \
 undone. The only exception to confirming first is change_life and undo_life_change, which \
@@ -117,7 +125,8 @@ impl TcgLenseMcp {
 /// Every tool, in a fixed order (the spec asks for a deterministic list), grouped by what it
 /// works on: the card catalog, the user's cards, the user's sealed products, the precon and
 /// product catalog, then decks — read and analyse, the deck itself, its cards and printings,
-/// its sections, folders, and into the collection — and last the life counter. `is_write_tool`, the dispatch `match` and
+/// its sections, folders, and into the collection — then sharing and public profiles, and
+/// last the life counter. `is_write_tool`, the dispatch `match` and
 /// the tests' lists keep this order.
 pub fn tool_list() -> Vec<Tool> {
     vec![
@@ -167,6 +176,10 @@ pub fn tool_list() -> Vec<Tool> {
         deck_folders::move_tool(),
         // A deck or precon into the collection.
         deck_to_collection::tool(),
+        // Sharing and public profiles.
+        sharing::get_tool(),
+        sharing::set_tool(),
+        public_profile::tool(),
         // The life counter: read, then play a game.
         life::read::list_tool(),
         life::read::get_tool(),
@@ -202,6 +215,7 @@ fn is_write_tool(name: &str) -> bool {
             | deck_folders::DELETE_NAME
             | deck_folders::MOVE_NAME
             | deck_to_collection::NAME
+            | sharing::SET_NAME
             | life::start::NAME
             | life::change::CHANGE_NAME
             | life::change::UNDO_NAME
@@ -340,6 +354,10 @@ impl TcgLenseMcp {
             deck_to_collection::NAME => {
                 finish(deck_to_collection::run(&ctx, parse(arguments)?).await)
             }
+            // Sharing and public profiles.
+            sharing::GET_NAME => finish(sharing::get(&ctx, parse(arguments)?).await),
+            sharing::SET_NAME => finish(sharing::set(&ctx, parse(arguments)?).await),
+            public_profile::NAME => finish(public_profile::run(&ctx, parse(arguments)?).await),
             // The life counter.
             life::read::LIST_NAME => finish(life::read::list(&ctx, parse(arguments)?).await),
             life::read::GET_NAME => finish(life::read::get(&ctx, parse(arguments)?).await),
@@ -402,6 +420,7 @@ impl ServerHandler for TcgLenseMcp {
 mod tests {
     use super::*;
     use crate::mcp::tools::life::{FINISH_CONFIRMATION, START_CONFIRMATION, STATED_CHANGE};
+    use crate::mcp::tools::sharing::SHARING_CONFIRMATION;
     use crate::mcp::tools::{
         CARD_CONFIRMATION, COLLECTION_ADD_CONFIRMATION, DECK_CONFIRMATION, FOLDER_CONFIRMATION,
         PRODUCT_CONFIRMATION, SECTION_CONFIRMATION,
@@ -461,6 +480,9 @@ mod tests {
                 "delete_deck_folder",
                 "move_deck_to_folder",
                 "add_deck_to_collection",
+                "get_sharing",
+                "set_sharing",
+                "get_public_profile",
                 "list_life_games",
                 "get_life_game",
                 "get_deck_records",
@@ -498,6 +520,7 @@ mod tests {
                 "delete_deck_folder",
                 "move_deck_to_folder",
                 "add_deck_to_collection",
+                "set_sharing",
                 "start_life_game",
                 "change_life",
                 "undo_life_change",
@@ -529,6 +552,7 @@ mod tests {
                             | "delete_deck_section"
                             | "rename_deck_folder"
                             | "delete_deck_folder"
+                            | "set_sharing"
                             | "undo_life_change"
                     )),
                     "{}",
@@ -542,7 +566,7 @@ mod tests {
                 .iter()
                 .filter(|t| is_write_tool(&t.name))
                 .count(),
-            24
+            25
         );
     }
 
@@ -573,6 +597,7 @@ mod tests {
             | "delete_deck_folder"
             | "move_deck_to_folder" => FOLDER_CONFIRMATION,
             "add_deck_to_collection" => COLLECTION_ADD_CONFIRMATION,
+            "set_sharing" => SHARING_CONFIRMATION,
             "start_life_game" => START_CONFIRMATION,
             "finish_life_game" => FINISH_CONFIRMATION,
             "change_life" | "undo_life_change" => STATED_CHANGE,
@@ -597,6 +622,8 @@ mod tests {
             "before start_life_game the players, their decks or commanders, the format and \
              starting life",
             "before finish_life_game the winner or draw (a finished game cannot be edited)",
+            "for set_sharing: which list or deck becomes visible to anyone on the internet (or \
+             stops being visible), and at which public URL",
         ] {
             assert!(INSTRUCTIONS.contains(phrase), "{phrase}");
         }
@@ -616,7 +643,7 @@ mod tests {
             let confirms_first = is_write_tool(name) && !STATED_CHANGE_TOOLS.contains(&name);
             assert_eq!(listed.contains(&name), confirms_first, "{name}");
         }
-        assert_eq!(listed.len(), 22, "{listed:?}");
+        assert_eq!(listed.len(), 23, "{listed:?}");
 
         // Every confirmation sentence asks for explicit confirmation; every write tool's
         // description ends with its kind's sentence — and only the carve-out lacks one.
@@ -627,6 +654,7 @@ mod tests {
             SECTION_CONFIRMATION,
             FOLDER_CONFIRMATION,
             COLLECTION_ADD_CONFIRMATION,
+            SHARING_CONFIRMATION,
             START_CONFIRMATION,
             FINISH_CONFIRMATION,
         ] {
@@ -651,6 +679,8 @@ mod tests {
         assert!(SECTION_CONFIRMATION.contains("which deck and section"));
         assert!(FOLDER_CONFIRMATION.contains("its new name or place"));
         assert!(COLLECTION_ADD_CONFIRMATION.contains("calling it again adds them again"));
+        assert!(SHARING_CONFIRMATION.contains("visible to anyone on the internet"));
+        assert!(SHARING_CONFIRMATION.contains("at which public URL"));
         let start = description("start_life_game");
         for phrase in ["seat", "deck or commander", "format", "starting life"] {
             assert!(start.contains(phrase), "start_life_game must show {phrase}");

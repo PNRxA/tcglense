@@ -49,7 +49,17 @@ pub async fn public_profile(
     State(state): State<AppState>,
     Path(handle): Path<String>,
 ) -> Result<Json<PublicProfile>, AppError> {
-    let user = resolve_public_user(&state, &handle).await?;
+    Ok(Json(public_profile_for(&state, &handle).await?))
+}
+
+/// The public profile behind `handle`, or the one `404` for an unknown handle and for a
+/// user with nothing public: the core behind [`public_profile`], shared with the MCP
+/// `get_public_profile` and `get_sharing` tools.
+pub(crate) async fn public_profile_for(
+    state: &AppState,
+    handle: &str,
+) -> Result<PublicProfile, AppError> {
+    let user = resolve_public_user(state, handle).await?;
     let bulk = resolve_bulk_threshold_cents(None);
 
     let mut games = Vec::new();
@@ -81,14 +91,14 @@ pub async fn public_profile(
         return Err(AppError::NotFound("collection not found".to_string()));
     }
 
-    Ok(Json(PublicProfile {
+    Ok(PublicProfile {
         username: user.username.clone().unwrap_or_default(),
         discriminator: user.discriminator.unwrap_or_default(),
         handle: crate::auth::username::handle_of(&user).unwrap_or_default(),
         member_since: user.created_at,
         games,
         wishlists,
-    }))
+    })
 }
 
 /// List public collection
@@ -231,11 +241,23 @@ pub async fn public_products(
     Path((handle, game)): Path<(String, String)>,
     Query(params): Query<ProductHoldingListParams>,
 ) -> Result<Json<Page<ProductHoldingEntry>>, AppError> {
-    require_game(&game)?;
-    let user_id = require_public_handle(&state, &handle, &game).await?;
     Ok(Json(
-        collection::owned_products_page(&state, user_id, &game, params).await?,
+        public_products_for(&state, &handle, &game, params).await?,
     ))
+}
+
+/// A page of the sealed products `handle` owns in `game`, or the one `404` for an unknown
+/// handle, a non-public collection or an unknown game: the core behind [`public_products`],
+/// shared with the MCP `list_product_holdings` tool's `handle` read.
+pub(crate) async fn public_products_for(
+    state: &AppState,
+    handle: &str,
+    game: &str,
+    params: ProductHoldingListParams,
+) -> Result<Page<ProductHoldingEntry>, AppError> {
+    require_game(game)?;
+    let user_id = require_public_handle(state, handle, game).await?;
+    collection::owned_products_page(state, user_id, game, params).await
 }
 
 /// Get public sealed summary
@@ -258,11 +280,22 @@ pub async fn public_product_summary(
     State(state): State<AppState>,
     Path((handle, game)): Path<(String, String)>,
 ) -> Result<Json<ProductHoldingSummary>, AppError> {
-    require_game(&game)?;
-    let user_id = require_public_handle(&state, &handle, &game).await?;
     Ok(Json(
-        collection::owned_product_summary(&state, user_id, &game).await?,
+        public_product_summary_for(&state, &handle, &game).await?,
     ))
+}
+
+/// The summary of the sealed products `handle` owns in `game` (the same `404`s as
+/// [`public_products_for`]): the core behind [`public_product_summary`], shared with the
+/// MCP `list_product_holdings` tool's `handle` read.
+pub(crate) async fn public_product_summary_for(
+    state: &AppState,
+    handle: &str,
+    game: &str,
+) -> Result<ProductHoldingSummary, AppError> {
+    require_game(game)?;
+    let user_id = require_public_handle(state, handle, game).await?;
+    collection::owned_product_summary(state, user_id, game).await
 }
 
 /// List public sealed-product sets
@@ -630,11 +663,24 @@ pub async fn public_wishlist_products(
     Path((handle, game)): Path<(String, String)>,
     Query(params): Query<ProductHoldingListParams>,
 ) -> Result<Json<Page<ProductHoldingEntry>>, AppError> {
-    require_game(&game)?;
-    let user_id = require_public_wishlist_handle(&state, &handle, &game).await?;
     Ok(Json(
-        wishlist::wanted_products_page(&state, user_id, &game, params).await?,
+        public_wishlist_products_for(&state, &handle, &game, params).await?,
     ))
+}
+
+/// A page of the sealed products `handle` wants in `game`, or the one `404` for an unknown
+/// handle, a non-public wish list or an unknown game: the core behind
+/// [`public_wishlist_products`], shared with the MCP `list_product_holdings` tool's `handle`
+/// read.
+pub(crate) async fn public_wishlist_products_for(
+    state: &AppState,
+    handle: &str,
+    game: &str,
+    params: ProductHoldingListParams,
+) -> Result<Page<ProductHoldingEntry>, AppError> {
+    require_game(game)?;
+    let user_id = require_public_wishlist_handle(state, handle, game).await?;
+    wishlist::wanted_products_page(state, user_id, game, params).await
 }
 
 /// Get public wanted sealed summary
@@ -657,11 +703,22 @@ pub async fn public_wishlist_product_summary(
     State(state): State<AppState>,
     Path((handle, game)): Path<(String, String)>,
 ) -> Result<Json<ProductHoldingSummary>, AppError> {
-    require_game(&game)?;
-    let user_id = require_public_wishlist_handle(&state, &handle, &game).await?;
     Ok(Json(
-        wishlist::wanted_product_summary(&state, user_id, &game).await?,
+        public_wishlist_product_summary_for(&state, &handle, &game).await?,
     ))
+}
+
+/// The summary of the sealed products `handle` wants in `game` (the same `404`s as
+/// [`public_wishlist_products_for`]): the core behind [`public_wishlist_product_summary`],
+/// shared with the MCP `list_product_holdings` tool's `handle` read.
+pub(crate) async fn public_wishlist_product_summary_for(
+    state: &AppState,
+    handle: &str,
+    game: &str,
+) -> Result<ProductHoldingSummary, AppError> {
+    require_game(game)?;
+    let user_id = require_public_wishlist_handle(state, handle, game).await?;
+    wishlist::wanted_product_summary(state, user_id, game).await
 }
 
 /// List public wanted sealed-product sets
