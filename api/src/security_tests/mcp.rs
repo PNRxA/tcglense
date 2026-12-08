@@ -420,7 +420,7 @@ async fn the_legacy_handshake_is_served_statelessly_as_json() {
 }
 
 #[tokio::test]
-async fn tools_list_names_exactly_the_twenty_tools_with_schemas_and_annotations() {
+async fn tools_list_names_every_tool_with_schemas_and_annotations() {
     let app = mcp_app().await;
     let (_, key) = user_with_key(&app, "mcp-list@example.com", "read").await;
     let (status, headers, body) = send(&app, legacy(&key, "tools/list", json!({}))).await;
@@ -451,6 +451,7 @@ async fn tools_list_names_exactly_the_twenty_tools_with_schemas_and_annotations(
             "add_deck_cards",
             "remove_deck_cards",
             "move_deck_cards",
+            "get_deck_analysis",
         ]
     );
     for tool in tools {
@@ -533,6 +534,25 @@ async fn tools_list_names_exactly_the_twenty_tools_with_schemas_and_annotations(
     let precons = by_name("search_precons");
     assert_eq!(precons["properties"]["limit"]["maximum"], 25);
     assert!(precons["properties"]["type"].is_object(), "{precons:?}");
+    let analysis = by_name("get_deck_analysis");
+    assert_eq!(analysis["required"], json!(["deck_id", "kind"]));
+    let kinds = analysis["properties"]["kind"].to_string();
+    for kind in [
+        "stats",
+        "mana",
+        "roles",
+        "bracket",
+        "tokens",
+        "combos",
+        "pricing",
+        "suggestions",
+        "goldfish",
+    ] {
+        assert!(kinds.contains(kind), "{kinds}");
+    }
+    assert_eq!(analysis["properties"]["cards_seen"]["maximum"], 30);
+    assert_eq!(analysis["properties"]["mulligans"]["maximum"], 6);
+    assert_eq!(analysis["properties"]["card"]["maxLength"], 200);
 }
 
 // ---------- protocol: the modern (2026-07-28, stateless) era ----------
@@ -562,7 +582,10 @@ async fn the_2026_07_28_era_discovers_lists_and_calls_statelessly() {
     let (status, _, body) = send(&app, modern(&key, "tools/list", json!({}), None)).await;
     assert_eq!(status, StatusCode::OK, "{body:?}");
     assert_eq!(body["result"]["resultType"], "complete");
-    assert_eq!(body["result"]["tools"].as_array().unwrap().len(), 20);
+    assert_eq!(
+        body["result"]["tools"].as_array().unwrap().len(),
+        crate::mcp::server::tool_list().len()
+    );
 
     let (status, _, body) = send(
         &app,

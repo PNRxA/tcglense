@@ -20,6 +20,7 @@ use crate::state::AppState;
 
 use super::auth::{CredentialKind, McpPrincipal};
 use super::dto::Links;
+use super::tools::deck_analysis;
 use super::tools::{
     ToolContext, ToolFailure,
     adjust::{self, Direction},
@@ -107,6 +108,7 @@ pub fn tool_list() -> Vec<Tool> {
         deck_cards::add_tool(),
         deck_cards::remove_tool(),
         deck_move::tool(),
+        deck_analysis::tool(),
     ]
 }
 
@@ -204,6 +206,7 @@ impl TcgLenseMcp {
                 deck_cards::run(&ctx, parse(arguments)?, deck_cards::Direction::Remove).await,
             ),
             deck_move::NAME => finish(deck_move::run(&ctx, parse(arguments)?).await),
+            deck_analysis::NAME => finish(deck_analysis::run(&ctx, parse(arguments)?).await),
             _ => Err(ErrorData::invalid_params(
                 format!("unknown tool: {name}"),
                 None,
@@ -282,6 +285,7 @@ mod tests {
                 "add_deck_cards",
                 "remove_deck_cards",
                 "move_deck_cards",
+                "get_deck_analysis",
             ]
         );
         for tool in tool_list() {
