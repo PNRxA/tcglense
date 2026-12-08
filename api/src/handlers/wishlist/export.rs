@@ -5,8 +5,10 @@
 
 use axum::extract::State;
 use axum::response::Response;
+use sea_orm::sea_query::SelectStatement;
 
 use crate::auth::extractor::AuthUser;
+use crate::catalog::Game;
 use crate::entities::wishlist_item;
 use crate::error::AppError;
 use crate::extract::{Path, Query};
@@ -58,25 +60,8 @@ pub async fn export_wishlist_cards(
 ) -> Result<Response, AppError> {
     let game_meta = require_game(&game)?;
     let format = params.export_format()?;
-    // The same resolution + query builder as `list_wishlist`, so the file is provably
-    // the search the browse grid rendered, never a second implementation.
-    let parts = resolve_holdings_list(&state, game_meta, &game, &params).await?;
-    let query = wishlist_query(
-        user.id,
-        &game,
-        parts.set_codes.as_deref(),
-        parts.search,
-        parts.copies,
-        parts.sort,
-        parts.dir,
-        state.dialect(),
-    );
-    let statement = narrow_export_statement(
-        query,
-        wishlist_item::Column::CardId,
-        wishlist_item::Column::Quantity,
-        wishlist_item::Column::FoilQuantity,
-    );
+    let statement =
+        wishlist_cards_export_statement(&state, game_meta, user.id, &game, &params).await?;
     // Scope-free filename (no set code), matching the collection card export's reasoning.
     render_holdings_export(
         &state,
@@ -84,4 +69,34 @@ pub async fn export_wishlist_cards(
         format,
         &format!("tcglense-{game}-wishlist"),
     )
+}
+
+/// The narrowed `(card_id, quantity, foil_quantity)` statement [`export_wishlist_cards`]
+/// drains: the same resolution + query builder as `list_wishlist`, so the file is provably
+/// the search the browse grid rendered, never a second implementation. Shared with the MCP
+/// `export_holdings` tool, which renders one page of it.
+pub(crate) async fn wishlist_cards_export_statement(
+    state: &AppState,
+    game_meta: &'static Game,
+    user_id: i32,
+    game: &str,
+    params: &ListParams,
+) -> Result<SelectStatement, AppError> {
+    let parts = resolve_holdings_list(state, game_meta, game, params).await?;
+    let query = wishlist_query(
+        user_id,
+        game,
+        parts.set_codes.as_deref(),
+        parts.search,
+        parts.copies,
+        parts.sort,
+        parts.dir,
+        state.dialect(),
+    );
+    Ok(narrow_export_statement(
+        query,
+        wishlist_item::Column::CardId,
+        wishlist_item::Column::Quantity,
+        wishlist_item::Column::FoilQuantity,
+    ))
 }

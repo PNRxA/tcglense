@@ -26,6 +26,7 @@ use super::tools::{
     art_tags, deck_analysis, deck_cards, deck_folders, deck_move, deck_printings,
     deck_section_write, deck_to_collection, deck_write, decks, holdings, keywords, life, precons,
     printings, product_adjust, product_holdings, products, releases, search,
+    transfer::{collection_import, deck_export, deck_import, holdings_export},
 };
 
 /// Shown to the assistant at connect (`initialize` / `server/discover`). It orients and
@@ -63,8 +64,16 @@ additive, not idempotent. get_deck_analysis and add_deck_to_collection are rate 
 (a budget shared with the TCGLense app). TCGLense also tracks games with its life counter: \
 to find the game being played, call list_life_games with status \"active\" — player ids \
 come from that game (get_life_game reads one in full, get_deck_records a deck's results); \
-a player's deck is its deck_id from list_decks. Before every call that changes anything \
-(add_cards, remove_cards, add_products, remove_products, create_deck, update_deck, \
+a player's deck is its deck_id from list_decks. import_collection imports a pasted card \
+list or CSV export, or an Archidekt collection link, into the collection: mode merge \
+(default) adds on top, overwrite sets the imported cards' counts, replace deletes every \
+owned card the import does not hold; a link import runs in the background, so poll \
+get_import_job with its job_id. import_deck creates a new deck from a deck link or pasted \
+list. export_holdings (the collection or wish list) and export_deck return importable text \
+a page at a time — keep asking for next_page while truncated. import_collection, \
+import_deck and export_holdings are rate limited too. Before every call that changes \
+anything (add_cards, remove_cards, add_products, remove_products, import_collection, \
+import_deck, create_deck, update_deck, \
 delete_deck, add_deck_cards, remove_deck_cards, move_deck_cards, \
 change_deck_card_printings, create_deck_section, update_deck_section, delete_deck_section, \
 reorder_deck_sections, create_deck_folder, rename_deck_folder, delete_deck_folder, \
@@ -73,7 +82,9 @@ user exactly what will change — for deck cards: name, set, collector number, q
 foil or not, section, and which deck; for sealed products: name, set, quantity, foil or \
 not, and which list; for a section or folder: which one, and its new name or place; for \
 add_deck_to_collection: which deck or precon, how many cards, and that calling it again \
-adds them again; before start_life_game the players, their decks or commanders, the \
+adds them again; for import_collection: the source, the mode, and for replace that every \
+card not in the import is removed from the collection; for import_deck: the source and \
+the new deck's name; before start_life_game the players, their decks or commanders, the \
 format and starting life; before finish_life_game the winner or draw (a finished game \
 cannot be edited) — and get their explicit confirmation; deleting a deck cannot be \
 undone. The only exception to confirming first is change_life and undo_life_change, which \
@@ -136,6 +147,12 @@ pub fn tool_list() -> Vec<Tool> {
         product_holdings::list_tool(),
         product_adjust::add_tool(),
         product_adjust::remove_tool(),
+        // Importing and exporting.
+        collection_import::import_tool(),
+        collection_import::job_tool(),
+        holdings_export::tool(),
+        deck_import::tool(),
+        deck_export::tool(),
         // Precons and sealed products in the catalog.
         precons::search_tool(),
         precons::get_tool(),
@@ -186,6 +203,8 @@ fn is_write_tool(name: &str) -> bool {
             | adjust::REMOVE_NAME
             | product_adjust::ADD_NAME
             | product_adjust::REMOVE_NAME
+            | collection_import::IMPORT_NAME
+            | deck_import::NAME
             | deck_write::CREATE_NAME
             | deck_write::UPDATE_NAME
             | deck_write::DELETE_NAME
@@ -287,6 +306,16 @@ impl TcgLenseMcp {
             product_adjust::REMOVE_NAME => {
                 finish(product_adjust::run(&ctx, parse(arguments)?, Direction::Remove).await)
             }
+            // Importing and exporting.
+            collection_import::IMPORT_NAME => {
+                finish(collection_import::import(&ctx, parse(arguments)?).await)
+            }
+            collection_import::JOB_NAME => {
+                finish(collection_import::job(&ctx, parse(arguments)?).await)
+            }
+            holdings_export::NAME => finish(holdings_export::run(&ctx, parse(arguments)?).await),
+            deck_import::NAME => finish(deck_import::run(&ctx, parse(arguments)?).await),
+            deck_export::NAME => finish(deck_export::run(&ctx, parse(arguments)?).await),
             // Precons and sealed products in the catalog.
             precons::SEARCH_NAME => finish(precons::search(&ctx, parse(arguments)?).await),
             precons::GET_NAME => finish(precons::get(&ctx, parse(arguments)?).await),
@@ -402,6 +431,7 @@ impl ServerHandler for TcgLenseMcp {
 mod tests {
     use super::*;
     use crate::mcp::tools::life::{FINISH_CONFIRMATION, START_CONFIRMATION, STATED_CHANGE};
+    use crate::mcp::tools::transfer::{COLLECTION_IMPORT_CONFIRMATION, DECK_IMPORT_CONFIRMATION};
     use crate::mcp::tools::{
         CARD_CONFIRMATION, COLLECTION_ADD_CONFIRMATION, DECK_CONFIRMATION, FOLDER_CONFIRMATION,
         PRODUCT_CONFIRMATION, SECTION_CONFIRMATION,
@@ -437,6 +467,11 @@ mod tests {
                 "list_product_holdings",
                 "add_products",
                 "remove_products",
+                "import_collection",
+                "get_import_job",
+                "export_holdings",
+                "import_deck",
+                "export_deck",
                 "search_precons",
                 "get_precon",
                 "search_products",
@@ -482,6 +517,8 @@ mod tests {
                 "remove_cards",
                 "add_products",
                 "remove_products",
+                "import_collection",
+                "import_deck",
                 "create_deck",
                 "update_deck",
                 "delete_deck",
@@ -521,6 +558,7 @@ mod tests {
                         tool.name.as_ref(),
                         "remove_cards"
                             | "remove_products"
+                            | "import_collection"
                             | "update_deck"
                             | "delete_deck"
                             | "remove_deck_cards"
@@ -542,7 +580,7 @@ mod tests {
                 .iter()
                 .filter(|t| is_write_tool(&t.name))
                 .count(),
-            24
+            26
         );
     }
 
@@ -557,6 +595,8 @@ mod tests {
         match name {
             "add_cards" | "remove_cards" => CARD_CONFIRMATION,
             "add_products" | "remove_products" => PRODUCT_CONFIRMATION,
+            "import_collection" => COLLECTION_IMPORT_CONFIRMATION,
+            "import_deck" => DECK_IMPORT_CONFIRMATION,
             "create_deck"
             | "update_deck"
             | "delete_deck"
@@ -597,6 +637,9 @@ mod tests {
             "before start_life_game the players, their decks or commanders, the format and \
              starting life",
             "before finish_life_game the winner or draw (a finished game cannot be edited)",
+            "for import_collection: the source, the mode, and for replace that every card not \
+             in the import is removed from the collection",
+            "for import_deck: the source and the new deck's name",
         ] {
             assert!(INSTRUCTIONS.contains(phrase), "{phrase}");
         }
@@ -616,7 +659,7 @@ mod tests {
             let confirms_first = is_write_tool(name) && !STATED_CHANGE_TOOLS.contains(&name);
             assert_eq!(listed.contains(&name), confirms_first, "{name}");
         }
-        assert_eq!(listed.len(), 22, "{listed:?}");
+        assert_eq!(listed.len(), 24, "{listed:?}");
 
         // Every confirmation sentence asks for explicit confirmation; every write tool's
         // description ends with its kind's sentence — and only the carve-out lacks one.
@@ -627,6 +670,8 @@ mod tests {
             SECTION_CONFIRMATION,
             FOLDER_CONFIRMATION,
             COLLECTION_ADD_CONFIRMATION,
+            COLLECTION_IMPORT_CONFIRMATION,
+            DECK_IMPORT_CONFIRMATION,
             START_CONFIRMATION,
             FINISH_CONFIRMATION,
         ] {
@@ -651,6 +696,8 @@ mod tests {
         assert!(SECTION_CONFIRMATION.contains("which deck and section"));
         assert!(FOLDER_CONFIRMATION.contains("its new name or place"));
         assert!(COLLECTION_ADD_CONFIRMATION.contains("calling it again adds them again"));
+        assert!(COLLECTION_IMPORT_CONFIRMATION.contains("will be removed from the collection"));
+        assert!(DECK_IMPORT_CONFIRMATION.contains("creates a second deck"));
         let start = description("start_life_game");
         for phrase in ["seat", "deck or commander", "format", "starting life"] {
             assert!(start.contains(phrase), "start_life_game must show {phrase}");

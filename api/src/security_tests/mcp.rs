@@ -36,6 +36,8 @@ pub(super) const WRITE_TOOLS: &[&str] = &[
     "remove_cards",
     "add_products",
     "remove_products",
+    "import_collection",
+    "import_deck",
     "create_deck",
     "update_deck",
     "delete_deck",
@@ -459,6 +461,11 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
             "list_product_holdings",
             "add_products",
             "remove_products",
+            "import_collection",
+            "get_import_job",
+            "export_holdings",
+            "import_deck",
+            "export_deck",
             "search_precons",
             "get_precon",
             "search_products",
@@ -513,6 +520,7 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
                     name,
                     "remove_cards"
                         | "remove_products"
+                        | "import_collection"
                         | "update_deck"
                         | "delete_deck"
                         | "remove_deck_cards"
@@ -1406,6 +1414,8 @@ async fn read_only_credentials_can_read_but_never_write() {
             ("list_deck_folders", json!({})),
             ("list_life_games", json!({})),
             ("get_deck_records", json!({})),
+            ("export_holdings", json!({})),
+            ("export_deck", json!({ "deck_id": deck_id })),
         ];
         // Between them (and the three `search_*` calls above), the reads and the write
         // refusals below cover every listed tool.
@@ -1413,6 +1423,9 @@ async fn read_only_credentials_can_read_but_never_write() {
         // `get_life_game` needs a game, so its read-only call is in `mcp_life`'s own suite
         // (`read_only_credentials_can_read_games_but_every_life_write_is_refused`).
         covered.extend(["search_cards", "search_art_tags", "get_life_game"]);
+        // `get_import_job` needs a link import's job, so its read-only call is in
+        // `mcp_transfer`'s own suite (`a_read_only_credential_can_export_but_never_import`).
+        covered.push("get_import_job");
         covered.extend(WRITE_TOOLS);
         for name in crate::mcp::server::tool_list()
             .iter()

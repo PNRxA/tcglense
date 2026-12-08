@@ -47,14 +47,29 @@ pub async fn import_deck(
     Path(game): Path<String>,
     JsonBody(payload): JsonBody<DeckImportRequest>,
 ) -> Result<Json<DeckImportResponse>, AppError> {
-    require_game(&game)?;
+    Ok(Json(
+        import_deck_for(&state, user.id, &game, payload).await?,
+    ))
+}
+
+/// The body of [`import_deck`], shared with the MCP `import_deck` tool: the provider and
+/// game checks, the live-import gate, the 16 MiB contents bound, the parse or fetch, and
+/// the all-or-nothing create (the 2000-row cap and the deck cap are
+/// [`deck_import::create_deck_from_rows`]'), answered with the new deck's header.
+pub(crate) async fn import_deck_for(
+    state: &AppState,
+    user_id: i32,
+    game: &str,
+    payload: DeckImportRequest,
+) -> Result<DeckImportResponse, AppError> {
+    require_game(game)?;
     let provider = Provider::from_id(&payload.provider).ok_or_else(|| {
         AppError::Validation(format!(
             "unknown deck provider '{}'",
             payload.provider.trim()
         ))
     })?;
-    if !provider.supports_game(&game) {
+    if !provider.supports_game(game) {
         return Err(AppError::Validation(format!(
             "{} deck import is not available for '{game}'",
             provider.label()
@@ -128,17 +143,17 @@ pub async fn import_deck(
     };
 
     let created =
-        deck_import::create_deck_from_rows(&state.db, user.id, &game, parsed, auto_categorize)
+        deck_import::create_deck_from_rows(&state.db, user_id, game, parsed, auto_categorize)
             .await?;
     // The header is re-derived rather than built from `created.card_count`: an import is
     // exactly the moment a deck gains a commander, and the list the SPA returns to must
     // agree with what it would have fetched.
-    Ok(Json(DeckImportResponse {
+    Ok(DeckImportResponse {
         deck: deck_header(&state.db, &created.deck).await?,
         provider: created.provider.as_str().to_string(),
         total_rows: created.total_rows,
         matched_cards: created.matched_cards,
         unmatched_cards: created.unmatched_cards,
         unmatched_sample: created.unmatched_sample,
-    }))
+    })
 }

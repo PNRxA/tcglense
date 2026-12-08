@@ -31,6 +31,7 @@ pub mod products;
 pub mod rate;
 pub mod releases;
 pub mod search;
+pub mod transfer;
 
 use std::collections::HashMap;
 use std::sync::Arc;

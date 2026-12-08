@@ -71,6 +71,8 @@ pub(crate) use products::{
 };
 pub(crate) use read::{summary, wanted_counts_map, wanted_list_page};
 pub(crate) use sets::{wanted_drop_page, wanted_sets, wanted_subtype_page};
+// The card export's statement, split out as the core the MCP `export_holdings` tool pages.
+pub(crate) use export::wishlist_cards_export_statement;
 
 // The `#[utoipa::path]`-generated route metadata structs, re-exported so
 // `crate::openapi::ApiDoc` can name them at `crate::handlers::wishlist::__path_<fn>`

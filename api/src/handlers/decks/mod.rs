@@ -74,6 +74,12 @@ pub use facets::DeckCommanderResponse;
 pub(crate) use facets::{DeckFacets, deck_facets_by_deck};
 pub use folders::{create_folder, delete_folder, list_folders, update_folder};
 pub use import::{MAX_DECK_UPLOAD_BYTES, import_deck};
+// The import and export bodies, split out as the cores the MCP `import_deck` / `export_deck`
+// tools call (`crate::mcp::tools::transfer`).
+pub(crate) use export::{
+    DeckExportRows, ExportFormat as DeckExportFormat, deck_export_rows, render_deck_export,
+};
+pub(crate) use import::import_deck_for;
 pub use needed::{needed_buy_list, needed_cards};
 pub use read::{get_deck, list_decks};
 pub use sections::{create_section, delete_section, reorder_sections, update_section};

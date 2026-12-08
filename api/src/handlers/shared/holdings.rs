@@ -235,7 +235,7 @@ pub struct OwnedCountsRequest {
 
 // ---------- Query params ----------
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct ListParams {
     pub page: Option<u64>,
     pub page_size: Option<u64>,
