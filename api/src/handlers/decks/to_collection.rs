@@ -35,7 +35,7 @@ use serde::Serialize;
 use crate::auth::extractor::WritableUser;
 use crate::collection_import::{self, FetchedHolding, MAX_IMPORT_ROWS};
 use crate::entities::prelude::{Card, DeckCard};
-use crate::entities::{card, deck_card};
+use crate::entities::{card, deck, deck_card};
 use crate::error::AppError;
 use crate::extract::Path;
 use crate::handlers::shared::require_game;
@@ -170,17 +170,8 @@ pub async fn add_deck_to_collection(
 ) -> Result<Json<CollectionAddSummary>, AppError> {
     require_game(&game)?;
     let deck = load_deck(&state, user.id, &game, deck_id).await?;
-    let (rows, skipped) = deck_rows(&state, deck.id).await?;
     Ok(Json(
-        add_rows_to_collection(
-            &state,
-            user.id,
-            &game,
-            rows,
-            skipped,
-            "this deck has no cards to add to your collection (its maybeboards don't count)",
-        )
-        .await?,
+        add_deck_cards_to_collection(&state, user.id, &deck).await?,
     ))
 }
 
@@ -217,21 +208,41 @@ pub async fn add_public_deck_to_collection(
     // The same seam the public read and the copy resolve through, so a private deck, an
     // unknown handle and a wrong owner collapse into the one identical 404 body.
     let (_owner, deck) = load_public_deck(&state, &handle, deck_id).await?;
-    let (rows, skipped) = deck_rows(&state, deck.id).await?;
-    // The holdings written are the CALLER's, for the source deck's game — the owner's
-    // collection is never touched, and no per-game path segment is needed: a deck already
-    // knows its game.
+    // The holdings written are the CALLER's — the owner's collection is never touched.
     Ok(Json(
-        add_rows_to_collection(
-            &state,
-            user.id,
-            &deck.game,
-            rows,
-            skipped,
-            "this deck has no cards to add to your collection (its maybeboards don't count)",
-        )
-        .await?,
+        add_deck_cards_to_collection(&state, user.id, &deck).await?,
     ))
+}
+
+/// Add every card of `deck` — the deck proper plus its sideboard, maybeboard sections
+/// skipped — to `user_id`'s collection for the deck's own game, **on top of** what they
+/// already own, and report what landed. Not idempotent: a second call adds a second copy.
+///
+/// Errors: `422` when the deck has no cards outside its maybeboards, or more rows than the
+/// import engine's [`MAX_IMPORT_ROWS`]. Side effects are [`add_rows_to_collection`]'s: one
+/// `merge_holdings` transaction, and the user's collection analytics for the game orphaned
+/// (`bump_holdings`) whether or not the merge succeeds.
+///
+/// The core behind [`add_deck_to_collection`] (the caller's own deck, after [`load_deck`])
+/// and [`add_public_deck_to_collection`] (someone's public deck, after `load_public_deck`):
+/// proving `deck` may be read is the caller's job, so `user_id` need not own it.
+pub(crate) async fn add_deck_cards_to_collection(
+    state: &AppState,
+    user_id: i32,
+    deck: &deck::Model,
+) -> Result<CollectionAddSummary, AppError> {
+    let (rows, skipped) = deck_rows(state, deck.id).await?;
+    // A deck already knows its game, so no per-game argument is needed (the owner's route
+    // has proved its path game is this one; the public route has none).
+    add_rows_to_collection(
+        state,
+        user_id,
+        &deck.game,
+        rows,
+        skipped,
+        "this deck has no cards to add to your collection (its maybeboards don't count)",
+    )
+    .await
 }
 
 /// A deck's rows as the seam takes them, less the maybeboards — a card under consideration

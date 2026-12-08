@@ -1,6 +1,11 @@
 //! Deck-section endpoints: add / rename / reposition / delete / reorder the sections
 //! (categories) within a deck, and move cards out of a deleted section. Writes take
 //! [`WritableUser`].
+//!
+//! Each handler is a thin wrapper over an in-process core ([`create_section_in`],
+//! [`update_section_in`], [`delete_section_in`], [`reorder_sections_in`]) that the MCP deck
+//! tools share; every core takes a deck the caller has already proved is theirs
+//! ([`load_deck`]).
 
 use std::collections::HashMap;
 
@@ -149,20 +154,38 @@ pub async fn update_section(
 ) -> Result<Json<DeckSectionResponse>, AppError> {
     require_game(&game)?;
     let deck = load_deck(&state, user.id, &game, deck_id).await?;
-    let section = load_section(&state, deck.id, section_id).await?;
+    let updated = update_section_in(&state, &deck, section_id, payload).await?;
+    Ok(Json(DeckSectionResponse::from(updated)))
+}
+
+/// Apply an [`UpdateSectionRequest`] to `deck`'s section `section_id` — each field optional:
+/// rename (`422` blank/oversized, `409` when another section of the deck has the name),
+/// set `position` (stored as given; no other section moves), and/or set `is_maybeboard`
+/// (which moves the section's cards in or out of the deck proper without touching them) —
+/// then bump the section's and the deck's `updated_at`. `404` ("section not found") when the
+/// section isn't this deck's, checked first. Returns the updated section row.
+///
+/// The core behind [`update_section`]. The caller has already proved the deck is theirs.
+pub(crate) async fn update_section_in(
+    state: &AppState,
+    deck: &deck::Model,
+    section_id: i32,
+    request: UpdateSectionRequest,
+) -> Result<deck_section::Model, AppError> {
+    let section = load_section(state, deck.id, section_id).await?;
 
     let mut active: deck_section::ActiveModel = section.into();
-    if let Some(raw_name) = payload.name {
+    if let Some(raw_name) = request.name {
         let name = validate_name(&raw_name, "name", MAX_SECTION_NAME)?;
-        ensure_unique_name(&state, deck.id, &name, Some(section_id)).await?;
+        ensure_unique_name(state, deck.id, &name, Some(section_id)).await?;
         active.name = Set(name);
     }
-    if let Some(position) = payload.position {
+    if let Some(position) = request.position {
         active.position = Set(position);
     }
     // Flipping the maybeboard flag moves the whole section in or out of the deck proper
     // (issue #570) — no card rows change, only what the summaries and analytics count.
-    if let Some(is_maybeboard) = payload.is_maybeboard {
+    if let Some(is_maybeboard) = request.is_maybeboard {
         active.is_maybeboard = Set(is_maybeboard);
     }
     let now = Utc::now();
@@ -170,7 +193,7 @@ pub async fn update_section(
     let updated = active.update(&state.db).await?;
     touch_deck(&state.db, deck.id, now).await?;
 
-    Ok(Json(DeckSectionResponse::from(updated)))
+    Ok(updated)
 }
 
 /// Delete deck section
@@ -203,7 +226,25 @@ pub async fn delete_section(
 ) -> Result<StatusCode, AppError> {
     require_game(&game)?;
     let deck = load_deck(&state, user.id, &game, deck_id).await?;
-    let section = load_section(&state, deck.id, section_id).await?;
+    delete_section_in(&state, &deck, section_id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Delete `deck`'s section `section_id`, re-filing its cards into the **fallback** section —
+/// the deck's lowest-`position` other section (ties broken by lowest id), whatever its name
+/// or maybeboard flag — and merging onto a row the fallback already holds for the same
+/// printing (both counts summed, each capped at [`MAX_CARD_QUANTITY`]). `404` ("section not
+/// found") when the section isn't this deck's; `409` when it is the deck's only section (a
+/// deck keeps at least one). The re-file, the delete and the deck's `updated_at` bump are one
+/// transaction.
+///
+/// The core behind [`delete_section`]. The caller has already proved the deck is theirs.
+pub(crate) async fn delete_section_in(
+    state: &AppState,
+    deck: &deck::Model,
+    section_id: i32,
+) -> Result<(), AppError> {
+    let section = load_section(state, deck.id, section_id).await?;
 
     // The fallback the cards move to: the deck's lowest-position OTHER section.
     let fallback = DeckSection::find()
@@ -270,7 +311,7 @@ pub async fn delete_section(
     touch_deck(&txn, deck.id, now).await?;
     txn.commit().await?;
 
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }
 
 /// Reorder deck sections
@@ -304,29 +345,50 @@ pub async fn reorder_sections(
 ) -> Result<Json<DataBody<Vec<DeckSectionResponse>>>, AppError> {
     require_game(&game)?;
     let deck = load_deck(&state, user.id, &game, deck_id).await?;
+    let data = reorder_sections_in(&state, &deck, &payload.section_ids).await?;
+    Ok(Json(DataBody { data }))
+}
 
+/// Set `deck`'s section order to `section_ids` (position = index) and bump each section's
+/// and the deck's `updated_at`, in one transaction. `section_ids` must name **exactly** the
+/// deck's sections, each once, in any order — anything else (a missing, foreign, unknown or
+/// repeated id) is a `422` and nothing is written. Returns the sections in the new order.
+///
+/// The core behind [`reorder_sections`]. The caller has already proved the deck is theirs.
+pub(crate) async fn reorder_sections_in(
+    state: &AppState,
+    deck: &deck::Model,
+    section_ids: &[i32],
+) -> Result<Vec<DeckSectionResponse>, AppError> {
     let sections = DeckSection::find()
         .filter(deck_section::Column::DeckId.eq(deck.id))
         .all(&state.db)
         .await?;
     let existing: std::collections::HashSet<i32> = sections.iter().map(|s| s.id).collect();
-    let requested: std::collections::HashSet<i32> = payload.section_ids.iter().copied().collect();
-    if requested != existing || payload.section_ids.len() != existing.len() {
+    let requested: std::collections::HashSet<i32> = section_ids.iter().copied().collect();
+    if requested != existing || section_ids.len() != existing.len() {
         return Err(AppError::Validation(
             "section_ids must be exactly the deck's sections".to_string(),
         ));
     }
 
     let now = Utc::now();
-    let by_id: HashMap<i32, deck_section::Model> =
+    let mut by_id: HashMap<i32, deck_section::Model> =
         sections.into_iter().map(|s| (s.id, s)).collect();
     // One transaction so a partial reorder can't leave the deck's positions inconsistent
     // (a mid-loop failure would otherwise strand some sections at their new position and
     // others at the old).
     let txn = state.db.begin().await?;
-    let mut ordered = Vec::with_capacity(payload.section_ids.len());
-    for (position, id) in payload.section_ids.iter().enumerate() {
-        let section = by_id.get(id).expect("membership checked above").clone();
+    let mut ordered = Vec::with_capacity(section_ids.len());
+    for (position, id) in section_ids.iter().enumerate() {
+        // The check above proves every id is present exactly once, so this always finds
+        // it; answering 500 (the uncommitted transaction rolls back on drop) keeps the
+        // request path panic-free should that ever stop holding.
+        let Some(section) = by_id.remove(id) else {
+            return Err(AppError::Internal(format!(
+                "section {id} vanished from the reorder set"
+            )));
+        };
         let mut active: deck_section::ActiveModel = section.into();
         active.position = Set(position as i32);
         active.updated_at = Set(now);
@@ -335,7 +397,7 @@ pub async fn reorder_sections(
     touch_deck(&txn, deck.id, now).await?;
     txn.commit().await?;
 
-    Ok(Json(DataBody { data: ordered }))
+    Ok(ordered)
 }
 
 /// 409 if another section in this deck already has `name` (excluding `exclude_id`), a clean
@@ -351,12 +413,12 @@ async fn ensure_unique_name(
         .filter(deck_section::Column::Name.eq(name))
         .one(&state.db)
         .await?;
-    if let Some(s) = existing {
-        if Some(s.id) != exclude_id {
-            return Err(AppError::Conflict(format!(
-                "a section named \"{name}\" already exists"
-            )));
-        }
+    if let Some(s) = existing
+        && Some(s.id) != exclude_id
+    {
+        return Err(AppError::Conflict(format!(
+            "a section named \"{name}\" already exists"
+        )));
     }
     Ok(())
 }

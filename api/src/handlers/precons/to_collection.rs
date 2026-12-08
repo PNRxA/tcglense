@@ -58,7 +58,28 @@ pub async fn add_precon_to_collection(
     Path((game, slug)): Path<(String, String)>,
 ) -> Result<Json<CollectionAddSummary>, AppError> {
     require_game(&game)?;
-    let precon = load_precon(&state, &game, &slug).await?;
+    Ok(Json(
+        add_precon_cards_to_collection(&state, user.id, &game, &slug).await?,
+    ))
+}
+
+/// Add every card the precon `slug` of `game` ships (command zone, mainboard and sideboard;
+/// each row at its own single finish) to `user_id`'s collection, **on top of** what they
+/// already own, and report what landed. Not idempotent: a second call adds a second copy.
+///
+/// Errors: `404` ("preconstructed deck not found") for an unknown slug; `422` when none of
+/// its cards is still in the catalog. Side effects are the deck seam's
+/// ([`add_rows_to_collection`]): one `merge_holdings` transaction, and the user's collection
+/// analytics for the game orphaned (`bump_holdings`) whether or not the merge succeeds.
+///
+/// The core behind [`add_precon_to_collection`]. The caller has already validated `game`.
+pub(crate) async fn add_precon_cards_to_collection(
+    state: &AppState,
+    user_id: i32,
+    game: &str,
+    slug: &str,
+) -> Result<CollectionAddSummary, AppError> {
+    let precon = load_precon(state, game, slug).await?;
 
     // Every board, LEFT-joined to the catalog card whose external id the engine resolves —
     // only that column, the internal id (so a gone card is counted once) and the row's own
@@ -84,15 +105,13 @@ pub async fn add_precon_to_collection(
         },
     ));
 
-    Ok(Json(
-        add_rows_to_collection(
-            &state,
-            user.id,
-            &game,
-            rows,
-            skipped,
-            "this preconstructed deck has no cards in the catalog to add to your collection",
-        )
-        .await?,
-    ))
+    add_rows_to_collection(
+        state,
+        user_id,
+        game,
+        rows,
+        skipped,
+        "this preconstructed deck has no cards in the catalog to add to your collection",
+    )
+    .await
 }

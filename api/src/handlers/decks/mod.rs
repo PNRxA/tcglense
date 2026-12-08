@@ -151,6 +151,21 @@ pub(crate) use cards::{DeckCardDelta, adjust_deck_cards, move_deck_card_between}
 pub(crate) use read::user_decks;
 pub(crate) use sections::create_section_in;
 pub(crate) use write::{create_deck_for, delete_deck_row, update_deck_meta};
+// More of the same: the folder, section, printing-swap, add-to-collection and analysis
+// cores the next MCP deck tools call.
+#[allow(unused_imports)] // consumed by the MCP tools (issue #751)
+pub(crate) use {
+    analysis::{
+        owned_deck_bracket, owned_deck_combos, owned_deck_goldfish, owned_deck_mana,
+        owned_deck_pricing, owned_deck_roles, owned_deck_stats, owned_deck_suggestions_body,
+        owned_deck_tokens,
+    },
+    cards::change_deck_card_printing_in,
+    folders::{create_folder_for, delete_folder_for, list_folders_for, rename_folder_for},
+    sections::{delete_section_in, reorder_sections_in, update_section_in},
+    to_collection::add_deck_cards_to_collection,
+    write::set_deck_folder,
+};
 
 // ---------- Limits + defaults ----------
 
@@ -864,7 +879,9 @@ pub(crate) async fn deck_values_by_deck(
     if deck_ids.is_empty() {
         return Ok(std::collections::HashMap::new());
     }
-    let rows: Vec<(i32, i32, i32, Option<String>, Option<String>)> = DeckCard::find()
+    // `(deck_id, quantity, foil_quantity, price_usd, price_usd_foil)`.
+    type ValueRow = (i32, i32, i32, Option<String>, Option<String>);
+    let rows: Vec<ValueRow> = DeckCard::find()
         .select_only()
         .column(deck_card::Column::DeckId)
         .column(deck_card::Column::Quantity)

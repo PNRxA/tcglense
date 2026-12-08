@@ -4,7 +4,8 @@
 //! `cards.id` on write.
 //!
 //! Also the in-process deck-card cores the MCP deck tools share: the move's transactional
-//! body ([`move_deck_card_between`]) and the batched, signed-delta [`adjust_deck_cards`].
+//! body ([`move_deck_card_between`]), the printing swap's ([`change_deck_card_printing_in`])
+//! and the batched, signed-delta [`adjust_deck_cards`].
 
 use axum::{Json, extract::State};
 use chrono::Utc;
@@ -14,7 +15,7 @@ use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set, Tran
 use crate::auth::extractor::WritableUser;
 use crate::entities::collection_item::MAX_CARD_QUANTITY;
 use crate::entities::prelude::DeckCard;
-use crate::entities::{deck, deck_card};
+use crate::entities::{card, deck, deck_card};
 use crate::error::AppError;
 use crate::extract::{JsonBody, Path};
 use crate::handlers::shared::{CollectionQuantities, load_card, require_game, validate_quantity};
@@ -155,7 +156,33 @@ pub async fn change_deck_card_printing(
     let section = load_section(&state, deck.id, payload.section_id).await?;
     let current_card = load_card(&state, &game, &id).await?;
     let replacement = load_card(&state, &game, &payload.new_card_id).await?;
+    let result =
+        change_deck_card_printing_in(&state, &deck, section.id, &current_card, &replacement)
+            .await?;
+    Ok(Json(result))
+}
 
+/// Replace the printing `deck`'s row of `current_card` in section `section_id` holds with
+/// `replacement`, keeping its counts, and return the resulting counts on the replacement.
+///
+/// `422` unless `replacement` shares `current_card`'s gameplay identity (the same
+/// `oracle_id`; when neither has one, the same name). `404` ("card not in that section") when
+/// the section holds no row of `current_card`. When the section already holds a row of
+/// `replacement`, the two **merge** (both counts summed, each capped at
+/// [`MAX_CARD_QUANTITY`]) and the source row is deleted; otherwise the source row is
+/// repointed in place. Swapping a printing for itself is a no-op that reports the current
+/// counts. [`touch_deck`] is the transaction's first statement, as on every deck-card write.
+///
+/// The core behind [`change_deck_card_printing`]. The caller has already proved the deck is
+/// theirs ([`load_deck`]), that the section is this deck's ([`load_section`]) and resolved
+/// both cards in the deck's game — this checks the identity and writes.
+pub(crate) async fn change_deck_card_printing_in(
+    state: &AppState,
+    deck: &deck::Model,
+    section_id: i32,
+    current_card: &card::Model,
+    replacement: &card::Model,
+) -> Result<CollectionQuantities, AppError> {
     let same_identity = match (&current_card.oracle_id, &replacement.oracle_id) {
         (Some(current), Some(next)) => current == next,
         (None, None) => current_card.name == replacement.name,
@@ -173,23 +200,23 @@ pub async fn change_deck_card_printing(
     let source = DeckCard::find()
         .filter(deck_card::Column::DeckId.eq(deck.id))
         .filter(deck_card::Column::CardId.eq(current_card.id))
-        .filter(deck_card::Column::SectionId.eq(section.id))
+        .filter(deck_card::Column::SectionId.eq(section_id))
         .one(&txn)
         .await?
         .ok_or_else(|| AppError::NotFound("card not in that section".to_string()))?;
 
     if current_card.id == replacement.id {
         txn.commit().await?;
-        return Ok(Json(CollectionQuantities {
+        return Ok(CollectionQuantities {
             quantity: source.quantity,
             foil_quantity: source.foil_quantity,
-        }));
+        });
     }
 
     let existing = DeckCard::find()
         .filter(deck_card::Column::DeckId.eq(deck.id))
         .filter(deck_card::Column::CardId.eq(replacement.id))
-        .filter(deck_card::Column::SectionId.eq(section.id))
+        .filter(deck_card::Column::SectionId.eq(section_id))
         .one(&txn)
         .await?;
     let result = if let Some(target) = existing {
@@ -219,7 +246,7 @@ pub async fn change_deck_card_printing(
     };
     txn.commit().await?;
 
-    Ok(Json(result))
+    Ok(result)
 }
 
 /// Move deck card
