@@ -40,6 +40,7 @@ mod life_counter;
 mod login;
 mod mcp;
 mod mcp_catalog;
+mod mcp_deck_analysis;
 mod mcp_deck_cards;
 mod mcp_deck_folders;
 mod mcp_deck_printings;

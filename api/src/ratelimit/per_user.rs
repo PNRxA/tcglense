@@ -203,7 +203,6 @@ pub(crate) enum StricterClass {
 }
 
 impl StricterClass {
-    #[allow(dead_code)] // consumed by the MCP tools (issue #751)
     fn route(self) -> UserRoute {
         match self {
             Self::Analytics => UserRoute::Analytics,
@@ -231,7 +230,6 @@ async fn charge(state: &AppState, route: UserRoute, user_id: i32) -> Result<(), 
 /// Fails open like the middleware: a Redis error falls back to the in-memory limiter, and
 /// a disabled limiter (`RATE_LIMIT_ENABLED=false`) always allows.
 // Consumed by the MCP analysis and add-to-collection tools (issue #751).
-#[allow(dead_code)]
 pub(crate) async fn charge_user_class(
     state: &AppState,
     class: StricterClass,

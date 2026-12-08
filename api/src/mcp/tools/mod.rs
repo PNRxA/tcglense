@@ -10,6 +10,7 @@
 
 pub mod adjust;
 pub mod art_tags;
+pub mod deck_analysis;
 pub mod deck_cards;
 pub mod deck_folders;
 pub mod deck_move;

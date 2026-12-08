@@ -476,6 +476,7 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
             "list_product_holdings",
             "add_products",
             "remove_products",
+            "get_deck_analysis",
         ]
     );
     for tool in tools {
@@ -567,6 +568,25 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
     let precons = by_name("search_precons");
     assert_eq!(precons["properties"]["limit"]["maximum"], 25);
     assert!(precons["properties"]["type"].is_object(), "{precons:?}");
+    let analysis = by_name("get_deck_analysis");
+    assert_eq!(analysis["required"], json!(["deck_id", "kind"]));
+    let kinds = analysis["properties"]["kind"].to_string();
+    for kind in [
+        "stats",
+        "mana",
+        "roles",
+        "bracket",
+        "tokens",
+        "combos",
+        "pricing",
+        "suggestions",
+        "goldfish",
+    ] {
+        assert!(kinds.contains(kind), "{kinds}");
+    }
+    assert_eq!(analysis["properties"]["cards_seen"]["maximum"], 30);
+    assert_eq!(analysis["properties"]["mulligans"]["maximum"], 6);
+    assert_eq!(analysis["properties"]["card"]["maxLength"], 200);
 }
 
 // ---------- protocol: the modern (2026-07-28, stateless) era ----------

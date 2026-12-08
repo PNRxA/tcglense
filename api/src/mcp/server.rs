@@ -20,6 +20,7 @@ use crate::state::AppState;
 
 use super::auth::{CredentialKind, McpPrincipal};
 use super::dto::Links;
+use super::tools::deck_analysis;
 use super::tools::deck_folders;
 use super::tools::{
     ToolContext, ToolFailure,
@@ -123,6 +124,7 @@ pub fn tool_list() -> Vec<Tool> {
         product_holdings::list_tool(),
         product_adjust::add_tool(),
         product_adjust::remove_tool(),
+        deck_analysis::tool(),
     ]
 }
 
@@ -269,6 +271,7 @@ impl TcgLenseMcp {
             product_adjust::REMOVE_NAME => {
                 finish(product_adjust::run(&ctx, parse(arguments)?, Direction::Remove).await)
             }
+            deck_analysis::NAME => finish(deck_analysis::run(&ctx, parse(arguments)?).await),
             _ => Err(ErrorData::invalid_params(
                 format!("unknown tool: {name}"),
                 None,
@@ -361,6 +364,7 @@ mod tests {
                 "list_product_holdings",
                 "add_products",
                 "remove_products",
+                "get_deck_analysis",
             ]
         );
         for tool in tool_list() {

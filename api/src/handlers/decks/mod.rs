@@ -166,6 +166,17 @@ pub(crate) use {
     to_collection::add_deck_cards_to_collection,
     write::set_deck_folder,
 };
+// The analysis responses' parts, named by the MCP `get_deck_analysis` tool's compact
+// projections (`crate::mcp::tools::deck_analysis`); the compact per-card entries ride as is.
+pub(crate) use analysis::{
+    bracket::{DeckBracketCard, DeckBracketCategory, DeckBracketSignal},
+    combos::{DeckCombo, DeckComboMissing, DeckComboPiece},
+    mana::{DeckManaColor, DeckManaDemandCard, DeckManaSource, DeckManaStatus},
+    pricing::DeckPricingLine,
+    roles::{DeckRole, DeckRoleCard, DeckRoleGroup},
+    stats::{DeckComposition, DeckStatItem},
+    tokens::{DeckToken, DeckTokenSource},
+};
 
 // ---------- Limits + defaults ----------
 
