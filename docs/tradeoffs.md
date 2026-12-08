@@ -300,6 +300,23 @@ and write.
     ("the Sol Ring with a hand in the art") switches the fold off: the name already narrows
     to a card or two, and every printing carrying the art comes back, newest release first
     (undated last, then name and id), under the same cap and `has_more`.
+  - **Narrowing: a typed `set` resolved by name, plus the listing grammar as `filter`.** A
+    user says "the Avatar fish card", not "`tla`", so `set` takes a code *or* set-name words
+    and resolves them through the universal search's own whole-term rule
+    (`sets_named_by_term`: a whole code pins one set, else every set whose name has all the
+    words) into a bound `set_code IN (…)`; the resolved sets are echoed so the assistant can
+    say what was searched, and a set nothing matches is an error rather than an empty list.
+    Everything else (type, colour, rarity, year, artist, rules text) goes through `filter`,
+    the listing's own `q` grammar and compiler, rather than a typed parameter each: the
+    grammar is already documented, tested on both backends and known to assistants from
+    Scryfall, and a dozen typed params would each be a second spelling of a leaf. Exposing
+    *only* `q` was the other extreme — but set names are the one criterion users say in
+    words the grammar matches poorly (`set:` takes codes), and the fold/sort must stay the
+    tool's, so directives (`order:`/`direction:`/`unique:`) are refused, and only the `name`
+    parameter (never bare words in `filter`) selects the unfolded mode. All narrowings apply
+    before the fold, so the example printing of an artwork is always one that satisfies
+    them (SQLite groups the filtered rows; Postgres's `MIN(id)` subquery clones the filtered
+    query).
   - **The tag condition is the `art:` leaf's own probe** (`scryfall::search::art_tag_exists`),
     not a re-parsed `q` string or a second copy of the SQL, so the tool and the search box
     can never disagree about what a tag matches or which index serves it.

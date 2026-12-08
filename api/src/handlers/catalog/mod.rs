@@ -53,7 +53,9 @@ mod status;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use art_tags::{ArtTagEntry, art_tags_by_slug, cards_by_art_tags, search_art_tags};
+pub(crate) use art_tags::{
+    ArtCardsQuery, ArtTagEntry, art_tags_by_slug, cards_by_art_tags, search_art_tags,
+};
 pub use art_tags::{card_art_tags, list_art_tags};
 pub use boosters::{open_product, product_ev};
 #[cfg(test)]
@@ -535,6 +537,31 @@ fn parse_search(
             SearchShape::default(),
         )),
     }
+}
+
+/// Compile `filter` — text in the listing's own `q` grammar — into a row condition through
+/// the **same** compiler [`apply_search`] runs ([`parse_search`]: the Scryfall-style compiler
+/// for MTG, a plain name substring for other games), for a caller that owns its own shape.
+/// A malformed filter is the same `AppError::Validation` the listing answers as `422`. The
+/// result-shaping directives (`order:` / `direction:` / `unique:`) are **refused**, not
+/// ignored: the caller's fold and sort are fixed, and silently dropping a directive would
+/// answer a different question than the one asked. Shared with the MCP `find_cards_by_art`
+/// tool, whose `filter` input this compiles.
+pub(crate) fn compile_card_filter(
+    game: &str,
+    filter: &str,
+    dialect: Dialect,
+) -> Result<Condition, AppError> {
+    let game = crate::handlers::shared::require_game(game)?;
+    let (condition, shape) = parse_search(game, filter, dialect)?;
+    if shape.order.is_some() || shape.direction.is_some() || shape.unique.is_some() {
+        return Err(AppError::Validation(
+            "filter may not contain order:, direction: or unique: — this result's order and \
+             grouping are fixed"
+                .to_string(),
+        ));
+    }
+    Ok(condition)
 }
 
 /// Apply a `unique:` de-duplication mode by collapsing to one row per de-dup key

@@ -823,6 +823,104 @@ async fn find_cards_by_art_ands_the_tags_one_row_per_artwork() {
 }
 
 #[tokio::test]
+async fn find_cards_by_art_narrows_by_set_and_filter() {
+    let app = mcp_app().await;
+    let (_, key) = user_with_key(&app, "mcp-art-narrow@example.com", "read").await;
+    let find = |arguments: Value| {
+        let app = &app;
+        let key = &key;
+        async move { call(app, key, "find_cards_by_art", arguments).await }
+    };
+    let ids = |out: &Value| -> Vec<String> {
+        out["cards"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    // A set code pins that set; the fold runs over the narrowed rows, so the shared relic
+    // painting's example printing is the one in the set asked for (either way round).
+    let out = structured(&find(json!({ "tags": ["relic"], "set": "DMU" })).await);
+    assert_eq!(ids(&out), [RELIC_DMU]);
+    assert_eq!(
+        out["sets"],
+        json!([{ "code": "dmu", "name": "Dummy Universe" }])
+    );
+    let out = structured(&find(json!({ "tags": ["relic"], "set": "dmb" })).await);
+    assert_eq!(ids(&out), [RELIC_DMB]);
+    // Without `set`, no `sets` key.
+    let out = structured(&find(json!({ "tags": ["relic"] })).await);
+    assert!(out.get("sets").is_none(), "{out:?}");
+
+    // Words from a set's name: every set whose name has all of them (the base set and its
+    // token set), echoed so the assistant can say which were searched.
+    let out = structured(&find(json!({ "tags": ["relic"], "set": "base set" })).await);
+    assert_eq!(ids(&out), [RELIC_DMB]);
+    let codes: Vec<&str> = out["sets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["code"].as_str().unwrap())
+        .collect();
+    assert!(codes.contains(&"dmb") && codes.len() >= 2, "{codes:?}");
+    let out = structured(&find(json!({ "tags": ["relic"], "set": "universe" })).await);
+    assert_eq!(ids(&out), [RELIC_DMU]);
+    // A set the tags were never printed in is an honest empty answer, sets echoed.
+    let out = structured(&find(json!({ "tags": ["squirrel"], "set": "universe" })).await);
+    assert_eq!(out["cards"], json!([]));
+    assert_eq!(out["sets"][0]["code"], "dmu");
+
+    // A set nothing matches is an error, never an empty "no such art".
+    let message = tool_error(&find(json!({ "tags": ["relic"], "set": "avatar" })).await);
+    assert!(message.contains("no set matches \"avatar\""), "{message}");
+
+    // The filter is the listing's grammar, ANDed with the tags. Tag the relic painting
+    // `animal` too, so `animal` has two artworks to filter between.
+    card_art_tag::Entity::insert(card_art_tag::ActiveModel {
+        id: sea_orm::NotSet,
+        game: sea_orm::Set("mtg".to_string()),
+        tag_slug: sea_orm::Set("animal".to_string()),
+        illustration_id: sea_orm::Set(RELIC_ART.to_string()),
+    })
+    .exec(&app.state.db)
+    .await
+    .unwrap();
+    let out = structured(&find(json!({ "tags": ["animal"], "filter": "t:artifact" })).await);
+    assert_eq!(out["cards"].as_array().unwrap().len(), 1);
+    assert_eq!(out["cards"][0]["name"], "Dummy Reprinted Relic");
+    let out = structured(&find(json!({ "tags": ["animal"], "filter": "-t:artifact" })).await);
+    assert_eq!(ids(&out), [WHITE_SENTINEL]);
+    let out =
+        structured(&find(json!({ "tags": ["animal"], "filter": "t:artifact set:dmb" })).await);
+    assert_eq!(ids(&out), [RELIC_DMB]);
+
+    // set + filter + name together: the unfolded name mode, narrowed by both.
+    let out = structured(
+        &find(json!({
+            "tags": ["object"], "name": "relic", "set": "universe", "filter": "r:rare"
+        }))
+        .await,
+    );
+    assert_eq!(ids(&out), [RELIC_DMU]);
+    let out = structured(
+        &find(json!({ "tags": ["object"], "name": "relic", "filter": "r:common" })).await,
+    );
+    assert_eq!(out["cards"], json!([]));
+
+    // A malformed filter is the compiler's own message; a directive is refused.
+    let message = tool_error(&find(json!({ "tags": ["relic"], "filter": "otag:ramp" })).await);
+    assert!(
+        !message.is_empty() && !message.contains("internal"),
+        "{message}"
+    );
+    let message =
+        tool_error(&find(json!({ "tags": ["relic"], "filter": "t:artifact order:name" })).await);
+    assert!(message.contains("order:"), "{message}");
+}
+
+#[tokio::test]
 async fn find_cards_by_art_names_unknown_tags_instead_of_answering_nothing() {
     let app = mcp_app().await;
     let (_, key) = user_with_key(&app, "mcp-art-unknown@example.com", "read").await;
@@ -1087,6 +1185,22 @@ async fn input_caps_are_enforced_and_nothing_is_written() {
     )
     .await;
     assert!(tool_error(&result).contains("200 characters"));
+    let result = call(
+        &app,
+        &key,
+        "find_cards_by_art",
+        json!({ "tags": ["relic"], "set": "s".repeat(101) }),
+    )
+    .await;
+    assert!(tool_error(&result).contains("set must be at most 100"));
+    let result = call(
+        &app,
+        &key,
+        "find_cards_by_art",
+        json!({ "tags": ["relic"], "filter": "f".repeat(201) }),
+    )
+    .await;
+    assert!(tool_error(&result).contains("filter must be at most 200"));
     assert_eq!(
         CollectionItem::find().count(&app.state.db).await.unwrap(),
         0,

@@ -256,7 +256,11 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `GET /art-tags?q=` lookup core (`handlers::catalog::search_art_tags`), `find_cards_by_art` =
   `handlers::catalog::cards_by_art_tags` — `catalog_cards`, one `art:` probe per tag through
   the leaf's own seam (`scryfall::search::art_tag_exists`, tags spelled by its
-  `normalize_slug`), then without a `name` the `unique:art` fold + the EDHREC sort (one
+  `normalize_slug`), an optional `set` resolved by the universal search's whole-term set rule
+  (`handlers::shared::sets_named_by_term`, the same rule as `term_names_a_set`) into a bound
+  `set_code IN (…)`, an optional `filter` compiled by the listing's own compiler
+  (`handlers::catalog::compile_card_filter`, directives refused) — every narrowing applied
+  before the fold — then without a `name` the `unique:art` fold + the EDHREC sort (one
   example printing per artwork), with a `name` the every-word indexed name rule and **no**
   fold + newest-release sort (every matching printing), one row of over-fetch (never a
   `COUNT(*)`) — with every slug first checked against
@@ -274,7 +278,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
 - **Caps.** `search_cards` 1–20 queries of 1–200 characters, `limit` 1–10;
   `list_printings` at most 60 printings (`truncated`); `search_art_tags` 1–20 queries of
   1–100 characters, `limit` 1–25 (descriptions cut to 200 characters); `find_cards_by_art`
-  1–8 tags of 1–100 characters, `name` ≤ 200 characters, `limit` 1–25; `get_holdings` 1–100 ids;
+  1–8 tags of 1–100 characters, `name` ≤ 200 characters, `set` ≤ 100 characters resolving to
+  1–256 sets (`MAX_SET_CODES_PER_WORD`; more is refused, never truncated), `filter` ≤ 200
+  characters, `limit` 1–25; `get_holdings` 1–100 ids;
   `add_cards`/`remove_cards` 1–50 items, quantity 1–100 per item; a 256 KiB request body.
 - **Stateless JSON only.** `with_legacy_session_mode(false)` + `with_json_response(true)`:
   no `Mcp-Session-Id`, one `application/json` body per request (the production origin sits
