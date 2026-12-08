@@ -245,7 +245,7 @@ impl ProductSort {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct ProductListParams {
     pub page: Option<u64>,
     pub page_size: Option<u64>,
@@ -296,7 +296,7 @@ pub struct ProductPriceParams {
     pub range: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct ProductCardsParams {
     pub page: Option<u64>,
     pub page_size: Option<u64>,
@@ -346,7 +346,7 @@ impl ProductCardsParams {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct ProductCardSectionsParams {
     /// Optional card search (see [`ProductCardsParams::q`]) that filters the manifest to the
     /// sections — and per-section counts — whose cards match, so the section list, its
@@ -449,9 +449,23 @@ pub async fn list_products(
     Query(params): Query<ProductListParams>,
 ) -> Result<Json<Page<ProductResponse>>, AppError> {
     require_game(&game)?;
+    Ok(Json(product_page(&state, &game, &params).await?))
+}
+
+/// One page of a game's sealed products under `params` (name words / set / type filters,
+/// sort, page bounds). `422` for an unknown sort or direction.
+///
+/// The core behind [`list_products`], shared with the MCP `search_products` tool so an
+/// assistant is answered the same products, in the same order, as the sealed browse. The
+/// caller has already validated `game`.
+pub(crate) async fn product_page(
+    state: &AppState,
+    game: &str,
+    params: &ProductListParams,
+) -> Result<Page<ProductResponse>, AppError> {
     let (page, page_size) = params.page_and_size();
 
-    let mut query = Product::find().filter(product::Column::Game.eq(game.as_str()));
+    let mut query = Product::find().filter(product::Column::Game.eq(game));
     if let Some(term) = trim_query(params.q.as_deref()) {
         // Match every whitespace-separated word as its own order-independent name
         // substring, AND-ed together, so "final fantasy bundle" finds "Final Fantasy -
@@ -482,12 +496,12 @@ pub async fn list_products(
     let total = paginator.num_items().await?;
     let rows = paginator.fetch_page(page - 1).await?;
 
-    let names = set_name_map(&state, &game).await?;
+    let names = set_name_map(state, game).await?;
     let data: Vec<ProductResponse> = rows
         .into_iter()
         .map(|p| product_response(p, &names))
         .collect();
-    Ok(Json(build_page(data, page, page_size, total)))
+    Ok(build_page(data, page, page_size, total))
 }
 
 /// Get sealed product
@@ -825,17 +839,31 @@ pub async fn product_contents(
 ) -> Result<Json<DataBody<Vec<ProductComponent>>>, AppError> {
     require_game(&game)?;
     let product = load_product(&state, &game, &id).await?;
+    let data = product_components(&state, &game, &product).await?;
+    Ok(Json(DataBody { data }))
+}
 
+/// A sealed product's structural composition — "what's in the box" — in display order:
+/// each component dressed with its linked catalog product or card when it resolves. Empty
+/// when the product has no ingested composition.
+///
+/// The core behind [`product_contents`], shared with the MCP `get_product` tool. The
+/// caller has already validated `game` and loaded `product` ([`load_product`]).
+pub(crate) async fn product_components(
+    state: &AppState,
+    game: &str,
+    product: &product::Model,
+) -> Result<Vec<ProductComponent>, AppError> {
     // The product's components, already ordered by `position` (hits the
     // (game, product_id, position) unique index).
     let rows = SealedComponent::find()
-        .filter(sealed_component::Column::Game.eq(game.as_str()))
+        .filter(sealed_component::Column::Game.eq(game))
         .filter(sealed_component::Column::ProductId.eq(product.id))
         .order_by_asc(sealed_component::Column::Position)
         .all(&state.db)
         .await?;
     if rows.is_empty() {
-        return Ok(Json(DataBody { data: Vec::new() }));
+        return Ok(Vec::new());
     }
 
     // Load the linked sub-products + promo cards in one query each (a composition has a
@@ -843,12 +871,12 @@ pub async fn product_contents(
     let child_product_ids: Vec<i32> = rows.iter().filter_map(|r| r.child_product_id).collect();
     let child_card_ids: Vec<i32> = rows.iter().filter_map(|r| r.child_card_id).collect();
 
-    let names = set_name_map(&state, &game).await?;
+    let names = set_name_map(state, game).await?;
     let child_products: HashMap<i32, product::Model> = if child_product_ids.is_empty() {
         HashMap::new()
     } else {
         Product::find()
-            .filter(product::Column::Game.eq(game.as_str()))
+            .filter(product::Column::Game.eq(game))
             .filter(product::Column::Id.is_in(child_product_ids))
             .all(&state.db)
             .await?
@@ -860,7 +888,7 @@ pub async fn product_contents(
         HashMap::new()
     } else {
         Card::find()
-            .filter(card::Column::Game.eq(game.as_str()))
+            .filter(card::Column::Game.eq(game))
             .filter(card::Column::Id.is_in(child_card_ids))
             .all(&state.db)
             .await?
@@ -898,7 +926,7 @@ pub async fn product_contents(
         })
         .collect();
 
-    Ok(Json(DataBody { data }))
+    Ok(data)
 }
 
 /// Get products containing this product
@@ -1028,8 +1056,28 @@ pub async fn product_cards(
     Path((game, id)): Path<(String, String)>,
     Query(params): Query<ProductCardsParams>,
 ) -> Result<Json<Page<ProductCardEntry>>, AppError> {
-    let game_meta = require_game(&game)?;
+    require_game(&game)?;
     let product = load_product(&state, &game, &id).await?;
+    Ok(Json(
+        product_cards_page(&state, &game, &product, &params).await?,
+    ))
+}
+
+/// One page of a sealed product's cards under `params` (section / component / `q` / sort,
+/// page bounds) — see [`product_cards`] for the ordering and the section rules. `422` for an
+/// unknown section, sort or direction, or a malformed `q`.
+///
+/// The core behind [`product_cards`], shared with the MCP `get_product` tool, so the
+/// assistant pages the very same memoised card index the product page does. The caller has
+/// already loaded `product` ([`load_product`]); `game` is re-resolved here for the search
+/// compiler's game metadata (an unknown one is the usual `404`).
+pub(crate) async fn product_cards_page(
+    state: &AppState,
+    game: &str,
+    product: &product::Model,
+    params: &ProductCardsParams,
+) -> Result<Page<ProductCardEntry>, AppError> {
+    let game_meta = require_game(game)?;
     let (page, page_size) = resolve_page(
         params.page,
         params.page_size,
@@ -1047,7 +1095,7 @@ pub async fn product_cards(
     // The product's cards, deduped + fully ordered, plus the membership/exclusivity lookups.
     // Memoized and single-flighted: the sections endpoint below builds the very same index
     // from the very same rows, and the SPA asks for both at once.
-    let index = cached_product_card_index(&state, &game, &product).await?;
+    let index = cached_product_card_index(state, game, product).await?;
 
     // The base ordering a `sort` imposes: every one of this product's cards in the chosen
     // card-list order. The section/component split below is unchanged; a sort only
@@ -1055,7 +1103,7 @@ pub async fn product_cards(
     let sorted: Option<Vec<i32>> = match sort {
         None => None,
         Some((field, dir)) => {
-            Some(sorted_product_card_ids(&state, &game, &product, field, dir).await?)
+            Some(sorted_product_card_ids(state, game, product, field, dir).await?)
         }
     };
 
@@ -1123,7 +1171,7 @@ pub async fn product_cards(
     // Narrow to the cards matching the optional `q` search (issue #222), still in order;
     // a malformed query 422s here before the page is loaded.
     let selected =
-        filter_ordered_by_search(&state, game_meta, params.q.as_deref(), &selected).await?;
+        filter_ordered_by_search(state, game_meta, params.q.as_deref(), &selected).await?;
 
     let total = selected.len() as u64;
     let start = (page - 1).saturating_mul(page_size) as usize;
@@ -1135,7 +1183,7 @@ pub async fn product_cards(
 
     // Only the page's cards are loaded in full + mapped to the (heavier) card DTO.
     let mut models: HashMap<i32, card::Model> = Card::find()
-        .filter(card::Column::Game.eq(game.as_str()))
+        .filter(card::Column::Game.eq(game))
         .filter(card::Column::Id.is_in(page_ids.iter().copied()))
         .all(&state.db)
         .await?
@@ -1160,7 +1208,7 @@ pub async fn product_cards(
         })
         .collect();
 
-    Ok(Json(build_page(data, page, page_size, total)))
+    Ok(build_page(data, page, page_size, total))
 }
 
 /// List product card sections
@@ -1199,16 +1247,34 @@ pub async fn product_card_sections(
     Path((game, id)): Path<(String, String)>,
     Query(params): Query<ProductCardSectionsParams>,
 ) -> Result<Json<DataBody<Vec<ProductCardSection>>>, AppError> {
-    let game_meta = require_game(&game)?;
+    require_game(&game)?;
     let product = load_product(&state, &game, &id).await?;
+    let data = product_card_section_list(&state, &game, &product, &params).await?;
+    Ok(Json(DataBody { data }))
+}
+
+/// The non-empty display sections of a sealed product's cards, each with its count of
+/// **distinct** cards, in display order, narrowed by an optional `q` — see
+/// [`product_card_sections`] for the order and the `inherited` rule. `422` for a malformed
+/// `q`.
+///
+/// The core behind [`product_card_sections`], shared with the MCP `get_product` tool. The
+/// caller has already loaded `product` ([`load_product`]); `game` is re-resolved here for
+/// the search compiler's game metadata.
+pub(crate) async fn product_card_section_list(
+    state: &AppState,
+    game: &str,
+    product: &product::Model,
+    params: &ProductCardSectionsParams,
+) -> Result<Vec<ProductCardSection>, AppError> {
+    let game_meta = require_game(game)?;
     // Shared with the paged `/cards` read above — same rows, same fold, and the SPA asks
     // for both at once, so this is normally the *follower* on that request's computation.
-    let index = cached_product_card_index(&state, &game, &product).await?;
+    let index = cached_product_card_index(state, game, product).await?;
     // Restrict the counted ids to those matching the optional `q` search (issue #222) — so
     // a section with no matches drops out of the manifest. One compile + one membership
     // pass over the flat id list covers every view (a component card always has a flat row).
-    let matched =
-        search_matched_ids(&state, game_meta, params.q.as_deref(), &index.ordered).await?;
+    let matched = search_matched_ids(state, game_meta, params.q.as_deref(), &index.ordered).await?;
     let keep = |cid: i32| matched.as_ref().is_none_or(|set| set.contains(&cid));
 
     // `inherited` is a **provenance** property of a section, so it's decided over the
@@ -1293,7 +1359,7 @@ pub async fn product_card_sections(
     sections.extend(component_sections);
     sections.extend(rest);
 
-    Ok(Json(DataBody { data: sections }))
+    Ok(sections)
 }
 
 // ---------- Helpers ----------

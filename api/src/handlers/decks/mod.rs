@@ -143,9 +143,15 @@ pub(crate) use read::deck_detail;
 // lists, creates, edits or deletes goes through the exact validation, caps and side effects
 // the deck page's own requests do. `adjust_deck_cards` is the one with no REST twin yet —
 // quantities over MCP are always signed deltas.
+//
+// `allow(unused_imports)` only until the MCP deck tools import them — drop it then.
+#[allow(unused_imports)]
 pub(crate) use cards::{DeckCardDelta, adjust_deck_cards, move_deck_card_between};
+#[allow(unused_imports)]
 pub(crate) use read::user_decks;
+#[allow(unused_imports)]
 pub(crate) use sections::create_section_in;
+#[allow(unused_imports)]
 pub(crate) use write::{create_deck_for, delete_deck_row, update_deck_meta};
 
 // ---------- Limits + defaults ----------

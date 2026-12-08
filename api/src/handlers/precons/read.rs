@@ -66,6 +66,21 @@ pub async fn list_precons(
     Query(params): Query<PreconListParams>,
 ) -> Result<Json<Page<PreconDeckResponse>>, AppError> {
     require_game(&game)?;
+    Ok(Json(precon_page(&state, &game, &params).await?))
+}
+
+/// One page of a game's precons under `params` (filters, sort, page bounds), each dressed
+/// as a browse tile.
+///
+/// The core behind [`list_precons`], shared with the MCP `search_precons` tool; it reads
+/// the one [`filtered_query`] every precon listing shares, so the assistant can't be
+/// answered a different set of decks than the browse page shows. The caller has already
+/// validated `game`.
+pub(crate) async fn precon_page(
+    state: &AppState,
+    game: &str,
+    params: &PreconListParams,
+) -> Result<Page<PreconDeckResponse>, AppError> {
     let (page, page_size) = resolve_page(
         params.page,
         params.page_size,
@@ -73,15 +88,61 @@ pub async fn list_precons(
         MAX_PAGE_SIZE,
     );
 
-    let scope = set_scope(&state, &game, &params).await?;
-    let query = sorted_query(filtered_query(&game, &params, scope.as_deref())?, &params);
+    let scope = set_scope(state, game, params).await?;
+    let query = sorted_query(filtered_query(game, params, scope.as_deref())?, params);
     let paginator = query.paginate(&state.db, page_size);
     let total = paginator.num_items().await?;
     let rows = paginator.fetch_page(page - 1).await?;
 
-    let names = set_name_map(&state, &game).await?;
-    let faces = face_cards(&state, &rows).await?;
-    let data: Vec<PreconDeckResponse> = rows
+    let names = set_name_map(state, game).await?;
+    Ok(build_page(
+        dress_tiles(state, &rows, &names).await?,
+        page,
+        page_size,
+        total,
+    ))
+}
+
+/// The precons that ship in the sealed product with internal id `product_row_id`
+/// (`precon_decks.product_id`), dressed as browse tiles, by name then slug.
+///
+/// The reverse of the detail's `product` link, for the MCP `get_product` tool: a deck
+/// product's exact decklist lives on its precon (with counts), never on the product's
+/// card sections (which carry none). `precon_decks` has no `product_id` index — the filter
+/// rides the `game` prefix of the game-scoped indexes over a table bounded at a few
+/// thousand rows, the same scale the grouped listing reads whole. The caller has already
+/// validated `game`.
+// `allow(dead_code)` only until the MCP product tool calls it — drop it then.
+#[allow(dead_code)]
+pub(crate) async fn precons_shipped_in(
+    state: &AppState,
+    game: &str,
+    product_row_id: i32,
+) -> Result<Vec<PreconDeckResponse>, AppError> {
+    let rows = PreconDeck::find()
+        .filter(precon_deck::Column::Game.eq(game))
+        .filter(precon_deck::Column::ProductId.eq(product_row_id))
+        .order_by_asc(precon_deck::Column::Name)
+        .order_by_asc(precon_deck::Column::Slug)
+        .all(&state.db)
+        .await?;
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let names = set_name_map(state, game).await?;
+    dress_tiles(state, &rows, &names).await
+}
+
+/// Dress precon rows as browse tiles — set name + face card, the face cards resolved in one
+/// query for the whole slice — the shaping the flat list, the universal search's precon leg
+/// and [`precons_shipped_in`] share.
+async fn dress_tiles(
+    state: &AppState,
+    rows: &[precon_deck::Model],
+    names: &HashMap<String, String>,
+) -> Result<Vec<PreconDeckResponse>, AppError> {
+    let faces = face_cards(state, rows).await?;
+    Ok(rows
         .iter()
         .map(|row| {
             precon_response(
@@ -90,8 +151,7 @@ pub async fn list_precons(
                 row.face_card_id.and_then(|id| faces.get(&id).cloned()),
             )
         })
-        .collect();
-    Ok(Json(build_page(data, page, page_size, total)))
+        .collect())
 }
 
 /// The universal search's precon leg (`GET /api/games/{game}/search`, see
@@ -123,17 +183,7 @@ pub(crate) async fn search_precons(
         .limit(limit as u64 + 1)
         .all(&state.db)
         .await?;
-    let faces = face_cards(state, &rows).await?;
-    let data: Vec<PreconDeckResponse> = rows
-        .iter()
-        .map(|row| {
-            precon_response(
-                row,
-                set_names.get(&row.set_code).cloned(),
-                row.face_card_id.and_then(|id| faces.get(&id).cloned()),
-            )
-        })
-        .collect();
+    let data = dress_tiles(state, &rows, set_names).await?;
     Ok(SearchGroup::from_overfetch(data, limit))
 }
 
@@ -253,7 +303,21 @@ pub async fn get_precon(
     Path((game, slug)): Path<(String, String)>,
 ) -> Result<Json<PreconDeckDetail>, AppError> {
     require_game(&game)?;
-    let precon = load_precon(&state, &game, &slug).await?;
+    Ok(Json(precon_detail(&state, &game, &slug).await?))
+}
+
+/// One precon in full — header, value summaries, every card in board order (command zone,
+/// deck, sideboard), the sealed product that ships it — or `404` for an unknown slug.
+///
+/// The core behind [`get_precon`], shared with the MCP `get_precon` tool so an assistant
+/// reads a decklist exactly as the precon page does. The caller has already validated
+/// `game`.
+pub(crate) async fn precon_detail(
+    state: &AppState,
+    game: &str,
+    slug: &str,
+) -> Result<PreconDeckDetail, AppError> {
+    let precon = load_precon(state, game, slug).await?;
 
     // Board order (command zone, deck, sideboard) is upstream's reading order, and
     // `position` preserves the order within each — which for a Secret Lair drop is the
@@ -310,15 +374,15 @@ pub async fn get_precon(
         Some(id) => Product::find_by_id(id).one(&state.db).await?,
         None => None,
     };
-    let names = set_name_map(&state, &game).await?;
+    let names = set_name_map(state, game).await?;
     let face_card = match precon.face_card_id {
-        Some(id) => face_cards(&state, std::slice::from_ref(&precon))
+        Some(id) => face_cards(state, std::slice::from_ref(&precon))
             .await?
             .remove(&id),
         None => None,
     };
 
-    Ok(Json(PreconDeckDetail {
+    Ok(PreconDeckDetail {
         // The same mapping the copy uses, so the page and the copy are judged alike.
         format: super::copy::precon_format(&precon.deck_type),
         deck: precon_response(&precon, names.get(&precon.set_code).cloned(), face_card),
@@ -326,7 +390,7 @@ pub async fn get_precon(
         sideboard_summary,
         cards,
         product: product.map(|p| product_response(p, &names)),
-    }))
+    })
 }
 
 /// The set codes a listing runs over: just the `set` filter, or — with `include_related` —

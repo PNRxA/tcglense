@@ -34,12 +34,12 @@ use crate::auth::extractor::WritableUser;
 use crate::auth::username::handle_of;
 use crate::entities::precon_deck_card::PreconBoard;
 use crate::entities::prelude::{Card, PreconDeckCard};
-use crate::entities::{card, precon_deck_card};
+use crate::entities::{card, deck, precon_deck_card};
 use crate::error::AppError;
 use crate::extract::Path;
 use crate::handlers::decks::{
-    DEFAULT_SECTIONS, DeckDetail, NewDeck, NewDeckCard, NewDeckSection, deck_detail,
-    insert_deck_with_cards,
+    DEFAULT_SECTIONS, DeckDetail, MAX_DECK_NAME, NewDeck, NewDeckCard, NewDeckSection, deck_detail,
+    insert_deck_with_cards, validate_name,
 };
 use crate::handlers::shared::require_game;
 use crate::state::AppState;
@@ -84,7 +84,34 @@ pub async fn copy_precon_deck(
     Path((game, slug)): Path<(String, String)>,
 ) -> Result<Json<DeckDetail>, AppError> {
     require_game(&game)?;
-    let precon = load_precon(&state, &game, &slug).await?;
+    let deck = copy_precon_into_decks(&state, user.id, &game, &slug, None).await?;
+    Ok(Json(deck_detail(&state, &deck, handle_of(&user)).await?))
+}
+
+/// Copy the precon `slug` of `game` into `user_id`'s decks, returning the new deck row: the
+/// board -> section plan ([`plan_sections`]) written through `insert_deck_with_cards` (its
+/// deck cap, its one transaction). `name` overrides the precon's own name when given —
+/// validated by the deck-name rule (`422` when blank or over [`MAX_DECK_NAME`]); `None` keeps
+/// the precon's. `404` for an unknown slug; `422` when none of its cards are in the catalog.
+///
+/// The core behind [`copy_precon_deck`] (which passes `None`), shared with the MCP
+/// `create_deck` tool's `from_precon`, so a deck an assistant starts from a precon lands in
+/// exactly the sections the REST copy files it into. The caller has already validated
+/// `game`.
+pub(crate) async fn copy_precon_into_decks(
+    state: &AppState,
+    user_id: i32,
+    game: &str,
+    slug: &str,
+    name: Option<String>,
+) -> Result<deck::Model, AppError> {
+    // A caller-chosen name is held to the deck-name rule before anything is read; the
+    // precon's own name is upstream data and passes through as the REST copy always has.
+    let name = name
+        .map(|name| validate_name(&name, "name", MAX_DECK_NAME))
+        .transpose()?;
+    let precon = load_precon(state, game, slug).await?;
+    let name = name.unwrap_or_else(|| precon.name.clone());
 
     // The decklist joined to its cards: the type line is what files each mainboard card.
     let rows: Vec<(precon_deck_card::Model, Option<card::Model>)> = PreconDeckCard::find()
@@ -117,11 +144,11 @@ pub async fn copy_precon_deck(
     }
 
     let deck = insert_deck_with_cards(
-        &state,
-        user.id,
+        state,
+        user_id,
         NewDeck {
             game: precon.game.clone(),
-            name: precon.name.clone(),
+            name,
             description: Some(copy_description(&precon)),
             format: precon_format(&precon.deck_type),
             // A catalog row has no folder of the caller's to inherit: the copy starts loose.
@@ -131,7 +158,7 @@ pub async fn copy_precon_deck(
     )
     .await?;
 
-    Ok(Json(deck_detail(&state, &deck, handle_of(&user)).await?))
+    Ok(deck)
 }
 
 /// Add a card to a section, merging into the copy already there when the section holds that

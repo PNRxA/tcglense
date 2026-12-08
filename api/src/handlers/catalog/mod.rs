@@ -66,6 +66,16 @@ pub use image::card_image;
 pub use keywords::list_keywords;
 pub use prices::card_prices;
 pub(crate) use products::search_products;
+// The sealed-product cores the MCP `search_products` / `get_product` tools share with the
+// REST handlers, plus the param structs and DTOs an in-process caller builds and reads.
+//
+// `allow(unused_imports)` only until the MCP tools import them — drop it then.
+#[allow(unused_imports)]
+pub(crate) use products::{
+    ProductCardEntry, ProductCardSection, ProductCardSectionsParams, ProductCardsParams,
+    ProductComponent, ProductListParams, product_card_section_list, product_cards_page,
+    product_components, product_page,
+};
 pub use products::{
     card_sealed, get_product, list_products, product_card_sections, product_cards,
     product_containers, product_contents, product_facets, product_image, product_prices,
