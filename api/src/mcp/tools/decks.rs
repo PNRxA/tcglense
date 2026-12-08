@@ -97,6 +97,9 @@ pub struct DeckSummary {
     pub updated_at: DateTimeUtc,
     /// An absolute link to the deck's page on the site.
     pub url: String,
+    /// The folder the deck is filed under (a `folder_id` from list_deck_folders), or `null`
+    /// when it is in none.
+    pub folder_id: Option<i32>,
 }
 
 impl DeckSummary {
@@ -114,6 +117,7 @@ impl DeckSummary {
             value_usd: deck.value_usd,
             is_public: deck.is_public,
             updated_at: deck.updated_at,
+            folder_id: deck.folder_id,
         }
     }
 
@@ -226,7 +230,8 @@ pub fn list_tool() -> Tool {
          get_deck returns it whole). `query` keeps only the decks whose name contains every \
          one of its words. `truncated: true` means more decks matched than were returned — \
          narrow with `query` (a word of the deck's name) to reach the others. Use a deck's \
-         `deck_id` with get_deck and the deck write tools.",
+         `deck_id` with get_deck and the deck write tools. A deck's `folder_id` is the \
+         folder it is filed under (list_deck_folders names them), `null` for none.",
         input_schema::<ListDecksInput>(),
     )
     .with_title("List decks")

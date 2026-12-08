@@ -20,6 +20,7 @@ use crate::state::AppState;
 
 use super::auth::{CredentialKind, McpPrincipal};
 use super::dto::Links;
+use super::tools::deck_folders;
 use super::tools::{
     ToolContext, ToolFailure,
     adjust::{self, Direction},
@@ -107,6 +108,11 @@ pub fn tool_list() -> Vec<Tool> {
         deck_cards::add_tool(),
         deck_cards::remove_tool(),
         deck_move::tool(),
+        deck_folders::list_tool(),
+        deck_folders::create_tool(),
+        deck_folders::rename_tool(),
+        deck_folders::delete_tool(),
+        deck_folders::move_tool(),
     ]
 }
 
@@ -122,6 +128,10 @@ fn is_write_tool(name: &str) -> bool {
             | deck_cards::ADD_NAME
             | deck_cards::REMOVE_NAME
             | deck_move::NAME
+            | deck_folders::CREATE_NAME
+            | deck_folders::RENAME_NAME
+            | deck_folders::DELETE_NAME
+            | deck_folders::MOVE_NAME
     )
 }
 
@@ -204,6 +214,19 @@ impl TcgLenseMcp {
                 deck_cards::run(&ctx, parse(arguments)?, deck_cards::Direction::Remove).await,
             ),
             deck_move::NAME => finish(deck_move::run(&ctx, parse(arguments)?).await),
+            deck_folders::LIST_NAME => finish(deck_folders::list(&ctx, parse(arguments)?).await),
+            deck_folders::CREATE_NAME => {
+                finish(deck_folders::create(&ctx, parse(arguments)?).await)
+            }
+            deck_folders::RENAME_NAME => {
+                finish(deck_folders::rename(&ctx, parse(arguments)?).await)
+            }
+            deck_folders::DELETE_NAME => {
+                finish(deck_folders::delete(&ctx, parse(arguments)?).await)
+            }
+            deck_folders::MOVE_NAME => {
+                finish(deck_folders::move_deck(&ctx, parse(arguments)?).await)
+            }
             _ => Err(ErrorData::invalid_params(
                 format!("unknown tool: {name}"),
                 None,
@@ -282,6 +305,11 @@ mod tests {
                 "add_deck_cards",
                 "remove_deck_cards",
                 "move_deck_cards",
+                "list_deck_folders",
+                "create_deck_folder",
+                "rename_deck_folder",
+                "delete_deck_folder",
+                "move_deck_to_folder",
             ]
         );
         for tool in tool_list() {
@@ -299,7 +327,12 @@ mod tests {
                     annotations.destructive_hint,
                     Some(matches!(
                         tool.name.as_ref(),
-                        "remove_cards" | "remove_deck_cards" | "delete_deck" | "update_deck"
+                        "remove_cards"
+                            | "remove_deck_cards"
+                            | "delete_deck"
+                            | "update_deck"
+                            | "rename_deck_folder"
+                            | "delete_deck_folder"
                     )),
                     "{}",
                     tool.name
@@ -311,7 +344,7 @@ mod tests {
                 .iter()
                 .filter(|t| is_write_tool(&t.name))
                 .count(),
-            8
+            12
         );
     }
 
@@ -377,5 +410,36 @@ mod tests {
                 .as_deref()
                 .is_some_and(|d| d.contains("cannot be undone"))
         );
+    }
+
+    #[test]
+    fn the_folder_write_tools_carry_the_folder_confirmation() {
+        use crate::mcp::tools;
+
+        assert!(tools::FOLDER_CONFIRMATION.contains("explicit confirmation"));
+        for name in [
+            "create_deck_folder",
+            "rename_deck_folder",
+            "delete_deck_folder",
+            "move_deck_to_folder",
+        ] {
+            assert!(is_write_tool(name), "{name}");
+            let tool = tool_list()
+                .into_iter()
+                .find(|t| t.name == name)
+                .unwrap_or_else(|| panic!("{name} is listed"));
+            assert!(
+                tool.description
+                    .as_deref()
+                    .is_some_and(|d| d.ends_with(tools::FOLDER_CONFIRMATION)),
+                "{name}"
+            );
+        }
+        assert!(!is_write_tool("list_deck_folders"));
+        // Deleting a folder keeps its decks: the description says so.
+        let delete = deck_folders::delete_tool();
+        let description = delete.description.as_deref().unwrap_or_default();
+        assert!(description.contains("decks are kept"), "{description}");
+        assert!(description.contains("unfiled"), "{description}");
     }
 }

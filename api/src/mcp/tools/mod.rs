@@ -11,6 +11,7 @@
 pub mod adjust;
 pub mod art_tags;
 pub mod deck_cards;
+pub mod deck_folders;
 pub mod deck_move;
 pub mod deck_sections;
 pub mod deck_write;
@@ -51,6 +52,13 @@ pub const MAX_LIST_CARDS: usize = 500;
 pub const DECK_CONFIRMATION: &str = "Only call this after showing the user exactly what \
      will change — for cards: name, set, collector number, quantity, foil or not, section, \
      and which deck — and getting their explicit confirmation.";
+
+/// The sentence every deck-folder write tool's description ends with (the folder twin of
+/// [`DECK_CONFIRMATION`]: these change what a folder is called or where a deck is filed,
+/// never a card).
+pub const FOLDER_CONFIRMATION: &str = "Only call this after showing the user exactly what \
+     will change — which folder or deck, and its new name or place — and getting their \
+     explicit confirmation.";
 
 /// What every tool call runs with.
 pub struct ToolContext<'a> {
@@ -124,6 +132,14 @@ pub fn resolve_deck_id(deck_id: i64) -> Result<i32, ToolFailure> {
         .ok_or_else(|| ToolFailure::new("deck_id must be a positive integer"))
 }
 
+/// A `folder_id` argument as the internal id (`1..=i32::MAX`).
+pub fn resolve_folder_id(folder_id: i64) -> Result<i32, ToolFailure> {
+    i32::try_from(folder_id)
+        .ok()
+        .filter(|id| *id >= 1)
+        .ok_or_else(|| ToolFailure::new("folder_id must be a positive integer"))
+}
+
 /// One read for a batch of cards by external id (`game`-scoped), keyed by that id. An id
 /// the catalog does not hold is simply absent — the caller's per-item error.
 pub async fn cards_by_external_id(
@@ -177,6 +193,16 @@ mod tests {
         assert_eq!(resolve_deck_id(i64::from(i32::MAX)).ok(), Some(i32::MAX));
         for bad in [0, -1, i64::from(i32::MAX) + 1, i64::MIN, i64::MAX] {
             assert!(resolve_deck_id(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_folder_id_must_fit_the_internal_id() {
+        assert_eq!(resolve_folder_id(1).ok(), Some(1));
+        assert_eq!(resolve_folder_id(i64::from(i32::MAX)).ok(), Some(i32::MAX));
+        for bad in [0, -1, i64::from(i32::MAX) + 1, i64::MIN, i64::MAX] {
+            let failure = resolve_folder_id(bad).expect_err("out of range");
+            assert!(failure.0.contains("folder_id"), "{bad}");
         }
     }
 }
