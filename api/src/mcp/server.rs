@@ -27,6 +27,7 @@ use super::tools::{
     art_tags, deck_cards, deck_move, deck_write, decks, holdings, keywords, precons, printings,
     products, releases, search,
 };
+use super::tools::{deck_printings, deck_section_write};
 
 /// Shown to the assistant at connect (`initialize` / `server/discover`).
 pub const INSTRUCTIONS: &str = "TCGLense is a trading-card collection tracker. To add cards, \
@@ -113,6 +114,11 @@ pub fn tool_list() -> Vec<Tool> {
         deck_folders::rename_tool(),
         deck_folders::delete_tool(),
         deck_folders::move_tool(),
+        deck_section_write::create_tool(),
+        deck_section_write::update_tool(),
+        deck_section_write::delete_tool(),
+        deck_section_write::reorder_tool(),
+        deck_printings::tool(),
     ]
 }
 
@@ -132,6 +138,11 @@ fn is_write_tool(name: &str) -> bool {
             | deck_folders::RENAME_NAME
             | deck_folders::DELETE_NAME
             | deck_folders::MOVE_NAME
+            | deck_section_write::CREATE_NAME
+            | deck_section_write::UPDATE_NAME
+            | deck_section_write::DELETE_NAME
+            | deck_section_write::REORDER_NAME
+            | deck_printings::NAME
     )
 }
 
@@ -227,6 +238,19 @@ impl TcgLenseMcp {
             deck_folders::MOVE_NAME => {
                 finish(deck_folders::move_deck(&ctx, parse(arguments)?).await)
             }
+            deck_section_write::CREATE_NAME => {
+                finish(deck_section_write::create(&ctx, parse(arguments)?).await)
+            }
+            deck_section_write::UPDATE_NAME => {
+                finish(deck_section_write::update(&ctx, parse(arguments)?).await)
+            }
+            deck_section_write::DELETE_NAME => {
+                finish(deck_section_write::delete(&ctx, parse(arguments)?).await)
+            }
+            deck_section_write::REORDER_NAME => {
+                finish(deck_section_write::reorder(&ctx, parse(arguments)?).await)
+            }
+            deck_printings::NAME => finish(deck_printings::run(&ctx, parse(arguments)?).await),
             _ => Err(ErrorData::invalid_params(
                 format!("unknown tool: {name}"),
                 None,
@@ -310,6 +334,11 @@ mod tests {
                 "rename_deck_folder",
                 "delete_deck_folder",
                 "move_deck_to_folder",
+                "create_deck_section",
+                "update_deck_section",
+                "delete_deck_section",
+                "reorder_deck_sections",
+                "change_deck_card_printings",
             ]
         );
         for tool in tool_list() {
@@ -333,6 +362,9 @@ mod tests {
                             | "update_deck"
                             | "rename_deck_folder"
                             | "delete_deck_folder"
+                            | "update_deck_section"
+                            | "delete_deck_section"
+                            | "change_deck_card_printings"
                     )),
                     "{}",
                     tool.name
@@ -344,7 +376,7 @@ mod tests {
                 .iter()
                 .filter(|t| is_write_tool(&t.name))
                 .count(),
-            12
+            17
         );
     }
 
@@ -391,6 +423,7 @@ mod tests {
             "add_deck_cards",
             "remove_deck_cards",
             "move_deck_cards",
+            "change_deck_card_printings",
         ] {
             let tool = tool_list()
                 .into_iter()
@@ -410,6 +443,29 @@ mod tests {
                 .as_deref()
                 .is_some_and(|d| d.contains("cannot be undone"))
         );
+        // The section write tools carry the section wording; the deletion says where the
+        // cards go and that the last section stays; the update says what the flag means.
+        assert!(tools::SECTION_CONFIRMATION.contains("which deck and section"));
+        assert!(tools::SECTION_CONFIRMATION.contains("explicit confirmation"));
+        let description = |tool: Tool| tool.description.unwrap_or_default().to_string();
+        for tool in [
+            deck_section_write::create_tool(),
+            deck_section_write::update_tool(),
+            deck_section_write::delete_tool(),
+            deck_section_write::reorder_tool(),
+        ] {
+            let name = tool.name.to_string();
+            assert!(
+                description(tool).contains(tools::SECTION_CONFIRMATION),
+                "{name}"
+            );
+        }
+        let delete = description(deck_section_write::delete_tool());
+        assert!(delete.contains("re-filed into the deck's first remaining section"));
+        assert!(delete.contains("merged with copies"));
+        assert!(delete.contains("last section of a deck cannot be deleted"));
+        let update = description(deck_section_write::update_tool());
+        assert!(update.contains("don't count as part of the deck"));
     }
 
     #[test]

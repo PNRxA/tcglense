@@ -44,6 +44,11 @@ pub(super) const WRITE_TOOLS: &[&str] = &[
     "rename_deck_folder",
     "delete_deck_folder",
     "move_deck_to_folder",
+    "create_deck_section",
+    "update_deck_section",
+    "delete_deck_section",
+    "reorder_deck_sections",
+    "change_deck_card_printings",
 ];
 
 // ---------- helpers ----------
@@ -460,6 +465,11 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
             "rename_deck_folder",
             "delete_deck_folder",
             "move_deck_to_folder",
+            "create_deck_section",
+            "update_deck_section",
+            "delete_deck_section",
+            "reorder_deck_sections",
+            "change_deck_card_printings",
         ]
     );
     for tool in tools {
@@ -487,6 +497,9 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
                         | "update_deck"
                         | "rename_deck_folder"
                         | "delete_deck_folder"
+                        | "update_deck_section"
+                        | "delete_deck_section"
+                        | "change_deck_card_printings"
                 ),
                 "{name}"
             );

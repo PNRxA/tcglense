@@ -42,6 +42,8 @@ mod mcp;
 mod mcp_catalog;
 mod mcp_deck_cards;
 mod mcp_deck_folders;
+mod mcp_deck_printings;
+mod mcp_deck_sections;
 mod mcp_decks;
 mod mirror;
 mod oauth;

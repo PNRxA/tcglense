@@ -13,6 +13,8 @@ pub mod art_tags;
 pub mod deck_cards;
 pub mod deck_folders;
 pub mod deck_move;
+pub mod deck_printings;
+pub mod deck_section_write;
 pub mod deck_sections;
 pub mod deck_write;
 pub mod decks;
@@ -59,6 +61,11 @@ pub const DECK_CONFIRMATION: &str = "Only call this after showing the user exact
 pub const FOLDER_CONFIRMATION: &str = "Only call this after showing the user exactly what \
      will change — which folder or deck, and its new name or place — and getting their \
      explicit confirmation.";
+/// The sentence every deck **section** write tool's description ends with — the section
+/// twin of [`DECK_CONFIRMATION`] (those tools change a section, not cards).
+pub const SECTION_CONFIRMATION: &str = "Only call this after showing the user exactly what \
+     will change — which deck and section, and its new name, place or flag — and getting \
+     their explicit confirmation.";
 
 /// What every tool call runs with.
 pub struct ToolContext<'a> {
