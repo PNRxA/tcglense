@@ -29,6 +29,7 @@ use crate::handlers::decks::{
 use crate::handlers::sharing::decks::{load_public_deck, public_decks_for};
 
 use super::super::dto::{CardLine, Links, truncate_chars};
+use super::deck_analysis::legality_summary;
 use super::deck_sections::find_by_name;
 use super::public_profile::{PublicSurface, not_public, public_handle};
 use super::{
@@ -385,21 +386,7 @@ pub async fn get(ctx: &ToolContext<'_>, input: GetDeckInput) -> Result<GetDeckOu
         deck.format.as_deref(),
         &load_analysis(ctx.state, deck.id).await?,
     )
-    .map(|verdict| LegalitySummary {
-        format: verdict.format_label,
-        legal: verdict.legal,
-        issues: verdict
-            .issues
-            .into_iter()
-            .map(|issue| LegalityIssue {
-                name: issue.name,
-                status: issue.status,
-                quantity: issue.quantity,
-            })
-            .collect(),
-        violations: verdict.violations,
-        unknown_count: verdict.unknown_count,
-    });
+    .map(legality_summary);
 
     let mut header = DeckSummary::of(ctx, &deck).await?;
     if let (Some(_), Some(owner)) = (handle, owner_handle.as_deref()) {

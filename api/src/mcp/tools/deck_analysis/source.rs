@@ -16,7 +16,6 @@
 //! `pricing` and no `suggestions` route, a public deck no `suggestions` (it reads the
 //! *caller's* collection, which is why REST never mirrors it).
 
-use crate::auth::username::MAX_USERNAME_LEN;
 use crate::handlers::decks::{
     GoldfishParams, StatsParams, owned_deck_bracket, owned_deck_combos, owned_deck_goldfish,
     owned_deck_legality, owned_deck_mana, owned_deck_pricing, owned_deck_roles, owned_deck_stats,
@@ -32,13 +31,11 @@ use crate::handlers::sharing::decks::{
     public_deck_stats_for, public_deck_tokens_for,
 };
 use crate::mcp::tools::precons::MAX_SLUG_CHARS;
+use crate::mcp::tools::public_profile::MAX_HANDLE_CHARS;
 use crate::mcp::tools::{ToolContext, ToolFailure, check_len, resolve_deck_id, trimmed};
 
 use super::{AnalysisKind, AnalysisResult, GetDeckAnalysisInput, KindInputs};
 use super::{cards, project, suggestions};
-
-/// Longest `handle`, in characters: a username, a `-` and the four-digit tag.
-pub const MAX_HANDLE_CHARS: usize = MAX_USERNAME_LEN + 5;
 
 /// What a call analyses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

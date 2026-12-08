@@ -24,7 +24,7 @@ use crate::handlers::decks::{
 use crate::handlers::precons::{add_precon_cards_to_collection, load_precon};
 
 use super::deck_cards::{DeckRef, deck_ref};
-use super::deck_copy::{MAX_HANDLE_CHARS, load_public_source, public_deck_url};
+use super::deck_copy::{MAX_HANDLE_CHARS, load_public_source};
 use super::precons::MAX_SLUG_CHARS;
 use super::{
     COLLECTION_ADD_CONFIRMATION, ToolContext, ToolFailure, check_len, input_schema, rate,
@@ -216,7 +216,7 @@ pub async fn run(
             let source = Source::PublicDeck {
                 deck_id: deck.id,
                 name: deck.name.clone(),
-                url: public_deck_url(ctx, &handle, deck.id),
+                url: ctx.links.public_deck_page(&handle, deck.id),
                 handle,
                 card_count: header.card_count,
             };

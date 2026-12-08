@@ -24,6 +24,9 @@ mod project;
 mod source;
 mod suggestions;
 
+/// A deck's legality verdict as `get_deck` and the `legality` kind both report it.
+pub(crate) use project::legality as legality_summary;
+
 use rmcp::model::Tool;
 use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -32,10 +35,11 @@ use crate::handlers::decks::MAX_CARDS_SEEN;
 use crate::mcp::tools::decks::LegalitySummary;
 
 use super::precons::MAX_SLUG_CHARS;
+use super::public_profile::MAX_HANDLE_CHARS;
 use super::{
     ToolContext, ToolFailure, check_len, input_schema, rate, read_only, resolve_game, trimmed,
 };
-use source::{MAX_HANDLE_CHARS, Source};
+use source::Source;
 
 pub const NAME: &str = "get_deck_analysis";
 /// Longest `card` name, in characters (after trimming).

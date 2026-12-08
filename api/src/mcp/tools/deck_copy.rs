@@ -103,16 +103,6 @@ pub fn tool() -> Tool {
     .with_annotations(write("Copy deck", false))
 }
 
-/// The SPA's public deck page, `/u/{handle}/decks/{deck_id}` (`web/src/router/index.ts`),
-/// as an absolute link off `PUBLIC_SITE_URL`. `handle` is a resolved owner's own
-/// (`handle_of`: `[A-Za-z0-9_]` and one `-`), so it needs no escaping.
-pub fn public_deck_url(ctx: &ToolContext<'_>, handle: &str, deck_id: i32) -> String {
-    format!(
-        "{}/u/{handle}/decks/{deck_id}",
-        ctx.state.config.public_site_url.trim_end_matches('/')
-    )
-}
-
 /// The other user's public deck `deck_id` under `handle`, through the public routes' own
 /// resolver (an unknown handle and a private deck are one "deck not found"), held to `game`
 /// (the deck tools are per game, so another game's public deck is that same answer), with
@@ -190,7 +180,7 @@ pub async fn run(
             let copied_from = CopiedFrom {
                 deck_id: source.id,
                 name: source.name.clone(),
-                url: public_deck_url(ctx, &handle, source.id),
+                url: ctx.links.public_deck_page(&handle, source.id),
                 handle: Some(handle),
             };
             // Someone else's folders mean nothing to the user: the copy starts loose.
