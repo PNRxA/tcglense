@@ -129,6 +129,28 @@ export interface HoldingQueriesConfig {
 }
 
 /**
+ * `placeholderData` for a collection value read whose query key is `[...scope, bulkMaxCents]`:
+ * keep showing the previous answer while a key change that moved **only** the bulk threshold
+ * refetches, so the landing's stats (and the in-place threshold popover living inside them)
+ * stay mounted instead of blanking to a pending state for a beat. Any other key change — a
+ * different game, set or include-related scope — gets no placeholder, so one scope's figures
+ * never stand in for another's. `scope` returns the key's current values minus the threshold.
+ * The placeholder's `isSuccess` is true; only the bulk figures can differ from it (the
+ * counts and total value don't depend on the threshold), which is what makes reading it
+ * through `isSuccess` gates (the landing's `hasStats`, the browse header) safe.
+ */
+export function keepAcrossBulkThresholdChange<T>(scope: () => readonly unknown[]) {
+  return (previous: T | undefined, previousQuery?: { queryKey: readonly unknown[] }) => {
+    if (previous === undefined || !previousQuery) return undefined
+    const prevKey = previousQuery.queryKey
+    const now = scope()
+    const sameScope =
+      prevKey.length === now.length + 1 && now.every((part, i) => Object.is(part, prevKey[i]))
+    return sameScope ? previous : undefined
+  }
+}
+
+/**
  * Held counts for the items currently being browsed, keyed by external id (only held
  * items are present) — the data behind the count badges overlaid on the public browse
  * grids (issue #85). Disabled while signed out (badges are a signed-in feature) and when
@@ -373,8 +395,9 @@ export function makeHoldingQueries(cfg: HoldingQueriesConfig) {
     const includeRelated = opts.includeRelated ?? ref(false)
     if (cfg.withBulkThreshold) {
       // The user's bulk-threshold preference decides the cutoff the server splits the bulk
-      // value at. It's in the query key (as a computed ref) so changing it in Settings
-      // refetches the summary; the store default matches the server's, so a signed-out /
+      // value at. It's in the query key (as a computed ref) so changing it (in Settings or the
+      // landing's in-place cog) refetches the summary — keeping the previous figures up
+      // meanwhile (`keepAcrossBulkThresholdChange`); the store default matches the server's, so a signed-out /
       // never-changed user gets the standard $1 split.
       const bulkThreshold = useBulkThresholdStore()
       const bulkMaxCents = computed(() => bulkThreshold.cents)
@@ -391,6 +414,12 @@ export function makeHoldingQueries(cfg: HoldingQueriesConfig) {
         enabled: opts.enabled,
         refetchOnWindowFocus: refetchUnlessFrozen,
         refetchOnReconnect: refetchUnlessFrozen,
+        placeholderData: keepAcrossBulkThresholdChange<CollectionSummary>(() => [
+          `${prefix}-summary`,
+          game.value,
+          setCode.value,
+          includeRelated.value,
+        ]),
       }
       return useAuthedQuery<CollectionSummary>(options)
     }
@@ -417,6 +446,10 @@ export function makeHoldingQueries(cfg: HoldingQueriesConfig) {
         queryFn: (token: string) => cfg.getSets(token, game.value, bulkMaxCents.value),
         refetchOnWindowFocus: refetchUnlessFrozen,
         refetchOnReconnect: refetchUnlessFrozen,
+        placeholderData: keepAcrossBulkThresholdChange<{ data: CollectionSet[] }>(() => [
+          `${prefix}-sets`,
+          game.value,
+        ]),
       }
       return useAuthedQuery<{ data: CollectionSet[] }>(options)
     }
@@ -442,6 +475,10 @@ export function makeHoldingQueries(cfg: HoldingQueriesConfig) {
         queryKey: [`${prefix}-breakdown`, game, bulkMaxCents],
         queryFn: (token: string) => cfg.getBreakdown(token, game.value, bulkMaxCents.value),
         enabled: opts.enabled,
+        placeholderData: keepAcrossBulkThresholdChange<HoldingBreakdown>(() => [
+          `${prefix}-breakdown`,
+          game.value,
+        ]),
       }
       return useAuthedQuery<HoldingBreakdown>(options)
     }

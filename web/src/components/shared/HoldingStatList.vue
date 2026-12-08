@@ -15,8 +15,14 @@ import type { MoverWindow } from '@/lib/api'
 // movement over a window — rendered as a one-line delta beneath the value (the collection's
 // totals do; the wish list, a shopping list, never does). Bind `v-model:change-window` to
 // make every change line's window tag a picker for that shared window; unbound, the tags are
-// plain text.
+// plain text. A caller can put a control beside a stat's label through the
+// `#label-action="{ item }"` scoped slot (rendered inside the `<dt>`, after the text — the
+// collection landing's bulk-threshold cog); give the item a stable `key` to pick it out rather
+// than matching on the display label. The slot is per item: render nothing for the rest.
 export interface StatItem {
+  /** A stable identity for the stat (the `v-for` key, and what a `label-action` slot matches
+   * on); defaults to the label. */
+  key?: string
   label: string
   value: string | null | undefined
   /** The stat's movement (see `describeValueChange`); absent/null shows the value alone. */
@@ -34,13 +40,22 @@ const props = withDefaults(
 // state to offer (the tags then render as text).
 const changeWindow = defineModel<MoverWindow>('changeWindow')
 
+defineSlots<{
+  /** An optional control beside one stat's label (e.g. a settings cog); keep it inline-sized
+   * so the label row doesn't grow. */
+  'label-action'?: (props: { item: StatItem }) => unknown
+}>()
+
 const shown = computed(() => props.items.filter((item) => item.value != null))
 </script>
 
 <template>
   <dl v-if="shown.length" class="flex flex-wrap gap-x-8 gap-y-3">
-    <div v-for="item in shown" :key="item.label">
-      <dt class="text-muted-foreground text-xs tracking-wide uppercase">{{ item.label }}</dt>
+    <div v-for="item in shown" :key="item.key ?? item.label">
+      <dt class="text-muted-foreground flex items-center gap-1 text-xs tracking-wide uppercase">
+        <span>{{ item.label }}</span>
+        <slot name="label-action" :item="item" />
+      </dt>
       <!-- The movement lives inside the <dd>: it is part of the value's definition (and a
            <dl> wrapper <div> may hold nothing but <dt>/<dd> children). -->
       <dd class="font-semibold tabular-nums" :class="size === 'lg' ? 'text-2xl' : 'text-xl'">

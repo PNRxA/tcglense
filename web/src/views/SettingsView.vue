@@ -1,14 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { Check, CircleDollarSign, LayoutGrid, Palette, Wallet } from '@lucide/vue'
+import BulkThresholdField from '@/components/shared/BulkThresholdField.vue'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import {
-  NumberField,
-  NumberFieldContent,
-  NumberFieldDecrement,
-  NumberFieldIncrement,
-  NumberFieldInput,
-} from '@/components/ui/number-field'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import {
   Select,
@@ -21,17 +15,10 @@ import { useSetAccentMutation } from '@/composables/useAccent'
 import { useSetCurrencyMutation } from '@/composables/useCurrency'
 import { ApiError } from '@/lib/api'
 import { ACCENT_OPTIONS, isAccent } from '@/lib/accent'
-import {
-  MAX_BULK_THRESHOLD_CENTS,
-  MIN_BULK_THRESHOLD_CENTS,
-  centsToDollars,
-  dollarsToCents,
-} from '@/lib/bulkThreshold'
 import { CARD_SIZE_OPTIONS, isCardSize } from '@/lib/cardSize'
 import { CURRENCY_OPTIONS, isSupportedCurrency } from '@/lib/currency'
 import { usePageMeta } from '@/lib/seo'
 import { useAccentStore } from '@/stores/accent'
-import { useBulkThresholdStore } from '@/stores/bulkThreshold'
 import { useCardSizeStore } from '@/stores/cardSize'
 import { useAuthStore } from '@/stores/auth'
 
@@ -39,7 +26,6 @@ import { useAuthStore } from '@/stores/auth'
 usePageMeta({ title: 'Settings', canonicalPath: '/settings', noindex: true })
 
 const cardSize = useCardSizeStore()
-const bulkThreshold = useBulkThresholdStore()
 const auth = useAuthStore()
 const setCurrency = useSetCurrencyMutation()
 const currencyError = ref<string | null>(null)
@@ -83,17 +69,6 @@ async function onAccent(value: unknown) {
 function onCardSize(value: unknown) {
   if (typeof value === 'string' && isCardSize(value)) cardSize.setSize(value)
 }
-
-// The number field edits dollars; the store holds whole cents. Round-trip through the
-// bulk-threshold helpers so a cleared / sub-cent / out-of-range entry always resolves to
-// a valid, clamped cents value.
-const thresholdDollars = computed({
-  get: () => centsToDollars(bulkThreshold.cents),
-  set: (dollars: number) => bulkThreshold.setCents(dollarsToCents(dollars)),
-})
-
-const minDollars = centsToDollars(MIN_BULK_THRESHOLD_CENTS)
-const maxDollars = centsToDollars(MAX_BULK_THRESHOLD_CENTS)
 </script>
 
 <template>
@@ -221,25 +196,8 @@ const maxDollars = centsToDollars(MAX_BULK_THRESHOLD_CENTS)
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <NumberField
-            v-model="thresholdDollars"
-            :min="minDollars"
-            :max="maxDollars"
-            :step="0.25"
-            :step-snapping="false"
-            :format-options="{
-              style: 'currency',
-              currency: 'USD',
-              currencyDisplay: 'code',
-            }"
-            class="max-w-[12rem]"
-          >
-            <NumberFieldContent>
-              <NumberFieldDecrement />
-              <NumberFieldInput aria-label="Bulk threshold in US dollars" />
-              <NumberFieldIncrement />
-            </NumberFieldContent>
-          </NumberField>
+          <!-- The shared control (also behind the collection landing's bulk-value cog). -->
+          <BulkThresholdField />
         </CardContent>
       </Card>
     </div>
