@@ -71,6 +71,13 @@ pub use read::{get_session, list_sessions};
 pub use stats::deck_records;
 pub use write::{create_session, delete_session, finish_session, update_session};
 
+// The in-process cores behind the REST handlers above, shared with the MCP life tools
+// (`crate::mcp::tools::life`) so both surfaces answer with the same semantics.
+pub(crate) use events::{adjust_life_for, undo_life_event_for};
+pub(crate) use read::{get_session_for, list_sessions_for};
+pub(crate) use stats::deck_records_for;
+pub(crate) use write::{create_session_for, finish_session_for};
+
 // The `#[utoipa::path]`-generated route metadata structs, re-exported so
 // `crate::openapi::ApiDoc` can name them at `crate::handlers::tools::life::__path_<fn>`.
 pub use events::{__path_adjust_life, __path_undo_life_event};
@@ -239,7 +246,7 @@ pub(crate) fn default_rotation_for(layout: &str, position: usize, player_count: 
 const MAX_SESSIONS_PER_GAME: u64 = 2_000;
 /// Seats in one session. Six is a big pod; twelve leaves room for a Two-Headed Giant table or
 /// a shared-life variant without becoming a spreadsheet.
-const MAX_PLAYERS: usize = 12;
+pub(crate) const MAX_PLAYERS: usize = 12;
 /// Life changes recorded in one session. A long game is a few hundred; the cap only exists so
 /// a stuck client can't grow one session without bound (and so the replay fold stays cheap).
 const MAX_EVENTS_PER_SESSION: u64 = 5_000;

@@ -69,7 +69,8 @@ Full usage, auth, and the command reference are in the
 With `MCP_ENABLED=true`, an instance also serves a remote MCP server at `/api/mcp`: add it
 as a custom connector in claude.ai or ChatGPT (OAuth sign-in, no key needed) or to Claude
 Code, and an assistant can look cards up and — after you confirm — add or remove them in
-your collection or wish list. Setup: [`docs/operations.md`](./docs/operations.md#connecting-an-assistant-mcp).
+your collection or wish list, or keep a game's life totals on the life counter as you call
+them out. Setup: [`docs/operations.md`](./docs/operations.md#connecting-an-assistant-mcp).
 
 ## Documentation
 

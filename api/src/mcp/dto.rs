@@ -60,6 +60,12 @@ impl Links {
         )
     }
 
+    /// The SPA's page for one tracked life-counter game: `/tools/{game}/life/{id}`
+    /// (`web/src/router/index.ts`, route `life-session`).
+    pub fn life_game(&self, game: &str, id: i32) -> String {
+        format!("{}/tools/{}/life/{id}", self.base, encode_segment(game))
+    }
+
     /// Summarise one catalog card.
     pub fn summary(&self, game: &str, card: CardResponse) -> CardSummary {
         let image_url = card.has_image.then(|| self.image(game, &card.id));
@@ -126,6 +132,10 @@ mod tests {
         assert_eq!(
             links.card_page("mtg", "a b/c"),
             "https://cards.example/cards/mtg/cards/a%20b%2Fc"
+        );
+        assert_eq!(
+            links.life_game("mtg", 42),
+            "https://cards.example/tools/mtg/life/42"
         );
     }
 }

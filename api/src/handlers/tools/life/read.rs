@@ -54,16 +54,36 @@ pub async fn list_sessions(
     Path(game): Path<String>,
     Query(params): Query<ListSessionsParams>,
 ) -> Result<Json<DataBody<Vec<LifeSessionResponse>>>, AppError> {
-    require_game(&game)?;
-    let limit = params
-        .limit
+    let data = list_sessions_for(
+        &state,
+        user.id,
+        &game,
+        params.status.as_deref(),
+        params.limit,
+    )
+    .await?;
+    Ok(Json(DataBody { data }))
+}
+
+/// The core behind [`list_sessions`] (and the MCP `list_life_games` tool): the user's tracked
+/// games for `game`, newest first, narrowed by `status` (`active` / `finished`, else `422`) and
+/// capped at `limit` (clamped to `1..=200`, default 50).
+pub(crate) async fn list_sessions_for(
+    state: &AppState,
+    user_id: i32,
+    game: &str,
+    status: Option<&str>,
+    limit: Option<u64>,
+) -> Result<Vec<LifeSessionResponse>, AppError> {
+    require_game(game)?;
+    let limit = limit
         .unwrap_or(DEFAULT_SESSION_LIMIT)
         .clamp(1, MAX_SESSION_LIMIT);
 
     let mut query = LifeSession::find()
-        .filter(life_session::Column::UserId.eq(user.id))
-        .filter(life_session::Column::Game.eq(&game));
-    if let Some(status) = params.status.as_deref() {
+        .filter(life_session::Column::UserId.eq(user_id))
+        .filter(life_session::Column::Game.eq(game));
+    if let Some(status) = status {
         if status != STATUS_ACTIVE && status != STATUS_FINISHED {
             return Err(AppError::Validation(format!(
                 "status must be {STATUS_ACTIVE} or {STATUS_FINISHED}"
@@ -79,7 +99,7 @@ pub async fn list_sessions(
         .await?;
 
     if sessions.is_empty() {
-        return Ok(Json(DataBody { data: Vec::new() }));
+        return Ok(Vec::new());
     }
 
     // One seat query for the whole page, then one deck-name query for every seat on it — so
@@ -91,21 +111,20 @@ pub async fn list_sessions(
         .order_by_asc(life_session_player::Column::Id)
         .all(&state.db)
         .await?;
-    let refs = SeatRefs::resolve(&state.db, user.id, &game, &seats).await?;
+    let refs = SeatRefs::resolve(&state.db, user_id, game, &seats).await?;
 
     let mut by_session: HashMap<i32, Vec<life_session_player::Model>> = HashMap::new();
     for seat in seats {
         by_session.entry(seat.session_id).or_default().push(seat);
     }
 
-    let data = sessions
+    Ok(sessions
         .iter()
         .map(|session| {
             let seats = by_session.remove(&session.id).unwrap_or_default();
             session_response(session, seats, &refs)
         })
-        .collect();
-    Ok(Json(DataBody { data }))
+        .collect())
 }
 
 /// Get a tracked game
@@ -133,7 +152,20 @@ pub async fn get_session(
     AuthUser(user): AuthUser,
     Path((game, session_id)): Path<(String, i32)>,
 ) -> Result<Json<LifeSessionDetail>, AppError> {
-    require_game(&game)?;
-    let session = load_session(&state, user.id, &game, session_id).await?;
-    Ok(Json(session_detail(&state, user.id, &session).await?))
+    Ok(Json(
+        get_session_for(&state, user.id, &game, session_id).await?,
+    ))
+}
+
+/// The core behind [`get_session`] (and the MCP `get_life_game` tool): one of the user's
+/// tracked games in full. Another user's (or another game's) session is a `404`.
+pub(crate) async fn get_session_for(
+    state: &AppState,
+    user_id: i32,
+    game: &str,
+    session_id: i32,
+) -> Result<LifeSessionDetail, AppError> {
+    require_game(game)?;
+    let session = load_session(state, user_id, game, session_id).await?;
+    session_detail(state, user_id, &session).await
 }

@@ -84,7 +84,7 @@ handlers `api/src/handlers/oauth/`, wire shapes in
 - **The consent wording covers everything the grant can do.** The consent page's text for
   each resource kind (`web/src/lib/oauthConsent.ts` `OAUTH_ACCESS_DESCRIPTIONS`) is the
   user's informed consent, so it must describe every power the token gets: for `mcp`, what
-  the six MCP tools can read and write; for `api`, **every `AuthUser` route** (read — the
+  every MCP tool can read and write (cards, and the life counter's tracked games); for `api`, **every `AuthUser` route** (read — the
   account details including the email address, the collection / wish list / sealed
   products, decks, the life counter, catalog search) and **every `WritableUser` route**
   (write — including importing into or replacing the collection, creating and deleting
@@ -236,13 +236,26 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
 - **Write scope lives in one seam.** `/api/mcp` is a single POST route, so scope cannot be
   the extractor. `mcp/server.rs`'s dispatch refuses every write tool (`is_write_tool`) for a
   read-only credential (a `read` key or `read` grant) **before** its arguments are read,
-  answering `isError: true` with a message that names the fix — nothing is written. A new
-  write tool must be added to `is_write_tool`.
-- **The user confirms every change.** The server `instructions` and the `add_cards` /
-  `remove_cards` descriptions require the assistant to show the exact cards (name, set,
-  collector number, quantity, foil, image link) and get explicit confirmation before each
-  write call (`server::INSTRUCTIONS`, `tools::adjust::CONFIRMATION`; a unit test pins both).
-  Never soften that wording.
+  answering `isError: true` with a message that names the fix — nothing is written. The
+  write tools are `add_cards`, `remove_cards`, `start_life_game`, `change_life`,
+  `undo_life_change` and `finish_life_game`; a new write tool must be added to
+  `is_write_tool` (a unit test pins `readOnlyHint` ⇔ not a write).
+- **The user confirms every change — with one owner-approved carve-out.** The server
+  `instructions` and the `add_cards` / `remove_cards` descriptions require the assistant to
+  show the exact cards (name, set, collector number, quantity, foil, image link) and get
+  explicit confirmation before each write call (`server::INSTRUCTIONS`,
+  `tools::adjust::CONFIRMATION`); `start_life_game` requires it after showing the seats,
+  decks/commanders, format and starting life (`tools::life::START_CONFIRMATION`), and
+  `finish_life_game` after showing the winner or draw and saying a finished game cannot be
+  edited (`tools::life::FINISH_CONFIRMATION`). The carve-out is exactly **`change_life` and
+  `undo_life_change`**: no second confirmation, because the user's own statement of the
+  change ("I'm at 34", "undo that") is the instruction — but their descriptions and the
+  instructions say to call them only for a change the user explicitly stated, never one the
+  assistant inferred or guessed, to ask when the player/counter/amount is ambiguous, and to
+  report the resulting totals (`tools::life::STATED_CHANGE`). Unit tests in `server.rs` pin
+  all of it (the four confirming tools say "explicit confirmation", the two carve-out tools
+  carry `STATED_CHANGE` and never claim confirmation). Never soften the card or start/finish
+  wording, and never widen the carve-out to another tool.
 - **Tools call the in-process cores, never HTTP and never a copy.** `search_cards` without a
   `filter` = the universal search's card leg (`handlers::catalog::search_cards`), with each hit the query
   matched by name alone (every word in the card's name) swapped for the newest non-★
@@ -266,9 +279,20 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `get_holdings` = the twins'
   batch-count cores (`owned_counts_map` / `wanted_counts_map`), `add_cards`/`remove_cards` =
   `handlers::shared::adjust_card_holding` — signed **deltas**, saturating at zero, never an
-  absolute set (no tool may "set" a count). Validation happens before anything is written:
+  absolute set (no tool may "set" a card count). Validation happens before anything is written:
   an out-of-range call is refused whole; an unknown card id is a per-item error and the other
-  items still apply.
+  items still apply. The life tools ride the life counter's own cores
+  (`handlers::tools::life`): `list_life_games` = `list_sessions_for`, `get_life_game` =
+  `get_session_for`, `get_deck_records` = `deck_records_for`, `start_life_game` =
+  `create_session_for` (its `deck_name` resolved first by `tools::life::decks` among the
+  caller's own decks — exact name, else a unique every-word match through
+  `every_word_matches`, bounded), `change_life` = `adjust_life_for` once **per item** (each its
+  own undoable event; shapes and ranges validated up front so a malformed call writes nothing,
+  the game's ownership and active status checked once, then a per-item failure such as an
+  unknown player or untracked counter reported on its item while the others apply),
+  `undo_life_change` = `undo_life_event_for`, `finish_life_game` = `finish_session_for`. So a
+  foreign or unknown game id is the cores' not-found and a finished game the cores' conflict
+  (`isError: true`); layout/rotation are never arguments (the core's defaults apply).
 - **Errors.** A tool failure (validation, unknown card, a core's `AppError`) is a result with
   `isError: true` and the message (an `AppError::Internal` is logged and reported
   generically); JSON-RPC errors only for an unknown tool or arguments that do not
@@ -277,7 +301,12 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   characters (at least one of the two), `limit` 1–10; `list_printings` at most 60 printings
   (`truncated`); `search_art_tags` 1–20 queries of 1–100 characters, `limit` 1–25
   (descriptions cut to 200 characters); `get_holdings` 1–100 ids;
-  `add_cards`/`remove_cards` 1–50 items, quantity 1–100 per item; a 256 KiB request body.
+  `add_cards`/`remove_cards` 1–50 items, quantity 1–100 per item; `list_life_games` `limit`
+  1–20 (default 10); `get_life_game` (and every life write that answers with a game) the
+  newest 30 history entries (`history_truncated`); `get_deck_records` at most 50
+  (`truncated`); `start_life_game` at most 12 players, a `deck_name` of ≤ 200 characters
+  whose failure names at most 10 candidate decks; `change_life` 1–20 changes, `delta`
+  −1000…1000, `set_to` within the counter's own range; a 256 KiB request body.
 - **Stateless JSON only.** `with_legacy_session_mode(false)` + `with_json_response(true)`:
   no `Mcp-Session-Id`, one `application/json` body per request (the production origin sits
   behind Cloudflare — no long-lived streams), notifications `202`, GET/DELETE `405`. Both
@@ -986,6 +1015,12 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   same `(seat, counter, source)` chain the server folds, so a 7-point commander hit is one row) and
   deliberately does **not** retry a failed commit — a request that failed in transit may still
   have applied, so re-sending could double the loss.
+  **The MCP life tools** (`api/src/mcp/tools/life/`, see [MCP server](#mcp-server)) ride the
+  same cores the REST handlers call (`list_sessions_for`, `get_session_for`,
+  `deck_records_for`, `create_session_for`, `adjust_life_for`, `undo_life_event_for`,
+  `finish_session_for`), so the four invariants above hold there unchanged — a foreign game is
+  not-found, a finished one refuses every change, `life` is written only by those two cores,
+  and a seat is a deck xor a commander. Extend a core, never a tool, when the rules change.
 
 ## Tools: the online table (play)
 

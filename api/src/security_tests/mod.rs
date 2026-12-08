@@ -39,6 +39,7 @@ mod keywords;
 mod life_counter;
 mod login;
 mod mcp;
+mod mcp_life;
 mod mirror;
 mod oauth;
 mod oauth_api;

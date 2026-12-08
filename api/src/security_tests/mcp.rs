@@ -48,7 +48,7 @@ fn mcp_request(token: Option<&str>, body: &Value, extra: &[(&str, &str)]) -> Req
 }
 
 /// A legacy-era request (after `initialize`, a client sends `MCP-Protocol-Version`).
-fn legacy(token: &str, method: &str, params: Value) -> Request<Body> {
+pub(super) fn legacy(token: &str, method: &str, params: Value) -> Request<Body> {
     mcp_request(
         Some(token),
         &json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }),
@@ -80,7 +80,7 @@ fn modern(token: &str, method: &str, mut params: Value, name: Option<&str>) -> R
 }
 
 /// Call a tool (legacy era) and return the JSON-RPC `result`.
-async fn call(app: &TestApp, token: &str, tool: &str, arguments: Value) -> Value {
+pub(super) async fn call(app: &TestApp, token: &str, tool: &str, arguments: Value) -> Value {
     let (status, _, body) = send(
         app,
         legacy(
@@ -96,7 +96,7 @@ async fn call(app: &TestApp, token: &str, tool: &str, arguments: Value) -> Value
 }
 
 /// A successful tool result's structured content (asserting the text block mirrors it).
-fn structured(result: &Value) -> Value {
+pub(super) fn structured(result: &Value) -> Value {
     assert_eq!(result["isError"], json!(false), "{result:?}");
     let structured = result["structuredContent"].clone();
     let text = result["content"][0]["text"].as_str().expect("text block");
@@ -105,7 +105,7 @@ fn structured(result: &Value) -> Value {
 }
 
 /// A failed tool result's message.
-fn tool_error(result: &Value) -> String {
+pub(super) fn tool_error(result: &Value) -> String {
     assert_eq!(result["isError"], json!(true), "{result:?}");
     result["content"][0]["text"]
         .as_str()
@@ -113,14 +113,14 @@ fn tool_error(result: &Value) -> String {
         .to_string()
 }
 
-async fn mcp_app() -> TestApp {
+pub(super) async fn mcp_app() -> TestApp {
     let app = test_app_with_mcp().await;
     crate::catalog::seed_all(&app.state.db).await;
     app
 }
 
 /// Sign up and mint an API key of `scope`: `(session, key)`.
-async fn user_with_key(app: &TestApp, email: &str, scope: &str) -> (String, String) {
+pub(super) async fn user_with_key(app: &TestApp, email: &str, scope: &str) -> (String, String) {
     let (session, _) = register(app, email, PW).await;
     let key = api_key(app, &session, scope).await;
     (session, key)
@@ -143,7 +143,12 @@ async fn api_key(app: &TestApp, session: &str, scope: &str) -> String {
 
 /// Approve a grant of `scope` for `resource` as `session` and exchange it:
 /// `(client_id, access_token)`.
-async fn token_for(app: &TestApp, session: &str, scope: &str, resource: &str) -> (String, String) {
+pub(super) async fn token_for(
+    app: &TestApp,
+    session: &str,
+    scope: &str,
+    resource: &str,
+) -> (String, String) {
     let client_id = new_client(app, REDIRECT).await;
     let request = with(
         with(params(&client_id), "scope", json!(scope)),
@@ -400,7 +405,7 @@ async fn the_legacy_handshake_is_served_statelessly_as_json() {
 }
 
 #[tokio::test]
-async fn tools_list_names_exactly_the_six_tools_with_schemas_and_annotations() {
+async fn tools_list_names_exactly_the_thirteen_tools_with_schemas_and_annotations() {
     let app = mcp_app().await;
     let (_, key) = user_with_key(&app, "mcp-list@example.com", "read").await;
     let (status, headers, body) = send(&app, legacy(&key, "tools/list", json!({}))).await;
@@ -416,7 +421,14 @@ async fn tools_list_names_exactly_the_six_tools_with_schemas_and_annotations() {
             "search_art_tags",
             "get_holdings",
             "add_cards",
-            "remove_cards"
+            "remove_cards",
+            "list_life_games",
+            "get_life_game",
+            "get_deck_records",
+            "start_life_game",
+            "change_life",
+            "undo_life_change",
+            "finish_life_game",
         ]
     );
     for tool in tools {
@@ -430,20 +442,32 @@ async fn tools_list_names_exactly_the_six_tools_with_schemas_and_annotations() {
         );
         let annotations = &tool["annotations"];
         assert_eq!(annotations["openWorldHint"], false, "{name}");
-        let writes = matches!(name, "add_cards" | "remove_cards");
+        let writes = matches!(
+            name,
+            "add_cards"
+                | "remove_cards"
+                | "start_life_game"
+                | "change_life"
+                | "undo_life_change"
+                | "finish_life_game"
+        );
         assert_eq!(annotations["readOnlyHint"], !writes, "{name}");
         if writes {
             assert_eq!(annotations["idempotentHint"], false, "{name}");
             assert_eq!(
                 annotations["destructiveHint"],
-                name == "remove_cards",
+                matches!(name, "remove_cards" | "undo_life_change"),
                 "{name}"
             );
-            assert!(
-                tool["description"]
-                    .as_str()
-                    .unwrap()
-                    .contains("explicit confirmation"),
+            // The two life-change tools are the confirmation carve-out: the user's stated
+            // change is the instruction. Every other write requires explicit confirmation.
+            let confirms = tool["description"]
+                .as_str()
+                .unwrap()
+                .contains("explicit confirmation");
+            assert_eq!(
+                confirms,
+                !matches!(name, "change_life" | "undo_life_change"),
                 "{name}"
             );
         }
@@ -495,7 +519,7 @@ async fn the_2026_07_28_era_discovers_lists_and_calls_statelessly() {
     let (status, _, body) = send(&app, modern(&key, "tools/list", json!({}), None)).await;
     assert_eq!(status, StatusCode::OK, "{body:?}");
     assert_eq!(body["result"]["resultType"], "complete");
-    assert_eq!(body["result"]["tools"].as_array().unwrap().len(), 6);
+    assert_eq!(body["result"]["tools"].as_array().unwrap().len(), 13);
 
     let (status, _, body) = send(
         &app,

@@ -1,7 +1,9 @@
 //! The remote MCP server (`/api/mcp`, `MCP_ENABLED`): a stateless Streamable-HTTP
 //! [Model Context Protocol](https://modelcontextprotocol.io) endpoint that lets an assistant
 //! (claude.ai, ChatGPT, Claude Code, …) search the card catalog and — with the user's
-//! confirmation — add or remove cards in the signed-in user's collection or wish list.
+//! confirmation — add or remove cards in the signed-in user's collection or wish list, and
+//! keep a game on their life counter (start and finish it with confirmation; change and undo
+//! life totals and counters as the user states them).
 //!
 //! The protocol is the official `rmcp` SDK's ([`rmcp::transport::streamable_http_server`]);
 //! this module only supplies what is TCGLense's:

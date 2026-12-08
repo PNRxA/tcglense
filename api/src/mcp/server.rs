@@ -23,7 +23,7 @@ use super::dto::Links;
 use super::tools::{
     ToolContext, ToolFailure,
     adjust::{self, Direction},
-    art_tags, holdings, printings, search,
+    art_tags, holdings, life, printings, search,
 };
 
 /// Shown to the assistant at connect (`initialize` / `server/discover`).
@@ -37,18 +37,24 @@ art: terms narrow). Always show the user the exact cards you intend to change �
 collector number, quantity, foil or not, and the image link — and get their explicit \
 confirmation before every add_cards or remove_cards call. Quantities are deltas, never absolute \
 counts; foil goes in `foil: true`; after a change, report the resulting counts the tool \
-returned.";
+returned. TCGLense also tracks games with its life counter: to find the game being played, call \
+list_life_games with status \"active\" — player ids come from that game. Get explicit \
+confirmation before start_life_game (show the players, their decks or commanders, the format \
+and starting life) and before finish_life_game (show the winner or draw; a finished game cannot \
+be edited). change_life and undo_life_change need no second confirmation: call them only for a \
+change the user has explicitly stated, never one you inferred or guessed, ask when the player, \
+counter or amount is ambiguous, and report the resulting totals.";
 
 /// The message a read-only credential gets from a write tool (nothing is written).
 fn read_only_message(via: CredentialKind) -> &'static str {
     match via {
         CredentialKind::OAuth => {
-            "This connection is read-only, so nothing was changed. To add or remove cards, \
-             reconnect TCGLense and allow changes (the write permission)."
+            "This connection is read-only, so nothing was changed. To change cards or tracked \
+             games, reconnect TCGLense and allow changes (the write permission)."
         }
         CredentialKind::ApiKey => {
-            "This API key is read-only, so nothing was changed. To add or remove cards, \
-             connect with a read_write API key."
+            "This API key is read-only, so nothing was changed. To change cards or tracked \
+             games, connect with a read_write API key."
         }
     }
 }
@@ -81,12 +87,27 @@ pub fn tool_list() -> Vec<Tool> {
         holdings::tool(),
         adjust::add_tool(),
         adjust::remove_tool(),
+        life::read::list_tool(),
+        life::read::get_tool(),
+        life::read::records_tool(),
+        life::start::tool(),
+        life::change::change_tool(),
+        life::change::undo_tool(),
+        life::finish::tool(),
     ]
 }
 
 /// Whether a tool writes — the one list the dispatch's scope check reads.
 fn is_write_tool(name: &str) -> bool {
-    matches!(name, adjust::ADD_NAME | adjust::REMOVE_NAME)
+    matches!(
+        name,
+        adjust::ADD_NAME
+            | adjust::REMOVE_NAME
+            | life::start::NAME
+            | life::change::CHANGE_NAME
+            | life::change::UNDO_NAME
+            | life::finish::NAME
+    )
 }
 
 /// A successful result: `structuredContent` plus the same JSON as a text block.
@@ -150,6 +171,15 @@ impl TcgLenseMcp {
             adjust::REMOVE_NAME => {
                 finish(adjust::run(&ctx, parse(arguments)?, Direction::Remove).await)
             }
+            life::read::LIST_NAME => finish(life::read::list(&ctx, parse(arguments)?).await),
+            life::read::GET_NAME => finish(life::read::get(&ctx, parse(arguments)?).await),
+            life::read::RECORDS_NAME => finish(life::read::records(&ctx, parse(arguments)?).await),
+            life::start::NAME => finish(life::start::run(&ctx, parse(arguments)?).await),
+            life::change::CHANGE_NAME => {
+                finish(life::change::change(&ctx, parse(arguments)?).await)
+            }
+            life::change::UNDO_NAME => finish(life::change::undo(&ctx, parse(arguments)?).await),
+            life::finish::NAME => finish(life::finish::run(&ctx, parse(arguments)?).await),
             _ => Err(ErrorData::invalid_params(
                 format!("unknown tool: {name}"),
                 None,
@@ -202,6 +232,10 @@ impl ServerHandler for TcgLenseMcp {
 mod tests {
     use super::*;
 
+    fn description(tool: &Tool) -> &str {
+        tool.description.as_deref().unwrap_or_default()
+    }
+
     #[test]
     fn the_tool_list_is_fixed_and_writes_are_flagged() {
         let names: Vec<String> = tool_list().iter().map(|t| t.name.to_string()).collect();
@@ -213,7 +247,30 @@ mod tests {
                 "search_art_tags",
                 "get_holdings",
                 "add_cards",
-                "remove_cards"
+                "remove_cards",
+                "list_life_games",
+                "get_life_game",
+                "get_deck_records",
+                "start_life_game",
+                "change_life",
+                "undo_life_change",
+                "finish_life_game",
+            ]
+        );
+        let writes: Vec<String> = tool_list()
+            .iter()
+            .filter(|t| is_write_tool(&t.name))
+            .map(|t| t.name.to_string())
+            .collect();
+        assert_eq!(
+            writes,
+            [
+                "add_cards",
+                "remove_cards",
+                "start_life_game",
+                "change_life",
+                "undo_life_change",
+                "finish_life_game",
             ]
         );
         for tool in tool_list() {
@@ -231,14 +288,61 @@ mod tests {
     #[test]
     fn instructions_and_write_tools_require_confirmation() {
         assert!(INSTRUCTIONS.contains("explicit confirmation"));
-        for tool in [adjust::add_tool(), adjust::remove_tool()] {
+        // The confirmation-required writes: cards, and starting / finishing a tracked game.
+        for tool in [
+            adjust::add_tool(),
+            adjust::remove_tool(),
+            life::start::tool(),
+            life::finish::tool(),
+        ] {
             assert!(
-                tool.description
-                    .as_deref()
-                    .is_some_and(|d| d.contains("explicit confirmation")),
+                description(&tool).contains("explicit confirmation"),
                 "{}",
                 tool.name
             );
+        }
+        assert!(description(&life::finish::tool()).contains("cannot be edited afterwards"));
+        for phrase in ["seat", "deck or commander", "format", "starting life"] {
+            assert!(
+                description(&life::start::tool()).contains(phrase),
+                "start_life_game must show {phrase}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_life_change_carve_out_is_the_stated_instruction_and_never_claims_confirmation() {
+        for tool in [life::change::change_tool(), life::change::undo_tool()] {
+            let text = description(&tool);
+            assert!(text.contains(life::STATED_CHANGE), "{}", tool.name);
+            assert!(text.contains("explicitly stated"), "{}", tool.name);
+            assert!(
+                text.contains("never one you inferred or guessed"),
+                "{}",
+                tool.name
+            );
+            assert!(text.contains("ambiguous"), "{}", tool.name);
+            assert!(
+                text.contains("report the resulting totals"),
+                "{}",
+                tool.name
+            );
+            assert!(!text.contains("explicit confirmation"), "{}", tool.name);
+        }
+        // The instructions carry the same carve-out, scoped to exactly these two tools.
+        assert!(
+            INSTRUCTIONS.contains("change_life and undo_life_change need no second confirmation")
+        );
+        assert!(INSTRUCTIONS.contains("explicitly stated, never one you inferred or guessed"));
+        assert!(INSTRUCTIONS.contains("list_life_games with status"));
+    }
+
+    #[test]
+    fn the_read_only_message_names_the_fix_for_every_write() {
+        for via in [CredentialKind::OAuth, CredentialKind::ApiKey] {
+            let message = read_only_message(via);
+            assert!(message.contains("read-only"));
+            assert!(message.contains("cards or tracked games"));
         }
     }
 }

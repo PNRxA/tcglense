@@ -172,12 +172,26 @@ pub async fn adjust_life(
     Path((game, session_id, player_id)): Path<(String, i32, i32)>,
     JsonBody(payload): JsonBody<AdjustLifeRequest>,
 ) -> Result<Json<LifeChange>, AppError> {
-    require_game(&game)?;
-    let session = load_session(&state, user.id, &game, session_id).await?;
+    Ok(Json(
+        adjust_life_for(&state, user.id, &game, session_id, player_id, payload).await?,
+    ))
+}
+
+/// The core behind [`adjust_life`] (and each item of the MCP `change_life` tool): move one of a
+/// seat's counters in one of the user's active games and append the event that moved it.
+pub(crate) async fn adjust_life_for(
+    state: &AppState,
+    user_id: i32,
+    game: &str,
+    session_id: i32,
+    player_id: i32,
+    payload: AdjustLifeRequest,
+) -> Result<LifeChange, AppError> {
+    require_game(game)?;
+    let session = load_session(state, user_id, game, session_id).await?;
     require_active(&session)?;
-    load_seat(&state, session.id, player_id).await?;
-    let (counter, source_player_id) =
-        resolve_counter(&state, &session, player_id, &payload).await?;
+    load_seat(state, session.id, player_id).await?;
+    let (counter, source_player_id) = resolve_counter(state, &session, player_id, &payload).await?;
 
     // Exactly one of the two forms, validated before any lock is taken. Accepting both would
     // leave the server guessing which the user meant, and accepting neither would append an
@@ -200,7 +214,7 @@ pub async fn adjust_life(
     // a total another request is in the middle of moving, and the finished-game gate can't be
     // passed by a request that a concurrent `finish` is about to invalidate.
     touch_session(&txn, session.id, now).await?;
-    let session = load_session_on(&txn, user.id, &game, session_id).await?;
+    let session = load_session_on(&txn, user_id, game, session_id).await?;
     require_active(&session)?;
     let seat = load_seat_on(&txn, session.id, player_id).await?;
     let before = current_value(&txn, &seat, counter, source_player_id).await?;
@@ -250,8 +264,8 @@ pub async fn adjust_life(
     let seat = active.update(&txn).await?;
     txn.commit().await?;
 
-    Ok(Json(LifeChange {
-        player: seat_response(&state, user.id, &game, seat).await?,
+    Ok(LifeChange {
+        player: seat_response(state, user_id, game, seat).await?,
         // Non-life counters live nowhere but the history, so the hot-path response carries the
         // new value: a client can patch its state from this alone, the way it already swaps in
         // the seat, instead of re-reading the game after every tap.
@@ -262,7 +276,7 @@ pub async fn adjust_life(
             value: life_after,
         }),
         event: LifeEventResponse::from(event),
-    }))
+    })
 }
 
 /// Undo a change
@@ -302,8 +316,22 @@ pub async fn undo_life_event(
     WritableUser(user): WritableUser,
     Path((game, session_id, event_id)): Path<(String, i32, i32)>,
 ) -> Result<Json<LifeSessionDetail>, AppError> {
-    require_game(&game)?;
-    let session = load_session(&state, user.id, &game, session_id).await?;
+    Ok(Json(
+        undo_life_event_for(&state, user.id, &game, session_id, event_id).await?,
+    ))
+}
+
+/// The core behind [`undo_life_event`] (and the MCP `undo_life_change` tool): remove one
+/// recorded change from one of the user's active games, re-fold the seat, and return the game.
+pub(crate) async fn undo_life_event_for(
+    state: &AppState,
+    user_id: i32,
+    game: &str,
+    session_id: i32,
+    event_id: i32,
+) -> Result<LifeSessionDetail, AppError> {
+    require_game(game)?;
+    let session = load_session(state, user_id, game, session_id).await?;
     require_active(&session)?;
 
     let now = Utc::now();
@@ -313,7 +341,7 @@ pub async fn undo_life_event(
     // that committed between an unlocked read and this write would be absent from `remaining`
     // and silently reverted by the re-fold.
     touch_session(&txn, session.id, now).await?;
-    let session = load_session_on(&txn, user.id, &game, session_id).await?;
+    let session = load_session_on(&txn, user_id, game, session_id).await?;
     require_active(&session)?;
 
     // Scoped to the session whose ownership was just proved, so an event id from another
@@ -360,5 +388,5 @@ pub async fn undo_life_event(
     active.update(&txn).await?;
     txn.commit().await?;
 
-    Ok(Json(session_detail(&state, user.id, &session).await?))
+    session_detail(state, user_id, &session).await
 }

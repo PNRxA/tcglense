@@ -11,6 +11,7 @@
 pub mod adjust;
 pub mod art_tags;
 pub mod holdings;
+pub mod life;
 pub mod printings;
 pub mod search;
 
