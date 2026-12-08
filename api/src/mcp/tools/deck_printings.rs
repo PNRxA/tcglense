@@ -30,7 +30,7 @@ use super::deck_sections::{DeckSections, holding_sections, sole_holder};
 use super::decks::MAX_SECTION_CHARS;
 use super::{
     DECK_CONFIRMATION, ToolContext, ToolFailure, app_error_message, cards_by_external_id,
-    input_schema, resolve_deck_id, resolve_game, trimmed, write,
+    input_schema, item_id, resolve_deck_id, resolve_game, trimmed, write,
 };
 
 pub const NAME: &str = "change_deck_card_printings";
@@ -42,7 +42,7 @@ pub struct ChangePrintingsInput {
     #[schemars(range(min = 1))]
     pub deck_id: i64,
     /// The swaps, 1–100 items.
-    #[schemars(length(min = 1, max = 100))]
+    #[schemars(length(min = 1, max = MAX_DECK_ITEMS))]
     pub items: Vec<PrintingItem>,
     /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
     #[serde(default)]
@@ -54,15 +54,15 @@ pub struct ChangePrintingsInput {
 #[schemars(crate = "rmcp::schemars")]
 pub struct PrintingItem {
     /// The `id` of the printing the deck holds now (from get_deck).
-    #[schemars(length(min = 1, max = 200))]
+    #[schemars(length(min = 1, max = MAX_CARD_ID_CHARS))]
     pub card_id: String,
     /// The `id` of the printing to hold instead — another printing of the same card (from
     /// list_printings).
-    #[schemars(length(min = 1, max = 200))]
+    #[schemars(length(min = 1, max = MAX_CARD_ID_CHARS))]
     pub new_card_id: String,
     /// The section holding `card_id`, by name (case-insensitive). Omitted = the one section
     /// holding it (after this call's earlier items).
-    #[schemars(length(max = 100))]
+    #[schemars(length(max = MAX_SECTION_CHARS))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub section: Option<String>,
@@ -132,8 +132,8 @@ fn plan(input: &ChangePrintingsInput) -> Result<Vec<Planned>, ToolFailure> {
         .items
         .iter()
         .map(|item| {
-            let card_id = card_id_arg("card_id", &item.card_id)?;
-            let new_card_id = card_id_arg("new_card_id", &item.new_card_id)?;
+            let card_id = item_id("card_id", &item.card_id, MAX_CARD_ID_CHARS)?;
+            let new_card_id = item_id("new_card_id", &item.new_card_id, MAX_CARD_ID_CHARS)?;
             let section = trimmed(item.section.as_deref());
             if section.is_some_and(|s| s.chars().count() > MAX_SECTION_CHARS) {
                 return Err(ToolFailure::new(format!(
@@ -147,20 +147,6 @@ fn plan(input: &ChangePrintingsInput) -> Result<Vec<Planned>, ToolFailure> {
             })
         })
         .collect()
-}
-
-/// A card-id argument, trimmed: blank or over [`MAX_CARD_ID_CHARS`] refuses the call.
-fn card_id_arg<'a>(field: &str, value: &'a str) -> Result<&'a str, ToolFailure> {
-    let id = value.trim();
-    if id.is_empty() {
-        return Err(ToolFailure::new(format!("every item needs a {field}")));
-    }
-    if id.chars().count() > MAX_CARD_ID_CHARS {
-        return Err(ToolFailure::new(format!(
-            "{field} must be at most {MAX_CARD_ID_CHARS} characters"
-        )));
-    }
-    Ok(id)
 }
 
 pub async fn run(

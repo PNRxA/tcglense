@@ -30,7 +30,7 @@ use super::deck_sections::{DeckSections, holding_sections, sole_holder};
 use super::decks::MAX_SECTION_CHARS;
 use super::{
     DECK_CONFIRMATION, ToolContext, ToolFailure, app_error_message, cards_by_external_id,
-    input_schema, resolve_deck_id, resolve_game, trimmed, write,
+    input_schema, item_id, resolve_deck_id, resolve_game, trimmed, write,
 };
 
 pub const NAME: &str = "move_deck_cards";
@@ -105,15 +105,7 @@ fn plan(input: &MoveDeckCardsInput) -> Result<Vec<Planned>, ToolFailure> {
         .items
         .iter()
         .map(|item| {
-            let card_id = item.card_id.trim();
-            if card_id.is_empty() {
-                return Err(ToolFailure::new("every item needs a card_id"));
-            }
-            if card_id.chars().count() > MAX_CARD_ID_CHARS {
-                return Err(ToolFailure::new(format!(
-                    "card_id must be at most {MAX_CARD_ID_CHARS} characters"
-                )));
-            }
+            let card_id = item_id("card_id", &item.card_id, MAX_CARD_ID_CHARS)?;
             let Some(to_section) = trimmed(Some(&item.to_section)) else {
                 return Err(ToolFailure::new(format!(
                     "every item needs a to_section (card_id {card_id})"

@@ -6,9 +6,9 @@
 //!
 //! A write tool: `server.rs`'s dispatch refuses it for a read-only credential before `run` is
 //! reached (so such a call spends no rate budget either). On REST the same work is the
-//! `Import` per-user class (10/min, classified by path in `ratelimit/per_user.rs`); `/api/mcp`
-//! is one General path, so `run` charges [`StricterClass::Import`] itself, against the very
-//! bucket the REST routes drain.
+//! `Import` per-user class (classified by path in `ratelimit/per_user.rs`); `/api/mcp` is one
+//! General path, so `run` charges that class itself ([`rate::COLLECTION_ADD`]), against the
+//! very bucket the REST routes drain.
 
 use rmcp::model::Tool;
 use rmcp::schemars::JsonSchema;
@@ -16,11 +16,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::handlers::decks::{CollectionAddSummary, add_deck_cards_to_collection, load_deck};
 use crate::handlers::precons::{add_precon_cards_to_collection, load_precon};
-use crate::ratelimit::{StricterClass, charge_user_class};
 
+use super::deck_cards::{DeckRef, deck_ref};
 use super::precons::MAX_SLUG_CHARS;
 use super::{
-    COLLECTION_ADD_CONFIRMATION, ToolContext, ToolFailure, check_len, input_schema,
+    COLLECTION_ADD_CONFIRMATION, ToolContext, ToolFailure, input_schema, rate, required,
     resolve_deck_id, resolve_game, write,
 };
 
@@ -37,7 +37,7 @@ pub struct AddDeckToCollectionInput {
     pub deck_id: Option<i64>,
     /// A published precon's `slug` (from search_precons). Give exactly one of `deck_id` and
     /// `precon`.
-    #[schemars(length(min = 1, max = 200))]
+    #[schemars(length(min = 1, max = MAX_SLUG_CHARS))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub precon: Option<String>,
@@ -55,15 +55,11 @@ pub struct AddDeckToCollectionOutput {
     pub added_to_collection: Added,
 }
 
-/// The deck or precon whose cards were added.
+/// The deck (as every deck tool names one) or precon whose cards were added.
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Source {
-    Deck {
-        deck_id: i32,
-        name: String,
-        url: String,
-    },
+    Deck(DeckRef),
     Precon {
         slug: String,
         name: String,
@@ -108,10 +104,10 @@ pub fn tool() -> Tool {
              count, its sideboard does) or of a published precon (`precon`, a slug from \
              search_precons) to the user's card collection — give exactly one. Additive and \
              NOT idempotent: the counts go up by the deck's, so calling it twice adds \
-             everything twice. It does not touch the wish list or the deck. Rate limited to \
-             10 a minute, shared with imports in the app. Returns the source and how many \
-             distinct cards and regular / foil copies were added. \
-             {COLLECTION_ADD_CONFIRMATION}"
+             everything twice. It does not touch the wish list or the deck. {} Returns the \
+             source and how many distinct cards and regular / foil copies were added. \
+             {COLLECTION_ADD_CONFIRMATION}",
+            rate::COLLECTION_ADD.sentence()
         ),
         input_schema::<AddDeckToCollectionInput>(),
     )
@@ -133,27 +129,9 @@ fn target(input: &AddDeckToCollectionInput) -> Result<Target<'_>, ToolFailure> {
             "give exactly one of deck_id (one of the user's decks) or precon (a precon slug)",
         )),
         (Some(deck_id), None) => Ok(Target::Deck(resolve_deck_id(deck_id)?)),
-        (None, Some(slug)) => {
-            // As `create_deck`'s `from_precon`: trimmed, capped at the precon slug length.
-            let slug = slug.trim();
-            if slug.is_empty() {
-                return Err(ToolFailure::new("precon must not be empty"));
-            }
-            check_len("precon", slug, MAX_SLUG_CHARS)?;
-            Ok(Target::Precon(slug))
-        }
+        // As `create_deck`'s `from_precon`: trimmed, capped at the precon slug length.
+        (None, Some(slug)) => Ok(Target::Precon(required("precon", slug, MAX_SLUG_CHARS)?)),
     }
-}
-
-/// The failure a call over the `Import` budget gets: nothing was written.
-fn rate_limited(retry_after: std::time::Duration) -> ToolFailure {
-    let seconds = retry_after.as_secs().max(1);
-    let unit = if seconds == 1 { "second" } else { "seconds" };
-    ToolFailure::new(format!(
-        "rate limited: adding decks to the collection is limited to 10 a minute (shared with \
-         imports in the app), so nothing was added. Wait {seconds} {unit} before trying \
-         again."
-    ))
 }
 
 pub async fn run(
@@ -168,21 +146,14 @@ pub async fn run(
     // argument-shape checks above (a malformed call never reaches REST's handler either, and
     // costs nothing here) and before any DB work or write: the deck/precon lookup included,
     // so a refused call reads nothing and writes nothing.
-    charge_user_class(ctx.state, StricterClass::Import, user_id)
-        .await
-        .map_err(rate_limited)?;
+    rate::COLLECTION_ADD.charge(ctx, NAME).await?;
 
     let (source, summary) = match target {
         Target::Deck(deck_id) => {
             // Someone else's or an unknown deck is the one "deck not found".
             let deck = load_deck(ctx.state, user_id, &game, deck_id).await?;
             let summary = add_deck_cards_to_collection(ctx.state, user_id, &deck).await?;
-            let source = Source::Deck {
-                deck_id: deck.id,
-                url: ctx.links.deck_page(&game, deck.id),
-                name: deck.name,
-            };
-            (source, summary)
+            (Source::Deck(deck_ref(ctx, &deck).await?), summary)
         }
         Target::Precon(slug) => {
             // Read for the answer's name (the core loads it again; an unknown slug is its
@@ -232,15 +203,5 @@ mod tests {
         ] {
             assert!(target(&bad).is_err(), "{bad:?}");
         }
-    }
-
-    #[test]
-    fn a_refusal_names_the_wait_in_whole_seconds() {
-        let message = rate_limited(std::time::Duration::from_millis(5_400)).0;
-        assert!(message.contains("rate limited"), "{message}");
-        assert!(message.contains("Wait 5 seconds"), "{message}");
-        assert!(message.contains("nothing was added"), "{message}");
-        let message = rate_limited(std::time::Duration::ZERO).0;
-        assert!(message.contains("Wait 1 second "), "{message}");
     }
 }

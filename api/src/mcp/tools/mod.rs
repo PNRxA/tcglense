@@ -27,6 +27,7 @@ pub mod printings;
 pub mod product_adjust;
 pub mod product_holdings;
 pub mod products;
+pub mod rate;
 pub mod releases;
 pub mod search;
 
@@ -52,9 +53,15 @@ pub const DEFAULT_GAME: &str = "mtg";
 /// Most card rows a decklist read (`get_precon`, `get_deck`) returns; more sets `truncated`.
 pub const MAX_LIST_CARDS: usize = 500;
 
+/// The sentence `add_cards` / `remove_cards`' descriptions end with: the user sees the exact
+/// cards — the image link included — and confirms the change first.
+pub const CARD_CONFIRMATION: &str = "Only call this after showing the user the exact cards \
+     (name, set, collector number, quantity, foil or not, image link) and getting their \
+     explicit confirmation.";
+
 /// The sentence every deck write tool's description ends with: the user sees the exact
-/// change and confirms it first. The deck twin of `adjust`'s card confirmation (no image
-/// link is required for a deck edit; the section and the deck are).
+/// change and confirms it first. The deck twin of [`CARD_CONFIRMATION`] (no image link is
+/// required for a deck edit; the section and the deck are).
 pub const DECK_CONFIRMATION: &str = "Only call this after showing the user exactly what \
      will change — for cards: name, set, collector number, quantity, foil or not, section, \
      and which deck — and getting their explicit confirmation.";
@@ -72,7 +79,7 @@ pub const SECTION_CONFIRMATION: &str = "Only call this after showing the user ex
      their explicit confirmation.";
 /// The sentence every sealed-product write tool's description ends with: the user sees
 /// exactly which sealed products change, on which list, and confirms it first — the
-/// sealed-product twin of `adjust`'s card confirmation (a product has no collector number
+/// sealed-product twin of [`CARD_CONFIRMATION`] (a product has no collector number
 /// or image link to show).
 pub const PRODUCT_CONFIRMATION: &str = "Only call this after showing the user exactly which \
      sealed products will change — name, set, quantity, foil or not, and which list \
@@ -149,6 +156,25 @@ pub fn check_len(field: &str, value: &str, max: usize) -> Result<(), ToolFailure
     Ok(())
 }
 
+/// A required string argument, trimmed: blank is `"{field} must not be empty"` (the REST
+/// cores' own wording) and over `max` characters is [`check_len`]'s refusal.
+pub fn required<'a>(field: &str, value: &'a str, max: usize) -> Result<&'a str, ToolFailure> {
+    let value = trimmed(Some(value))
+        .ok_or_else(|| ToolFailure::new(format!("{field} must not be empty")))?;
+    check_len(field, value, max)?;
+    Ok(value)
+}
+
+/// An item's required id argument (`card_id`, `product_id`, …), trimmed: blank is
+/// `"every item needs a {field}"` and over `max` characters is [`check_len`]'s refusal — one
+/// item like that refuses the whole call, before anything is written.
+pub fn item_id<'a>(field: &str, value: &'a str, max: usize) -> Result<&'a str, ToolFailure> {
+    let id = trimmed(Some(value))
+        .ok_or_else(|| ToolFailure::new(format!("every item needs a {field}")))?;
+    check_len(field, id, max)?;
+    Ok(id)
+}
+
 /// A `deck_id` argument as the internal id (`1..=i32::MAX`).
 pub fn resolve_deck_id(deck_id: i64) -> Result<i32, ToolFailure> {
     i32::try_from(deck_id)
@@ -219,6 +245,15 @@ mod tests {
         for bad in [0, -1, i64::from(i32::MAX) + 1, i64::MIN, i64::MAX] {
             assert!(resolve_deck_id(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_required_argument_is_trimmed_and_bounded() {
+        assert_eq!(required("name", "  Tokens ", 100).ok(), Some("Tokens"));
+        let blank = required("name", "   ", 100).expect_err("blank");
+        assert_eq!(blank.0, "name must not be empty");
+        assert!(required("name", &"s".repeat(101), 100).is_err());
+        assert!(required("name", &"é".repeat(100), 100).is_ok());
     }
 
     #[test]

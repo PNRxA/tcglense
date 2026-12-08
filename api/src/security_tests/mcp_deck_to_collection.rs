@@ -157,6 +157,8 @@ async fn a_deck_goes_into_the_collection_without_its_maybeboard_and_twice_is_dou
             "kind": "deck",
             "deck_id": deck_id,
             "name": "To collect",
+            // The deck tools' one `DeckRef`: the deck's copies, maybeboard excluded.
+            "card_count": 5,
             "url": format!("https://sitemap.test/decks/mtg/{deck_id}"),
         })
     );
@@ -434,7 +436,7 @@ async fn the_eleventh_add_in_a_minute_is_refused_and_writes_nothing() {
     assert!(passed <= 12, "{passed} adds passed a 10-a-minute class");
     assert!(refusal.contains("rate limited"), "{refusal}");
     assert!(refusal.contains("nothing was added"), "{refusal}");
-    assert!(refusal.contains("Wait "), "{refusal}");
+    assert!(refusal.contains("wait "), "{refusal}");
     assert!(refusal.contains(" second"), "{refusal}");
     // Exactly what the calls that passed added: the refused one wrote nothing.
     assert_eq!(rest_collection(&app, &session).await, deck_expected(passed));

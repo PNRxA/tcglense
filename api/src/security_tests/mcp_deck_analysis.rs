@@ -732,13 +732,14 @@ async fn the_thirty_first_analysis_call_is_refused_and_computes_nothing() {
     let (refused_at, message) = calls_until_refused(&app, &key, deck_id).await;
     assert!(refused_at >= 30, "refused after only {refused_at} calls");
     assert!(refused_at < 36, "refused only after {refused_at} calls");
-    assert!(message.contains("Rate limited"), "{message}");
+    assert!(message.contains("rate limited"), "{message}");
     assert!(message.contains("30 calls a minute"), "{message}");
-    assert!(message.contains("seconds"), "{message}");
+    assert!(message.contains(" second"), "{message}");
+    assert!(message.contains("nothing was computed"), "{message}");
     // Refused before the deck is even loaded: an unknown deck answers the same refusal,
     // not "deck not found".
     let message = tool_error(&raw(&app, &key, 999_999, "pricing").await);
-    assert!(message.contains("Rate limited"), "{message}");
+    assert!(message.contains("rate limited"), "{message}");
     // The REST analysis reads share the empty bucket ...
     assert_rest_limited(&app, &session, deck_id, "roles").await;
     // ... while the General-class tools still work.
@@ -769,7 +770,7 @@ async fn the_analysis_budget_is_shared_with_rest_both_ways() {
         refused_at < 16,
         "the tool has its own bucket ({refused_at} calls)"
     );
-    assert!(message.contains("Rate limited"), "{message}");
+    assert!(message.contains("rate limited"), "{message}");
     assert_rest_limited(&app, &session, deck_id, "mana").await;
     let deck = structured(&call(&app, &key, "get_deck", json!({ "deck_id": deck_id })).await);
     assert_eq!(deck["deck"]["name"], "Shared");
@@ -788,5 +789,5 @@ async fn the_analysis_budget_is_shared_with_rest_both_ways() {
     }
     assert!(passed >= 10, "limited after only {passed} REST reads");
     let message = tool_error(&raw(&app, &key, deck_id, "tokens").await);
-    assert!(message.contains("Rate limited"), "{message}");
+    assert!(message.contains("rate limited"), "{message}");
 }

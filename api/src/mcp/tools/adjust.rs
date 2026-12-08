@@ -14,9 +14,10 @@ use crate::analytics_cache::HoldingsSurface;
 use crate::handlers::shared::{CardResponse, HoldingDelta, adjust_card_holding};
 
 use super::super::dto::CardSummary;
+use super::deck_cards::MAX_CARD_ID_CHARS;
 use super::{
-    ToolContext, ToolFailure, app_error_message, cards_by_external_id, input_schema, resolve_game,
-    write,
+    CARD_CONFIRMATION, ToolContext, ToolFailure, app_error_message, cards_by_external_id,
+    input_schema, item_id, resolve_game, write,
 };
 
 pub const ADD_NAME: &str = "add_cards";
@@ -99,10 +100,6 @@ pub struct AdjustResult {
     pub error: Option<String>,
 }
 
-const CONFIRMATION: &str = "Only call this after showing the user the exact cards (name, set, \
-     collector number, quantity, foil or not, image link) and getting their explicit \
-     confirmation.";
-
 pub fn add_tool() -> Tool {
     Tool::new(
         ADD_NAME,
@@ -111,7 +108,7 @@ pub fn add_tool() -> Tool {
              adds `quantity` copies (a delta, never a total) of one exact printing, to the \
              foil count when `foil` is true. Returns each card's resulting counts; an \
              unknown card_id is reported on its item and the other items still apply. \
-             {CONFIRMATION}"
+             {CARD_CONFIRMATION}"
         ),
         input_schema::<AdjustCardsInput>(),
     )
@@ -128,7 +125,7 @@ pub fn remove_tool() -> Tool {
              from the foil count when `foil` is true. A count never goes below zero — \
              removing more than are held leaves zero — and a card with no copies left is \
              removed from the list, so report the resulting counts this returns rather than \
-             assuming. {CONFIRMATION}"
+             assuming. {CARD_CONFIRMATION}"
         ),
         input_schema::<AdjustCardsInput>(),
     )
@@ -202,10 +199,7 @@ fn plan(input: &AdjustCardsInput, direction: Direction) -> Result<Vec<Planned>, 
         .items
         .iter()
         .map(|item| {
-            let card_id = item.card_id.trim();
-            if card_id.is_empty() {
-                return Err(ToolFailure::new("every item needs a card_id"));
-            }
+            let card_id = item_id("card_id", &item.card_id, MAX_CARD_ID_CHARS)?;
             let delta = item_delta("card_id", card_id, item.quantity, item.foil, direction)?;
             Ok(Planned {
                 card_id: card_id.to_string(),

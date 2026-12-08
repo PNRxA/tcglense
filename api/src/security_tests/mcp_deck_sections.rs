@@ -104,7 +104,7 @@ async fn create_deck_section_appends_with_a_flag_seeded_from_the_name() {
     // A duplicate, a blank and an over-long name are refused, and nothing is added.
     for (name, message) in [
         ("Tokens".to_string(), "already exists"),
-        ("   ".to_string(), "must not be blank"),
+        ("   ".to_string(), "must not be empty"),
         ("s".repeat(101), "at most 100 characters"),
     ] {
         let error = tool_error(
@@ -233,7 +233,7 @@ async fn update_deck_section_renames_flags_and_repositions() {
         ),
         (
             json!({ "section": "Lands", "new_name": "  " }),
-            "must not be blank",
+            "must not be empty",
         ),
         (
             json!({ "section": "Lands", "new_name": "s".repeat(101) }),
@@ -438,7 +438,7 @@ async fn reorder_deck_sections_takes_exactly_the_decks_sections() {
         (vec![], "between 1 and 200"),
         (over, "between 1 and 200"),
         (vec!["s".repeat(101)], "at most 100 characters"),
-        (vec!["  ".to_string()], "must not be blank"),
+        (vec!["  ".to_string()], "must not be empty"),
     ] {
         let error = tool_error(
             &change(

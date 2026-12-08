@@ -144,38 +144,37 @@ pub(crate) use read::deck_detail;
 
 // The in-process cores the MCP deck tools (`crate::mcp::tools`) share with the REST
 // handlers above: each handler is a thin wrapper over one of these, so a deck an assistant
-// lists, creates, edits or deletes goes through the exact validation, caps and side effects
-// the deck page's own requests do. `adjust_deck_cards` is the one with no REST twin yet —
-// quantities over MCP are always signed deltas.
-pub(crate) use cards::{DeckCardDelta, adjust_deck_cards, move_deck_card_between};
-pub(crate) use read::user_decks;
-pub(crate) use sections::create_section_in;
-pub(crate) use write::{create_deck_for, delete_deck_row, update_deck_meta};
-// More of the same: the folder, section, printing-swap, add-to-collection and analysis
-// cores the next MCP deck tools call.
-#[allow(unused_imports)] // consumed by the MCP tools (issue #751)
+// lists, creates, edits, files, analyses or deletes goes through the exact validation, caps
+// and side effects the deck page's own requests do. `adjust_deck_cards` is the one with no
+// REST twin yet — quantities over MCP are always signed deltas.
 pub(crate) use {
+    // The analysis responses' parts `get_deck_analysis`'s compact projections name (the
+    // per-card entries ride as is), and the stats read's `cards_seen` cap its schema mirrors.
+    analysis::{
+        bracket::{DeckBracketCard, DeckBracketCategory, DeckBracketSignal},
+        combos::{DeckCombo, DeckComboMissing, DeckComboPiece},
+        mana::{DeckManaColor, DeckManaDemandCard, DeckManaSource, DeckManaStatus},
+        pricing::DeckPricingLine,
+        roles::{DeckRole, DeckRoleCard, DeckRoleGroup},
+        stats::{DeckComposition, DeckStatItem, MAX_CARDS_SEEN},
+        tokens::{DeckToken, DeckTokenSource},
+    },
+    // The owner's-deck analysis reads (`load_deck` + load + analyse) it runs.
     analysis::{
         owned_deck_bracket, owned_deck_combos, owned_deck_goldfish, owned_deck_mana,
         owned_deck_pricing, owned_deck_roles, owned_deck_stats, owned_deck_suggestions_body,
         owned_deck_tokens,
     },
-    cards::change_deck_card_printing_in,
+    // A deck's cards (deltas, moves, printing swaps), its folder, its sections, the deck
+    // itself and its cards into the collection.
+    cards::{
+        DeckCardDelta, adjust_deck_cards, change_deck_card_printing_in, move_deck_card_between,
+    },
     folders::{create_folder_for, delete_folder_for, list_folders_for, rename_folder_for},
-    sections::{delete_section_in, reorder_sections_in, update_section_in},
+    read::user_decks,
+    sections::{create_section_in, delete_section_in, reorder_sections_in, update_section_in},
     to_collection::add_deck_cards_to_collection,
-    write::set_deck_folder,
-};
-// The analysis responses' parts, named by the MCP `get_deck_analysis` tool's compact
-// projections (`crate::mcp::tools::deck_analysis`); the compact per-card entries ride as is.
-pub(crate) use analysis::{
-    bracket::{DeckBracketCard, DeckBracketCategory, DeckBracketSignal},
-    combos::{DeckCombo, DeckComboMissing, DeckComboPiece},
-    mana::{DeckManaColor, DeckManaDemandCard, DeckManaSource, DeckManaStatus},
-    pricing::DeckPricingLine,
-    roles::{DeckRole, DeckRoleCard, DeckRoleGroup},
-    stats::{DeckComposition, DeckStatItem},
-    tokens::{DeckToken, DeckTokenSource},
+    write::{create_deck_for, delete_deck_row, set_deck_folder, update_deck_meta},
 };
 
 // ---------- Limits + defaults ----------
@@ -229,17 +228,18 @@ pub(crate) fn is_maybeboard_section_name(name: &str) -> bool {
 /// list stays cheap and a single account can't create unbounded rows.
 const MAX_DECKS_PER_GAME: u64 = 1_000;
 /// Cap on sections in one deck (defaults seed ~19; users add custom ones).
-const MAX_SECTIONS_PER_DECK: u64 = 200;
+pub(crate) const MAX_SECTIONS_PER_DECK: u64 = 200;
 /// Cap on deck folders per `(user, game)`.
 const MAX_FOLDERS_PER_GAME: u64 = 500;
 
-// The deck text caps are crate-visible because the MCP deck tools mirror them in their
-// input schemas (and the precon copy validates a caller-chosen name against the deck rule).
+// The deck text caps (and the section cap) are crate-visible because the MCP deck tools
+// mirror them in their input schemas (and the precon copy validates a caller-chosen name
+// against the deck rule).
 pub(crate) const MAX_DECK_NAME: usize = 200;
 pub(crate) const MAX_DECK_DESCRIPTION: usize = 4_000;
 pub(crate) const MAX_FORMAT: usize = 50;
 pub(crate) const MAX_SECTION_NAME: usize = 100;
-const MAX_FOLDER_NAME: usize = 100;
+pub(crate) const MAX_FOLDER_NAME: usize = 100;
 
 // ---------- Response DTOs ----------
 

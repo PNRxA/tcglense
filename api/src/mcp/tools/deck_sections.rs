@@ -126,8 +126,8 @@ impl DeckSections {
             problems.push(format!("missing: {}", quoted(&missing)));
         }
         Err(format!(
-            "sections must name each of this deck's sections exactly once ({}); nothing was \
-             changed. Its sections are: {}",
+            "sections must name each of this deck's sections exactly once ({}), so nothing \
+             was changed; its sections are: {}",
             problems.join("; "),
             self.names()
         ))

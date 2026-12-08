@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::AppError;
 use crate::handlers::decks::{
-    DeckFolderResponse, create_folder_for, delete_folder_for, list_folders_for, load_deck,
-    rename_folder_for, set_deck_folder,
+    DeckFolderResponse, MAX_FOLDER_NAME, create_folder_for, delete_folder_for, list_folders_for,
+    load_deck, rename_folder_for, set_deck_folder,
 };
 
 use super::decks::DeckSummary;
@@ -30,9 +30,6 @@ pub const CREATE_NAME: &str = "create_deck_folder";
 pub const RENAME_NAME: &str = "rename_deck_folder";
 pub const DELETE_NAME: &str = "delete_deck_folder";
 pub const MOVE_NAME: &str = "move_deck_to_folder";
-/// Longest folder name, in characters (after trimming) — the deck page's folder rule
-/// (`handlers::decks`'s `MAX_FOLDER_NAME`, which the core enforces again).
-pub const MAX_FOLDER_CHARS: usize = 100;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
@@ -47,7 +44,7 @@ pub struct ListDeckFoldersInput {
 #[schemars(crate = "rmcp::schemars")]
 pub struct CreateDeckFolderInput {
     /// The folder's name (1–100 characters), unique among the user's folders.
-    #[schemars(length(min = 1, max = 100))]
+    #[schemars(length(min = 1, max = MAX_FOLDER_NAME))]
     pub name: String,
     /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
     #[serde(default)]
@@ -62,7 +59,7 @@ pub struct RenameDeckFolderInput {
     #[schemars(range(min = 1))]
     pub folder_id: i64,
     /// The new name (1–100 characters), unique among the user's folders.
-    #[schemars(length(min = 1, max = 100))]
+    #[schemars(length(min = 1, max = MAX_FOLDER_NAME))]
     pub name: String,
     /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
     #[serde(default)]
@@ -157,8 +154,9 @@ pub fn create_tool() -> Tool {
         CREATE_NAME,
         format!(
             "Create a folder to organise the user's decks. Its name must be unique among their \
-             folders (up to 100 characters). Returns the new folder; file decks under it with \
-             move_deck_to_folder (or create_deck's `folder_id`). {FOLDER_CONFIRMATION}"
+             folders (up to {MAX_FOLDER_NAME} characters). Returns the new folder; file decks \
+             under it with move_deck_to_folder (or create_deck's `folder_id`). \
+             {FOLDER_CONFIRMATION}"
         ),
         input_schema::<CreateDeckFolderInput>(),
     )
@@ -171,8 +169,8 @@ pub fn rename_tool() -> Tool {
         RENAME_NAME,
         format!(
             "Rename one of the user's deck folders. The new name must be unique among their \
-             folders (up to 100 characters); the folder's decks stay in it. Returns the folder \
-             as stored. {FOLDER_CONFIRMATION}"
+             folders (up to {MAX_FOLDER_NAME} characters); the folder's decks stay in it. \
+             Returns the folder as stored. {FOLDER_CONFIRMATION}"
         ),
         input_schema::<RenameDeckFolderInput>(),
     )
@@ -209,10 +207,11 @@ pub fn move_tool() -> Tool {
     .with_annotations(write("Move deck to folder", false))
 }
 
-/// A folder name argument, trimmed and length-checked (blank is left to the core's rule).
+/// A folder name argument, trimmed and length-checked against the deck page's folder rule
+/// (blank is left to the core's own check, which runs it again).
 fn folder_name(name: &str) -> Result<&str, ToolFailure> {
     let name = name.trim();
-    check_len("name", name, MAX_FOLDER_CHARS)?;
+    check_len("name", name, MAX_FOLDER_NAME)?;
     Ok(name)
 }
 
