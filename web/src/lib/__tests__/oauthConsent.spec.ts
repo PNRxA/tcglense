@@ -116,56 +116,81 @@ describe('resource-kind wording', () => {
   const levelText = (level: { lead: string; items: readonly string[] }) =>
     [level.lead, ...level.items].join(' ')
 
-  it('describes an assistant (MCP) by its tools: holdings, decks, folders, analysis, life counter', () => {
+  it('describes an assistant (MCP) by its tools, every family of them', () => {
     const mcp = accessDescriptions('mcp')
     expect(mcp.read.lead).toBe(
-      'View your collection and wish list (cards and sealed products), your decks, deck ' +
-        'folders, deck analysis, life-counter games and deck win/loss records, and search ' +
-        'the card catalog, preconstructed decks and sealed products.',
+      'View your cards, decks, games and price alerts, and browse the catalog:',
     )
-    expect(mcp.write.lead).toBe(
-      'Add and remove cards and sealed products in your collection and wish list, add ' +
-        'every card of one of your decks or a preconstructed deck to your collection, ' +
-        'create, edit and delete your decks and deck folders, move decks between folders, ' +
-        'and start, update and finish life-counter games.',
-    )
-    expect(mcp.read.items).toEqual([])
-    expect(mcp.write.items).toEqual([])
+    expect(mcp.write.lead).toBe('Change your cards, decks, games, sharing and price alerts:')
     const read = levelText(mcp.read)
     const write = levelText(mcp.write)
-    // The deck reads (list_decks / get_deck), list_deck_folders and get_deck_analysis are
-    // covered, and so are the sealed products the user holds (get_product_holdings /
-    // list_product_holdings) beside the precon and sealed-product catalog reads.
-    expect(read).toContain('decks')
-    expect(read).toContain('your decks')
-    expect(read).toContain('deck folders')
-    expect(read).toContain('deck analysis')
-    expect(read).toContain('sealed products')
-    expect(read).toContain('wish list (cards and sealed products)')
-    // search_keywords / list_releases read the public catalog's glossary and release calendar.
-    expect(read).toContain('search the card catalog')
-    // add_cards / remove_cards and their sealed twins add_products / remove_products.
+    // get_holdings / list_holdings / get_holdings_analysis (summary, sets, breakdown, value
+    // history / change / movers) and the sealed get_product_holdings / list_product_holdings.
+    for (const covered of [
+      'Your collection and wish list (cards and sealed products)',
+      'set completion',
+      'value history and price movers',
+    ]) {
+      expect(read).toContain(covered)
+    }
+    // list_decks / get_deck / list_deck_folders / get_deck_analysis, compare_decks,
+    // get_needed_cards, get_buy_list, find_decks_with_card.
+    expect(read).toContain('Your decks and deck folders, with their analysis, comparisons')
+    expect(read).toContain('the cards they still need and buy lists')
+    // export_holdings / export_deck and get_import_job.
+    expect(read).toContain('Exports of your collection, wish list and decks')
+    expect(read).toContain('the progress of your imports')
+    // list_life_games / get_life_game and get_deck_records.
+    expect(read).toContain('life-counter games')
+    expect(read).toContain('win/loss records')
+    // get_sharing and list_price_alerts.
+    expect(read).toContain('What you share publicly, and your price alerts')
+    // get_public_profile and every tool's `handle` argument: other players' public pages.
+    expect(read).toContain(
+      'Other players’ public profiles, collections, wish lists, sealed products and decks',
+    )
+    // The catalog: get_card, list_sets / get_set, the sealed and precon reads, list_releases.
+    expect(read).toContain('rulings, sets, sealed products, preconstructed decks')
+    expect(read).toContain('release dates')
+
+    // add_cards / remove_cards / add_products / remove_products, add_deck_to_collection.
     expect(write).toContain(
       'Add and remove cards and sealed products in your collection and wish list',
     )
-    // add_deck_to_collection, for one of the user's decks or a published precon.
-    expect(write).toContain(
-      'add every card of one of your decks or a preconstructed deck to your collection',
-    )
-    // The deck, section and printing-swap tools ("edit"), and the folder tools.
-    expect(write).toContain('delete your decks')
-    expect(write).toContain('create, edit and delete your decks and deck folders')
-    expect(write).toContain('move decks between folders')
-    // The life-counter tools: list_life_games / get_life_game and get_deck_records read;
-    // start_life_game / change_life / undo_life_change / finish_life_game write.
-    expect(read).toContain('life-counter games')
-    expect(read).toContain('win/loss records')
-    expect(write).toContain('start, update and finish life-counter games')
-    // Powers the MCP tools do not have stay out: no publishing, imports or account changes.
-    for (const absent of ['public', 'import', 'email', 'username']) {
+    expect(write).toContain('every card of a deck or preconstructed deck')
+    // The high-risk powers are named outright, never folded into a vaguer phrase:
+    // import_collection's replace mode,
+    expect(write).toContain('replace it, removing every card not in the import')
+    // delete_deck / delete_deck_folder (and import_deck / copy_deck, incl. a public deck),
+    expect(write).toContain('Create, import, copy, edit and delete decks and deck folders')
+    expect(write).toContain('copies of other players’ public decks')
+    // set_sharing — publishing,
+    expect(write).toContain('Make your collection, wish list or decks public')
+    expect(write).toContain('visible to anyone on the internet')
+    // delete_life_game and the player tools,
+    expect(write).toContain('Record, edit and delete life-counter games and their players')
+    // create_price_alert / update_price_alert / delete_price_alert.
+    expect(write).toContain('Create, change and delete price alerts')
+
+    // What no tool can do is said plainly, once, for either level.
+    for (const absent of [
+      'email address',
+      'account settings or password',
+      'API keys or connected apps',
+      'where your alerts are sent',
+      'online play table',
+      'photo scanning',
+    ]) {
+      expect(mcp.notGranted).toContain(absent)
+    }
+    // …and stays out of what the grant does.
+    for (const absent of ['email', 'username', 'password', 'api key', 'scan']) {
       expect(read.toLowerCase()).not.toContain(absent)
       expect(write.toLowerCase()).not.toContain(absent)
     }
+    // Short enough for the consent card on a phone.
+    expect(mcp.read.items.length).toBeLessThanOrEqual(7)
+    expect(mcp.write.items.length).toBeLessThanOrEqual(6)
   })
 
   it('describes an API app by every power an API key has (AuthUser / WritableUser)', () => {
@@ -197,5 +222,7 @@ describe('resource-kind wording', () => {
     // Short enough for the consent card on a phone.
     expect(api.read.items.length).toBeLessThanOrEqual(5)
     expect(api.write.items.length).toBeLessThanOrEqual(6)
+    // The API grant's lists already cover account settings: no "not granted" line.
+    expect(api.notGranted).toBeUndefined()
   })
 })

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Check, LoaderCircle, TriangleAlert } from '@lucide/vue'
+import { Ban, Check, LoaderCircle, TriangleAlert } from '@lucide/vue'
 import { RouterLink } from 'vue-router'
 import { Button, buttonVariants } from '@/components/ui/button'
 import {
@@ -261,6 +261,15 @@ const choices = computed(
             </label>
           </fieldset>
           <p v-else class="text-muted-foreground -mt-2 pl-6 text-sm">It can't change anything.</p>
+
+          <p
+            v-if="descriptions.notGranted"
+            class="text-muted-foreground flex items-start gap-2 text-xs"
+            data-test="access-not-granted"
+          >
+            <Ban class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            <span class="min-w-0">{{ descriptions.notGranted }}</span>
+          </p>
 
           <p class="text-muted-foreground text-xs">
             You can disconnect it at any time from your

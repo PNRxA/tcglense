@@ -349,9 +349,11 @@ describe('HomeView AI-assistant (MCP) row', () => {
 
     expect(row.textContent).toContain('MCP (Model Context Protocol)')
     expect(row.textContent).toContain(
-      'the assistant is told to show you exactly what will change and wait for your yes ' +
-        'before every change to your collection, wish list or decks.',
+      'is told to show you exactly what will change and wait for your yes before every ' +
+        'change to your collection, wish list, decks, sharing or price alerts.',
     )
+    expect(row.textContent).toContain('import a whole list')
+    expect(row.textContent).toContain('set price alerts')
     expect(row.textContent).toContain('starting from a preconstructed deck if you like')
     expect(row.textContent).toContain('sealed products you have')
     expect(row.textContent).toContain('build, organise and analyse your decks')
