@@ -192,8 +192,6 @@ impl UserRoute {
 /// [`UserRoute::General`] (the one `/api/mcp` route) that does a stricter class's work.
 /// `General` is deliberately absent — the middleware has already charged it for the
 /// request, so this seam can never charge it a second time.
-// Consumed by the MCP analysis and add-to-collection tools (issue #751).
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StricterClass {
     /// The [`UserRoute::Analytics`] bucket (deck analysis, whole-holdings scans).
@@ -208,6 +206,14 @@ impl StricterClass {
             Self::Analytics => UserRoute::Analytics,
             Self::Import => UserRoute::Import,
         }
+    }
+
+    /// The class's sustained budget, in charges a minute — read off the very [`Quota`]
+    /// its buckets are built from, so a caller that names the budget (an MCP tool's
+    /// description or refusal) can never drift from the limit that is enforced.
+    pub(crate) fn per_minute(self) -> u32 {
+        let interval = self.route().quota().replenish_interval().as_millis().max(1);
+        u32::try_from(60_000 / interval).unwrap_or(u32::MAX)
     }
 }
 
@@ -229,7 +235,6 @@ async fn charge(state: &AppState, route: UserRoute, user_id: i32) -> Result<(), 
 /// the class is exhausted — the caller must then refuse the work before doing any of it.
 /// Fails open like the middleware: a Redis error falls back to the in-memory limiter, and
 /// a disabled limiter (`RATE_LIMIT_ENABLED=false`) always allows.
-// Consumed by the MCP analysis and add-to-collection tools (issue #751).
 pub(crate) async fn charge_user_class(
     state: &AppState,
     class: StricterClass,
@@ -672,6 +677,12 @@ mod tests {
             .body(axum::body::Body::empty())
             .expect("request");
         app.oneshot(request).await.expect("response").status()
+    }
+
+    #[test]
+    fn a_stricter_class_names_its_quota_per_minute() {
+        assert_eq!(StricterClass::Analytics.per_minute(), 30);
+        assert_eq!(StricterClass::Import.per_minute(), 10);
     }
 
     #[tokio::test]

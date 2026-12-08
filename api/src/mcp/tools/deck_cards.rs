@@ -26,7 +26,7 @@ use super::super::dto::CardLine;
 use super::deck_sections::{DeckSections, FALLBACK_SECTION, holding_sections, sole_holder};
 use super::decks::MAX_SECTION_CHARS;
 use super::{
-    DECK_CONFIRMATION, ToolContext, ToolFailure, cards_by_external_id, input_schema,
+    DECK_CONFIRMATION, ToolContext, ToolFailure, cards_by_external_id, input_schema, item_id,
     resolve_deck_id, resolve_game, trimmed, write,
 };
 
@@ -206,15 +206,7 @@ pub fn plan(
     items
         .iter()
         .map(|item| {
-            let card_id = item.card_id.trim();
-            if card_id.is_empty() {
-                return Err(ToolFailure::new("every item needs a card_id"));
-            }
-            if card_id.chars().count() > MAX_CARD_ID_CHARS {
-                return Err(ToolFailure::new(format!(
-                    "card_id must be at most {MAX_CARD_ID_CHARS} characters"
-                )));
-            }
+            let card_id = item_id("card_id", &item.card_id, MAX_CARD_ID_CHARS)?;
             let quantity = item.quantity.unwrap_or(1);
             if !(1..=MAX_ITEM_QUANTITY).contains(&quantity) {
                 return Err(ToolFailure::new(format!(

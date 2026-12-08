@@ -34,23 +34,23 @@ const RELIC_ART: &str = "dummy-illustration-relic-0001";
 pub(super) const WRITE_TOOLS: &[&str] = &[
     "add_cards",
     "remove_cards",
+    "add_products",
+    "remove_products",
     "create_deck",
     "update_deck",
     "delete_deck",
     "add_deck_cards",
     "remove_deck_cards",
     "move_deck_cards",
-    "create_deck_folder",
-    "rename_deck_folder",
-    "delete_deck_folder",
-    "move_deck_to_folder",
+    "change_deck_card_printings",
     "create_deck_section",
     "update_deck_section",
     "delete_deck_section",
     "reorder_deck_sections",
-    "change_deck_card_printings",
-    "add_products",
-    "remove_products",
+    "create_deck_folder",
+    "rename_deck_folder",
+    "delete_deck_folder",
+    "move_deck_to_folder",
     "add_deck_to_collection",
 ];
 
@@ -451,33 +451,33 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
             "get_holdings",
             "add_cards",
             "remove_cards",
+            "get_product_holdings",
+            "list_product_holdings",
+            "add_products",
+            "remove_products",
             "search_precons",
             "get_precon",
             "search_products",
             "get_product",
             "list_decks",
             "get_deck",
+            "get_deck_analysis",
             "create_deck",
             "update_deck",
             "delete_deck",
             "add_deck_cards",
             "remove_deck_cards",
             "move_deck_cards",
+            "change_deck_card_printings",
+            "create_deck_section",
+            "update_deck_section",
+            "delete_deck_section",
+            "reorder_deck_sections",
             "list_deck_folders",
             "create_deck_folder",
             "rename_deck_folder",
             "delete_deck_folder",
             "move_deck_to_folder",
-            "create_deck_section",
-            "update_deck_section",
-            "delete_deck_section",
-            "reorder_deck_sections",
-            "change_deck_card_printings",
-            "get_product_holdings",
-            "list_product_holdings",
-            "add_products",
-            "remove_products",
-            "get_deck_analysis",
             "add_deck_to_collection",
         ]
     );
@@ -501,15 +501,15 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
                 matches!(
                     name,
                     "remove_cards"
-                        | "remove_deck_cards"
-                        | "delete_deck"
+                        | "remove_products"
                         | "update_deck"
-                        | "rename_deck_folder"
-                        | "delete_deck_folder"
+                        | "delete_deck"
+                        | "remove_deck_cards"
+                        | "change_deck_card_printings"
                         | "update_deck_section"
                         | "delete_deck_section"
-                        | "change_deck_card_printings"
-                        | "remove_products"
+                        | "rename_deck_folder"
+                        | "delete_deck_folder"
                 ),
                 "{name}"
             );
@@ -1364,7 +1364,8 @@ async fn read_only_credentials_can_read_but_never_write() {
         .await;
         structured(&result);
         // Every read tool answers a read-only credential.
-        for (tool, arguments) in [
+        let reads = [
+            ("list_printings", json!({ "card_id": WHITE_SENTINEL })),
             ("search_keywords", json!({ "queries": ["flying"] })),
             (
                 "list_releases",
@@ -1379,9 +1380,27 @@ async fn read_only_credentials_can_read_but_never_write() {
             ("get_product", json!({ "product_id": "900004" })),
             ("list_decks", json!({})),
             ("get_deck", json!({ "deck_id": deck_id })),
+            ("get_holdings", json!({ "card_ids": [WHITE_SENTINEL] })),
             ("get_product_holdings", json!({ "product_ids": ["900001"] })),
             ("list_product_holdings", json!({})),
-        ] {
+            (
+                "get_deck_analysis",
+                json!({ "deck_id": deck_id, "kind": "tokens" }),
+            ),
+            ("list_deck_folders", json!({})),
+        ];
+        // Between them (and the three `search_*` calls above), the reads and the write
+        // refusals below cover every listed tool.
+        let mut covered: Vec<&str> = reads.iter().map(|(tool, _)| *tool).collect();
+        covered.extend(["search_cards", "search_art_tags"]);
+        covered.extend(WRITE_TOOLS);
+        for name in crate::mcp::server::tool_list()
+            .iter()
+            .map(|t| t.name.to_string())
+        {
+            assert!(covered.contains(&name.as_str()), "{name} is not exercised");
+        }
+        for (tool, arguments) in reads {
             let result = call(&app, credential, tool, arguments).await;
             structured(&result);
         }

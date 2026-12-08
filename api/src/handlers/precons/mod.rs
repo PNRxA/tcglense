@@ -54,7 +54,7 @@ pub(crate) use read::{face_cards, search_precons};
 // product -> precons link (no REST twin; the detail carries the forward one).
 pub(crate) use copy::copy_precon_into_decks;
 pub(crate) use read::{precon_detail, precon_page, precons_shipped_in};
-#[allow(unused_imports)] // consumed by the MCP tools (issue #751)
+// The add-to-collection core, shared with the MCP `add_deck_to_collection` tool.
 pub(crate) use to_collection::add_precon_cards_to_collection;
 pub use to_collection::add_precon_to_collection;
 

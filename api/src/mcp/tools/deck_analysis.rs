@@ -3,10 +3,10 @@
 //! each runs `load_deck` itself, so a deck that is not the caller's, another game's or
 //! unknown is the same `"deck not found"` as every other deck tool).
 //!
-//! On REST every analysis read is the per-user **Analytics** rate class (30 a minute,
-//! classified by path); `/api/mcp` is one path in the General bucket, so this tool charges
-//! the stricter class itself through [`charge_user_class`] — the very bucket the REST
-//! routes drain, so an assistant and the app share one budget. The charge comes after the
+//! On REST every analysis read is the per-user **Analytics** rate class (classified by
+//! path); `/api/mcp` is one path in the General bucket, so this tool charges the stricter
+//! class itself ([`rate::ANALYSIS`]) — the very bucket the REST routes drain, so an
+//! assistant and the app share one budget. The charge comes after the
 //! argument-shape checks (which touch nothing) and **before** `load_deck` or any analysis
 //! work, so a refused call computes nothing; like REST, a call that then fails (an unknown
 //! deck, a core's 422) has still spent its unit.
@@ -23,22 +23,19 @@ use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::handlers::decks::{
-    GoldfishParams, StatsParams, owned_deck_bracket, owned_deck_combos, owned_deck_goldfish,
-    owned_deck_mana, owned_deck_pricing, owned_deck_roles, owned_deck_stats,
+    GoldfishParams, MAX_CARDS_SEEN, StatsParams, owned_deck_bracket, owned_deck_combos,
+    owned_deck_goldfish, owned_deck_mana, owned_deck_pricing, owned_deck_roles, owned_deck_stats,
     owned_deck_suggestions_body, owned_deck_tokens,
 };
-use crate::ratelimit::{StricterClass, charge_user_class};
 
 use super::{
-    ToolContext, ToolFailure, check_len, input_schema, read_only, resolve_deck_id, resolve_game,
-    trimmed,
+    ToolContext, ToolFailure, check_len, input_schema, rate, read_only, resolve_deck_id,
+    resolve_game, trimmed,
 };
 
 pub const NAME: &str = "get_deck_analysis";
 /// Longest `card` name, in characters (after trimming).
 pub const MAX_CARD_NAME_CHARS: usize = 200;
-/// `cards_seen`'s range — the stats read's own clamp (it also clamps to the library).
-pub const MAX_CARDS_SEEN: i64 = 30;
 /// Most mulligans a goldfish call takes: a London mulligan to a one-card hand.
 pub const MAX_MULLIGANS: i64 = 6;
 
@@ -93,13 +90,13 @@ pub struct GetDeckAnalysisInput {
     pub kind: AnalysisKind,
     /// kind "stats" only: the exact name of the card to compute draw odds for (default: the
     /// most-copied card in the library).
-    #[schemars(length(max = 200))]
+    #[schemars(length(max = MAX_CARD_NAME_CHARS))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub card: Option<String>,
     /// kind "stats" only: how many cards seen the headline odds assume (1–30, default 7;
     /// also clamped to the library size).
-    #[schemars(range(min = 1, max = 30))]
+    #[schemars(range(min = 1, max = MAX_CARDS_SEEN))]
     #[serde(default)]
     #[schemars(with = "i64")]
     pub cards_seen: Option<i64>,
@@ -110,7 +107,7 @@ pub struct GetDeckAnalysisInput {
     #[schemars(with = "i64")]
     pub seed: Option<i64>,
     /// kind "goldfish" only: London mulligans taken before the hand (0–6, default 0).
-    #[schemars(range(min = 0, max = 6))]
+    #[schemars(range(min = 0, max = MAX_MULLIGANS))]
     #[serde(default)]
     #[schemars(with = "i64")]
     pub mulligans: Option<i64>,
@@ -148,26 +145,28 @@ pub enum AnalysisResult {
 pub fn tool() -> Tool {
     Tool::new(
         NAME,
-        "Analyse one of the user's decks; `kind` picks the analysis. \"stats\": composition \
-         (mana curve, colours, card types, lands, average mana value) and the chance of \
-         drawing a card (`card`, an exact name; `cards_seen`). \"mana\": coloured pips \
-         against sources per colour, judged by Frank Karsten's tables, with a verdict — read \
-         its caveats. \"roles\": counts of ramp, draw, removal, wipes, counterspells, tutors, \
-         recursion and protection, read off rules text (a card the grammar is unsure of is \
-         left out; a card may fill several; roles are not a partition of the deck). \
-         \"bracket\": the estimated Commander bracket — a floor (2, 3 or 4), not a verdict; \
-         null when the deck's format is not Commander. \"tokens\": tokens and emblems the \
-         cards make (no quantities). \"combos\": Commander Spellbook combos the deck can \
-         assemble and those one card short; `available: false` means no combo data — \
-         unknown, not \"no combos\". \"pricing\": `total_usd` is the deck's value \
-         (maybeboard excluded); rows most expensive first, each with the cheapest printing \
-         at the row's finish split. \"suggestions\": cards in the user's \
-         collection the deck could play, ranked by EDHREC's global popularity (not synergy). \
-         \"goldfish\": a simulated opening hand, random unless `seed` is given (`mulligans` \
-         optional); pass the returned `seed` to deal the same hand again. `null` means \
-         unknown or not applicable, never zero or none; lists are capped (`truncated`, exact \
-         counts beside them). Analysis is rate limited: 30 calls a minute, shared with the \
-         TCGLense app. Legality is in get_deck.",
+        format!(
+            "Analyse one of the user's decks; `kind` picks the analysis. \"stats\": composition \
+             (mana curve, colours, card types, lands, average mana value) and the chance of \
+             drawing a card (`card`, an exact name; `cards_seen`). \"mana\": coloured pips \
+             against sources per colour, judged by Frank Karsten's tables, with a verdict — read \
+             its caveats. \"roles\": counts of ramp, draw, removal, wipes, counterspells, tutors, \
+             recursion and protection, read off rules text (a card the grammar is unsure of is \
+             left out; a card may fill several; roles are not a partition of the deck). \
+             \"bracket\": the estimated Commander bracket — a floor (2, 3 or 4), not a verdict; \
+             null when the deck's format is not Commander. \"tokens\": tokens and emblems the \
+             cards make (no quantities). \"combos\": Commander Spellbook combos the deck can \
+             assemble and those one card short; `available: false` means no combo data — \
+             unknown, not \"no combos\". \"pricing\": `total_usd` is the deck's value \
+             (maybeboard excluded); rows most expensive first, each with the cheapest printing \
+             at the row's finish split. \"suggestions\": cards in the user's \
+             collection the deck could play, ranked by EDHREC's global popularity (not synergy). \
+             \"goldfish\": a simulated opening hand, random unless `seed` is given (`mulligans` \
+             optional); pass the returned `seed` to deal the same hand again. `null` means \
+             unknown or not applicable, never zero or none; lists are capped (`truncated`, exact \
+             counts beside them). Legality is in get_deck. {}",
+            rate::ANALYSIS.sentence()
+        ),
         input_schema::<GetDeckAnalysisInput>(),
     )
     .with_title("Analyse deck")
@@ -236,15 +235,6 @@ fn kind_inputs(input: &GetDeckAnalysisInput) -> Result<KindInputs, ToolFailure> 
     })
 }
 
-/// The message a call refused by the Analytics class gets (nothing was computed).
-fn rate_limited_message(wait_secs: u64) -> String {
-    format!(
-        "Rate limited: deck analysis is limited to 30 calls a minute, shared with the \
-         TCGLense app. Nothing was computed; wait {wait_secs} seconds before calling \
-         get_deck_analysis again (other tools are unaffected)."
-    )
-}
-
 pub async fn run(
     ctx: &ToolContext<'_>,
     input: GetDeckAnalysisInput,
@@ -257,12 +247,8 @@ pub async fn run(
 
     // Then the Analytics unit, before any DB read: REST charges every request to these
     // paths, valid or not, so an unknown deck spends one here too.
+    rate::ANALYSIS.charge(ctx, NAME).await?;
     let user_id = ctx.principal.user.id;
-    if let Err(wait) = charge_user_class(ctx.state, StricterClass::Analytics, user_id).await {
-        return Err(ToolFailure::new(rate_limited_message(
-            wait.as_secs().max(1),
-        )));
-    }
 
     let state = ctx.state;
     let result = match input.kind {

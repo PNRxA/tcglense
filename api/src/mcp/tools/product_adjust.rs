@@ -26,11 +26,13 @@ use crate::handlers::shared::{
     HoldingDelta, adjust_product_holding, product_response, set_name_map,
 };
 
-use super::adjust::{Direction, HoldingList, check_item_count, item_delta};
+use super::adjust::{
+    Direction, HoldingList, MAX_ITEM_QUANTITY, MAX_ITEMS, check_item_count, item_delta,
+};
 use super::product_holdings::NOTE;
 use super::products::{MAX_ID_CHARS, ProductSummary};
 use super::{
-    PRODUCT_CONFIRMATION, ToolContext, ToolFailure, app_error_message, check_len, input_schema,
+    PRODUCT_CONFIRMATION, ToolContext, ToolFailure, app_error_message, input_schema, item_id,
     resolve_game, write,
 };
 
@@ -45,7 +47,7 @@ pub struct AdjustProductsInput {
     #[schemars(with = "HoldingList")]
     pub list: Option<HoldingList>,
     /// The changes, 1–50 items. Each moves one sealed product's count by `quantity`.
-    #[schemars(length(min = 1, max = 50))]
+    #[schemars(length(min = 1, max = MAX_ITEMS))]
     pub items: Vec<AdjustProductItem>,
     /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
     #[serde(default)]
@@ -57,10 +59,10 @@ pub struct AdjustProductsInput {
 #[schemars(crate = "rmcp::schemars")]
 pub struct AdjustProductItem {
     /// The sealed product's `id` (from search_products or get_product).
-    #[schemars(length(min = 1, max = 200))]
+    #[schemars(length(min = 1, max = MAX_ID_CHARS))]
     pub product_id: String,
     /// How many sealed copies to add or remove (a delta, not a total): 1–100, default 1.
-    #[schemars(range(min = 1, max = 100))]
+    #[schemars(range(min = 1, max = MAX_ITEM_QUANTITY))]
     #[serde(default)]
     #[schemars(with = "u32")]
     pub quantity: Option<u32>,
@@ -145,11 +147,7 @@ fn plan(input: &AdjustProductsInput, direction: Direction) -> Result<Vec<Planned
         .items
         .iter()
         .map(|item| {
-            let product_id = item.product_id.trim();
-            if product_id.is_empty() {
-                return Err(ToolFailure::new("every item needs a product_id"));
-            }
-            check_len("product_id", product_id, MAX_ID_CHARS)?;
+            let product_id = item_id("product_id", &item.product_id, MAX_ID_CHARS)?;
             let delta = item_delta(
                 "product_id",
                 product_id,

@@ -23,7 +23,7 @@ use crate::entities::prelude::DeckCard;
 use crate::entities::{deck, deck_card};
 use crate::error::AppError;
 use crate::handlers::decks::{
-    UpdateSectionRequest, create_section_in, deck_detail, delete_section_in,
+    MAX_SECTIONS_PER_DECK, UpdateSectionRequest, create_section_in, deck_detail, delete_section_in,
     is_maybeboard_section_name, load_deck, reorder_sections_in, update_section_in,
 };
 
@@ -31,8 +31,8 @@ use super::deck_cards::{DeckRef, SECTIONS_RULE, deck_ref};
 use super::deck_sections::DeckSections;
 use super::decks::{MAX_SECTION_CHARS, SectionSummary, section_summaries};
 use super::{
-    SECTION_CONFIRMATION, ToolContext, ToolFailure, check_len, input_schema, resolve_deck_id,
-    resolve_game, trimmed, write,
+    SECTION_CONFIRMATION, ToolContext, ToolFailure, input_schema, required, resolve_deck_id,
+    resolve_game, write,
 };
 
 pub const CREATE_NAME: &str = "create_deck_section";
@@ -40,7 +40,7 @@ pub const UPDATE_NAME: &str = "update_deck_section";
 pub const DELETE_NAME: &str = "delete_deck_section";
 pub const REORDER_NAME: &str = "reorder_deck_sections";
 /// Most names a reorder takes — the per-deck section cap (a deck never has more).
-pub const MAX_REORDER_SECTIONS: usize = 200;
+pub const MAX_REORDER_SECTIONS: usize = MAX_SECTIONS_PER_DECK as usize;
 /// Highest `position` `update_deck_section` stores. REST takes any `i32`; over MCP it is a
 /// non-negative sort key, far above the section cap (a reorder numbers them `0..n`).
 pub const MAX_SECTION_POSITION: i64 = 10_000;
@@ -52,7 +52,7 @@ pub struct CreateDeckSectionInput {
     #[schemars(range(min = 1))]
     pub deck_id: i64,
     /// The new section's name (1–100 characters), e.g. "Sideboard", "Tokens".
-    #[schemars(length(min = 1, max = 100))]
+    #[schemars(length(min = 1, max = MAX_SECTION_CHARS))]
     pub name: String,
     /// true to put the section outside the deck (a maybeboard: its cards count toward
     /// nothing). Omitted = true only for a maybeboard name ("Maybeboard", "Maybe board",
@@ -73,10 +73,10 @@ pub struct UpdateDeckSectionInput {
     #[schemars(range(min = 1))]
     pub deck_id: i64,
     /// The section to change, by name (case-insensitive).
-    #[schemars(length(min = 1, max = 100))]
+    #[schemars(length(min = 1, max = MAX_SECTION_CHARS))]
     pub section: String,
     /// A new name (1–100 characters). Omitted = unchanged.
-    #[schemars(length(min = 1, max = 100))]
+    #[schemars(length(min = 1, max = MAX_SECTION_CHARS))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub new_name: Option<String>,
@@ -87,7 +87,7 @@ pub struct UpdateDeckSectionInput {
     pub is_maybeboard: Option<bool>,
     /// A new sort key (0–10000; sections are listed lowest first). Only this section
     /// moves — no other is renumbered. Omitted = unchanged.
-    #[schemars(range(min = 0, max = 10000))]
+    #[schemars(range(min = 0, max = MAX_SECTION_POSITION))]
     #[serde(default)]
     #[schemars(with = "i64")]
     pub position: Option<i64>,
@@ -104,7 +104,7 @@ pub struct DeleteDeckSectionInput {
     #[schemars(range(min = 1))]
     pub deck_id: i64,
     /// The section to delete, by name (case-insensitive).
-    #[schemars(length(min = 1, max = 100))]
+    #[schemars(length(min = 1, max = MAX_SECTION_CHARS))]
     pub section: String,
     /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
     #[serde(default)]
@@ -120,7 +120,7 @@ pub struct ReorderDeckSectionsInput {
     pub deck_id: i64,
     /// Every one of the deck's section names (case-insensitive), each once, in the new
     /// order.
-    #[schemars(length(min = 1, max = 200))]
+    #[schemars(length(min = 1, max = MAX_REORDER_SECTIONS))]
     pub sections: Vec<String>,
     /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
     #[serde(default)]
@@ -227,10 +227,7 @@ pub fn reorder_tool() -> Tool {
 /// A required section-name argument, trimmed: blank or over the deck rule's length is the
 /// whole call refused.
 fn required_name<'a>(field: &str, value: &'a str) -> Result<&'a str, ToolFailure> {
-    let name = trimmed(Some(value))
-        .ok_or_else(|| ToolFailure::new(format!("{field} must not be blank")))?;
-    check_len(field, name, MAX_SECTION_CHARS)?;
-    Ok(name)
+    required(field, value, MAX_SECTION_CHARS)
 }
 
 /// The answer every section tool gives: the deck and its sections as they now stand.

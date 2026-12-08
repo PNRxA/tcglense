@@ -26,8 +26,9 @@ use super::{AnalysisEntry, DeckAnalysisInput};
 
 /// The largest "cards seen" the odds curve runs to — a whole opening hand plus a long
 /// game's worth of draw steps. Beyond this the number stops telling a deck builder
-/// anything, and the curve stays a fixed, small payload.
-const MAX_CARDS_SEEN: i64 = 30;
+/// anything, and the curve stays a fixed, small payload. The MCP `get_deck_analysis` tool's
+/// `cards_seen` range is this.
+pub(crate) const MAX_CARDS_SEEN: i64 = 30;
 
 /// One bar of a distribution (a mana-value bucket, a colour, a card type).
 #[derive(Clone, Debug, Serialize, utoipa::ToSchema)]

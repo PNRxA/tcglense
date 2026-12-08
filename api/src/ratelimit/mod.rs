@@ -60,7 +60,7 @@ mod per_user;
 pub use backend::{AuthRateLimiter, UserRateLimiter, connect_redis};
 pub use per_ip::rate_limit;
 pub use per_user::user_rate_limit;
-// Consumed by the MCP analysis and add-to-collection tools (issue #751).
+// The in-process charge the MCP analysis and add-to-collection tools make (see above).
 pub(crate) use per_user::{StricterClass, charge_user_class};
 
 /// The key an IP is bucketed under. IPv4 is keyed whole; IPv6 is masked to its
