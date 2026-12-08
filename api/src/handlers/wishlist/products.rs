@@ -8,6 +8,7 @@ use sea_orm::{
     SelectTwo, Set,
 };
 
+use crate::analytics_cache::HoldingsSurface;
 use crate::auth::extractor::{AuthUser, WritableUser};
 use crate::entities::prelude::{Product, WishlistProductItem};
 use crate::entities::{product, wishlist_product_item};
@@ -49,6 +50,8 @@ fn row(item: wishlist_product_item::Model) -> ProductHoldingRow {
 pub(super) struct WishlistProductRepository;
 
 impl ProductHoldingRepository for WishlistProductRepository {
+    const SURFACE: HoldingsSurface = HoldingsSurface::Wishlist;
+
     async fn page(
         db: &DatabaseConnection,
         user_id: i32,
@@ -376,4 +379,50 @@ pub async fn set_wishlist_product_entry(
         set_product_holding::<WishlistProductRepository>(&state, user.id, &game, &id, payload)
             .await?,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{insert_product, insert_user, migrated_memory_db, test_config};
+
+    /// The wish-list `PUT` owes no analytics bump (its only cached analytics read, the
+    /// breakdown, is cards-only) — pinned here because the additive core shares the seam.
+    #[tokio::test]
+    async fn the_put_core_bumps_no_analytics() {
+        let db = migrated_memory_db().await;
+        let http = reqwest::Client::builder().build().expect("http");
+        let state = AppState::new(test_config(), db, http.clone(), http, None).expect("state");
+        let user = insert_user(&state.db, "wput@example.com").await;
+        insert_product(&state.db, "2002", "Box", "tst", "Booster Box", None).await;
+        let key = |surface| {
+            let state = &state;
+            async move {
+                state
+                    .analytics_cache
+                    .surface_body_key(surface, user, "mtg", "breakdown", "")
+                    .await
+                    .expect("in-memory analytics cache")
+            }
+        };
+        let (collection, wishlist) = (
+            key(HoldingsSurface::Collection).await,
+            key(HoldingsSurface::Wishlist).await,
+        );
+
+        set_product_holding::<WishlistProductRepository>(
+            &state,
+            user,
+            "mtg",
+            "2002",
+            SetQuantitiesRequest {
+                quantity: 1,
+                foil_quantity: 0,
+            },
+        )
+        .await
+        .expect("put");
+        assert_eq!(key(HoldingsSurface::Collection).await, collection);
+        assert_eq!(key(HoldingsSurface::Wishlist).await, wishlist);
+    }
 }

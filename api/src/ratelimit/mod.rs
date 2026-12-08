@@ -15,6 +15,14 @@
 //!   user to key on and passes through (it's a public route, or gets a `401` from
 //!   the handler's `AuthUser` extractor — not the limiter's job).
 //!
+//! **In-process charges.** The per-user class is picked from the request path, so a
+//! caller behind a General-class path that does a stricter class's work (an `/api/mcp`
+//! tool running deck analysis or add-to-collection) charges that class itself through
+//! [`charge_user_class`] with a [`StricterClass`] (`Analytics` / `Import` only — General
+//! is the middleware's). It runs the middleware's own check (same switch, same
+//! `rl:user:<class>:<uid>` buckets and quotas, same Redis fail-open), so the REST routes
+//! and the in-process caller drain one budget; `Err(retry_after)` means refuse the work.
+//!
 //! Each protected route class has its own keyed [`governor`] limiter (GCRA), so a
 //! burst on one endpoint doesn't spend another's budget. By default all state is
 //! in-memory (like the collection-import queue): limits are per-process and reset
@@ -52,6 +60,9 @@ mod per_user;
 pub use backend::{AuthRateLimiter, UserRateLimiter, connect_redis};
 pub use per_ip::rate_limit;
 pub use per_user::user_rate_limit;
+// Consumed by the MCP analysis and add-to-collection tools (issue #751).
+#[allow(unused_imports)]
+pub(crate) use per_user::{StricterClass, charge_user_class};
 
 /// The key an IP is bucketed under. IPv4 is keyed whole; IPv6 is masked to its
 /// /64 prefix — a single client is routinely handed a whole /64 (or larger), so

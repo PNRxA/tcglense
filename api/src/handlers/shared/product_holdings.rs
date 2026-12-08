@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QuerySelect};
 use serde::{Deserialize, Serialize};
 
+use crate::analytics_cache::HoldingsSurface;
 use crate::entities::prelude::{CardSet, Product};
 use crate::entities::{card_set, product};
 use crate::error::AppError;
@@ -112,6 +113,10 @@ pub(crate) struct ProductHoldingRow {
 
 /// The table-specific persistence operations behind the shared handler engine.
 pub(crate) trait ProductHoldingRepository {
+    /// Which holdings surface this table is, deciding the side effects every write owes
+    /// ([`after_product_write`]).
+    const SURFACE: HoldingsSurface;
+
     async fn page(
         db: &DatabaseConnection,
         user_id: i32,
@@ -156,6 +161,31 @@ pub(crate) trait ProductHoldingRepository {
         quantity: i32,
         foil_quantity: i32,
     ) -> Result<(), AppError>;
+}
+
+/// The side effects of a successful sealed-product write on `surface` — shared by the
+/// absolute `PUT` ([`set_product_holding`]) and the additive core
+/// ([`super::product_holdings_adjust::adjust_product_holding`]) so the two can't drift.
+///
+/// Collection analytics (value history, value change, movers) include sealed products,
+/// so a collection write orphans the user's cached collection analytics bodies (#413).
+/// The wish list's only cached analytics read is the cards-only breakdown (#680), so a
+/// wish-list product write owes no bump.
+pub(super) async fn after_product_write(
+    state: &AppState,
+    surface: HoldingsSurface,
+    user_id: i32,
+    game: &str,
+) {
+    match surface {
+        HoldingsSurface::Collection => {
+            state
+                .analytics_cache
+                .bump_surface_holdings(HoldingsSurface::Collection, user_id, game)
+                .await;
+        }
+        HoldingsSurface::Wishlist => {}
+    }
 }
 
 /// Resolve a product by external provider id within one game.
@@ -499,6 +529,7 @@ pub(crate) async fn set_product_holding<R: ProductHoldingRepository>(
         )
         .await?;
     }
+    after_product_write(state, R::SURFACE, user_id, game).await;
     Ok(CollectionQuantities {
         quantity,
         foil_quantity,

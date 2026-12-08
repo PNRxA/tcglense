@@ -187,6 +187,59 @@ impl UserRoute {
     }
 }
 
+/// The per-user classes an in-process caller may charge itself through
+/// [`charge_user_class`]: a caller reached through a path the middleware classifies as
+/// [`UserRoute::General`] (the one `/api/mcp` route) that does a stricter class's work.
+/// `General` is deliberately absent — the middleware has already charged it for the
+/// request, so this seam can never charge it a second time.
+// Consumed by the MCP analysis and add-to-collection tools (issue #751).
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StricterClass {
+    /// The [`UserRoute::Analytics`] bucket (deck analysis, whole-holdings scans).
+    Analytics,
+    /// The [`UserRoute::Import`] bucket (the import engine's writes, e.g. add-to-collection).
+    Import,
+}
+
+impl StricterClass {
+    #[allow(dead_code)] // consumed by the MCP tools (issue #751)
+    fn route(self) -> UserRoute {
+        match self {
+            Self::Analytics => UserRoute::Analytics,
+            Self::Import => UserRoute::Import,
+        }
+    }
+}
+
+/// Charge one unit of `route` for `user_id` — the single check both the
+/// [`user_rate_limit`] middleware and [`charge_user_class`] go through, so the two share
+/// the switch, the buckets (same key, same quota, in-memory and Redis arms alike) and the
+/// Redis arm's fail-open fallback. `Ok(())` = allowed (or limiting is off);
+/// `Err(retry_after)` = limited.
+async fn charge(state: &AppState, route: UserRoute, user_id: i32) -> Result<(), Duration> {
+    if !state.config.rate_limit_enabled {
+        return Ok(());
+    }
+    state.user_rate_limiters.check(route, user_id).await
+}
+
+/// Charge one unit of a stricter per-user class for an already-authenticated `user_id`,
+/// against the very buckets the REST routes of that class drain, so an in-process caller
+/// and the REST surface share one budget. `Err(retry_after)` (whole seconds, min 1) when
+/// the class is exhausted — the caller must then refuse the work before doing any of it.
+/// Fails open like the middleware: a Redis error falls back to the in-memory limiter, and
+/// a disabled limiter (`RATE_LIMIT_ENABLED=false`) always allows.
+// Consumed by the MCP analysis and add-to-collection tools (issue #751).
+#[allow(dead_code)]
+pub(crate) async fn charge_user_class(
+    state: &AppState,
+    class: StricterClass,
+    user_id: i32,
+) -> Result<(), Duration> {
+    charge(state, class.route(), user_id).await
+}
+
 /// One keyed limiter per per-user route class, plus the shared clock (for computing
 /// `Retry-After`). Held in [`AppState`] and cloned cheaply (each limiter is `Arc`-y
 /// internally via its shared state store). The per-user complement to
@@ -363,7 +416,7 @@ pub async fn user_rate_limit(
     };
 
     let route = UserRoute::from_path(request.uri().path());
-    match state.user_rate_limiters.check(route, user_id).await {
+    match charge(&state, route, user_id).await {
         Ok(()) => next.run(request).await,
         Err(retry_after) => {
             tracing::info!(
@@ -576,6 +629,167 @@ mod tests {
                 UserRoute::from_path(general),
                 UserRoute::General,
                 "{general} should be the general class"
+            );
+        }
+    }
+
+    /// A state over a fresh in-memory DB (in-memory limiters: no Redis), with
+    /// `rate_limit_enabled` as given.
+    async fn limited_state(rate_limit_enabled: bool) -> AppState {
+        let config = Config {
+            rate_limit_enabled,
+            ..crate::test_support::test_config()
+        };
+        let db = crate::test_support::migrated_memory_db().await;
+        let http = reqwest::Client::builder().build().expect("http");
+        AppState::new(config, db, http.clone(), http, None).expect("state")
+    }
+
+    /// Insert a user and mint a session JWT for it, as the REST middleware would see it.
+    async fn user_with_token(state: &AppState, email: &str) -> (i32, String) {
+        use sea_orm::EntityTrait;
+        let user_id = crate::test_support::insert_user(&state.db, email).await;
+        let user = crate::entities::prelude::User::find_by_id(user_id)
+            .one(&state.db)
+            .await
+            .expect("load user")
+            .expect("user row");
+        let token = crate::auth::jwt::encode_token(&user, &state.config).expect("token");
+        (user_id, token)
+    }
+
+    /// One request through the real [`user_rate_limit`] middleware (path-classified), in
+    /// front of a handler that always answers 200.
+    async fn rest_status(state: &AppState, path: &str, token: &str) -> StatusCode {
+        use tower::ServiceExt;
+        let app = axum::Router::new()
+            .fallback(|| async { StatusCode::OK })
+            .layer(axum::middleware::from_fn_with_state(
+                state.clone(),
+                user_rate_limit,
+            ));
+        let request = Request::builder()
+            .uri(path)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(axum::body::Body::empty())
+            .expect("request");
+        app.oneshot(request).await.expect("response").status()
+    }
+
+    #[tokio::test]
+    async fn a_charged_class_allows_its_burst_then_refuses_with_a_wait() {
+        let state = limited_state(true).await;
+        for (class, burst) in [(StricterClass::Analytics, 30), (StricterClass::Import, 10)] {
+            let user = 100 + burst;
+            for i in 0..burst {
+                assert!(
+                    charge_user_class(&state, class, user).await.is_ok(),
+                    "{class:?} charge {i} within the burst should pass"
+                );
+            }
+            let wait = charge_user_class(&state, class, user)
+                .await
+                .expect_err("the charge past the burst is refused");
+            assert!(wait.as_secs() >= 1, "{class:?} reports a Retry-After");
+        }
+    }
+
+    #[tokio::test]
+    async fn charges_and_rest_requests_drain_one_budget() {
+        let state = limited_state(true).await;
+
+        // Analytics: 20 deck-analysis reads over REST + 10 in-process charges = the burst.
+        let (alice, alice_token) = user_with_token(&state, "alice@example.com").await;
+        for _ in 0..20 {
+            assert_eq!(
+                rest_status(&state, "/api/decks/mtg/7/stats", &alice_token).await,
+                StatusCode::OK
+            );
+        }
+        for _ in 0..10 {
+            assert!(
+                charge_user_class(&state, StricterClass::Analytics, alice)
+                    .await
+                    .is_ok()
+            );
+        }
+        assert!(
+            charge_user_class(&state, StricterClass::Analytics, alice)
+                .await
+                .is_err(),
+            "the 31st analytics unit is refused, whichever way the first 30 came"
+        );
+        assert_eq!(
+            rest_status(&state, "/api/decks/mtg/7/mana", &alice_token).await,
+            StatusCode::TOO_MANY_REQUESTS,
+            "and the REST route sees the same exhausted bucket"
+        );
+
+        // Import: 5 charges first, then 5 REST add-to-collection writes; the 11th refuses.
+        let (bob, bob_token) = user_with_token(&state, "bob@example.com").await;
+        for _ in 0..5 {
+            assert!(
+                charge_user_class(&state, StricterClass::Import, bob)
+                    .await
+                    .is_ok()
+            );
+        }
+        for _ in 0..5 {
+            assert_eq!(
+                rest_status(&state, "/api/decks/mtg/7/collection", &bob_token).await,
+                StatusCode::OK
+            );
+        }
+        assert_eq!(
+            rest_status(&state, "/api/collection/mtg/import", &bob_token).await,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        assert!(
+            charge_user_class(&state, StricterClass::Import, bob)
+                .await
+                .is_err()
+        );
+
+        // Neither seam touched the General bucket: a plain read still passes.
+        assert_eq!(
+            rest_status(&state, "/api/collection/mtg", &bob_token).await,
+            StatusCode::OK
+        );
+    }
+
+    #[tokio::test]
+    async fn charged_classes_and_users_are_independent() {
+        let state = limited_state(true).await;
+        for _ in 0..10 {
+            let _ = charge_user_class(&state, StricterClass::Import, 1).await;
+        }
+        assert!(
+            charge_user_class(&state, StricterClass::Import, 1)
+                .await
+                .is_err()
+        );
+        // The same user's analytics bucket is its own...
+        assert!(
+            charge_user_class(&state, StricterClass::Analytics, 1)
+                .await
+                .is_ok()
+        );
+        // ...and so is another user's import bucket.
+        assert!(
+            charge_user_class(&state, StricterClass::Import, 2)
+                .await
+                .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_disabled_limiter_always_allows_a_charge() {
+        let state = limited_state(false).await;
+        for _ in 0..50 {
+            assert!(
+                charge_user_class(&state, StricterClass::Import, 3)
+                    .await
+                    .is_ok()
             );
         }
     }

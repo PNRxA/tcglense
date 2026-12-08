@@ -8,6 +8,7 @@ use sea_orm::{
     SelectTwo, Set,
 };
 
+use crate::analytics_cache::HoldingsSurface;
 use crate::auth::extractor::{AuthUser, WritableUser};
 use crate::entities::prelude::{CollectionProductItem, Product};
 use crate::entities::{collection_product_item, product};
@@ -47,6 +48,8 @@ fn row(item: collection_product_item::Model) -> ProductHoldingRow {
 pub(super) struct CollectionProductRepository;
 
 impl ProductHoldingRepository for CollectionProductRepository {
+    const SURFACE: HoldingsSurface = HoldingsSurface::Collection;
+
     async fn page(
         db: &DatabaseConnection,
         user_id: i32,
@@ -363,12 +366,56 @@ pub async fn set_collection_product_entry(
     Path((game, id)): Path<(String, String)>,
     JsonBody(payload): JsonBody<SetQuantitiesRequest>,
 ) -> Result<Json<CollectionQuantities>, AppError> {
-    let quantities =
+    // The analytics-cache bump this write owes happens inside the shared engine
+    // (`after_product_write`), shared with the additive core.
+    Ok(Json(
         set_product_holding::<CollectionProductRepository>(&state, user.id, &game, &id, payload)
-            .await?;
-    // Collection analytics include sealed products: orphan the user's cached
-    // analytics bodies (#413). The wishlist twin's only analytics read is the
-    // cards-only breakdown (#680), so its product handler deliberately has no bump.
-    state.analytics_cache.bump_holdings(user.id, &game).await;
-    Ok(Json(quantities))
+            .await?,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{insert_product, insert_user, migrated_memory_db, test_config};
+
+    /// The `PUT`'s analytics bump lives in the shared engine (`after_product_write`): a set
+    /// and a removal each orphan the cached collection analytics, and nothing else.
+    #[tokio::test]
+    async fn the_put_core_bumps_collection_analytics_on_every_write() {
+        let db = migrated_memory_db().await;
+        let http = reqwest::Client::builder().build().expect("http");
+        let state = AppState::new(test_config(), db, http.clone(), http, None).expect("state");
+        let user = insert_user(&state.db, "put@example.com").await;
+        insert_product(&state.db, "2001", "Box", "tst", "Booster Box", None).await;
+        let key = |surface| {
+            let state = &state;
+            async move {
+                state
+                    .analytics_cache
+                    .surface_body_key(surface, user, "mtg", "movers", "")
+                    .await
+                    .expect("in-memory analytics cache")
+            }
+        };
+
+        let wishlist = key(HoldingsSurface::Wishlist).await;
+        for (quantity, foil_quantity) in [(2, 1), (0, 0)] {
+            let before = key(HoldingsSurface::Collection).await;
+            set_product_holding::<CollectionProductRepository>(
+                &state,
+                user,
+                "mtg",
+                "2001",
+                SetQuantitiesRequest {
+                    quantity,
+                    foil_quantity,
+                },
+            )
+            .await
+            .expect("put");
+            assert_ne!(key(HoldingsSurface::Collection).await, before);
+        }
+        assert_eq!(key(HoldingsSurface::Wishlist).await, wishlist);
+    }
 }
