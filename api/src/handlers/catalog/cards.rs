@@ -328,6 +328,16 @@ pub async fn get_card(
 ) -> Result<Json<CardDetailResponse>, AppError> {
     require_game(&game)?;
     let card = load_card(&state, &game, &id).await?;
+    Ok(Json(card_detail(&state, card).await?))
+}
+
+/// The `/cards/{id}` core: one loaded card row as its full detail, its folded foil-★
+/// variants' finishes and promo tags unioned in. Shared by [`get_card`] and the MCP
+/// `get_card` tool; the caller has validated the game and loaded `card` ([`load_card`]).
+pub(crate) async fn card_detail(
+    state: &AppState,
+    card: card::Model,
+) -> Result<CardDetailResponse, AppError> {
     // The foil-★ variants folded onto this row (`folded_onto_id`, the `m..076` partial index
     // — ~500 rows catalog-wide): their finishes and foil-treatment tags are unioned into the
     // response, since the star is hidden from every listing and its foil price already
@@ -343,9 +353,7 @@ pub async fn get_card(
         .into_tuple()
         .all(&state.db)
         .await?;
-    Ok(Json(
-        CardDetailResponse::from(card).with_folded_variants(folded),
-    ))
+    Ok(CardDetailResponse::from(card).with_folded_variants(folded))
 }
 
 /// List card printings

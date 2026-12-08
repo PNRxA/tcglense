@@ -73,7 +73,7 @@ use serde::{Deserialize, Serialize};
 use crate::entities::booster_config::Variant;
 use crate::entities::booster_sheet::UNRESOLVED_CARD_ID;
 use crate::entities::prelude::{BoosterConfig, BoosterSheet, Card, SealedPack};
-use crate::entities::{booster_config, booster_sheet, card, sealed_pack};
+use crate::entities::{booster_config, booster_sheet, card, product, sealed_pack};
 use crate::error::AppError;
 use crate::extract::{Path, Query};
 use crate::handlers::shared::valuation::price_cents;
@@ -682,17 +682,28 @@ pub async fn product_ev(
 ) -> Result<Json<DataBody<Option<ProductEv>>>, AppError> {
     require_game(&game)?;
     let product = load_product(&state, &game, &id).await?;
-    let read = load_boosters(&state, &game, product.id).await?;
+    let data = product_expected_value(&state, &game, &product).await?;
+    Ok(Json(DataBody { data }))
+}
+
+/// The `/products/{id}/ev` core: `product`'s expected value in `game`, or `None` when it
+/// has no booster data (never an error). Shared by [`product_ev`] and the MCP
+/// `get_product_analysis` tool; the caller has validated the game and loaded `product`
+/// ([`load_product`]).
+pub(crate) async fn product_expected_value(
+    state: &AppState,
+    game: &str,
+    product: &product::Model,
+) -> Result<Option<ProductEv>, AppError> {
+    let read = load_boosters(state, game, product.id).await?;
     if read.packs.is_empty() {
-        return Ok(Json(DataBody { data: None }));
+        return Ok(None);
     }
     // The maths runs on prices alone and names the handful of cards its `top` lists quote;
     // only those get their full catalog row fetched.
     let plan = ev::evaluate(&read.packs, &read.index);
-    let responses = load_card_responses(&state, &game, &plan.card_ids()).await?;
-    Ok(Json(DataBody {
-        data: Some(plan.render(&responses)),
-    }))
+    let responses = load_card_responses(state, game, &plan.card_ids()).await?;
+    Ok(Some(plan.render(&responses)))
 }
 
 /// Open a sealed product
@@ -732,17 +743,13 @@ pub async fn open_product(
 ) -> Result<Response, AppError> {
     require_game(&game)?;
     let product = load_product(&state, &game, &id).await?;
-    let read = load_boosters(&state, &game, product.id).await?;
 
     let seedless = params.seed.is_none();
     let seed = params.seed.unwrap_or_else(rand::random::<u32>);
     let copies = params.copies.unwrap_or(1);
-    // The draw is decided from the sheets and the seed; the cards it dealt — bounded by
-    // `MAX_CARDS_PER_OPENING`, and a fresh roll on every click — are the only rows fetched.
-    let plan = open::open_packs(&read.packs, &read.index, seed, copies)?;
-    let responses = load_card_responses(&state, &game, &plan.card_ids()).await?;
+    let opening = product_opening(&state, &game, &product, seed, copies).await?;
 
-    let mut response = Json(plan.render(&responses)).into_response();
+    let mut response = Json(opening).into_response();
     if seedless {
         response.headers_mut().insert(
             header::CACHE_CONTROL,
@@ -750,6 +757,28 @@ pub async fn open_product(
         );
     }
     Ok(response)
+}
+
+/// The `/products/{id}/open` core: one seeded opening of `copies` copies of `product` in
+/// `game` — a pure function of `(product, seed, copies)`. The bounds
+/// ([`MAX_PACKS_PER_OPENING`], [`MAX_CARDS_PER_OPENING`]), zero copies and a product with
+/// no booster data are 422s, refused before anything is drawn. Shared by [`open_product`]
+/// (which mints the seed for a seedless request and owns its `no-store`) and the MCP
+/// `get_product_analysis` tool; the caller has validated the game and loaded `product`
+/// ([`load_product`]).
+pub(crate) async fn product_opening(
+    state: &AppState,
+    game: &str,
+    product: &product::Model,
+    seed: u32,
+    copies: u32,
+) -> Result<PackOpening, AppError> {
+    let read = load_boosters(state, game, product.id).await?;
+    // The draw is decided from the sheets and the seed; the cards it dealt — bounded by
+    // `MAX_CARDS_PER_OPENING`, and a fresh roll on every click — are the only rows fetched.
+    let plan = open::open_packs(&read.packs, &read.index, seed, copies)?;
+    let responses = load_card_responses(state, game, &plan.card_ids()).await?;
+    Ok(plan.render(&responses))
 }
 
 #[cfg(test)]

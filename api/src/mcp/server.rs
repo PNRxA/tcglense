@@ -27,6 +27,7 @@ use super::tools::{
     deck_section_write, deck_to_collection, deck_write, decks, holdings, keywords, life, precons,
     printings, product_adjust, product_holdings, products, releases, search,
 };
+use super::tools::{card_detail, product_analysis, sets};
 
 /// Shown to the assistant at connect (`initialize` / `server/discover`). It orients and
 /// states the rules; each tool's own description carries its detail. The closing sentence
@@ -63,7 +64,12 @@ additive, not idempotent. get_deck_analysis and add_deck_to_collection are rate 
 (a budget shared with the TCGLense app). TCGLense also tracks games with its life counter: \
 to find the game being played, call list_life_games with status \"active\" — player ids \
 come from that game (get_life_game reads one in full, get_deck_records a deck's results); \
-a player's deck is its deck_id from list_decks. Before every call that changes anything \
+a player's deck is its deck_id from list_decks. get_card reads one printing in full (rules \
+text, legality, prices) and, with `include`, its rulings, price history, combos, sealed \
+products, precons and art tags. list_sets and get_set browse sets; a set's cards come from \
+search_cards with set:<code>. get_product_analysis reads a sealed product's price history, \
+its expected value (an average over many openings, not what a copy holds), one simulated \
+opening, or the products that contain it. Before every call that changes anything \
 (add_cards, remove_cards, add_products, remove_products, create_deck, update_deck, \
 delete_deck, add_deck_cards, remove_deck_cards, move_deck_cards, \
 change_deck_card_printings, create_deck_section, update_deck_section, delete_deck_section, \
@@ -127,6 +133,9 @@ pub fn tool_list() -> Vec<Tool> {
         art_tags::tool(),
         keywords::tool(),
         releases::tool(),
+        card_detail::tool(),
+        sets::list_tool(),
+        sets::get_tool(),
         // The user's cards.
         holdings::tool(),
         adjust::add_tool(),
@@ -141,6 +150,7 @@ pub fn tool_list() -> Vec<Tool> {
         precons::get_tool(),
         products::search_tool(),
         products::get_tool(),
+        product_analysis::tool(),
         // Decks: read and analyse.
         decks::list_tool(),
         decks::get_tool(),
@@ -268,6 +278,9 @@ impl TcgLenseMcp {
             art_tags::NAME => finish(art_tags::run(&ctx, parse(arguments)?).await),
             keywords::NAME => finish(keywords::run(&ctx, parse(arguments)?).await),
             releases::NAME => finish(releases::run(&ctx, parse(arguments)?).await),
+            card_detail::NAME => finish(card_detail::run(&ctx, parse(arguments)?).await),
+            sets::LIST_NAME => finish(sets::list(&ctx, parse(arguments)?).await),
+            sets::GET_NAME => finish(sets::get(&ctx, parse(arguments)?).await),
             // The user's cards.
             holdings::NAME => finish(holdings::run(&ctx, parse(arguments)?).await),
             adjust::ADD_NAME => finish(adjust::run(&ctx, parse(arguments)?, Direction::Add).await),
@@ -292,6 +305,7 @@ impl TcgLenseMcp {
             precons::GET_NAME => finish(precons::get(&ctx, parse(arguments)?).await),
             products::SEARCH_NAME => finish(products::search(&ctx, parse(arguments)?).await),
             products::GET_NAME => finish(products::get(&ctx, parse(arguments)?).await),
+            product_analysis::NAME => finish(product_analysis::run(&ctx, parse(arguments)?).await),
             // Decks: read and analyse.
             decks::LIST_NAME => finish(decks::list(&ctx, parse(arguments)?).await),
             decks::GET_NAME => finish(decks::get(&ctx, parse(arguments)?).await),
@@ -430,6 +444,9 @@ mod tests {
                 "search_art_tags",
                 "search_keywords",
                 "list_releases",
+                "get_card",
+                "list_sets",
+                "get_set",
                 "get_holdings",
                 "add_cards",
                 "remove_cards",
@@ -441,6 +458,7 @@ mod tests {
                 "get_precon",
                 "search_products",
                 "get_product",
+                "get_product_analysis",
                 "list_decks",
                 "get_deck",
                 "get_deck_analysis",

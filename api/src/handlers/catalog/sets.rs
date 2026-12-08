@@ -15,6 +15,7 @@ use sea_orm::{
 };
 use serde::Serialize;
 
+use crate::catalog::Game;
 use crate::entities::prelude::CardSet;
 use crate::entities::{card, card_set};
 use crate::error::AppError;
@@ -153,8 +154,16 @@ pub async fn list_sets(
     Path(game): Path<String>,
 ) -> Result<Json<DataBody<Vec<SetResponse>>>, AppError> {
     require_game(&game)?;
+    let data = all_sets(&state, &game).await?;
+    Ok(Json(DataBody { data }))
+}
+
+/// The `/sets` core: every stored set in `game`, newest first, each dressed as a tile
+/// ([`dress_set`]). Shared by [`list_sets`] and the MCP `list_sets` tool; the caller has
+/// validated the game.
+pub(crate) async fn all_sets(state: &AppState, game: &str) -> Result<Vec<SetResponse>, AppError> {
     let sets = CardSet::find()
-        .filter(card_set::Column::Game.eq(game.as_str()))
+        .filter(card_set::Column::Game.eq(game))
         // Explicit NULLS LAST so a NULL release date sorts last under DESC on Postgres
         // too (SQLite's DESC already parks NULL last, so this is a no-op there).
         .order_by_with_nulls(
@@ -167,16 +176,15 @@ pub async fn list_sets(
         .await?;
     // One aggregate scan marks which sets have a special-treatment card, so each tile knows
     // whether to offer the by-sub-type view (the set list is CDN-cached, so this runs ~hourly).
-    let with_subtypes = crate::scryfall::subtypes::sets_with_subtypes(&state.db, &game).await?;
+    let with_subtypes = crate::scryfall::subtypes::sets_with_subtypes(&state.db, game).await?;
     // The tile's "N cards" must describe the grid it links to, not the provider's raw set-object
     // count: a folded foil-★ variant is a row a visitor can never page to. Same seam the
     // single-set read and the collection/wish-list tiles adjust through.
-    let folded = crate::scryfall::folded_counts_by_set(&state.db, &game).await?;
-    let data: Vec<SetResponse> = sets
+    let folded = crate::scryfall::folded_counts_by_set(&state.db, game).await?;
+    Ok(sets
         .into_iter()
         .map(|m| dress_set(m, &with_subtypes, &folded))
-        .collect();
-    Ok(Json(DataBody { data }))
+        .collect())
 }
 
 /// The universal search's sets leg (`GET /api/games/{game}/search`, see
@@ -259,15 +267,26 @@ pub async fn get_set(
 ) -> Result<Json<SetResponse>, AppError> {
     require_game(&game)?;
     let set = load_set(&state, &game, &code).await?;
+    Ok(Json(set_detail(&state, &game, set).await?))
+}
+
+/// The `/sets/{code}` core: one loaded set row dressed with its sub-type gate and folded
+/// `card_count`. Shared by [`get_set`] and the MCP `get_set` tool; the caller has validated
+/// the game and loaded `set` ([`load_set`]).
+pub(crate) async fn set_detail(
+    state: &AppState,
+    game: &str,
+    set: card_set::Model,
+) -> Result<SetResponse, AppError> {
     let has_subtypes =
-        crate::scryfall::subtypes::set_has_subtypes(&state.db, &game, &set.code).await?;
+        crate::scryfall::subtypes::set_has_subtypes(&state.db, game, &set.code).await?;
     // The same fold adjustment the set list applies, scoped to this one set — otherwise a set's
     // own page and its tile in the list would publish two different `card_count`s.
-    let folded = crate::scryfall::folded_counts_in_set(&state.db, &game, &set.code).await?;
+    let folded = crate::scryfall::folded_counts_in_set(&state.db, game, &set.code).await?;
     let mut response = SetResponse::from(set);
     response.has_subtypes = has_subtypes;
     response.card_count = folded.adjust(&response.code, response.card_count);
-    Ok(Json(response))
+    Ok(response)
 }
 
 /// `GET /api/games/{game}/sets/{code}/icon` -> the set's SVG icon.
@@ -434,15 +453,28 @@ pub async fn list_set_drops(
 ) -> Result<Json<Page<DropGroupResponse>>, AppError> {
     let game_meta = require_game(&game)?;
     let set = load_set(&state, &game, &code).await?;
-    let table = require_drop_table(&game, &set.code)?;
+    Ok(Json(set_drop_page(&state, game_meta, &set, &params).await?))
+}
+
+/// The `/sets/{code}/drops` core: a page of `set`'s cards grouped by drop (a `404` when the
+/// set has no drop snapshot). Shared by [`list_set_drops`] and the MCP `get_set` tool; the
+/// caller has resolved the game ([`require_game`]) and loaded `set` ([`load_set`]).
+pub(crate) async fn set_drop_page(
+    state: &AppState,
+    game_meta: &Game,
+    set: &card_set::Model,
+    params: &ListParams,
+) -> Result<Page<DropGroupResponse>, AppError> {
+    let game = game_meta.id;
+    let table = require_drop_table(game, &set.code)?;
     let dialect = state.dialect();
 
     // One set's cards are bounded, so we pull the whole (optionally searched) set
     // and group + paginate by drop in memory — that keeps every drop complete
     // regardless of where the page boundary falls. Folded foil-★ variants are out
     // (`catalog_cards`), so a drop's `card_count` counts printings, not Scryfall objects.
-    let query = catalog_cards(game.as_str()).filter(card::Column::SetCode.eq(set.code.as_str()));
-    let (query, _shape) = apply_search(query, game_meta, &params, dialect)?;
+    let query = catalog_cards(game).filter(card::Column::SetCode.eq(set.code.as_str()));
+    let (query, _shape) = apply_search(query, game_meta, params, dialect)?;
     let rows = apply_card_sort(query, SortField::Number, SortDir::Asc, false, dialect)
         .all(&state.db)
         .await?;
@@ -473,7 +505,7 @@ pub async fn list_set_drops(
         .flat_map(|bucket| bucket.cards.iter())
         .filter_map(|card| card.oracle_id.as_deref().filter(|id| !id.is_empty()))
         .collect();
-    let cheapest_by_oracle = load_cheapest_by_oracle(&state.db, &game, &oracle_ids).await?;
+    let cheapest_by_oracle = load_cheapest_by_oracle(&state.db, game, &oracle_ids).await?;
 
     let data: Vec<DropGroupResponse> = on_page
         .into_iter()
@@ -495,7 +527,7 @@ pub async fn list_set_drops(
             }
         })
         .collect();
-    Ok(Json(build_page(data, page, page_size, total)))
+    Ok(build_page(data, page, page_size, total))
 }
 
 /// One drop's "cheapest prints" total: for each *distinct* card in the drop (by gameplay
@@ -578,27 +610,41 @@ pub async fn list_set_subtypes(
 ) -> Result<Json<Page<SubtypeGroupResponse>>, AppError> {
     let game_meta = require_game(&game)?;
     let set = load_set(&state, &game, &code).await?;
+    Ok(Json(
+        set_subtype_page(&state, game_meta, &set, &params).await?,
+    ))
+}
+
+/// The `/sets/{code}/subtypes` core: a page of `set`'s cards grouped by sub-type. Shared by
+/// [`list_set_subtypes`] and the MCP `get_set` tool; the caller has resolved the game
+/// ([`require_game`]) and loaded `set` ([`load_set`]).
+pub(crate) async fn set_subtype_page(
+    state: &AppState,
+    game_meta: &Game,
+    set: &card_set::Model,
+    params: &ListParams,
+) -> Result<Page<SubtypeGroupResponse>, AppError> {
     let dialect = state.dialect();
 
     // One set's cards are bounded, so we pull the whole (optionally searched) set and group
     // + paginate by sub-type in memory — keeping every sub-type complete regardless of where
     // the page boundary falls (matching the by-drop handler).
-    let query = catalog_cards(game.as_str()).filter(card::Column::SetCode.eq(set.code.as_str()));
-    let (query, _shape) = apply_search(query, game_meta, &params, dialect)?;
+    let query = catalog_cards(game_meta.id).filter(card::Column::SetCode.eq(set.code.as_str()));
+    let (query, _shape) = apply_search(query, game_meta, params, dialect)?;
     let rows = apply_card_sort(query, SortField::Number, SortDir::Asc, false, dialect)
         .all(&state.db)
         .await?;
 
     let buckets = group_into_subtypes(rows, |card| card);
     let (page, page_size) = params.drop_page_and_size();
-    Ok(Json(paginate_buckets(buckets, page, page_size, |b| {
+    Ok(paginate_buckets(buckets, page, page_size, |b| {
         SubtypeGroupResponse {
             slug: b.slug,
             title: b.title,
             card_count: b.cards.len(),
             cards: b.cards.into_iter().map(CardResponse::from).collect(),
         }
-    })))
+    }))
 }
 
 #[cfg(test)]

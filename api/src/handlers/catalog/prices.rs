@@ -6,8 +6,8 @@ use chrono::Utc;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 use serde::Serialize;
 
-use crate::entities::card_price_history;
 use crate::entities::prelude::CardPriceHistory;
+use crate::entities::{card, card_price_history};
 use crate::error::AppError;
 use crate::extract::{Path, Query};
 use crate::handlers::shared::{
@@ -75,21 +75,29 @@ pub async fn card_prices(
 ) -> Result<Json<DataBody<Vec<PricePoint>>>, AppError> {
     require_game(&game)?;
     let card = load_card(&state, &game, &id).await?;
+    let data = card_price_history(&state, &game, &card, params.range.as_deref()).await?;
+    Ok(Json(DataBody { data }))
+}
 
+/// The `/cards/{id}/prices` core: `card`'s price history in `game`, oldest first — the full
+/// daily series for a blank/absent `range`, else windowed and downsampled (an unknown
+/// `range` is a 422). Shared by [`card_prices`] and the MCP `get_card` tool; the caller has
+/// validated the game and loaded `card` ([`load_card`]).
+pub(crate) async fn card_price_history(
+    state: &AppState,
+    game: &str,
+    card: &card::Model,
+    range: Option<&str>,
+) -> Result<Vec<PricePoint>, AppError> {
     // Blank/absent range -> the full daily series (original contract); an explicit
     // range windows + downsamples. Unknown values 422, like a bad `sort`.
-    let range = match params
-        .range
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+    let range = match range.map(str::trim).filter(|s| !s.is_empty()) {
         None => None,
         Some(value) => Some(PriceRange::parse(value)?),
     };
 
     let mut query = CardPriceHistory::find()
-        .filter(card_price_history::Column::Game.eq(game.as_str()))
+        .filter(card_price_history::Column::Game.eq(game))
         .filter(card_price_history::Column::CardId.eq(card.id));
     if let Some(cutoff) = range.and_then(|r| cutoff_date(Utc::now().date_naive(), r)) {
         query = query.filter(card_price_history::Column::AsOfDate.gte(cutoff));
@@ -102,6 +110,5 @@ pub async fn card_prices(
     let kept = downsample_rows(rows, range.map_or(1, PriceRange::bucket_days), |r| {
         r.as_of_date.as_str()
     });
-    let data: Vec<PricePoint> = kept.into_iter().map(PricePoint::from).collect();
-    Ok(Json(DataBody { data }))
+    Ok(kept.into_iter().map(PricePoint::from).collect())
 }
