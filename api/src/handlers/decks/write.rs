@@ -303,20 +303,36 @@ pub async fn set_deck_visibility(
 ) -> Result<Json<DeckVisibility>, AppError> {
     require_game(&game)?;
     let deck = load_deck(&state, user.id, &game, deck_id).await?;
+    Ok(Json(
+        set_deck_visibility_for(&state, &user, deck, payload.public).await?,
+    ))
+}
 
-    if payload.public && user.username.is_none() {
+/// Make `deck` public or private — refusing to make it public before `user` has a username
+/// (`409`) — bump its `updated_at`, and return the new sharing state.
+///
+/// The core behind [`set_deck_visibility`], shared with the MCP `set_sharing` tool. The
+/// caller has already proved the deck is `user`'s ([`load_deck`]), so a foreign deck is the
+/// load's `404`, answered before the username check.
+pub(crate) async fn set_deck_visibility_for(
+    state: &AppState,
+    user: &crate::entities::user::Model,
+    deck: deck::Model,
+    public: bool,
+) -> Result<DeckVisibility, AppError> {
+    if public && user.username.is_none() {
         return Err(AppError::Conflict(
             "set a username before making a deck public".to_string(),
         ));
     }
 
     let mut active: deck::ActiveModel = deck.into();
-    active.is_public = Set(payload.public);
+    active.is_public = Set(public);
     active.updated_at = Set(Utc::now());
     active.update(&state.db).await?;
 
-    Ok(Json(DeckVisibility {
-        public: payload.public,
-        handle: crate::auth::username::handle_of(&user),
-    }))
+    Ok(DeckVisibility {
+        public,
+        handle: crate::auth::username::handle_of(user),
+    })
 }

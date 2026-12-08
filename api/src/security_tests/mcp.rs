@@ -53,6 +53,7 @@ pub(super) const WRITE_TOOLS: &[&str] = &[
     "delete_deck_folder",
     "move_deck_to_folder",
     "add_deck_to_collection",
+    "set_sharing",
     "start_life_game",
     "change_life",
     "undo_life_change",
@@ -495,6 +496,9 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
             "delete_deck_folder",
             "move_deck_to_folder",
             "add_deck_to_collection",
+            "get_sharing",
+            "set_sharing",
+            "get_public_profile",
             "list_life_games",
             "get_life_game",
             "get_deck_records",
@@ -533,6 +537,7 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
                         | "delete_deck_section"
                         | "rename_deck_folder"
                         | "delete_deck_folder"
+                        | "set_sharing"
                         | "undo_life_change"
                 ),
                 "{name}"
@@ -1430,6 +1435,7 @@ async fn read_only_credentials_can_read_but_never_write() {
             ("get_needed_cards", json!({})),
             ("get_buy_list", json!({ "source": "wishlist" })),
             ("find_decks_with_card", json!({ "card_id": WHITE_SENTINEL })),
+            ("get_sharing", json!({})),
             ("list_life_games", json!({})),
             ("get_deck_records", json!({})),
             ("get_card", json!({ "card_id": WHITE_SENTINEL })),
@@ -1446,6 +1452,10 @@ async fn read_only_credentials_can_read_but_never_write() {
         // `get_life_game` needs a game, so its read-only call is in `mcp_life`'s own suite
         // (`read_only_credentials_can_read_games_but_every_life_write_is_refused`).
         covered.extend(["search_cards", "search_art_tags", "get_life_game"]);
+        // `get_public_profile` needs someone's public handle, so its read-only call is in
+        // `mcp_sharing`'s own suite
+        // (`a_read_only_credential_reads_sharing_and_profiles_but_never_sets_sharing`).
+        covered.extend(["get_public_profile"]);
         covered.extend(WRITE_TOOLS);
         for name in crate::mcp::server::tool_list()
             .iter()

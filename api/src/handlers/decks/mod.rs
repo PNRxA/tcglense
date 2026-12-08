@@ -183,6 +183,8 @@ pub(crate) use {
     to_collection::add_deck_cards_to_collection,
     write::{create_deck_for, delete_deck_row, set_deck_folder, update_deck_meta},
 };
+// The deck's sharing flag (the MCP `set_sharing` tool).
+pub(crate) use write::set_deck_visibility_for;
 
 // ---------- Limits + defaults ----------
 

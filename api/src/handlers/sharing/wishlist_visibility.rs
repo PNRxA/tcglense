@@ -7,6 +7,7 @@
 use axum::{Json, extract::State};
 
 use crate::auth::extractor::{AuthUser, WritableUser};
+use crate::entities::user;
 use crate::error::AppError;
 use crate::extract::{JsonBody, Path};
 use crate::handlers::shared::require_game;
@@ -41,11 +42,22 @@ pub async fn get_wishlist_visibility(
     Path(game): Path<String>,
 ) -> Result<Json<WishlistVisibility>, AppError> {
     require_game(&game)?;
-    let s = visibility_state(&state.db, user.id, &game).await?;
-    Ok(Json(WishlistVisibility {
+    Ok(Json(wishlist_visibility_for(&state, &user, &game).await?))
+}
+
+/// The (user, game) wish-list sharing state and the user's handle: the core behind
+/// [`get_wishlist_visibility`], shared with the MCP `get_sharing` tool. The caller has
+/// already checked `game`.
+pub(crate) async fn wishlist_visibility_for(
+    state: &AppState,
+    user: &user::Model,
+    game: &str,
+) -> Result<WishlistVisibility, AppError> {
+    let s = visibility_state(&state.db, user.id, game).await?;
+    Ok(WishlistVisibility {
         public: s.wishlist_is_public,
-        handle: crate::auth::username::handle_of(&user),
-    }))
+        handle: crate::auth::username::handle_of(user),
+    })
 }
 
 /// Set wish list visibility
@@ -79,7 +91,21 @@ pub async fn set_wishlist_visibility(
     JsonBody(payload): JsonBody<SetWishlistVisibilityRequest>,
 ) -> Result<Json<WishlistVisibility>, AppError> {
     require_game(&game)?;
+    Ok(Json(
+        set_wishlist_visibility_for(&state, &user, &game, payload).await?,
+    ))
+}
 
+/// Apply a [`SetWishlistVisibilityRequest`] to `user`'s (user, game) wish-list flag —
+/// refusing to make it public before they have a username (`409`) — and return the
+/// resulting state. The core behind [`set_wishlist_visibility`], shared with the MCP
+/// `set_sharing` tool. The caller has already checked `game`.
+pub(crate) async fn set_wishlist_visibility_for(
+    state: &AppState,
+    user: &user::Model,
+    game: &str,
+    payload: SetWishlistVisibilityRequest,
+) -> Result<WishlistVisibility, AppError> {
     if payload.public == Some(true) && user.username.is_none() {
         return Err(AppError::Conflict(
             "set a username before making a wish list public".to_string(),
@@ -89,7 +115,7 @@ pub async fn set_wishlist_visibility(
     let s = apply_visibility_patch(
         &state.db,
         user.id,
-        &game,
+        game,
         // The wish-list toggle never touches the collection flag or the display prefs.
         None,
         None,
@@ -98,8 +124,8 @@ pub async fn set_wishlist_visibility(
     )
     .await?;
 
-    Ok(Json(WishlistVisibility {
+    Ok(WishlistVisibility {
         public: s.wishlist_is_public,
-        handle: crate::auth::username::handle_of(&user),
-    }))
+        handle: crate::auth::username::handle_of(user),
+    })
 }
