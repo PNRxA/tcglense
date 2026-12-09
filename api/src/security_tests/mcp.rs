@@ -624,10 +624,22 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
             .expect(name)
     };
     let add = by_name("add_cards");
-    let keywords = &tools[3]["inputSchema"]["properties"];
-    assert_eq!(keywords["queries"]["maxItems"], 20);
-    assert_eq!(keywords["limit"]["maximum"], 25);
-    let releases = &tools[4]["inputSchema"];
+    let keywords = by_name("search_keywords");
+    assert_eq!(keywords["properties"]["queries"]["maxItems"], 20);
+    assert_eq!(keywords["properties"]["limit"]["maximum"], 25);
+    // The two tag lookups share one engine, so one set of caps.
+    for lookup in ["search_art_tags", "search_oracle_tags"] {
+        let schema = by_name(lookup);
+        assert_eq!(schema["properties"]["queries"]["maxItems"], 20, "{lookup}");
+        assert_eq!(schema["properties"]["queries"]["minItems"], 1, "{lookup}");
+        assert_eq!(
+            schema["properties"]["queries"]["items"]["maxLength"], 100,
+            "{lookup}"
+        );
+        assert_eq!(schema["properties"]["limit"]["maximum"], 25, "{lookup}");
+        assert_eq!(schema["required"], json!(["queries"]), "{lookup}");
+    }
+    let releases = &by_name("list_releases");
     assert!(releases["properties"]["from"].is_object());
     assert!(releases["properties"]["to"].is_object());
     assert!(
