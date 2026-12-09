@@ -37,15 +37,23 @@ use sea_orm_migration::prelude::*;
 ///
 /// **The `INCLUDE` list is the set of static columns the listing reads most** — the search
 /// compiler's common column leaves (colour, identity, mana value/cost, type line, P/T,
-/// rarity, artist, language, layout, frame/border/stamp/watermark, finishes, promo types,
-/// produced mana, `is:reprint`/`promo`/`fullart`/`reserved`), the sorts' keys
-/// (`released_at`, `cmc`, `rarity`, `edhrec_rank`, `artist`, collector number) and the
-/// `unique:cards` fold key (`oracle_id`). **It is full:** Postgres caps an index at 32 columns,
-/// key and `INCLUDE` together (`INDEX_MAX_KEYS`), and 5 + 27 is 32 — the migration failed
-/// with "cannot use more than 32 columns in an index" when the rarer leaves' columns
-/// (`loyalty`, `defense`, `color_indicator`, `illustration_id` for `unique:art`, the other
-/// `is:` booleans) were listed too. Those leaves read the heap, as every leaf did before; a
-/// new column here means trading one out (a drop-and-recreate migration). Deliberately **never
+/// rarity, artist, language, layout, frame/border/watermark, finishes, promo types, produced
+/// mana, `is:reprint`/`promo`/`fullart`/`reserved`), the sorts' keys (`released_at`, `cmc`,
+/// `rarity`, `edhrec_rank`, `artist`, collector number) and both `unique:` fold keys
+/// (`oracle_id`; `illustration_id`, which the `art:` leaf probes too). **It is full:**
+/// Postgres caps an index at 32 columns, key and `INCLUDE` together (`INDEX_MAX_KEYS`), and
+/// 5 + 27 is 32 — the migration failed with "cannot use more than 32 columns in an index"
+/// when the rarer leaves' columns (`loyalty`, `defense`, `color_indicator`, the other `is:`
+/// booleans) were listed too. Those leaves read the heap, as every leaf did before; a new
+/// column here means trading one out (a drop-and-recreate migration).
+///
+/// **`illustration_id` is in, `security_stamp` out** — the one trade made so far, measured
+/// before this migration shipped anywhere. Without `illustration_id`, `art:animal` read the
+/// heap on both passes (a 23.8k-buffer seq scan each, ~47.8k a request — the baseline) and the
+/// `unique:art` listings 71k–112k; with it, `art:animal`'s count is an index-only scan of this
+/// index (23.8k → 5.0k) and `unique:art`'s two passes ~4.9k each, for 27 → 32 MB of index.
+/// `stamp:` is the rarest filter on the list, so it is the one given up — it reads the heap,
+/// as it did before this index. Deliberately **never
 /// a price column and never `updated_at`**: prices are rewritten daily, and keeping every
 /// rewritten column out of every index keeps those updates HOT-eligible and this index stable
 /// (a price filter or sort still reads the heap — once per pass now, not per sorted row). And
@@ -96,10 +104,10 @@ const INCLUDE: &[&str] = &[
     "frame",
     "frame_effects",
     "promo_types",
-    "security_stamp",
     "watermark",
     "produced_mana",
     "oracle_id",
+    "illustration_id",
     "reprint",
     "promo",
     "full_art",
@@ -174,6 +182,10 @@ mod tests {
         for col in INCLUDE {
             assert!(!col.starts_with("price") && *col != "updated_at", "{col}");
         }
+        // The one measured trade: `art:` / `unique:art` read `illustration_id`; `stamp:` gave
+        // up `security_stamp` for it (module doc).
+        assert!(INCLUDE.contains(&"illustration_id"));
+        assert!(!INCLUDE.contains(&"security_stamp"));
     }
 
     async fn plan(db: &sea_orm::DatabaseConnection, stmt: Statement) -> Vec<String> {

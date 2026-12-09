@@ -1276,6 +1276,11 @@ async fn card_page_seam_matches_paginator_on_pg() {
     assert!(def.ends_with("WHERE (folded_onto_id IS NULL)"), "{def}");
     assert!(!def.contains("price"), "never a price column: {def}");
     assert!(!def.contains("updated_at"), "never updated_at: {def}");
+    assert!(
+        def.contains("illustration_id"),
+        "unique:art / art: key: {def}"
+    );
+    assert!(!def.contains("security_stamp"), "traded out: {def}");
 
     db.teardown().await;
 }

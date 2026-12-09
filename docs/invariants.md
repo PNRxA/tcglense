@@ -2117,8 +2117,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   very `Select` (the builders are unchanged). `m..089`'s `idx_cards_listing` — key
   `(game, name, set_code, collector_number_int, id)`, partial on `folded_onto_id IS NULL` —
   makes both statements index-only on Postgres through its `INCLUDE` list, which holds **the
-  static columns the common filters, sorts and the `unique:cards` fold read, never a price and
-  never `updated_at`** (daily rewrites stay HOT-eligible; a price leaf reads the heap once per
+  static columns the common filters, sorts and both `unique:` folds read (`illustration_id`
+  in, for `art:`/`unique:art`; `security_stamp` traded out), never a price and never
+  `updated_at`** (daily rewrites stay HOT-eligible; a price leaf reads the heap once per
   pass) — and is full (Postgres' 32-column cap, key included; a test pins it), so a column
   joins it only by trading one out (drop-and-recreate migration);
   index-only rides `maintain_cards`' post-tick `VACUUM` (the ingest section's rule). SQLite has

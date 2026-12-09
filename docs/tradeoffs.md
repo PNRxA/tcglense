@@ -899,8 +899,10 @@ it deliberately leaves out is listed at the end of this section.
   and 110k → 7.9k (deep); a static sort 47.4k → 8.9k; a price sort 47.4k → 28.3k. Trade-offs
   taken: a selective filter's page pays a ~180-buffer primary-key lookup (rows the id query has
   just cached); the `INCLUDE` list is capped by Postgres' 32 columns per index, key included,
-  so the rarer leaves (`loyalty`, `defense`, `color_indicator`, `unique:art`'s
-  `illustration_id`, most `is:` booleans) still read the heap; prices and `updated_at` are kept
+  so the rarer leaves (`loyalty`, `defense`, `color_indicator`, `stamp:`'s `security_stamp`,
+  most `is:` booleans) still read the heap — `security_stamp` was traded out for
+  `illustration_id`, which the `art:` leaf and the `unique:art` fold read (`art:animal`'s count
+  23.8k → 5.0k, `unique:art`'s passes 71k–112k → ~4.9k each, index 27 → 32 MB); prices and `updated_at` are kept
   out on purpose (the daily rewrite stays HOT-eligible, the index stable) — a price leaf or sort
   reads the heap once per pass; `sort=set` deep pages still walk the set index + heap (131k →
   50k), since no key order serves both it and the name order. The id list is a plain bound
