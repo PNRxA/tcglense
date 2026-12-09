@@ -1554,13 +1554,27 @@ DigitalOcean Spaces, R2, AWS S3, MinIO) the bucket *is* the store, taking preced
 both the disk directory and `CDN_MODE` (`<DATA_DIR>/images` is never touched): the origin
 GETs `<game>/<size>/<key>.<ext>` (the disk layout's relative path) from the bucket, and on
 a `404` downloads from the provider as above, serves the bytes and PUTs them with their
-`Content-Type` in the background — so each asset is fetched upstream once, ever, surviving redeploys.
+`Content-Type` in the background — so each asset is fetched upstream once per image version,
+surviving redeploys.
 Requests are SigV4-presigned and sent on the same no-redirect client; objects get no ACL
 (the bucket stays private). The store fails open: any other bucket outcome (bad
 credentials, `5xx`, timeout, an empty object) is treated as a miss and a failed PUT still
 serves the download, with a throttled warning (≤ 1/min); a transport-level failure also
 skips the bucket for 30 s. Nothing is stored for a failed, `3xx` or `4xx` provider fetch,
 or for an empty body. The wire response is identical in every mode.
+
+**Refresh on a new image version** (bucket and disk stores): a card image URL ends in
+`?<epoch>` (Scryfall's `image_updated_at`, rewritten by every sync). Each stored copy
+records the version it was fetched for — the bucket as `x-amz-meta-source-version` object
+metadata (an older object without it counts as fresh only when its `Last-Modified` is ≥ 2
+days past the version), disk as the file's mtime — and a copy **strictly older** than the
+current URL's version is re-fetched on that view, served, and overwritten in place (same
+key). If the refresh fails (5xx, a 4xx, an empty body) the stale copy is served instead,
+and a definitive refusal is remembered for 6h under the refresh's own key, so the image
+never turns into a 404. URLs without a numeric query (TCGplayer products) and set icons
+never refresh; there is no background sweep. The public image URL carries no version, so a
+browser or CDN that already cached the old bytes under the 30-day `immutable` header keeps
+them until it expires (and `CDN_MODE` without a bucket stores nothing to refresh).
 
 Not every id has an image upstream — the TCGplayer product CDN, for one, `403`s the URL
 for a product with no art (its `has_image` flag is only a best-effort hint). When the

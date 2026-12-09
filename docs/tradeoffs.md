@@ -2447,13 +2447,34 @@ interesting decisions are the ones *not* taken:
   rather than re-download (its Oct 2026 policy), and an upstream outage then broke every
   not-yet-edge-cached image. A configured S3-compatible bucket is a durable backing store
   for the *same lazy cache*: an object is written only after a live view missed it and the
-  provider answered 2xx, so it is one provider fetch per asset ever, not a bulk mirror (the
-  fingerprint build's `fetch_bytes` neither reads nor writes it). The bucket wins over disk
+  provider answered 2xx, so it is one provider fetch per asset per image version, not a
+  bulk mirror (the fingerprint build's `fetch_bytes` neither reads nor writes it). The bucket wins over disk
   and `CDN_MODE` so the App Platform spec can keep `CDN_MODE=true` (the CDN stays the first
-  line; the bucket is what the origin falls back to instead of Scryfall). Object keys carry
-  no image version — same as the disk cache — so a re-scanned image is not refreshed; that
-  existing trade-off is now durable across redeploys (clearing a prefix is the manual
-  fix). The store is an optimisation, never a point of failure: every non-`200`/`404`
+  line; the bucket is what the origin falls back to instead of Scryfall). A re-scanned
+  image (a spoiler-season low-res scan replaced by the real one) **is** refreshed, lazily:
+  the version is the `?<epoch>` Scryfall appends to every image URL — exactly the card's
+  `image_updated_at` — which the bulk sync already rewrites into `cards.image_*` every tick,
+  so the current version is in the `source_url` the cache is called with. Scryfall's
+  `/cards/manifest` reports the same `image_updated_at`; using it would be a second,
+  paginated, 10-requests/min-limited sync for no new information. The store records the
+  version in place — bucket metadata (`x-amz-meta-source-version`), disk mtime — rather
+  than in a versioned key, so the key layout is unchanged and no orphaned objects pile up.
+  A copy strictly older (`<`, never `!=`, so two instances or an older DB snapshot never
+  ping-pong) is re-fetched on the next live view and overwritten; a failed refresh serves
+  the old image (better than none) and is negatively cached under its own key, so it never
+  turns into a 404. Objects written before versions were recorded carry no metadata: one
+  counts as fresh only if its `Last-Modified` is at least 2 days past the version, because
+  an object fetched between an image update and our next sync went through the *old* URL,
+  which Scryfall's CDN may still have answered with the old bytes — the margin costs one
+  extra re-fetch for such objects, which are then marked, so it can't loop. Disk takes no
+  margin (a legacy file's fetch-time mtime and a marked file's version mtime look the same,
+  and a margin would re-fetch on every view until it elapsed), accepting that small race.
+  Set icons stay unversioned (their URL timestamp isn't a per-asset image version, and they
+  effectively never change). The known limit: the HTTP layer still answers
+  `Cache-Control: public, max-age=2592000, immutable` on an image URL with no version, so a
+  browser or CDN already holding the old image keeps it for up to 30 days, and plain
+  `CDN_MODE` (no bucket) has no store to refresh — closing that needs a version on the
+  public image URL, a wire change deliberately left out. The store is an optimisation, never a point of failure: every non-`200`/`404`
   bucket answer is a miss that falls through to the provider, a failed PUT still serves,
   and both log at warn throttled to one line a minute (a bad key must not log per view —
   the #214 lesson below). The PUT runs in a background task so a slow store never holds a

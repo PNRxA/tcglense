@@ -1,6 +1,7 @@
 //! The object-storage store end to end: an [`ImageCache`] with a bucket, against an
 //! in-process fake S3 (path-style, in-memory, counting, told to fail on demand) and the
-//! counting upstream from the sibling `tests` module.
+//! counting upstream from the sibling `tests` module. The fake is shared with
+//! `freshness_tests` (image-version refresh).
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -27,27 +28,49 @@ const BUCKET: &str = "test-bucket";
 /// travels on the wire.
 const SECRET: &str = "fake-secret-for-tests-only";
 
+/// The object metadata header the store records an image version in.
+pub(super) const VERSION_HEADER: &str = "x-amz-meta-source-version";
+
 /// One request the fake received: method, the object key, the raw query, every header.
-struct Seen {
-    method: &'static str,
+pub(super) struct Seen {
+    pub(super) method: &'static str,
     key: String,
-    query: String,
-    headers: Vec<(String, String)>,
+    pub(super) query: String,
+    pub(super) headers: Vec<(String, String)>,
+}
+
+impl Seen {
+    pub(super) fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+/// One stored object: bytes, `Content-Type`, the `x-amz-meta-source-version` metadata (if
+/// it was written with one) and the `Last-Modified` the fake answers with (if any).
+#[derive(Clone)]
+struct StoredObject {
+    bytes: Vec<u8>,
+    content_type: String,
+    version: Option<String>,
+    last_modified: Option<String>,
 }
 
 /// In-memory S3 stand-in. `fail_get` / `fail_put` = a status to answer instead (0 = behave).
 #[derive(Default)]
-struct FakeS3 {
-    objects: Mutex<HashMap<String, (Vec<u8>, String)>>,
-    gets: AtomicU64,
-    puts: AtomicU64,
+pub(super) struct FakeS3 {
+    objects: Mutex<HashMap<String, StoredObject>>,
+    pub(super) gets: AtomicU64,
+    pub(super) puts: AtomicU64,
     /// PUTs the fake has finished handling — uploads run in a background task, so tests
     /// wait on this ([`FakeS3::wait_for_puts`]) rather than sleeping.
     puts_done: AtomicU64,
     put_done: tokio::sync::Notify,
     fail_get: AtomicU16,
     fail_put: AtomicU16,
-    seen: Mutex<Vec<Seen>>,
+    pub(super) seen: Mutex<Vec<Seen>>,
 }
 
 impl FakeS3 {
@@ -70,7 +93,7 @@ impl FakeS3 {
     }
 
     /// Wait (bounded) until `n` PUTs have been handled.
-    async fn wait_for_puts(&self, n: u64) {
+    pub(super) async fn wait_for_puts(&self, n: u64) {
         let wait = async {
             loop {
                 let notified = self.put_done.notified();
@@ -85,16 +108,59 @@ impl FakeS3 {
             .expect("the background bucket PUT did not complete in time");
     }
 
-    fn object(&self, key: &str) -> Option<(Vec<u8>, String)> {
+    pub(super) fn object(&self, key: &str) -> Option<(Vec<u8>, String)> {
+        self.stored(key).map(|o| (o.bytes, o.content_type))
+    }
+
+    /// The `x-amz-meta-source-version` the object under `key` was written with, if any.
+    pub(super) fn object_version(&self, key: &str) -> Option<String> {
+        self.stored(key).and_then(|o| o.version)
+    }
+
+    fn stored(&self, key: &str) -> Option<StoredObject> {
         self.objects.lock().expect("objects lock").get(key).cloned()
     }
 
-    fn insert(&self, key: &str, bytes: &[u8], content_type: &str) {
+    pub(super) fn insert(&self, key: &str, bytes: &[u8], content_type: &str) {
+        self.insert_with(key, bytes, content_type, None, None);
+    }
+
+    /// Seed an object with optional version metadata and an optional `Last-Modified`
+    /// (epoch seconds, answered as an HTTP date).
+    pub(super) fn insert_with(
+        &self,
+        key: &str,
+        bytes: &[u8],
+        content_type: &str,
+        version: Option<u64>,
+        last_modified: Option<u64>,
+    ) {
+        let last_modified = last_modified.map(|secs| {
+            let at = chrono::DateTime::from_timestamp(secs as i64, 0).expect("valid epoch");
+            http_date(at)
+        });
+        self.put_object(
+            key,
+            StoredObject {
+                bytes: bytes.to_vec(),
+                content_type: content_type.to_string(),
+                version: version.map(|v| v.to_string()),
+                last_modified,
+            },
+        );
+    }
+
+    fn put_object(&self, key: &str, object: StoredObject) {
         self.objects
             .lock()
             .expect("objects lock")
-            .insert(key.to_string(), (bytes.to_vec(), content_type.to_string()));
+            .insert(key.to_string(), object);
     }
+}
+
+/// An RFC 7231 IMF-fixdate (`Sun, 06 Nov 1994 08:49:37 GMT`), as S3 sends `Last-Modified`.
+fn http_date(at: chrono::DateTime<chrono::Utc>) -> String {
+    at.format("%a, %d %b %Y %H:%M:%S GMT").to_string()
 }
 
 async fn fake_get(
@@ -102,17 +168,27 @@ async fn fake_get(
     Path((bucket, key)): Path<(String, String)>,
     RawQuery(query): RawQuery,
     headers: HeaderMap,
-) -> (AxumStatus, Vec<u8>) {
+) -> (AxumStatus, HeaderMap, Vec<u8>) {
     s3.gets.fetch_add(1, Ordering::SeqCst);
     s3.record("GET", &key, query, &headers);
+    let mut out = HeaderMap::new();
     let fail = s3.fail_get.load(Ordering::SeqCst);
     if fail != 0 {
-        return (AxumStatus::from_u16(fail).expect("status"), Vec::new());
+        return (AxumStatus::from_u16(fail).expect("status"), out, Vec::new());
     }
-    match (bucket == BUCKET).then(|| s3.object(&key)).flatten() {
-        Some((bytes, _)) => (AxumStatus::OK, bytes),
+    match (bucket == BUCKET).then(|| s3.stored(&key)).flatten() {
+        Some(object) => {
+            if let Some(version) = object.version {
+                out.insert(VERSION_HEADER, version.parse().expect("header value"));
+            }
+            if let Some(at) = object.last_modified {
+                out.insert("last-modified", at.parse().expect("header value"));
+            }
+            (AxumStatus::OK, out, object.bytes)
+        }
         None => (
             AxumStatus::NOT_FOUND,
+            out,
             b"<Error><Code>NoSuchKey</Code></Error>".to_vec(),
         ),
     }
@@ -147,15 +223,26 @@ fn handle_put(
     if bucket != BUCKET {
         return AxumStatus::NOT_FOUND;
     }
-    let content_type = headers
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default();
-    s3.insert(&key, &body, content_type);
+    let text = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
+    };
+    // Like S3: the object keeps the PUT's metadata, stamped with the time it was written.
+    s3.put_object(
+        &key,
+        StoredObject {
+            bytes: body.to_vec(),
+            content_type: text("content-type").unwrap_or_default(),
+            version: text(VERSION_HEADER),
+            last_modified: Some(http_date(chrono::Utc::now())),
+        },
+    );
     AxumStatus::OK
 }
 
-async fn spawn_fake_s3() -> (SocketAddr, Arc<FakeS3>) {
+pub(super) async fn spawn_fake_s3() -> (SocketAddr, Arc<FakeS3>) {
     let s3 = Arc::new(FakeS3::default());
     let app = axum::Router::new()
         .route("/{bucket}/{*key}", get(fake_get).put(fake_put))
@@ -170,7 +257,7 @@ async fn spawn_fake_s3() -> (SocketAddr, Arc<FakeS3>) {
     (addr, s3)
 }
 
-fn bucket_at(addr: SocketAddr) -> ImageBucket {
+pub(super) fn bucket_at(addr: SocketAddr) -> ImageBucket {
     ImageBucket::new(&ImageBucketConfig {
         endpoint: Url::parse(&format!("http://{addr}")).expect("endpoint"),
         name: BUCKET.to_string(),
@@ -182,7 +269,11 @@ fn bucket_at(addr: SocketAddr) -> ImageBucket {
     .expect("bucket client")
 }
 
-fn cache_with_bucket(dir: &std::path::Path, addr: SocketAddr, cdn_mode: bool) -> ImageCache {
+pub(super) fn cache_with_bucket(
+    dir: &std::path::Path,
+    addr: SocketAddr,
+    cdn_mode: bool,
+) -> ImageCache {
     ImageCache::new(dir.to_path_buf(), Client::new(), cdn_mode).with_bucket(Some(bucket_at(addr)))
 }
 
@@ -431,9 +522,14 @@ async fn bucket_requests_are_sigv4_signed_and_never_carry_the_secret() {
     let put = &seen[1];
     assert!(
         put.query
-            .contains("X-Amz-SignedHeaders=content-type%3Bhost"),
-        "the PUT signs its Content-Type: {}",
+            .contains("X-Amz-SignedHeaders=content-type%3Bhost&"),
+        "the PUT signs its Content-Type (and nothing else): {}",
         put.query
+    );
+    assert_eq!(
+        put.header(VERSION_HEADER),
+        None,
+        "an unversioned source URL sends no version metadata"
     );
 }
 

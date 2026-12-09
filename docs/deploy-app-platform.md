@@ -148,8 +148,8 @@ over a few minutes).
 On ephemeral disk the origin otherwise re-downloads an image from Scryfall on every CDN
 miss (Scryfall asks apps to keep their own copy). A private **Spaces** bucket fixes that:
 with `IMAGE_BUCKET_*` set, the origin stores each image the first time it's viewed and
-serves later misses from the bucket — one Scryfall fetch per image, ever, surviving
-redeploys. It overrides `CDN_MODE` as the store; **keep `CDN_MODE=true` and the Cloudflare
+serves later misses from the bucket — one Scryfall fetch per image (and again only when
+Scryfall replaces it), surviving redeploys. It overrides `CDN_MODE` as the store; **keep `CDN_MODE=true` and the Cloudflare
 cache rules** — the CDN is still the first line. Any bucket failure falls back to Scryfall
 (logged at warn, at most once a minute), so the bucket can't take images down.
 
