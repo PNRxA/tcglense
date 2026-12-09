@@ -28,8 +28,8 @@ use crate::entities::prelude::Card;
 use crate::error::AppError;
 use crate::handlers::shared::{
     CardExportFormat, DEFAULT_DROP_PAGE_SIZE, DEFAULT_PAGE_SIZE, MAX_DROP_PAGE_SIZE, MAX_PAGE_SIZE,
-    SortDir, SortField, every_word_in_name_or_set_with, leading_words_rank, resolve_page,
-    search_condition, set_codes_matching, term_names_a_set, trim_query,
+    SortDir, SortField, WordSets, every_word_in_name_or_set_with, leading_words_rank, resolve_page,
+    search_condition, term_names_a_set, trim_query,
 };
 use crate::scryfall::search::{cust_vals, escape_like};
 
@@ -466,10 +466,10 @@ fn indexed_name_like(dialect: Dialect, pattern: String) -> SimpleExpr {
 /// Three seams, deliberately none of them new: the match is
 /// [`every_word_in_name_or_set_with`] — the sealed-product and precon listings' all-words
 /// rule, widened (issue #709) so `sol ring cmr` and `cmr 129` name a printing: a word may
-/// instead be a set code (naming that set only — `tla 129` never reaches an Ou*tla*ws #129)
-/// or part of a set name, resolved through [`set_codes_matching`]
-/// over the set map the handler already holds, or a digit-bearing collector number in such
-/// a set — gated by [`term_names_a_set`], so a term that *is* a set name (`bloomburrow`,
+/// instead be a set code or part of a set name, resolved through [`WordSets::of`] over the
+/// set map the handler already holds, or a digit-bearing collector number in such a set (a
+/// code word confining the number to its own set — `tla 129` never reaches an Ou*tla*ws
+/// #129) — gated by [`term_names_a_set`], so a term that *is* a set name (`bloomburrow`,
 /// `oath of the gatewatch`) gets the plain name rule and answers no arbitrary cards —
 /// spelled through [`indexed_name_like`] so the name half rides the trigram index; the
 /// one-per-name fold is [`fold_unique_by`], the engine behind the listing's `unique:cards`,
@@ -500,7 +500,7 @@ pub(crate) fn card_name_search_query(
         |pattern| indexed_name_like(dialect, pattern),
         card::Column::SetCode,
         card::Column::CollectorNumber,
-        |word| set_codes_matching(word, set_names),
+        |word| WordSets::of(word, set_names),
         term_names_a_set(term, set_names),
     )?;
     // Name matches first — the widened rule may only append rows, never reorder the ones
