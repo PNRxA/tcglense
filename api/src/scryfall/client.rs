@@ -27,8 +27,8 @@ const READ_BUFFER: usize = 64 * 1024;
 /// Fetch the bulk-data catalog (small JSON describing each downloadable file) from
 /// `url` — the upstream catalog or its mirror, per the dataset source.
 ///
-/// Prefer [`BulkCatalog::fetch`] on the sync path: the tick's three datasets share one
-/// fetch. This stays public for the mirror handler, which re-serves the document itself
+/// Prefer [`BulkCatalog::fetch`] on the sync path: the tick's datasets (cards, rulings,
+/// art tags, oracle tags) share one fetch. This stays public for the mirror handler, which re-serves the document itself
 /// and needs the raw entries.
 pub async fn bulk_data(client: &Client, url: &str) -> Result<Vec<BulkData>, IngestError> {
     let list: BulkDataList = client

@@ -334,3 +334,22 @@ async fn oracle_tag_search_filters_a_collection_to_held_cards() {
     assert_eq!(held("function:removal").await, ["dummy-dmb-0003"]);
     assert!(held("otag:no-such-tag").await.is_empty());
 }
+
+/// Known limitation, pinned: a `reversible_card` printing has no top-level `oracle_id`
+/// (Scryfall puts it per face), so `cards.oracle_id` is NULL and the printing carries no
+/// oracle tags — `otag:` never matches it, `-otag:` always does, and its card read answers
+/// `[]` (the same gap that leaves it without `/prints` siblings, rulings or combos).
+#[tokio::test]
+async fn an_oracleless_reversible_printing_carries_no_oracle_tags() {
+    let app = test_app_with_catalog().await;
+    insert_card_with_oracle(&app.state.db, "revface", None).await;
+
+    // Excluded by the positive leaf, included by its negation.
+    assert_eq!(total(&app, "revface").await, 1, "the ad-hoc card is listed");
+    assert_eq!(total(&app, "revface otag:ramp").await, 0);
+    assert_eq!(total(&app, "revface -otag:ramp").await, 1);
+
+    let (status, _, body) = send(&app, get("/api/games/mtg/cards/revface/oracle-tags")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["data"], json!([]));
+}

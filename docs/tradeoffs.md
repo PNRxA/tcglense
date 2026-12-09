@@ -1680,8 +1680,12 @@ it deliberately leaves out is listed at the end of this section.
     `m..066`), an i64 id — rather than one table with a `kind` column, which would widen
     every index and every probe for no shared read. The `cards` side of the semi-join was
     already indexed: `m..009`'s `idx_cards_game_oracle_id (game, oracle_id)`, which the
-    "other printings" lookup rides, so no new `cards` index. And `oracle_id` is per card,
-    so the art tags' first-face limit has no oracle twin.
+    "other printings" lookup rides, so no new `cards` index. The oracle side has its own
+    gap: `cards.oracle_id` is Scryfall's top-level id, absent on `reversible_card` printings
+    (it lives per face), so those carry no oracle tags (`otag:x` never matches them, `-otag:x`
+    always does) — the same gap that leaves them without `/prints` siblings, rulings or
+    combos. Filling the column from a face would change all of those, so it stays a known
+    limitation.
   - **A separate DTO (`OracleTagEntry`).** The rows share one shape and one core, but an
     oracle tag's `count` is distinct **cards** where an art tag's is artworks; one DTO would
     document one of them wrongly, so each kind maps the shared `TagRow` onto its own.
