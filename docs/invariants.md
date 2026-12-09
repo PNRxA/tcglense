@@ -2108,15 +2108,20 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `None`). The store records the version a copy was fetched for — bucket metadata
   `x-amz-meta-source-version` (signed; an unmarked legacy object is judged by
   `Last-Modified` against `version + LEGACY_MARGIN`, 2 days), disk the file's mtime (set on
-  the temp file before the rename; no margin) — and a copy is stale iff **strictly older**
+  the temp file before the rename and read back — a coarse-mtime filesystem that rounds it
+  below the version gets "now" instead; no margin) — and a copy is stale iff **strictly older**
   (`<`, never `!=`: instances sharing a bucket, or a DB restored from an older snapshot,
   must never re-fetch back and forth); the rule is `catalog/images/freshness.rs`. Refresh
   happens **only inside the cache-or-fetch core when a live view hits a stale copy** (same
   permit, `fetch_tracked`, overwrite in place) — never a sweep, scan or proactive pass:
-  that would be the forbidden bulk path. A failed refresh (transient, definitive or an
-  empty body) **serves the stale copy** and is negatively cached under its own key
-  (`freshness::refresh_key`, `<identity>?v=<version>`), never the asset's plain key — that
-  would turn a servable image into a 6 h 404. A `None` version never refreshes: TCGplayer
+  that would be the forbidden bulk path. **Every refresh attempt that reached the provider,
+  success included, is remembered under its own key** (`freshness::refresh_key`,
+  `<identity>?v=<version>`, recorded in `ImageCache::fetch_refresh`) for the negative-cache
+  window → at most one provider request per asset version per window per process; later
+  views serve whatever the store holds, so a failed refresh (transient, definitive or an
+  empty body) or a failed store write **serves the stale copy** until the window passes
+  rather than re-downloading per view. Never the asset's plain key — that would turn a
+  servable image into a 6 h 404; a newer version is a new key, refreshed at once. A `None` version never refreshes: TCGplayer
   product URLs, and set icons (`get_svg` passes `None`). The object key / disk path is
   unchanged; `fetch_bytes` still never touches the store; `CDN_MODE` without a bucket has
   nothing to refresh.

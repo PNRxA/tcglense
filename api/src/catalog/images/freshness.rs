@@ -9,7 +9,8 @@
 //! older** than the current version (`<`, never `!=`: versions are monotonic timestamps, so
 //! two instances sharing a bucket, or a DB restored from an older snapshot, never fight by
 //! re-fetching back and forth). A `None` current version (TCGplayer product URLs, set icons)
-//! never makes anything stale.
+//! never makes anything stale. Each refresh attempt is remembered under [`refresh_key`],
+//! bounding the provider to one request per asset version per negative-cache window.
 
 use std::time::Duration;
 
@@ -62,10 +63,12 @@ pub(super) fn file_is_stale(current: Option<u64>, mtime: Option<u64>) -> bool {
 }
 
 /// The negative-cache key for a refresh attempt: the asset's cache identity plus the
-/// version being fetched. Distinct from the identity itself so a failed refresh never turns
-/// a servable stale copy into a cached "unavailable" (the bucket checks the plain key
-/// before reading the store), while a definitive refusal of *this* version is still
-/// remembered and later views serve the stale copy without asking the provider.
+/// version being fetched. **Every** attempt that reached the provider — success, failure or
+/// an empty body — is remembered under it for the negative-cache window, so the provider is
+/// asked at most once per (asset, version) per window per process and later views serve
+/// whatever the store holds. Distinct from the identity itself so a refresh never turns a
+/// servable stale copy into a cached "unavailable" (the bucket checks the plain key before
+/// reading the store); a newer version is a new key, so it is refreshed straight away.
 pub(super) fn refresh_key(identity: &str, current: u64) -> String {
     format!("{identity}?v={current}")
 }

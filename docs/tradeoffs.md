@@ -2460,9 +2460,15 @@ interesting decisions are the ones *not* taken:
   version in place — bucket metadata (`x-amz-meta-source-version`), disk mtime — rather
   than in a versioned key, so the key layout is unchanged and no orphaned objects pile up.
   A copy strictly older (`<`, never `!=`, so two instances or an older DB snapshot never
-  ping-pong) is re-fetched on the next live view and overwritten; a failed refresh serves
-  the old image (better than none) and is negatively cached under its own key, so it never
-  turns into a 404. Objects written before versions were recorded carry no metadata: one
+  ping-pong) is re-fetched on the next live view and overwritten. Every refresh attempt —
+  success, failure or empty body — is remembered under its own negative-cache key for the
+  6 h window, so a stale copy costs at most one provider request per version per window
+  per process (a store that can't take the write, or a Scryfall rate-limit, must not turn
+  into a re-download per view — before refresh existed a stored copy never cost a provider
+  request); a failed refresh or failed write serves the old image (better than none) until
+  the window passes, and never turns into a 404. A coarse-mtime filesystem (FAT/exFAT,
+  some SMB) that rounds the stamped mtime below the version gets "now" instead, else every
+  view would re-refresh. Objects written before versions were recorded carry no metadata: one
   counts as fresh only if its `Last-Modified` is at least 2 days past the version, because
   an object fetched between an image update and our next sync went through the *old* URL,
   which Scryfall's CDN may still have answered with the old bytes — the margin costs one

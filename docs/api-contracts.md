@@ -1569,9 +1569,10 @@ records the version it was fetched for — the bucket as `x-amz-meta-source-vers
 metadata (an older object without it counts as fresh only when its `Last-Modified` is ≥ 2
 days past the version), disk as the file's mtime — and a copy **strictly older** than the
 current URL's version is re-fetched on that view, served, and overwritten in place (same
-key). If the refresh fails (5xx, a 4xx, an empty body) the stale copy is served instead,
-and a definitive refusal is remembered for 6h under the refresh's own key, so the image
-never turns into a 404. URLs without a numeric query (TCGplayer products) and set icons
+key). Every refresh attempt — success or failure — is remembered for 6h under the refresh's
+own key, so the provider is asked at most once per image version per 6h per process. If
+the refresh fails (5xx, a 4xx, an empty body) or its store write fails, the stale copy is
+served until that window passes; the image never turns into a 404. URLs without a numeric query (TCGplayer products) and set icons
 never refresh; there is no background sweep. The public image URL carries no version, so a
 browser or CDN that already cached the old bytes under the 30-day `immutable` header keeps
 them until it expires (and `CDN_MODE` without a bucket stores nothing to refresh).

@@ -28,6 +28,10 @@ const BUCKET: &str = "test-bucket";
 /// travels on the wire.
 const SECRET: &str = "fake-secret-for-tests-only";
 
+/// How long [`FakeS3::assert_puts_settled`] waits for a stray background PUT. A loopback PUT
+/// lands in about a millisecond; this only bounds the wait when none comes.
+const PUT_SETTLE: Duration = Duration::from_millis(150);
+
 /// The object metadata header the store records an image version in.
 pub(super) const VERSION_HEADER: &str = "x-amz-meta-source-version";
 
@@ -69,7 +73,7 @@ pub(super) struct FakeS3 {
     puts_done: AtomicU64,
     put_done: tokio::sync::Notify,
     fail_get: AtomicU16,
-    fail_put: AtomicU16,
+    pub(super) fail_put: AtomicU16,
     pub(super) seen: Mutex<Vec<Seen>>,
 }
 
@@ -106,6 +110,24 @@ impl FakeS3 {
         tokio::time::timeout(Duration::from_secs(5), wait)
             .await
             .expect("the background bucket PUT did not complete in time");
+    }
+
+    /// Assert that exactly `expected` PUTs were sent, after giving any stray background PUT
+    /// a real chance to land: uploads are spawned tasks, and on a current-thread test
+    /// runtime one has not run yet when the `get` that spawned it returns. Waits (bounded,
+    /// [`PUT_SETTLE`]) for a PUT beyond `expected` to be handled, then checks the count.
+    pub(super) async fn assert_puts_settled(&self, expected: u64) {
+        let stray = async {
+            loop {
+                let notified = self.put_done.notified();
+                if self.puts_done.load(Ordering::SeqCst) > expected {
+                    return;
+                }
+                notified.await;
+            }
+        };
+        let _ = tokio::time::timeout(PUT_SETTLE, stray).await;
+        assert_eq!(self.puts.load(Ordering::SeqCst), expected, "PUTs sent");
     }
 
     pub(super) fn object(&self, key: &str) -> Option<(Vec<u8>, String)> {
@@ -310,7 +332,7 @@ async fn miss_fetches_once_stores_and_a_redeploy_serves_from_the_bucket() {
     assert_eq!(served.bytes, b"CARD-ART");
     assert_eq!(served.content_type, "image/jpeg");
     assert_eq!(hits.load(Ordering::SeqCst), 1, "no second provider fetch");
-    assert_eq!(s3.puts.load(Ordering::SeqCst), 1, "a hit writes nothing");
+    s3.assert_puts_settled(1).await; // a hit writes nothing
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -409,11 +431,7 @@ async fn upstream_unavailable_is_negatively_cached_and_never_stored() {
         1,
         "a negative-cache hit short-circuits before the bucket too"
     );
-    assert_eq!(
-        s3.puts.load(Ordering::SeqCst),
-        0,
-        "nothing is written for a 4xx"
-    );
+    s3.assert_puts_settled(0).await; // nothing is written for a 4xx
 }
 
 #[tokio::test]
@@ -427,7 +445,7 @@ async fn transient_upstream_failure_writes_nothing() {
         .get("mtg", "normal", "k", &format!("http://{upstream}/k.jpg"))
         .await;
     assert!(matches!(out, Err(ImageError::Http(_))));
-    assert_eq!(s3.puts.load(Ordering::SeqCst), 0);
+    s3.assert_puts_settled(0).await;
 }
 
 #[tokio::test]
@@ -442,7 +460,7 @@ async fn empty_bodies_are_never_stored_or_served() {
         .await
         .expect("empty upstream");
     assert!(image.bytes.is_empty());
-    assert_eq!(s3.puts.load(Ordering::SeqCst), 0);
+    s3.assert_puts_settled(0).await;
 
     // An empty object already in the bucket is a miss: re-fetched and overwritten.
     let (upstream, hits) = spawn_counting_server(500, 0, b"REAL".to_vec()).await;
@@ -574,11 +592,7 @@ async fn an_upstream_redirect_is_unavailable_and_never_stored() {
         assert!(matches!(out, Err(ImageError::Unavailable(s)) if s == StatusCode::FOUND));
     }
     assert_eq!(hits.load(Ordering::SeqCst), 1, "negatively cached");
-    assert_eq!(
-        s3.puts.load(Ordering::SeqCst),
-        0,
-        "nothing uploaded for a 3xx"
-    );
+    s3.assert_puts_settled(0).await; // nothing uploaded for a 3xx
 }
 
 /// A "bucket" that accepts each connection and drops it straight away — a transport-level

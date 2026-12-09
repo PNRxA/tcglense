@@ -30,10 +30,15 @@
 //! `image_updated_at`, rewritten into the stored URL by every bulk sync — read by the one
 //! [`image_version`] seam. The bucket and disk stores record the version a copy was fetched
 //! for, and a copy strictly older than the current version is **refreshed lazily**, inside
-//! the cache-or-fetch core, on a live view only (never a sweep: still not a bulk path). A
-//! failed refresh serves the stale copy (an old image beats none) and is negatively cached
-//! under its own key ([`freshness::refresh_key`]), never the asset's. Unversioned URLs
-//! (TCGplayer products) and set icons never refresh. See [`freshness`].
+//! the cache-or-fetch core, on a live view only (never a sweep: still not a bulk path).
+//! **Every** refresh attempt that reached the provider — success or failure — is remembered
+//! under its own negative-cache key ([`freshness::refresh_key`], never the asset's) for the
+//! negative-cache window, so the provider is asked at most once per asset version per
+//! window per process, and later views serve whatever the store holds: the refreshed copy
+//! once it is written, the stale one otherwise (an old image beats none) — a failed refresh
+//! or a failed store write therefore serves the stale copy until the window passes rather
+//! than re-downloading per view. Unversioned URLs (TCGplayer products) and set icons never
+//! refresh. See [`freshness`].
 
 pub mod bucket;
 mod disk;
@@ -376,10 +381,12 @@ impl ImageCache {
             Some(current),
         );
         if let Err(err) = written.await {
-            tracing::debug!(
+            // Bounded to once per asset version per window by the refresh marker.
+            tracing::warn!(
                 identity,
                 error = %err,
-                "image refresh not written; serving it anyway"
+                "image refresh could not be written to disk; serving it anyway (the stale \
+                 file is served until the negative-cache window passes)"
             );
         }
         fresh
@@ -389,15 +396,25 @@ impl ImageCache {
     /// refresh's own negative-cache key (the **caller holds** the `fetch_limit` permit).
     /// `None` — serve the stale copy — on any failure, transient or definitive, and on an
     /// empty 2xx body, which must never overwrite a good copy.
+    ///
+    /// Whatever the outcome, the attempt is then remembered under `refresh_key` for the
+    /// negative-cache window (both stores check it before asking the provider), so one
+    /// (asset, version) costs at most one provider request per window per process — even
+    /// when the provider is failing transiently, answers empty, or the store write that
+    /// follows never lands. This runs after `fetch_tracked`, which clears the key on success.
+    /// The recorded status is only ever tested for presence on a refresh key (a refresh hit
+    /// serves the stored copy, never an error): the refusal's own status for a definitive
+    /// `4xx`, `503` for a transient failure, `204` for an empty body, `200` for a success.
+    /// Refresh markers share the negative map and its [`NEGATIVE_CACHE_CAP`] prune bound.
     async fn fetch_refresh(&self, refresh_key: &str, source_url: &str) -> Option<Vec<u8>> {
-        match self.fetch_tracked(refresh_key, source_url).await {
-            Ok(bytes) if !bytes.is_empty() => Some(bytes),
+        let (marker, fresh) = match self.fetch_tracked(refresh_key, source_url).await {
+            Ok(bytes) if !bytes.is_empty() => (StatusCode::OK, Some(bytes)),
             Ok(_) => {
                 tracing::debug!(
                     key = refresh_key,
                     "image refresh got an empty body; serving the stored copy"
                 );
-                None
+                (StatusCode::NO_CONTENT, None)
             }
             Err(err) => {
                 tracing::debug!(
@@ -405,9 +422,15 @@ impl ImageCache {
                     error = %err,
                     "image refresh failed; serving the stored copy"
                 );
-                None
+                let marker = match err {
+                    ImageError::Unavailable(status) => status,
+                    _ => StatusCode::SERVICE_UNAVAILABLE,
+                };
+                (marker, None)
             }
-        }
+        };
+        self.record_negative(refresh_key.to_string(), marker);
+        fresh
     }
 
     /// Bucket-store flow: negative cache → bucket GET → on a miss, download from the

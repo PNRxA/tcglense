@@ -4,8 +4,13 @@
 //! The recorded version of a file is its mtime ([`super::freshness`]): a file written for a
 //! `Some(version)` gets `version` (epoch seconds) as its mtime **before** the rename, so the
 //! rename publishes an already-marked file. If setting the mtime fails it is ignored — the
-//! file then carries "now", which is ≥ the version, so it reads as fresh. A file written for
-//! a `None` version keeps its write time. Each read/write is one blocking-pool hop (as
+//! file then carries "now", which is ≥ the version, so it reads as fresh. On a coarse-mtime
+//! filesystem (FAT/exFAT, some SMB: 2 s granularity, rounded down) the stamped version can
+//! read back as `version - 1` — stale again after every refresh — so the mtime is read back
+//! from the same handle and, if it came out below the version, the file is stamped "now"
+//! instead ([`needs_now_fallback`]). A file written for a `None` version keeps its write
+//! time. A refresh whose publish fails is not retried per view: the caller's refresh
+//! marker bounds it to once per asset version per negative-cache window. Each read/write is one blocking-pool hop (as
 //! `tokio::fs::read`/`write` already were), so no syscall runs on the async runtime.
 
 use std::fs::File;
@@ -69,7 +74,11 @@ pub(super) async fn publish(
     tokio::fs::create_dir_all(dir).await?;
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = dir.join(format!(".{stem}.{ext}.{seq}.tmp"));
-    write_marked(tmp.clone(), bytes.to_vec(), version).await?;
+    if let Err(err) = write_marked(tmp.clone(), bytes.to_vec(), version).await {
+        // A partly written temp file must not be left behind.
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(err);
+    }
     // Rename is atomic on one filesystem.
     if let Err(err) = tokio::fs::rename(&tmp, path).await {
         let _ = tokio::fs::remove_file(&tmp).await;
@@ -84,8 +93,8 @@ async fn write_marked(tmp: PathBuf, bytes: Vec<u8>, version: Option<u64>) -> io:
     tokio::task::spawn_blocking(move || {
         let mut file = File::create(&tmp)?;
         file.write_all(&bytes)?;
-        if let Some(at) = version.and_then(version_time) {
-            let _ = file.set_modified(at);
+        if let Some(version) = version {
+            mark(&file, version);
         }
         Ok(())
     })
@@ -93,7 +102,48 @@ async fn write_marked(tmp: PathBuf, bytes: Vec<u8>, version: Option<u64>) -> io:
     .map_err(io::Error::other)?
 }
 
+/// Stamp `file`'s mtime with `version`, falling back to "now" when the filesystem stored
+/// it lower than asked (see the module docs). Every failure is ignored: an unmarked file
+/// carries its write time, which reads as fresh.
+fn mark(file: &File, version: u64) {
+    let Some(at) = version_time(version) else {
+        return;
+    };
+    if file.set_modified(at).is_err() {
+        return;
+    }
+    if needs_now_fallback(version, mtime_secs(file)) {
+        let _ = file.set_modified(SystemTime::now());
+    }
+}
+
+/// Whether a stamped mtime that read back as `read_back` must be replaced by "now": iff it
+/// came out strictly below `version` (a coarse-mtime filesystem rounding down), which would
+/// make the file stale again on the next view. An unreadable mtime reads as fresh anyway.
+fn needs_now_fallback(version: u64, read_back: Option<u64>) -> bool {
+    read_back.is_some_and(|mtime| mtime < version)
+}
+
 /// An image version (epoch seconds) as a file time; `None` if it doesn't fit.
 fn version_time(version: u64) -> Option<SystemTime> {
     UNIX_EPOCH.checked_add(Duration::from_secs(version))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::needs_now_fallback;
+
+    #[test]
+    fn a_stamp_that_reads_back_lower_falls_back_to_now() {
+        assert!(
+            needs_now_fallback(1_700_000_001, Some(1_700_000_000)),
+            "2 s granularity rounded down"
+        );
+        assert!(!needs_now_fallback(1_700_000_000, Some(1_700_000_000)));
+        assert!(!needs_now_fallback(1_700_000_000, Some(1_700_000_002)));
+        assert!(
+            !needs_now_fallback(1_700_000_000, None),
+            "unreadable reads as fresh"
+        );
+    }
 }

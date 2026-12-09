@@ -134,7 +134,11 @@ pub use sets::{
 };
 pub use status::{__path_ingest_status, __path_list_games};
 
-/// Card art for a given id is immutable, so it is safe to cache aggressively.
+/// 30 days, `immutable` — a deliberate trade-off, not a claim that card art never changes.
+/// The origin store refreshes an image when Scryfall's image version moves, but the public
+/// image URL carries no version, so a browser or CDN already holding the old image keeps it
+/// for up to 30 days; closing that needs a version on the public URL (a wire change). See
+/// `docs/tradeoffs.md` §Images & assets.
 const IMAGE_CACHE_CONTROL: &str = "public, max-age=2592000, immutable";
 
 /// Map an image-cache error to the right HTTP response for the two image proxies
