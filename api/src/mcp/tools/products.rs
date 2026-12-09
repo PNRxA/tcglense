@@ -50,8 +50,9 @@ pub const DEFAULT_LIMIT: u8 = 10;
 pub const MAX_LIMIT: u8 = 25;
 /// Highest search `page` accepted.
 pub const MAX_SEARCH_PAGE: u32 = 1_000;
-/// Longest `get_product` card `query`, in characters (after trimming).
-pub const MAX_CARD_QUERY_CHARS: usize = 200;
+/// Longest `get_product` card `query`, in characters (after trimming) — the shared
+/// search-grammar cap ([`super::MAX_SEARCH_SYNTAX_CHARS`]).
+pub const MAX_CARD_QUERY_CHARS: usize = super::MAX_SEARCH_SYNTAX_CHARS;
 /// Cards per `get_product` page.
 pub const CARD_PAGE_SIZE: u64 = 100;
 /// Highest `page` accepted (a million cards — far past any product).

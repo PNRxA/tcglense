@@ -13,6 +13,9 @@
 //! ([`public_list_owner`]): an unknown handle and a list its owner has not made public are
 //! the list's one not-found — the same message `list_product_holdings` gives for that list —
 //! never an existence oracle.
+//!
+//! `compact: true` drops each row's `url` (the one link a held row carries) for one
+//! top-level `links` object of templates — the `search_cards` / `list_printings` mechanism.
 
 use rmcp::model::Tool;
 use rmcp::schemars::JsonSchema;
@@ -21,23 +24,23 @@ use serde::{Deserialize, Serialize};
 use crate::handlers::shared::{ListParams, require_game};
 use crate::handlers::{collection, wishlist};
 
-use super::super::dto::CardLine;
+use super::super::dto::{CardLine, CardLinkTemplates};
 use super::adjust::HoldingList;
 use super::public_handle::{MAX_HANDLE_CHARS, public_handle, public_list_owner};
 use super::{
-    ToolContext, ToolFailure, check_len, check_range, input_schema, read_only, resolve_game,
-    trimmed,
+    COMPACT_HINT, MAX_SEARCH_SYNTAX_CHARS, ToolContext, ToolFailure, check_len, check_range,
+    input_schema, read_only, resolve_game, trimmed,
 };
 
 pub const NAME: &str = "list_holdings";
 /// Cards per page when the call names no `limit`.
 pub const DEFAULT_LIMIT: u8 = 25;
-/// Most cards one page returns.
-pub const MAX_LIMIT: u8 = 50;
+/// Most cards one page returns (`search_cards`' page; REST's listing allows 200).
+pub const MAX_LIMIT: u8 = 100;
 /// Highest `page` accepted.
 pub const MAX_PAGE: u32 = 10_000;
-/// Longest `query`, in characters (after trimming).
-pub const MAX_QUERY_CHARS: usize = 200;
+/// Longest `query`, in characters (after trimming) — the shared search-grammar cap.
+pub const MAX_QUERY_CHARS: usize = MAX_SEARCH_SYNTAX_CHARS;
 /// Longest `set` code, in characters.
 pub const MAX_SET_CHARS: usize = 20;
 
@@ -160,7 +163,7 @@ pub struct ListHoldingsInput {
     #[serde(default)]
     #[schemars(with = "i32")]
     pub max_copies: Option<i32>,
-    /// Cards per page (1–50, default 25).
+    /// Cards per page (1–100, default 25).
     #[schemars(range(min = 1, max = MAX_LIMIT))]
     #[serde(default)]
     #[schemars(with = "u8")]
@@ -170,6 +173,11 @@ pub struct ListHoldingsInput {
     #[serde(default)]
     #[schemars(with = "u32")]
     pub page: Option<u32>,
+    /// `true` for long listings: each card leaves out its links and set name (`image_url`,
+    /// `url`, `set_name`) and the answer carries one `links` object of URL templates
+    /// instead (put a card's `id` in place of `{id}`). Default false.
+    #[serde(default)]
+    pub compact: bool,
     /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
     #[serde(default)]
     #[schemars(with = "String")]
@@ -188,6 +196,9 @@ pub struct ListHoldingsOutput {
     pub total: u64,
     /// Whether a later page has more.
     pub has_more: bool,
+    /// With `compact: true` only: the card link templates.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub links: Option<CardLinkTemplates>,
 }
 
 /// One held printing and its counts on the list.
@@ -195,8 +206,9 @@ pub struct ListHoldingsOutput {
 pub struct HeldCard {
     #[serde(flatten)]
     pub card: CardLine,
-    /// An absolute link to the card's page on the site.
-    pub url: String,
+    /// An absolute link to the card's page on the site (absent with `compact: true`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
     /// Regular copies held (wanted, on the wish list).
     pub quantity: i32,
     /// Foil copies held (wanted, on the wish list).
@@ -206,8 +218,9 @@ pub struct HeldCard {
 pub fn tool() -> Tool {
     Tool::new(
         NAME,
-        "List the cards on the user's collection (default) or wish list, one page at a time \
-         (`limit` 1–50, default 25; `page`), with each printing's regular and foil counts, \
+        format!(
+            "List the cards on the user's collection (default) or wish list, one page at a time \
+         (`limit` 1–100, default 25; `page`), with each printing's regular and foil counts, \
          its prices (one copy) and page link; `total` is the exact number of matching held \
          printings and `has_more` says whether to ask for the next page. Narrow with `query` \
          (search syntax, as in search_cards' filter: name words, t:, c:, kw:, r:, …), `set` \
@@ -219,7 +232,9 @@ pub fn tool() -> Tool {
          the same not-found). Sealed products are in list_product_holdings; totals and value \
          are in get_holdings_analysis. This lists held cards only: for the printings of a set \
          the collection lacks (and what they would cost), use get_holdings_analysis kind \
-         \"set_missing\".",
+         \"set_missing\". To list the printings of one card the user holds, query its exact \
+         name: '!\"Sol Ring\"'. {COMPACT_HINT}"
+        ),
         input_schema::<ListHoldingsInput>(),
     )
     .with_title("List holdings")
@@ -343,7 +358,7 @@ pub async fn run(
             .data
             .into_iter()
             .map(|entry| HeldCard {
-                url: ctx.links.card_page(&game, &entry.card.id),
+                url: (!input.compact).then(|| ctx.links.card_page(&game, &entry.card.id)),
                 card: CardLine::from(entry.card),
                 quantity: entry.quantity,
                 foil_quantity: entry.foil_quantity,
@@ -352,6 +367,7 @@ pub async fn run(
         page: page.page,
         total: page.total,
         has_more: page.has_more,
+        links: input.compact.then(|| ctx.links.card_templates(&game)),
     })
 }
 
@@ -373,13 +389,14 @@ mod tests {
             max_copies: None,
             limit: None,
             page: None,
+            compact: false,
             game: None,
         }
     }
 
     #[test]
     fn caps_refuse_the_whole_call() {
-        for (limit, page) in [(Some(0), None), (Some(51), None), (None, Some(0))] {
+        for (limit, page) in [(Some(0), None), (Some(101), None), (None, Some(0))] {
             let call = ListHoldingsInput {
                 limit,
                 page,
@@ -479,7 +496,8 @@ mod tests {
             "never what is held",
             "finish: \"foil\"",
             "same not-found",
-            "1–50",
+            "1–100",
+            "`compact: true`",
         ] {
             assert!(description.contains(phrase), "{phrase}");
         }

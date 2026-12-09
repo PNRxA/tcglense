@@ -72,7 +72,11 @@ the game being played, call list_life_games with status \"active\" — player id
 game (get_life_game reads one in full, get_deck_records a deck's results); a player's deck is \
 its deck_id from list_decks. get_card reads one printing in full (rules text, legality, prices) \
 and, with `include`, its rulings, price history, combos, sealed products, precons and art tags. \
-list_sets and get_set browse sets; a set's cards come from search_cards with set:<code>. \
+list_sets and get_set browse sets; a set's cards come from search_cards with the filter \
+set:<code> unique:prints (without unique:prints a card's variants in the set collapse into one \
+row) and its collector numbers from set:<code> unique:prints (cn:1 or cn:2 …). search_cards, \
+list_printings and list_holdings take compact: true for long listings — one links object of URL \
+templates instead of per-card links; build a card's image link from links.card_image. \
 get_catalog_info lists the deck formats, sealed product types and precon types (the exact \
 strings a deck's format and the search tools' `type` take) and how fresh the card, price and \
 sealed data is. Prices are in USD (`usd`, `usd_foil`, `usd_etched` and `*_usd` fields) — except \

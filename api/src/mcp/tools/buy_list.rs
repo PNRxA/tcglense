@@ -75,7 +75,7 @@ pub struct GetBuyListInput {
     pub deck_id: Option<i64>,
     /// Wish list only: a search filter in the search_cards `filter` syntax (e.g. "r:mythic
     /// t:dragon") — only the wanted cards it matches.
-    #[schemars(length(max = 200))]
+    #[schemars(length(max = MAX_FILTER_CHARS))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub filter: Option<String>,

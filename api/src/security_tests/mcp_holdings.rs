@@ -263,16 +263,16 @@ async fn list_holdings_refuses_bad_arguments_whole() {
     let app = mcp_app().await;
     let (_, key) = user_with_key(&app, "mcp-hold-caps@example.com", "read").await;
     for (arguments, phrase) in [
-        (json!({ "limit": 0 }), "limit must be between 1 and 50"),
-        (json!({ "limit": 51 }), "limit must be between 1 and 50"),
+        (json!({ "limit": 0 }), "limit must be between 1 and 100"),
+        (json!({ "limit": 101 }), "limit must be between 1 and 100"),
         (json!({ "page": 0 }), "page must be between 1 and 10000"),
         (
             json!({ "page": 10_001 }),
             "page must be between 1 and 10000",
         ),
         (
-            json!({ "query": "q".repeat(201) }),
-            "query must be at most 200",
+            json!({ "query": "q".repeat(1001) }),
+            "query must be at most 1000",
         ),
         (json!({ "set": "s".repeat(21) }), "set must be at most 20"),
         (

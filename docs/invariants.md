@@ -371,7 +371,13 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   a static `note` on an empty first page (an unknown art tag or set code matches nothing);
   filter mode with at most one query pages through `filter_cards`' `offset` (the same builder from
   row `(page − 1) × limit`, every order ending on the row id) — a batch of several queries, or
-  no filter, is a lookup and never pages;
+  no filter, is a lookup and never pages — and since the default folds a card's printings,
+  every place that teaches listing a set or looking up set + number (the `search_cards` /
+  `get_set` / `list_sets` descriptions, `get_set`'s `note`, `INSTRUCTIONS`) says
+  `set:<code> unique:prints` (`order:number` for collector order); `compact: true` on
+  `search_cards` / `list_printings` / `list_holdings` drops the per-card links (and
+  `set_name`) for one `links` template object built by `Links::card_templates` — the real
+  links' own functions — and leaves the default wire shape untouched;
   `list_printings` = the `/prints` order without its 200-row cap, paged
   (`handlers::catalog::other_printings_page` over `all_prints_query`, the query
   `prints_query` caps — the REST `/prints` answer is unchanged),
@@ -775,9 +781,14 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   deserialise (`-32602` — including an enum argument with an unknown value, such as
   `get_product`'s `section`, `search_precons`' `sort`, `get_deck_analysis`' `kind` or a
   holdings tool's `list`, and a non-integer `deck_id` / `folder_id`). No `unwrap`/`expect`/`panic!` on these paths.
-- **Caps.** `search_cards` 1–20 queries of 1–200 characters and/or a `filter` of ≤ 200
-  characters (at least one of the two), `limit` 1–50 for one query or a filter alone, 1–10
-  each with several queries, `page` 1–1000 (above 1 only with a filter and at most one query);
+- **Caps.** `search_cards` 1–20 queries of 1–200 characters and/or a `filter` of ≤ 1000
+  characters (at least one of the two), `limit` 1–100 for one query or a filter alone (default
+  25 for a listing — a filter with at most one query — else 5), 1–10 each with several
+  queries, `page` 1–1000 (above 1 only with a filter and at most one query); every input in
+  the card-search grammar (`search_cards`' `filter`, `list_holdings`' `query`,
+  `export_holdings`' / `get_buy_list`'s `filter`, `get_product`'s card `query`) shares the one
+  `tools::MAX_SEARCH_SYNTAX_CHARS` (1000 — under the compiler's own 4096-byte / 256-token /
+  depth-64 bounds, which still apply), while plain name/substring inputs stay at 200;
   `list_printings` 60 printings a page (the requested one first), `page` 1–1000, `total` exact; `search_art_tags` 1–20 queries of 1–100 characters, `limit` 1–25
   (descriptions cut to 200 characters); `search_keywords` 1–20 queries of 1–100 characters,
   `limit` 1–25 (default 3); `list_releases` the core's window (≤ 366 days), at most 100 sets
@@ -788,15 +799,17 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `add_cards`/`remove_cards` 1–50 items, quantity 1–100 per item; `change_card_printings`
   1–50 items, both ids ≤ 200, quantity 1–100 when given (omitted = every copy of the finish); `search_precons` /
   `search_products` `limit` 1–25, `page` 1–1000 (queries ≤ 200 characters); `get_precon` and `get_deck` at
-  most 500 card rows (`tools::MAX_LIST_CARDS`, `truncated`); `list_decks` at most 100 decks
-  (`tools::decks::MAX_DECKS_LISTED`, `truncated` — narrowed by its `query`, ≤ 200
-  characters, every word in the deck's name, applied before the cap); `add_deck_cards` /
+  most 500 card rows (`tools::MAX_LIST_CARDS`, `truncated`); `list_decks` `limit` 1–100
+  (default 100, `tools::decks::MAX_DECKS_LISTED`), `page` 1–1000, exact `total` + `has_more`
+  (narrowed by its `query`, ≤ 200 characters, every word in the deck's name, and `folder_id`,
+  the user's own decks only — refused with `handle` — both applied before the page cut); `add_deck_cards` /
   `remove_deck_cards` / `move_deck_cards` 1–100 items (`tools::deck_cards::MAX_DECK_ITEMS`;
   `create_deck`'s `cards` 0–100), quantity 1–100 (`MAX_ITEM_QUANTITY`), `card_id` ≤ 200
   (`MAX_CARD_ID_CHARS`); `get_product` one card page of 100 (`tools::products::CARD_PAGE_SIZE`), `page` 1–10000
-  (`MAX_CARD_PAGE`), card `query` ≤ 200, `dir` only with a `sort`; precon slugs and product ids ≤ 200, set codes ≤ 20, types ≤ 100;
+  (`MAX_CARD_PAGE`), card `query` ≤ 1000, `dir` only with a `sort`; precon slugs and product ids ≤ 200, set codes ≤ 20, types ≤ 100;
   deck names 1–200, formats ≤ 50, descriptions ≤ 4000 (returned whole — `update_deck`
-  replaces one whole — except cut to 200 characters in `list_decks`), section names ≤ 100 characters — in the precon, product and deck tools
+  replaces one whole — except cut to 200 characters in the deck listings `list_decks`,
+  `get_public_profile` and `find_decks_with_card`, through the one `DeckSummary::listed`), section names ≤ 100 characters — in the precon, product and deck tools
   every length counts characters after trimming, a blank optional string counts as absent
   (except in `update_deck`: an empty `format` / `description` clears the field, a blank
   `name` is refused), and every cap is re-checked in the tool (the schema's bounds are documentation, not
@@ -822,7 +835,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   120 price points (newest kept — also `get_product_analysis`); `list_sets` `limit` 1–100
   (default 25), `page` 1–1000; `get_set` 10 drops a page, 30 cards per drop;
   `get_product_analysis` `copies` 1–36 (the core's 36 packs / 1200 cards), 10 top cards, 50
-  containers; `list_holdings` `limit` 1–50 (default 25), `page` 1–10000;
+  containers; `list_holdings` `limit` 1–100 (default 25), `page` 1–10000, `query` ≤ 1000;
   `get_holdings_analysis` `sets` / `product_sets` 50 a page, `set_drops` / `set_subtypes` 10
   groups a page with 30 printings a group (`held_cards` exact; `page` 1–1000), `bulk_max_cents`
   0–1000000 (REST's `MAX_BULK_THRESHOLD_CENTS`, refused rather than clamped), 60 history points

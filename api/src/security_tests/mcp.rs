@@ -602,9 +602,10 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
     // `[]` is valid with a filter, so the schema sets no minimum.
     assert!(search["queries"].get("minItems").is_none(), "{search:?}");
     assert_eq!(search["queries"]["items"]["maxLength"], 200);
-    assert_eq!(search["limit"]["maximum"], 50);
+    assert_eq!(search["limit"]["maximum"], 100);
     assert_eq!(search["page"]["maximum"], 1000);
-    assert_eq!(search["filter"]["maxLength"], 200);
+    assert_eq!(search["filter"]["maxLength"], 1000);
+    assert_eq!(search["compact"]["type"], "boolean");
     // Either `queries` or `filter` may be given, so neither is required by the schema.
     assert!(
         tools[0]["inputSchema"]["required"]
@@ -1677,10 +1678,10 @@ async fn input_caps_are_enforced_and_nothing_is_written() {
         &app,
         &key,
         "search_cards",
-        json!({ "filter": "f".repeat(201) }),
+        json!({ "filter": "f".repeat(1001) }),
     )
     .await;
-    assert!(tool_error(&result).contains("filter must be at most 200"));
+    assert!(tool_error(&result).contains("filter must be at most 1000"));
 
     let queries: Vec<String> = (0..21).map(|i| format!("q{i}")).collect();
     let result = call(&app, &key, "search_keywords", json!({ "queries": queries })).await;

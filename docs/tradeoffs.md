@@ -322,13 +322,36 @@ it deliberately leaves out is listed at the end of this section.
     is what "which card is this?" wants; `unique:prints` (every matching printing — "every
     Sol Ring with that art"), `unique:art` and `order:` / `direction:` override exactly as on
     the listing, because this is the general search. `has_more` is one row of over-fetch, no
-    `COUNT(*)`.
-  - **Only a filtered listing pages.** `page` (with `limit` up to 50) walks a filter with at
+    `COUNT(*)`. The cost: `filter: "set:dsk"` answers distinct card **names** — a set's
+    showcase / borderless / extended variants and duplicate printings fold away, the walk
+    never matches `get_set`'s `card_count`, and `set:x (cn:1 or cn:300)` drops one of two
+    numbers that are the same card. Rather than a set-specific default (a second vocabulary),
+    every place that teaches the set walk or a set + number lookup says `set:<code>
+    unique:prints` (`order:number` for collector order).
+  - **Only a filtered listing pages.** `page` (with `limit` up to 100, default 25 — a
+    listing that omitted `limit` used to walk a set 5 cards a call) walks a filter with at
     most one query by offset — "every card in `set:blb`" is a loop until `has_more` is false,
     with no total (a `COUNT(*)` per page would double every read). A batch of several queries
     is a lookup, capped at 10 each and refused past page 1, and so is the no-filter mode,
     whose order is a relevance rank plus a printing swap — a page 2 of it would answer
-    nothing an assistant asks.
+    nothing an assistant asks. A lookup keeps its default of 5: it is a batch of names whose
+    first hit is usually the answer.
+  - **The grammar inputs take 1000 characters, not 200.** One `set:x unique:prints (cn:1 or
+    … )` call fits ~90 collector numbers instead of ~15; the compiler's own 4096-byte,
+    256-token and depth-64 bounds (REST `q`'s only limits) still guard the SQL, and 1000
+    four-byte characters stay under 4096 bytes. One const (`tools::MAX_SEARCH_SYNTAX_CHARS`)
+    covers every tool input in that grammar; plain name/substring inputs, which compile to
+    `LIKE` terms per word, stay at 200.
+  - **`compact` is opt-in, and a boolean rather than a `fields` list.** A full row's
+    `image_url`, `url` and `set_name` are derivable from `id` and `set_code`, and on a long
+    listing they are roughly two thirds of the payload. But the server's rule is that the
+    user sees the image link before any collection change, so the default keeps the links on
+    every row (and the wire shape byte-for-byte); `compact: true` moves them into one `links`
+    object of URL templates (built by the real links' own functions, so they cannot drift),
+    and the descriptions say to build the image link from it before a change. A `fields`
+    list would be a projection vocabulary to validate, document and keep in step with every
+    row shape for a saving the one boolean already captures — and an assistant could drop
+    `id` with it.
   - **An unknown art tag or set code is an empty result, not an error** (Scryfall's
     behaviour, and the compiler's). That is the accepted cost of reusing the grammar; it is
     mitigated by a static `note` on every empty filter result pointing at `search_art_tags`.
@@ -407,14 +430,17 @@ it deliberately leaves out is listed at the end of this section.
   `commander`: the browse tile's face card is the first card upstream lists when the deck has
   no command zone (a Jumpstart theme), and only `get_precon`'s `board: "commander"` rows say
   what the command zone holds.
-- **Deck descriptions are whole except in the list; the list is narrowed by name.**
+- **Deck descriptions are whole except in the listings; the list pages in memory.**
   `update_deck` replaces a description whole, so every tool an assistant would edit from
   (`get_deck`, and the create/update echoes) returns the stored text whole (≤ 4000
-  characters) — a cut read followed by a whole write would silently drop the rest. Only
-  `list_decks` cuts it to 200 characters, since it is up to 100 decks of summary. The list
-  stays capped at 100 with no offset; a `query` (the precon/product every-word name rule,
-  applied in `user_decks`' query before any header is built) is how an assistant reaches an
-  older deck, which is how a user names one anyway. `update_deck` is annotated destructive
+  characters) — a cut read followed by a whole write would silently drop the rest. Only the
+  listings — `list_decks`, `get_public_profile` and `find_decks_with_card`, each up to 100
+  decks of summary — cut it to 200 characters, through one `DeckSummary::listed`. `list_decks`
+  pages (`limit` ≤ 100, `page`, exact `total`) and narrows to a folder **in memory** over
+  `user_decks`' whole answer rather than a new paged query: a user holds at most 1000 decks a
+  game, the core already builds every header, and one more SQL shape would be one more
+  place for the REST list and the tool to drift. A `query` (the precon/product every-word
+  name rule, applied in `user_decks`' query before any header is built) still narrows first. `update_deck` is annotated destructive
   because it can overwrite or clear those fields.
 - **`get_deck` folds legality in; the analysis reads are one tool with a `kind`.** The
   question an assistant gets after an edit is "is it legal now?", so `get_deck` carries the
@@ -472,7 +498,8 @@ it deliberately leaves out is listed at the end of this section.
   `CardSummary`'s two absolute URLs (image + page) per row roughly double the tokens for links
   the assistant rarely shows. `CardLine` keeps what a decklist reads (name, set, number, type,
   cost, prices) and the descriptions point at `search_cards` / `list_printings` for a card's
-  links when the user wants to check a printing.
+  links when the user wants to check a printing. (`list_holdings` keeps a page `url` per
+  row, which its `compact: true` trades for the `links` templates.)
 - **`get_card` mirrors only four stores.** An assistant has no SPA to build "Where to buy",
   so `get_card` rebuilds the card page's links (`card_detail/stores.rs`, a mirror of
   `buyLinks.ts`) — but only TCGplayer and Cardmarket (the two that deep-link the exact

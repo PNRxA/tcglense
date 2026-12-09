@@ -69,6 +69,23 @@ use super::dto::Links;
 /// The game a tool works on when the call names none.
 pub const DEFAULT_GAME: &str = "mtg";
 
+/// Longest input in the card-search grammar, in characters (after trimming): `search_cards`'
+/// `filter`, `list_holdings`' `query`, `export_holdings`' / `get_buy_list`'s `filter` and
+/// `get_product`'s card `query` — every tool input the listing's compiler parses. Room for
+/// `set:<code> unique:prints (cn:1 or cn:2 or …)` with ~90 collector numbers; the parser's
+/// own bounds (4096 bytes — which 1000 four-byte characters stay under — 256 tokens, depth 64,
+/// the REST `q`'s only limits) still apply. Plain name/substring inputs stay at 200.
+pub const MAX_SEARCH_SYNTAX_CHARS: usize = 1000;
+
+/// The sentence `search_cards`', `list_printings`' and `list_holdings`' descriptions carry
+/// about their one `compact` input (opt-in: the confirm-before-a-change rule needs the image
+/// link, which a compact row leaves to the `links` template).
+pub const COMPACT_HINT: &str = "Use `compact: true` for long listings: each card leaves out \
+     its links and set name, and the answer carries one `links` object of URL templates \
+     (`card_page`, `card_image`; put a card's `id` in place of `{id}`) instead. Before changing \
+     the collection, still show the user each card's image link — built from \
+     `links.card_image` or read from a non-compact lookup.";
+
 /// Most card rows a decklist read (`get_precon`, `get_deck`) returns; more sets `truncated`.
 pub const MAX_LIST_CARDS: usize = 500;
 

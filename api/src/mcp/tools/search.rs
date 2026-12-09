@@ -11,18 +11,28 @@
 //! malformed filter refuses the whole call) — each query (or, with none, the filter alone)
 //! runs through the listing's own builder ([`filter_cards`]): every query word must be in
 //! the name (never a set code or collector number — that is `set:` / `cn:`), one printing per
-//! card by default, most popular first, the filter's `unique:` / `order:` / `direction:`
-//! overriding those defaults as on the listing. There is **no** newest-printing swap here: it
+//! card by default (`unique:cards`, grouped by oracle id: a set's showcase / borderless /
+//! extended variants and duplicate printings collapse onto one row per card name), most
+//! popular first, the filter's `unique:` / `order:` / `direction:` overriding those defaults
+//! as on the listing — so a whole set, or a set's collector numbers, is
+//! `set:<code> unique:prints` (with `order:number` for collector order), which the
+//! descriptions say. There is **no** newest-printing swap here: it
 //! would replace the printing the filter matched (the tagged artwork, the named set) with
 //! one that may not match. An empty result carries a short `note`, since an unknown art tag
 //! or set code matches nothing.
 //!
 //! **Paging** is a filter-mode feature: with a filter and at most one query, `page` walks
 //! the listing's own order (`offset = (page - 1) × limit`, every order ending on the row
-//! id), and `limit` goes up to [`MAX_PAGE_LIMIT`], so "every card in set BLB" is a loop
-//! over pages until `has_more` is false. A batch of several queries is a lookup, not a
+//! id), and `limit` goes up to [`MAX_PAGE_LIMIT`] (default [`DEFAULT_LISTING_LIMIT`]), so
+//! "every card in set BLB" (`set:blb unique:prints`) is a loop over pages until `has_more`
+//! is false. A batch of several queries is a lookup, not a
 //! listing: its `limit` stays at [`MAX_LIMIT`] per query and `page > 1` is refused, as it is
 //! without a filter (the by-name mode is a resolver, whose order is a relevance rank).
+//!
+//! **`compact: true`** (either mode) answers [`CardRow::Compact`] rows — no `image_url`,
+//! `url` or `set_name` — and one top-level `links` object of templates
+//! ([`Links::card_templates`](super::super::dto::Links::card_templates)); absent or false, the
+//! answer is the full shape, unchanged.
 //!
 //! **Which printing represents a name** follows the importers, not the search box: the card
 //! leg's own representative is the fold's pick (lowest id — usually the oldest printing),
@@ -59,10 +69,10 @@ use crate::handlers::catalog::{CardFilter, filter_cards, search_cards};
 use crate::handlers::shared::{CardResponse, set_name_map};
 use crate::scryfall::FOIL_STAR;
 
-use super::super::dto::CardSummary;
+use super::super::dto::{CardLinkTemplates, CardRow};
 use super::{
-    ToolContext, ToolFailure, app_error_message, check_range, input_schema, read_only,
-    resolve_game, trimmed_queries,
+    COMPACT_HINT, MAX_SEARCH_SYNTAX_CHARS, ToolContext, ToolFailure, app_error_message,
+    check_range, input_schema, read_only, resolve_game, trimmed_queries,
 };
 
 pub const NAME: &str = "search_cards";
@@ -70,19 +80,21 @@ pub const NAME: &str = "search_cards";
 pub const MAX_QUERIES: usize = 20;
 /// Longest query, in characters (after trimming).
 pub const MAX_QUERY_CHARS: usize = 200;
-/// Longest `filter`, in characters (after trimming).
-pub const MAX_FILTER_CHARS: usize = 200;
+/// Longest `filter`, in characters (after trimming) — the shared search-grammar cap.
+pub const MAX_FILTER_CHARS: usize = MAX_SEARCH_SYNTAX_CHARS;
 /// The `note` on a filter-mode result with no cards: an unknown art tag or set code matches
 /// nothing (as on Scryfall), so an empty answer may mean a misspelt one rather than no card.
 pub const NO_MATCH_NOTE: &str = "No cards matched. An unknown art tag or set code matches \
      nothing — check art tags with search_art_tags.";
-/// Matches per query when the call names no `limit`.
+/// Matches per query when a lookup (no filter, or several queries) names no `limit`.
 pub const DEFAULT_LIMIT: u8 = 5;
+/// Matches per page when a listing (a filter with at most one query) names no `limit`.
+pub const DEFAULT_LISTING_LIMIT: u8 = 25;
 /// Most matches per query in a batch of several queries.
 pub const MAX_LIMIT: u8 = 10;
 /// Most matches one page returns for a single query or a filter alone (a listing).
-pub const MAX_PAGE_LIMIT: u8 = 50;
-/// Highest `page` accepted (50 000 cards at the largest `limit`).
+pub const MAX_PAGE_LIMIT: u8 = 100;
+/// Highest `page` accepted (100 000 cards at the largest `limit`).
 pub const MAX_PAGE: u32 = 1_000;
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -98,13 +110,17 @@ pub struct SearchCardsInput {
     /// Optional search syntax every result must match, e.g. `art:squirrel art:sword`,
     /// `set:tla`, `t:fish`, `c:blue`, `r:mythic`, `year>=2020`, `a:"rebecca guay"`,
     /// `o:flying`, `kw:flying`. Art-tag slugs come from search_art_tags; `set:` takes a set
-    /// code; `kw:` takes a keyword name (search_keywords explains one).
-    #[schemars(length(max = 200))]
+    /// code; `kw:` takes a keyword name (search_keywords explains one). One row per card
+    /// name unless `unique:prints`: a whole set is `set:<code> unique:prints` (add
+    /// `order:number` for collector order), set + numbers `set:<code> unique:prints (cn:1 or
+    /// cn:2)`.
+    #[schemars(length(max = MAX_SEARCH_SYNTAX_CHARS))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub filter: Option<String>,
-    /// Most matches to return per query (default 5): up to 50 for one query or a filter
-    /// alone, up to 10 each when several queries are given.
+    /// Most matches to return per query: up to 100 for one query or a filter alone, up to 10
+    /// each when several queries are given. Default 25 for a filter with at most one query
+    /// (a listing), else 5.
     #[schemars(range(min = 1, max = MAX_PAGE_LIMIT))]
     #[serde(default)]
     #[schemars(with = "u8")]
@@ -115,6 +131,11 @@ pub struct SearchCardsInput {
     #[serde(default)]
     #[schemars(with = "u32")]
     pub page: Option<u32>,
+    /// `true` for long listings: each card leaves out its links and set name (`image_url`,
+    /// `url`, `set_name`) and the answer carries one `links` object of URL templates
+    /// instead (put a card's `id` in place of `{id}`). Default false.
+    #[serde(default)]
+    pub compact: bool,
     /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
     #[serde(default)]
     #[schemars(with = "String")]
@@ -126,13 +147,16 @@ pub struct SearchCardsOutput {
     pub results: Vec<QueryResult>,
     /// The page answered (always 1 without a filter).
     pub page: u32,
+    /// With `compact: true` only: the card link templates.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub links: Option<CardLinkTemplates>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct QueryResult {
     /// The query as given (trimmed); `""` for a filter-only search.
     pub query: String,
-    pub cards: Vec<CardSummary>,
+    pub cards: Vec<CardRow>,
     /// Whether more matched than this page returned (with a filter: ask for the next
     /// `page`).
     pub has_more: bool,
@@ -147,7 +171,8 @@ pub struct QueryResult {
 pub fn tool() -> Tool {
     Tool::new(
         NAME,
-        "Find cards in the TCGLense catalog. By name: pass every card the user mentioned in \
+        format!(
+            "Find cards in the TCGLense catalog. By name: pass every card the user mentioned in \
          one call (up to 20 queries); each query returns up to `limit` distinct cards, each \
          as one printing: the newest printing of that name unless the query named a set — \
          put a set code (and optionally a collector number) in the query to get that set's \
@@ -158,12 +183,18 @@ pub fn tool() -> Tool {
          once, as a printing that matches the filter, most popular first; add `unique:prints` \
          to list every matching printing (e.g. every Sol Ring printing with that art) or \
          `unique:art` for one per artwork; `order:`/`direction:` work too (e.g. `order:usd` \
-         for the priciest first). To list a whole result set (\"every card in set:blb\", \
-         \"all r:mythic in set:dsk\"), give the filter with at most one query, `limit` up \
-         to 50, and page with `page` until `has_more` is false; several queries return at \
-         most 10 each and cannot page. An unknown art tag or set code matches nothing. Use \
-         the returned `id` as `card_id` in the other tools. To see every printing of a card, \
-         call list_printings.",
+         for the priciest first, `order:number` for collector-number order). Without \
+         `unique:prints` a set's showcase, borderless and other variants of a card collapse \
+         into one row, so to list every card in a set use `set:<code> unique:prints` (the walk \
+         then matches get_set's `card_count`), and to look up a set's collector numbers use \
+         `set:<code> unique:prints (cn:1 or cn:12 or …)`. To list a whole result set, give the \
+         filter with at most one query (`limit` default 25, up to 100) and page with `page` \
+         until `has_more` is false; several queries return at most 10 each (default 5) and \
+         cannot page. An unknown art tag or set code matches nothing. Use the returned `id` \
+         as `card_id` in the other tools. To see every printing of a card, call \
+         list_printings. {COMPACT_HINT} A compact card without an image is marked \
+         `no_image: true`."
+        ),
         input_schema::<SearchCardsInput>(),
     )
     .with_title("Search cards")
@@ -204,7 +235,13 @@ fn validate(input: &SearchCardsInput) -> Result<SearchRequest, ToolFailure> {
         )));
     }
     let queries = trimmed_queries(&input.queries, MAX_QUERY_CHARS)?;
-    let limit = input.limit.unwrap_or(DEFAULT_LIMIT);
+    // A listing (a filter with at most one query) pages, so it defaults to a bigger page.
+    let listing = filter.is_some() && queries.len() <= 1;
+    let limit = input.limit.unwrap_or(if listing {
+        DEFAULT_LISTING_LIMIT
+    } else {
+        DEFAULT_LIMIT
+    });
     let limit = if queries.len() > 1 {
         check_range("limit", limit, MAX_LIMIT).map_err(|_| {
             ToolFailure::new(format!(
@@ -243,14 +280,28 @@ pub async fn run(
     let game = resolve_game(input.game.as_deref())?;
     let request = validate(&input)?;
     let page = request.page;
+    let compact = input.compact;
     let results = match request.filter.as_deref() {
         Some(filter) => {
             let offset = u64::from(page - 1) * request.limit as u64;
-            run_filtered(ctx, &game, filter, request.queries, offset, request.limit).await?
+            run_filtered(
+                ctx,
+                &game,
+                filter,
+                request.queries,
+                offset,
+                request.limit,
+                compact,
+            )
+            .await?
         }
-        None => run_by_name(ctx, &game, request.queries, request.limit).await?,
+        None => run_by_name(ctx, &game, request.queries, request.limit, compact).await?,
     };
-    Ok(SearchCardsOutput { results, page })
+    Ok(SearchCardsOutput {
+        results,
+        page,
+        links: compact.then(|| ctx.links.card_templates(&game)),
+    })
 }
 
 /// Filter mode (see the module docs): the filter compiled once, before any query, then one
@@ -263,6 +314,7 @@ async fn run_filtered(
     queries: Vec<String>,
     offset: u64,
     limit: usize,
+    compact: bool,
 ) -> Result<Vec<QueryResult>, ToolFailure> {
     let filter = CardFilter::parse(game, filter, ctx.state.dialect())?;
     let queries = if queries.is_empty() {
@@ -282,7 +334,7 @@ async fn run_filtered(
                 cards: group
                     .data
                     .into_iter()
-                    .map(|card| ctx.links.summary(game, card))
+                    .map(|card| ctx.links.row(game, card, compact))
                     .collect(),
                 query,
                 error: None,
@@ -307,6 +359,7 @@ async fn run_by_name(
     game: &str,
     queries: Vec<String>,
     limit: usize,
+    compact: bool,
 ) -> Result<Vec<QueryResult>, ToolFailure> {
     let game = game.to_string();
     // The set map resolves the card leg's set words; load it once for every query.
@@ -363,7 +416,7 @@ async fn run_by_name(
                                     _ => card,
                                 },
                             };
-                            ctx.links.summary(&game, card)
+                            ctx.links.row(&game, card, compact)
                         })
                         .collect(),
                     query,
@@ -616,6 +669,7 @@ mod tests {
             filter: filter.map(str::to_string),
             limit: None,
             page: None,
+            compact: false,
             game: None,
         }
     }
@@ -629,21 +683,21 @@ mod tests {
     }
 
     #[test]
-    fn one_query_or_a_filter_alone_pages_up_to_fifty_a_page() {
-        // A listing: a filter alone or with one query takes a limit up to 50 and any page.
-        let request = validate(&paged(&[], Some("set:blb"), 50, 3)).expect("valid");
-        assert_eq!((request.limit, request.page), (50, 3));
-        assert!(validate(&paged(&["dragon"], Some("set:blb"), 50, 2)).is_ok());
+    fn one_query_or_a_filter_alone_pages_up_to_a_hundred_a_page() {
+        // A listing: a filter alone or with one query takes a limit up to 100 and any page.
+        let request = validate(&paged(&[], Some("set:blb"), 100, 3)).expect("valid");
+        assert_eq!((request.limit, request.page), (100, 3));
+        assert!(validate(&paged(&["dragon"], Some("set:blb"), 100, 2)).is_ok());
         assert_eq!(
             validate(&input(&[], Some("set:blb"))).expect("valid").page,
             1
         );
-        // One name lookup without a filter may also ask for 50, on page 1 only.
-        assert!(validate(&paged(&["dragon"], None, 50, 1)).is_ok());
-        let failure = validate(&paged(&["dragon"], None, 50, 2)).expect_err("no filter");
+        // One name lookup without a filter may also ask for 100, on page 1 only.
+        assert!(validate(&paged(&["dragon"], None, 100, 1)).is_ok());
+        let failure = validate(&paged(&["dragon"], None, 100, 2)).expect_err("no filter");
         assert!(failure.0.contains("page needs a filter"), "{}", failure.0);
         // Bounds.
-        assert!(validate(&paged(&[], Some("set:blb"), 51, 1)).is_err());
+        assert!(validate(&paged(&[], Some("set:blb"), 101, 1)).is_err());
         assert!(validate(&paged(&[], Some("set:blb"), 0, 1)).is_err());
         assert!(validate(&paged(&[], Some("set:blb"), 10, 0)).is_err());
         assert!(validate(&paged(&[], Some("set:blb"), 10, MAX_PAGE + 1)).is_err());
@@ -668,14 +722,15 @@ mod tests {
         let request = validate(&input(&[], Some("  art:squirrel  "))).expect("valid");
         assert_eq!(request.queries, Vec::<String>::new());
         assert_eq!(request.filter.as_deref(), Some("art:squirrel"));
-        assert_eq!(request.limit, DEFAULT_LIMIT as usize);
+        assert_eq!(request.limit, DEFAULT_LISTING_LIMIT as usize);
         let request = validate(&input(&[" sol ring "], None)).expect("valid");
+        assert_eq!(request.limit, DEFAULT_LIMIT as usize);
         assert_eq!(request.queries, ["sol ring"]);
         assert_eq!(request.filter, None);
         assert!(validate(&input(&["sol ring"], Some("set:cmr"))).is_ok());
         // Caps.
-        assert!(validate(&input(&[], Some(&"f".repeat(201)))).is_err());
-        assert!(validate(&input(&[], Some(&"f".repeat(200)))).is_ok());
+        assert!(validate(&input(&[], Some(&"f".repeat(MAX_FILTER_CHARS + 1)))).is_err());
+        assert!(validate(&input(&[], Some(&"f".repeat(MAX_FILTER_CHARS)))).is_ok());
         let many: Vec<String> = (0..21).map(|i| i.to_string()).collect();
         let many: Vec<&str> = many.iter().map(String::as_str).collect();
         assert!(validate(&input(&many, Some("t:fish"))).is_err());
@@ -683,6 +738,82 @@ mod tests {
         let mut limited = input(&["a", "b"], Some("t:fish"));
         limited.limit = Some(11);
         assert!(validate(&limited).is_err());
+    }
+
+    #[test]
+    fn a_listing_defaults_to_25_and_a_lookup_to_5() {
+        let limit = |queries: &[&str], filter: Option<&str>| {
+            validate(&input(queries, filter)).expect("valid").limit
+        };
+        // A listing: a filter with at most one query.
+        assert_eq!(limit(&[], Some("set:blb")), 25);
+        assert_eq!(limit(&["dragon"], Some("set:blb")), 25);
+        // A lookup: no filter, or several queries.
+        assert_eq!(limit(&["dragon"], None), 5);
+        assert_eq!(limit(&["a", "b"], None), 5);
+        assert_eq!(limit(&["a", "b"], Some("t:fish")), 5);
+    }
+
+    /// The set-recipe is `unique:prints`, and ~90 collector numbers fit one filter.
+    #[test]
+    fn the_description_teaches_unique_prints_and_the_filter_fits_ninety_numbers() {
+        let text = tool().description.unwrap_or_default().to_string();
+        for phrase in [
+            "set:<code> unique:prints",
+            "order:number",
+            "`card_count`",
+            "up to 100",
+            "default 25",
+            "`compact: true`",
+            "links.card_image",
+        ] {
+            assert!(text.contains(phrase), "{phrase}: {text}");
+        }
+        let numbers: Vec<String> = (1..=90).map(|n| format!("cn:{n}")).collect();
+        let filter = format!("set:cmr unique:prints ({})", numbers.join(" or "));
+        assert!(
+            filter.chars().count() <= MAX_FILTER_CHARS,
+            "{}",
+            filter.len()
+        );
+        assert!(validate(&input(&[], Some(&filter))).is_ok());
+        // …and the listing's own compiler takes it (its byte and token bounds).
+        assert!(crate::scryfall::search::parse(&filter, crate::db::Dialect::Sqlite).is_ok());
+    }
+
+    /// The server instructions teach the same set recipe and the compact option.
+    #[test]
+    fn the_instructions_teach_unique_prints_for_a_set_and_compact() {
+        let text = crate::mcp::server::INSTRUCTIONS;
+        for phrase in [
+            "set:<code> unique:prints",
+            "unique:prints (cn:1 or cn:2",
+            "compact: true",
+            "links.card_image",
+        ] {
+            assert!(text.contains(phrase), "{phrase}");
+        }
+    }
+
+    /// `compact` is one input with one meaning on the three listing tools.
+    #[test]
+    fn compact_is_documented_identically_on_the_three_listings() {
+        let doc = |schema: std::sync::Arc<rmcp::model::JsonObject>| {
+            schema["properties"]["compact"]["description"]
+                .as_str()
+                .expect("a compact description")
+                .to_string()
+        };
+        let search = doc(input_schema::<SearchCardsInput>());
+        assert_eq!(
+            search,
+            doc(input_schema::<super::super::printings::ListPrintingsInput>())
+        );
+        assert_eq!(
+            search,
+            doc(input_schema::<super::super::holdings_list::ListHoldingsInput>())
+        );
+        assert!(search.contains("`links`"), "{search}");
     }
 
     #[test]

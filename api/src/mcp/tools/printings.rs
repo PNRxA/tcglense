@@ -2,6 +2,7 @@
 //! printings newest first, a page at a time, through
 //! [`crate::handlers::catalog::other_printings_page`]: the `GET /cards/{id}/prints` core's
 //! order without its 200-row cap, so a basic land's every printing is reachable.
+//! `compact: true` answers `search_cards`' compact rows and `links` templates.
 
 use rmcp::model::Tool;
 use rmcp::schemars::JsonSchema;
@@ -10,8 +11,10 @@ use serde::{Deserialize, Serialize};
 use crate::handlers::catalog::other_printings_page;
 use crate::handlers::shared::{CardResponse, load_card};
 
-use super::super::dto::CardSummary;
-use super::{ToolContext, ToolFailure, check_range, input_schema, read_only, resolve_game};
+use super::super::dto::{CardLinkTemplates, CardRow};
+use super::{
+    COMPACT_HINT, ToolContext, ToolFailure, check_range, input_schema, read_only, resolve_game,
+};
 
 pub const NAME: &str = "list_printings";
 /// Printings per page (the card itself counts as the first one of page 1).
@@ -31,6 +34,11 @@ pub struct ListPrintingsInput {
     #[serde(default)]
     #[schemars(with = "u32")]
     pub page: Option<u32>,
+    /// `true` for long listings: each card leaves out its links and set name (`image_url`,
+    /// `url`, `set_name`) and the answer carries one `links` object of URL templates
+    /// instead (put a card's `id` in place of `{id}`). Default false.
+    #[serde(default)]
+    pub compact: bool,
     /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
     #[serde(default)]
     #[schemars(with = "String")]
@@ -41,22 +49,33 @@ pub struct ListPrintingsInput {
 pub struct ListPrintingsOutput {
     /// This page: on page 1 the requested printing first, then the card's other printings,
     /// newest first.
-    pub printings: Vec<CardSummary>,
+    pub printings: Vec<CardRow>,
     pub page: u32,
     /// How many printings the card has in all (the requested one included).
     pub total: u64,
     /// Whether a later page has more.
     pub has_more: bool,
+    /// With `compact: true` only: the card link templates.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub links: Option<CardLinkTemplates>,
 }
 
 pub fn tool() -> Tool {
     Tool::new(
         NAME,
-        "List every printing (set, collector number, prices) of one card, given the `id` of \
-         any of its printings, 60 a page: the requested printing comes first, then the \
-         others newest first. `total` is how many printings the card has; when `has_more` is \
-         true, call again with the next `page` (a basic land has hundreds). Use it when the \
-         user names a specific set, artwork or version.",
+        format!(
+            "List every printing (set, collector number, prices) of one card, given the `id` \
+             of any of its printings, 60 a page: the requested printing comes first, then the \
+             others newest first. `total` is how many printings the card has; when \
+             `has_more` is true, call again with the next `page` (a basic land has hundreds). \
+             Use it when the user names a specific set, artwork or version. One call answers \
+             two narrower questions too: the cheapest printing of a card is search_cards with \
+             filter '!\"Sol Ring\" unique:prints order:usd direction:asc' and `limit` 1 \
+             (`!\"…\"` is the exact name; a foil-only printing sorts by its foil price, an \
+             unpriced one last), and the printings of \
+             a card the user holds are list_holdings with query '!\"Sol Ring\"'. \
+             {COMPACT_HINT} A compact card without an image is marked `no_image: true`."
+        ),
         input_schema::<ListPrintingsInput>(),
     )
     .with_title("List printings")
@@ -99,11 +118,12 @@ pub async fn run(
     Ok(ListPrintingsOutput {
         printings: printings
             .into_iter()
-            .map(|card| ctx.links.summary(&game, card))
+            .map(|card| ctx.links.row(&game, card, input.compact))
             .collect(),
         page,
         total,
         has_more: u64::from(page) * PAGE_SIZE < total,
+        links: input.compact.then(|| ctx.links.card_templates(&game)),
     })
 }
 
@@ -127,5 +147,13 @@ mod tests {
         assert!(check_range("page", MAX_PAGE + 1, MAX_PAGE).is_err());
         let text = tool().description.unwrap_or_default().to_string();
         assert!(text.contains("`has_more`"), "{text}");
+        // The two one-call recipes and the compact rule.
+        for phrase in [
+            "unique:prints order:usd direction:asc",
+            "list_holdings with query '!\"Sol Ring\"'",
+            "`compact: true`",
+        ] {
+            assert!(text.contains(phrase), "{phrase}: {text}");
+        }
     }
 }
