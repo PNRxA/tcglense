@@ -181,7 +181,7 @@ const NOTE: &str = "formats: a deck's format is free text, but deck analysis (le
      here (case and punctuation ignored) — pass the label, e.g. \"Commander\". product_types / precon_types: the exact \
      strings search_products' and search_precons' `type` take. freshness: a sync runs about \
      daily; \"error\" means the last refresh failed and the previous data is still served, \
-     \"running\" that one is underway. Every price is in USD.";
+     \"running\" that one is underway. Prices are in USD, except get_card's `eur` and `tix`.";
 
 pub fn tool() -> Tool {
     Tool::new(

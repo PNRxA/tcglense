@@ -57,13 +57,16 @@ pub struct GetAccountOutput {
     pub note: &'static str,
 }
 
-const NOTE_USD: &str = "Prices from every TCGLense tool are in USD (`*_usd` fields), which is \
-     also this user's display currency: quote them as returned.";
-const NOTE_CONVERT: &str = "Prices from every TCGLense tool are in USD (`*_usd` fields). To \
+const NOTE_USD: &str = "Prices from every TCGLense tool are in USD (`usd`, `usd_foil`, `usd_etched` and `*_usd` fields; get_card's `eur` is already \
+     euros and `tix` Magic Online tickets — never convert those), which is also this user's \
+     display currency: quote them as returned.";
+const NOTE_CONVERT: &str = "Prices from every TCGLense tool are in USD (`usd`, `usd_foil`, `usd_etched` and `*_usd` fields; get_card's `eur` is already \
+     euros and `tix` Magic Online tickets — never convert those). To \
      quote one the way the TCGLense app shows it, multiply it by `usd_rate` and show it in \
      `currency`; say it is converted from USD at that day's reference rate when precision \
      matters. Thresholds such as price alerts stay in USD.";
-const NOTE_NO_RATE: &str = "Prices from every TCGLense tool are in USD (`*_usd` fields). The \
+const NOTE_NO_RATE: &str = "Prices from every TCGLense tool are in USD (`usd`, `usd_foil`, `usd_etched` and `*_usd` fields; get_card's `eur` is already \
+     euros and `tix` Magic Online tickets — never convert those). The \
      exchange rate to this user's display currency is unavailable right now, so quote prices \
      in USD and say so (the TCGLense app falls back to USD the same way).";
 
@@ -73,8 +76,9 @@ pub fn tool() -> Tool {
         "Read who the connected user is: their username and public handle (null until they \
          choose a username) and their display currency — the currency the TCGLense app shows \
          prices in — with `usd_rate`, the reference exchange rate from USD, and its date. \
-         Every price these tools return is in USD; multiply by `usd_rate` to quote it in the \
-         user's currency. Read-only: account settings (username, currency, email, password) \
+         The prices these tools return are in USD — multiply by `usd_rate` to quote one in \
+         the user's currency — except get_card's `eur` (already euros) and `tix` (Magic Online \
+         tickets), which are never converted. Read-only: account settings (username, currency, email, password) \
          cannot be changed here — the user changes them in the TCGLense app.",
         input_schema::<GetAccountInput>(),
     )

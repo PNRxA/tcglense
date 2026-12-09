@@ -73,16 +73,19 @@ and, with `include`, its rulings, price history, combos, sealed products, precon
 list_sets and get_set browse sets; a set's cards come from search_cards with set:<code>. \
 get_catalog_info lists the deck formats, sealed product types and precon types (the exact \
 strings a deck's format and the search tools' `type` take) and how fresh the card, price and \
-sealed data is. Every price is in USD (`*_usd`): get_account gives the user's username and \
-handle, and their display currency with the rate from USD, so you can quote prices the way the \
-TCGLense app shows them. \
+sealed data is. Prices are in USD (`usd`, `usd_foil`, `usd_etched` and `*_usd` fields) — except \
+get_card's `eur` (already euros) and `tix` (Magic Online tickets), which are never converted: \
+get_account gives the user's username and handle, and their display currency with the rate from \
+USD, so you can quote prices the way the TCGLense app shows them. \
 get_product_analysis reads a sealed product's price history, its expected value (an average over \
 many openings, not what a copy holds), one simulated opening, or the products that contain it. \
 list_holdings pages through the cards on the collection or wish list (held-copy filters such as \
 finish are arguments, never query terms) and get_holdings_analysis reads one summary or \
-analytics `kind` per call (summary, sets, breakdown; value_history, value_change and movers for \
-the collection only — a mover's change is one copy's price); with a handle both read another \
-user's public list. import_collection imports a pasted card list or CSV export, or an Archidekt \
+analytics `kind` per call (summary, sets, set_drops and set_subtypes for one set's held cards by \
+Secret Lair drop or treatment, product_sets for held sealed products by set, breakdown; \
+value_history, value_change and movers for the collection only — a mover's change is one copy's \
+price); with a handle both read another user's public list, and get_holdings counts cards on one \
+public list per call. import_collection imports a pasted card list or CSV export, or an Archidekt \
 collection link, into the collection: mode merge (default) adds on top, overwrite sets the \
 imported cards' counts, replace deletes every owned card the import does not hold; a link import \
 runs in the background, so poll get_import_job with its job_id. import_deck creates a new deck \

@@ -605,8 +605,10 @@ it deliberately leaves out is listed at the end of this section.
   model to percent-encode a few hundred rows under a byte budget invites a broken link, so the
   tool builds the same link in Rust — a mirror the invariants pin to `bulkBuy.ts`. MTG Mate's
   paste list is not built: its rows are name + quantity, which the assistant can write itself.
-- **Prices stay USD; `get_account` hands over the rate.** Every tool returns `*_usd`, as REST
-  does, and the user's display currency is applied at the edge — in the SPA, and for an
+- **Prices stay USD; `get_account` hands over the rate.** Every tool returns USD (`usd`,
+  `usd_foil`, `usd_etched`, `*_usd`), as REST does — `get_card`'s `eur` (Cardmarket's own euro
+  price) and `tix` (Magic Online tickets) are the only non-USD figures, and the instructions and
+  `get_account`'s notes say never to convert them — and the user's display currency is applied at the edge — in the SPA, and for an
   assistant by `get_account`'s `currency` + `usd_rate` (+ `rate_as_of`). Converting inside
   every tool would fork each price-bearing projection (cards, products, decks, holdings,
   analytics, buy lists, alerts) on a per-user setting, make one tool's answer differ by who

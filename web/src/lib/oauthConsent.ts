@@ -109,9 +109,9 @@ export type OAuthAccessDescriptions = {
  *      currency — never the email), `get_sharing` (what is public, the handle and profile
  *      link), `list_price_alerts` (the alerts, and only *whether* a delivery channel is on —
  *      never its webhook, token, chat id or address);
- *   6. other players — `get_public_profile`, and the `handle` argument of `list_holdings`,
- *      `get_holdings_analysis`, `list_product_holdings`, `list_decks`, `get_deck` and
- *      `get_deck_analysis` (only what that player made public);
+ *   6. other players — `get_public_profile`, and the `handle` argument of `get_holdings` (one
+ *      list per call), `list_holdings`, `get_holdings_analysis`, `list_product_holdings`,
+ *      `list_decks`, `get_deck` and `get_deck_analysis` (only what that player made public);
  *   7. the public catalog — `search_cards` / `list_printings` / `get_card` (rules text,
  *      legality, prices, rulings, price history, combos, containing products / precons, art
  *      tags) / `search_art_tags` / `search_keywords`, `list_sets` / `get_set`,
