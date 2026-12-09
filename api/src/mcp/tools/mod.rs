@@ -35,6 +35,7 @@ pub mod holdings_analysis;
 pub mod holdings_list;
 pub mod keywords;
 pub mod life;
+pub mod oracle_tags;
 pub mod precons;
 pub mod printings;
 pub mod product_adjust;
@@ -48,6 +49,7 @@ pub mod releases;
 pub mod search;
 pub mod sets;
 pub mod sharing;
+pub mod tag_lookup;
 pub mod transfer;
 
 use std::collections::HashMap;

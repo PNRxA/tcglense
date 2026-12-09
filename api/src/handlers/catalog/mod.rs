@@ -68,7 +68,6 @@ pub use image::card_image;
 pub use keywords::list_keywords;
 // The oracle-tag cores (issue #760) for in-process callers — the MCP tools' twins of
 // `search_art_tags` / `card_art_tag_list`; unused by the REST side itself.
-#[allow(unused_imports)]
 pub(crate) use oracle_tags::{OracleTagEntry, card_oracle_tag_list, search_oracle_tags};
 pub use oracle_tags::{card_oracle_tags, list_oracle_tags};
 pub use prices::card_prices;

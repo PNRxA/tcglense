@@ -32,7 +32,9 @@ use super::super::dto::Links;
 use super::{
     ToolContext, ToolFailure, check_range, input_schema, read_only, required, resolve_game,
 };
-use sections::{ArtTagsOut, CombosOut, PreconsOut, PriceHistoryOut, ProductsOut, RulingOut};
+use sections::{
+    ArtTagsOut, CombosOut, OracleTagsOut, PreconsOut, PriceHistoryOut, ProductsOut, RulingOut,
+};
 use stores::{BuyLink, StoreIds, buy_links, store_ids};
 
 pub use sections::{
@@ -54,7 +56,7 @@ pub struct GetCardInput {
     #[schemars(length(min = 1, max = 200))]
     pub card_id: String,
     /// Extra sections to add, each bounded: "rulings", "price_history", "combos",
-    /// "products", "precons", "art_tags". Omit for the card alone.
+    /// "products", "precons", "art_tags", "oracle_tags". Omit for the card alone.
     #[serde(default)]
     #[schemars(with = "Vec<CardSection>")]
     pub include: Option<Vec<CardSection>>,
@@ -180,6 +182,8 @@ pub struct GetCardOutput {
     pub precons: Option<PreconsOut>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub art_tags: Option<ArtTagsOut>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oracle_tags: Option<OracleTagsOut>,
 }
 
 pub fn tool() -> Tool {
@@ -207,8 +211,11 @@ pub fn tool() -> Tool {
              never describe those as contents); \"precons\" (preconstructed decks with any \
              printing of it, newest first, {PRECON_PAGE_SIZE} a page — `precons_page` for \
              more; get_precon reads one); \"art_tags\" (what its artwork depicts, most \
-             specific first; search_art_tags and the art:<slug> filter find others). Rulings, \
-             combos and precons are about the card, so every printing answers the same."
+             specific first; search_art_tags and the art:<slug> filter find others); \
+             \"oracle_tags\" (what the card does — its roles, such as ramp or removal — most \
+             specific first; search_oracle_tags and the otag:<slug> filter find others). \
+             Rulings, combos, precons and oracle tags are about the card, so every printing \
+             answers the same."
         ),
         input_schema::<GetCardInput>(),
     )
@@ -331,6 +338,7 @@ pub async fn run(ctx: &ToolContext<'_>, input: GetCardInput) -> Result<GetCardOu
         products: None,
         precons: None,
         art_tags: None,
+        oracle_tags: None,
     };
     for section in wanted {
         match section {
@@ -349,6 +357,9 @@ pub async fn run(ctx: &ToolContext<'_>, input: GetCardInput) -> Result<GetCardOu
             }
             CardSection::ArtTags => {
                 out.art_tags = Some(sections::art_tags(ctx, &game, &card).await?)
+            }
+            CardSection::OracleTags => {
+                out.oracle_tags = Some(sections::oracle_tags(ctx, &game, &card).await?)
             }
         }
     }

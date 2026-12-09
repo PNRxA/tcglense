@@ -464,6 +464,7 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
             "search_cards",
             "list_printings",
             "search_art_tags",
+            "search_oracle_tags",
             "search_keywords",
             "list_releases",
             "get_card",
@@ -1327,7 +1328,7 @@ async fn search_cards_refuses_a_malformed_filter_or_an_empty_call_whole() {
         &app,
         &key,
         "search_cards",
-        json!({ "queries": ["sentinel"], "filter": "otag:ramp" }),
+        json!({ "queries": ["sentinel"], "filter": "cube:vintage" }),
     )
     .await;
     let message = tool_error(&result);
@@ -1494,6 +1495,14 @@ async fn read_only_credentials_can_read_but_never_write() {
         let result = call(
             &app,
             credential,
+            "search_oracle_tags",
+            json!({ "queries": ["ramp"] }),
+        )
+        .await;
+        structured(&result);
+        let result = call(
+            &app,
+            credential,
             "search_cards",
             json!({ "filter": "art:relic" }),
         )
@@ -1549,12 +1558,17 @@ async fn read_only_credentials_can_read_but_never_write() {
             ("export_holdings", json!({})),
             ("export_deck", json!({ "deck_id": deck_id })),
         ];
-        // Between them (and the three `search_*` calls above), the reads and the write
+        // Between them (and the four `search_*` calls above), the reads and the write
         // refusals below cover every listed tool.
         let mut covered: Vec<&str> = reads.iter().map(|(tool, _)| *tool).collect();
         // `get_life_game` needs a game, so its read-only call is in `mcp_life`'s own suite
         // (`read_only_credentials_can_read_games_but_every_life_write_is_refused`).
-        covered.extend(["search_cards", "search_art_tags", "get_life_game"]);
+        covered.extend([
+            "search_cards",
+            "search_art_tags",
+            "search_oracle_tags",
+            "get_life_game",
+        ]);
         // `get_public_profile` needs someone's public handle, so its read-only call is in
         // `mcp_sharing`'s own suite
         // (`a_read_only_credential_reads_sharing_and_profiles_but_never_sets_sharing`).

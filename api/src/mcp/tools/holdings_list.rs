@@ -126,7 +126,8 @@ pub struct ListHoldingsInput {
     #[schemars(with = "String")]
     pub handle: Option<String>,
     /// Search syntax narrowing the held cards — the same grammar as search_cards' filter,
-    /// e.g. "t:creature c:r", "kw:flying", "lightning" (name words). It matches what a card
+    /// e.g. "t:creature c:r", "kw:flying", "otag:ramp id<=bg usd<2" (a role's slug from
+    /// search_oracle_tags), "lightning" (name words). It matches what a card
     /// is, never what is held: use `finish` / `min_copies` / `max_copies` for that.
     #[schemars(length(max = MAX_QUERY_CHARS))]
     #[serde(default)]
@@ -230,7 +231,8 @@ pub fn tool() -> Tool {
          (`limit` 1–100, default 25; `page`), with each printing's regular and foil counts, \
          its prices (one copy) and page link; `total` is the exact number of matching held \
          printings and `has_more` says whether to ask for the next page. Narrow with `query` \
-         (search syntax, as in search_cards' filter: name words, t:, c:, kw:, r:, …), `set` \
+         (search syntax, as in search_cards' filter: name words, t:, c:, kw:, r:, otag: …), \
+         `set` \
          and the held-copy filters `finish` / `min_copies` / `max_copies`. The query matches \
          what a card is, never what is held — `is:foil` there means the card exists in \
          foil, not that a foil copy is held; use `finish: \"foil\"` for that. Order with \
