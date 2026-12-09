@@ -14,7 +14,11 @@ import {
 import OAuthClientHost from '@/components/oauth/OAuthClientHost.vue'
 import OAuthClientName from '@/components/oauth/OAuthClientName.vue'
 import { useOAuthAuthorize } from '@/composables/useOAuthAuthorize'
-import { accessDescriptions, resourceKindConsentLine } from '@/lib/oauthConsent'
+import {
+  accessDescriptions,
+  CONNECTED_APPS_PATH,
+  resourceKindConsentLine,
+} from '@/lib/oauthConsent'
 import { usePageMeta } from '@/lib/seo'
 import { useAuthStore } from '@/stores/auth'
 
@@ -273,8 +277,8 @@ const choices = computed(
 
           <p class="text-muted-foreground text-xs">
             You can disconnect it at any time from your
-            <RouterLink to="/profile" class="text-primary underline underline-offset-2">
-              profile</RouterLink
+            <RouterLink :to="CONNECTED_APPS_PATH" class="text-primary underline underline-offset-2">
+              connected apps</RouterLink
             >.
           </p>
 

@@ -15,7 +15,7 @@ export function useApiKeysQuery() {
     queryKey: API_KEYS_QUERY_KEY,
     queryFn: (token: string) => listApiKeys(token),
     // Keys change only when the user mints/revokes one (both invalidate below), so a
-    // short staleness window is plenty and avoids a refetch on every profile visit.
+    // short staleness window is plenty and avoids a refetch on every API & apps visit.
     staleTime: 60_000,
   }
   return useAuthedQuery<ApiKeyList>(options)

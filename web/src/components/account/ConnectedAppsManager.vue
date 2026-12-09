@@ -18,7 +18,7 @@ import { ApiError } from '@/lib/api'
 import type { OAuthGrantInfo } from '@/lib/api/generated'
 import { CONNECTED_APPS_ID, grantAccessLabel, resourceKindLabel } from '@/lib/oauthConsent'
 
-// The profile's "Connected apps" card: the OAuth clients the user approved on the consent
+// The API & apps page's "Connected apps" card: the OAuth clients the user approved on the consent
 // page — assistants over MCP (Claude, ChatGPT, …) and apps on the REST API (the
 // `tcglense login` command-line client) — each labelled with its kind and
 // revocable. ApiKeysManager's card / list / revoke-confirm shape. When the site has OAuth
@@ -48,11 +48,11 @@ const visible = computed(
   () => answered.value || (oauthEnabled.value && grantsQuery.isPending.value && !disabled.value),
 )
 
-// The `/profile#connected-apps` deep link. The router's hash scroll runs once, right after
-// navigation — before the list has answered, while this card is hidden or only its loading
-// line — so it finds nothing, or a layout about to change, to scroll to. Scroll here instead,
-// the first time the list's answer is laid out, and only once: a later refetch or re-render
-// never yanks the page back.
+// The `/api-access#connected-apps` deep link (`CONNECTED_APPS_PATH`). The router's hash
+// scroll runs once, right after navigation — before the list has answered, while this card
+// is hidden or only its loading line — so it finds nothing, or a layout about to change, to
+// scroll to. Scroll here instead, the first time the list's answer is laid out, and only
+// once: a later refetch or re-render never yanks the page back.
 const route = useRoute()
 const cardRef = useTemplateRef<{ $el: HTMLElement }>('card')
 let landed = false

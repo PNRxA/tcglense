@@ -550,7 +550,7 @@ const rowLinkClass =
 
         <!-- Row 6 — AI assistants over MCP (demo right, so the alternation holds whether or
              not it renders). Only on a deployment that serves the MCP endpoint. The CTA lands
-             on the profile's "Connected apps" card, which shows the server URL to add. -->
+             on the API & apps page's "Connected apps" card, which shows the server URL to add. -->
         <FeatureDemoRow
           v-if="mcpEnabled"
           :icon="Bot"

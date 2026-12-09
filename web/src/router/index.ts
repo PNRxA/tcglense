@@ -469,7 +469,9 @@ const router = createRouter({
       // The Connected apps card moved to /api-access; an old `/profile#connected-apps` link
       // (bookmarked, or in the wild) follows it there, hash and all. Plain /profile stays.
       beforeEnter: (to) =>
-        to.hash === `#${CONNECTED_APPS_ID}` ? { path: '/api-access', hash: to.hash, replace: true } : true,
+        to.hash === `#${CONNECTED_APPS_ID}`
+          ? { path: '/api-access', hash: to.hash, replace: true }
+          : true,
     },
     // API keys + OAuth-connected apps (and the MCP server URL), split off the profile page.
     // The homepage AI-assistant row deep-links its Connected apps card (`CONNECTED_APPS_PATH`).
@@ -576,9 +578,9 @@ const router = createRouter({
     // button lands on the alert settings' release section — so scroll there, not to the top.
     // vue-router resolves the lazy view before scrolling, and the target is normally static
     // markup (not gated on a query), so the element exists by then. The one exception is the
-    // API & apps page's Connected apps card (`#connected-apps`), whose content waits on its query
-    // (hidden, or only a loading line, until it answers) — ConnectedAppsManager scrolls itself
-    // into view once the answer is laid out.
+    // API & apps page's Connected apps card (`#connected-apps`), whose content waits on its
+    // query (hidden, or only a loading line, until it answers) — ConnectedAppsManager scrolls
+    // itself into view once the answer is laid out.
     if (to.hash) return { el: to.hash, top: 16 }
     return { top: 0 }
   },

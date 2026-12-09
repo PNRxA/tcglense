@@ -76,7 +76,7 @@ async function mountView(query: Record<string, string> = QUERY) {
     history: createMemoryHistory(),
     routes: [
       { path: '/', component: { template: '<div />' } },
-      { path: '/profile', component: { template: '<div />' } },
+      { path: '/api-access', component: { template: '<div />' } },
       { path: '/oauth/authorize', component: OAuthAuthorizeView },
     ],
   })
@@ -148,6 +148,10 @@ describe('OAuthAuthorizeView', () => {
     expect(text).toContain('Read-only')
     expect(approveBtn(wrapper).exists()).toBe(true)
     expect(denyBtn(wrapper).exists()).toBe(true)
+    // Where to disconnect it later: the Connected apps card on the API & apps page.
+    const manage = wrapper.find('a[href="/api-access#connected-apps"]')
+    expect(manage.exists()).toBe(true)
+    expect(manage.text()).toBe('connected apps')
     // Never auto-approves (nor auto-denies).
     expect(mocks.decide).not.toHaveBeenCalled()
     expect(mocks.leaveSite).not.toHaveBeenCalled()

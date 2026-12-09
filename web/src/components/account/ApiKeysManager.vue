@@ -24,7 +24,7 @@ import type { ApiKeyInfo, CreatedApiKey } from '@/lib/api/generated'
 
 // The signed-in user's API-key management panel (issue #284): create a key (its plaintext
 // shown exactly once), see active keys with their scope/usage, and revoke. Mounted on the
-// profile page for a logged-in user, so the composables always have a session.
+// API & apps page (`/api-access`, requiresAuth), so the composables always have a session.
 
 const keysQuery = useApiKeysQuery()
 const createMutation = useCreateApiKeyMutation()

@@ -5,9 +5,10 @@ import type { OAuthAuthorizeParams, OAuthResourceKind } from '@/lib/api/generate
 // and the connected-apps list. Unit-tested without mounting.
 
 /**
- * The "Connected apps" card's anchor id (on the API & apps page, `/api-access`). The card scrolls itself into view when
- * the route carries this hash — its content lands only once its list query answers, after
- * the router's own hash scroll has already run (see `ConnectedAppsManager.vue`).
+ * The "Connected apps" card's anchor id (on the API & apps page, `/api-access`). The card
+ * scrolls itself into view when the route carries this hash — its content lands only once
+ * its list query answers, after the router's own hash scroll has already run (see
+ * `ConnectedAppsManager.vue`).
  */
 export const CONNECTED_APPS_ID = 'connected-apps'
 /**

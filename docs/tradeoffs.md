@@ -522,7 +522,7 @@ it deliberately leaves out is listed at the end of this section.
   only. Accepted deliberately: the powers are the same kind the grant already had (the
   user's own library, every change behind the assistant's explicit-confirmation
   instructions — the life-change carve-out below aside), per-tool scopes would fragment the consent page and the read/write model
-  every client understands, and a user can revoke a grant from the profile at any time.
+  every client understands, and a user can revoke a grant from the API & apps page at any time.
   This bullet once said that a tool reaching beyond the user's own library (publishing,
   account settings) would be the point to add a scope and force re-consent. `set_sharing`
   shipped under the existing `write` scope instead: an API-audience `write` grant already

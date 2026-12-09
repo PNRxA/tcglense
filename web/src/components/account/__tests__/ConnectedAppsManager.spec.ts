@@ -76,11 +76,11 @@ function grant(over: Partial<OAuthGrantInfo> = {}): OAuthGrantInfo {
 
 let queryClient: QueryClient
 
-async function mountManager(path = '/profile') {
+async function mountManager(path = '/api-access') {
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: [{ path: '/profile', component: { template: '<div />' } }],
+    routes: [{ path: '/api-access', component: { template: '<div />' } }],
   })
   await router.push(path)
   const wrapper = mount(ConnectedAppsManager, {
@@ -297,14 +297,14 @@ describe('ConnectedAppsManager', () => {
     expect(wrapper.find('.dialog bdi').text()).toBe('Evil\u202Eppa')
   })
 
-  describe('the /profile#connected-apps deep link', () => {
+  describe('the /api-access#connected-apps deep link', () => {
     function scrolled() {
       return vi.mocked(Element.prototype.scrollIntoView)
     }
 
     it('scrolls the card into view once it renders', async () => {
       mocks.list.mockResolvedValue({ data: [grant()] })
-      const wrapper = await mountManager('/profile#connected-apps')
+      const wrapper = await mountManager('/api-access#connected-apps')
       const card = wrapper.find('[data-test="connected-apps"]')
       expect(card.attributes('id')).toBe('connected-apps')
       expect(scrolled()).toHaveBeenCalledTimes(1)
@@ -315,7 +315,7 @@ describe('ConnectedAppsManager', () => {
     it('waits for the list, not the loading line, before scrolling', async () => {
       const pending = deferred<OAuthGrantList>()
       mocks.list.mockReturnValue(pending.promise)
-      const wrapper = await mountManager('/profile#connected-apps')
+      const wrapper = await mountManager('/api-access#connected-apps')
       expect(wrapper.find('[data-test="connected-apps-loading"]').exists()).toBe(true)
       expect(scrolled()).not.toHaveBeenCalled()
 
@@ -334,13 +334,13 @@ describe('ConnectedAppsManager', () => {
 
     it('does not scroll while hidden (feature off)', async () => {
       mocks.list.mockRejectedValue(new ApiError('Not Found', 404))
-      await mountManager('/profile#connected-apps')
+      await mountManager('/api-access#connected-apps')
       expect(scrolled()).not.toHaveBeenCalled()
     })
 
     it('does not scroll again after a refetch', async () => {
       mocks.list.mockResolvedValue({ data: [grant()] })
-      const wrapper = await mountManager('/profile#connected-apps')
+      const wrapper = await mountManager('/api-access#connected-apps')
       expect(scrolled()).toHaveBeenCalledTimes(1)
 
       mocks.list.mockResolvedValue({ data: [] })
