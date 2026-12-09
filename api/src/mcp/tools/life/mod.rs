@@ -48,8 +48,10 @@ pub const START_CONFIRMATION: &str = "Only call this after showing the user the 
 
 /// What `finish_life_game` must show the user before it is called.
 pub const FINISH_CONFIRMATION: &str = "Only call this after telling the user the result you \
-     are about to record — the winner, or a draw — and that a finished game cannot be edited \
-     afterwards, and getting their explicit confirmation.";
+     are about to record — the winner, or a draw — and that once it is finished the game's \
+     result, life totals, players and history can no longer be changed (only its name, format \
+     and tracked counters can, or the whole game deleted), and getting their explicit \
+     confirmation.";
 
 /// What `update_life_game` must show the user before it is called.
 pub const GAME_EDIT_CONFIRMATION: &str = "Only call this after showing the user which game you \

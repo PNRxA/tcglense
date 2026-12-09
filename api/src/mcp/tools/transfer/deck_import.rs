@@ -17,7 +17,8 @@ use crate::handlers::decks::{DeckImportRequest, MAX_DECK_NAME, import_deck_for};
 
 use super::super::decks::DeckSummary;
 use super::super::{
-    ToolContext, ToolFailure, check_len, input_schema, rate, resolve_game, trimmed, write,
+    ToolContext, ToolFailure, check_len, input_schema, rate, resolve_game, trimmed,
+    write_open_world,
 };
 use super::collection_import::{MAX_PROVIDER_CHARS, MAX_URL_CHARS};
 use super::{DECK_IMPORT_CONFIRMATION, sample_truncated};
@@ -126,7 +127,7 @@ pub fn tool() -> Tool {
         input_schema::<ImportDeckInput>(),
     )
     .with_title("Import deck")
-    .with_annotations(write("Import deck", false))
+    .with_annotations(write_open_world("Import deck", false))
 }
 
 /// The REST request a valid call makes, after the argument-shape checks (no DB work).

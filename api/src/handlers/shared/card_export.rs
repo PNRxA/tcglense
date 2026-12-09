@@ -49,7 +49,7 @@
 use axum::body::{Body, Bytes};
 use axum::response::Response;
 use futures_util::stream;
-use sea_orm::sea_query::SelectStatement;
+use sea_orm::sea_query::{Expr, SelectStatement};
 use sea_orm::{
     ColumnTrait, DatabaseConnection, DbErr, EntityTrait, QueryFilter, QuerySelect, Select,
     SelectGetableTuple, Selector,
@@ -210,16 +210,22 @@ pub(crate) struct HoldingsExportPage {
 /// holdings listing — the same two-phase read as [`drain`] (the row list in one query, then
 /// three card columns per chunk), each query giving its connection back before the next and
 /// nothing but the database awaited in between. In `text` a row is a holding (one line per
-/// non-empty finish; a holding whose card row is gone renders nothing, as in the file); in
-/// `names` a row is a distinct name, so the whole list's names are read to de-duplicate
-/// across pages exactly as the file does.
+/// non-empty finish); in `names` a row is a distinct name, so the whole list's names are
+/// read to de-duplicate across pages exactly as the file does.
+///
+/// A holding whose card row is gone renders nothing in the file, so it is dropped from the
+/// row list itself (the listing's card join is a `LEFT JOIN`; this keeps only matched rows)
+/// — paging and every count are then of written lines, the rule the collection CSV and the
+/// deck export follow. The streamed file's own row list is untouched: it skips such a
+/// holding at render time, to the same effect.
 pub(crate) async fn holdings_export_page(
     db: &DatabaseConnection,
-    query: SelectStatement,
+    mut query: SelectStatement,
     format: CardExportFormat,
     offset: usize,
     limit: usize,
 ) -> Result<HoldingsExportPage, AppError> {
+    query.and_where(Expr::col((card::Entity, card::Column::Id)).is_not_null());
     let items = export_items(db, Source::Holdings(query)).await?;
     let mut writer = ChunkWriter::new(format);
     match format {

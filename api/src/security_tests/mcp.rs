@@ -544,7 +544,11 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
             "{name}"
         );
         let annotations = &tool["annotations"];
-        assert_eq!(annotations["openWorldHint"], false, "{name}");
+        assert_eq!(
+            annotations["openWorldHint"],
+            matches!(name, "import_collection" | "import_deck"),
+            "{name}"
+        );
         let writes = WRITE_TOOLS.contains(&name);
         assert_eq!(annotations["readOnlyHint"], !writes, "{name}");
         if writes {

@@ -99,7 +99,7 @@ pub(crate) use sets::search_sets;
 pub use sets::{
     SetResponse, get_set, list_set_cards, list_set_drops, list_set_subtypes, list_sets, set_icon,
 };
-pub(crate) use sets::{all_sets, set_detail, set_drop_page, set_subtype_page};
+pub(crate) use sets::{dress_sets_in, set_detail, set_drop_page, set_rows, set_subtype_page};
 pub use status::{ingest_status, list_games};
 
 // The `#[utoipa::path]`-generated route metadata structs, re-exported alongside the

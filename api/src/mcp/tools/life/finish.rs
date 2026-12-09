@@ -1,6 +1,7 @@
 //! `finish_life_game`: record a tracked game's result through `finish_session_for` (the REST
-//! `POST …/sessions/{id}/finish` core). A finished game is immutable and counts towards the
-//! per-deck record, so this requires the user's explicit confirmation
+//! `POST …/sessions/{id}/finish` core). A finished game's result, life totals, players and
+//! history are frozen (only its name, format and tracked counters stay editable, and it can
+//! still be deleted) and it counts towards the per-deck record, so this requires the user's explicit confirmation
 //! ([`super::FINISH_CONFIRMATION`]).
 //!
 //! A write tool: `server.rs`'s dispatch refuses it for a read-only credential.
@@ -41,9 +42,10 @@ pub fn tool() -> Tool {
         NAME,
         format!(
             "Record a tracked game's result: winner_player_id wins and every other player \
-             loses, or draw: true for the whole table. The game becomes finished — it cannot \
-             be changed afterwards — and counts towards each deck's record. Returns the \
-             finished game. {FINISH_CONFIRMATION}"
+             loses, or draw: true for the whole table. The game becomes finished — its \
+             result, life totals, players and history can no longer be changed (its name, \
+             format and tracked counters still can, and it can still be deleted) — and counts \
+             towards each deck's record. Returns the finished game. {FINISH_CONFIRMATION}"
         ),
         input_schema::<FinishLifeGameInput>(),
     )

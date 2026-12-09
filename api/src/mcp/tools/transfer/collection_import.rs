@@ -26,7 +26,7 @@ use crate::handlers::collection::{
 
 use super::super::{
     ToolContext, ToolFailure, check_len, input_schema, rate, read_only, resolve_game, trimmed,
-    write,
+    write_open_world,
 };
 use super::{COLLECTION_IMPORT_CONFIRMATION, sample_truncated};
 
@@ -278,7 +278,7 @@ pub fn import_tool() -> Tool {
         input_schema::<ImportCollectionInput>(),
     )
     .with_title("Import collection")
-    .with_annotations(write("Import collection", true))
+    .with_annotations(write_open_world("Import collection", true))
 }
 
 pub fn job_tool() -> Tool {

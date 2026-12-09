@@ -103,8 +103,10 @@ pub fn tool() -> Tool {
          cards, card copies, value) with their page links, and the public decks (up to 25, \
          with `deck_count` in all). Only what the player made public is ever readable; an \
          unknown handle and a player who shares nothing answer the same not-found. For the \
-         contents, pass the same `handle` to list_decks / get_deck (decks) and \
-         list_product_holdings (sealed products). get_sharing reads what the user themself \
+         contents, pass the same `handle` to list_holdings (the cards of the public \
+         collection or wish list), get_holdings_analysis (kinds \"summary\" and \"sets\"), \
+         list_decks / get_deck (decks) and list_product_holdings (sealed products). \
+         get_sharing reads what the user themself \
          shares.",
         input_schema::<GetPublicProfileInput>(),
     )

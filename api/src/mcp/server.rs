@@ -120,7 +120,8 @@ copied (and whose, for another user's public deck) and what the copy will be cal
 set_sharing: which list or deck becomes visible to anyone on the internet (or stops being \
 visible), and at which public URL; before start_life_game the players, their decks or \
 commanders, the format and starting life; before finish_life_game the winner or draw (a finished \
-game cannot be edited); before update_life_game which game and its new settings; before the \
+game's result, life totals, players and history can no longer be changed); before \
+update_life_game which game and its new settings; before the \
 player tools which game, which player and what changes; before delete_life_game or \
 remove_life_player that it cannot be undone; for a price alert: the card or sealed product \
 (name, set), the finish, the direction and the threshold in USD, and for a change or deletion \
@@ -711,7 +712,17 @@ mod tests {
                 "{}",
                 tool.name
             );
-            assert_eq!(annotations.open_world_hint, Some(false));
+            // Open world exactly where the server fetches from a host the user names (a
+            // deck or collection link); every other tool touches this server's data only.
+            assert_eq!(
+                annotations.open_world_hint,
+                Some(matches!(
+                    tool.name.as_ref(),
+                    "import_collection" | "import_deck"
+                )),
+                "{}",
+                tool.name
+            );
             if is_write_tool(&tool.name) {
                 assert_eq!(annotations.idempotent_hint, Some(false), "{}", tool.name);
                 assert_eq!(
@@ -825,7 +836,8 @@ mod tests {
              stops being visible), and at which public URL",
             "before start_life_game the players, their decks or commanders, the format and \
              starting life",
-            "before finish_life_game the winner or draw (a finished game cannot be edited)",
+            "before finish_life_game the winner or draw (a finished game's result, life totals, \
+             players and history can no longer be changed)",
         ] {
             assert!(INSTRUCTIONS.contains(phrase), "{phrase}");
         }
@@ -897,7 +909,17 @@ mod tests {
         for phrase in ["seat", "deck or commander", "format", "starting life"] {
             assert!(start.contains(phrase), "start_life_game must show {phrase}");
         }
-        assert!(description("finish_life_game").contains("cannot be edited afterwards"));
+        let finish = description("finish_life_game");
+        for phrase in [
+            "the winner, or a draw",
+            "result, life totals, players and history can no longer be changed",
+            "explicit confirmation",
+        ] {
+            assert!(
+                finish.contains(phrase),
+                "finish_life_game must say {phrase}"
+            );
+        }
     }
 
     #[test]

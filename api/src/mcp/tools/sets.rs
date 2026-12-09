@@ -1,12 +1,15 @@
-//! `list_sets` / `get_set`: the catalog's sets, through the set list's core
-//! ([`crate::handlers::catalog::all_sets`], `GET /sets`) and the set page's
+//! `list_sets` / `get_set`: the catalog's sets, through the set list's query
+//! ([`crate::handlers::catalog::set_rows`], `GET /sets`) and the set page's
 //! ([`crate::handlers::catalog::set_detail`], `GET /sets/{code}`, plus the by-drop and
 //! by-sub-type groupings' cores, `set_drop_page` / `set_subtype_page`). Read-only, over the
 //! public catalog.
 //!
 //! The REST set list has no filters — it answers every set, newest first — so `list_sets`
 //! narrows that one list in memory (name words or the exact code, and the set type) and
-//! pages it, with the exact `total`. `get_set` never lists a set's cards: they are read with
+//! pages it, with the exact `total`. Only the returned page is dressed as a tile, through
+//! the bounded seams the universal search's set leg uses
+//! ([`crate::handlers::catalog::dress_sets_in`]): `/sets` dresses every set with whole-game
+//! scans it can afford under the CDN, and an uncached tool call must not pay them. `get_set` never lists a set's cards: they are read with
 //! `search_cards` and a `set:<code>` filter, which the description says.
 
 use std::collections::BTreeMap;
@@ -15,8 +18,9 @@ use rmcp::model::Tool;
 use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::entities::card_set;
 use crate::handlers::catalog::{
-    ListParams, SetResponse, all_sets, set_detail, set_drop_page, set_subtype_page,
+    ListParams, SetResponse, dress_sets_in, set_detail, set_drop_page, set_rows, set_subtype_page,
 };
 use crate::handlers::shared::{MAX_DROP_PAGE_SIZE, load_set, require_game};
 
@@ -278,7 +282,7 @@ fn list_filter(input: &ListSetsInput) -> Result<SetFilter, ToolFailure> {
 
 impl SetFilter {
     /// Name words (every one, as a substring) or the whole query as the exact code.
-    fn matches_query(&self, set: &SetResponse) -> bool {
+    fn matches_query(&self, set: &card_set::Model) -> bool {
         let Some(code) = &self.code else {
             return true;
         };
@@ -289,7 +293,7 @@ impl SetFilter {
         self.words.iter().all(|word| name.contains(word.as_str()))
     }
 
-    fn matches_type(&self, set: &SetResponse) -> bool {
+    fn matches_type(&self, set: &card_set::Model) -> bool {
         self.set_type.as_deref().is_none_or(|wanted| {
             set.set_type
                 .as_deref()
@@ -304,7 +308,7 @@ pub async fn list(
 ) -> Result<ListSetsOutput, ToolFailure> {
     let game = resolve_game(input.game.as_deref())?;
     let filter = list_filter(&input)?;
-    let named: Vec<SetResponse> = all_sets(ctx.state, &game)
+    let named: Vec<card_set::Model> = set_rows(ctx.state, &game)
         .await?
         .into_iter()
         .filter(|set| filter.matches_query(set))
@@ -315,16 +319,20 @@ pub async fn list(
             *set_types.entry(set_type.clone()).or_default() += 1;
         }
     }
-    let matching: Vec<SetResponse> = named
+    let matching: Vec<card_set::Model> = named
         .into_iter()
         .filter(|set| filter.matches_type(set))
         .collect();
     let total = matching.len();
     let start = (filter.page as usize - 1).saturating_mul(filter.limit);
-    let sets: Vec<SetSummary> = matching
+    let page: Vec<card_set::Model> = matching
         .into_iter()
         .skip(start)
         .take(filter.limit)
+        .collect();
+    let sets: Vec<SetSummary> = dress_sets_in(ctx.state, &game, page)
+        .await?
+        .into_iter()
         .map(|set| SetSummary::new(ctx.links, &game, set))
         .collect();
     Ok(ListSetsOutput {
@@ -451,18 +459,21 @@ mod tests {
         }
     }
 
-    fn set(code: &str, name: &str, set_type: Option<&str>) -> SetResponse {
-        SetResponse {
+    fn set(code: &str, name: &str, set_type: Option<&str>) -> card_set::Model {
+        card_set::Model {
+            id: 0,
+            game: "mtg".to_string(),
             code: code.to_string(),
             name: name.to_string(),
             set_type: set_type.map(str::to_string),
             released_at: None,
             card_count: 0,
+            digital: false,
             icon_svg_uri: None,
             parent_set_code: None,
-            has_drops: false,
-            drop_noun: None,
-            has_subtypes: false,
+            external_id: None,
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
         }
     }
 

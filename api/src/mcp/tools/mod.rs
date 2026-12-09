@@ -264,7 +264,8 @@ pub fn input_schema<T: JsonSchema + 'static>() -> Arc<JsonObject> {
     rmcp::handler::server::common::schema_for_type::<T>()
 }
 
-/// Annotations for a read-only tool over the closed catalog / the user's own data.
+/// Annotations for a read-only tool over the closed catalog / the user's own data
+/// (`openWorldHint: false`: it reads this server's database and nothing else).
 pub fn read_only(title: &str) -> ToolAnnotations {
     ToolAnnotations::with_title(title)
         .read_only(true)
@@ -282,6 +283,14 @@ pub fn write(title: &str, destructive: bool) -> ToolAnnotations {
         .destructive(destructive)
         .idempotent(false)
         .open_world(false)
+}
+
+/// [`write`]'s annotations for a tool that, on some inputs, has the server fetch from a
+/// third-party host the user names — `import_collection` / `import_deck` with a `url` (an
+/// Archidekt or Moxfield link) — so `openWorldHint: true`. Every other tool reads and writes
+/// this server's own data only.
+pub fn write_open_world(title: &str, destructive: bool) -> ToolAnnotations {
+    write(title, destructive).open_world(true)
 }
 
 #[cfg(test)]

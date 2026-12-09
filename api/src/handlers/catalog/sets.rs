@@ -159,10 +159,32 @@ pub async fn list_sets(
 }
 
 /// The `/sets` core: every stored set in `game`, newest first, each dressed as a tile
-/// ([`dress_set`]). Shared by [`list_sets`] and the MCP `list_sets` tool; the caller has
-/// validated the game.
-pub(crate) async fn all_sets(state: &AppState, game: &str) -> Result<Vec<SetResponse>, AppError> {
-    let sets = CardSet::find()
+/// ([`dress_set`]). The `/sets` handler's body; the caller has validated the game.
+async fn all_sets(state: &AppState, game: &str) -> Result<Vec<SetResponse>, AppError> {
+    let sets = set_rows(state, game).await?;
+    // One aggregate scan marks which sets have a special-treatment card, so each tile knows
+    // whether to offer the by-sub-type view (the set list is CDN-cached, so this runs ~hourly).
+    let with_subtypes = crate::scryfall::subtypes::sets_with_subtypes(&state.db, game).await?;
+    // The tile's "N cards" must describe the grid it links to, not the provider's raw set-object
+    // count: a folded foil-★ variant is a row a visitor can never page to. Same seam the
+    // single-set read and the collection/wish-list tiles adjust through.
+    let folded = crate::scryfall::folded_counts_by_set(&state.db, game).await?;
+    Ok(sets
+        .into_iter()
+        .map(|m| dress_set(m, &with_subtypes, &folded))
+        .collect())
+}
+
+/// Every stored set row in `game`, undressed, in the set list's order (newest first, then
+/// by name) — [`all_sets`]'s one query. A caller that shows only a few of them (the MCP
+/// `list_sets` tool filters and pages these) dresses just those through [`dress_sets_in`]
+/// rather than paying [`all_sets`]' whole-game scans, which only the CDN-cached `/sets`
+/// can afford.
+pub(crate) async fn set_rows(
+    state: &AppState,
+    game: &str,
+) -> Result<Vec<card_set::Model>, AppError> {
+    Ok(CardSet::find()
         .filter(card_set::Column::Game.eq(game))
         // Explicit NULLS LAST so a NULL release date sorts last under DESC on Postgres
         // too (SQLite's DESC already parks NULL last, so this is a no-op there).
@@ -173,15 +195,23 @@ pub(crate) async fn all_sets(state: &AppState, game: &str) -> Result<Vec<SetResp
         )
         .order_by_asc(card_set::Column::Name)
         .all(&state.db)
-        .await?;
-    // One aggregate scan marks which sets have a special-treatment card, so each tile knows
-    // whether to offer the by-sub-type view (the set list is CDN-cached, so this runs ~hourly).
-    let with_subtypes = crate::scryfall::subtypes::sets_with_subtypes(&state.db, game).await?;
-    // The tile's "N cards" must describe the grid it links to, not the provider's raw set-object
-    // count: a folded foil-★ variant is a row a visitor can never page to. Same seam the
-    // single-set read and the collection/wish-list tiles adjust through.
-    let folded = crate::scryfall::folded_counts_by_set(&state.db, game).await?;
-    Ok(sets
+        .await?)
+}
+
+/// Dress a *few* set rows exactly as a [`list_sets`] tile is — [`dress_set`], the same
+/// `has_subtypes` gate and the same folded `card_count` seam — but through the bounded,
+/// `set_code IN (…)` forms of both (`sets_with_subtypes_in`, `folded_counts_in_sets`), so
+/// an uncached read pays for its rows, never the whole game. Order is kept.
+pub(crate) async fn dress_sets_in(
+    state: &AppState,
+    game: &str,
+    rows: Vec<card_set::Model>,
+) -> Result<Vec<SetResponse>, AppError> {
+    let codes: Vec<&str> = rows.iter().map(|set| set.code.as_str()).collect();
+    let with_subtypes =
+        crate::scryfall::subtypes::sets_with_subtypes_in(&state.db, game, &codes).await?;
+    let folded = crate::scryfall::folded_counts_in_sets(&state.db, game, &codes).await?;
+    Ok(rows
         .into_iter()
         .map(|m| dress_set(m, &with_subtypes, &folded))
         .collect())
@@ -234,14 +264,7 @@ pub(crate) async fn search_sets(
         .limit(limit as u64 + 1)
         .all(&state.db)
         .await?;
-    let codes: Vec<&str> = rows.iter().map(|set| set.code.as_str()).collect();
-    let with_subtypes =
-        crate::scryfall::subtypes::sets_with_subtypes_in(&state.db, game, &codes).await?;
-    let folded = crate::scryfall::folded_counts_in_sets(&state.db, game, &codes).await?;
-    let data: Vec<SetResponse> = rows
-        .into_iter()
-        .map(|m| dress_set(m, &with_subtypes, &folded))
-        .collect();
+    let data = dress_sets_in(state, game, rows).await?;
     Ok(SearchGroup::from_overfetch(data, limit))
 }
 

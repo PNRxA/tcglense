@@ -493,6 +493,84 @@ async fn the_holdings_export_pages_the_rest_files() {
 }
 
 #[tokio::test]
+async fn an_orphaned_holding_is_neither_written_nor_counted_in_any_format() {
+    use crate::entities::collection_item;
+    use sea_orm::{ActiveModelTrait, Set};
+
+    let app = mcp_app().await;
+    let email = "mcp-export-orphan@example.com";
+    let (session, key) = deck_user(&app, email).await;
+    structured(
+        &call(
+            &app,
+            &key,
+            "import_collection",
+            json!({ "content": "2 a (dmb) 1 *F*\n3 b (dmb) 2\n" }),
+        )
+        .await,
+    );
+    // A holding whose card row is gone (a catalog re-import — `collection_items` has no FK
+    // on `card_id`), inserted behind the handlers. It is the most recent change, so it
+    // would lead the `text` listing's first page.
+    let now = chrono::Utc::now() + chrono::Duration::seconds(60);
+    collection_item::ActiveModel {
+        user_id: Set(user_id(&app, email).await),
+        game: Set("mtg".into()),
+        card_id: Set(999_999),
+        quantity: Set(4),
+        foil_quantity: Set(1),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    }
+    .insert(&app.state.db)
+    .await
+    .expect("insert orphan holding");
+
+    // Every format counts written rows only: the two held printings.
+    let rest = rest_file(&app, &session, "/api/collection/mtg/cards/export").await;
+    let text = structured(&call(&app, &key, "export_holdings", json!({})).await);
+    assert_eq!(
+        text["content"], rest,
+        "the streamed file skips the orphan too"
+    );
+    for format in ["text", "archidekt", "moxfield"] {
+        let whole =
+            structured(&call(&app, &key, "export_holdings", json!({ "format": format })).await);
+        assert_eq!(whole["total_rows"], 2, "{format}");
+        assert_eq!(whole["rows"], 2, "{format}");
+    }
+
+    // A one-row page is a written line, never an empty page standing for the orphan.
+    let first = structured(&call(&app, &key, "export_holdings", json!({ "limit": 1 })).await);
+    assert_eq!(first["rows"], 1);
+    assert_eq!(first["total_rows"], 2);
+    assert!(
+        !first["content"].as_str().unwrap().is_empty(),
+        "{}",
+        first["content"]
+    );
+    let second = structured(
+        &call(
+            &app,
+            &key,
+            "export_holdings",
+            json!({ "limit": 1, "page": 2 }),
+        )
+        .await,
+    );
+    assert_eq!(second["truncated"], false);
+    assert_eq!(
+        format!(
+            "{}{}",
+            first["content"].as_str().unwrap(),
+            second["content"].as_str().unwrap()
+        ),
+        rest
+    );
+}
+
+#[tokio::test]
 async fn a_deck_imports_as_the_rest_route_does_and_exports_as_its_file() {
     let app = mcp_app().await;
     let (session, key) = deck_user(&app, "mcp-deck-import@example.com").await;

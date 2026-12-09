@@ -315,7 +315,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   anyone on the internet" or stops being visible, and "at which public URL");
   `start_life_game` shows the seats, decks/commanders, format and starting life
   (`tools::life::START_CONFIRMATION`), `finish_life_game` the winner or draw and that a
-  finished game cannot be edited (`tools::life::FINISH_CONFIRMATION`), `update_life_game` which
+  finished game's result, life totals, players and history can no longer be changed — its name,
+  format and tracked counters still can, and it can still be deleted
+  (`tools::life::FINISH_CONFIRMATION`), `update_life_game` which
   game and each setting's new value (`GAME_EDIT_CONFIRMATION`), `delete_life_game` which game,
   that it cannot be undone and that a finished game's result leaves its decks' records
   (`GAME_DELETE_CONFIRMATION`), `add_life_player` / `update_life_player` /

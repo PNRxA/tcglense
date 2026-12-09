@@ -394,9 +394,9 @@ it deliberately leaves out is listed at the end of this section.
   then, the reads share one input (a deck) and one rate class, and the few kind-specific
   inputs (`card` / `cards_seen`, `seed` / `mulligans`) are refused on the wrong kind rather
   than silently ignored. One tool also means one place that charges the Analytics class.
-  `legality` became a kind too once the tool could analyse a precon or a public deck — sources
-  `get_deck` does not read — and it is the same projection as `get_deck`'s, so the two cannot
-  disagree.
+  `legality` became a kind too once the tool could analyse a precon — a source `get_deck` does
+  not read — and it is the same projection as `get_deck`'s (which, with a `handle`, carries a
+  public deck's verdict through that same projection), so the two cannot disagree.
 - **Precons and public decks are sources of `get_deck_analysis`, not tools of their own.**
   "Is this precon any good in a bracket-3 pod?" should not require copying it into the user's
   decks first, and a public deck someone links is the same question. A `source` (exactly one of
@@ -590,7 +590,8 @@ it deliberately leaves out is listed at the end of this section.
   the player, counter or amount is ambiguous, and reporting the resulting totals so a mishear
   is caught at once. `start_life_game` and `finish_life_game` keep explicit confirmation:
   starting seats decks and commanders the user should see before play, and finishing is
-  irreversible — a finished game is immutable and feeds every seated deck's win/loss record,
+  irreversible — a finished game's result, life totals, players and history are frozen (only its
+  name, format and tracked counters stay editable) and it feeds every seated deck's win/loss record,
   so a wrong winner can only be fixed by deleting the game (`delete_life_game`, or the SPA).
   Card writes keep it too: a wrong printing or count is quiet, lasting damage to the
   collection's value. The management writes (editing a game's header, deleting a game, adding,
