@@ -61,16 +61,25 @@ pub async fn ingest_status(
     Path(game): Path<String>,
 ) -> Result<Json<StatusResponse>, AppError> {
     require_game(&game)?;
+    Ok(Json(ingest_status_for(&state, &game).await?))
+}
+
+/// The card-data import status for a known `game` — the body of [`ingest_status`], shared
+/// with the MCP `get_catalog_info` tool so both report the same row the same way.
+pub(crate) async fn ingest_status_for(
+    state: &AppState,
+    game: &str,
+) -> Result<StatusResponse, AppError> {
     // Pin to the card-data dataset: a game can now carry several `ingest_state` rows
     // (the `default_cards` import plus the `tcgcsv_price_backfill` bookkeeping), so a
     // game-only filter would be ambiguous for `.one()`. The status route only ever
     // reports the card-data import.
     let row = IngestState::find()
-        .filter(ingest_state::Column::Game.eq(game.as_str()))
+        .filter(ingest_state::Column::Game.eq(game))
         .filter(ingest_state::Column::Dataset.eq(crate::scryfall::DATASET))
         .one(&state.db)
         .await?;
-    Ok(Json(match row {
+    Ok(match row {
         Some(r) => StatusResponse {
             status: r.status,
             detail: r.detail,
@@ -87,5 +96,5 @@ pub async fn ingest_status(
             source_updated_at: None,
             finished_at: None,
         },
-    }))
+    })
 }

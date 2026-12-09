@@ -101,6 +101,10 @@ pub use sets::{
 };
 pub(crate) use sets::{dress_sets_in, set_detail, set_drop_page, set_rows, set_subtype_page};
 pub use status::{ingest_status, list_games};
+// The catalog-info cores the MCP `get_catalog_info` tool shares with the REST handlers:
+// the card-data import status and the sealed-product type vocabulary.
+pub(crate) use products::product_types;
+pub(crate) use status::ingest_status_for;
 
 // The `#[utoipa::path]`-generated route metadata structs, re-exported alongside the
 // handlers they document so `crate::openapi::ApiDoc`'s `paths(...)` list can name them

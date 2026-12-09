@@ -143,8 +143,10 @@ describe('resource-kind wording', () => {
     // list_life_games / get_life_game and get_deck_records.
     expect(read).toContain('life-counter games')
     expect(read).toContain('win/loss records')
-    // get_sharing and list_price_alerts.
-    expect(read).toContain('What you share publicly, and your price alerts')
+    // get_account (username, handle, display currency), get_sharing and list_price_alerts.
+    expect(read).toContain(
+      'Your username and display currency, what you share publicly, and your price alerts',
+    )
     // get_public_profile and every tool's `handle` argument: other players' public pages.
     expect(read).toContain(
       'Other players’ public profiles, collections, wish lists, sealed products and decks',
@@ -183,10 +185,14 @@ describe('resource-kind wording', () => {
     ]) {
       expect(mcp.notGranted).toContain(absent)
     }
-    // …and stays out of what the grant does.
-    for (const absent of ['email', 'username', 'password', 'api key', 'scan']) {
+    // …and stays out of what the grant does. The username and display currency are read
+    // (get_account) but never written: account settings stay out of the write level.
+    for (const absent of ['email', 'password', 'api key', 'scan']) {
       expect(read.toLowerCase()).not.toContain(absent)
       expect(write.toLowerCase()).not.toContain(absent)
+    }
+    for (const setting of ['username', 'currency']) {
+      expect(write.toLowerCase()).not.toContain(setting)
     }
     // Short enough for the consent card on a phone.
     expect(mcp.read.items.length).toBeLessThanOrEqual(7)

@@ -130,6 +130,9 @@ pub use write::{
 // which must agree with them or the same deck would read Mardu on one page and Rakdos on
 // another. Re-exported here so the constant has one home, in the module that owns the rules.
 pub(crate) use analysis::rules::COLOUR_ORDER;
+// The deck format vocabulary (`GET /api/games/{game}/formats`'s core), shared with the MCP
+// `get_catalog_info` tool.
+pub(crate) use analysis::formats::{DeckFormat, deck_formats_for};
 
 // The analysis entry points + loaders, reused by the public-sharing mirrors
 // (`crate::handlers::sharing::decks`) so a shared deck's analysis is the identical
