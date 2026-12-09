@@ -143,6 +143,39 @@ describe('HoldingStatList', () => {
     expect(trigger.attributes('aria-haspopup')).toBe('menu')
   })
 
+  it('renders a label action beside the label of the stats the slot picks', () => {
+    const wrapper = mount(HoldingStatList, {
+      props: {
+        items: [
+          { label: 'Total value', value: '$128.50' },
+          { key: 'bulk', label: 'Bulk value', value: '$4.00' },
+          // Hidden (no value): its action must not render either.
+          { key: 'bulk-hidden', label: 'Hidden', value: null },
+        ],
+      },
+      slots: {
+        'label-action': `<template #label-action="{ item }">
+          <button v-if="item.key?.startsWith('bulk')" type="button" :data-for="item.key">
+            Edit
+          </button>
+        </template>`,
+      },
+    })
+    const buttons = wrapper.findAll('button')
+    expect(buttons).toHaveLength(1)
+    expect(buttons[0]!.attributes('data-for')).toBe('bulk')
+    // The action sits inside the stat's <dt>, after the label text, keeping valid <dl> markup;
+    // the value's <dd> is untouched.
+    const [, bulkTerm] = wrapper.findAll('dt')
+    expect(bulkTerm!.find('button').exists()).toBe(true)
+    expect(bulkTerm!.find('span').text()).toBe('Bulk value')
+    expect(wrapper.findAll('dd').map((dd) => dd.text())).toEqual(['$128.50', '$4.00'])
+    for (const row of wrapper.findAll('dl > div')) {
+      expect(row.element.children[0]!.tagName).toBe('DT')
+      expect(row.element.children[1]!.tagName).toBe('DD')
+    }
+  })
+
   it('omits the percentage chip when there is none', () => {
     const wrapper = mount(HoldingStatList, {
       props: { items: [{ label: 'Total value', value: '$2.00', change: gain({ pctText: null }) }] },

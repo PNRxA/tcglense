@@ -9,6 +9,7 @@ import PriceChart from '@/components/cards/PriceChart.vue'
 import SetGridSkeleton from '@/components/cards/SetGridSkeleton.vue'
 import SetGroupGrid from '@/components/cards/SetGroupGrid.vue'
 import StickySearchBar from '@/components/cards/StickySearchBar.vue'
+import BulkThresholdPopover from '@/components/collection/BulkThresholdPopover.vue'
 import CollectionMovers from '@/components/collection/CollectionMovers.vue'
 import CollectionSettingsMenu from '@/components/collection/CollectionSettingsMenu.vue'
 import CollectionSignInPrompt from '@/components/collection/CollectionSignInPrompt.vue'
@@ -121,6 +122,10 @@ const cardsChange = computed(() =>
   describeValueChange(valueChange.value?.cards, money.formatUsd, changeWindow.value),
 )
 
+// The stat both rows key their "Bulk value" on, so the template can hang the in-place
+// threshold cog (BulkThresholdPopover) beside that one label.
+const BULK_STAT_KEY = 'bulk-value'
+
 // Top-of-page combined overview (cards + sealed rolled together), the headline above the
 // per-section breakdowns; empty (so it self-hides) until at least one holding exists.
 const combinedStats = computed(() => {
@@ -141,6 +146,11 @@ const combinedStats = computed(() => {
       value: money.formatUsd(sumUsd(cards?.total_value_usd, products?.total_value_usd)),
       change: totalChange.value,
     },
+    // Bulk is a cards-only slice: a sealed summary (`ProductHoldingSummary`) carries no bulk
+    // split, so the overview's bulk figure is the cards' alone. The server answers
+    // `bulk_value_usd: null` while no held card is priced, so a sealed-only collection shows
+    // no "$0.00" bulk without a gate here.
+    { key: BULK_STAT_KEY, label: 'Bulk value', value: bulkValue.value },
   ]
 })
 
@@ -151,9 +161,9 @@ const cardStats = computed(() =>
         { label: 'Unique cards', value: summary.value?.unique_cards.toLocaleString() ?? null },
         { label: 'Total copies', value: summary.value?.total_cards.toLocaleString() ?? null },
         { label: 'Total value', value: totalValue.value, change: cardsChange.value },
-        // The bulk (< $1/card) slice of the total, so it's clear how much of the
-        // collection's value is chaff vs. real money.
-        { label: 'Bulk value', value: bulkValue.value },
+        // The bulk slice of the total (cards under the user's threshold, $1 by default), so
+        // it's clear how much of the collection's value is chaff vs. real money.
+        { key: BULK_STAT_KEY, label: 'Bulk value', value: bulkValue.value },
       ]
     : [],
 )
@@ -221,7 +231,12 @@ function fetchValueHistory(range: PriceRange) {
           :items="combinedStats"
           size="lg"
           class="mt-4"
-        />
+        >
+          <!-- The threshold cog beside "Bulk value" (here and in the cards row below). -->
+          <template #label-action="{ item }">
+            <BulkThresholdPopover v-if="item.key === BULK_STAT_KEY" />
+          </template>
+        </HoldingStatList>
 
         <div class="mt-5 grid max-w-3xl gap-4 sm:grid-cols-2">
           <div>
@@ -292,7 +307,11 @@ function fetchValueHistory(range: PriceRange) {
       <!-- Cards section heading + its own unique / total / value (+ bulk) stats, matching
            the sealed section's heading + stats above. -->
       <h2 class="mb-4 text-lg font-semibold">Cards</h2>
-      <HoldingStatList v-model:change-window="changeWindow" :items="cardStats" class="mb-6" />
+      <HoldingStatList v-model:change-window="changeWindow" :items="cardStats" class="mb-6">
+        <template #label-action="{ item }">
+          <BulkThresholdPopover v-if="item.key === BULK_STAT_KEY" />
+        </template>
+      </HoldingStatList>
 
       <!-- Where the cards' value sits (issue #680): by rarity / colour / type / finish, and
            the top holdings by held value. Beside the stats it slices; gated like them, and
