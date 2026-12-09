@@ -466,7 +466,8 @@ fn indexed_name_like(dialect: Dialect, pattern: String) -> SimpleExpr {
 /// Three seams, deliberately none of them new: the match is
 /// [`every_word_in_name_or_set_with`] — the sealed-product and precon listings' all-words
 /// rule, widened (issue #709) so `sol ring cmr` and `cmr 129` name a printing: a word may
-/// instead be a set code or part of a set name, resolved through [`set_codes_matching`]
+/// instead be a set code (naming that set only — `tla 129` never reaches an Ou*tla*ws #129)
+/// or part of a set name, resolved through [`set_codes_matching`]
 /// over the set map the handler already holds, or a digit-bearing collector number in such
 /// a set — gated by [`term_names_a_set`], so a term that *is* a set name (`bloomburrow`,
 /// `oath of the gatewatch`) gets the plain name rule and answers no arbitrary cards —

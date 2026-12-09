@@ -118,9 +118,10 @@ fn contains_pattern(word: &str) -> String {
 ///
 /// "Sol Ring" is one name printed in a hundred sets, and a visitor who types `sol ring cmr`
 /// or `lightning bolt alpha` is naming a printing — so a word the name doesn't carry may
-/// instead be a set code (`cmr`, matched whole) or a piece of a set name (`legends`), and
-/// the fold behind the card leg then represents the name with a printing from *that* set,
-/// because the filter runs before the fold. A set and a collector number identify a
+/// instead be a set code (`cmr`, matched whole — and then naming that set alone, never the
+/// sets whose names merely contain it: `tla 129` is Avatar #129, not an Ou*tla*ws one) or a
+/// piece of a set name (`legends`), and the fold behind the card leg then represents the
+/// name with a printing from *that* set, because the filter runs before the fold. A set and a collector number identify a
 /// printing as surely as its name does (`cmr 129` is the Commander Legends Sol Ring; that is
 /// how a checklist, a binder page and a deck export all spell it), so a digit-bearing word
 /// that is the collector number of a printing in a set another word names counts too — but
@@ -311,21 +312,27 @@ fn dedup_words(words: Vec<&str>) -> Vec<&str> {
 /// [`term_names_a_set`] gate are for.
 const MIN_SET_NAME_WORD_CHARS: usize = 3;
 
-/// The set codes one search word names, out of a game's `code → name` set map: a set whose
-/// **code** is the word (`cmr`, case-insensitively, whole — a code is an identifier, and a
-/// substring of one names nothing) or whose **name** contains it (`legends` → Commander
+/// The set codes one search word names, out of a game's `code → name` set map. **A word
+/// that is exactly a set's code names that set and nothing else** (`cmr`,
+/// case-insensitively, whole — a code is an identifier, and a substring of one names
+/// nothing): `tla` is Avatar: The Last Airbender, never also every set whose name merely
+/// contains it (Ou*tla*ws of Thunder Junction and its commander, token and promo sets), or
+/// `tla 129` — how a checklist spells a printing — would answer #129 of all of them. Only a
+/// word that is no set's code names sets by **name** substring (`legends` → Commander
 /// Legends, Legends, …; [`MIN_SET_NAME_WORD_CHARS`] or longer), under the same ASCII
 /// lower-case fold as the SQL `LIKE`s beside it. Sorted, so the SQL a term compiles to is
 /// deterministic. The word arrives raw — not `LIKE`-escaped — since this match is in Rust.
 pub(crate) fn set_codes_matching(word: &str, sets: &HashMap<String, String>) -> Vec<String> {
     let needle = word.to_ascii_lowercase();
-    let by_name = needle.chars().count() >= MIN_SET_NAME_WORD_CHARS;
+    if let Some(code) = sets.keys().find(|code| code.eq_ignore_ascii_case(&needle)) {
+        return vec![code.clone()];
+    }
+    if needle.chars().count() < MIN_SET_NAME_WORD_CHARS {
+        return Vec::new();
+    }
     let mut codes: Vec<String> = sets
         .iter()
-        .filter(|(code, name)| {
-            code.eq_ignore_ascii_case(&needle)
-                || (by_name && name.to_ascii_lowercase().contains(&needle))
-        })
+        .filter(|(_, name)| name.to_ascii_lowercase().contains(&needle))
         .map(|(code, _)| code.clone())
         .collect();
     codes.sort();
@@ -487,6 +494,52 @@ mod tests {
         let short = HashMap::from([("5e".to_string(), "Fifth Edition".to_string())]);
         assert_eq!(set_codes_matching("5E", &short), vec!["5e"]);
         assert!(set_codes_matching("zzz", &sets()).is_empty());
+    }
+
+    /// Codes that are also substrings of other sets' names: `tla` sits inside "Ou*tla*ws",
+    /// `leg` inside "Commander *Leg*ends". Its own fixture, so `sets()`'s asserts don't shift.
+    fn overlapping_sets() -> HashMap<String, String> {
+        HashMap::from([
+            ("tla".to_string(), "Avatar: The Last Airbender".to_string()),
+            ("otj".to_string(), "Outlaws of Thunder Junction".to_string()),
+            (
+                "otc".to_string(),
+                "Outlaws of Thunder Junction Commander".to_string(),
+            ),
+            ("leg".to_string(), "Legends".to_string()),
+            ("cmr".to_string(), "Commander Legends".to_string()),
+        ])
+    }
+
+    #[test]
+    fn a_word_that_is_exactly_a_code_names_that_set_only() {
+        let sets = overlapping_sets();
+        assert_eq!(set_codes_matching("tla", &sets), vec!["tla"]);
+        assert_eq!(set_codes_matching("TLA", &sets), vec!["tla"]);
+        // `leg` is a code and a substring of "Commander Legends": the code wins.
+        assert_eq!(set_codes_matching("leg", &sets), vec!["leg"]);
+        // A word that is no code still names sets by substring.
+        assert_eq!(set_codes_matching("thunder", &sets), vec!["otc", "otj"]);
+        assert_eq!(set_codes_matching("Outlaws", &sets), vec!["otc", "otj"]);
+        assert_eq!(set_codes_matching("legends", &sets), vec!["cmr", "leg"]);
+        assert_eq!(set_codes_matching("airbender", &sets), vec!["tla"]);
+    }
+
+    #[test]
+    fn a_code_and_a_number_bind_the_number_arm_to_that_one_code() {
+        let sets = overlapping_sets();
+        assert!(!term_names_a_set("tla 129", &sets));
+        let (sql, binds) = compile("tla 129", &sets, false);
+        assert_eq!(sql.matches("\"collector_number\" IN (").count(), 1, "{sql}");
+        // Two `set_code IN (?)` lists of one code each (the `tla` word's own arm and the
+        // number arm's named-set list), never a list carrying `otj`/`otc`.
+        assert_eq!(sql.matches("\"set_code\" IN (?)").count(), 2, "{sql}");
+        assert!(!sql.contains("\"set_code\" IN (?, "), "{sql}");
+        // `SELECT 1`, two name patterns, `tla` twice, one number spelling.
+        assert_eq!(binds, 6);
+        // A name word still reaches every set it is part of.
+        let (sql, _) = compile("thunder 129", &sets, false);
+        assert!(sql.contains("\"set_code\" IN (?, ?)"), "{sql}");
     }
 
     #[test]
