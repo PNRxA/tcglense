@@ -8,7 +8,7 @@ import CardPriceSummary from '@/components/cards/CardPriceSummary.vue'
 import CollectionControls from '@/components/collection/CollectionControls.vue'
 import SetPriceAlertButton from '@/components/alerts/SetPriceAlertButton.vue'
 import CardLegalities from '@/components/cards/CardLegalities.vue'
-import CardArtTags from '@/components/cards/CardArtTags.vue'
+import CardTags from '@/components/cards/CardTags.vue'
 import CardPrints from '@/components/cards/CardPrints.vue'
 import CardCombos from '@/components/cards/CardCombos.vue'
 import CardRulings from '@/components/cards/CardRulings.vue'
@@ -320,10 +320,12 @@ const alertFinishes = computed<AlertFinish[]>(() => cardAlertFinishes(card.value
           <Skeleton class="h-40 w-full rounded-xl" />
         </template>
 
-        <!-- What this card's artwork depicts, as community Tagger labels — each a link to
-          the `art:` search for it. Keyed off the route id so it mounts before the card
-          loads; renders nothing when the artwork carries no tags. -->
-        <CardArtTags :game="game" :id="id" />
+        <!-- What this card does and what its artwork depicts, as community Tagger labels —
+          each a link to the `otag:` / `art:` search for it. Keyed off the route id so they
+          mount before the card loads; each renders nothing when the card carries no tags
+          of its kind. -->
+        <CardTags :game="game" :id="id" kind="oracle" />
+        <CardTags :game="game" :id="id" kind="art" />
 
         <!-- Price history over time. Keyed off game/id, so it mounts and fetches in
           parallel with the card query above. `toggleable` adds the legend key — regular, foil

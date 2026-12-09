@@ -21,7 +21,7 @@ import {
 } from '@/components/ui/select'
 import { Toggle } from '@/components/ui/toggle'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
-import ArtTagFilter from './ArtTagFilter.vue'
+import TagFilter from './TagFilter.vue'
 import {
   activeFilterCount,
   CARD_FLAG_OPTIONS,
@@ -382,6 +382,9 @@ const pipClass =
         />
       </div>
 
+      <!-- Function tags (Tagger `otag:` filters — what a card does), beside card text -->
+      <TagFilter v-model="query" :game="game" kind="oracle" />
+
       <!-- Rarity -->
       <div class="space-y-2">
         <Label :for="rarityId">Rarity</Label>
@@ -558,7 +561,7 @@ const pipClass =
       </div>
 
       <!-- Art tags (Tagger `art:` filters) -->
-      <ArtTagFilter v-model="query" :game="game" />
+      <TagFilter v-model="query" :game="game" kind="art" />
 
       <!-- Collector number -->
       <div class="space-y-2">

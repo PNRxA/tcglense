@@ -10,36 +10,43 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
-import { useArtTagList } from '@/composables/useArtTags'
-import { artTagSlug, getArtTagValues, toggleArtTag } from '@/lib/searchBuilder'
-import type { ArtTagEntry } from '@/lib/api'
+import { useTagList } from '@/composables/useTags'
+import { getTagValues, tagFilterKey, tagSlug, toggleTag } from '@/lib/searchBuilder'
+import type { TagEntry, TagKind } from '@/lib/api'
+import { TAG_KIND_COPY } from '@/lib/tagKinds'
 
-// The art-tag browser (issue #140), styled after Scryfall's tagger-tags page: the
-// game's whole tag vocabulary in A–Z sections with a filter box, so tags are
-// discoverable without knowing their slug. Clicking a tag toggles its `art:` token in
-// the shared query — the dialog edits the very same string the panel and the search
-// box edit, so selections show up immediately behind it.
+// The Tagger-tag browser for one vocabulary — art tags (issue #140) or function tags
+// (issue #760) — styled after Scryfall's tagger-tags page: the game's whole tag
+// vocabulary in A–Z sections with a filter box, so tags are discoverable without knowing
+// their slug. Clicking a tag toggles its `art:` / `otag:` token in the shared query — the
+// dialog edits the very same string the panel and the search box edit, so selections
+// show up immediately behind it.
 const query = defineModel<string>({ required: true })
 const open = defineModel<boolean>('open', { required: true })
-const props = defineProps<{ game: string }>()
+const props = defineProps<{ game: string; kind: TagKind }>()
 // Forwarded so the opener can prevent reka's default close-focus (which would land
 // on <body> — this dialog has no trigger element — and dismiss the Filters popover
 // hosting it) and refocus its own Browse button instead. Same contract as
 // QuickAddPrintDialog's closeAutoFocus.
 const emit = defineEmits<{ closeAutoFocus: [event: Event] }>()
 
+const copy = computed(() => TAG_KIND_COPY[props.kind])
+const filterKey = computed(() => `${tagFilterKey(props.kind)}:`)
+
 const enabled = computed(() => open.value)
-const { data, isPending, isError } = useArtTagList(
+// `kind` is fixed for an instance's life (its filter mounts one browser per vocabulary).
+const { data, isPending, isError } = useTagList(
+  props.kind,
   computed(() => props.game),
   enabled,
 )
 
 const term = ref('')
 
-const vocabulary = computed<ArtTagEntry[]>(() => data.value?.data ?? [])
+const vocabulary = computed<TagEntry[]>(() => data.value?.data ?? [])
 
 // The vocabulary, narrowed by the filter box across slug, label, and description.
-const filtered = computed<ArtTagEntry[]>(() => {
+const filtered = computed<TagEntry[]>(() => {
   const all = vocabulary.value
   const needle = term.value.trim().toLowerCase()
   if (!needle) return all
@@ -54,7 +61,7 @@ const filtered = computed<ArtTagEntry[]>(() => {
 // A–Z sections (slug order comes from the server); anything not starting with a
 // letter files under '#', like Scryfall's listing.
 const sections = computed(() => {
-  const groups = new Map<string, ArtTagEntry[]>()
+  const groups = new Map<string, TagEntry[]>()
   for (const tag of filtered.value) {
     const first = tag.slug[0] ?? '#'
     const letter = /[a-z]/.test(first) ? first.toUpperCase() : '#'
@@ -66,10 +73,10 @@ const sections = computed(() => {
 })
 
 // Tags already in the query (any alias/quoting), for the selected checkmarks.
-const selected = computed(() => new Set(getArtTagValues(query.value).map(artTagSlug)))
+const selected = computed(() => new Set(getTagValues(query.value, props.kind).map(tagSlug)))
 
 function toggle(slug: string) {
-  query.value = toggleArtTag(query.value, slug)
+  query.value = toggleTag(query.value, props.kind, slug)
 }
 
 // Letter quick-nav: scroll the section into view inside the dialog's scroll pane.
@@ -90,7 +97,7 @@ function jumpTo(letter: string) {
       @close-auto-focus="emit('closeAutoFocus', $event)"
     >
       <div class="flex items-start justify-between gap-2">
-        <DialogTitle>Browse art tags</DialogTitle>
+        <DialogTitle>Browse {{ copy.noun }}s</DialogTitle>
         <!-- A real, focusable close control: keyboard/AT users shouldn't depend on
              Escape or the overlay to leave a modal holding thousands of buttons. -->
         <DialogClose
@@ -101,16 +108,15 @@ function jumpTo(letter: string) {
         </DialogClose>
       </div>
       <DialogDescription class="text-muted-foreground text-sm">
-        Community Tagger labels for what a card's artwork depicts. Pick any number of tags — each
-        becomes an
-        <code class="bg-muted rounded px-1 py-0.5">art:</code> filter.
+        {{ copy.browseDescription }} Pick any number of tags — each becomes its own
+        <code class="bg-muted rounded px-1 py-0.5">{{ filterKey }}</code> filter.
       </DialogDescription>
 
       <Input
         v-model="term"
         type="text"
         placeholder="Filter tags — name or description"
-        aria-label="Filter art tags"
+        :aria-label="`Filter ${copy.noun}s`"
         autocomplete="off"
       />
 
@@ -135,11 +141,11 @@ function jumpTo(letter: string) {
           Couldn't load the tag list. Close and try again.
         </p>
         <!-- An empty vocabulary is not an empty filter result: the tag list is only
-             populated once the server has imported Scryfall's art-tag dataset, and
+             populated once the server has imported Scryfall's tag dataset, and
              reporting that as `No tags match ""` sends the reader hunting for a typo in a
              filter box they never touched. -->
         <p v-else-if="!vocabulary.length" class="text-muted-foreground py-8 text-center text-sm">
-          No art tags have been imported yet.
+          No {{ copy.noun }}s have been imported yet.
         </p>
         <p v-else-if="!sections.length" class="text-muted-foreground py-8 text-center text-sm">
           No tags match "{{ term.trim() }}".
@@ -155,7 +161,7 @@ function jumpTo(letter: string) {
             {{ section.letter }}
           </h3>
           <!-- Native <button>s, not the Button component: the full vocabulary is
-               ~10k tags, and that many component instances would stall the open /
+               thousands of tags, and that many component instances would stall the open /
                filter-clear render; plain elements patch an order of magnitude
                cheaper (the QuickAddBox option-list precedent). -->
           <div class="flex flex-wrap gap-1.5">

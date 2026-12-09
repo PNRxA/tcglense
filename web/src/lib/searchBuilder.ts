@@ -21,6 +21,7 @@ import {
   upsertFilter,
 } from './searchQuery'
 import { formatLabel } from '@/lib/legality'
+import type { TagKind } from '@/lib/api'
 
 // --- Option lists (value is the token value; '' means "Any", i.e. no filter) ---------
 
@@ -111,6 +112,13 @@ const TOU_KEYS = ['tou', 'toughness'] as const
 const CN_KEYS = ['cn', 'number'] as const
 const IS_KEYS = ['is'] as const
 const ART_TAG_KEYS = ['art', 'arttag', 'atag'] as const
+const ORACLE_TAG_KEYS = ['otag', 'function', 'oracletag'] as const
+
+/** Each Tagger vocabulary's filter keys, canonical (the one the builder writes) first. */
+const TAG_KEYS: Record<TagKind, readonly [string, ...string[]]> = {
+  art: ART_TAG_KEYS,
+  oracle: ORACLE_TAG_KEYS,
+}
 
 const WUBRG = ['w', 'u', 'b', 'r', 'g']
 
@@ -331,7 +339,17 @@ export function setCardFlag(query: string, flag: string, on: boolean): string {
   return setFlag(query, IS_KEYS, 'is', flag, on)
 }
 
-// --- Art tags (Tagger `art:` filters) --------------------------------------------------
+// --- Tagger tags (`art:` art tags, `otag:` function tags) -----------------------------
+//
+// Both vocabularies behave identically in the query — multi-valued (like `is:`), each
+// tag its own token, several tags narrowing — and differ only in their keys, so every
+// helper takes the kind. Reads accept any alias (`art`/`arttag`/`atag`,
+// `otag`/`function`/`oracletag`); writes use the canonical key (`art:`, `otag:`).
+
+/** The key the builder writes for the kind's tags (`art` / `otag`). */
+export function tagFilterKey(kind: TagKind): string {
+  return TAG_KEYS[kind][0]
+}
 
 /**
  * Normalise a typed/picked tag into Tagger's slug shape: lowercase, quotes dropped,
@@ -339,39 +357,38 @@ export function setCardFlag(query: string, flag: string, on: boolean): string {
  * `rashida-scalebane`) — the same normalisation the backend applies, so what the chip
  * shows is what the filter matches.
  */
-export function artTagSlug(value: string): string {
+export function tagSlug(value: string): string {
   return unquote(value).replace(/"/g, '').toLowerCase().split(/\s+/).filter(Boolean).join('-')
 }
 
 /**
- * The art tags currently in the query, as verbatim token values (quotes/casing
- * intact) so [`removeArtTag`] can round-trip them. Display with [`artTagSlug`].
- * Like `is:`, art tags are multi-valued: each tag is its own `art:` token.
+ * The kind's tags currently in the query, as verbatim token values (quotes/casing
+ * intact) so [`removeTag`] can round-trip them. Display with [`tagSlug`].
  */
-export function getArtTagValues(query: string): string[] {
-  return readFlagValues(query, ART_TAG_KEYS)
+export function getTagValues(query: string, kind: TagKind): string[] {
+  return readFlagValues(query, TAG_KEYS[kind])
 }
 
-/** Add one art tag (slug-normalised); a tag already present (under any alias or
- * quoting) is left alone rather than duplicated. */
-export function addArtTag(query: string, value: string): string {
-  const slug = artTagSlug(value)
+/** Add one tag (slug-normalised) under the kind's canonical key; a tag already present
+ * (under any alias or quoting) is left alone rather than duplicated. */
+export function addTag(query: string, kind: TagKind, value: string): string {
+  const slug = tagSlug(value)
   if (!slug) return query
-  if (getArtTagValues(query).some((v) => artTagSlug(v) === slug)) return query
-  return setFlag(query, ART_TAG_KEYS, 'art', slug, true)
+  if (getTagValues(query, kind).some((v) => tagSlug(v) === slug)) return query
+  return setFlag(query, TAG_KEYS[kind], TAG_KEYS[kind][0], slug, true)
 }
 
-/** Remove one art tag by its verbatim token value, leaving other tags untouched. */
-export function removeArtTag(query: string, value: string): string {
-  return setFlag(query, ART_TAG_KEYS, 'art', value, false)
+/** Remove one tag by its verbatim token value, leaving other tags untouched. */
+export function removeTag(query: string, kind: TagKind, value: string): string {
+  return setFlag(query, TAG_KEYS[kind], TAG_KEYS[kind][0], value, false)
 }
 
 /** Toggle a tag: remove it when present (under any alias/quoting), else add it —
  * the tag browser's click behaviour. */
-export function toggleArtTag(query: string, value: string): string {
-  const slug = artTagSlug(value)
-  const existing = getArtTagValues(query).find((v) => artTagSlug(v) === slug)
-  return existing != null ? removeArtTag(query, existing) : addArtTag(query, value)
+export function toggleTag(query: string, kind: TagKind, value: string): string {
+  const slug = tagSlug(value)
+  const existing = getTagValues(query, kind).find((v) => tagSlug(v) === slug)
+  return existing != null ? removeTag(query, kind, existing) : addTag(query, kind, value)
 }
 
 // --- Aggregate helpers ---------------------------------------------------------------
@@ -393,6 +410,7 @@ const BUILDER_KEY_GROUPS = [
   CN_KEYS,
   IS_KEYS,
   ART_TAG_KEYS,
+  ORACLE_TAG_KEYS,
 ] as const
 
 /**

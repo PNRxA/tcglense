@@ -10,6 +10,7 @@ import type {
   Game,
   IngestStatus,
   KeywordEntry,
+  OracleTagEntry,
   Page,
   PricePoint,
   Ruling,
@@ -40,6 +41,7 @@ export type {
   KeywordEntry,
   KeywordKind,
   MatchMode,
+  OracleTagEntry,
   Page,
   PricePoint,
   Ruling,
@@ -259,26 +261,46 @@ export function getCardNames(
   return request<{ data: string[] }>(cardNamesPath(game, q, limit))
 }
 
-/** How many art-tag hints the advanced-search autocomplete requests. */
-export const ART_TAG_SUGGESTION_LIMIT = 10
+/** The two Tagger tag vocabularies (issues #140 / #760): `art` labels what a card's
+ * **artwork** depicts (keyed by illustration, filtered with `art:`); `oracle` — "function
+ * tags" in the UI — labels what a card **does** (keyed by oracle id, filtered with
+ * `otag:`). Both share one route shape and one entry shape, so every client function
+ * below takes the kind rather than being written twice. */
+export type TagKind = 'art' | 'oracle'
 
-/** Relative `/api/games/{game}/art-tags` path — with `q` for autocomplete matches,
- * without for the full tag list (the tag-browser payload). */
-export function artTagsPath(game: string, q?: string, limit = ART_TAG_SUGGESTION_LIMIT): string {
-  const base = `/api/games/${encodeURIComponent(game)}/art-tags`
+/** One tag in either vocabulary. The two wire types are the same shape; they differ only
+ * in what `count` counts (artworks for `art`, cards for `oracle`). */
+export type TagEntry = ArtTagEntry | OracleTagEntry
+
+/** The route segment each kind's endpoints live under. */
+const TAG_ROUTE: Record<TagKind, string> = { art: 'art-tags', oracle: 'oracle-tags' }
+
+/** How many tag hints the advanced-search autocomplete requests. */
+export const TAG_SUGGESTION_LIMIT = 10
+
+/** Relative `/api/games/{game}/{art,oracle}-tags` path — with `q` for autocomplete
+ * matches, without for the full tag list (the tag-browser payload). */
+export function tagsPath(
+  kind: TagKind,
+  game: string,
+  q?: string,
+  limit = TAG_SUGGESTION_LIMIT,
+): string {
+  const base = `/api/games/${encodeURIComponent(game)}/${TAG_ROUTE[kind]}`
   if (q == null) return base
   const search = new URLSearchParams({ q, limit: String(limit) })
   return `${base}?${search.toString()}`
 }
 
-/** Art tags usable with the `art:` search filter: matches for `q` (starts-with
- * ranked first), or the game's whole tag vocabulary when `q` is omitted. */
-export function getArtTags(
+/** Tags usable with the kind's search filter (`art:` / `otag:`): matches for `q`
+ * (starts-with ranked first), or the game's whole tag vocabulary when `q` is omitted. */
+export function getTags(
+  kind: TagKind,
   game: string,
   q?: string,
-  limit = ART_TAG_SUGGESTION_LIMIT,
-): Promise<{ data: ArtTagEntry[] }> {
-  return request<{ data: ArtTagEntry[] }>(artTagsPath(game, q, limit))
+  limit = TAG_SUGGESTION_LIMIT,
+): Promise<{ data: TagEntry[] }> {
+  return request<{ data: TagEntry[] }>(tagsPath(kind, game, q, limit))
 }
 
 /** The game's whole rules-keyword glossary — every keyword ability, keyword action and
@@ -391,15 +413,20 @@ export function getCardCombos(game: string, id: string): Promise<CardCombos> {
   return request<CardCombos>(`/api/games/${g}/cards/${i}/combos`)
 }
 
-/** The Tagger art tags on a card's **artwork**, most specific first (rarest tag first —
- * `count` is how many catalog artworks carry it). Keyed by illustration, so every
- * printing of the same painting returns the same list, and the list is
- * hierarchy-expanded exactly like the `art:` filter: a `squirrel` artwork also carries
- * `rodent`, `animal`, … Empty when the card's artwork is untagged. */
-export function getCardArtTags(game: string, id: string): Promise<{ data: ArtTagEntry[] }> {
+/** The Tagger tags of one kind on a card, most specific first (rarest tag first).
+ * `art` keys on the card's **artwork** (every printing of the same painting returns the
+ * same list; `count` is artworks); `oracle` keys on the card's gameplay identity (every
+ * printing returns the same list; `count` is cards). Either list is hierarchy-expanded
+ * exactly like its search filter: a `squirrel` artwork also carries `rodent`, `animal`, …
+ * Empty when the card carries no tags of that kind. */
+export function getCardTags(
+  kind: TagKind,
+  game: string,
+  id: string,
+): Promise<{ data: TagEntry[] }> {
   const g = encodeURIComponent(game)
   const i = encodeURIComponent(id)
-  return request<{ data: ArtTagEntry[] }>(`/api/games/${g}/cards/${i}/art-tags`)
+  return request<{ data: TagEntry[] }>(`/api/games/${g}/cards/${i}/${TAG_ROUTE[kind]}`)
 }
 
 /**

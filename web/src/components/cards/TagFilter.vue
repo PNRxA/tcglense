@@ -3,18 +3,26 @@ import { computed, onUnmounted, ref, useId, watch } from 'vue'
 import { BookOpen, X } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import ArtTagBrowser from './ArtTagBrowser.vue'
-import { ART_TAG_MIN_CHARS, useArtTagSuggestions } from '@/composables/useArtTags'
-import { addArtTag, artTagSlug, getArtTagValues, removeArtTag } from '@/lib/searchBuilder'
+import TagBrowser from './TagBrowser.vue'
+import { TAG_MIN_CHARS, useTagSuggestions } from '@/composables/useTags'
+import type { TagKind } from '@/lib/api'
+import { addTag, getTagValues, removeTag, tagSlug } from '@/lib/searchBuilder'
+import { TAG_KIND_COPY } from '@/lib/tagKinds'
 
-// The advanced-search panel's art-tag control (issue #140). Art tags are
-// multi-valued (like the `is:` flags): each picked tag is its own `art:<slug>` token,
-// shown as a removable chip. New tags come from a typed term with server-backed
-// suggestions, or from the A–Z tag browser behind the Browse button.
+// The advanced-search panel's Tagger-tag control, one instance per vocabulary: art tags
+// (`art:`, issue #140) and function tags (`otag:`, issue #760). Tags are multi-valued
+// (like the `is:` flags): each picked tag is its own `<key>:<slug>` token, shown as a
+// removable chip. New tags come from a typed term with server-backed suggestions, or
+// from the A–Z tag browser behind the Browse button.
 const query = defineModel<string>({ required: true })
-const props = defineProps<{ game: string }>()
+const props = defineProps<{ game: string; kind: TagKind }>()
 
-const chips = computed(() => getArtTagValues(query.value))
+const copy = computed(() => TAG_KIND_COPY[props.kind])
+// "Art tag suggestions" / "Function tag suggestions".
+const suggestionsLabel = computed(
+  () => `${copy.value.noun[0]?.toUpperCase()}${copy.value.noun.slice(1)} suggestions`,
+)
+const chips = computed(() => getTagValues(query.value, props.kind))
 
 const term = ref('')
 const debouncedTerm = ref('')
@@ -23,17 +31,16 @@ const activeIndex = ref(-1)
 const browserOpen = ref(false)
 
 const gameRef = computed(() => props.game)
-const { data, isPending } = useArtTagSuggestions(gameRef, debouncedTerm)
+// `kind` is fixed for an instance's life (the panel mounts one control per vocabulary).
+const { data, isPending } = useTagSuggestions(props.kind, gameRef, debouncedTerm)
 
 const trimmedTerm = computed(() => term.value.trim())
 // Hide tags that are already chips — suggesting them again would just no-op.
 const suggestions = computed(() => {
-  const picked = new Set(chips.value.map(artTagSlug))
+  const picked = new Set(chips.value.map(tagSlug))
   return (data.value?.data ?? []).filter((t) => !picked.has(t.slug))
 })
-const showDropdown = computed(
-  () => listboxOpen.value && trimmedTerm.value.length >= ART_TAG_MIN_CHARS,
-)
+const showDropdown = computed(() => listboxOpen.value && trimmedTerm.value.length >= TAG_MIN_CHARS)
 
 // Stable ids for the combobox/listbox ARIA wiring.
 const baseId = useId()
@@ -53,7 +60,7 @@ watch(term, (value) => {
   debounceTimer = setTimeout(() => {
     debouncedTerm.value = value
   }, 250)
-  if (value.trim().length >= ART_TAG_MIN_CHARS) listboxOpen.value = true
+  if (value.trim().length >= TAG_MIN_CHARS) listboxOpen.value = true
 })
 
 watch(suggestions, () => {
@@ -67,7 +74,7 @@ onUnmounted(() => {
 
 function onFocus() {
   clearTimeout(blurTimer)
-  if (trimmedTerm.value.length >= ART_TAG_MIN_CHARS) listboxOpen.value = true
+  if (trimmedTerm.value.length >= TAG_MIN_CHARS) listboxOpen.value = true
 }
 
 function onBlur() {
@@ -78,7 +85,7 @@ function onBlur() {
 }
 
 function add(value: string) {
-  query.value = addArtTag(query.value, value)
+  query.value = addTag(query.value, props.kind, value)
   clearTimeout(debounceTimer)
   term.value = ''
   debouncedTerm.value = ''
@@ -87,7 +94,7 @@ function add(value: string) {
 }
 
 function remove(value: string) {
-  query.value = removeArtTag(query.value, value)
+  query.value = removeTag(query.value, props.kind, value)
 }
 
 function onKeydown(event: KeyboardEvent) {
@@ -147,7 +154,7 @@ function onBrowserCloseAutoFocus(event: Event) {
 <template>
   <div class="space-y-2">
     <div class="flex items-center justify-between">
-      <label :for="inputId" class="text-sm leading-none font-medium">Art tags</label>
+      <label :for="inputId" class="text-sm leading-none font-medium">{{ copy.label }}</label>
       <Button
         ref="browseButtonRef"
         variant="ghost"
@@ -160,18 +167,18 @@ function onBrowserCloseAutoFocus(event: Event) {
       </Button>
     </div>
 
-    <!-- One removable chip per active `art:` token. -->
+    <!-- One removable chip per active tag token (`art:` / `otag:`). -->
     <div v-if="chips.length" class="flex flex-wrap gap-1.5">
       <span
         v-for="chip in chips"
         :key="chip"
         class="bg-secondary text-secondary-foreground inline-flex items-center gap-1 rounded-md py-0.5 pr-1 pl-2 text-xs"
       >
-        {{ artTagSlug(chip) }}
+        {{ tagSlug(chip) }}
         <button
           type="button"
           class="hover:bg-muted rounded p-0.5"
-          :aria-label="`Remove art tag ${artTagSlug(chip)}`"
+          :aria-label="`Remove ${copy.noun} ${tagSlug(chip)}`"
           @click="remove(chip)"
         >
           <X class="size-3" aria-hidden="true" />
@@ -185,7 +192,7 @@ function onBrowserCloseAutoFocus(event: Event) {
         v-model="term"
         type="text"
         class="h-8"
-        placeholder="e.g. squirrel"
+        :placeholder="copy.placeholder"
         role="combobox"
         aria-autocomplete="list"
         autocomplete="off"
@@ -200,7 +207,7 @@ function onBrowserCloseAutoFocus(event: Event) {
         v-if="showDropdown"
         :id="listboxId"
         role="listbox"
-        aria-label="Art tag suggestions"
+        :aria-label="suggestionsLabel"
         class="bg-popover text-popover-foreground absolute z-40 mt-1 max-h-56 w-full overflow-auto rounded-md border p-1 shadow-md"
       >
         <button
@@ -226,10 +233,11 @@ function onBrowserCloseAutoFocus(event: Event) {
       </div>
     </div>
 
-    <ArtTagBrowser
+    <TagBrowser
       v-model="query"
       v-model:open="browserOpen"
       :game="game"
+      :kind="kind"
       @close-auto-focus="onBrowserCloseAutoFocus"
     />
   </div>
