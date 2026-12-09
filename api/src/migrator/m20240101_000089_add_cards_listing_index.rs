@@ -24,7 +24,16 @@ use sea_orm_migration::prelude::*;
 ///   index-only walk of this index (~0.7k); `t:creature` at offset 38,000 went 82k → 22.8k
 ///   from the id-only page query alone.
 ///
-/// The after-numbers for the whole benchmark are in the PR that added this migration.
+/// **After** (same harness, 1,203 replayed listing requests, identical totals and bodies):
+/// the unfiltered listing **23.7k → 4.5k** buffers on page 1 and **110k → 7.9k** deep; any
+/// static-column sort (`number`, `cmc`, `rarity`, …) **47.4k → 8.9k** at any depth; broad
+/// filters likewise (`t:creature` 112k → 8.3k, `id<=bant` 105k → 7.7k, `pow>=10` 164k →
+/// 8.7k); a price sort 47.4k → 28.3k (its id query still reads the heap). Every request outside
+/// the `prints`/`sets` leaves: 38.7M → 22.9M buffers in all, time-to-first-byte 213 s → 84 s.
+/// The cost: a selective filter's page now pays a ~180-buffer primary-key lookup for its rows
+/// (already cached by the id query). Left over: `sort=set` deep pages still walk
+/// `idx_cards_game_set_code_collector_number_int` + heap (131k → 50k) — this index's key order
+/// cannot serve that sort.
 ///
 /// **The `INCLUDE` list is the set of static columns the listing reads most** — the search
 /// compiler's common column leaves (colour, identity, mana value/cost, type line, P/T,

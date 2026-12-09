@@ -880,6 +880,31 @@ it deliberately leaves out is listed at the end of this section.
   `maintain_cards` pass for index-only-scan visibility, §"Release calendar cold reads", which
   does not change this finding). The sibling `array_member` leaves (`finishes`, `promo_types`,
   `frame_effects`) scan identically and are deliberately unindexed — no surface issues one alone.
+- **Card listings count without the sort and fetch ids before rows; one projection index makes
+  both index-only (`handlers/shared/card_page.rs`, `m…089`).** Prod (I/O-bound) took 2.9 s for
+  the unfiltered page 1, 8–10 s deep, 17–19 s for a deep `t:creature`. Two SeaORM-paginator
+  shapes were the cause: `num_items()` counts `(SELECT <70 columns> … ORDER BY …)`, which
+  Postgres cannot pull up, so the unfiltered count walked the name index with a heap visit per
+  row (111k buffers, against a 23.7k-page heap); and `fetch_page` sorts ≈1.6 KB rows, which the
+  planner avoids by walking the name index + heap even for a deep page. The seam counts the
+  query cut to `cards.id` with its ORDER BY cleared (still a subquery count — SQLite's `unique:`
+  fold is an outer `GROUP BY`), pages the id-only query, then reads the page's rows by primary
+  key and restores the order in Rust; the count and the id query run concurrently so two scans
+  of the same table share one pass of I/O on Postgres. `idx_cards_listing` — the default order
+  as key, partial on `folded_onto_id IS NULL`, the static filter/sort columns as `INCLUDE` —
+  turns every non-price pass into a ~4.3k-buffer index-only scan. Measured on the real catalog
+  over 1,203 replayed requests (identical totals and bodies): outside the `prints`/`sets`
+  leaves 38.7M → 22.9M buffers, 213 s → 84 s to first byte; unfiltered 23.7k → 4.5k (page 1)
+  and 110k → 7.9k (deep); a static sort 47.4k → 8.9k; a price sort 47.4k → 28.3k. Trade-offs
+  taken: a selective filter's page pays a ~180-buffer primary-key lookup (rows the id query has
+  just cached); the `INCLUDE` list is capped by Postgres' 32 columns per index, key included,
+  so the rarer leaves (`loyalty`, `defense`, `color_indicator`, `unique:art`'s
+  `illustration_id`, most `is:` booleans) still read the heap; prices and `updated_at` are kept
+  out on purpose (the daily rewrite stays HOT-eligible, the index stable) — a price leaf or sort
+  reads the heap once per pass; `sort=set` deep pages still walk the set index + heap (131k →
+  50k), since no key order serves both it and the name order. The id list is a plain bound
+  `IN (…)`: one prepared statement per page length (the page size in practice), not worth a
+  backend-specific `= ANY($1)` array.
 
 ## Transactional email (Resend / Cloudflare)
 
