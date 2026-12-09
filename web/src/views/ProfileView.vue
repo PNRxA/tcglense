@@ -3,8 +3,6 @@ import { computed, ref } from 'vue'
 import { UserCircle } from '@lucide/vue'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
-import ApiKeysManager from '@/components/account/ApiKeysManager.vue'
-import ConnectedAppsManager from '@/components/account/ConnectedAppsManager.vue'
 import SetUsernameDialog from '@/components/collection/SetUsernameDialog.vue'
 import { usePageMeta } from '@/lib/seo'
 import { useAuthStore } from '@/stores/auth'
@@ -78,17 +76,6 @@ const usernameDialogOpen = ref(false)
         </div>
       </CardContent>
     </Card>
-
-    <div class="mt-6">
-      <ApiKeysManager />
-    </div>
-
-    <!-- Renders nothing when the site has OAuth (connecting apps) switched off. The card
-         owns the homepage AI-assistant row's deep link (`/profile#connected-apps`) and
-         scrolls itself into view once its list has answered. -->
-    <div class="mt-6 empty:hidden">
-      <ConnectedAppsManager />
-    </div>
 
     <SetUsernameDialog v-model:open="usernameDialogOpen" />
   </div>

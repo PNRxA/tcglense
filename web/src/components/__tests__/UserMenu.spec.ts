@@ -13,6 +13,8 @@ function makeRouter() {
       { path: '/', component: { template: '<div />' } },
       { path: '/login', component: { template: '<div />' } },
       { path: '/profile', component: { template: '<div />' } },
+      { path: '/api-access', component: { template: '<div />' } },
+      { path: '/alerts', component: { template: '<div />' } },
       { path: '/settings', component: { template: '<div />' } },
     ],
   })
@@ -68,5 +70,31 @@ describe('UserMenu', () => {
     expect(wrapper.text()).not.toContain('Ash')
     expect(wrapper.text()).not.toContain('ash@pallet.town')
     expect(wrapper.find('.sr-only').text()).toBe('Account menu')
+  })
+
+  it('lists the account pages, API & apps between Profile and Alerts', async () => {
+    const { wrapper, store } = await mountMenu()
+    store.accessToken = 'token'
+    store.user = {
+      id: 1,
+      email: 'ash@pallet.town',
+      created_at: '2026-01-01T00:00:00Z',
+      username: 'Ash',
+      discriminator: 7,
+      handle: 'Ash-0007',
+      currency: 'USD',
+      accent: 'pink',
+    }
+    await wrapper.vm.$nextTick()
+    await wrapper.find('button').trigger('click')
+    await wrapper.vm.$nextTick()
+
+    const links = wrapper.findAll('a').map((a) => [a.attributes('href'), a.text()])
+    expect(links).toEqual([
+      ['/profile', 'Profile'],
+      ['/api-access', 'API & apps'],
+      ['/alerts', 'Alerts'],
+      ['/settings', 'Settings'],
+    ])
   })
 })

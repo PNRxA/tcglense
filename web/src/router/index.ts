@@ -3,6 +3,7 @@ import { loginRedirectQuery, safeInternalPath } from '@/lib/utils'
 import { reloadOnChunkError } from './reloadOnChunkError'
 import { trackPageReferrer } from './pageReferrer'
 import { useAuthStore } from '@/stores/auth'
+import { CONNECTED_APPS_ID } from '@/lib/oauthConsent'
 // HomeView stays eager (it's the landing page — lazy-loading it just adds a chunk RTT to
 // the most common first paint). The auth/profile/email views are lazy: they're reached
 // rarely and don't belong in the initial bundle.
@@ -465,6 +466,18 @@ const router = createRouter({
       name: 'profile',
       component: () => import('@/views/ProfileView.vue'),
       meta: { requiresAuth: true },
+      // The Connected apps card moved to /api-access; an old `/profile#connected-apps` link
+      // (bookmarked, or in the wild) follows it there, hash and all. Plain /profile stays.
+      beforeEnter: (to) =>
+        to.hash === `#${CONNECTED_APPS_ID}` ? { path: '/api-access', hash: to.hash, replace: true } : true,
+    },
+    // API keys + OAuth-connected apps (and the MCP server URL), split off the profile page.
+    // The homepage AI-assistant row deep-links its Connected apps card (`CONNECTED_APPS_PATH`).
+    {
+      path: '/api-access',
+      name: 'api-access',
+      component: () => import('@/views/ApiAccessView.vue'),
+      meta: { requiresAuth: true },
     },
     // Personal display preferences (card size, bulk threshold). Signed-in only, like the
     // profile page — the bulk threshold shapes the collection value the account owns.
@@ -563,7 +576,7 @@ const router = createRouter({
     // button lands on the alert settings' release section — so scroll there, not to the top.
     // vue-router resolves the lazy view before scrolling, and the target is normally static
     // markup (not gated on a query), so the element exists by then. The one exception is the
-    // profile's Connected apps card (`#connected-apps`), whose content waits on its query
+    // API & apps page's Connected apps card (`#connected-apps`), whose content waits on its query
     // (hidden, or only a loading line, until it answers) — ConnectedAppsManager scrolls itself
     // into view once the answer is laid out.
     if (to.hash) return { el: to.hash, top: 16 }
