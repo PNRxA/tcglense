@@ -610,8 +610,12 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   reads the caller's collection), a precon neither `suggestions` nor `pricing` — refused with
   the reason and the source's kinds (`Source::supports`; a new kind goes into `ALL_KINDS` and
   each source's REST surface together, or is excluded there). `card` / `cards_seen` (1–30)
-  belong to `stats` and `seed` (0–4294967295) / `mulligans`
-  (0–6) to `goldfish`, and an input given with another kind refuses the call. The answer is
+  belong to `stats`; `seed` (0–4294967295) / `mulligans` (0–6) / `bottom` (card ids, at most
+  one per mulligan) / `draws` (0–100) / `opening` (0–40) to `goldfish`; `sections` (names,
+  resolved like every deck tool's — a deck's only after the deck is proven readable, a
+  precon's against its fixed `Command zone` / `Deck` / `Sideboard` — unknown = refused) to
+  both; `page` to `pricing` — every input the kind's REST read takes reaches its core, and an
+  input given with another kind refuses the call. The answer is
   `{ deck_id?, handle?, precon?, kind, <kind>: … }`, a compact projection (`tools/deck_analysis/`) of the REST
   DTO that drops presentation-only fields and full card payloads (cards become `CardLine`s)
   but never a caveat: a `null` stays `null` (unknown, never zero or `[]`), the bracket stays
@@ -620,7 +624,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `total_usd` is the deck's value, the goldfish echoes its seed, and every capped list keeps
   its exact count beside it with `truncated` (`MAX_LISTED_NAMES` 20, `MAX_LISTED_CARDS` 25,
   `MAX_LISTED_TOKENS` 50 with 10 sources each, `MAX_LISTED_COMBOS` 25 per list with text cut
-  to 400 characters, `MAX_LISTED_PRICE_LINES` 50). `suggestions` reads the very
+  to 400 characters) — except pricing's rows, which page instead (`MAX_LISTED_PRICE_LINES`
+  50 a page, `page` / `has_more`, `line_count` exact, the totals and `swappable_count` the
+  whole deck's on every page) so every row's cheapest printing is reachable. `suggestions` reads the very
   `analytics_cache` memo the REST read stores (`owned_deck_suggestions_body` answers the
   serialised body) and parses it through a private mirror of the `DeckSuggestions` wire
   shape, so a change to that DTO's kept fields must keep `tools/deck_analysis/suggestions.rs`
@@ -778,7 +784,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   1–200 names (`MAX_REORDER_SECTIONS`, the core's per-deck section cap);
   `update_deck_section`'s `position` 0–10000; `change_deck_card_printings` 1–100 items with
   both ids ≤ 200; `get_deck_analysis` `card` ≤ 200, `cards_seen` 1–30 (the stats read's
-  `MAX_CARDS_SEEN`), `seed` 0–4294967295, `mulligans` 0–6 and the list caps above;
+  `MAX_CARDS_SEEN`), `seed` 0–4294967295, `mulligans` 0–6, `bottom` ≤ `mulligans` ids (each
+  ≤ 200, no comma), `draws` 0–100, `opening` 0–40, `sections` ≤ 200 names (each ≤ 100),
+  pricing `page` 1–10000 and the list caps above;
   `get_product_holdings` 1–100 product ids (each ≤ 200); `list_product_holdings` `limit` 1–25
   (default 10), `page` 1–10000, `query` ≤ 200, `set` ≤ 20; `add_products` / `remove_products`
   1–50 items, quantity 1–100 per item, product ids ≤ 200 (the card adjust's caps, through its

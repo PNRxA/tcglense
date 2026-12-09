@@ -49,8 +49,8 @@ pub use analysis::{
 // The cores behind those analysis handlers (load the precon + analyse), shared with the
 // MCP `get_deck_analysis` tool so an assistant reads the analysis the precon page shows.
 pub(crate) use analysis::{
-    precon_bracket_for, precon_combos_for, precon_goldfish_for, precon_legality_for,
-    precon_mana_for, precon_roles_for, precon_stats_for, precon_tokens_for,
+    precon_analysis_sections, precon_bracket_for, precon_combos_for, precon_goldfish_for,
+    precon_legality_for, precon_mana_for, precon_roles_for, precon_stats_for, precon_tokens_for,
 };
 pub use copy::copy_precon_deck;
 pub use read::{card_precons, get_precon, list_precon_groups, list_precons, precon_facets};

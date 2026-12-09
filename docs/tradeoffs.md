@@ -392,8 +392,15 @@ it deliberately leaves out is listed at the end of this section.
   suggestions, goldfish) are `get_deck_analysis { source, kind }` rather than ten tools:
   ten more entries would crowd every assistant's tool list for questions users ask now and
   then, the reads share one input (a deck) and one rate class, and the few kind-specific
-  inputs (`card` / `cards_seen`, `seed` / `mulligans`) are refused on the wrong kind rather
-  than silently ignored. One tool also means one place that charges the Analytics class.
+  inputs (`card` / `cards_seen`; `seed` / `mulligans` / `bottom` / `draws` / `opening`;
+  `sections` for both stats and goldfish; pricing's `page`) are refused on the wrong kind
+  rather than silently ignored. One tool also means one place that charges the Analytics class.
+  Each kind forwards **every** input its REST read takes — a goldfish that could mulligan
+  but not choose what goes to the bottom, or deal but not draw, is half a London mulligan —
+  but `sections` takes **names**, not the REST ids (resolved like every deck tool's, a deck's
+  only once it is proven readable so a refusal never lists another user's sections), and
+  `draws` stops at 100 where REST allows 500: the answer lists every card in the hand, and
+  100 already draws a whole Commander library.
   `legality` became a kind too once the tool could analyse a precon — a source `get_deck` does
   not read — and it is the same projection as `get_deck`'s (which, with a `handle`, carries a
   public deck's verdict through that same projection), so the two cannot disagree.
@@ -420,6 +427,11 @@ it deliberately leaves out is listed at the end of this section.
   `truncated` flag, and no caveat is dropped (a `null` stays unknown, the bracket stays a
   floor with its note, combos keep `available`, mana keeps its caveats, the goldfish echoes
   its seed), because the caveats are what stop an assistant from over-reading the numbers.
+  Pricing's rows **page** rather than cap: "swap everything to its cheapest printing" needs
+  every row's target, so a 50-row cut would make the SPA's swap-all impossible on a bigger
+  deck. A page is a window over the core's one stable order (price, name, row identity),
+  and the totals and `swappable_count` stay the whole deck's on every page — the invariant
+  that `total_usd` is the deck's value cannot depend on which page was asked for.
   Suggestions is the exception in mechanism, not in rule: its core answers the
   `analytics_cache`'s serialised body (the REST read's exact bytes), so the tool parses that
   body through a narrow private mirror of the wire shape rather than recomputing it or

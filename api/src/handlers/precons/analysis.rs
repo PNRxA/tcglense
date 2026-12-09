@@ -66,6 +66,13 @@ const SECTIONS: [(PreconBoard, i32, &str); 3] = [
     (PreconBoard::Side, 2, "Sideboard"),
 ];
 
+/// The analysis sections a precon can have, as `(id, name)` in display order — the
+/// vocabulary its `sections` query parameters address (the MCP `get_deck_analysis` tool
+/// resolves section names against it).
+pub(crate) fn precon_analysis_sections() -> impl Iterator<Item = (i32, &'static str)> {
+    SECTIONS.iter().map(|(_, id, name)| (*id, *name))
+}
+
 fn section_for(board: &str) -> Option<(i32, &'static str)> {
     SECTIONS
         .iter()
