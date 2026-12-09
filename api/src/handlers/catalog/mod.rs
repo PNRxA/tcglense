@@ -28,8 +28,8 @@ use crate::entities::prelude::Card;
 use crate::error::AppError;
 use crate::handlers::shared::{
     CardExportFormat, DEFAULT_DROP_PAGE_SIZE, DEFAULT_PAGE_SIZE, MAX_DROP_PAGE_SIZE, MAX_PAGE_SIZE,
-    SortDir, SortField, every_word_in_name_or_set_with, leading_words_rank, resolve_page,
-    search_condition, set_codes_matching, term_names_a_set, trim_query,
+    SortDir, SortField, WordSets, every_word_in_name_or_set_with, leading_words_rank, resolve_page,
+    search_condition, term_names_a_set, trim_query,
 };
 use crate::scryfall::search::{cust_vals, escape_like, indexed_text_expr};
 
@@ -138,7 +138,11 @@ pub use sets::{
 };
 pub use status::{__path_ingest_status, __path_list_games};
 
-/// Card art for a given id is immutable, so it is safe to cache aggressively.
+/// 30 days, `immutable` — a deliberate trade-off, not a claim that card art never changes.
+/// The origin store refreshes an image when Scryfall's image version moves, but the public
+/// image URL carries no version, so a browser or CDN already holding the old image keeps it
+/// for up to 30 days; closing that needs a version on the public URL (a wire change). See
+/// `docs/tradeoffs.md` §Images & assets.
 const IMAGE_CACHE_CONTROL: &str = "public, max-age=2592000, immutable";
 
 /// Map an image-cache error to the right HTTP response for the two image proxies
@@ -361,7 +365,7 @@ pub struct NameSuggestParams {
 /// ([`crate::handlers::shared::build_collection_sets`]), all through
 /// [`crate::scryfall::FoldedSetCounts`] — so neither the grouping nor any header disagrees with
 /// the grid.
-fn catalog_cards(game: &str) -> Select<card::Entity> {
+pub(crate) fn catalog_cards(game: &str) -> Select<card::Entity> {
     Card::find()
         .filter(card::Column::Game.eq(game))
         .filter(crate::scryfall::not_folded_foil_variant())
@@ -471,9 +475,10 @@ fn indexed_name_like(dialect: Dialect, pattern: String) -> SimpleExpr {
 /// Three seams, deliberately none of them new: the match is
 /// [`every_word_in_name_or_set_with`] — the sealed-product and precon listings' all-words
 /// rule, widened (issue #709) so `sol ring cmr` and `cmr 129` name a printing: a word may
-/// instead be a set code or part of a set name, resolved through [`set_codes_matching`]
-/// over the set map the handler already holds, or a digit-bearing collector number in such
-/// a set — gated by [`term_names_a_set`], so a term that *is* a set name (`bloomburrow`,
+/// instead be a set code or part of a set name, resolved through [`WordSets::of`] over the
+/// set map the handler already holds, or a digit-bearing collector number in such a set (a
+/// code word confining the number to its own set — `tla 129` never reaches an Ou*tla*ws
+/// #129) — gated by [`term_names_a_set`], so a term that *is* a set name (`bloomburrow`,
 /// `oath of the gatewatch`) gets the plain name rule and answers no arbitrary cards —
 /// spelled through [`indexed_name_like`] so the name half rides the trigram index; the
 /// one-per-name fold is [`fold_by_name_ranked`] (on SQLite [`fold_unique_by`], the engine
@@ -517,7 +522,7 @@ fn card_name_search_parts(
         |pattern| indexed_name_like(dialect, pattern),
         card::Column::SetCode,
         card::Column::CollectorNumber,
-        |word| set_codes_matching(word, set_names),
+        |word| WordSets::of(word, set_names),
         term_names_a_set(term, set_names),
     )?;
     // Name matches first — the widened rule may only append rows, never reorder the ones

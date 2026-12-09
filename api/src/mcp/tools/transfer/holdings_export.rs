@@ -21,11 +21,12 @@ use crate::handlers::shared::card_export::{CardExportFormat, holdings_export_pag
 use crate::handlers::shared::require_game;
 use crate::handlers::wishlist::wishlist_cards_export_statement;
 
+use super::super::MAX_SEARCH_SYNTAX_CHARS;
 use super::super::adjust::HoldingList;
 use super::super::holdings_list::{
     HeldFinish, HeldListOptions, HoldingSort, SortDirection, check_held_params,
 };
-use super::super::products::{MAX_QUERY_CHARS, MAX_SET_CHARS};
+use super::super::products::MAX_SET_CHARS;
 use super::super::{
     ToolContext, ToolFailure, check_len, input_schema, rate, read_only, resolve_game, trimmed,
 };
@@ -74,7 +75,7 @@ pub struct ExportHoldingsInput {
     pub format: Option<HoldingsExportFormat>,
     /// "text" / "names" only: a search filter in the site's card-search syntax, e.g.
     /// "t:creature c:g" — only the held cards it matches.
-    #[schemars(length(max = 200))]
+    #[schemars(length(max = MAX_SEARCH_SYNTAX_CHARS))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub filter: Option<String>,
@@ -200,7 +201,7 @@ fn list_params(
         ));
     }
     if let Some(filter) = filter {
-        check_len("filter", filter, MAX_QUERY_CHARS)?;
+        check_len("filter", filter, MAX_SEARCH_SYNTAX_CHARS)?;
     }
     if let Some(set) = set {
         check_len("set", set, MAX_SET_CHARS)?;
@@ -397,7 +398,7 @@ mod tests {
             // Blank filters are absent.
             assert!(list_params(&input(format, Some("  "), None), format).is_ok());
         }
-        let long = "x".repeat(MAX_QUERY_CHARS + 1);
+        let long = "x".repeat(MAX_SEARCH_SYNTAX_CHARS + 1);
         assert!(
             list_params(
                 &input(HoldingsExportFormat::Names, Some(&long), None),

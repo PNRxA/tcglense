@@ -3,10 +3,16 @@
 //!
 //! When configured, the bucket replaces the on-disk directory as the cache's store, so a
 //! deployment on ephemeral disk (DigitalOcean App Platform) still fetches each asset from
-//! the provider **once, ever**: the bytes outlive redeploys. It is still the *lazy* cache —
-//! an object is written only after a live view missed it and the provider answered 2xx —
-//! never a bulk mirror (the fingerprint build's [`ImageCache::fetch_bytes`] never writes
-//! here).
+//! the provider **once per image version**: the bytes outlive redeploys. It is still the
+//! *lazy* cache — an object is written only after a live view missed it (or found it stale)
+//! and the provider answered 2xx — never a bulk mirror (the fingerprint build's
+//! [`ImageCache::fetch_bytes`] never writes here).
+//!
+//! **Versions:** a PUT for a versioned source URL records the version as
+//! `x-amz-meta-source-version` metadata (signed like `Content-Type`); a GET reports it back
+//! — or, for an object written before versions were recorded, its `Last-Modified` — as an
+//! [`ObjectVersion`] for the staleness rule in [`super::freshness`]. Overwriting in place
+//! keeps the key layout unchanged and leaves no orphaned objects.
 //!
 //! The store is an optimisation, never a point of failure: every outcome other than a
 //! clean `200` with a non-empty body is a miss (the caller then fetches from the
@@ -33,7 +39,12 @@ use std::time::{Duration, Instant};
 use reqwest::{Client, StatusCode, header};
 use rusty_s3::{Bucket, Credentials, S3Action, UrlStyle};
 
+use super::freshness::{self, ObjectVersion};
 use crate::config::ImageBucketConfig;
+
+/// The object metadata header carrying the image version (epoch seconds) a copy was fetched
+/// for — see the module docs.
+const SOURCE_VERSION_HEADER: &str = "x-amz-meta-source-version";
 
 /// Lifetime of each presigned URL. It is used immediately, so this only needs to absorb
 /// a little clock skew between us and the storage provider.
@@ -77,9 +88,15 @@ impl Failure {
     }
 }
 
+/// An object read back from the bucket: its bytes and what it says about its version.
+pub(super) struct StoredObject {
+    pub(super) bytes: Vec<u8>,
+    pub(super) version: ObjectVersion,
+}
+
 /// What a bucket GET found.
 enum Lookup {
-    Hit(Vec<u8>),
+    Hit(StoredObject),
     /// The object isn't there (`404`) — the normal first-view miss, not logged.
     Miss,
     /// Anything else (bad credentials, `5xx`, network, timeout, an empty object): also
@@ -141,15 +158,15 @@ impl ImageBucket {
         }
     }
 
-    /// The bytes stored under `key`, or `None` on any kind of miss (a failure is logged,
-    /// throttled). An empty object is never served: it's treated as a miss so the caller
-    /// re-fetches and overwrites it.
-    pub(super) async fn get(&self, client: &Client, key: &str) -> Option<Vec<u8>> {
+    /// The object stored under `key` (bytes + [`ObjectVersion`]), or `None` on any kind of
+    /// miss (a failure is logged, throttled). An empty object is never served: it's treated
+    /// as a miss so the caller re-fetches and overwrites it.
+    pub(super) async fn get(&self, client: &Client, key: &str) -> Option<StoredObject> {
         if self.cooling() {
             return None;
         }
         match self.lookup(client, key).await {
-            Lookup::Hit(bytes) => Some(bytes),
+            Lookup::Hit(object) => Some(object),
             Lookup::Miss => None,
             Lookup::Failed(failure) => {
                 self.fail("read", key, failure);
@@ -174,25 +191,38 @@ impl ImageBucket {
         if !status.is_success() {
             return Lookup::Failed(Failure::Status(format!("HTTP {status}")));
         }
+        let version = object_version(response.headers());
         match response.bytes().await {
             Ok(bytes) if bytes.is_empty() => {
                 Lookup::Failed(Failure::Status("empty object".to_string()))
             }
-            Ok(bytes) => Lookup::Hit(bytes.to_vec()),
+            Ok(bytes) => Lookup::Hit(StoredObject {
+                bytes: bytes.to_vec(),
+                version,
+            }),
             Err(err) => Lookup::Failed(Failure::transport(err)),
         }
     }
 
-    /// Store `bytes` under `key` with `content_type` (so the object is directly servable).
-    /// Never called with an empty body or for anything but a successful provider download.
-    /// A failure is logged (throttled) and otherwise ignored: the caller serves its bytes
-    /// either way. No ACL is sent, so the object inherits the bucket's (private) policy.
-    /// Skipped (a no-op) while the bucket is cooling down after a transport failure.
-    pub(super) async fn put(&self, client: &Client, key: &str, content_type: &str, bytes: &[u8]) {
+    /// Store `bytes` under `key` with `content_type` (so the object is directly servable)
+    /// and, for a `Some(version)`, the [`SOURCE_VERSION_HEADER`] metadata (overwriting any
+    /// older copy in place). Never called with an empty body or for anything but a
+    /// successful provider download. A failure is logged (throttled) and otherwise ignored:
+    /// the caller serves its bytes either way. No ACL is sent, so the object inherits the
+    /// bucket's (private) policy. Skipped (a no-op) while the bucket is cooling down after a
+    /// transport failure.
+    pub(super) async fn put(
+        &self,
+        client: &Client,
+        key: &str,
+        content_type: &str,
+        bytes: &[u8],
+        version: Option<u64>,
+    ) {
         if self.cooling() {
             return;
         }
-        if let Err(failure) = self.store(client, key, content_type, bytes).await {
+        if let Err(failure) = self.store(client, key, content_type, bytes, version).await {
             self.fail("write", key, failure);
         }
     }
@@ -203,14 +233,23 @@ impl ImageBucket {
         key: &str,
         content_type: &str,
         bytes: &[u8],
+        version: Option<u64>,
     ) -> Result<(), Failure> {
+        let version = version.map(|v| v.to_string());
         let mut action = self.bucket.put_object(Some(&self.credentials), key);
-        // Signed, so it must be sent with exactly this value (it is, below).
+        // Signed, so each must be sent with exactly this value (it is, below).
         action.headers_mut().insert("content-type", content_type);
+        if let Some(version) = &version {
+            action
+                .headers_mut()
+                .insert(SOURCE_VERSION_HEADER, version.as_str());
+        }
         let url = action.sign(PRESIGN_TTL);
-        let response = client
-            .put(url)
-            .header(header::CONTENT_TYPE, content_type)
+        let mut request = client.put(url).header(header::CONTENT_TYPE, content_type);
+        if let Some(version) = &version {
+            request = request.header(SOURCE_VERSION_HEADER, version.as_str());
+        }
+        let response = request
             .timeout(BUCKET_REQUEST_TIMEOUT)
             .body(bytes.to_vec())
             .send()
@@ -241,6 +280,19 @@ impl ImageBucket {
                  summarised at most once a minute)"
             );
         }
+    }
+}
+
+/// What an object's response headers say about its version: the
+/// [`SOURCE_VERSION_HEADER`] metadata if present and valid (exact), else its
+/// `Last-Modified` as epoch seconds (an unmarked object), else nothing.
+fn object_version(headers: &header::HeaderMap) -> ObjectVersion {
+    let text = |name| headers.get(name).and_then(|v| v.to_str().ok());
+    match text(SOURCE_VERSION_HEADER).and_then(freshness::parse_epoch) {
+        Some(version) => ObjectVersion::Marked(version),
+        None => ObjectVersion::Unmarked(
+            text(header::LAST_MODIFIED.as_str()).and_then(freshness::parse_http_date),
+        ),
     }
 }
 
@@ -277,7 +329,44 @@ impl WarnThrottle {
 mod tests {
     use std::time::Duration;
 
-    use super::WarnThrottle;
+    use reqwest::header::{HeaderMap, HeaderValue, LAST_MODIFIED};
+
+    use super::{ObjectVersion, SOURCE_VERSION_HEADER, WarnThrottle, object_version};
+
+    #[test]
+    fn object_version_prefers_valid_metadata_then_last_modified() {
+        let headers = |pairs: &[(&'static str, &'static str)]| {
+            let mut map = HeaderMap::new();
+            for (name, value) in pairs {
+                map.insert(*name, HeaderValue::from_static(value));
+            }
+            map
+        };
+        let date = "Tue, 14 Nov 2023 22:13:20 GMT";
+        assert_eq!(
+            object_version(&headers(&[
+                (SOURCE_VERSION_HEADER, "17"),
+                ("last-modified", date)
+            ])),
+            ObjectVersion::Marked(17)
+        );
+        assert_eq!(
+            object_version(&headers(&[
+                (SOURCE_VERSION_HEADER, "x"),
+                ("last-modified", date)
+            ])),
+            ObjectVersion::Unmarked(Some(1_700_000_000)),
+            "invalid metadata falls back to Last-Modified"
+        );
+        assert_eq!(
+            object_version(&headers(&[(LAST_MODIFIED.as_str(), "garbage")])),
+            ObjectVersion::Unmarked(None)
+        );
+        assert_eq!(
+            object_version(&HeaderMap::new()),
+            ObjectVersion::Unmarked(None)
+        );
+    }
 
     #[test]
     fn warn_throttle_admits_one_line_per_interval_and_counts_the_rest() {

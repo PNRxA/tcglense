@@ -51,6 +51,7 @@ pub struct FindDecksWithCardOutput {
 /// One deck holding the card.
 #[derive(Debug, Serialize)]
 pub struct DeckWithCard {
+    /// The deck's summary as list_decks gives it (the description cut to 200 characters).
     pub deck: DeckSummary,
     /// Copies (regular + foil, any printing) in the deck proper — maybeboards excluded.
     pub quantity: i64,
@@ -75,7 +76,8 @@ pub fn tool() -> Tool {
     Tool::new(
         NAME,
         "Which of the user's decks contain a card (`card_id` from search_cards) — any printing \
-         of it counts. Each deck comes with its summary (as list_decks gives it), the copies in \
+         of it counts. Each deck comes with its summary (as list_decks gives it: the description \
+         cut to 200 characters), the copies in \
          the deck proper (`quantity`) and in its maybeboards (`maybeboard_quantity`, counted \
          apart: a deck with only those is still considering the card), and the exact printings \
          behind them. Most recently updated deck first, up to 100 with the exact `total`; no \
@@ -101,7 +103,8 @@ pub async fn run(
         .into_iter()
         .take(MAX_DECKS)
         .map(|found| DeckWithCard {
-            deck: DeckSummary::new(ctx.links, found.deck),
+            // The listings' summary: the description cut as list_decks cuts it.
+            deck: DeckSummary::new(ctx.links, found.deck).listed(),
             quantity: found.quantity,
             maybeboard_quantity: found.maybeboard_quantity,
             printings: found

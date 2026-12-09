@@ -97,8 +97,9 @@ services:
       # ── Durable image store (DigitalOcean Spaces) — OPTIONAL, COMMENTED OUT ON PURPOSE ──
       # With all five IMAGE_BUCKET_* set, the origin keeps every image it fetches in this
       # private Space (lazily, on first view), so a CDN miss is served from the bucket and
-      # Scryfall is asked once per asset, ever. Keep CDN_MODE=true and the Cloudflare cache
-      # rules: the CDN stays the first line; the bucket overrides CDN_MODE as the store.
+      # Scryfall is asked once per image version (again only when it replaces the image).
+      # Keep CDN_MODE=true and the Cloudflare cache rules: the CDN stays the first line; the
+      # bucket overrides CDN_MODE as the store.
       #
       # The five are ALL-OR-NOTHING: a partial set refuses to boot. So this block stays
       # commented out (reference values only). Turn it on from the DASHBOARD: App → Settings

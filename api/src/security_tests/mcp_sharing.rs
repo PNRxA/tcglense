@@ -540,7 +540,34 @@ async fn list_decks_and_get_deck_read_another_players_public_decks_by_handle() {
         .collect();
     // Public only, most recently updated first (sharing bumped `updated_at`).
     assert_eq!(ids, [also, shown]);
-    assert_eq!(listed["truncated"], false);
+    assert_eq!(listed["total"], 2);
+    assert_eq!(listed["has_more"], false);
+    // The public form pages too, over the same order.
+    let paged = structured(
+        &call(
+            &app,
+            &viewer,
+            "list_decks",
+            json!({ "handle": handle, "limit": 1, "page": 2 }),
+        )
+        .await,
+    );
+    assert_eq!(paged["decks"][0]["deck_id"], shown);
+    assert_eq!(
+        (paged["total"].clone(), paged["has_more"].clone()),
+        (json!(2), json!(false))
+    );
+    // Folders are private: a folder_id never goes with a handle.
+    let message = tool_error(
+        &call(
+            &app,
+            &viewer,
+            "list_decks",
+            json!({ "handle": handle, "folder_id": 1 }),
+        )
+        .await,
+    );
+    assert!(message.contains("folders are private"), "{message}");
     for deck in listed["decks"].as_array().unwrap() {
         let id = deck["deck_id"].as_i64().unwrap();
         assert_eq!(deck["url"], format!("{base}/decks/{id}"));

@@ -39,6 +39,49 @@ pub struct CardSummary {
     pub url: String,
 }
 
+/// One printing in a `compact: true` listing (`search_cards`, `list_printings`): a
+/// [`CardSummary`] without `set_name`, `image_url` and `url` — the output's one
+/// [`CardLinkTemplates`] rebuilds both links from `id`, and `set_code` names the set.
+/// `no_image: true` (present only then) keeps what a non-compact `image_url: null` says: the
+/// card has no image, so the image template does not apply to it.
+#[derive(Debug, Clone, Serialize)]
+pub struct CompactCard {
+    /// The card's external id — the `card_id` every other tool takes.
+    pub id: String,
+    pub name: String,
+    pub set_code: String,
+    pub collector_number: String,
+    pub rarity: Option<String>,
+    /// Market price of a regular copy, USD, as a decimal string.
+    pub usd: Option<String>,
+    /// Market price of a foil copy, USD, as a decimal string.
+    pub usd_foil: Option<String>,
+    /// Set (to `true`) only when the card has no image.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_image: bool,
+}
+
+/// A listing row: the full [`CardSummary`] by default, the [`CompactCard`] with
+/// `compact: true`. Untagged, so a default row serialises exactly as a `CardSummary` does.
+#[derive(Debug, Clone, Serialize)]
+#[serde(untagged)]
+pub enum CardRow {
+    Full(CardSummary),
+    Compact(CompactCard),
+}
+
+/// The one top-level `links` object a `compact: true` listing carries in place of every
+/// row's links: URL templates with a literal `{id}` placeholder for a row's `id`
+/// ([`Links::card_templates`]; substituting an id gives exactly [`Links::card_page`] /
+/// [`Links::image`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CardLinkTemplates {
+    /// The card's page on the site.
+    pub card_page: String,
+    /// The card's image (only for a row without `no_image: true`).
+    pub card_image: String,
+}
+
 /// A card inside a decklist or a product's card list — cheaper than [`CardSummary`]: no
 /// image or page link (search_cards / list_printings give those), just what identifies the
 /// printing and what a deck builder reads off it.
@@ -91,22 +134,57 @@ impl Links {
 
     /// The image proxy: `GET /api/games/{game}/cards/{id}/image?size=normal`.
     pub fn image(&self, game: &str, id: &str) -> String {
-        format!(
-            "{}/api/games/{}/cards/{}/image?size=normal",
-            self.base,
-            encode_segment(game),
-            encode_segment(id)
-        )
+        self.image_at(game, &encode_segment(id))
     }
 
     /// The SPA's card page: `/cards/{game}/cards/{id}` (`web/src/router/index.ts`).
     pub fn card_page(&self, game: &str, id: &str) -> String {
+        self.card_page_at(game, &encode_segment(id))
+    }
+
+    /// [`Self::image`] with an already-encoded id segment (or the template's `{id}`).
+    fn image_at(&self, game: &str, id_segment: &str) -> String {
         format!(
-            "{}/cards/{}/cards/{}",
+            "{}/api/games/{}/cards/{id_segment}/image?size=normal",
             self.base,
             encode_segment(game),
-            encode_segment(id)
         )
+    }
+
+    /// [`Self::card_page`] with an already-encoded id segment (or the template's `{id}`).
+    fn card_page_at(&self, game: &str, id_segment: &str) -> String {
+        format!(
+            "{}/cards/{}/cards/{id_segment}",
+            self.base,
+            encode_segment(game)
+        )
+    }
+
+    /// The `links` templates of a `compact: true` listing: the card page and image links
+    /// with a literal `{id}` where the (percent-encoded) card id goes — built by the same
+    /// functions as the real links, so the two cannot drift.
+    pub fn card_templates(&self, game: &str) -> CardLinkTemplates {
+        CardLinkTemplates {
+            card_page: self.card_page_at(game, "{id}"),
+            card_image: self.image_at(game, "{id}"),
+        }
+    }
+
+    /// One listing row: [`Self::summary`], or with `compact` the [`CompactCard`].
+    pub fn row(&self, game: &str, card: CardResponse, compact: bool) -> CardRow {
+        if !compact {
+            return CardRow::Full(self.summary(game, card));
+        }
+        CardRow::Compact(CompactCard {
+            no_image: !card.has_image,
+            id: card.id,
+            name: card.name,
+            set_code: card.set_code,
+            collector_number: card.collector_number,
+            rarity: card.rarity,
+            usd: card.prices.usd,
+            usd_foil: card.prices.usd_foil,
+        })
     }
 
     /// The SPA's deck page: `/decks/{game}/{deck_id}` (`web/src/router/index.ts`).
@@ -314,6 +392,54 @@ mod tests {
             "https://cards.example/keywords/mtg/first-strike"
         );
         assert_eq!(links.alerts_page(), "https://cards.example/alerts");
+    }
+
+    #[test]
+    fn the_compact_templates_are_the_real_links_with_the_id_substituted() {
+        let links = Links::new("https://cards.example/");
+        let templates = links.card_templates("mtg");
+        assert_eq!(
+            templates,
+            CardLinkTemplates {
+                card_page: "https://cards.example/cards/mtg/cards/{id}".to_string(),
+                card_image: "https://cards.example/api/games/mtg/cards/{id}/image?size=normal"
+                    .to_string(),
+            }
+        );
+        for id in ["0000579f-7b35-4ed3-b44c-db2a538066fe", "a b/c"] {
+            let encoded = encode_segment(id);
+            assert_eq!(
+                templates.card_page.replace("{id}", &encoded),
+                links.card_page("mtg", id)
+            );
+            assert_eq!(
+                templates.card_image.replace("{id}", &encoded),
+                links.image("mtg", id)
+            );
+        }
+    }
+
+    #[test]
+    fn a_compact_row_drops_the_links_and_set_name_but_keeps_no_image() {
+        let links = Links::new("https://cards.example");
+        let card = |has_image: bool| CardResponse {
+            has_image,
+            ..CardResponse::from(crate::test_support::card_model(7))
+        };
+        let full = serde_json::to_value(links.row("mtg", card(true), false)).unwrap();
+        assert_eq!(
+            full,
+            serde_json::to_value(links.summary("mtg", card(true))).unwrap(),
+            "a default row is the CardSummary, byte for byte"
+        );
+        let compact = serde_json::to_value(links.row("mtg", card(true), true)).unwrap();
+        for gone in ["image_url", "url", "set_name", "no_image"] {
+            assert!(compact.get(gone).is_none(), "{gone}: {compact}");
+        }
+        assert_eq!(compact["id"], "ext-7");
+        assert_eq!(compact["set_code"], "tst");
+        let imageless = serde_json::to_value(links.row("mtg", card(false), true)).unwrap();
+        assert_eq!(imageless["no_image"], true);
     }
 
     #[test]

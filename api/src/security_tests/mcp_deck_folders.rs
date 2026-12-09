@@ -552,3 +552,65 @@ async fn a_read_only_credential_lists_folders_but_never_changes_them() {
     assert_eq!(Deck::find().count(&app.state.db).await.unwrap(), 1);
     assert_eq!(DeckFolder::find().count(&app.state.db).await.unwrap(), 1);
 }
+
+#[tokio::test]
+async fn list_decks_narrows_to_one_folder_and_refuses_a_foreign_one() {
+    let app = mcp_app().await;
+    let (_, key) = deck_user(&app, "mcp-folder-list@example.com").await;
+    let shelf = new_folder(&app, &key, "Shelf").await;
+    let empty = new_folder(&app, &key, "Empty").await;
+    let filed = new_deck(&app, &key, json!({ "name": "Filed", "folder_id": shelf })).await;
+    let also = new_deck(
+        &app,
+        &key,
+        json!({ "name": "Also filed", "folder_id": shelf }),
+    )
+    .await;
+    new_deck(&app, &key, json!({ "name": "Loose" })).await;
+
+    let list = |arguments: Value| {
+        let (app, key) = (&app, &key);
+        async move { structured(&call(app, key, "list_decks", arguments).await) }
+    };
+    let ids = |listed: &Value| -> Vec<i64> {
+        listed["decks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["deck_id"].as_i64().unwrap())
+            .collect()
+    };
+    let in_shelf = list(json!({ "folder_id": shelf })).await;
+    assert_eq!(ids(&in_shelf), [also, filed]);
+    assert_eq!(in_shelf["total"], 2);
+    assert_eq!(in_shelf["has_more"], false);
+    // With a query, both narrow; an empty folder is an empty page.
+    let narrowed = list(json!({ "folder_id": shelf, "query": "also" })).await;
+    assert_eq!(ids(&narrowed), [also]);
+    let none = list(json!({ "folder_id": empty })).await;
+    assert_eq!(
+        (none["decks"].clone(), none["total"].clone()),
+        (json!([]), json!(0))
+    );
+    assert_eq!(list(json!({})).await["total"], 3);
+
+    // Another user's folder (and an unknown one) is the folder tools' one not-found.
+    let (_, stranger) = deck_user(&app, "mcp-folder-list-stranger@example.com").await;
+    for folder_id in [shelf, 999_999] {
+        let message = tool_error(
+            &call(
+                &app,
+                &stranger,
+                "list_decks",
+                json!({ "folder_id": folder_id }),
+            )
+            .await,
+        );
+        assert!(
+            message.contains("folder not found"),
+            "{folder_id}: {message}"
+        );
+    }
+    let message = tool_error(&call(&app, &key, "list_decks", json!({ "folder_id": 0 })).await);
+    assert!(message.contains("folder_id"), "{message}");
+}

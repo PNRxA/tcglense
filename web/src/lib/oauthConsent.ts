@@ -5,13 +5,17 @@ import type { OAuthAuthorizeParams, OAuthResourceKind } from '@/lib/api/generate
 // and the connected-apps list. Unit-tested without mounting.
 
 /**
- * The profile's "Connected apps" card's anchor id. The card scrolls itself into view when
- * the route carries this hash — its content lands only once its list query answers, after
- * the router's own hash scroll has already run (see `ConnectedAppsManager.vue`).
+ * The "Connected apps" card's anchor id (on the API & apps page, `/integrations`). The card
+ * scrolls itself into view when the route carries this hash — its content lands only once
+ * its list query answers, after the router's own hash scroll has already run (see
+ * `ConnectedAppsManager.vue`).
  */
 export const CONNECTED_APPS_ID = 'connected-apps'
-/** The deep link to that card (the homepage's AI-assistants row). */
-export const CONNECTED_APPS_PATH = `/profile#${CONNECTED_APPS_ID}`
+/**
+ * The deep link to that card (the homepage's AI-assistants row, the consent page). The old
+ * `/profile#connected-apps` link redirects here (the router's `redirectLegacyConnectedApps` guard).
+ */
+export const CONNECTED_APPS_PATH = `/integrations#${CONNECTED_APPS_ID}`
 
 /** The authorization-request parameters the consent page relays to the server, verbatim. */
 export const OAUTH_AUTHORIZE_PARAM_KEYS = [
@@ -91,8 +95,8 @@ export type OAuthAccessDescriptions = {
  * informed consent, so it must cover everything the grant can do** (docs/invariants.md §
  * OAuth authorization server):
  *
- * - `mcp`: the MCP server's seventy-four tools (`api/src/mcp/server.rs` `tool_list()`), of
- *   which `is_write_tool` flags thirty-seven. Read, by item:
+ * - `mcp`: the MCP server's seventy-five tools (`api/src/mcp/server.rs` `tool_list()`), of
+ *   which `is_write_tool` flags thirty-eight. Read, by item:
  *   1. collection and wish list — `get_holdings` / `list_holdings` (counts, and paging the
  *      cards on either list), `get_holdings_analysis` (summary, per-set completion,
  *      breakdown; the collection's value history, value change and movers),
@@ -120,8 +124,9 @@ export type OAuthAccessDescriptions = {
  *      `list_releases`, `get_catalog_info` (formats, product / precon types, data freshness).
  *   Write, by item:
  *   1. `add_cards` / `remove_cards` / `add_products` / `remove_products` (deltas, either
- *      list) and `add_deck_to_collection` (one of the user's decks, a precon, or another
- *      player's public deck by handle);
+ *      list), `change_card_printings` (held copies to another printing, either list) and
+ *      `add_deck_to_collection` (one of the user's decks, a precon, or another player's
+ *      public deck by handle);
  *   2. `import_collection` (merge, overwrite, or **replace** — deletes every owned card the
  *      import does not hold);
  *   3. `create_deck` (incl. from a precon) / `import_deck` / `copy_deck` (own, or another
@@ -168,7 +173,7 @@ export const OAUTH_ACCESS_DESCRIPTIONS = {
     write: {
       lead: 'Change your cards, decks, games, sharing and price alerts:',
       items: [
-        'Add and remove cards and sealed products in your collection and wish list, ' +
+        'Add, change and remove cards and sealed products in your collection and wish list, ' +
           'including every card of a deck or preconstructed deck',
         'Import into your collection — or replace it, removing every card not in the import',
         'Create, import, copy, edit and delete decks and deck folders, including copies of ' +

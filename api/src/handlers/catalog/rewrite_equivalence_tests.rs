@@ -132,10 +132,18 @@ pub(crate) async fn seed(db: &DatabaseConnection) {
         .expect("insert card");
     }
     // Pin a couple of rows the set/number arms must find.
-    for (id, set, number) in [(151, "cmr", "129"), (152, "cmr", "12")] {
+    // Two printings of one name at #129 in `cmr` and `leg` — `leg` is a code *and* a
+    // substring of "Commander Legends", so `leg 129` must reach the `leg` one only (a code word
+    // confines the number beside it to its own set) while `legends 129` reaches both.
+    for (id, set, number, name) in [
+        (151, "cmr", "129", "Sol Ring"),
+        (152, "cmr", "12", "Sol Ring"),
+        (153, "cmr", "129", "Probe Relic"),
+        (154, "leg", "129", "Probe Relic"),
+    ] {
         card::Model {
-            name: "Sol Ring".into(),
-            oracle_id: Some("o-Sol Ring".into()),
+            name: name.into(),
+            oracle_id: Some(format!("o-{name}")),
             set_code: set.into(),
             collector_number: number.into(),
             ..crate::test_support::card_model(id)
@@ -483,6 +491,9 @@ async fn assert_card_leg_matches(db: &DatabaseConnection, dialect: Dialect) -> u
         "sol ring leg",
         "cmr 129",
         "cmr 12",
+        "leg 129",
+        "legends 129",
+        "probe leg 129",
         "sol 12a cmr",
         "legends",
         "commander legends",
@@ -528,6 +539,33 @@ async fn assert_card_leg_matches(db: &DatabaseConnection, dialect: Dialect) -> u
         non_empty >= 60,
         "the fixture answers most terms: {non_empty}"
     );
+    // Main's exact-code rule, through the fold: `leg 129`'s number sits in `leg` alone, so
+    // "Probe Relic" is represented by its `leg` printing (154), never the `cmr` one (153) that
+    // `leg` only reaches by name; `legends` is no code, so `legends 129` reaches both and the
+    // fold keeps `MIN(id)` (on Postgres; SQLite's representative is arbitrary).
+    let probe_ids = |rows: Vec<i32>| -> Vec<i32> {
+        rows.into_iter()
+            .filter(|id| [153, 154].contains(id))
+            .collect()
+    };
+    for (term, expected) in [("leg 129", vec![154]), ("probe leg 129", vec![154])] {
+        let rows = ids(
+            db,
+            super::card_name_search_query("mtg", term, 50, dialect, &sets).unwrap(),
+        )
+        .await;
+        assert_eq!(probe_ids(rows), expected, "{term}");
+    }
+    let rows = ids(
+        db,
+        super::card_name_search_query("mtg", "legends 129", 50, dialect, &sets).unwrap(),
+    )
+    .await;
+    let probe = probe_ids(rows);
+    assert_eq!(probe.len(), 1, "one row per name: {probe:?}");
+    if dialect == Dialect::Postgres {
+        assert_eq!(probe, vec![153]);
+    }
     checked
 }
 
@@ -536,7 +574,7 @@ pub(crate) async fn assert_rewrites_match(db: &DatabaseConnection, dialect: Dial
     let leaves = assert_leaves_match(db, dialect).await;
     assert_eq!(leaves, 3 * 7 * 6 * 3 + 4 * 2 + 3 * 14 * 2);
     assert_eq!(assert_unique_folds_match(db, dialect).await, 9 * 3);
-    assert_eq!(assert_card_leg_matches(db, dialect).await, 20 * 4);
+    assert_eq!(assert_card_leg_matches(db, dialect).await, 23 * 4);
 }
 
 #[cfg(test)]

@@ -22,16 +22,31 @@
 //! **Object-storage store** (`IMAGE_BUCKET_*`): when a bucket is configured it *is* the
 //! store — it takes precedence over both the disk directory and CDN mode, and `base_dir`
 //! is never touched — so a deployment on ephemeral disk keeps every fetched asset across
-//! redeploys and asks the provider for it once, ever. Same lazy flow, same object
-//! identity as the disk layout; every bucket failure fails open to the provider. See
+//! redeploys and asks the provider for it once per image version. Same lazy flow, same
+//! object identity as the disk layout; every bucket failure fails open to the provider. See
 //! [`bucket`].
+//!
+//! **Image versions:** a Scryfall image URL ends in `?<epoch>` — the card's
+//! `image_updated_at`, rewritten into the stored URL by every bulk sync — read by the one
+//! [`image_version`] seam. The bucket and disk stores record the version a copy was fetched
+//! for, and a copy strictly older than the current version is **refreshed lazily**, inside
+//! the cache-or-fetch core, on a live view only (never a sweep: still not a bulk path).
+//! **Every** refresh attempt that reached the provider — success or failure — is remembered
+//! under its own negative-cache key ([`freshness::refresh_key`], never the asset's) for the
+//! negative-cache window, so the provider is asked at most once per asset version per
+//! window per process, and later views serve whatever the store holds: the refreshed copy
+//! once it is written, the stale one otherwise (an old image beats none) — a failed refresh
+//! or a failed store write therefore serves the stale copy until the window passes rather
+//! than re-downloading per view. Unversioned URLs (TCGplayer products) and set icons never
+//! refresh. See [`freshness`].
 
 pub mod bucket;
+mod disk;
+mod freshness;
 mod upstream_log;
 
 use std::collections::HashMap;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -39,9 +54,7 @@ use reqwest::{Client, StatusCode};
 use tokio::sync::Semaphore;
 
 pub use bucket::ImageBucket;
-
-/// Monotonic counter giving each in-flight download a unique temp filename.
-static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+use disk::DiskCopy;
 
 /// How long a "this asset isn't available upstream" result is remembered before the
 /// proxy will ask the provider again — the negative-cache window (see the module docs).
@@ -183,7 +196,8 @@ impl ImageCache {
     /// The stored size slots are *semantic* sizes; the format is whatever the provider URL
     /// says, so the extension, `Content-Type` and cache identity (disk path, bucket key,
     /// negative-cache key) all come from [`image_format`] of `source_url` — never from
-    /// `size`.
+    /// `size`. The stored copy is refreshed when it is older than [`image_version`] of
+    /// `source_url` (see the module docs).
     pub async fn get(
         &self,
         game: &str,
@@ -192,7 +206,8 @@ impl ImageCache {
         source_url: &str,
     ) -> Result<CachedImage, ImageError> {
         let (ext, content_type) = image_format(source_url);
-        self.get_cached(game, size, key, ext, content_type, source_url)
+        let version = image_version(source_url);
+        self.get_cached(game, size, key, ext, content_type, source_url, version)
             .await
     }
 
@@ -208,6 +223,9 @@ impl ImageCache {
     /// Return a cached SVG (e.g. a set icon) under `<base>/<game>/<category>/`,
     /// downloading it from `source_url` on a miss. Same caching guarantees as
     /// [`get`]; the bytes are served as `image/svg+xml`.
+    ///
+    /// Set icons are **unversioned** (never refreshed): the timestamp on a set-icon URL is
+    /// not a reliable per-asset image version, and icons effectively never change.
     pub async fn get_svg(
         &self,
         game: &str,
@@ -215,12 +233,22 @@ impl ImageCache {
         key: &str,
         source_url: &str,
     ) -> Result<CachedImage, ImageError> {
-        self.get_cached(game, category, key, "svg", "image/svg+xml", source_url)
-            .await
+        self.get_cached(
+            game,
+            category,
+            key,
+            "svg",
+            "image/svg+xml",
+            source_url,
+            None,
+        )
+        .await
     }
 
-    /// Core cache-or-fetch: serve `<base>/<game>/<category>/<key>.<ext>` from
-    /// disk, downloading + persisting it (temp file + atomic rename) on a miss.
+    /// Core cache-or-fetch: serve `<base>/<game>/<category>/<key>.<ext>` from the store,
+    /// downloading + persisting it on a miss, and refreshing a copy older than `version`
+    /// (the current image version; `None` = never stale) on a hit.
+    #[allow(clippy::too_many_arguments)]
     async fn get_cached(
         &self,
         game: &str,
@@ -229,6 +257,7 @@ impl ImageCache {
         ext: &str,
         content_type: &'static str,
         source_url: &str,
+        version: Option<u64>,
     ) -> Result<CachedImage, ImageError> {
         // The asset's cache identity, also the negative-cache key (matches the disk
         // layout so it's unique per game/size/key/ext; used in CDN mode too).
@@ -239,7 +268,7 @@ impl ImageCache {
             // identity above).
             ImageStore::Bucket(bucket) => {
                 return self
-                    .get_via_bucket(bucket, &neg_key, content_type, source_url)
+                    .get_via_bucket(bucket, &neg_key, content_type, source_url, version)
                     .await;
             }
             // CDN mode: never touch `base_dir`. A fronting CDN caches the immutable
@@ -260,13 +289,28 @@ impl ImageCache {
 
         // Sanitise every path segment defensively against traversal.
         let dir = base_dir.join(sanitize(game)).join(sanitize(category));
-        let path = dir.join(format!("{}.{ext}", sanitize(key)));
+        let stem = sanitize(key);
+        let path = dir.join(format!("{stem}.{ext}"));
+        let serve = |bytes| CachedImage {
+            bytes,
+            content_type,
+        };
 
-        if let Ok(bytes) = tokio::fs::read(&path).await {
-            return Ok(CachedImage {
-                bytes,
-                content_type,
-            });
+        match disk::read(&path, version).await {
+            Some(DiskCopy::Fresh(bytes)) => return Ok(serve(bytes)),
+            Some(DiskCopy::Stale { bytes, current }) => {
+                let slot = DiskSlot {
+                    dir: &dir,
+                    path: &path,
+                    stem: &stem,
+                    ext,
+                };
+                let bytes = self
+                    .refresh_on_disk(slot, &neg_key, current, source_url, bytes)
+                    .await;
+                return Ok(serve(bytes));
+            }
+            None => {}
         }
 
         // A recent upstream "not available" short-circuits before we hit the provider
@@ -280,12 +324,9 @@ impl ImageCache {
         let _permit = self.fetch_limit.acquire().await.ok();
 
         // Re-check: another task may have populated the cache — or recorded a failure —
-        // while we waited on the permit.
-        if let Ok(bytes) = tokio::fs::read(&path).await {
-            return Ok(CachedImage {
-                bytes,
-                content_type,
-            });
+        // while we waited on the permit. Only a fresh copy ends the miss here.
+        if let Some(DiskCopy::Fresh(bytes)) = disk::read(&path, version).await {
+            return Ok(serve(bytes));
         }
         if let Some(status) = self.negative_hit(&neg_key) {
             return Err(ImageError::Unavailable(status));
@@ -293,44 +334,141 @@ impl ImageCache {
 
         let bytes = self.fetch_tracked(&neg_key, source_url).await?;
 
-        tokio::fs::create_dir_all(&dir).await?;
-        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let tmp = dir.join(format!(".{}.{ext}.{seq}.tmp", sanitize(key)));
-        tokio::fs::write(&tmp, &bytes).await?;
-        // Rename is atomic on one filesystem; if a concurrent fetch won, reuse it.
-        if let Err(err) = tokio::fs::rename(&tmp, &path).await {
-            let _ = tokio::fs::remove_file(&tmp).await;
+        // If the rename lost to a concurrent fetch, reuse the winner's file.
+        if let Err(err) = disk::publish(&dir, &path, &stem, ext, &bytes, version).await {
             if let Ok(existing) = tokio::fs::read(&path).await {
-                return Ok(CachedImage {
-                    bytes: existing,
-                    content_type,
-                });
+                return Ok(serve(existing));
             }
             return Err(err.into());
         }
-        Ok(CachedImage {
-            bytes,
-            content_type,
-        })
+        Ok(serve(bytes))
+    }
+
+    /// Disk-store refresh of a copy older than `current` (see the module docs): under the
+    /// `fetch_limit` permit, download through [`fetch_tracked`](Self::fetch_tracked) keyed by
+    /// [`freshness::refresh_key`] and overwrite the file (temp + rename, marked with
+    /// `current`). Returns the bytes to serve — the new ones, or `stale` when the refresh
+    /// is negatively cached or fails in any way. Re-checks after the permit: another task
+    /// may have just refreshed it.
+    async fn refresh_on_disk(
+        &self,
+        slot: DiskSlot<'_>,
+        identity: &str,
+        current: u64,
+        source_url: &str,
+        stale: Vec<u8>,
+    ) -> Vec<u8> {
+        let refresh_key = freshness::refresh_key(identity, current);
+        if self.negative_hit(&refresh_key).is_some() {
+            return stale;
+        }
+        let _permit = self.fetch_limit.acquire().await.ok();
+        if let Some(DiskCopy::Fresh(bytes)) = disk::read(slot.path, Some(current)).await {
+            return bytes;
+        }
+        if self.negative_hit(&refresh_key).is_some() {
+            return stale;
+        }
+        let Some(fresh) = self.fetch_refresh(&refresh_key, source_url).await else {
+            return stale;
+        };
+        let written = disk::publish(
+            slot.dir,
+            slot.path,
+            slot.stem,
+            slot.ext,
+            &fresh,
+            Some(current),
+        );
+        if let Err(err) = written.await {
+            // Bounded to once per asset version per window by the refresh marker.
+            tracing::warn!(
+                identity,
+                error = %err,
+                "image refresh could not be written to disk; serving it anyway (the stale \
+                 file is served until the negative-cache window passes)"
+            );
+        }
+        fresh
+    }
+
+    /// Download a refreshed copy through [`fetch_tracked`](Self::fetch_tracked) under the
+    /// refresh's own negative-cache key (the **caller holds** the `fetch_limit` permit).
+    /// `None` — serve the stale copy — on any failure, transient or definitive, and on an
+    /// empty 2xx body, which must never overwrite a good copy.
+    ///
+    /// Whatever the outcome, the attempt is then remembered under `refresh_key` for the
+    /// negative-cache window (both stores check it before asking the provider), so one
+    /// (asset, version) costs at most one provider request per window per process — even
+    /// when the provider is failing transiently, answers empty, or the store write that
+    /// follows never lands. This runs after `fetch_tracked`, which clears the key on success.
+    /// The recorded status is only ever tested for presence on a refresh key (a refresh hit
+    /// serves the stored copy, never an error): the refusal's own status for a definitive
+    /// `4xx`, `503` for a transient failure, `204` for an empty body, `200` for a success.
+    /// Refresh markers share the negative map and its [`NEGATIVE_CACHE_CAP`] prune bound.
+    async fn fetch_refresh(&self, refresh_key: &str, source_url: &str) -> Option<Vec<u8>> {
+        let (marker, fresh) = match self.fetch_tracked(refresh_key, source_url).await {
+            Ok(bytes) if !bytes.is_empty() => (StatusCode::OK, Some(bytes)),
+            Ok(_) => {
+                tracing::debug!(
+                    key = refresh_key,
+                    "image refresh got an empty body; serving the stored copy"
+                );
+                (StatusCode::NO_CONTENT, None)
+            }
+            Err(err) => {
+                tracing::debug!(
+                    key = refresh_key,
+                    error = %err,
+                    "image refresh failed; serving the stored copy"
+                );
+                let marker = match err {
+                    ImageError::Unavailable(status) => status,
+                    _ => StatusCode::SERVICE_UNAVAILABLE,
+                };
+                (marker, None)
+            }
+        };
+        self.record_negative(refresh_key.to_string(), marker);
+        fresh
     }
 
     /// Bucket-store flow: negative cache → bucket GET → on a miss, download from the
     /// provider (under the `fetch_limit` permit, through [`fetch_tracked`](Self::fetch_tracked)
     /// so the negative cache behaves exactly as on the other stores) → serve, with the PUT
-    /// sent in a background task. Every
-    /// bucket failure fails open (see [`bucket`]); nothing is written unless the provider
-    /// answered 2xx with a non-empty body.
+    /// sent in a background task. A hit older than `version` is refreshed the same way
+    /// (see [`refresh_from_provider`](Self::refresh_from_provider)), serving the stale bytes
+    /// if that fails. Every bucket failure fails open (see [`bucket`]); nothing is written
+    /// unless the provider answered 2xx with a non-empty body.
     async fn get_via_bucket(
         &self,
         bucket: &Arc<ImageBucket>,
         object_key: &str,
         content_type: &'static str,
         source_url: &str,
+        version: Option<u64>,
     ) -> Result<CachedImage, ImageError> {
         if let Some(status) = self.negative_hit(object_key) {
             return Err(ImageError::Unavailable(status));
         }
-        if let Some(bytes) = bucket.get(&self.client, object_key).await {
+        if let Some(object) = bucket.get(&self.client, object_key).await {
+            let stale = version.filter(|_| freshness::object_is_stale(version, object.version));
+            let Some(current) = stale else {
+                return Ok(CachedImage {
+                    bytes: object.bytes,
+                    content_type,
+                });
+            };
+            let bytes = match self
+                .refresh_from_provider(object_key, current, source_url)
+                .await
+            {
+                Some(fresh) => {
+                    self.spawn_put(bucket, object_key, content_type, &fresh, Some(current));
+                    fresh
+                }
+                None => object.bytes,
+            };
             return Ok(CachedImage {
                 bytes,
                 content_type,
@@ -349,22 +487,57 @@ impl ImageCache {
         // The permit is provider politeness; the upload goes to our own store.
         drop(permit);
 
-        // Upload in the background: the response never waits on our own store (a slow or
-        // hung bucket would otherwise hold every first view for the request timeout). The
-        // task owns a copy of the (small) image; a failure is logged inside `put`.
         if !bytes.is_empty() {
-            let bucket = Arc::clone(bucket);
-            let client = self.client.clone();
-            let key = object_key.to_string();
-            let upload = bytes.clone();
-            tokio::spawn(async move {
-                bucket.put(&client, &key, content_type, &upload).await;
-            });
+            self.spawn_put(bucket, object_key, content_type, &bytes, version);
         }
         Ok(CachedImage {
             bytes,
             content_type,
         })
+    }
+
+    /// Bucket-store refresh of an object older than `current`: the refresh's own negative
+    /// key ([`freshness::refresh_key`]) is checked before and after taking the
+    /// `fetch_limit` permit, then [`fetch_refresh`](Self::fetch_refresh). `None` = serve the
+    /// stale object. Like a miss, the bucket itself is not re-probed after the permit.
+    async fn refresh_from_provider(
+        &self,
+        identity: &str,
+        current: u64,
+        source_url: &str,
+    ) -> Option<Vec<u8>> {
+        let refresh_key = freshness::refresh_key(identity, current);
+        if self.negative_hit(&refresh_key).is_some() {
+            return None;
+        }
+        let _permit = self.fetch_limit.acquire().await.ok();
+        if self.negative_hit(&refresh_key).is_some() {
+            return None;
+        }
+        self.fetch_refresh(&refresh_key, source_url).await
+    }
+
+    /// Upload `bytes` (never empty) under `object_key`, recording `version`, in the
+    /// background: the response never waits on our own store (a slow or hung bucket would
+    /// otherwise hold every first view for the request timeout). The task owns a copy of
+    /// the (small) image; a failure is logged inside `put`.
+    fn spawn_put(
+        &self,
+        bucket: &Arc<ImageBucket>,
+        object_key: &str,
+        content_type: &'static str,
+        bytes: &[u8],
+        version: Option<u64>,
+    ) {
+        let bucket = Arc::clone(bucket);
+        let client = self.client.clone();
+        let key = object_key.to_string();
+        let upload = bytes.to_vec();
+        tokio::spawn(async move {
+            bucket
+                .put(&client, &key, content_type, &upload, version)
+                .await;
+        });
     }
 
     /// [`download`](Self::download), then reflect the outcome into the negative cache:
@@ -489,7 +662,8 @@ pub(crate) fn is_allowed_image_url(url: &str) -> bool {
 }
 
 /// The cache extension and `Content-Type` for a raster image, from the extension of the
-/// URL's **path** (the `?<timestamp>` query Scryfall appends is ignored; case-insensitive):
+/// URL's **path** (the `?<timestamp>` query Scryfall appends is ignored here — it is the
+/// [`image_version`]; case-insensitive):
 /// `.webp` → WebP, `.png` → PNG, anything else (`.jpg`, `.jpeg`, none, unparseable) → JPEG —
 /// the historical default, so product images and pre-WebP card URLs are unchanged.
 pub(crate) fn image_format(url: &str) -> (&'static str, &'static str) {
@@ -503,6 +677,25 @@ pub(crate) fn image_format(url: &str) -> (&'static str, &'static str) {
         Some("png") => ("png", "image/png"),
         _ => ("jpg", "image/jpeg"),
     }
+}
+
+/// The image version a source URL carries: Scryfall appends `?<unix-epoch-seconds>` — the
+/// card's `image_updated_at` — to every image URL, so `Some(n)` iff the URL parses and its
+/// **whole** query is a non-empty run of ASCII digits fitting a `u64`; anything else
+/// (no query, `?a=1`, an empty query, overflow, unparseable — a TCGplayer product URL)
+/// → `None`, which never makes a stored copy stale. The one seam reading it.
+pub(crate) fn image_version(url: &str) -> Option<u64> {
+    let parsed = reqwest::Url::parse(url).ok()?;
+    freshness::parse_epoch(parsed.query()?)
+}
+
+/// Where a disk-store asset lives: its directory, final path, and the sanitised key and
+/// extension that name its temp file.
+struct DiskSlot<'a> {
+    dir: &'a Path,
+    path: &'a Path,
+    stem: &'a str,
+    ext: &'a str,
 }
 
 /// An asset's cache identity — the disk path under `base_dir`, the bucket object key and
@@ -532,6 +725,9 @@ fn sanitize(input: &str) -> String {
 
 #[cfg(test)]
 mod bucket_tests;
+
+#[cfg(test)]
+mod freshness_tests;
 
 #[cfg(test)]
 mod tests {
@@ -923,6 +1119,35 @@ mod tests {
             image_format("https://tcgplayer-cdn.tcgplayer.com/product/1_in_1000x1000.jpg"),
             jpg,
             "product images unchanged"
+        );
+    }
+
+    #[test]
+    fn image_version_is_the_whole_numeric_query() {
+        use super::image_version;
+        assert_eq!(
+            image_version("https://cards.scryfall.io/large/front/9/2/920f.jpg?1796326857"),
+            Some(1_796_326_857)
+        );
+        assert_eq!(
+            image_version("https://cards.scryfall.io/large/front/9/2/920f.jpg"),
+            None,
+            "no query"
+        );
+        assert_eq!(image_version("https://x.scryfall.io/a.jpg?"), None, "empty");
+        assert_eq!(image_version("https://x.scryfall.io/a.jpg?a=1"), None);
+        assert_eq!(image_version("https://x.scryfall.io/a.jpg?17&x=1"), None);
+        assert_eq!(image_version("https://x.scryfall.io/a.jpg?+17"), None);
+        assert_eq!(
+            image_version("https://x.scryfall.io/a.jpg?99999999999999999999"),
+            None,
+            "overflow"
+        );
+        assert_eq!(image_version("not a url?17"), None, "unparseable");
+        assert_eq!(
+            image_version("https://tcgplayer-cdn.tcgplayer.com/product/1_in_1000x1000.jpg"),
+            None,
+            "product images carry no version"
         );
     }
 

@@ -3,6 +3,7 @@ import { loginRedirectQuery, safeInternalPath } from '@/lib/utils'
 import { reloadOnChunkError } from './reloadOnChunkError'
 import { trackPageReferrer } from './pageReferrer'
 import { useAuthStore } from '@/stores/auth'
+import { CONNECTED_APPS_ID } from '@/lib/oauthConsent'
 // HomeView stays eager (it's the landing page — lazy-loading it just adds a chunk RTT to
 // the most common first paint). The auth/profile/email views are lazy: they're reached
 // rarely and don't belong in the initial bundle.
@@ -465,6 +466,21 @@ const router = createRouter({
       name: 'profile',
       component: () => import('@/views/ProfileView.vue'),
       meta: { requiresAuth: true },
+      // An old `/profile#connected-apps` link is sent on to /integrations by
+      // `redirectLegacyConnectedApps` (a global guard, below).
+    },
+    // API keys + OAuth-connected apps (and the MCP server URL), split off the profile page.
+    // The homepage AI-assistant row deep-links its Connected apps card (`CONNECTED_APPS_PATH`).
+    // Shown as "API & apps" but routed at /integrations: an SPA path must never start with
+    // `/api`. The Vite dev/preview proxy (which the e2e run also uses) matches `/api` as a
+    // plain string prefix, so a hard load of e.g. `/api-keys` would go to the backend and
+    // 404. The deploy proxies match `/api/` by path segment; the stricter rule keeps dev and
+    // production in step.
+    {
+      path: '/integrations',
+      name: 'integrations',
+      component: () => import('@/views/IntegrationsView.vue'),
+      meta: { requiresAuth: true },
     },
     // Personal display preferences (card size, bulk threshold). Signed-in only, like the
     // profile page — the bulk threshold shapes the collection value the account owns.
@@ -563,9 +579,9 @@ const router = createRouter({
     // button lands on the alert settings' release section — so scroll there, not to the top.
     // vue-router resolves the lazy view before scrolling, and the target is normally static
     // markup (not gated on a query), so the element exists by then. The one exception is the
-    // profile's Connected apps card (`#connected-apps`), whose content waits on its query
-    // (hidden, or only a loading line, until it answers) — ConnectedAppsManager scrolls itself
-    // into view once the answer is laid out.
+    // API & apps page's Connected apps card (`#connected-apps`), whose content waits on its
+    // query (hidden, or only a loading line, until it answers) — ConnectedAppsManager scrolls
+    // itself into view once the answer is laid out.
     if (to.hash) return { el: to.hash, top: 16 }
     return { top: 0 }
   },
@@ -646,6 +662,21 @@ export async function authGuard(to: RouteLocationNormalized) {
   return true
 }
 
+// The Connected apps card moved from the profile to /integrations; an old
+// `/profile#connected-apps` link (bookmarked, or in the wild) follows it there, hash and all.
+// Plain /profile (or any other hash) stays. A global guard rather than the profile route's
+// `beforeEnter`, which vue-router runs only on entering the route record — so a hash change
+// while already on /profile (an edited address bar, back/forward) would never reach it.
+// Registered before `authGuard` so a signed-out visitor's login `?redirect=` carries the
+// new path, not the old one.
+export function redirectLegacyConnectedApps(to: RouteLocationNormalized) {
+  if (to.name === 'profile' && to.hash === `#${CONNECTED_APPS_ID}`) {
+    return { path: '/integrations', hash: to.hash, replace: true }
+  }
+  return true
+}
+
+router.beforeEach(redirectLegacyConnectedApps)
 router.beforeEach(authGuard)
 
 // Recover from a lazy route chunk that went missing after a deploy: hard-navigate to the

@@ -3,7 +3,7 @@ import { listOAuthGrants, revokeOAuthGrant } from '@/lib/api'
 import type { OAuthGrantList } from '@/lib/api/generated'
 import { useAuthedMutation, useAuthedQuery } from '@/lib/queries'
 
-// Server state for the profile's "Connected apps" card: the OAuth grants the user approved
+// Server state for the API & apps page's "Connected apps" card: the OAuth grants the user approved
 // (assistants over MCP and apps on the REST API, e.g. `tcglense login`). Session-only on the
 // server; both endpoints 404 when the site has OAuth off (`OAUTH_ENABLED`, which
 // `MCP_ENABLED` implies), which the card reads as "render nothing" — GET /api/config's

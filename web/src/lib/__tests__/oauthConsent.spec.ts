@@ -155,9 +155,10 @@ describe('resource-kind wording', () => {
     expect(read).toContain('rulings, sets, sealed products, preconstructed decks')
     expect(read).toContain('release dates')
 
-    // add_cards / remove_cards / add_products / remove_products, add_deck_to_collection.
+    // add_cards / remove_cards / change_card_printings / add_products / remove_products,
+    // add_deck_to_collection.
     expect(write).toContain(
-      'Add and remove cards and sealed products in your collection and wish list',
+      'Add, change and remove cards and sealed products in your collection and wish list',
     )
     expect(write).toContain('every card of a deck or preconstructed deck')
     // The high-risk powers are named outright, never folded into a vaguer phrase:

@@ -1954,6 +1954,81 @@ async fn holdings_adjust_is_atomic_on_pg() {
     db.teardown().await;
 }
 
+/// The printing move's fixed lock order on Postgres: concurrent opposite moves (A→B beside
+/// B→A) for one user, plus adjusts on the source, each lock both rows lower-card-id first, so
+/// they serialize instead of deadlocking (40P01). Every call either succeeds or fails only
+/// by "not held" / "only N held" — never a database error — and the copies are conserved.
+#[tokio::test]
+#[ignore = "requires a live Postgres; set TCGLENSE_TEST_POSTGRES_URL, run with --ignored"]
+async fn holdings_move_serializes_opposite_moves_on_pg() {
+    use crate::error::AppError;
+    use crate::handlers::shared::HoldingDelta;
+    use crate::handlers::shared::holdings_adjust::apply_delta;
+    use crate::handlers::shared::holdings_move::move_in;
+
+    let Some(base) = test_pg_url() else {
+        return;
+    };
+    let db = PgTestDb::create(&base).await;
+    let uid = insert_user(db.conn(), "move-pg@x.test").await;
+    let a = insert_card(db.conn(), "move-pg-a").await;
+    let b = insert_card(db.conn(), "move-pg-b").await;
+    crate::test_support::insert_holding(db.conn(), uid, a, 20, 0).await;
+    crate::test_support::insert_holding(db.conn(), uid, b, 20, 0).await;
+    let wide = db.wide_pool(8).await;
+
+    const N: usize = 40;
+    let tasks: Vec<_> = (0..N)
+        .map(|i| {
+            let wide = wide.clone();
+            let (from, to) = if i % 2 == 0 { (a, b) } else { (b, a) };
+            tokio::spawn(async move {
+                move_in::<collection_item::Entity>(&wide, uid, GAME, from, to, false, Some(1))
+                    .await
+                    .map(|_| ())
+            })
+        })
+        .collect();
+    // An adjust on each row alongside: one `+1` per row, so the total grows by exactly 2.
+    let adjusts: Vec<_> = [a, b]
+        .into_iter()
+        .map(|card_id| {
+            let wide = wide.clone();
+            tokio::spawn(async move {
+                apply_delta::<collection_item::Entity>(
+                    &wide,
+                    uid,
+                    GAME,
+                    card_id,
+                    HoldingDelta {
+                        quantity: 1,
+                        foil_quantity: 0,
+                    },
+                )
+                .await
+            })
+        })
+        .collect();
+    for task in tasks {
+        match task.await.expect("task") {
+            Ok(()) => {}
+            // Only the move's own refusals are acceptable, never a DB error (a deadlock).
+            Err(AppError::NotFound(_) | AppError::Validation(_)) => {}
+            Err(other) => panic!("a concurrent move failed with {other:?}"),
+        }
+    }
+    for task in adjusts {
+        task.await.expect("task").expect("adjust");
+    }
+    let held = |id| owned_counts(db.conn(), uid, id);
+    let (qa, _) = held(a).await.unwrap_or((0, 0));
+    let (qb, _) = held(b).await.unwrap_or((0, 0));
+    assert_eq!(qa + qb, 42, "copies are conserved across concurrent moves");
+
+    wide.close().await.expect("close");
+    db.teardown().await;
+}
+
 /// The OAuth fixtures these tests share: a client, its validated request, a PKCE verifier.
 mod oauth_fixture {
     use super::*;

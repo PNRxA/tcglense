@@ -44,7 +44,7 @@ impl Modify for SecurityAddon {
                     .bearer_format("tcgl_...")
                     .description(Some(
                         "A personal API key, presented as `Authorization: Bearer tcgl_...`. \
-                         Mint one from your profile page. Authenticates the collection and \
+                         Mint one from the API & apps page. Authenticates the collection and \
                          wish-list endpoints (but cannot manage keys — see `session`).",
                     ))
                     .build(),
@@ -78,8 +78,9 @@ impl Modify for SecurityAddon {
 collection and wish-list holdings (the wish list also tracks wanted sealed products). \
 Read endpoints are unauthenticated and CDN-cacheable; \
 the collection, wish-list, and API-key endpoints authenticate with a personal API key \
-(`Authorization: Bearer tcgl_...`). Sign in and create a key from your profile page \
-(Profile → API keys) — the token is shown only once, so copy it when it's created.\n\n\
+(`Authorization: Bearer tcgl_...`). Sign in and create a key from the API & apps page \
+(account menu → API & apps → API keys) — the token is shown only once, so copy it when it's \
+created.\n\n\
 **Errors.** Every error body is `{\"error\": \"<message>\"}`. A valid key or OAuth token that \
 a route refuses is a `403` that also carries a stable `code`: `read_only_credential` (a \
 read-only key or `read` grant on a write endpoint) or `session_required` (a session-only \
