@@ -81,7 +81,7 @@ async function mountHome(authState: AuthState) {
       { path: '/tools', component: { template: '<div />' } },
       { path: '/releases', component: { template: '<div />' } },
       { path: '/keywords', component: { template: '<div />' } },
-      { path: '/profile', component: { template: '<div />' } },
+      { path: '/integrations', component: { template: '<div />' } },
     ],
   })
   await router.push('/')
@@ -361,7 +361,7 @@ describe('HomeView AI-assistant (MCP) row', () => {
       'keep score in a life-counter game and see how each of your decks is doing',
     )
     expect(rowLink(row, 'Connect an assistant')?.getAttribute('href')).toBe(
-      '/profile#connected-apps',
+      '/integrations#connected-apps',
     )
 
     // Last of the demo rows (so its late arrival shifts nothing above it), demo on the
@@ -391,7 +391,9 @@ describe('HomeView AI-assistant (MCP) row', () => {
     const href = link?.getAttribute('href') ?? ''
 
     expect(href.startsWith('/register?')).toBe(true)
-    expect(new URLSearchParams(href.split('?')[1]).get('redirect')).toBe('/profile#connected-apps')
+    expect(new URLSearchParams(href.split('?')[1]).get('redirect')).toBe(
+      '/integrations#connected-apps',
+    )
     expect(rowLink(row, 'Connect an assistant')).toBeUndefined()
 
     wrapper.unmount()

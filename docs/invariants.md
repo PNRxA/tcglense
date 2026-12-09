@@ -227,15 +227,15 @@ handlers `api/src/handlers/oauth/`, wire shapes in
   `lib/externalNavigation.ts` `leaveSite` seam) — it never composes a redirect URL. The
   client's name, host and error messages are **untrusted text**: interpolated, never
   `v-html`, and the name is labelled self-reported and wrapped in `<bdi>` wherever it is
-  rendered inline (consent card, client-error card, the profile's connected-apps list and
+  rendered inline (consent card, client-error card, the API & apps page's connected-apps list and
   revoke dialog — the shared markup is `components/oauth/OAuthClientName.vue` /
   `OAuthClientHost.vue`). **Nothing navigates without a click:** a `kind: "redirect"`
   preview is the `client-error` phase, rendered in place (the name, the server-authored
   `error_description` — still as text, the server-computed host, "nothing was shared"), and its
   `redirect_to` is followed only through the one **Return to {host}** button — the same
-  gate, disabled from the click on like the decision buttons. The profile's "Connected apps" card
-  (`components/account/ConnectedAppsManager.vue`) renders nothing when the grants list
-  404s — it shows a loading line early only when `GET /api/config` says `oauth_enabled`, and
+  gate, disabled from the click on like the decision buttons. The "Connected apps" card
+  (`components/account/ConnectedAppsManager.vue`, on the API & apps page `/integrations`)
+  renders nothing when the grants list 404s — it shows a loading line early only when `GET /api/config` says `oauth_enabled`, and
   otherwise stays hidden until the list answers, so an OAuth-off site never flashes it. The sign-in round-trip carries the full authorize URL as `?redirect=`;
   `safeInternalPath`'s length bound (`MAX_INTERNAL_PATH_LENGTH`, 8 KiB — the open-redirect
   rules are length-independent) is sized for it, and a longer path reaches login as
@@ -834,7 +834,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (`mcp::allowed_hosts` / `allowed_origins`: the public host + loopback; the public origin +
   any loopback origin; an absent `Origin` passes, a present untrusted one is `403`). So the
   reverse proxy must forward the public `Host`, and `PUBLIC_SITE_URL` must be the host
-  clients use (the profile shows that URL from `GET /api/config`'s `mcp_url`, never one
+  clients use (the API & apps page shows that URL from `GET /api/config`'s `mcp_url`, never one
   composed from the page's origin). There is **no CORS** for `/api/mcp` or the OAuth
   endpoints beyond the app-wide Vite dev-origin allowance (`router::cors_layer`, which
   admits only `http://localhost:5173` and wraps every route in every build), so
