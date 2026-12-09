@@ -2066,11 +2066,13 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (`starts_with_rank`) — **never the Scryfall grammar**, which would turn a colon in a card name into a
   422 for every group at once (the full grammar is one Enter away on the card listing). **The card leg
   widens that rule by one clause (issue #709):** a word the name lacks may name the printing's **set**
-  instead — a whole set code (`cmr`, naming **that set only**: `tla 129` is Avatar #129, never an
-  Ou*tla*ws #129, though "Outlaws" contains `tla`) or, when the word is no set's code, part of a set
-  name (`legends`) — or, carrying a digit, be its
+  instead — a whole set code (`cmr`) or part of a set name (`legends`; a code word keeps both, so
+  `urza brothers war` still finds The Brothers' War's Urza though `war` is War of the Spark's
+  code) — or, carrying a digit, be its
   **collector number within a set another word names** (`cmr 129`, how a checklist spells a
-  printing) — and, because the filter runs before the fold, the representative printing is then from
+  printing; a word that is exactly a set code confines the number to **that set only** —
+  `shared::WordSets::for_number` — so `tla 129` is Avatar #129, never an Ou*tla*ws #129, though
+  "Outlaws" contains `tla`; beside a set-name word the number may sit in any set either names) — and, because the filter runs before the fold, the representative printing is then from
   that set (`sol ring cmr` answers the CMR Sol Ring; the SPA's `cardSublabel` names the set and number
   under the row exactly when a word matched by set, read off the same mirrored name rule). Three guards
   are load-bearing. **A term that is itself a set name gets the plain name rule**

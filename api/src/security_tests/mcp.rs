@@ -867,7 +867,7 @@ async fn search_cards_resolves_several_queries_with_absolute_links() {
     assert!(tool_error(&result).contains("unknown game"));
 }
 
-/// A word that is exactly a set code names that set only, so `tla 129` is the Avatar #129
+/// A number beside a word that is exactly a set code sits in that set only, so `tla 129` is the Avatar #129
 /// and never an Ou*tla*ws of Thunder Junction #129 whose name sorts first.
 #[tokio::test]
 async fn search_cards_confines_an_exact_set_code_word_to_that_set() {

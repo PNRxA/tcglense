@@ -8,9 +8,12 @@
 //! removed are added, and a failure on either side (a target over [`MAX_CARD_QUANTITY`])
 //! rolls the source back.
 //!
-//! It keeps the adjust's write-first rule: the transaction's **first statement is a write on
-//! the source row** (an `UPDATE … SET updated_at`, the `touch_deck` pattern), so the row is
-//! locked — a Postgres row lock / SQLite's writer lock — before its count is read. Unlike the
+//! It keeps the adjust's write-first rule: the transaction **opens with writes on both rows**
+//! (an `UPDATE … SET updated_at` each, the `touch_deck` pattern), so they are locked — Postgres
+//! row locks / SQLite's writer lock — before a count is read, and **in one fixed order, the
+//! lower card id first**, so two opposite moves (A→B beside B→A) serialize instead of
+//! deadlocking on Postgres. A target with no row yet locks nothing there (its insert is the
+//! upsert's); a failed move rolls back the target's `updated_at` bump with everything else. Unlike the
 //! adjust, a move **refuses rather than saturates**: asking for more copies than are held is
 //! a `422` with nothing written (a silent "moved fewer" would desync the caller's report).
 //! The side effect is the adjust's: the surface's analytics holdings version is bumped on
@@ -126,9 +129,9 @@ fn finish_delta(foil: bool, n: i32) -> HoldingDelta {
     }
 }
 
-/// The move on one surface's table, in one transaction whose first statement locks the
-/// source row with a write. Internal card ids; the caller has validated the pair.
-async fn move_in<E: CardHoldingTable>(
+/// The move on one surface's table, in one transaction whose first statements lock both rows
+/// with writes, lower card id first. Internal card ids; the caller has validated the pair.
+pub(crate) async fn move_in<E: CardHoldingTable>(
     db: &DatabaseConnection,
     user_id: i32,
     game: &str,
@@ -161,13 +164,29 @@ async fn move_steps<E: CardHoldingTable, C: ConnectionTrait>(
     foil: bool,
     quantity: Option<i32>,
 ) -> Result<MoveOutcome, AppError> {
-    // (1) Lock the source row with a write before reading it — never read-then-write.
-    let touched = E::update_many()
-        .col_expr(E::UPDATED_AT, Expr::value(Utc::now()))
-        .filter(holding_key::<E>(user_id, game, from_id))
-        .exec(txn)
-        .await?;
-    if touched.rows_affected == 0 {
+    // (1) Lock both rows with a write before reading either — never read-then-write — and
+    // in one fixed order, the lower card id first: two opposite moves (A→B beside B→A)
+    // locking source-then-target would each hold the row the other waits on, a Postgres
+    // deadlock (40P01) failing one valid move. The target may not exist yet (0 rows, fine);
+    // its `updated_at` bump rides the transaction, so a failed move rolls it back.
+    let now = Utc::now();
+    let (first, second) = if from_id < to_id {
+        (from_id, to_id)
+    } else {
+        (to_id, from_id)
+    };
+    let mut source_touched = 0;
+    for card_id in [first, second] {
+        let touched = E::update_many()
+            .col_expr(E::UPDATED_AT, Expr::value(now))
+            .filter(holding_key::<E>(user_id, game, card_id))
+            .exec(txn)
+            .await?;
+        if card_id == from_id {
+            source_touched = touched.rows_affected;
+        }
+    }
+    if source_touched == 0 {
         return Err(AppError::NotFound(
             "no copies of this printing are held".to_string(),
         ));
@@ -313,6 +332,49 @@ mod tests {
             "the lock was rolled back"
         );
         assert_eq!(stored(&db, user, b).await, None);
+    }
+
+    /// The target's lock is a write too (`updated_at`), so a move that fails after it must
+    /// leave the target's row exactly as it was — whichever side is touched first.
+    #[tokio::test]
+    async fn a_failed_move_leaves_the_target_rows_updated_at_unchanged() {
+        let db = migrated_memory_db().await;
+        let user = insert_user(&db, "t@example.com").await;
+        let a = insert_card(&db, "ta").await;
+        let b = insert_card(&db, "tb").await;
+        insert_holding(&db, user, a, 2, 0).await;
+        insert_holding(&db, user, b, 1, 0).await;
+        let updated_at = |id: i32| {
+            let db = db.clone();
+            async move {
+                CollectionItem::find()
+                    .filter(holding_key::<collection_item::Entity>(user, "mtg", id))
+                    .one(&db)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .updated_at
+            }
+        };
+        let (a_before, b_before) = (updated_at(a).await, updated_at(b).await);
+
+        // Lower id is the source (a < b): source touched first, then the target.
+        let err = mv(&db, user, a, b, false, Some(3)).await.unwrap_err();
+        assert!(matches!(err, AppError::Validation(_)), "{err:?}");
+        // Lower id is the target: the target is touched first.
+        let err = mv(&db, user, b, a, true, None).await.unwrap_err();
+        assert!(matches!(err, AppError::NotFound(_)), "{err:?}");
+        let err = mv(&db, user, b, a, false, Some(2)).await.unwrap_err();
+        assert!(matches!(err, AppError::Validation(_)), "{err:?}");
+
+        assert_eq!(updated_at(a).await, a_before);
+        assert_eq!(updated_at(b).await, b_before);
+        assert_eq!(stored(&db, user, a).await, Some((2, 0)));
+        assert_eq!(stored(&db, user, b).await, Some((1, 0)));
+
+        // And an opposite move (higher id → lower) still works.
+        let out = mv(&db, user, b, a, false, None).await.unwrap();
+        assert_eq!((pair(out.from), pair(out.to)), ((0, 0), (3, 0)));
     }
 
     #[tokio::test]

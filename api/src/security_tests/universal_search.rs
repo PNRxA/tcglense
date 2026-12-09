@@ -314,7 +314,7 @@ async fn a_set_word_and_a_collector_number_identify_a_printing_like_a_name_does(
 }
 
 #[tokio::test]
-async fn a_word_that_is_exactly_a_set_code_names_that_set_only() {
+async fn a_number_beside_an_exact_set_code_word_sits_in_that_set_only() {
     let game = crate::scryfall::GAME;
     let app = test_app().await;
 
@@ -352,6 +352,17 @@ async fn a_word_that_is_exactly_a_set_code_names_that_set_only() {
         assert_eq!(body["cards"]["data"][0]["set_code"], "otj", "{q}");
     }
 
+    // Beside a word that names sets by name, the number may sit in any of them: `thunder`
+    // names Outlaws, and `tla` — the code's own arm keeps every set whose name carries
+    // it — is explained by Outlaws' name too, so the Outlaws #129 answers.
+    let (_, _, body) = send(
+        &app,
+        get(&format!("/api/games/{game}/search?q=thunder%20tla%20129")),
+    )
+    .await;
+    assert_eq!(names(&body["cards"]), vec!["Another Round"]);
+    assert_eq!(body["cards"]["data"][0]["set_code"], "otj");
+
     // A bare code is a term naming a set: the card leg is the plain name rule (only a
     // name carrying "tla" answers), and the set itself is the sets group's answer.
     let (_, _, body) = send(&app, get(&format!("/api/games/{game}/search?q=tla"))).await;
@@ -360,6 +371,58 @@ async fn a_word_that_is_exactly_a_set_code_names_that_set_only() {
         names(&body["sets"]).contains(&"Avatar: The Last Airbender".to_string()),
         "{body}"
     );
+}
+
+/// The regression the exact-code number rule must not cause: a set named by its name words,
+/// one of which is another set's code (`war` is War of the Spark's), still names that set —
+/// every word must match, so `war` naming War of the Spark alone would leave The Brothers'
+/// War's Urza matching nothing.
+#[tokio::test]
+async fn a_set_name_word_that_is_another_sets_code_still_names_the_set() {
+    let game = crate::scryfall::GAME;
+    let app = test_app().await;
+    insert_named_set(&app, "bro", "The Brothers' War", Some("2022-11-18")).await;
+    insert_named_set(&app, "war", "War of the Spark", Some("2019-05-03")).await;
+    insert_named_set(&app, "one", "Phyrexia: All Will Be One", Some("2023-02-03")).await;
+    insert_named_set(&app, "all", "Alliances", Some("1996-06-10")).await;
+    insert_printing(&app, "urza-bro", "Urza, Lord Protector", "bro", "225").await;
+    insert_printing(&app, "urza-war", "Urza, Lord Protector", "war", "225").await;
+    insert_printing(
+        &app,
+        "norn-one",
+        "Elesh Norn, Mother of Machines",
+        "one",
+        "10",
+    )
+    .await;
+
+    for q in [
+        "urza%20brothers%20war",
+        "urza%20the%20brothers%27%20war",
+        "brothers%20war%20urza",
+    ] {
+        let (status, _, body) = send(&app, get(&format!("/api/games/{game}/search?q={q}"))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(names(&body["cards"]), vec!["Urza, Lord Protector"], "{q}");
+        assert_eq!(body["cards"]["data"][0]["set_code"], "bro", "{q}");
+    }
+    // `all` (Alliances) and `one` are both set codes and both words of "Phyrexia: All Will
+    // Be One": its name words still name it.
+    let (_, _, body) = send(
+        &app,
+        get(&format!(
+            "/api/games/{game}/search?q=elesh%20norn%20phyrexia%20all%20will%20one"
+        )),
+    )
+    .await;
+    assert_eq!(
+        names(&body["cards"]),
+        vec!["Elesh Norn, Mother of Machines"]
+    );
+    // The code word still confines a number beside it to its own set.
+    let (_, _, body) = send(&app, get(&format!("/api/games/{game}/search?q=war%20225"))).await;
+    assert_eq!(names(&body["cards"]), vec!["Urza, Lord Protector"]);
+    assert_eq!(body["cards"]["data"][0]["set_code"], "war");
 }
 
 #[tokio::test]

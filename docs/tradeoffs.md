@@ -751,13 +751,19 @@ it deliberately leaves out is listed at the end of this section.
   set codes and collector numbers). An assistant already repairs speech-to-text and
   spelling errors before it calls, and can retry with a shorter query; a server-side fuzzy
   resolver (trigram similarity ranking) is future work if transcripts show it is needed.
-- **A word that is exactly a set code names that set only** (the universal search's card
-  leg, which `search_cards` resolves through). Before, a code word also named every set whose
-  name contained it, so `tla 129` matched #129 in Avatar *and* in every Ou*tla*ws of Thunder
-  Junction set, and the name order picked an Outlaws card for most such lookups. The cost: a
-  code-shaped word (`war`, `leg`, `one`) no longer reaches the other sets whose names contain
-  it — type more of the name (`legends`, `phyrexia`) for those. The benefit: a checklist's
-  "set number" spelling is unambiguous. A word that is no code keeps the name-substring rule.
+- **A collector number beside a word that is exactly a set code is looked up in that set
+  only** (the universal search's card leg, which `search_cards` resolves through;
+  `shared::WordSets::for_number`). Before, the number arm bound every set the code word named,
+  including every set whose name contained it, so `tla 129` matched #129 in Avatar *and* in
+  every Ou*tla*ws of Thunder Junction set, and the name order picked an Outlaws card for most
+  such lookups. The rule is confined to the set + collector-number spelling: the code word's
+  own every-word arm still names its code's set **and** every set whose name contains it,
+  because every word must match and a set's name words can include another set's code —
+  confining that arm too broke `urza brothers war` (`war` is War of the Spark's code) and
+  `phyrexia all will one` (`all`, `one`). The cost: `<code> <number>` can't reach #N of a
+  set whose name merely contains the code — spell that set by a name word (`thunder 129`),
+  and beside such a word the number may sit in any set either word names (`thunder tla 129`
+  is the Outlaws #129). The benefit: a checklist's "set number" spelling is unambiguous.
 - **A generous per-IP ceiling (600/min), checked before the per-user one.** Real calls are
   authenticated and capped per user (the General bucket, shared with the user's session and
   keys); the per-IP class only backstops unauthenticated floods. It runs outside the per-user
