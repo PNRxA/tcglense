@@ -515,14 +515,25 @@ it deliberately leaves out is listed at the end of this section.
   it is made private again. Hosts that put destructive tools behind an extra prompt should do so
   for a publish; for an unpublish the cost is only an extra click.
 - **A `handle` argument on the existing reads, not a parallel `list_public_*` family.** A
-  public profile's lists and decks are the same shapes as the user's own, so `list_holdings`,
-  `get_holdings_analysis`, `list_product_holdings`, `list_decks`, `get_deck`,
+  public profile's lists and decks are the same shapes as the user's own, so `get_holdings`,
+  `list_holdings`, `get_holdings_analysis`, `list_product_holdings`, `list_decks`, `get_deck`,
   `get_deck_analysis`, `copy_deck` and `add_deck_to_collection` take an optional `handle`
   instead of a second family of near-identical tools — the tool list stays short, the
   assistant learns one shape, and only `get_public_profile` (the one shape with no private
   twin) is new. The reads go through the public routes' own resolvers, so "private" and
   "unknown" stay indistinguishable exactly as on REST, and one validation helper with one cap
-  serves every tool.
+  serves every tool. `get_holdings` with a `handle` reads one list per call rather than both,
+  because each list is its own public surface with its own flag: answering both at once would
+  need a combined "one of them is private" shape that the REST overlays never give.
+- **New holdings reads are kinds and inputs on the existing tools, not new tools.** The by-drop
+  / by-treatment groupings and the sealed per-set tiles are `get_holdings_analysis` kinds
+  (`set_drops`, `set_subtypes`, `product_sets`) and the dropped `ListParams` fields are inputs
+  on `export_holdings` / `get_buy_list` in `list_holdings`' own vocabulary
+  (`HeldListOptions`). The bulk cutoff is an input (`bulk_max_cents`), not a server-side read of
+  the user's setting, because that setting lives only in the browser (`stores/bulkThreshold.ts`)
+  — the assistant passes it when the user names it, and the answer says which cutoff applied
+  (`bulk_cutoff_cents`). Out of range is refused, where REST clamps: a tool argument is a
+  model's guess, and a silent clamp would report a figure for a cutoff nobody asked for.
 - **Public reads over MCP ride General, not REST's per-IP public class.** That class exists to
   bound anonymous, CDN-cached traffic per address. An MCP call is authenticated, never
   CDN-cached, and already behind `IpRoute::Mcp` and the per-user General bucket, so a second
