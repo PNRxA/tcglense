@@ -472,8 +472,10 @@ const router = createRouter({
     // API keys + OAuth-connected apps (and the MCP server URL), split off the profile page.
     // The homepage AI-assistant row deep-links its Connected apps card (`CONNECTED_APPS_PATH`).
     // Shown as "API & apps" but routed at /integrations: an SPA path must never start with
-    // `/api` — the Vite dev/preview proxy and deploy proxies match that prefix as a string
-    // and send it to the backend, so a hard load of e.g. `/api-keys` would 404.
+    // `/api`. The Vite dev/preview proxy (which the e2e run also uses) matches `/api` as a
+    // plain string prefix, so a hard load of e.g. `/api-keys` would go to the backend and
+    // 404. The deploy proxies match `/api/` by path segment; the stricter rule keeps dev and
+    // production in step.
     {
       path: '/integrations',
       name: 'integrations',

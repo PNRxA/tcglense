@@ -43,7 +43,7 @@ describe('router catch-all (404)', () => {
     expect(room.matched[room.matched.length - 1]?.meta.requiresAuth).toBeUndefined()
   })
 
-  it('keeps every SPA path off the `/api` prefix the proxies send to the backend', async () => {
+  it('keeps every SPA path off the `/api` prefix the dev/preview proxy sends to the backend', async () => {
     const router = (await import('@/router')).default
     expect(router.getRoutes().filter((r) => r.path.startsWith('/api'))).toEqual([])
   })
