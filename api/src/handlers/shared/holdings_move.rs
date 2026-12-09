@@ -19,7 +19,7 @@
 
 use chrono::Utc;
 use sea_orm::sea_query::Expr;
-use sea_orm::{ConnectionTrait, DatabaseConnection, EntityTrait, QueryFilter, TransactionTrait};
+use sea_orm::{ConnectionTrait, DatabaseConnection, QueryFilter, TransactionTrait};
 
 use crate::analytics_cache::HoldingsSurface;
 use crate::entities::card;
@@ -34,7 +34,7 @@ use super::lookup::{require_game, require_same_card};
 
 /// What a move left behind: how many copies moved and both printings' resulting counts
 /// (zeros for a source whose row was deleted).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 pub(crate) struct MoveOutcome {
     pub moved: i32,
     pub from: CollectionQuantities,
@@ -211,6 +211,8 @@ async fn move_steps<E: CardHoldingTable, C: ConnectionTrait>(
 
 #[cfg(test)]
 mod tests {
+    use sea_orm::EntityTrait;
+
     use super::*;
     use crate::entities::prelude::{CollectionItem, WishlistItem};
     use crate::test_support::{
@@ -277,7 +279,11 @@ mod tests {
         let out = mv(&db, user, a, b, true, None).await.unwrap();
         assert_eq!(out.moved, 2);
         assert_eq!((pair(out.from), pair(out.to)), ((0, 0), (0, 2)));
-        assert_eq!(stored(&db, user, a).await, None, "the empty source row is gone");
+        assert_eq!(
+            stored(&db, user, a).await,
+            None,
+            "the empty source row is gone"
+        );
         assert_eq!(stored(&db, user, b).await, Some((0, 2)));
 
         // A regular move from a row with foils only touches the regular count.
@@ -302,7 +308,10 @@ mod tests {
         );
         let after = CollectionItem::find().one(&db).await.unwrap().unwrap();
         assert_eq!((after.quantity, after.foil_quantity), (2, 0));
-        assert_eq!(after.updated_at, before.updated_at, "the lock was rolled back");
+        assert_eq!(
+            after.updated_at, before.updated_at,
+            "the lock was rolled back"
+        );
         assert_eq!(stored(&db, user, b).await, None);
     }
 

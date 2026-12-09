@@ -217,7 +217,9 @@ pub fn tool() -> Tool {
          `sort` (default: most recently changed first) and `dir`. With `handle`, reads \
          another user's public list (an unknown handle and a list that is not public are \
          the same not-found). Sealed products are in list_product_holdings; totals and value \
-         are in get_holdings_analysis.",
+         are in get_holdings_analysis. This lists held cards only: for the printings of a set \
+         the collection lacks (and what they would cost), use get_holdings_analysis kind \
+         \"set_missing\".",
         input_schema::<ListHoldingsInput>(),
     )
     .with_title("List holdings")

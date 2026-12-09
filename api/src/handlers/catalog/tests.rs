@@ -768,6 +768,29 @@ fn card_name_search_resolves_set_words_to_an_indexed_code_list() {
     assert!(!filter.contains("collector_number"), "{filter}");
 }
 
+/// A word that is exactly a set code names that set only: `tla 129` binds `tla`, never
+/// `otj`, whose name ("Ou*tla*ws of Thunder Junction") merely contains the word.
+#[test]
+fn card_name_search_binds_only_the_set_an_exact_code_word_names() {
+    let sets = std::collections::HashMap::from([
+        ("tla".to_string(), "Avatar: The Last Airbender".to_string()),
+        ("otj".to_string(), "Outlaws of Thunder Junction".to_string()),
+    ]);
+    let stmt = card_name_search_query("mtg", "tla 129", 6, Dialect::Postgres, &sets)
+        .expect("query")
+        .build(sea_orm::DbBackend::Postgres);
+    let bound = format!("{:?}", stmt.values);
+    assert!(bound.contains("\"tla\""), "{bound}");
+    assert!(!bound.contains("\"otj\""), "{bound}");
+    // The name substring rule still reaches it for a word that is no code.
+    let stmt = card_name_search_query("mtg", "thunder 129", 6, Dialect::Postgres, &sets)
+        .expect("query")
+        .build(sea_orm::DbBackend::Postgres);
+    let bound = format!("{:?}", stmt.values);
+    assert!(bound.contains("\"otj\""), "{bound}");
+    assert!(!bound.contains("\"tla\""), "{bound}");
+}
+
 #[test]
 fn drop_page_and_size_clamps() {
     let p = ListParams {

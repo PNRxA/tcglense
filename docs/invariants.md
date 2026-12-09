@@ -99,7 +99,7 @@ handlers `api/src/handlers/oauth/`, wire shapes in
 - **The consent wording covers everything the grant can do.** The consent page's text for
   each resource kind (`web/src/lib/oauthConsent.ts` `OAUTH_ACCESS_DESCRIPTIONS`) is the
   user's informed consent, so it must describe every power the token gets: for `mcp`, what
-  the seventy-four MCP tools can read and write (read — the collection and wish list, cards and
+  the seventy-five MCP tools can read and write (read — the collection and wish list, cards and
   sealed products both, with their analytics and value history, exports of them and of any
   deck, the status of an import, the user's decks, deck folders, deck analysis, comparisons,
   needed cards and buy lists, the user's username, handle and display currency (never the
@@ -273,8 +273,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   the extractor. `mcp/server.rs`'s dispatch refuses every write tool (`is_write_tool`) for a
   read-only credential (a `read` key or `read` grant) **before** its arguments are read,
   answering `isError: true` with a message that names the fix — nothing is written. Of the
-  seventy-four tools, thirty-seven read and thirty-seven write: `add_cards`, `remove_cards`,
-  `add_products`, `remove_products`, `import_collection`, `import_deck`, `create_deck`,
+  seventy-five tools, thirty-seven read and thirty-eight write: `add_cards`, `remove_cards`,
+  `change_card_printings`, `add_products`, `remove_products`, `import_collection`, `import_deck`, `create_deck`,
   `update_deck`, `delete_deck`, `copy_deck`, `add_deck_cards`, `remove_deck_cards`,
   `move_deck_cards`, `change_deck_card_printings`, `create_deck_section`,
   `update_deck_section`, `delete_deck_section`, `reorder_deck_sections`, `create_deck_folder`,
@@ -284,8 +284,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `remove_life_player`, `reorder_life_players`, `create_price_alert`, `update_price_alert` and
   `delete_price_alert`; a new write tool must be added to `is_write_tool` (a test pins every
   tool's `readOnlyHint` to that predicate, the write list and its count — a deliberate
-  tripwire at 37 — and which nineteen writes are destructive, i.e. delete, overwrite or clear
-  something stored: `remove_cards`, `remove_products`, `import_collection` (replace mode
+  tripwire at 38 — and which twenty writes are destructive, i.e. delete, overwrite or clear
+  something stored: `remove_cards`, `change_card_printings` (it removes copies of one printing
+  and can delete its row), `remove_products`, `import_collection` (replace mode
   deletes every card the import lacks), `update_deck`, `delete_deck`, `remove_deck_cards`,
   `change_deck_card_printings`, `update_deck_section`, `delete_deck_section`,
   `rename_deck_folder`, `delete_deck_folder`, `set_sharing` (it overwrites a stored flag, and
@@ -298,8 +299,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
 - **The user confirms every change — with one owner-approved carve-out.** The server
   `instructions` and **every** write tool's description but two require explicit confirmation
   before each write call, and each write tool's description **ends with** its kind's sentence:
-  `add_cards` / `remove_cards` show the exact cards (name, set, collector number, quantity,
-  foil, image link — `tools::CARD_CONFIRMATION`); the deck write tools show the exact change
+  `add_cards` / `remove_cards` / `change_card_printings` show the exact cards (name, set,
+  collector number, quantity, foil, image link — `tools::CARD_CONFIRMATION`; the printing
+  change shows both printings); the deck write tools show the exact change
   (cards: name, set, collector number, quantity, foil or not, section, and which deck; no image
   link required) through the shared `tools::DECK_CONFIRMATION` (`change_deck_card_printings`
   included), and `delete_deck` also shows the deck's name and card count and says it cannot be
@@ -337,7 +339,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   player/counter/amount is ambiguous, and to report the resulting totals. A unit test reads the
   write set off `is_write_tool`: the instructions must name every tool, their closing "before
   every call that changes anything (…)" list must name exactly the write tools outside the
-  carve-out (thirty-five), and every write tool's description must end with the sentence its row
+  carve-out (thirty-six), and every write tool's description must end with the sentence its row
   of the test's tool → sentence table (`closing_sentence_of`) gives (a new write tool with no
   row fails it); every sentence but `STATED_CHANGE` contains "explicit confirmation", and the
   tools whose description lacks it must be exactly the two in `STATED_CHANGE_TOOLS`. It also
@@ -384,7 +386,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   for the owner `public_list_owner` resolves — one list per call, the public `…/owned`
   overlays' work), `add_cards`/`remove_cards` =
   `handlers::shared::adjust_card_holding` — signed **deltas**, saturating at zero, never an
-  absolute set (no tool may "set" a count). The catalog reads: `search_precons` /
+  absolute set (no tool may "set" a count); `change_card_printings` =
+  `handlers::shared::move_card_holding` (one item per call of the core — see § Collection and
+  wish list; it moves copies, never sets a count). The catalog reads: `search_precons` /
   `get_precon` = the precon browse's `precon_page` (still the one `filtered_query`) and
   `precon_detail`; `search_products` / `get_product` = `product_page`, `load_product`,
   `product_components`, `product_card_section_list`, `product_cards_page` (the
@@ -458,7 +462,10 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `wishlist::summary` over `resolve_set_scope`, `owned_sets` / `wanted_sets`,
   `owned_drop_page` / `wanted_drop_page` and `owned_subtype_page` / `wanted_subtype_page`
   (`set_drops` / `set_subtypes`), `owned_product_sets` / `wanted_product_sets`
-  (`product_sets` — sealed copies, never cards), with the bulk cutoff (`bulk_max_cents`)
+  (`product_sets` — sealed copies, never cards), `collection::missing_in_set_page`
+  (`set_missing` — collection only, by `handle` too; § Collection and wish list) and, on the
+  `sets` kind's collection rows for that page's ≤50 sets only, `missing_totals_by_set`
+  (`missing_cards` / `missing_value_usd`, `null` on the wish list), with the bulk cutoff (`bulk_max_cents`)
   resolved through REST's own `resolve_bulk_threshold_cents`, and the
   cached-body cores `breakdown_body` (both twins), `value_history_body`, `value_change_body`,
   `movers_body` (the `analytics_cache` bytes, never a recompute — decoded through private
@@ -488,7 +495,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `create_alert_for`, `update_price_alert` / `delete_price_alert` = `update_alert_for` /
   `delete_alert_for` after `load_alert`. Two of these are new cores with no REST route:
   `card_export::holdings_export_page` (the uncapped drain's two-phase read bounded to one page,
-  for a one-body caller) and `handlers::alerts::delivery_status_for` (below).
+  for a one-body caller), `handlers::alerts::delivery_status_for` (below), and
+  `collection::missing_in_set_page` / `missing_totals_by_set` (what a set lacks — § Collection
+  and wish list).
   `get_catalog_info` = `decks::deck_formats_for` (`/formats`), `catalog::product_types` and
   `precons::precon_types` (the `types` halves of `/products/facets` and `/precons/facets`,
   split out of those handlers), and `catalog::ingest_status_for` (`/status`) — reported
@@ -600,7 +609,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
 - **A printing swap is per item, each its own transaction.** `change_deck_card_printings`
   sends each item to `change_deck_card_printing_in` (the REST printing-change core:
   `touch_deck` first, the same-card check — same `oracle_id`, or the same name when neither
-  has one — before any write, regular and foil counts preserved, a row of the new printing
+  has one; `shared::lookup::require_same_card`, shared with the holdings move — before any write, regular and foil counts preserved, a row of the new printing
   already in the section merged into, counts summed). The call is not atomic: one item's
   failure (an unknown id, a card not in the section, a different card) is that item's
   `error` and the others still apply. The source section follows the removal rule — a named
@@ -776,7 +785,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `sets_next_from` / `secret_lair_drops_next_from` = the first left-out entry's date, where a
   continuation call's `from` starts — a cut can split one day, so never the day after), at most
   10 precon and 8 product names per entry (exact counts beside them); `get_holdings` 1–100 ids;
-  `add_cards`/`remove_cards` 1–50 items, quantity 1–100 per item; `search_precons` /
+  `add_cards`/`remove_cards` 1–50 items, quantity 1–100 per item; `change_card_printings`
+  1–50 items, both ids ≤ 200, quantity 1–100 when given (omitted = every copy of the finish); `search_precons` /
   `search_products` `limit` 1–25, `page` 1–1000 (queries ≤ 200 characters); `get_precon` and `get_deck` at
   most 500 card rows (`tools::MAX_LIST_CARDS`, `truncated`); `list_decks` at most 100 decks
   (`tools::decks::MAX_DECKS_LISTED`, `truncated` — narrowed by its `query`, ≤ 200
@@ -905,6 +915,24 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   landing (`PublicCollectionView`) renders them through the shared `ProductHoldingSection`
   (public mode = a `handle` prop) and the read-only `PublicProductBrowseView` (a `readonly`
   `ProductGrid`, owner's counts as a static badge).
+- **"Missing from a set" is one definition, collection only** (`handlers/collection/missing.rs`,
+  no REST route yet — read by the MCP `get_holdings_analysis` kind `set_missing` and the
+  `sets` kind's collection rows). A wish list is wants, so nothing is missing from it (the
+  tool refuses it, "collection only"). A set's printings are its **grid** rows —
+  `catalog::catalog_cards` narrowed by `set_code` (every grid builds from it, so a folded ★
+  is not a printing of its own); a held card covers `COALESCE(folded_onto_id, id)`, so a held
+  ★ covers its base. The missing printings are valued one copy each at
+  `valuation::cheapest_single_cents` (the lower of `price_usd` / `price_usd_foil`; **never
+  etched** — etched is a price, not a holding, so an etched-only printing is unpriced); an
+  unpriced printing adds nothing and is counted (`unpriced`), never valued at zero; the
+  value is `null` when none is priced. The count is the **enumeration** — the rows the value
+  sums over — never `card_count − owned_cards` (the provider's stored count includes printings
+  the catalog doesn't list, and a held base *and* its held ★ are two owned rows but one grid
+  row), so the two can differ slightly; don't clamp one to the other. The fold, sort and page
+  run in Rust over two bounded, bound-parameter queries (one set is bounded; sorting by the
+  same cents the total sums keeps the order and the figure one number); the `sets` rows read
+  two queries for the page's sets together, never one per set and never the analytics cache.
+  "What is held" stays out of the search grammar here too — **never a `q:` leaf**.
 - **The additive `adjust` is the PUT's twin, not a second write path.**
   `POST /api/{collection,wishlist}/{game}/cards/{id}/adjust` moves a card's counts *by* signed
   deltas through one core, `handlers::shared::holdings_adjust::adjust_card_holding` (the two
@@ -921,6 +949,22 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   serialise every transaction; a control test shows the pool catches the forbidden shape),
   and `integration_pg::holdings_adjust_is_atomic_on_pg` in the Postgres CI job. A new side
   effect of the card PUT lands in the core too.
+- **A printing change moves copies; it is the adjust's engine twice, in one transaction.**
+  `handlers::shared::holdings_move::move_card_holding` (no REST route yet; its caller is the
+  MCP `change_card_printings`) moves `n` copies of **one finish** (foil — etched included — or
+  regular) from one printing to another of the same card on either surface: the same-card
+  check (`shared::lookup::require_same_card`, the deck printing swap's own) and
+  "a different printing" run before any write; then one transaction whose **first statement
+  is a write on the source row** (`UPDATE … SET updated_at`, the `touch_deck` pattern — so the
+  row is locked before its count is read; never read-then-write), then
+  `holdings_adjust::apply_delta_in` — the adjust's statements on the caller's transaction —
+  `-n` on the source and `+n` on the target, so exactly the copies removed are added, both
+  zero still deletes the source row, and a target over `MAX_CARD_QUANTITY` rolls the source
+  back. Unlike the adjust it **refuses rather than saturates**: no copies of that finish is a
+  `404`, more than held a `422`, nothing written. Its side effect is the adjust's
+  (`bump_surface_holdings` for the surface — the wish list's too). `apply_delta` is now the
+  thin begin/commit wrapper over `apply_delta_in`; a new composed holdings write reuses
+  `apply_delta_in` inside its own transaction rather than opening one per delta.
 - **The sealed-product `adjust` is the product twin of the card one, on the same engine.**
   `handlers::shared::adjust_product_holding` (`shared/product_holdings_adjust.rs`) moves one
   product's counts by a signed delta on either surface — one core dispatched by
@@ -2009,7 +2053,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (`starts_with_rank`) — **never the Scryfall grammar**, which would turn a colon in a card name into a
   422 for every group at once (the full grammar is one Enter away on the card listing). **The card leg
   widens that rule by one clause (issue #709):** a word the name lacks may name the printing's **set**
-  instead — a whole set code (`cmr`) or part of a set name (`legends`) — or, carrying a digit, be its
+  instead — a whole set code (`cmr`, naming **that set only**: `tla 129` is Avatar #129, never an
+  Ou*tla*ws #129, though "Outlaws" contains `tla`) or, when the word is no set's code, part of a set
+  name (`legends`) — or, carrying a digit, be its
   **collector number within a set another word names** (`cmr 129`, how a checklist spells a
   printing) — and, because the filter runs before the fold, the representative printing is then from
   that set (`sol ring cmr` answers the CMR Sol Ring; the SPA's `cardSublabel` names the set and number
@@ -2027,7 +2073,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   let the alphabet put "Parasol Ring" above "Sol Ring"); the other legs rank by `starts_with_rank`.
   And **the SQL is bounded and indexed**: the set half is resolved in Rust (`shared::set_codes_matching`
   over the `set_name_map` the handler already loads for the product/precon legs — a whole code at any
-  length, a name substring only from three characters, or `a`/`of` would name most of the catalog;
+  length and then that code alone, a name substring only for a word that is no code and only from
+  three characters, or `a`/`of` would name most of the catalog;
   words deduplicated; a word naming more than `MAX_SET_CODES_PER_WORD` sets names none) into bound
   `set_code IN (…)` lists the `(game, set_code)` index answers, and the number arm — at most
   `MAX_NUMBER_WORDS` digit words get one — compares the **raw** `collector_number` (as typed, lower,

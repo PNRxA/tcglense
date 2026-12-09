@@ -206,7 +206,7 @@ tell an assistant "add these cards to my collection" — or "start a deck from t
 swap in these cards", "import my Archidekt collection", "what does my deck still need, and
 give me a TCGplayer link", "tell me when this drops under $5" — and have it search, confirm
 with them, and write, or keep a game's life totals by voice through the life counter. Its
-seventy-four tools cover nearly everything the REST API does for the user's own library; what
+seventy-five tools cover nearly everything the REST API does for the user's own library; what
 it deliberately leaves out is listed at the end of this section.
 
 - **In-process in the API binary, not a separate service.** Every tool is a thin wrapper
@@ -215,12 +215,37 @@ it deliberately leaves out is listed at the end of this section.
   life counter's `*_for` cores, and the catalog, holdings, import/export, precon,
   sealed-product, deck, sharing and price-alert handlers' bodies split out as `pub(crate)`
   cores — a pure move, so REST and the tool cannot drift; only `adjust_deck_cards`,
-  `adjust_product_holding`, `precons_shipped_in`, `holdings_export_page` and
-  `delivery_status_for` are new cores with no REST route over them yet). A separate MCP service would either call the REST API over
+  `adjust_product_holding`, `move_card_holding`, `precons_shipped_in`, `holdings_export_page`,
+  `delivery_status_for` and `missing_in_set_page` / `missing_totals_by_set` are new cores with
+  no REST route over them yet). A separate MCP service would either call the REST API over
   HTTP (a second hop, a second auth translation, and a service that drifts from the API) or
   duplicate the query logic. In-process, a tool gets the exact REST semantics for free, the
   endpoint shares the API's auth seams, rate limiters, DB pool and deploy, and self-hosters
   run nothing extra.
+- **"What am I missing from this set?" is one MCP call, over a core with no REST route.** The
+  question took an assistant ~37 calls (page the set, page the holdings, diff, price), so
+  `get_holdings_analysis` answers it: kind `set_missing` pages one set's unheld printings with
+  an exact count and value, and the `sets` kind's collection rows carry the same two figures.
+  - *Enumerated, not subtracted.* `missing_cards` is the set's grid printings
+    (`catalog_cards`) less those a held card covers (`COALESCE(folded_onto_id, id)`), counted
+    one by one — the rows the value sums over and the listing's own total — rather than
+    `card_count − owned_cards`. The stored count is the provider's (it includes printings the
+    catalog doesn't list) and `owned_cards` counts a held base and its held ★ twice, so the
+    subtraction can be off by a few and could not be summed; the description says the two may
+    differ instead of clamping one to the other.
+  - *Cheapest finish, never etched.* The value is what completing the set would cost — one
+    copy of each, at the lower of `usd` / `usd_foil` (`cheapest_single_cents`, the Secret Lair
+    drops' floor). Etched is a price, not a holding, so it is ignored; an unpriced printing is
+    counted apart, never valued at zero.
+  - *Sorted and paged in Rust.* One set is bounded, and sorting by the same cents the total
+    sums keeps the order and the figure one number (the catalog's SQL `price` sort is a
+    `COALESCE`, not the minimum).
+  - *MCP-only on `sets`, for the page's sets only.* Two extra queries per 50-set page, never one
+    per set and never through `analytics_cache`; adding the fields to the REST
+    `CollectionSet` would change a ts-rs wire type and cost every landing load the extra
+    queries for figures the SPA does not show yet.
+  - *No REST route yet.* The SPA has no "missing cards" view; when it gets one, the route
+    wraps the same core (the precedent of `holdings_export_page` / `precons_shipped_in`).
 - **The official `rmcp` SDK, not hand-rolled JSON-RPC.** MCP has had several revisions in
   18 months (2024-11-05, 2025-03-26, 2025-06-18, 2025-11-25, 2026-07-28), and the current one
   is a different wire era — stateless, no `initialize`, per-request `_meta`, mandatory
@@ -461,7 +486,7 @@ it deliberately leaves out is listed at the end of this section.
 - **The stricter classes are charged in the tool, not by classifying `/api/mcp`.** On REST
   the per-user class is picked from the path (`UserRoute::from_path`): the analysis reads
   are Analytics (30/min) and an add-to-collection is Import (10/min), because each does far
-  more work than a page read. `/api/mcp` is one path for seventy-four tools, so classifying it
+  more work than a page read. `/api/mcp` is one path for seventy-five tools, so classifying it
   would put every search under the analysis or import quota, and peeking into the JSON-RPC
   body from the limiter would couple the middleware to the protocol. Instead the seven tools
   that do that work (`get_deck_analysis`, `get_holdings_analysis`' analytics kinds,
@@ -699,6 +724,13 @@ it deliberately leaves out is listed at the end of this section.
   set codes and collector numbers). An assistant already repairs speech-to-text and
   spelling errors before it calls, and can retry with a shorter query; a server-side fuzzy
   resolver (trigram similarity ranking) is future work if transcripts show it is needed.
+- **A word that is exactly a set code names that set only** (the universal search's card
+  leg, which `search_cards` resolves through). Before, a code word also named every set whose
+  name contained it, so `tla 129` matched #129 in Avatar *and* in every Ou*tla*ws of Thunder
+  Junction set, and the name order picked an Outlaws card for most such lookups. The cost: a
+  code-shaped word (`war`, `leg`, `one`) no longer reaches the other sets whose names contain
+  it — type more of the name (`legends`, `phyrexia`) for those. The benefit: a checklist's
+  "set number" spelling is unambiguous. A word that is no code keeps the name-substring rule.
 - **A generous per-IP ceiling (600/min), checked before the per-user one.** Real calls are
   authenticated and capped per user (the General bucket, shared with the user's session and
   keys); the per-IP class only backstops unauthenticated floods. It runs outside the per-user

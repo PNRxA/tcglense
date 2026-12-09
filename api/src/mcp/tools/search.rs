@@ -31,7 +31,9 @@
 //! `by_name_alone` rule, re-checked per card in Rust) is replaced by the newest non-foil-★
 //! printing of that exact name, through the bare-name rule the collection and deck
 //! importers share ([`resolve_newest_printing_by_name`]). A hit that needed a set or
-//! collector-number word keeps the printing that word picked.
+//! collector-number word keeps the printing that word picked. The card leg confines a word
+//! that is exactly a set code to that set (`tla 129` never reaches an Ou*tla*ws #129), so
+//! every hit of a code-and-number query is in the named set and kept as is.
 //!
 //! **A word that is exactly a set code pins that set**, even when it is also a substring of
 //! the card's name (`eld` is in "Shi*eld*breaker", `one` in "B*one*…"): the card leg can't

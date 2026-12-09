@@ -314,6 +314,55 @@ async fn a_set_word_and_a_collector_number_identify_a_printing_like_a_name_does(
 }
 
 #[tokio::test]
+async fn a_word_that_is_exactly_a_set_code_names_that_set_only() {
+    let game = crate::scryfall::GAME;
+    let app = test_app().await;
+
+    // `tla` is Avatar's code and a substring of "Ou*tla*ws": the code must not also reach
+    // the Outlaws #129, whose name sorts first and so would lead the name-ordered card leg.
+    insert_named_set(
+        &app,
+        "tla",
+        "Avatar: The Last Airbender",
+        Some("2025-11-21"),
+    )
+    .await;
+    insert_named_set(
+        &app,
+        "otj",
+        "Outlaws of Thunder Junction",
+        Some("2024-04-19"),
+    )
+    .await;
+    insert_printing(&app, "temple-tla", "Crescent Island Temple", "tla", "129").await;
+    insert_printing(&app, "round-otj", "Another Round", "otj", "129").await;
+    insert_printing(&app, "atla-otj", "Atla Palani, Nest Tender", "otj", "1").await;
+
+    for q in ["tla%20129", "TLA%20129", "129%20tla"] {
+        let (status, _, body) = send(&app, get(&format!("/api/games/{game}/search?q={q}"))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(names(&body["cards"]), vec!["Crescent Island Temple"], "{q}");
+        assert_eq!(body["cards"]["data"][0]["set_code"], "tla", "{q}");
+    }
+
+    // A word that is no code still names sets by substring of their names.
+    for q in ["thunder%20129", "outlaws%20129"] {
+        let (_, _, body) = send(&app, get(&format!("/api/games/{game}/search?q={q}"))).await;
+        assert_eq!(names(&body["cards"]), vec!["Another Round"], "{q}");
+        assert_eq!(body["cards"]["data"][0]["set_code"], "otj", "{q}");
+    }
+
+    // A bare code is a term naming a set: the card leg is the plain name rule (only a
+    // name carrying "tla" answers), and the set itself is the sets group's answer.
+    let (_, _, body) = send(&app, get(&format!("/api/games/{game}/search?q=tla"))).await;
+    assert_eq!(names(&body["cards"]), vec!["Atla Palani, Nest Tender"]);
+    assert!(
+        names(&body["sets"]).contains(&"Avatar: The Last Airbender".to_string()),
+        "{body}"
+    );
+}
+
+#[tokio::test]
 async fn a_term_that_is_a_set_name_answers_the_set_and_never_its_arbitrary_cards() {
     let game = crate::scryfall::GAME;
     let app = test_app().await;

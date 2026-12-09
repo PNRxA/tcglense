@@ -357,7 +357,7 @@ pub struct NameSuggestParams {
 /// ([`crate::handlers::shared::build_collection_sets`]), all through
 /// [`crate::scryfall::FoldedSetCounts`] — so neither the grouping nor any header disagrees with
 /// the grid.
-fn catalog_cards(game: &str) -> Select<card::Entity> {
+pub(crate) fn catalog_cards(game: &str) -> Select<card::Entity> {
     Card::find()
         .filter(card::Column::Game.eq(game))
         .filter(crate::scryfall::not_folded_foil_variant())

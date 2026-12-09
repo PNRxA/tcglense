@@ -23,11 +23,11 @@ use super::dto::Links;
 use super::tools::{
     ToolContext, ToolFailure, account,
     adjust::{self, Direction},
-    alerts, art_tags, buy_list, card_detail, catalog_info, deck_analysis, deck_cards, deck_compare,
-    deck_containing, deck_copy, deck_folders, deck_move, deck_needed, deck_printings,
-    deck_section_write, deck_to_collection, deck_write, decks, holdings, holdings_analysis,
-    holdings_list, keywords, life, precons, printings, product_adjust, product_analysis,
-    product_holdings, products, public_profile, releases, search, sets, sharing,
+    alerts, art_tags, buy_list, card_detail, card_printings, catalog_info, deck_analysis,
+    deck_cards, deck_compare, deck_containing, deck_copy, deck_folders, deck_move, deck_needed,
+    deck_printings, deck_section_write, deck_to_collection, deck_write, decks, holdings,
+    holdings_analysis, holdings_list, keywords, life, precons, printings, product_adjust,
+    product_analysis, product_holdings, products, public_profile, releases, search, sets, sharing,
     transfer::{collection_import, deck_export, deck_import, holdings_export},
 };
 
@@ -45,9 +45,11 @@ for cards that have one, filter search_cards with kw:<name>. For what is releasi
 recently (sets, precon decks, Secret Lair drops), call list_releases with a date window: its \
 dates are the catalog's own, and a drop's sale time is only the usual one. Always show the user \
 the exact cards you intend to change — name, set, collector number, quantity, foil or not, and \
-the image link — and get their explicit confirmation before every add_cards or remove_cards \
-call. Quantities are deltas, never absolute counts; foil goes in `foil: true`; after a change, \
-report the resulting counts the tool returned; get_holdings reads the counts held now. \
+the image link — and get their explicit confirmation before every add_cards, remove_cards or \
+change_card_printings call. Quantities are deltas, never absolute counts; foil goes in `foil: \
+true`; after a change, report the resulting counts the tool returned; get_holdings reads the \
+counts held now. change_card_printings moves held copies to another printing of the same card in \
+one call, instead of a remove_cards plus an add_cards. \
 search_products and get_product read sealed products (only a product's `contains` cards are \
 guaranteed contents); get_product_holdings, list_product_holdings, add_products and \
 remove_products read and change the sealed copies the user holds, never the cards inside: adding \
@@ -82,9 +84,10 @@ many openings, not what a copy holds), one simulated opening, or the products th
 list_holdings pages through the cards on the collection or wish list (held-copy filters such as \
 finish are arguments, never query terms) and get_holdings_analysis reads one summary or \
 analytics `kind` per call (summary, sets, set_drops and set_subtypes for one set's held cards by \
-Secret Lair drop or treatment, product_sets for held sealed products by set, breakdown; \
-value_history, value_change and movers for the collection only — a mover's change is one copy's \
-price); with a handle both read another user's public list, and get_holdings counts cards on one \
+Secret Lair drop or treatment, product_sets for held sealed products by set, breakdown, \
+set_missing for the printings of one set the collection lacks and what they would cost; \
+value_history, value_change, movers and set_missing for the collection only — a mover's change \
+is one copy's price); with a handle both read another user's public list, and get_holdings counts cards on one \
 public list per call. import_collection imports a pasted card list or CSV export, or an Archidekt \
 collection link, into the collection: mode merge (default) adds on top, overwrite sets the \
 imported cards' counts, replace deletes every owned card the import does not hold; a link import \
@@ -110,8 +113,9 @@ USD threshold below or above which it notifies) and whether any notification cha
 create_price_alert, update_price_alert and delete_price_alert change the alerts. Notification \
 channels (Discord, Telegram, email) cannot be read or changed here: when none is set up, tell \
 the user to set one up in the TCGLense app, or no alert reaches them. Before every call that \
-changes anything (add_cards, remove_cards, add_products, remove_products, import_collection, \
-import_deck, create_deck, update_deck, delete_deck, copy_deck, add_deck_cards, \
+changes anything (add_cards, remove_cards, change_card_printings, add_products, \
+remove_products, import_collection, import_deck, create_deck, update_deck, delete_deck, \
+copy_deck, add_deck_cards, \
 remove_deck_cards, move_deck_cards, change_deck_card_printings, create_deck_section, \
 update_deck_section, delete_deck_section, reorder_deck_sections, create_deck_folder, \
 rename_deck_folder, delete_deck_folder, move_deck_to_folder, add_deck_to_collection, \
@@ -195,6 +199,7 @@ pub fn tool_list() -> Vec<Tool> {
         holdings::tool(),
         adjust::add_tool(),
         adjust::remove_tool(),
+        card_printings::tool(),
         holdings_list::tool(),
         holdings_analysis::tool(),
         // The user's sealed products.
@@ -278,6 +283,7 @@ fn is_write_tool(name: &str) -> bool {
         name,
         adjust::ADD_NAME
             | adjust::REMOVE_NAME
+            | card_printings::NAME
             | product_adjust::ADD_NAME
             | product_adjust::REMOVE_NAME
             | collection_import::IMPORT_NAME
@@ -440,6 +446,7 @@ impl TcgLenseMcp {
             ),
             deck_move::NAME => finish(deck_move::run(&ctx, parse(arguments)?).await),
             deck_printings::NAME => finish(deck_printings::run(&ctx, parse(arguments)?).await),
+            card_printings::NAME => finish(card_printings::run(&ctx, parse(arguments)?).await),
             // A deck's sections.
             deck_section_write::CREATE_NAME => {
                 finish(deck_section_write::create(&ctx, parse(arguments)?).await)
@@ -607,6 +614,7 @@ mod tests {
                 "get_holdings",
                 "add_cards",
                 "remove_cards",
+                "change_card_printings",
                 "list_holdings",
                 "get_holdings_analysis",
                 "get_product_holdings",
@@ -681,6 +689,7 @@ mod tests {
             [
                 "add_cards",
                 "remove_cards",
+                "change_card_printings",
                 "add_products",
                 "remove_products",
                 "import_collection",
@@ -744,6 +753,7 @@ mod tests {
                     Some(matches!(
                         tool.name.as_ref(),
                         "remove_cards"
+                            | "change_card_printings"
                             | "remove_products"
                             | "import_collection"
                             | "update_deck"
@@ -774,7 +784,7 @@ mod tests {
                 .iter()
                 .filter(|t| is_write_tool(&t.name))
                 .count(),
-            37
+            38
         );
     }
 
@@ -789,7 +799,7 @@ mod tests {
     /// carve-out.
     fn closing_sentence_of(name: &str) -> &'static str {
         match name {
-            "add_cards" | "remove_cards" => CARD_CONFIRMATION,
+            "add_cards" | "remove_cards" | "change_card_printings" => CARD_CONFIRMATION,
             "add_products" | "remove_products" => PRODUCT_CONFIRMATION,
             "import_collection" => COLLECTION_IMPORT_CONFIRMATION,
             "import_deck" => DECK_IMPORT_CONFIRMATION,
@@ -871,7 +881,7 @@ mod tests {
             let confirms_first = is_write_tool(name) && !STATED_CHANGE_TOOLS.contains(&name);
             assert_eq!(listed.contains(&name), confirms_first, "{name}");
         }
-        assert_eq!(listed.len(), 35, "{listed:?}");
+        assert_eq!(listed.len(), 36, "{listed:?}");
 
         // Every confirmation sentence asks for explicit confirmation; every write tool's
         // description ends with its kind's sentence — and only the carve-out lacks one.

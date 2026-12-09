@@ -465,6 +465,13 @@ async fn summary_sets_and_breakdown_match_rest_on_both_lists() {
             assert_eq!(ours["held_cards"], tile["owned_cards"]);
             assert_eq!(ours["held_copies"], tile["owned_copies"]);
             assert_eq!(ours["held_value_usd"], tile["owned_value_usd"]);
+            // What each set lacks rides the collection's rows only (always present).
+            if list == "collection" {
+                assert!(ours["missing_cards"].is_u64(), "{ours:?}");
+            } else {
+                assert!(ours["missing_cards"].is_null(), "{ours:?}");
+                assert!(ours["missing_value_usd"].is_null(), "{ours:?}");
+            }
         }
 
         let breakdown = analyse(&app, &key, "breakdown", json!({ "list": list })).await;
@@ -860,4 +867,195 @@ async fn the_set_groupings_bulk_cutoff_and_public_counts_match_rest() {
         private.replace(&handle, "?"),
         unknown.replace("nobody-9999", "?")
     );
+}
+
+/// The cheapest finish of a row's `usd` / `usd_foil`, in cents (`None`: unpriced).
+fn cheapest_cents(row: &Value) -> Option<i64> {
+    let cents = |v: &Value| {
+        v.as_str()
+            .and_then(|s| s.parse::<f64>().ok())
+            .map(|d| (d * 100.0).round() as i64)
+    };
+    match (cents(&row["usd"]), cents(&row["usd_foil"])) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// `set_missing`: one set's printings the collection lacks, against the catalog's own
+/// listing of the set — exactly its total less what is held, never a held card, valued as the
+/// rows sum, the same figures as the `sets` row; collection only, and by handle only once
+/// the collection is public.
+#[tokio::test]
+async fn set_missing_is_the_set_listing_less_what_is_held() {
+    let app = mcp_app().await;
+    let (session, key) = user_with_key(&app, "mcp-hold-missing@example.com", "read_write").await;
+
+    // A seeded set, and the catalog listing's exact total for it.
+    let (_, _, first) = send(&app, get("/api/games/mtg/cards?page_size=1")).await;
+    let code = first["data"][0]["set_code"].as_str().unwrap().to_string();
+    let (status, _, listing) = send(
+        &app,
+        get(&format!("/api/games/mtg/cards?q=set:{code}&page_size=200")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{listing:?}");
+    let set_total = listing["total"].as_u64().unwrap();
+    assert!(
+        set_total > 2,
+        "the dummy set {code} lists {set_total} cards"
+    );
+    let held: Vec<String> = listing["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .take(2)
+        .map(|c| c["id"].as_str().unwrap().to_string())
+        .collect();
+    hold(
+        &app,
+        &key,
+        "collection",
+        &[(&held[0], 1, false), (&held[1], 2, true)],
+    )
+    .await;
+
+    // Every page, in the default (priciest first) order.
+    let first_page = analyse(
+        &app,
+        &key,
+        "set_missing",
+        json!({ "set": code.to_uppercase() }),
+    )
+    .await;
+    assert_eq!(first_page["set"], json!(code));
+    assert_eq!(
+        (&first_page["sort"], &first_page["page"]),
+        (&json!("price"), &json!(1))
+    );
+    assert_eq!(first_page["held_cards"], 2);
+    assert!(
+        first_page["url"]
+            .as_str()
+            .unwrap()
+            .ends_with(&format!("/sets/{code}"))
+    );
+    let mut rows: Vec<Value> = first_page["cards"].as_array().unwrap().clone();
+    let mut more = first_page["has_more"].as_bool().unwrap();
+    let mut page = 1;
+    while more {
+        page += 1;
+        let out = analyse(
+            &app,
+            &key,
+            "set_missing",
+            json!({ "set": code, "page": page }),
+        )
+        .await;
+        assert_eq!(out["missing_cards"], first_page["missing_cards"]);
+        rows.extend(out["cards"].as_array().unwrap().iter().cloned());
+        more = out["has_more"].as_bool().unwrap();
+    }
+    let missing_cards = first_page["missing_cards"].as_u64().unwrap();
+    assert_eq!(missing_cards, set_total - 2);
+    assert_eq!(rows.len() as u64, missing_cards);
+    assert!(
+        rows.iter()
+            .all(|r| !held.contains(&r["id"].as_str().unwrap().to_string()))
+    );
+    // A compact line: no per-row link or image.
+    assert!(rows[0].get("url").is_none() && rows[0].get("image").is_none());
+
+    // The value is the rows' cheapest finishes summed; the unpriced are counted apart.
+    let prices: Vec<Option<i64>> = rows.iter().map(cheapest_cents).collect();
+    let sum: i64 = prices.iter().flatten().sum();
+    let unpriced = prices.iter().filter(|p| p.is_none()).count() as u64;
+    assert_eq!(first_page["unpriced_missing"].as_u64().unwrap(), unpriced);
+    let expected = (unpriced < missing_cards).then(|| format!("{}.{:02}", sum / 100, sum % 100));
+    assert_eq!(
+        first_page["missing_value_usd"].as_str().map(str::to_string),
+        expected
+    );
+    // Priciest first, unpriced last.
+    let priced: Vec<i64> = prices.iter().map_while(|p| *p).collect();
+    assert!(priced.windows(2).all(|w| w[0] >= w[1]), "{priced:?}");
+    assert!(prices[priced.len()..].iter().all(Option::is_none));
+
+    // Collector order on request: the same rows.
+    let by_number = analyse(
+        &app,
+        &key,
+        "set_missing",
+        json!({ "set": code, "sort": "number" }),
+    )
+    .await;
+    assert_eq!(by_number["sort"], "number");
+    assert_eq!(by_number["missing_cards"], first_page["missing_cards"]);
+    assert_eq!(
+        by_number["missing_value_usd"],
+        first_page["missing_value_usd"]
+    );
+
+    // The `sets` row carries the same figures.
+    let sets = analyse(&app, &key, "sets", json!({})).await;
+    let row = sets["sets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["code"] == json!(code))
+        .expect("the held set's row")
+        .clone();
+    assert_eq!(row["missing_cards"], first_page["missing_cards"]);
+    assert_eq!(row["missing_value_usd"], first_page["missing_value_usd"]);
+
+    // Collection only; an unknown set is not found.
+    let refused = tool_error(
+        &raw(
+            &app,
+            &key,
+            ANALYSIS,
+            json!({ "kind": "set_missing", "set": code, "list": "wishlist" }),
+        )
+        .await,
+    );
+    assert!(refused.contains("collection only"), "{refused}");
+    let unknown = tool_error(
+        &raw(
+            &app,
+            &key,
+            ANALYSIS,
+            json!({ "kind": "set_missing", "set": "zzzzz" }),
+        )
+        .await,
+    );
+    assert!(unknown.contains("not found"), "{unknown}");
+
+    // By handle: a private collection is the listing's own not-found; once shared, the
+    // owner's figures.
+    let handle = name(&app, &session, "completionist").await;
+    let (_, reader) = user_with_key(&app, "mcp-hold-missing-reader@example.com", "read").await;
+    let private = tool_error(
+        &raw(
+            &app,
+            &reader,
+            ANALYSIS,
+            json!({ "kind": "set_missing", "set": code, "handle": handle }),
+        )
+        .await,
+    );
+    let listing_private = tool_error(&raw(&app, &reader, LIST, json!({ "handle": handle })).await);
+    assert_eq!(private, listing_private);
+    share(&app, &session, "collection").await;
+    let theirs = analyse(
+        &app,
+        &reader,
+        "set_missing",
+        json!({ "set": code, "handle": handle }),
+    )
+    .await;
+    assert_eq!(theirs["missing_cards"], first_page["missing_cards"]);
+    assert_eq!(theirs["missing_value_usd"], first_page["missing_value_usd"]);
+    // The reader's own (empty) collection lacks the whole set.
+    let own = analyse(&app, &reader, "set_missing", json!({ "set": code })).await;
+    assert_eq!(own["missing_cards"].as_u64().unwrap(), set_total);
 }

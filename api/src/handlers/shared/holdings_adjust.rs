@@ -191,7 +191,11 @@ fn saturating_add<E: CardHoldingTable>(column: E::Column, delta: i32) -> SimpleE
 }
 
 /// The `(user, game, card)` key of one holding row.
-pub(crate) fn holding_key<E: CardHoldingTable>(user_id: i32, game: &str, card_id: i32) -> Condition {
+pub(crate) fn holding_key<E: CardHoldingTable>(
+    user_id: i32,
+    game: &str,
+    card_id: i32,
+) -> Condition {
     Condition::all()
         .add(E::USER_ID.eq(user_id))
         .add(E::GAME.eq(game))

@@ -14,6 +14,7 @@ pub mod alerts;
 pub mod art_tags;
 pub mod buy_list;
 pub mod card_detail;
+pub mod card_printings;
 pub mod catalog_info;
 pub mod deck_analysis;
 pub mod deck_cards;
@@ -71,8 +72,8 @@ pub const DEFAULT_GAME: &str = "mtg";
 /// Most card rows a decklist read (`get_precon`, `get_deck`) returns; more sets `truncated`.
 pub const MAX_LIST_CARDS: usize = 500;
 
-/// The sentence `add_cards` / `remove_cards`' descriptions end with: the user sees the exact
-/// cards — the image link included — and confirms the change first.
+/// The sentence `add_cards` / `remove_cards` / `change_card_printings`' descriptions end with:
+/// the user sees the exact cards — the image link included — and confirms the change first.
 pub const CARD_CONFIRMATION: &str = "Only call this after showing the user the exact cards \
      (name, set, collector number, quantity, foil or not, image link) and getting their \
      explicit confirmation.";
