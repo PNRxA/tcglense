@@ -300,7 +300,7 @@ mod tests {
             .expect("read")
             .expect("at least one line");
         let line = first.trim().trim_end_matches(',');
-        let tag: crate::scryfall::model::ScryfallArtTag =
+        let tag: crate::scryfall::model::ScryfallTag =
             serde_json::from_str(line).expect("first line is a tag object");
         assert!(tag.slug.is_some_and(|slug: String| !slug.is_empty()));
     }
