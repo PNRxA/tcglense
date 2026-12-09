@@ -13,7 +13,7 @@ function makeRouter() {
       { path: '/', component: { template: '<div />' } },
       { path: '/login', component: { template: '<div />' } },
       { path: '/profile', component: { template: '<div />' } },
-      { path: '/api-access', component: { template: '<div />' } },
+      { path: '/integrations', component: { template: '<div />' } },
       { path: '/alerts', component: { template: '<div />' } },
       { path: '/settings', component: { template: '<div />' } },
     ],
@@ -92,7 +92,7 @@ describe('UserMenu', () => {
     const links = wrapper.findAll('a').map((a) => [a.attributes('href'), a.text()])
     expect(links).toEqual([
       ['/profile', 'Profile'],
-      ['/api-access', 'API & apps'],
+      ['/integrations', 'API & apps'],
       ['/alerts', 'Alerts'],
       ['/settings', 'Settings'],
     ])

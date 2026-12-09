@@ -343,7 +343,7 @@ The public API is self-documenting: **`GET /api/openapi.json`** serves the OpenA
 reference at **`/docs`** (`DocsView.vue`), linked from the homepage, top nav, and
 footer and listed in the sitemap. Account holders authenticate
 their collection/wish-list calls with an **API key** (`Authorization: Bearer tcgl_…`,
-minted on the API & apps page, `/api-access`) — no new server env var or table config is required
+minted on the API & apps page, `/integrations`) — no new server env var or table config is required
 beyond the migration that creates `api_keys` (runs on boot).
 
 The origin already emits Cloudflare-honored cache headers on every public read (see
@@ -397,7 +397,7 @@ them (tools and wire shapes: `docs/api-contracts.md` § *MCP server*).
   not change that). To debug with the **MCP Inspector**, use its CLI mode or its local proxy
   (which call the endpoint server-side), not a direct browser connection.
 
-The API & apps page's (`/api-access`) "Connected apps" card shows the exact URL to use
+The API & apps page's (`/integrations`) "Connected apps" card shows the exact URL to use
 (`mcp_url` from `GET /api/config`, built from `PUBLIC_SITE_URL`) — use that one even if the
 site also answers on another hostname: hosted clients require it to match the resource metadata exactly.
 

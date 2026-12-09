@@ -466,15 +466,18 @@ const router = createRouter({
       name: 'profile',
       component: () => import('@/views/ProfileView.vue'),
       meta: { requiresAuth: true },
-      // An old `/profile#connected-apps` link is sent on to /api-access by
+      // An old `/profile#connected-apps` link is sent on to /integrations by
       // `redirectLegacyConnectedApps` (a global guard, below).
     },
     // API keys + OAuth-connected apps (and the MCP server URL), split off the profile page.
     // The homepage AI-assistant row deep-links its Connected apps card (`CONNECTED_APPS_PATH`).
+    // Shown as "API & apps" but routed at /integrations: an SPA path must never start with
+    // `/api` — the Vite dev/preview proxy and deploy proxies match that prefix as a string
+    // and send it to the backend, so a hard load of e.g. `/api-keys` would 404.
     {
-      path: '/api-access',
-      name: 'api-access',
-      component: () => import('@/views/ApiAccessView.vue'),
+      path: '/integrations',
+      name: 'integrations',
+      component: () => import('@/views/IntegrationsView.vue'),
       meta: { requiresAuth: true },
     },
     // Personal display preferences (card size, bulk threshold). Signed-in only, like the
@@ -657,7 +660,7 @@ export async function authGuard(to: RouteLocationNormalized) {
   return true
 }
 
-// The Connected apps card moved from the profile to /api-access; an old
+// The Connected apps card moved from the profile to /integrations; an old
 // `/profile#connected-apps` link (bookmarked, or in the wild) follows it there, hash and all.
 // Plain /profile (or any other hash) stays. A global guard rather than the profile route's
 // `beforeEnter`, which vue-router runs only on entering the route record — so a hash change
@@ -666,7 +669,7 @@ export async function authGuard(to: RouteLocationNormalized) {
 // new path, not the old one.
 export function redirectLegacyConnectedApps(to: RouteLocationNormalized) {
   if (to.name === 'profile' && to.hash === `#${CONNECTED_APPS_ID}`) {
-    return { path: '/api-access', hash: to.hash, replace: true }
+    return { path: '/integrations', hash: to.hash, replace: true }
   }
   return true
 }

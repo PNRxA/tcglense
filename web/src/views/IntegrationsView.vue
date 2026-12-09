@@ -5,7 +5,7 @@ import { usePageMeta } from '@/lib/seo'
 
 // The account's programmatic access, split off the profile page: personal API keys, then the
 // OAuth-connected apps and AI assistants (with the MCP server URL when the site serves one).
-usePageMeta({ title: 'API & apps', canonicalPath: '/api-access', noindex: true })
+usePageMeta({ title: 'API & apps', canonicalPath: '/integrations', noindex: true })
 </script>
 
 <template>
@@ -20,7 +20,7 @@ usePageMeta({ title: 'API & apps', canonicalPath: '/api-access', noindex: true }
     <ApiKeysManager />
 
     <!-- Renders nothing when the site has OAuth (connecting apps) switched off. The card
-         owns the deep link `CONNECTED_APPS_PATH` (`/api-access#connected-apps` — the homepage
+         owns the deep link `CONNECTED_APPS_PATH` (`/integrations#connected-apps` — the homepage
          AI-assistant row's target) and scrolls itself into view once its list has answered. -->
     <div class="mt-6 empty:hidden">
       <ConnectedAppsManager />

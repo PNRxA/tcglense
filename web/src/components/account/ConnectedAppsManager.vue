@@ -48,7 +48,7 @@ const visible = computed(
   () => answered.value || (oauthEnabled.value && grantsQuery.isPending.value && !disabled.value),
 )
 
-// The `/api-access#connected-apps` deep link (`CONNECTED_APPS_PATH`). The router's hash
+// The `/integrations#connected-apps` deep link (`CONNECTED_APPS_PATH`). The router's hash
 // scroll runs once, right after navigation — before the list has answered, while this card
 // is hidden or only its loading line — so it finds nothing, or a layout about to change, to
 // scroll to. Scroll here instead, the first time the list's answer is laid out, and only

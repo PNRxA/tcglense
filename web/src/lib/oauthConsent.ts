@@ -5,7 +5,7 @@ import type { OAuthAuthorizeParams, OAuthResourceKind } from '@/lib/api/generate
 // and the connected-apps list. Unit-tested without mounting.
 
 /**
- * The "Connected apps" card's anchor id (on the API & apps page, `/api-access`). The card
+ * The "Connected apps" card's anchor id (on the API & apps page, `/integrations`). The card
  * scrolls itself into view when the route carries this hash — its content lands only once
  * its list query answers, after the router's own hash scroll has already run (see
  * `ConnectedAppsManager.vue`).
@@ -15,7 +15,7 @@ export const CONNECTED_APPS_ID = 'connected-apps'
  * The deep link to that card (the homepage's AI-assistants row, the consent page). The old
  * `/profile#connected-apps` link redirects here (the router's `redirectLegacyConnectedApps` guard).
  */
-export const CONNECTED_APPS_PATH = `/api-access#${CONNECTED_APPS_ID}`
+export const CONNECTED_APPS_PATH = `/integrations#${CONNECTED_APPS_ID}`
 
 /** The authorization-request parameters the consent page relays to the server, verbatim. */
 export const OAUTH_AUTHORIZE_PARAM_KEYS = [

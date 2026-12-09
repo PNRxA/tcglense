@@ -234,7 +234,7 @@ handlers `api/src/handlers/oauth/`, wire shapes in
   `error_description` — still as text, the server-computed host, "nothing was shared"), and its
   `redirect_to` is followed only through the one **Return to {host}** button — the same
   gate, disabled from the click on like the decision buttons. The "Connected apps" card
-  (`components/account/ConnectedAppsManager.vue`, on the API & apps page `/api-access`)
+  (`components/account/ConnectedAppsManager.vue`, on the API & apps page `/integrations`)
   renders nothing when the grants list 404s — it shows a loading line early only when `GET /api/config` says `oauth_enabled`, and
   otherwise stays hidden until the list answers, so an OAuth-off site never flashes it. The sign-in round-trip carries the full authorize URL as `?redirect=`;
   `safeInternalPath`'s length bound (`MAX_INTERNAL_PATH_LENGTH`, 8 KiB — the open-redirect

@@ -7,7 +7,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 // the redirect test below navigates for real (stubbing the lazy views it lands on).
 vi.mock('@/views/HomeView.vue', () => ({ default: { template: '<div />' } }))
 vi.mock('@/views/ProfileView.vue', () => ({ default: { template: '<div />' } }))
-vi.mock('@/views/ApiAccessView.vue', () => ({ default: { template: '<div />' } }))
+vi.mock('@/views/IntegrationsView.vue', () => ({ default: { template: '<div />' } }))
 vi.mock('@/stores/auth', () => ({
   useAuthStore: () => ({
     isAuthenticated: true,
@@ -43,6 +43,11 @@ describe('router catch-all (404)', () => {
     expect(room.matched[room.matched.length - 1]?.meta.requiresAuth).toBeUndefined()
   })
 
+  it('keeps every SPA path off the `/api` prefix the proxies send to the backend', async () => {
+    const router = (await import('@/router')).default
+    expect(router.getRoutes().filter((r) => r.path.startsWith('/api'))).toEqual([])
+  })
+
   it('keeps the card scanner on an authenticated route', async () => {
     const router = (await import('@/router')).default
     const resolved = router.resolve('/scan')
@@ -60,9 +65,9 @@ describe('the API & apps page', () => {
 
   it('is its own authenticated route', async () => {
     const router = (await import('@/router')).default
-    const resolved = router.resolve('/api-access')
+    const resolved = router.resolve('/integrations')
 
-    expect(resolved.name).toBe('api-access')
+    expect(resolved.name).toBe('integrations')
     expect(resolved.matched[resolved.matched.length - 1]?.meta.requiresAuth).toBe(true)
   })
 
@@ -70,8 +75,8 @@ describe('the API & apps page', () => {
     const router = (await import('@/router')).default
     await router.push('/profile#connected-apps')
 
-    expect(router.currentRoute.value.name).toBe('api-access')
-    expect(router.currentRoute.value.fullPath).toBe('/api-access#connected-apps')
+    expect(router.currentRoute.value.name).toBe('integrations')
+    expect(router.currentRoute.value.fullPath).toBe('/integrations#connected-apps')
   })
 
   it('follows a hash change made while already on /profile there too', async () => {
@@ -81,8 +86,8 @@ describe('the API & apps page', () => {
     expect(router.currentRoute.value.name).toBe('profile')
 
     await router.push('/profile#connected-apps')
-    expect(router.currentRoute.value.name).toBe('api-access')
-    expect(router.currentRoute.value.fullPath).toBe('/api-access#connected-apps')
+    expect(router.currentRoute.value.name).toBe('integrations')
+    expect(router.currentRoute.value.fullPath).toBe('/integrations#connected-apps')
   })
 
   it('leaves plain /profile (and any other hash) on the profile page', async () => {

@@ -85,7 +85,7 @@ async function onSignOut() {
             </li>
             <li>
               <NavigationMenuLink as-child class="flex-row items-center gap-2 font-medium">
-                <RouterLink to="/api-access">
+                <RouterLink to="/integrations">
                   <KeyRound aria-hidden="true" />
                   API &amp; apps
                 </RouterLink>
