@@ -13,7 +13,7 @@ import type { OAuthAuthorizeParams, OAuthResourceKind } from '@/lib/api/generate
 export const CONNECTED_APPS_ID = 'connected-apps'
 /**
  * The deep link to that card (the homepage's AI-assistants row, the consent page). The old
- * `/profile#connected-apps` link redirects here (the profile route's `beforeEnter`).
+ * `/profile#connected-apps` link redirects here (the router's `redirectLegacyConnectedApps` guard).
  */
 export const CONNECTED_APPS_PATH = `/api-access#${CONNECTED_APPS_ID}`
 

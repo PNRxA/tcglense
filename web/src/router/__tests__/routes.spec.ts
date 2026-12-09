@@ -74,6 +74,17 @@ describe('the API & apps page', () => {
     expect(router.currentRoute.value.fullPath).toBe('/api-access#connected-apps')
   })
 
+  it('follows a hash change made while already on /profile there too', async () => {
+    // A `beforeEnter` would miss this: the profile route record is already entered.
+    const router = (await import('@/router')).default
+    await router.push('/profile')
+    expect(router.currentRoute.value.name).toBe('profile')
+
+    await router.push('/profile#connected-apps')
+    expect(router.currentRoute.value.name).toBe('api-access')
+    expect(router.currentRoute.value.fullPath).toBe('/api-access#connected-apps')
+  })
+
   it('leaves plain /profile (and any other hash) on the profile page', async () => {
     const router = (await import('@/router')).default
     await router.push('/profile')

@@ -466,12 +466,8 @@ const router = createRouter({
       name: 'profile',
       component: () => import('@/views/ProfileView.vue'),
       meta: { requiresAuth: true },
-      // The Connected apps card moved to /api-access; an old `/profile#connected-apps` link
-      // (bookmarked, or in the wild) follows it there, hash and all. Plain /profile stays.
-      beforeEnter: (to) =>
-        to.hash === `#${CONNECTED_APPS_ID}`
-          ? { path: '/api-access', hash: to.hash, replace: true }
-          : true,
+      // An old `/profile#connected-apps` link is sent on to /api-access by
+      // `redirectLegacyConnectedApps` (a global guard, below).
     },
     // API keys + OAuth-connected apps (and the MCP server URL), split off the profile page.
     // The homepage AI-assistant row deep-links its Connected apps card (`CONNECTED_APPS_PATH`).
@@ -661,6 +657,21 @@ export async function authGuard(to: RouteLocationNormalized) {
   return true
 }
 
+// The Connected apps card moved from the profile to /api-access; an old
+// `/profile#connected-apps` link (bookmarked, or in the wild) follows it there, hash and all.
+// Plain /profile (or any other hash) stays. A global guard rather than the profile route's
+// `beforeEnter`, which vue-router runs only on entering the route record — so a hash change
+// while already on /profile (an edited address bar, back/forward) would never reach it.
+// Registered before `authGuard` so a signed-out visitor's login `?redirect=` carries the
+// new path, not the old one.
+export function redirectLegacyConnectedApps(to: RouteLocationNormalized) {
+  if (to.name === 'profile' && to.hash === `#${CONNECTED_APPS_ID}`) {
+    return { path: '/api-access', hash: to.hash, replace: true }
+  }
+  return true
+}
+
+router.beforeEach(redirectLegacyConnectedApps)
 router.beforeEach(authGuard)
 
 // Recover from a lazy route chunk that went missing after a deploy: hard-navigate to the
