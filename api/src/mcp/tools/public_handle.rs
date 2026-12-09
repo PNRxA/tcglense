@@ -3,7 +3,7 @@
 //! handle shares nothing there.
 //!
 //! * [`public_handle`] validates the argument (trimmed, blank = absent, at most
-//!   [`MAX_HANDLE_CHARS`]) for every tool that takes one: `list_holdings`,
+//!   [`MAX_HANDLE_CHARS`]) for every tool that takes one: `get_holdings`, `list_holdings`,
 //!   `get_holdings_analysis`, `list_product_holdings`, `list_decks`, `get_deck`,
 //!   `get_deck_analysis`, `copy_deck`, `add_deck_to_collection` and `get_public_profile`.
 //! * A list or profile surface (collection, wish list, sealed products on either, the deck
