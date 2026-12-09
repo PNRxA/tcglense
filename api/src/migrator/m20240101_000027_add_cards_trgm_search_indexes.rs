@@ -1,6 +1,8 @@
 use sea_orm::{ConnectionTrait, DatabaseBackend};
 use sea_orm_migration::prelude::*;
 
+use crate::scryfall::search::{TRGM_INDEXED_TEXT_COLUMNS, indexed_text_expr};
+
 /// Postgres-only trigram (`pg_trgm`) GIN indexes for the case-insensitive **substring**
 /// search filters, surfaced by the same weak-prod index audit as `m..025`/`m..026`.
 ///
@@ -25,10 +27,14 @@ use sea_orm_migration::prelude::*;
 ///
 /// The index is on the **exact** compiled expression `lower(coalesce(<col>, ''))` so the
 /// planner can match it (an expression index is only used when the query's expression is
-/// identical). One consequence: the `/regex/` form of these filters compiles to a
-/// *different* expression — `coalesce(<col>, '') ~*` (no `lower()` wrapper; see
-/// `compile::text::regex_expr`) — so it is **not** served by these indexes and still
-/// scans. Only the `LIKE` substring form is accelerated.
+/// identical) — rendered here through `compile::text::indexed_text_expr`, the seam every
+/// leaf that should ride these indexes renders through, so the two cannot drift (the
+/// literal is pinned by `text_leaves_render_the_trgm_indexed_expression`; changing it needs
+/// a new drop-and-recreate migration). The `/regex/` form of these filters originally
+/// compiled to a *different* expression — `coalesce(<col>, '') ~*` — and so still scanned;
+/// on Postgres it now renders the same `LOWER(COALESCE(<col>, '')) ~*` subject and is served
+/// by these indexes too (`pg_trgm` extracts trigrams from a regex; see
+/// `compile::text::regex_expr`).
 ///
 /// **Postgres only.** `pg_trgm` is a Postgres extension; SQLite has no equivalent, and
 /// the dev/test SQLite DB is tiny (the scan is instant and invisible there), so the
@@ -69,13 +75,14 @@ use sea_orm_migration::prelude::*;
 pub struct Migration;
 
 /// The card text columns whose case-insensitive substring search is worth a trigram
-/// index, paired with the index name. Each must match the `LOWER(COALESCE(col, ''))`
-/// expression that `compile::text::contains` emits, verbatim.
-const TRGM_COLUMNS: [(&str, &str); 3] = [
-    ("name", "idx_cards_name_trgm"),
-    ("type_line", "idx_cards_type_line_trgm"),
-    ("oracle_text", "idx_cards_oracle_text_trgm"),
-];
+/// index are the search compiler's `TRGM_INDEXED_TEXT_COLUMNS` (`name`, `type_line`,
+/// `oracle_text`) — iterated here, so a column is indexed iff the compiler renders the
+/// indexed subject for it — each index named `idx_cards_<col>_trgm` and built on
+/// `indexed_text_expr(col)`: the expression `compile::text::contains` and the Postgres regex
+/// leaf emit, verbatim.
+fn trgm_index_name(col: &str) -> String {
+    format!("idx_cards_{col}_trgm")
+}
 
 #[async_trait::async_trait]
 impl MigrationTrait for Migration {
@@ -92,10 +99,13 @@ impl MigrationTrait for Migration {
             .await?;
         conn.execute_unprepared("CREATE EXTENSION IF NOT EXISTS pg_trgm")
             .await?;
-        for (col, index) in TRGM_COLUMNS {
+        for col in TRGM_INDEXED_TEXT_COLUMNS {
+            let index = trgm_index_name(col);
+            // The leaf's own expression, verbatim — see the lock-step note above.
+            let expr = indexed_text_expr(col);
             conn.execute_unprepared(&format!(
                 "CREATE INDEX IF NOT EXISTS \"{index}\" ON \"cards\" \
-                 USING gin (LOWER(COALESCE(\"{col}\", '')) gin_trgm_ops)"
+                 USING gin ({expr} gin_trgm_ops)"
             ))
             .await?;
         }
@@ -109,10 +119,39 @@ impl MigrationTrait for Migration {
         let conn = manager.get_connection();
         // Drop the indexes only; leave `pg_trgm` in place (other objects may rely on it,
         // and dropping an extension is not this migration's to own).
-        for (_, index) in TRGM_COLUMNS {
+        for col in TRGM_INDEXED_TEXT_COLUMNS {
+            let index = trgm_index_name(col);
             conn.execute_unprepared(&format!("DROP INDEX IF EXISTS \"{index}\""))
                 .await?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The deployed index names: other migrations, docs and `integration_pg` refer to them, and
+    /// `CREATE INDEX IF NOT EXISTS` matches on the name — so the list the migration iterates
+    /// must keep producing exactly these.
+    #[test]
+    fn builds_the_three_named_indexes() {
+        let names: Vec<String> = TRGM_INDEXED_TEXT_COLUMNS
+            .iter()
+            .map(|col| trgm_index_name(col))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "idx_cards_name_trgm",
+                "idx_cards_type_line_trgm",
+                "idx_cards_oracle_text_trgm"
+            ]
+        );
+        assert_eq!(
+            indexed_text_expr("oracle_text"),
+            "LOWER(COALESCE(oracle_text, ''))"
+        );
     }
 }

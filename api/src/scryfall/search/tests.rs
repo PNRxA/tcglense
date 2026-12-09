@@ -660,11 +660,19 @@ fn finish_and_flag_is_subjects_compile() {
     // (`scryfall::foil_variants`), on both backends — the fold hides that star from every
     // listing, so without this arm `is:foil` would lose those printings entirely.
     for s in [sql("is:foil"), pg_sql("is:foil")] {
-        assert!(s.contains("EXISTS"), "{s}");
-        // A semi-join on the persisted, indexed pointer (`m..076`) — never a correlated
-        // re-derivation of the pairing rule, which is what made this leaf a full `cards`
-        // scan on Postgres.
-        assert!(s.contains("fv.folded_onto_id = cards.id"), "{s}");
+        // An uncorrelated semi-join on the persisted, indexed pointer (`m..076`) — never a
+        // correlated re-derivation of the pairing rule, which is what made this leaf a full
+        // `cards` scan on Postgres, and no longer a correlated `EXISTS`, which planned as a
+        // serial per-row subplan.
+        assert!(
+            s.contains(
+                "(cards.id IS NOT NULL AND cards.id IN (SELECT fv.folded_onto_id FROM cards AS fv \
+                 WHERE fv.folded_onto_id IS NOT NULL))"
+            ),
+            "{s}"
+        );
+        assert!(!s.contains("EXISTS"), "{s}");
+        assert!(!s.contains("fv.folded_onto_id = cards.id"), "{s}");
         assert!(
             !s.contains("substr("),
             "the rule must not be re-derived per row: {s}"
@@ -674,7 +682,13 @@ fn finish_and_flag_is_subjects_compile() {
     // `promo_types` — otherwise the fold would empty `is:rainbowfoil` the way it would
     // have emptied `is:foil`.
     for s in [sql("is:rainbowfoil"), pg_sql("is:rainbowfoil")] {
-        assert!(s.contains("fv.folded_onto_id = cards.id"), "{s}");
+        assert!(
+            s.contains(
+                "cards.id IN (SELECT fv.folded_onto_id FROM cards AS fv \
+                 WHERE fv.folded_onto_id IS NOT NULL AND"
+            ),
+            "{s}"
+        );
         assert!(s.contains("LOWER(COALESCE(fv.promo_types, ''))"), "{s}");
         assert!(s.contains("'%,rainbowfoil,%'"), "{s}");
     }
@@ -1089,10 +1103,62 @@ async fn regex_filter_runs_over_sqlite() {
 
 #[test]
 fn print_count_filters_compile() {
-    let s = sql("prints>=2");
-    assert!(s.contains("SELECT COUNT(*) FROM cards c2"), "{s}");
-    assert!(s.contains("c2.oracle_id = cards.oracle_id"), "{s}");
-    assert!(sql("sets>1").contains("COUNT(DISTINCT c2.set_code)"));
+    // Uncorrelated: one grouped pass over the game's oracle ids (`m..090`'s index), never a
+    // per-row subquery joined back on `cards.oracle_id` — that ran once per candidate row and
+    // took 75–95 s a request on prod.
+    for s in [sql("prints>=2"), pg_sql("prints>=2")] {
+        assert!(
+            s.contains(
+                "cards.oracle_id IN (SELECT c2.oracle_id FROM cards c2 WHERE c2.game = 'mtg' \
+                 AND c2.oracle_id IS NOT NULL GROUP BY c2.oracle_id HAVING COUNT(*) >= 2)"
+            ),
+            "{s}"
+        );
+        assert!(s.contains("c2.oracle_id IS NOT NULL"), "{s}");
+        assert!(!s.contains("= cards.oracle_id"), "no correlation: {s}");
+        assert!(!s.contains("c2.id = cards.id"), "no correlation: {s}");
+    }
+    // The fixed counts are `CASE` branches, never `OR` arms (an `OR`'d `cards`-only arm is
+    // pushed below the holdings LEFT JOIN and flips a small collection to a Seq Scan of
+    // `cards`): an orphaned holdings row (all-NULL `cards`) counts 0, a NULL-oracle card 1,
+    // each a literal decided in Rust — no extra bind. With neither matching, the bare guarded
+    // `IN` (the `CASE` tips `sort=set` deep catalog pages into a set-index walk).
+    for (q, orphan, lone) in [
+        ("prints>=2", false, false),
+        ("prints>=20", false, false),
+        ("prints=1", false, true),
+        ("prints<3", true, true),
+        ("prints!=1", true, false),
+        ("prints!=2", true, true),
+        ("prints=0", true, false),
+        ("prints>=0", true, true),
+        ("sets>5", false, false),
+        ("sets=1", false, true),
+    ] {
+        let lit = |b: bool| if b { "TRUE" } else { "FALSE" };
+        for s in [sql(q), pg_sql(q)] {
+            assert!(!s.contains(" OR "), "no OR arm: {q}: {s}");
+            if orphan || lone {
+                let head = format!(
+                    "(CASE WHEN cards.id IS NULL THEN {} WHEN cards.oracle_id IS NULL THEN {} \
+                     ELSE cards.oracle_id IN (SELECT c2.oracle_id",
+                    lit(orphan),
+                    lit(lone)
+                );
+                assert!(s.contains(&head), "{q}: {s}");
+            } else {
+                assert!(!s.contains("CASE"), "{q}: {s}");
+                assert!(
+                    s.contains("(cards.oracle_id IS NOT NULL AND cards.oracle_id IN (SELECT"),
+                    "{q}: {s}"
+                );
+            }
+        }
+    }
+    let s = sql("sets>1");
+    assert!(s.contains("HAVING COUNT(DISTINCT c2.set_code) > 1"), "{s}");
+    let s = pg_sql("sets>5");
+    assert!(s.contains("HAVING COUNT(DISTINCT c2.set_code) > 5"), "{s}");
 }
 
 /// prints/sets count a card's printings via the oracle_id-sibling subquery.
@@ -1152,6 +1218,15 @@ async fn print_count_filters_run_over_sqlite() {
     assert_eq!(names(&db, "sets>1").await, vec!["Rep A", "Rep B"]);
     // Negation stays exact/total.
     assert_eq!(names(&db, "-prints>1").await, vec!["Nul", "Solo"]);
+    // The lone-card (NULL oracle) arm, both ways.
+    assert_eq!(
+        names(&db, "prints>=1").await,
+        vec!["Nul", "Rep A", "Rep B", "Solo"]
+    );
+    assert!(names(&db, "prints=0").await.is_empty());
+    assert_eq!(names(&db, "-prints>=2").await, vec!["Nul", "Solo"]);
+    assert_eq!(names(&db, "sets=1").await, vec!["Nul", "Solo"]);
+    assert_eq!(names(&db, "-sets=1").await, vec!["Rep A", "Rep B"]);
 }
 
 /// Regression (F1): a negated numeric-stat / price range must stay TOTAL, so a card
@@ -1246,6 +1321,66 @@ fn pg_regex_uses_ci_operator() {
     let s = pg_sql("o:/foo/");
     assert!(s.contains("~*"), "{s}");
     assert!(!s.contains("REGEXP"), "{s}");
+}
+
+#[test]
+fn text_leaves_render_the_trgm_indexed_expression() {
+    // `m20240101_000027_add_cards_trgm_search_indexes` builds its GIN trigram indexes on
+    // `indexed_text_expr(col)` for each of `TRGM_INDEXED_TEXT_COLUMNS`. Postgres uses an
+    // expression index only while the query renders the *identical* expression, so this is
+    // the drift canary for every leaf meant to ride them: the substring/exact `LIKE` on both
+    // backends and — Postgres only — the `/regex/` form (`LOWER(COALESCE(col, '')) ~*`).
+    // The literal pin is what lets this fail: the leaves and the migration both render from
+    // the seam, so an edit to it alone keeps every other test green while a migrated
+    // Postgres keeps the *old* index. A change here needs a new migration that drops and
+    // recreates `idx_cards_{name,type_line,oracle_text}_trgm`.
+    assert_eq!(
+        crate::scryfall::search::indexed_text_expr("name"),
+        "LOWER(COALESCE(name, ''))",
+        "the trigram-indexed expression changed: ship a new migration that drops and \
+         recreates the m..027 indexes on the new text"
+    );
+    assert_eq!(
+        crate::scryfall::search::TRGM_INDEXED_TEXT_COLUMNS,
+        ["name", "type_line", "oracle_text"]
+    );
+    for (q, col) in [
+        ("bolt", "name"),
+        ("name:/^bolt/", "name"),
+        ("/^bolt/", "name"),
+        ("t:/dragon$/", "type_line"),
+        ("o:/whenever .* dies/", "oracle_text"),
+    ] {
+        let expr = crate::scryfall::search::indexed_text_expr(col);
+        let pg = pg_sql(q);
+        assert!(
+            pg.contains(&expr),
+            "{q} must render {expr} on Postgres: {pg}"
+        );
+        if q.contains('/') {
+            assert!(pg.contains(&format!("{expr} ~* ")), "{pg}");
+            // SQLite has no trigram index: its regex subject is unchanged.
+            let lite = sql(q);
+            assert!(
+                lite.contains(&format!("COALESCE({col}, '') REGEXP")),
+                "{lite}"
+            );
+            assert!(!lite.contains(&format!("{expr} REGEXP")), "{lite}");
+        } else {
+            assert!(pg.contains(&format!("{expr} LIKE")), "{pg}");
+            assert!(sql(q).contains(&format!("{expr} LIKE")), "{q}");
+        }
+    }
+    // Un-indexed text columns keep the plain subject (no index to reach, no per-row LOWER).
+    for (q, col) in [
+        ("ft:/storm/", "flavor_text"),
+        ("a:/guay/", "artist"),
+        ("wm:/izzet/", "watermark"),
+    ] {
+        let pg = pg_sql(q);
+        assert!(pg.contains(&format!("COALESCE({col}, '') ~* ")), "{pg}");
+        assert!(!pg.contains("LOWER("), "{pg}");
+    }
 }
 
 #[test]

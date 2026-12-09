@@ -1003,8 +1003,8 @@ fn build_collection_sets_honors_a_custom_bulk_threshold() {
 
 /// `is:foil` runs over the **joined** holdings query, not just the catalog's `Card::find()`.
 ///
-/// Its foil-★ arm (`scryfall::has_folded_foil_variant`) is a correlated sub-select that has to
-/// name the outer row as `cards.…` so the inner alias doesn't shadow it — which is only valid
+/// Its foil-★ arm (`scryfall::has_folded_foil_variant`) is a sub-select that has to name the
+/// outer row as `cards.…` (and the inner one `fv`) so the inner alias doesn't shadow it — which is only valid
 /// because SeaORM renders `find_also_related(Card)` as an unaliased `LEFT JOIN "cards"`. If
 /// that ever changes, this is the test that catches it, rather than a 500 in production on a
 /// one-click search chip.

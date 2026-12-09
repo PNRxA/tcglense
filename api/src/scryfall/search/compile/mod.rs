@@ -41,6 +41,7 @@ use tags::art_tag;
 use text::{exact, text_field, text_pattern};
 
 pub(crate) use common::{array_member_expr, cust_vals, escape_like};
+pub(crate) use text::{TRGM_INDEXED_TEXT_COLUMNS, indexed_text_expr};
 
 pub(super) fn compile(node: &Node, dialect: Dialect) -> Result<Condition, SearchError> {
     match node {

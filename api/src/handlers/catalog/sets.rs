@@ -10,8 +10,8 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use sea_orm::{
-    ColumnTrait, Condition, EntityTrait, Order, PaginatorTrait, QueryFilter, QueryOrder,
-    QuerySelect, Select, sea_query::NullOrdering,
+    ColumnTrait, Condition, EntityTrait, Order, QueryFilter, QueryOrder, QuerySelect, Select,
+    sea_query::NullOrdering,
 };
 use serde::Serialize;
 
@@ -22,9 +22,10 @@ use crate::error::AppError;
 use crate::extract::{Path, Query};
 use crate::handlers::shared::{
     CardResponse, DataBody, Page, SearchGroup, SortDir, SortField, apply_card_sort, build_page,
-    cheapest_single_cents, every_word_matches, filter_drops_by_title, format_cents,
-    group_into_drops, group_into_subtypes, load_cheapest_by_oracle, load_group_set_codes, load_set,
-    paginate_buckets, require_drop_table, require_game, starts_with_rank,
+    cheapest_single_cents, every_word_matches, fetch_card_page, filter_drops_by_title,
+    format_cents, group_into_drops, group_into_subtypes, load_cheapest_by_oracle,
+    load_group_set_codes, load_set, paginate_buckets, require_drop_table, require_game,
+    starts_with_rank,
 };
 use crate::state::AppState;
 
@@ -390,10 +391,7 @@ pub async fn list_set_cards(
     let (page, page_size) = params.page_and_size();
 
     let query = set_cards_query(&state, &game, game_meta, &set, &params).await?;
-    let paginator = query.paginate(&state.db, page_size);
-
-    let total = paginator.num_items().await?;
-    let rows = paginator.fetch_page(page - 1).await?;
+    let (rows, total) = fetch_card_page(&state.db, query, page, page_size).await?;
     let data: Vec<CardResponse> = rows.into_iter().map(CardResponse::from).collect();
     Ok(Json(build_page(data, page, page_size, total)))
 }

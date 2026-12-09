@@ -11,6 +11,7 @@
 pub(crate) mod breakdown;
 pub(crate) mod buy_list;
 pub(crate) mod card_export;
+pub(crate) mod card_page;
 pub(crate) mod cheapest;
 pub(crate) mod combos;
 pub(crate) mod download;
@@ -37,6 +38,7 @@ pub(crate) use buy_list::{
     card_row_from_model, load_buy_list_cards, product_rows,
 };
 pub(crate) use card_export::{CardExportFormat, render_catalog_export, render_holdings_export};
+pub(crate) use card_page::{fetch_card_page, fetch_card_rows};
 pub(crate) use cheapest::{PricedPrinting, load_cheapest_by_oracle, priced_printings_by_oracle};
 pub(crate) use download::{csv_download, text_download};
 pub(crate) use dto::{CardDetailResponse, CardResponse, stored_faces};

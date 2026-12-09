@@ -2106,8 +2106,13 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   rest. The sets leg also answers the **whole term as a set code**, and dresses its rows through
   `sets::dress_set` (the seam the set list and the release calendar share) over the *bounded*
   `sets_with_subtypes_in` / `folded_counts_in_sets` forms, never the list's whole-game scans. The card leg folds
-  **one row per name** through `fold_unique_by` (the engine behind `unique:cards`) and spells its `LIKE` as
-  `indexed_name_like`, the exact expression Postgres's `idx_cards_name_trgm` is built on — a new per-keystroke
+  **one row per name** through `fold_by_name_ranked` — on SQLite `fold_unique_by` (the engine behind
+  `unique:cards`) then the ranking; on Postgres the fold's `MIN(id)` with the ranking's ORDER BY and the
+  `LIMIT` **pushed into the grouped subquery** (and repeated outside), which is exact only because every
+  rank key is a pure function of the `NOT NULL` `name` and the list ends in `name` (a new rank key must
+  keep that, or the inner `LIMIT` keeps the wrong names; pinned row-for-row against the unpushed shape)
+  — and spells its `LIKE` as `indexed_name_like` (rendered through `indexed_text_expr`), the exact
+  expression Postgres's `idx_cards_name_trgm` is built on — a new per-keystroke
   name read must use that spelling or it seq-scans `cards`. `has_more` is one row of over-fetch, never a
   `COUNT(*)`. The response is **the same for every visitor** (public, CDN/ETag-cached, per-IP limited like
   the autocomplete): the signed-in user's decks join **client-side** in `composables/useUniversalSearch.ts`
@@ -2128,7 +2133,11 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   **A leaf on a `cards` expression has the mirror rule:** Postgres uses an expression index
   only while the query renders the identical expression, so the leaf and the index are built
   from **one seam** — `kw:` rides `m..078`'s trgm index on `array_member_expr` (drift canary in
-  `search/tests.rs`), as `name:`/`t:`/`o:` ride `m..027`'s — never a second copy of the string.
+  `search/tests.rs`), as `name:`/`t:`/`o:` ride `m..027`'s on `indexed_text_expr` (the migration
+  iterates the compiler's `TRGM_INDEXED_TEXT_COLUMNS`; canary `text_leaves_render_the_trgm_indexed_expression`)
+  — the `LIKE` forms on both backends and, **on Postgres, the `/regex/` form too**
+  (`LOWER(COALESCE(col, '')) ~*`, only for those three columns; `ft:`/`a:`/`wm:` keep the bare
+  `COALESCE(col, '') ~*`, SQLite keeps `REGEXP` unchanged) — never a second copy of the string.
   The seam keeps a *fresh* build in step; a deployed Postgres keeps the index it already built,
   so changing the expression needs a **new migration that drops and recreates the index** (the
   canary pins the literal so the change can't ship without one).
@@ -2140,6 +2149,59 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   And a `Page`'s `total` is a second full pass over the filter: a surface that shows a handful
   of rows and never the count reads `/cards/preview` (`SearchGroup`, over-fetched `has_more`,
   no `COUNT(*)`) — the keyword glossary paid a 5 s scan per page for a number in a button label.
+- **No search leaf or fold plans as a per-row subplan** — a correlated scalar subquery or
+  aggregate (or an `EXISTS` Postgres cannot turn into a join) runs once per candidate row (prod:
+  `prints>=20`/`sets>5` 75–95 s, `is:foil` 7–21 s, `unique:` up to 14 s). A correlated `EXISTS`
+  that Postgres plans as a semi-join / anti-join or a hashed SubPlan is fine — `art:`
+  (`compile::tags`) is one and stays. The rewritten ones are uncorrelated, with the guards that
+  keep each **total** (so `-`/`not:` stay exact, also over the holdings listings' LEFT JOIN of
+  `cards`, where an orphaned holding is all-NULL): `prints`/`sets`/`papersets`
+  (`compile::sets::sibling_count`) is `cards.oracle_id IN (SELECT c2.oracle_id … c2.game = ? AND
+  c2.oracle_id IS NOT NULL GROUP BY c2.oracle_id HAVING <agg> <op> ?)` (the inner `IS NOT NULL`
+  keeps a NULL out of the list), guarded `cards.oracle_id IS NOT NULL AND …` when neither fixed
+  count satisfies the comparison, else wrapped as `CASE WHEN cards.id IS NULL THEN <0 op n> WHEN
+  cards.oracle_id IS NULL THEN <1 op n> ELSE <the IN> END` — an orphaned holding counted **0**, a
+  NULL-oracle card **1**, `TRUE`/`FALSE` literals decided in Rust (`holds`; no extra bind). They
+  are **`CASE` branches, never `OR` arms** (Postgres pushes a `cards`-only disjunction below the
+  holdings join: a small collection's `prints=1` flipped from pkey probes to a Seq Scan of
+  `cards`), and the `CASE` is **only rendered when a branch is needed** (on the catalog it tipped
+  `sort=set` deep pages of `prints>=20`/`sets>5` into a set-index walk, 4.4k → 97k buffers). A holdings listing still pays the grouped `IN` as a whole-game floor (~0.7k–2.3k
+  buffers however small the collection). It rides `m..090`'s `(game, oracle_id, set_code)` index (the
+  `sets` arm's `COUNT(DISTINCT set_code)` regressed 649 → 112k buffers without it; `m..009`'s
+  `(game, oracle_id)` is kept — the `prints` arm and the printings lookups still choose it). The foil-★
+  arm (`has_folded_foil_variant`) is `(cards.id IS NOT NULL AND cards.id IN (SELECT fv.folded_onto_id
+  … fv.folded_onto_id IS NOT NULL …))`. The Postgres `unique:` fold (`fold_unique_by`) is
+  `(cards.id IN (SELECT MIN(cards.id) … <filter> AND key IS NOT NULL GROUP BY key) OR key IS NULL)` —
+  inside an `OR` the sublink is a hashed SubPlan, never the pkey-probe nested loop the `MIN(id)`
+  semi-join planned (no statistics on `MIN(id)`); it still picks `MIN(id)` among the rows the filter
+  kept, the outer query repeating the filter. Each rewrite is pinned against a verbatim copy of the
+  shape it replaced (`handlers/catalog/rewrite_equivalence_tests.rs`, SQLite on every `cargo test`,
+  Postgres in `integration_pg::search_rewrites_match_their_originals_on_pg`) — re-derive a leaf only
+  by adding its old shape there.
+- **Card listings page through one seam: the count never carries the ORDER BY, rows are fetched
+  by id.** `list_cards`, `list_set_cards`, `/cards/preview` and the MCP `filter_cards` hand their
+  fully built `Select<card::Entity>` to `handlers/shared/card_page.rs` — never
+  `.paginate(..)`/`.all()` on it. The count is the query cut to `cards.id` with its ORDER BY
+  cleared, still a `COUNT(*) FROM (…)` (SQLite's `unique:` fold is an outer `GROUP BY`; only the
+  wrapper counts groups); the page is the id-only query with the full ORDER BY + LIMIT/OFFSET,
+  then `WHERE id IN (…)` re-ordered in Rust (which also makes SQLite's arbitrary fold
+  representative the row returned); count and ids run under `try_join!` (one statement each,
+  no connection held across). SeaORM's `num_items()` wraps the whole sorted, ~70-column
+  select, which Postgres cannot pull up — the unfiltered count walked the name index with a heap
+  visit per row (111k buffers against a 23.7k-page heap). The `.txt` export still streams the
+  very `Select` (the builders are unchanged). `m..089`'s `idx_cards_listing` — key
+  `(game, name, set_code, collector_number_int, id)`, partial on `folded_onto_id IS NULL` —
+  makes both statements index-only on Postgres through its `INCLUDE` list, which holds **the
+  columns the common filters, sorts and both `unique:` folds read that are not rewritten
+  wholesale every day (`illustration_id` in, for `art:`/`unique:art`; `security_stamp` traded
+  out) — never a price and never `updated_at`** (daily price rewrites stay HOT-eligible; a
+  price leaf reads the heap once per pass). `edhrec_rank` is the one deliberate exception: a
+  provider column `flush_cards` upserts each tick, kept for `order:edhrec` (the MCP search
+  default), so a row whose rank moved takes a non-HOT update — and is full (Postgres' 32-column cap, key included; a test pins it), so a column
+  joins it only by trading one out (drop-and-recreate migration);
+  index-only rides `maintain_cards`' post-tick `VACUUM` (the ingest section's rule). SQLite has
+  no `INCLUDE`: its copy is key-only plus a trailing `folded_onto_id` (its covering check needs
+  the predicate's column), pinned by a planner canary.
 
 ## Images, Secret Lair drops and catalog ingest
 

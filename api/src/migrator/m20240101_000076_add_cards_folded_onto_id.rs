@@ -34,9 +34,10 @@ use sea_orm_migration::prelude::*;
 /// than hiding a row the pass hasn't validated yet.
 ///
 /// **The index is `PARTIAL`, on `folded_onto_id IS NOT NULL`.** Every consumer probes the
-/// non-`NULL` side: `has_folded_foil_variant`'s semi-join (`fv.folded_onto_id IS NOT NULL
-/// AND fv.folded_onto_id = cards.id` — the `IS NOT NULL` is spelled out there precisely so
-/// the query predicate provably implies this one), `foil_variants::stale_clear_chunks`, and
+/// non-`NULL` side: `has_folded_foil_variant`'s semi-join (`cards.id IN (SELECT
+/// fv.folded_onto_id … WHERE fv.folded_onto_id IS NOT NULL …)`, once a correlated `EXISTS` —
+/// the `IS NOT NULL` is spelled out there precisely so the query predicate provably implies
+/// this one), `foil_variants::stale_clear_chunks`, and
 /// `folded_counts`. The listings' own `folded_onto_id IS NULL` matches ~99.5% of rows and
 /// must **never** ride an index; a partial index on the opposite predicate cannot serve it,
 /// which is half the point. The other half is size: a plain b-tree here would carry all

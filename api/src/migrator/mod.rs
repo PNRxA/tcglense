@@ -88,6 +88,8 @@ mod m20240101_000085_add_sealed_contents_exclusive;
 mod m20240101_000086_create_play_tables;
 mod m20240101_000087_create_oauth_tables;
 mod m20240101_000088_add_cards_set_code_released_at_index;
+mod m20240101_000089_add_cards_listing_index;
+mod m20240101_000090_add_cards_oracle_id_set_code_index;
 
 #[cfg(test)]
 pub(crate) use m20240101_000023_consolidate_foil_star_holdings::consolidate_foil_star_holdings;
@@ -186,6 +188,8 @@ impl MigratorTrait for Migrator {
             Box::new(m20240101_000086_create_play_tables::Migration),
             Box::new(m20240101_000087_create_oauth_tables::Migration),
             Box::new(m20240101_000088_add_cards_set_code_released_at_index::Migration),
+            Box::new(m20240101_000089_add_cards_listing_index::Migration),
+            Box::new(m20240101_000090_add_cards_oracle_id_set_code_index::Migration),
         ]
     }
 }
