@@ -684,15 +684,7 @@ pub async fn product_facets(
 ) -> Result<Json<DataBody<ProductFacets>>, AppError> {
     require_game(&game)?;
 
-    let mut types: Vec<String> = Product::find()
-        .select_only()
-        .column(product::Column::ProductType)
-        .distinct()
-        .filter(product::Column::Game.eq(game.as_str()))
-        .into_tuple()
-        .all(&state.db)
-        .await?;
-    types.sort();
+    let types = product_types(&state, &game).await?;
 
     // Grouped count (not `DISTINCT set_code`) so each set's product total rides along
     // for free — the sealed-catalog set-landing tiles need it and this is the same
@@ -732,6 +724,22 @@ pub async fn product_facets(
     Ok(Json(DataBody {
         data: ProductFacets { types, sets },
     }))
+}
+
+/// The distinct product types a known `game`'s products carry, sorted — the `types` half of
+/// [`product_facets`], shared with the MCP `get_catalog_info` tool (the exact strings a
+/// product type filter takes).
+pub(crate) async fn product_types(state: &AppState, game: &str) -> Result<Vec<String>, AppError> {
+    let mut types: Vec<String> = Product::find()
+        .select_only()
+        .column(product::Column::ProductType)
+        .distinct()
+        .filter(product::Column::Game.eq(game))
+        .into_tuple()
+        .all(&state.db)
+        .await?;
+    types.sort();
+    Ok(types)
 }
 
 /// List sealed products for a card

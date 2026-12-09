@@ -198,12 +198,20 @@ pub async fn list_deck_formats(
     Path(game): Path<String>,
 ) -> Result<Json<DataBody<Vec<DeckFormat>>>, AppError> {
     require_game(&game)?;
-    let data = if game == crate::scryfall::GAME {
+    Ok(Json(DataBody {
+        data: deck_formats_for(&game),
+    }))
+}
+
+/// The legality-tracked deck formats of a known `game`, in display order (empty for a game
+/// with no legality data) — the body of [`list_deck_formats`], shared with the MCP
+/// `get_catalog_info` tool.
+pub(crate) fn deck_formats_for(game: &str) -> Vec<DeckFormat> {
+    if game == crate::scryfall::GAME {
         format_table()
     } else {
         Vec::new()
-    };
-    Ok(Json(DataBody { data }))
+    }
 }
 
 #[cfg(test)]

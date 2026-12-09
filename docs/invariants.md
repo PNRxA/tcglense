@@ -99,12 +99,14 @@ handlers `api/src/handlers/oauth/`, wire shapes in
 - **The consent wording covers everything the grant can do.** The consent page's text for
   each resource kind (`web/src/lib/oauthConsent.ts` `OAUTH_ACCESS_DESCRIPTIONS`) is the
   user's informed consent, so it must describe every power the token gets: for `mcp`, what
-  the seventy-two MCP tools can read and write (read — the collection and wish list, cards and
+  the seventy-four MCP tools can read and write (read — the collection and wish list, cards and
   sealed products both, with their analytics and value history, exports of them and of any
   deck, the status of an import, the user's decks, deck folders, deck analysis, comparisons,
-  needed cards and buy lists, what the user shares publicly, other players' **public**
+  needed cards and buy lists, the user's username, handle and display currency (never the
+  email), what the user shares publicly, other players' **public**
   profiles, lists and decks by handle (and their analysis), the card catalog (full card
-  detail, sets, its keyword glossary and release calendar included), precons and sealed
+  detail, sets, its keyword glossary and release calendar, the format / product-type /
+  precon-type vocabularies and data freshness included), precons and sealed
   products with their price history and expected value, the life counter's tracked games and
   per-deck win/loss records, and the user's price alerts with whether a notification channel
   is on — never the channel itself; write — collection / wish-list card and sealed-product
@@ -122,7 +124,8 @@ handlers `api/src/handlers/oauth/`, wire shapes in
   or decks public). So a new route on `AuthUser`/`WritableUser` (or a new MCP tool) means
   revisiting that wording and its unit spec (`lib/__tests__/oauthConsent.spec.ts`); keep it
   a short lead plus a compact list the card shows on a phone. The `mcp` entry also states what
-  the grant can **never** do (`notGranted`: the email address, account settings and password,
+  the grant can **never** do (`notGranted`: the email address, changing account settings
+  (the username and display currency are read, never written) and the password,
   API keys and connected apps, where alerts are sent, the online play table, photo scanning) —
   a new tool that reaches any of those must change that line too.
 - **Only hashes are stored.** Client ids, codes, access and refresh tokens are opaque
@@ -270,7 +273,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   the extractor. `mcp/server.rs`'s dispatch refuses every write tool (`is_write_tool`) for a
   read-only credential (a `read` key or `read` grant) **before** its arguments are read,
   answering `isError: true` with a message that names the fix — nothing is written. Of the
-  seventy-two tools, thirty-five read and thirty-seven write: `add_cards`, `remove_cards`,
+  seventy-four tools, thirty-seven read and thirty-seven write: `add_cards`, `remove_cards`,
   `add_products`, `remove_products`, `import_collection`, `import_deck`, `create_deck`,
   `update_deck`, `delete_deck`, `copy_deck`, `add_deck_cards`, `remove_deck_cards`,
   `move_deck_cards`, `change_deck_card_printings`, `create_deck_section`,
@@ -470,6 +473,16 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `delete_alert_for` after `load_alert`. Two of these are new cores with no REST route:
   `card_export::holdings_export_page` (the uncapped drain's two-phase read bounded to one page,
   for a one-body caller) and `handlers::alerts::delivery_status_for` (below).
+  `get_catalog_info` = `decks::deck_formats_for` (`/formats`), `catalog::product_types` and
+  `precons::precon_types` (the `types` halves of `/products/facets` and `/precons/facets`,
+  split out of those handlers), and `catalog::ingest_status_for` (`/status`) — reported
+  **without** its free-text `detail` — plus the sealed syncs' `ingest_state` rows (status and
+  end time only; their stored versions are internal hashes) and the newest `as_of_date` of
+  each price-history table (index-only through `(game, as_of_date, …)`). `get_account` reads
+  the credential's own user row (`/api/auth/me`'s source) — username, `handle_of`, display
+  currency, **never** the email, id or accent — and, for a non-USD user only, that currency's
+  rate from `state.currency_rates.latest` (`/api/currencies`' cache; unavailable = a `null`
+  rate and a quote-USD note, never a tool error). Account settings stay unwritable.
 - **A deck is addressed by id and loaded first.** Every deck tool takes a `deck_id` (an
   integer in `1..=i32::MAX`, checked by `tools::resolve_deck_id`) and runs `decks::load_deck`
   (the caller's, this game's) before reading anything else; a deck that is not the caller's,

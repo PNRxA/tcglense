@@ -206,7 +206,7 @@ tell an assistant "add these cards to my collection" — or "start a deck from t
 swap in these cards", "import my Archidekt collection", "what does my deck still need, and
 give me a TCGplayer link", "tell me when this drops under $5" — and have it search, confirm
 with them, and write, or keep a game's life totals by voice through the life counter. Its
-seventy-two tools cover nearly everything the REST API does for the user's own library; what
+seventy-four tools cover nearly everything the REST API does for the user's own library; what
 it deliberately leaves out is listed at the end of this section.
 
 - **In-process in the API binary, not a separate service.** Every tool is a thin wrapper
@@ -437,7 +437,7 @@ it deliberately leaves out is listed at the end of this section.
 - **The stricter classes are charged in the tool, not by classifying `/api/mcp`.** On REST
   the per-user class is picked from the path (`UserRoute::from_path`): the analysis reads
   are Analytics (30/min) and an add-to-collection is Import (10/min), because each does far
-  more work than a page read. `/api/mcp` is one path for seventy-two tools, so classifying it
+  more work than a page read. `/api/mcp` is one path for seventy-four tools, so classifying it
   would put every search under the analysis or import quota, and peeking into the JSON-RPC
   body from the limiter would couple the middleware to the protocol. Instead the seven tools
   that do that work (`get_deck_analysis`, `get_holdings_analysis`' analytics kinds,
@@ -570,8 +570,21 @@ it deliberately leaves out is listed at the end of this section.
   model to percent-encode a few hundred rows under a byte budget invites a broken link, so the
   tool builds the same link in Rust — a mirror the invariants pin to `bulkBuy.ts`. MTG Mate's
   paste list is not built: its rows are name + quantity, which the assistant can write itself.
-- **Deliberately not exposed.** Account settings (username, email, password, currency and
-  display preferences — `set_sharing` says to choose a username in the app); API keys and
+- **Prices stay USD; `get_account` hands over the rate.** Every tool returns `*_usd`, as REST
+  does, and the user's display currency is applied at the edge — in the SPA, and for an
+  assistant by `get_account`'s `currency` + `usd_rate` (+ `rate_as_of`). Converting inside
+  every tool would fork each price-bearing projection (cards, products, decks, holdings,
+  analytics, buy lists, alerts) on a per-user setting, make one tool's answer differ by who
+  asks, and put a non-USD figure beside the USD-only alert thresholds; one rate the assistant
+  applies keeps every tool's output stable and the conversion in one place, as the SPA's is.
+  Only the user's own rate is returned, not the table: a USD user then needs no rate feed at
+  all, and an unavailable feed is a `null` rate with a quote-USD note — the SPA's own
+  fallback — never a failed call. `get_catalog_info` is the companion "how current" read: the
+  card import's status and provider timestamp (the `/status` route minus its free-text
+  `detail`) and the newest price snapshot dates.
+- **Deliberately not exposed.** Writing account settings (username, email, password, currency
+  and display preferences — `set_sharing` says to choose a username in the app; the username,
+  handle and display currency are **readable** through `get_account`, the email never); API keys and
   OAuth grants (an MCP credential must never mint or revoke credentials); the price-alert
   **channels** and release heads-ups (above) and test notifications; the online table (a
   realtime WebSocket surface, not a request/response tool); card scanning (an image upload);

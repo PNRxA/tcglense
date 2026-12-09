@@ -65,6 +65,9 @@ pub(crate) use to_collection::add_precon_cards_to_collection;
 pub use to_collection::add_precon_to_collection;
 // The card -> precons core, shared with the MCP `get_card` tool.
 pub(crate) use read::card_precon_page;
+// The precon type vocabulary (the `types` half of `/precons/facets`), shared with the MCP
+// `get_catalog_info` tool.
+pub(crate) use read::precon_types;
 
 pub use analysis::{
     __path_precon_bracket, __path_precon_combos, __path_precon_goldfish, __path_precon_legality,

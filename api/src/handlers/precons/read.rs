@@ -185,6 +185,35 @@ pub(crate) async fn search_precons(
     Ok(SearchGroup::from_overfetch(data, limit))
 }
 
+/// The deck types a known `game`'s precons carry, with counts, most decks first (ties
+/// alphabetical) — the `types` half of [`precon_facets`], shared with the MCP
+/// `get_catalog_info` tool (the exact strings a precon type filter takes).
+pub(crate) async fn precon_types(
+    state: &AppState,
+    game: &str,
+) -> Result<Vec<PreconTypeRef>, AppError> {
+    let mut types: Vec<PreconTypeRef> = PreconDeck::find()
+        .select_only()
+        .column(precon_deck::Column::DeckType)
+        .column_as(precon_deck::Column::Id.count(), "count")
+        .filter(precon_deck::Column::Game.eq(game))
+        .group_by(precon_deck::Column::DeckType)
+        .into_tuple::<(String, i64)>()
+        .all(&state.db)
+        .await?
+        .into_iter()
+        .map(|(deck_type, count)| PreconTypeRef { deck_type, count })
+        .collect();
+    // Biggest categories first, ties alphabetical — a dropdown that opens on "Commander
+    // Deck" rather than "Advanced Deck" is the one a player wanted.
+    types.sort_by(|a, b| {
+        b.count
+            .cmp(&a.count)
+            .then_with(|| a.deck_type.cmp(&b.deck_type))
+    });
+    Ok(types)
+}
+
 /// Precon filter facets
 ///
 /// `GET /api/games/{game}/precons/facets` -> the deck types and sets that actually have
@@ -206,25 +235,7 @@ pub async fn precon_facets(
 ) -> Result<Json<DataBody<PreconFacets>>, AppError> {
     require_game(&game)?;
 
-    let mut types: Vec<PreconTypeRef> = PreconDeck::find()
-        .select_only()
-        .column(precon_deck::Column::DeckType)
-        .column_as(precon_deck::Column::Id.count(), "count")
-        .filter(precon_deck::Column::Game.eq(game.as_str()))
-        .group_by(precon_deck::Column::DeckType)
-        .into_tuple::<(String, i64)>()
-        .all(&state.db)
-        .await?
-        .into_iter()
-        .map(|(deck_type, count)| PreconTypeRef { deck_type, count })
-        .collect();
-    // Biggest categories first, ties alphabetical — a dropdown that opens on "Commander
-    // Deck" rather than "Advanced Deck" is the one a player wanted.
-    types.sort_by(|a, b| {
-        b.count
-            .cmp(&a.count)
-            .then_with(|| a.deck_type.cmp(&b.deck_type))
-    });
+    let types = precon_types(&state, &game).await?;
 
     let counted: Vec<(String, i64)> = PreconDeck::find()
         .select_only()

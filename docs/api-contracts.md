@@ -653,7 +653,11 @@ budget shared with the app). For the life counter it says to find the game being
 in full, `get_deck_records` a deck's results) and that a player's deck is its `deck_id` from
 `list_decks`. Then one orientation run per newer family: `get_card` (one printing in full, and
 with `include` its rulings, price history, combos, sealed products, precons and art tags),
-`list_sets` / `get_set` (a set's cards come from `search_cards` with `set:<code>`) and
+`list_sets` / `get_set` (a set's cards come from `search_cards` with `set:<code>`),
+`get_catalog_info` (the deck formats, product and precon types — the exact strings a deck's
+format and the search tools' `type` take — and how fresh the data is), the rule that every
+price is USD with `get_account` giving the user's username, handle, display currency and the
+rate from USD to quote prices as the app shows them, and
 `get_product_analysis` (price history, an expected value that is an average over many openings
 and not what a copy holds, one simulated opening, or the containing products);
 `list_holdings` (held-copy filters such as finish are arguments, never query terms) and
@@ -704,7 +708,7 @@ JSON-RPC `-32602`.
 **Tool order.** `tools/list` is a fixed order (`server.rs` `tool_list()`, pinned by a unit
 test), grouped by what each tool works on: the card catalog (`search_cards`,
 `list_printings`, `search_art_tags`, `search_keywords`, `list_releases`, `get_card`,
-`list_sets`, `get_set`), the user's cards (`get_holdings`, `add_cards`, `remove_cards`,
+`list_sets`, `get_set`, `get_catalog_info`), the user's cards (`get_holdings`, `add_cards`, `remove_cards`,
 `list_holdings`, `get_holdings_analysis`), the user's sealed products
 (`get_product_holdings`, `list_product_holdings`, `add_products`, `remove_products`),
 importing and exporting (`import_collection`, `get_import_job`, `export_holdings`,
@@ -716,13 +720,13 @@ analysed (`list_decks`, `get_deck`, `get_deck_analysis`, `compare_decks`, `get_n
 `move_deck_cards`, `change_deck_card_printings`), its sections (`create_deck_section`,
 `update_deck_section`, `delete_deck_section`, `reorder_deck_sections`), deck folders
 (`list_deck_folders`, `create_deck_folder`, `rename_deck_folder`, `delete_deck_folder`,
-`move_deck_to_folder`), `add_deck_to_collection`, sharing and public profiles
-(`get_sharing`, `set_sharing`, `get_public_profile`), the life counter (`list_life_games`,
+`move_deck_to_folder`), `add_deck_to_collection`, the account, sharing and public profiles
+(`get_account`, `get_sharing`, `set_sharing`, `get_public_profile`), the life counter (`list_life_games`,
 `get_life_game`, `get_deck_records`, `start_life_game`, `change_life`, `undo_life_change`,
 `finish_life_game`, `update_life_game`, `delete_life_game`, `add_life_player`,
 `update_life_player`, `remove_life_player`, `reorder_life_players`), and last price alerts
 (`list_price_alerts`, `create_price_alert`, `update_price_alert`, `delete_price_alert`) —
-seventy-two tools, thirty-five read and thirty-seven write. The nineteen **destructive** writes
+seventy-four tools, thirty-seven read and thirty-seven write. The nineteen **destructive** writes
 are `remove_cards`, `remove_products`, `import_collection` (replace mode deletes),
 `update_deck`, `delete_deck`, `remove_deck_cards`, `change_deck_card_printings`,
 `update_deck_section`, `delete_deck_section`, `rename_deck_folder`, `delete_deck_folder`,
@@ -974,7 +978,7 @@ rows, so a long list is several calls, each with `next_page` until `truncated` i
 (the source, the mode and what it does — for replace that every card not in the import will
 be removed from the collection), `import_deck`'s with `DECK_IMPORT_CONFIRMATION` (the source,
 the new deck's name, and that calling it again creates a second deck). The two imports are
-the only tools of the seventy-two marked `openWorldHint: true` (`tools::write_open_world`):
+the only tools of the seventy-four marked `openWorldHint: true` (`tools::write_open_world`):
 with a `url` the server fetches the deck or collection from the third-party site the user
 names; every other tool reads and writes this server's own data only (pinned by the
 annotation tests in `mcp/server.rs` and `security_tests/mcp.rs`).
@@ -1001,6 +1005,20 @@ never count towards a need, and money is a decimal string or `null` (unpriced, n
 | `get_buy_list` | read-only | `source: "wishlist" \| "decks"`; decks only `mode?`, `deck_id?`; wish list only `filter?` (≤ 200) and `set?` (≤ 20) — a parameter for the other source is refused; `limit?: 1–200` (default 100), `page?: 1–100` | `{ source, cards: [{ card_id, name, set_code, collector_number, quantity, foil_quantity, tcgplayer_id }] (this page; `foil_quantity` always 0 for decks), products: [{ product_id, name, quantity, foil_quantity }] (an unfiltered wish list, page 1 only), total_cards (past the 500-row cap too), listed_cards (≤ 500), total_products, page, has_more, truncated (the REST 500-row cap cut the list), tcgplayer_mass_entry: { url, rows_sent, rows_left_off, rows_by_name } \| null }` — `wishlist_buy_list_for` / `needed_buy_list_for` (the one `needed_rows` fold). The Mass Entry link covers the whole ≤ 500-row list (cards, then products), rebuilt server-side exactly as `web/src/lib/bulkBuy.ts`' TCGplayer link (row format, `encodeURIComponent`, `\|\|` join, `productline=Magic`, the 7000-character `MASS_ENTRY_URL_BUDGET`, rows past it counted in `rows_left_off`); `null` when there is nothing to buy. Charges **Analytics** first ("… building a buy list … so nothing was read …") |
 | `find_decks_with_card` | read-only | `card_id` (≤ 200; unknown = "card 'X' not found") | `{ card: CardLine, decks: [{ deck: DeckSummary, quantity, maybeboard_quantity, printings: [{ card_id, set_code, collector_number, quantity }] }] (most recently updated first, ≤ 100), total, truncated }` — containment at gameplay identity (any printing); `quantity` counts the deck proper |
 | `copy_deck` | not read-only, not destructive, not idempotent | `deck_id` (one of the caller's decks; with `handle?`, that player's public deck), `name?` (1–200; blank refused; default "<source name> (copy)") | `{ deck: DeckSummary, sections: SectionSummary[], copied_from: { deck_id, name, handle \| null, url } }` — `copy_deck_into_decks` (behind both REST copy routes, writing through `insert_deck_with_cards`): a new **private** deck of the caller's with every section (maybeboards included) and every row's counts verbatim; an own copy stays in the source's folder, a public copy starts unfiled; the per-game deck cap. A public source resolves through `public_handle::public_deck` (`load_public_deck`, held to `game`): an unknown handle, a private deck, another game's deck and another user's deck without a handle are the one `"deck not found"`. General class (as both REST copy routes) |
+
+**Catalog info and the account.** Two small read tools, General rate class like their REST
+routes. `get_catalog_info` reads the cores of `GET /api/games/{game}/formats`
+(`decks::deck_formats_for`), the `types` halves of `…/products/facets` and `…/precons/facets`
+(`catalog::product_types`, `precons::precon_types`) and `…/status`
+(`catalog::ingest_status_for`), plus the sealed syncs' `ingest_state` rows and the newest
+price-snapshot dates. `get_account` reads the credential's own user row and, for a non-USD
+user only, `GET /api/currencies`' cached rate for that currency — prices stay `*_usd` in
+every tool (see `tradeoffs.md` § MCP server).
+
+| Tool | Annotations | Input | Output |
+|------|-------------|-------|--------|
+| `get_catalog_info` | read-only | `include?: ("formats" \| "product_types" \| "precon_types" \| "freshness")[]` (1–4; omitted = all; `[]` refused) | `{ game, formats?: DeckFormat[] (the `/formats` rows: key, label, group, aliases, popular — display order), product_types?: { types: string[], total, truncated }, precon_types?: { types: [{ type, count }], total, truncated } (most decks first), freshness?: { cards: { status, finished_at, source_updated_at, sets_imported, cards_imported } (the `/status` body **without** `detail`), card_prices_as_of, sealed_products: { status, finished_at }, sealed_prices_as_of, sealed_contents: { status, finished_at } }, note }` — a section not asked for is absent; type lists capped at 200 with exact `total`; a missing sync row reads `status: "idle"`; `*_prices_as_of` is the newest `YYYY-MM-DD` price-history snapshot or `null` |
+| `get_account` | read-only | — | `{ username \| null, handle \| null (both null until a username is chosen), currency (ISO code), usd_rate (units per 1 USD; 1 for USD; null when the feed is unavailable), rate_as_of (the rate's date; null for USD or no rate), note (how to quote prices) }` — never the email, id, accent or anything about credentials; account settings are not writable over MCP |
 
 **Sharing and public profiles.** Two reads and one write over the visibility toggles' and
 the public profile's cores (`collection_visibility_for` / `set_collection_visibility_for`, the

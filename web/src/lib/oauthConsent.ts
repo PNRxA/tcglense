@@ -91,7 +91,7 @@ export type OAuthAccessDescriptions = {
  * informed consent, so it must cover everything the grant can do** (docs/invariants.md §
  * OAuth authorization server):
  *
- * - `mcp`: the MCP server's seventy-two tools (`api/src/mcp/server.rs` `tool_list()`), of
+ * - `mcp`: the MCP server's seventy-four tools (`api/src/mcp/server.rs` `tool_list()`), of
  *   which `is_write_tool` flags thirty-seven. Read, by item:
  *   1. collection and wish list — `get_holdings` / `list_holdings` (counts, and paging the
  *      cards on either list), `get_holdings_analysis` (summary, per-set completion,
@@ -105,9 +105,10 @@ export type OAuthAccessDescriptions = {
  *      player's public deck), `compare_decks`, `get_needed_cards`, `get_buy_list` (from the
  *      needed cards or the wish list, with a TCGplayer link), `find_decks_with_card`;
  *   4. life counter — `list_life_games` / `get_life_game`, `get_deck_records`;
- *   5. sharing and alerts — `get_sharing` (what is public, the handle and profile link),
- *      `list_price_alerts` (the alerts, and only *whether* a delivery channel is on — never
- *      its webhook, token, chat id or address);
+ *   5. account, sharing and alerts — `get_account` (the username, handle and display
+ *      currency — never the email), `get_sharing` (what is public, the handle and profile
+ *      link), `list_price_alerts` (the alerts, and only *whether* a delivery channel is on —
+ *      never its webhook, token, chat id or address);
  *   6. other players — `get_public_profile`, and the `handle` argument of `list_holdings`,
  *      `get_holdings_analysis`, `list_product_holdings`, `list_decks`, `get_deck` and
  *      `get_deck_analysis` (only what that player made public);
@@ -116,7 +117,7 @@ export type OAuthAccessDescriptions = {
  *      tags) / `search_art_tags` / `search_keywords`, `list_sets` / `get_set`,
  *      `search_products` / `get_product` / `get_product_analysis` (price history, expected
  *      value, a simulated opening, containing products), `search_precons` / `get_precon`,
- *      `list_releases`.
+ *      `list_releases`, `get_catalog_info` (formats, product / precon types, data freshness).
  *   Write, by item:
  *   1. `add_cards` / `remove_cards` / `add_products` / `remove_products` (deltas, either
  *      list) and `add_deck_to_collection` (one of the user's decks, a precon, or another
@@ -134,8 +135,9 @@ export type OAuthAccessDescriptions = {
  *      also drops a finished game from those records), `add_` / `update_` / `remove_` /
  *      `reorder_life_players`;
  *   6. `create_price_alert` / `update_price_alert` / `delete_price_alert`.
- *   `notGranted` names the rest: no tool reads the email or touches account settings, API
- *   keys, connected apps, alert delivery channels, the online play table or photo scanning.
+ *   `notGranted` names the rest: no tool reads the email or changes account settings (the
+ *   username and display currency are read, never written), and none touches API keys,
+ *   connected apps, alert delivery channels, the online play table or photo scanning.
  *   A new tool means revisiting these lists (and their spec).
  * - `api`: an API-audience token has API-key semantics wholesale — every `AuthUser` route
  *   (read) and, with write, every `WritableUser` route in `api/src/router.rs`. The lists
@@ -157,7 +159,7 @@ export const OAUTH_ACCESS_DESCRIPTIONS = {
           'need and buy lists',
         'Exports of your collection, wish list and decks, and the progress of your imports',
         'Your life-counter games and your decks’ win/loss records',
-        'What you share publicly, and your price alerts',
+        'Your username and display currency, what you share publicly, and your price alerts',
         'Other players’ public profiles, collections, wish lists, sealed products and decks',
         'The card catalog: cards, prices, rulings, sets, sealed products, preconstructed ' +
           'decks and release dates',
