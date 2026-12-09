@@ -10,8 +10,14 @@
 //! no REST DTO carries, taken off the same loaded row (adding it to the wire type would be a
 //! REST change). Etched is a price, not a holding: `usd_etched` is reported as a price and
 //! the description says the collection tools count an etched copy as foil.
+//!
+//! The printing's provider ids (`CardDetailResponse`'s, the one DTO that carries them) ride
+//! here as `store_ids`, beside `buy_links` — the card page's "Where to buy" deep links,
+//! rebuilt server-side as a mirror of `web/src/lib/buyLinks.ts` ([`stores`]). Search rows
+//! never carry either.
 
 mod sections;
+mod stores;
 
 use rmcp::model::Tool;
 use rmcp::schemars::JsonSchema;
@@ -27,6 +33,7 @@ use super::{
     ToolContext, ToolFailure, check_range, input_schema, read_only, required, resolve_game,
 };
 use sections::{ArtTagsOut, CombosOut, PreconsOut, PriceHistoryOut, ProductsOut, RulingOut};
+use stores::{BuyLink, StoreIds, buy_links, store_ids};
 
 pub use sections::{
     CardSection, MAX_LISTED_COMBOS, MAX_LISTED_PRODUCTS, MAX_PRICE_POINTS, PRECON_PAGE_SIZE,
@@ -150,6 +157,12 @@ pub struct CardDetailOut {
     pub image_url: Option<String>,
     /// An absolute link to the card's page on the site.
     pub url: String,
+    /// The printing's own ids at TCGplayer, Cardmarket, Gatherer, MTGO and Arena (`null` /
+    /// `[]` where the provider does not list it).
+    pub store_ids: StoreIds,
+    /// Where to buy it: each store's page for this exact printing (`exact_printing: true`)
+    /// or, where the store's id is unknown, a search for the card's name.
+    pub buy_links: Vec<BuyLink>,
 }
 
 #[derive(Debug, Serialize)]
@@ -178,7 +191,11 @@ pub fn tool() -> Tool {
              line, power/toughness/loyalty/defense, colours and colour identity, keywords, \
              rarity, per-format `legalities` (`null` = no legality data), prices (regular, \
              foil, etched — etched is a price only: the collection tools count an etched copy \
-             as foil), finishes, artist, release date and links. `include` adds bounded \
+             as foil), finishes, artist, release date and links — `buy_links` (TCGplayer, \
+             Card Kingdom, Cardmarket, MTG Mate: the exact printing's page where \
+             `exact_printing` is true, else a name search) and `store_ids` (the printing's \
+             TCGplayer / Cardmarket / Gatherer multiverse / MTGO / Arena ids, `null` where \
+             unlisted). `include` adds bounded \
              sections: \"rulings\" (official rulings, oldest first); \"price_history\" (the \
              `range` window, default \"1y\", at most {MAX_PRICE_POINTS} points, oldest \
              first); \"combos\" (Commander Spellbook combos it is a piece of, most-played \
@@ -199,14 +216,16 @@ pub fn tool() -> Tool {
     .with_annotations(read_only("Get card"))
 }
 
-/// Project the card page's detail for an assistant: the identity, the text, the prices and
-/// the print facts it reads, not the provider ids or every frame flag.
+/// Project the card page's detail for an assistant: the identity, the text, the prices, the
+/// print facts it reads and the store ids + links, not every frame flag.
 fn project(
     links: &Links,
     game: &str,
     detail: CardDetailResponse,
     keywords: Vec<String>,
 ) -> CardDetailOut {
+    let store_ids = store_ids(&detail);
+    let buy_links = buy_links(game, &detail);
     let card = detail.card;
     let image_url = card.has_image.then(|| links.image(game, &card.id));
     let url = links.card_page(game, &card.id);
@@ -265,6 +284,8 @@ fn project(
         drop_name: card.drop_name,
         image_url,
         url,
+        store_ids,
+        buy_links,
     }
 }
 

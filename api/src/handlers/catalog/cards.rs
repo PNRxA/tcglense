@@ -20,8 +20,9 @@ use crate::scryfall::search::UniqueMode;
 use crate::state::AppState;
 
 use super::{
-    CardFilter, ListParams, NameSuggestParams, SearchShape, apply_unique, card_name_search_query,
-    catalog_cards, indexed_name_like, name_suggestions_query, parse_search, prints_query,
+    CardFilter, ListParams, NameSuggestParams, SearchShape, all_prints_query, apply_unique,
+    card_name_search_query, catalog_cards, indexed_name_like, name_suggestions_query, parse_search,
+    prints_query,
 };
 
 /// Default / max number of name suggestions the autocomplete endpoint returns.
@@ -214,11 +215,16 @@ fn card_search_query(
 /// trigram index (a word is never read as a set code or collector number here — that is
 /// `set:` / `cn:` in the filter). `has_more` is one row of over-fetch
 /// ([`SearchGroup::from_overfetch`]), never a `COUNT(*)`.
+///
+/// From row `offset` on — the tool's `page`: the same query each time, so page *n* is the
+/// rows after page *n − 1* in one stable order (every [`apply_card_sort`] order ends on the
+/// row id).
 pub(crate) async fn filter_cards(
     state: &AppState,
     game: &str,
     filter: &CardFilter,
     name: Option<&str>,
+    offset: u64,
     limit: usize,
 ) -> Result<SearchGroup<CardResponse>, AppError> {
     let dialect = state.dialect();
@@ -233,6 +239,7 @@ pub(crate) async fn filter_cards(
         TOOL_SHAPE,
         dialect,
     )?
+    .offset(offset)
     .limit(limit as u64 + 1)
     .all(&state.db)
     .await?;
@@ -405,4 +412,23 @@ pub(crate) async fn other_printings(
             .map(CardResponse::from)
             .collect(),
     })
+}
+
+/// One page of `card`'s other printings — [`other_printings`]' order without its cap —
+/// from row `offset`, at most `limit` rows, plus how many other printings there are in all.
+/// The MCP `list_printings` tool's core; a card without an `oracle_id` has none.
+pub(crate) async fn other_printings_page(
+    state: &AppState,
+    game: &str,
+    card: &card::Model,
+    offset: u64,
+    limit: u64,
+) -> Result<(Vec<CardResponse>, u64), AppError> {
+    let Some(oracle_id) = card.oracle_id.as_deref().filter(|s| !s.is_empty()) else {
+        return Ok((Vec::new(), 0));
+    };
+    let query = all_prints_query(game, oracle_id, card.id);
+    let total = query.clone().count(&state.db).await?;
+    let rows = query.offset(offset).limit(limit).all(&state.db).await?;
+    Ok((rows.into_iter().map(CardResponse::from).collect(), total))
 }

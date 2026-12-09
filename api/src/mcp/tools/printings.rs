@@ -1,20 +1,23 @@
 //! `list_printings`: every printing of one card — the card itself, then its other
-//! printings newest first, through the `/prints` core
-//! ([`crate::handlers::catalog::other_printings`]).
+//! printings newest first, a page at a time, through
+//! [`crate::handlers::catalog::other_printings_page`]: the `GET /cards/{id}/prints` core's
+//! order without its 200-row cap, so a basic land's every printing is reachable.
 
 use rmcp::model::Tool;
 use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::handlers::catalog::other_printings;
+use crate::handlers::catalog::other_printings_page;
 use crate::handlers::shared::{CardResponse, load_card};
 
 use super::super::dto::CardSummary;
-use super::{ToolContext, ToolFailure, input_schema, read_only, resolve_game};
+use super::{ToolContext, ToolFailure, check_range, input_schema, read_only, resolve_game};
 
 pub const NAME: &str = "list_printings";
-/// Most printings one call returns (the card itself included); more sets `truncated`.
-pub const MAX_PRINTINGS: usize = 60;
+/// Printings per page (the card itself counts as the first one of page 1).
+pub const PAGE_SIZE: u64 = 60;
+/// Highest `page` accepted (60 000 printings — far past any card).
+pub const MAX_PAGE: u32 = 1_000;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
@@ -22,6 +25,12 @@ pub struct ListPrintingsInput {
     /// The `id` of any printing of the card, as returned by search_cards.
     #[schemars(length(min = 1, max = 200))]
     pub card_id: String,
+    /// Which page of 60 printings (1-based, default 1); `has_more` says whether to ask for
+    /// the next.
+    #[schemars(range(min = 1, max = MAX_PAGE))]
+    #[serde(default)]
+    #[schemars(with = "u32")]
+    pub page: Option<u32>,
     /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
     #[serde(default)]
     #[schemars(with = "String")]
@@ -30,22 +39,40 @@ pub struct ListPrintingsInput {
 
 #[derive(Debug, Serialize)]
 pub struct ListPrintingsOutput {
-    /// The requested printing first, then the card's other printings, newest first.
+    /// This page: on page 1 the requested printing first, then the card's other printings,
+    /// newest first.
     pub printings: Vec<CardSummary>,
-    /// Whether more printings exist than were returned.
-    pub truncated: bool,
+    pub page: u32,
+    /// How many printings the card has in all (the requested one included).
+    pub total: u64,
+    /// Whether a later page has more.
+    pub has_more: bool,
 }
 
 pub fn tool() -> Tool {
     Tool::new(
         NAME,
         "List every printing (set, collector number, prices) of one card, given the `id` of \
-         any of its printings. The requested printing comes first, then the others newest \
-         first. Use it when the user names a specific set, artwork or version.",
+         any of its printings, 60 a page: the requested printing comes first, then the \
+         others newest first. `total` is how many printings the card has; when `has_more` is \
+         true, call again with the next `page` (a basic land has hundreds). Use it when the \
+         user names a specific set, artwork or version.",
         input_schema::<ListPrintingsInput>(),
     )
     .with_title("List printings")
     .with_annotations(read_only("List printings"))
+}
+
+/// Where page `page` sits in the other printings: the requested printing is row 0 of the
+/// whole list, so page 1 holds it and the first `PAGE_SIZE - 1` others, and page `n` the
+/// `PAGE_SIZE` others from `(n - 1) * PAGE_SIZE - 1` on. Returns `(offset, limit)` into the
+/// others.
+fn others_window(page: u32) -> (u64, u64) {
+    let start = (u64::from(page) - 1) * PAGE_SIZE;
+    match start {
+        0 => (0, PAGE_SIZE - 1),
+        _ => (start - 1, PAGE_SIZE),
+    }
 }
 
 pub async fn run(
@@ -57,18 +84,48 @@ pub async fn run(
     if card_id.is_empty() {
         return Err(ToolFailure::new("card_id must not be empty"));
     }
+    let page = check_range("page", input.page.unwrap_or(1), MAX_PAGE)?;
     let card = load_card(ctx.state, &game, card_id).await?;
-    let others = other_printings(ctx.state, &game, &card).await?;
+    let (offset, limit) = others_window(page);
+    let (others, others_total) =
+        other_printings_page(ctx.state, &game, &card, offset, limit).await?;
 
-    let mut printings = Vec::with_capacity(others.len().min(MAX_PRINTINGS) + 1);
-    printings.push(CardResponse::from(card));
-    let truncated = others.len() + 1 > MAX_PRINTINGS;
-    printings.extend(others.into_iter().take(MAX_PRINTINGS - 1));
+    let mut printings = Vec::with_capacity(others.len() + 1);
+    if page == 1 {
+        printings.push(CardResponse::from(card));
+    }
+    printings.extend(others);
+    let total = others_total + 1;
     Ok(ListPrintingsOutput {
         printings: printings
             .into_iter()
             .map(|card| ctx.links.summary(&game, card))
             .collect(),
-        truncated,
+        page,
+        total,
+        has_more: u64::from(page) * PAGE_SIZE < total,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_one_holds_the_card_and_later_pages_follow_on() {
+        assert_eq!(others_window(1), (0, PAGE_SIZE - 1));
+        assert_eq!(others_window(2), (PAGE_SIZE - 1, PAGE_SIZE));
+        assert_eq!(others_window(3), (2 * PAGE_SIZE - 1, PAGE_SIZE));
+        // Every row of the whole list lands on exactly one page.
+        let (offset, limit) = others_window(1);
+        assert_eq!(offset + limit, others_window(2).0);
+    }
+
+    #[test]
+    fn the_page_is_bounded() {
+        assert!(check_range("page", 0u32, MAX_PAGE).is_err());
+        assert!(check_range("page", MAX_PAGE + 1, MAX_PAGE).is_err());
+        let text = tool().description.unwrap_or_default().to_string();
+        assert!(text.contains("`has_more`"), "{text}");
+    }
 }

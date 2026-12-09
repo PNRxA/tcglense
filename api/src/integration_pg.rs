@@ -1253,7 +1253,7 @@ async fn filter_mode(
 ) -> Vec<(String, String)> {
     use crate::handlers::catalog::{CardFilter, filter_cards};
     let filter = CardFilter::parse("mtg", filter, state.dialect()).expect("filter compiles");
-    let group = filter_cards(state, "mtg", &filter, name, limit)
+    let group = filter_cards(state, "mtg", &filter, name, 0, limit)
         .await
         .expect("filter mode");
     group

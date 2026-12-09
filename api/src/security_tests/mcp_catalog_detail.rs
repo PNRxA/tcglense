@@ -109,8 +109,11 @@ async fn get_card_projects_the_card_pages_detail() {
     );
     // The dummy catalog has no images.
     assert!(card["image_url"].is_null());
-    // Provider ids stay on the REST detail; no section rides without `include`.
+    // Provider ids ride nested under `store_ids` (beside the store links), never flat; no
+    // section rides without `include`.
     assert!(card.get("tcgplayer_id").is_none());
+    assert!(card["store_ids"].is_object(), "{card:?}");
+    assert!(card["buy_links"].is_array(), "{card:?}");
     for section in [
         "rulings",
         "price_history",

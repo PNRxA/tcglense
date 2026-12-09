@@ -42,6 +42,7 @@ mod mcp;
 mod mcp_alerts;
 mod mcp_catalog;
 mod mcp_catalog_detail;
+mod mcp_catalog_paging;
 mod mcp_deck_analysis;
 mod mcp_deck_cards;
 mod mcp_deck_folders;
