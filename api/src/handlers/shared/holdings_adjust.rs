@@ -175,7 +175,7 @@ pub(crate) async fn adjust_card_holding(
     Ok(outcome.counts)
 }
 
-/// What [`apply_delta`] left behind: the resulting counts, and whether a row was touched.
+/// What [`apply_delta`] / [`apply_delta_in`] left behind: the resulting counts, and whether a row was touched.
 #[derive(Debug)]
 pub(crate) struct AdjustOutcome {
     pub counts: CollectionQuantities,
@@ -191,7 +191,7 @@ fn saturating_add<E: CardHoldingTable>(column: E::Column, delta: i32) -> SimpleE
 }
 
 /// The `(user, game, card)` key of one holding row.
-fn holding_key<E: CardHoldingTable>(user_id: i32, game: &str, card_id: i32) -> Condition {
+pub(crate) fn holding_key<E: CardHoldingTable>(user_id: i32, game: &str, card_id: i32) -> Condition {
     Condition::all()
         .add(E::USER_ID.eq(user_id))
         .add(E::GAME.eq(game))
@@ -200,11 +200,8 @@ fn holding_key<E: CardHoldingTable>(user_id: i32, game: &str, card_id: i32) -> C
 
 /// Apply a validated `delta` to one internal card's holding row in a single transaction.
 ///
-/// The write comes first so the row is locked before it is read back: an additive change
-/// upserts on the unique `(user, game, card)` index (a missing row is inserted at the
-/// delta's positive parts; an existing one moves by the saturating delta), and a pure
-/// removal is an `UPDATE` that never creates a row. The read-back then sees exactly this
-/// call's result; over the maximum rolls the whole thing back, and both-zero deletes.
+/// The transaction wrapper around [`apply_delta_in`]: commits when it wrote, rolls back when
+/// it did not (an unheld removal) or failed (a result over the maximum).
 pub(crate) async fn apply_delta<E: CardHoldingTable>(
     db: &DatabaseConnection,
     user_id: i32,
@@ -213,7 +210,48 @@ pub(crate) async fn apply_delta<E: CardHoldingTable>(
     delta: HoldingDelta,
 ) -> Result<AdjustOutcome, AppError> {
     let txn = db.begin().await?;
+    match apply_delta_in::<E, _>(&txn, user_id, game, card_id, delta).await {
+        Ok(outcome) => {
+            if outcome.wrote {
+                txn.commit().await?;
+            } else {
+                txn.rollback().await?;
+            }
+            Ok(outcome)
+        }
+        Err(error) => {
+            txn.rollback().await?;
+            Err(error)
+        }
+    }
+}
+
+/// [`apply_delta`]'s statements on a caller's open transaction (or connection), with no
+/// begin/commit/rollback of its own — so a caller can compose several deltas into one
+/// transaction (the printing move, [`super::holdings_move`]).
+///
+/// The write comes first so the row is locked before it is read back: an additive change
+/// upserts on the unique `(user, game, card)` index (a missing row is inserted at the
+/// delta's positive parts; an existing one moves by the saturating delta), and a pure
+/// removal is an `UPDATE` that never creates a row. The read-back then sees exactly this
+/// call's result; both-zero deletes. `wrote: false` means nothing was changed (a removal on
+/// an unheld card); a result over the maximum is an `Err` **after** the write — the caller
+/// must roll its transaction back.
+pub(crate) async fn apply_delta_in<E: CardHoldingTable, C: ConnectionTrait>(
+    conn: &C,
+    user_id: i32,
+    game: &str,
+    card_id: i32,
+    delta: HoldingDelta,
+) -> Result<AdjustOutcome, AppError> {
     let now = Utc::now();
+    let not_held = AdjustOutcome {
+        counts: CollectionQuantities {
+            quantity: 0,
+            foil_quantity: 0,
+        },
+        wrote: false,
+    };
 
     if delta.is_removal_only() {
         let updated = E::update_many()
@@ -227,18 +265,11 @@ pub(crate) async fn apply_delta<E: CardHoldingTable>(
             )
             .col_expr(E::UPDATED_AT, Expr::value(now))
             .filter(holding_key::<E>(user_id, game, card_id))
-            .exec(&txn)
+            .exec(conn)
             .await?;
         if updated.rows_affected == 0 {
             // Nothing held: removing from zero stays zero, and nothing is written.
-            txn.rollback().await?;
-            return Ok(AdjustOutcome {
-                counts: CollectionQuantities {
-                    quantity: 0,
-                    foil_quantity: 0,
-                },
-                wrote: false,
-            });
+            return Ok(not_held);
         }
     } else {
         let mut insert = Query::insert();
@@ -277,25 +308,18 @@ pub(crate) async fn apply_delta<E: CardHoldingTable>(
                     .value(E::UPDATED_AT, Expr::value(now))
                     .to_owned(),
             );
-        let statement = txn.get_database_backend().build(&insert);
-        txn.execute(statement).await?;
+        let statement = conn.get_database_backend().build(&insert);
+        conn.execute(statement).await?;
     }
 
     // The row is locked by the write above, so this reads exactly this call's result.
     let Some(row) = E::find()
         .filter(holding_key::<E>(user_id, game, card_id))
-        .one(&txn)
+        .one(conn)
         .await?
     else {
         // Unreachable after a successful write, but never invent a row: report "not held".
-        txn.rollback().await?;
-        return Ok(AdjustOutcome {
-            counts: CollectionQuantities {
-                quantity: 0,
-                foil_quantity: 0,
-            },
-            wrote: false,
-        });
+        return Ok(not_held);
     };
     let counts = CollectionQuantities {
         quantity: row.quantity(),
@@ -307,7 +331,6 @@ pub(crate) async fn apply_delta<E: CardHoldingTable>(
         (counts.foil_quantity, "foil_quantity"),
     ] {
         if value > MAX_CARD_QUANTITY {
-            txn.rollback().await?;
             return Err(AppError::Validation(format!(
                 "{field} would exceed {MAX_CARD_QUANTITY}"
             )));
@@ -318,11 +341,10 @@ pub(crate) async fn apply_delta<E: CardHoldingTable>(
     if counts.quantity == 0 && counts.foil_quantity == 0 {
         E::delete_many()
             .filter(holding_key::<E>(user_id, game, card_id))
-            .exec(&txn)
+            .exec(conn)
             .await?;
     }
 
-    txn.commit().await?;
     Ok(AdjustOutcome {
         counts,
         wrote: true,

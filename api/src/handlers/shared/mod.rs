@@ -18,6 +18,7 @@ pub(crate) mod dto;
 pub(crate) mod grouping;
 pub(crate) mod holdings;
 pub(crate) mod holdings_adjust;
+pub(crate) mod holdings_move;
 pub(crate) mod lookup;
 pub(crate) mod pagination;
 pub(crate) mod pricing;
@@ -52,8 +53,10 @@ pub(crate) use holdings::{
     resolve_set_scope, summarize_holdings, validate_quantity,
 };
 pub(crate) use holdings_adjust::{AdjustQuantitiesRequest, HoldingDelta, adjust_card_holding};
+pub(crate) use holdings_move::{MoveOutcome, move_card_holding};
 pub(crate) use lookup::{
     identity_printing_ids, load_card, load_group_set_codes, load_set, require_game,
+    require_same_card,
 };
 pub(crate) use pagination::{
     DEFAULT_DROP_PAGE_SIZE, DEFAULT_PAGE_SIZE, DataBody, MAX_DROP_PAGE_SIZE, MAX_PAGE_SIZE, Page,
