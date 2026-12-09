@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 
 use sea_orm::{
-    ColumnTrait, Condition, EntityTrait, Order, QueryFilter, QueryOrder, QuerySelect, QueryTrait,
+    ColumnTrait, Condition, EntityTrait, IdenStatic, Order, QueryFilter, QueryOrder, QuerySelect, QueryTrait,
     Select,
     sea_query::{Expr, Func, NullOrdering, SimpleExpr},
 };
@@ -31,7 +31,7 @@ use crate::handlers::shared::{
     SortDir, SortField, every_word_in_name_or_set_with, leading_words_rank, resolve_page,
     search_condition, set_codes_matching, term_names_a_set, trim_query,
 };
-use crate::scryfall::search::{cust_vals, escape_like};
+use crate::scryfall::search::{cust_vals, escape_like, indexed_text_expr};
 
 mod art_tags;
 mod boosters;
@@ -451,11 +451,12 @@ fn name_suggestions_query(
 /// `cards` table. The `''` is inline, not bound, for the same reason (the planner matches the
 /// index expression textually); `name` is `NOT NULL`, so the `COALESCE` is an identity and
 /// the SQLite result set is byte-identical to a bare `LOWER(name)`. `pattern` arrives
-/// ready-made: `LIKE`-escaped, ASCII lower-cased, with its `%` wildcards in place.
+/// ready-made: `LIKE`-escaped, ASCII lower-cased, with its `%` wildcards in place. Rendered
+/// through the search compiler's [`indexed_text_expr`] seam, which `m..027` builds the index on.
 fn indexed_name_like(dialect: Dialect, pattern: String) -> SimpleExpr {
     cust_vals(
         dialect,
-        "LOWER(COALESCE(name, '')) LIKE ? ESCAPE '\\'",
+        format!("{} LIKE ? ESCAPE '\\'", indexed_text_expr("name")),
         [pattern],
     )
 }
@@ -473,7 +474,8 @@ fn indexed_name_like(dialect: Dialect, pattern: String) -> SimpleExpr {
 /// a set — gated by [`term_names_a_set`], so a term that *is* a set name (`bloomburrow`,
 /// `oath of the gatewatch`) gets the plain name rule and answers no arbitrary cards —
 /// spelled through [`indexed_name_like`] so the name half rides the trigram index; the
-/// one-per-name fold is [`fold_unique_by`], the engine behind the listing's `unique:cards`,
+/// one-per-name fold is [`fold_by_name_ranked`] (on SQLite [`fold_unique_by`], the engine
+/// behind the listing's `unique:cards`; on Postgres its `MIN(id)` with the ranking pushed in),
 /// because a suggestion list filled with eight printings of the one card the visitor typed
 /// hides every other card; and the ranking is [`leading_words_rank`], the autocomplete's
 /// prefix-first rank split by leading words, so a set word at the end of the term can't
@@ -507,16 +509,59 @@ pub(crate) fn card_name_search_query(
     // Name matches first — the widened rule may only append rows, never reorder the ones
     // the plain name rule answers (`sol ring` must not let a Lord of the *Rings* "Sol…"
     // card above "Parasol Ring") — then the leading-words prefix rank, then the name.
-    let by_name_alone = matches.by_name_alone_rank();
-    let mut query = fold_unique_by(catalog_cards(game).filter(matches.filter), "name", dialect);
-    if let Some(rank) = by_name_alone {
-        query = query.order_by_asc(rank);
-    }
-    Ok(query
-        .order_by_asc(leading_words_rank((card::Entity, card::Column::Name), term))
-        .order_by_asc(card::Column::Name)
+    let mut order: Vec<SimpleExpr> = matches.by_name_alone_rank().into_iter().collect();
+    order.push(leading_words_rank((card::Entity, card::Column::Name), term));
+    order.push(Expr::col((card::Entity, card::Column::Name)).into());
+    Ok(fold_by_name_ranked(
+        catalog_cards(game).filter(matches.filter),
+        order,
+        limit,
+        dialect,
+    ))
+}
+
+/// The card leg's one-row-per-name fold, ordered by `order` (then `cards.id`) and capped at
+/// `limit`. Every `order` key must be a pure function of `cards.name` ending in `cards.name`
+/// itself — true of the card leg's three (`by_name_alone_rank` and `leading_words_rank` are
+/// `CASE`s over `name` `LIKE`s) — which is what makes the Postgres arm exact.
+///
+/// SQLite: [`fold_unique_by`] by name, then the order and limit — its historical shape,
+/// byte-for-byte. Postgres: the fold's `MIN(id)` per name, with the **order and limit pushed
+/// into the grouped subquery** — `cards.id IN (SELECT MIN(cards.id) … <filter> GROUP BY
+/// cards.name ORDER BY <order> LIMIT <limit>)`, the outer query repeating the filter, order
+/// and limit. `name` is `NOT NULL`, so `GROUP BY cards.name` is the same partition as the
+/// fold's `COALESCE(name, '#'||id)`; one row per name makes `<order>` (which ends in `name`) a
+/// total order over the groups, so the inner `LIMIT` keeps exactly the groups the outer one
+/// would have — same rows, same order (pinned against the unpushed shape on Postgres by
+/// `integration_pg`, every arm of the match). Without the push the fold grouped **every**
+/// matching name (29k for `a`, 7k for `ar`) and probed the primary key once per group to keep
+/// six: 111k / 45k buffers per keystroke on the real catalog, 23.7k (one filter pass) with it.
+fn fold_by_name_ranked(
+    query: Select<card::Entity>,
+    order: Vec<SimpleExpr>,
+    limit: u64,
+    dialect: Dialect,
+) -> Select<card::Entity> {
+    let id = || Expr::col((card::Entity, card::Column::Id));
+    let query = match dialect {
+        Dialect::Sqlite => fold_unique_by(query, card::Column::Name, dialect),
+        Dialect::Postgres => {
+            let mut top_names = query
+                .clone()
+                .select_only()
+                .expr(Func::min(id()))
+                .group_by(card::Column::Name);
+            for key in &order {
+                top_names = top_names.order_by_asc(key.clone());
+            }
+            query.filter(id().in_subquery(top_names.limit(limit).into_query()))
+        }
+    };
+    order
+        .into_iter()
+        .fold(query, |query, key| query.order_by_asc(key))
         .order_by_asc(card::Column::Id)
-        .limit(limit))
+        .limit(limit)
 }
 
 /// The result-shaping directives a `q` may carry (`order:`/`direction:`/`unique:`),
@@ -592,61 +637,80 @@ impl CardFilter {
     }
 }
 
-/// Apply a `unique:` de-duplication mode by collapsing to one row per de-dup key
-/// (`'#'||id` keeps NULL-key rows distinct so they don't collapse together).
-/// `prints`/absent leaves the per-printing rows untouched.
+/// Apply a `unique:` de-duplication mode by collapsing to one row per de-dup key (a
+/// NULL-key row is its own group, so NULL keys don't collapse together). `prints`/absent
+/// leaves the per-printing rows untouched.
 ///
-/// Per-backend: SQLite keeps its exact `GROUP BY` (an arbitrary representative row
-/// per group — its historical, unpinned behaviour, preserved byte-for-byte).
-/// Postgres — which rejects a bare `GROUP BY` over `SELECT *` — instead filters to
-/// each group's `MIN(id)` member via an `IN`-subquery. The subquery is built by
-/// cloning the fully-filtered query (it already carries every WHERE filter: game,
-/// search, exact-name, set-scope, include-related), so no group whose min-id row
-/// fails a filter can wrongly vanish. `apply_unique` runs *before* sort/pagination,
-/// so the clone captures only the row filters. Pagination `COUNT(*)` wraps the outer
-/// query on both arms, yielding the group count.
+/// Per-backend: SQLite keeps its exact `GROUP BY COALESCE(key, '#' || id)` (an arbitrary
+/// representative row per group — its historical, unpinned behaviour, preserved
+/// byte-for-byte). Postgres — which rejects a bare `GROUP BY` over `SELECT *` — instead
+/// keeps each group's `MIN(id)` member, through a subquery built by cloning the
+/// fully-filtered query (it already carries every WHERE filter: game, search, exact-name,
+/// set-scope, include-related), so the representative is picked **among the rows the
+/// filter kept** and no group whose min-id row fails a filter can wrongly vanish.
+/// `apply_unique` runs *before* sort/pagination, so the clone captures only the row
+/// filters. Pagination `COUNT(*)` wraps the outer query on both arms, yielding the group
+/// count.
 fn apply_unique(
     query: Select<card::Entity>,
     unique: Option<crate::scryfall::search::UniqueMode>,
     dialect: Dialect,
 ) -> Select<card::Entity> {
     use crate::scryfall::search::UniqueMode;
-    let key_col = match unique {
-        Some(UniqueMode::Cards) => "oracle_id",
-        Some(UniqueMode::Art) => "illustration_id",
+    let key = match unique {
+        Some(UniqueMode::Cards) => card::Column::OracleId,
+        Some(UniqueMode::Art) => card::Column::IllustrationId,
         // prints / absent: no de-duplication.
         _ => return query,
     };
-    fold_unique_by(query, key_col, dialect)
+    fold_unique_by(query, key, dialect)
 }
 
 /// The engine behind [`apply_unique`]: collapse `query` to one row per distinct value of
-/// the `cards` column `key_col`, with the per-backend strategy the doc above describes.
-/// `key_col` is one of a fixed set of column names spliced into SQL — never caller text.
-/// Shared with the universal search's card leg ([`card_name_search_query`]), which folds
-/// by `name`.
+/// the `cards` column `key`, with the per-backend strategy the doc above describes. Shared
+/// with the universal search's card leg on SQLite ([`fold_by_name_ranked`], by `name`).
+///
+/// The Postgres arm is
+/// `(cards.id IN (SELECT MIN(cards.id) FROM cards WHERE <filter> AND cards.<key> IS NOT NULL
+/// GROUP BY cards.<key>) OR cards.<key> IS NULL)`: a NULL-key row is its own group, hence its
+/// own `MIN`, and survives iff it passes the filter, which the outer query repeats — the same
+/// rows as the `GROUP BY COALESCE(key, '#'||id)` form it replaced. The shape is load-bearing:
+/// a semi-join's `MIN(id)` output has no statistics (Postgres guesses 200 rows), so the old
+/// form always became a nested loop of primary-key probes — one per surviving group, 38.6k
+/// for `unique:cards`, 53.2k for `unique:art` (139k / 183k buffers on the real catalog). Inside
+/// an `OR` the sublink is never pulled up into a join: it is a **hashed SubPlan** — the
+/// subquery runs once, then one hash probe per outer row (47k buffers pre-`m..089`, 8.7k
+/// over `idx_cards_listing` for `unique:cards`), and the plain-column `GROUP BY` gets real
+/// ndistinct estimates. **A trade-off, not a free win:** the cost is now bounded at two passes
+/// of the filter, where the old one was one pass plus ~3 buffers per surviving group, so a
+/// *selective, unindexed* filter (few groups survive — `unique:cards r:special`) can cost up
+/// to ~2× what it did; any broad or bare `unique:` is 3–20× cheaper (`docs/tradeoffs.md`).
 fn fold_unique_by(
     query: Select<card::Entity>,
-    key_col: &str,
+    key: card::Column,
     dialect: Dialect,
 ) -> Select<card::Entity> {
     match dialect {
         // Unchanged from the pre-Postgres compiler — SQLite picks an arbitrary row
         // per group.
         Dialect::Sqlite => query.group_by(Expr::cust(format!(
-            "COALESCE(cards.{key_col}, '#' || cards.id)"
+            "COALESCE(cards.{}, '#' || cards.id)",
+            key.as_str()
         ))),
         Dialect::Postgres => {
-            let group_key = Expr::cust(format!(
-                "COALESCE(cards.{key_col}, '#' || CAST(cards.id AS TEXT))"
-            ));
+            let id = || Expr::col((card::Entity, card::Column::Id));
             let min_ids = query
                 .clone()
                 .select_only()
-                .expr(Func::min(Expr::col((card::Entity, card::Column::Id))))
-                .group_by(group_key)
+                .expr(Func::min(id()))
+                .filter(key.is_not_null())
+                .group_by(key)
                 .into_query();
-            query.filter(Expr::col((card::Entity, card::Column::Id)).in_subquery(min_ids))
+            query.filter(
+                Condition::any()
+                    .add(id().in_subquery(min_ids))
+                    .add(key.is_null()),
+            )
         }
     }
 }

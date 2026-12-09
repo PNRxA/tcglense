@@ -1089,10 +1089,32 @@ async fn regex_filter_runs_over_sqlite() {
 
 #[test]
 fn print_count_filters_compile() {
-    let s = sql("prints>=2");
-    assert!(s.contains("SELECT COUNT(*) FROM cards c2"), "{s}");
-    assert!(s.contains("c2.oracle_id = cards.oracle_id"), "{s}");
-    assert!(sql("sets>1").contains("COUNT(DISTINCT c2.set_code)"));
+    // Uncorrelated: one grouped pass over the game's oracle ids (`m..090`'s index), never a
+    // per-row subquery joined back on `cards.oracle_id` — that ran once per candidate row and
+    // took 75–95 s a request on prod.
+    for s in [sql("prints>=2"), pg_sql("prints>=2")] {
+        assert!(
+            s.contains(
+                "cards.oracle_id IN (SELECT c2.oracle_id FROM cards c2 WHERE c2.game = 'mtg' \
+                 AND c2.oracle_id IS NOT NULL GROUP BY c2.oracle_id HAVING COUNT(*) >= 2)"
+            ) || s.contains("GROUP BY c2.oracle_id HAVING COUNT(*) >= $2"),
+            "{s}"
+        );
+        assert!(s.contains("c2.oracle_id IS NOT NULL"), "{s}");
+        assert!(!s.contains("= cards.oracle_id"), "no correlation: {s}");
+        assert!(!s.contains("c2.id = cards.id"), "no correlation: {s}");
+    }
+    // A lone (NULL-oracle) card counts 1: its arm is OR'd in exactly when `1 <op> n` holds,
+    // decided in Rust — no extra bind.
+    assert!(!sql("prints>=2").contains("OR cards.oracle_id IS NULL"));
+    assert!(sql("prints=1").contains("OR cards.oracle_id IS NULL"));
+    assert!(sql("prints<3").contains("OR cards.oracle_id IS NULL"));
+    assert!(!sql("prints!=1").contains("OR cards.oracle_id IS NULL"));
+    assert!(sql("prints!=2").contains("OR cards.oracle_id IS NULL"));
+    let s = sql("sets>1");
+    assert!(s.contains("HAVING COUNT(DISTINCT c2.set_code) > 1"), "{s}");
+    let s = pg_sql("sets>5");
+    assert!(s.contains("HAVING COUNT(DISTINCT c2.set_code) > $2"), "{s}");
 }
 
 /// prints/sets count a card's printings via the oracle_id-sibling subquery.
@@ -1152,6 +1174,15 @@ async fn print_count_filters_run_over_sqlite() {
     assert_eq!(names(&db, "sets>1").await, vec!["Rep A", "Rep B"]);
     // Negation stays exact/total.
     assert_eq!(names(&db, "-prints>1").await, vec!["Nul", "Solo"]);
+    // The lone-card (NULL oracle) arm, both ways.
+    assert_eq!(
+        names(&db, "prints>=1").await,
+        vec!["Nul", "Rep A", "Rep B", "Solo"]
+    );
+    assert!(names(&db, "prints=0").await.is_empty());
+    assert_eq!(names(&db, "-prints>=2").await, vec!["Nul", "Solo"]);
+    assert_eq!(names(&db, "sets=1").await, vec!["Nul", "Solo"]);
+    assert_eq!(names(&db, "-sets=1").await, vec!["Rep A", "Rep B"]);
 }
 
 /// Regression (F1): a negated numeric-stat / price range must stay TOTAL, so a card

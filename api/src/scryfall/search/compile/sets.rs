@@ -82,16 +82,42 @@ pub(super) fn sets_filter(dialect: Dialect, op: Op, value: &str) -> Result<Condi
     Ok(sibling_count(dialect, "COUNT(DISTINCT c2.set_code)", op, n))
 }
 
-/// A `GAME`-scoped correlated subquery over a card's `oracle_id` siblings (a card
-/// with no `oracle_id` is its own sole sibling, so the count is always ≥ 1 and the
-/// leaf stays total for `-`/`not:`). `agg` is a fixed aggregate; user input binds.
+/// A `GAME`-scoped count of a card's `oracle_id` siblings, compared with `n` — **uncorrelated**:
+/// one grouped pass over the game's oracle ids, then a hashed membership test per row:
+///
+/// ```sql
+/// (cards.oracle_id IS NOT NULL AND cards.oracle_id IN
+///   (SELECT c2.oracle_id FROM cards c2 WHERE c2.game = ? AND c2.oracle_id IS NOT NULL
+///    GROUP BY c2.oracle_id HAVING <agg> <op> ?))
+/// ```
+///
+/// plus `OR cards.oracle_id IS NULL` exactly when a lone card satisfies the comparison: a card
+/// with no `oracle_id` is its own sole printing, in one set, so its count is always 1 — decided
+/// here in Rust ([`lone_card_matches`]), so the binds stay `[game, n]`. The correlated form this
+/// replaced (`(SELECT <agg> FROM cards c2 WHERE … c2.oracle_id = cards.oracle_id …) <op> ?`) ran
+/// once per candidate row — 5.0M buffers for a bare `prints>=20` on the real catalog, 75–95 s a
+/// request on prod; this one is a single pass of `m..090`'s `(game, oracle_id, set_code)` index
+/// (which also keeps `sets`' `COUNT(DISTINCT set_code)` covering — without it `-sets>5`'s first
+/// page regressed 649 → 112k buffers). Semantics are unchanged: folded ★ rows count as
+/// printings (`c2` has no `folded_onto_id` filter), and the leaf is total, so `-prints…` is
+/// exact. Two clauses are load-bearing for that: the inner `c2.oracle_id IS NOT NULL` keeps a
+/// NULL out of the `IN` list (else `NOT IN` turns NULL and negation silently drops rows), and
+/// the outer `cards.oracle_id IS NOT NULL AND` keeps the leaf FALSE, not NULL, for a NULL-oracle
+/// row. The outer column stays `cards.`-qualified and the inner alias `c2`, because the holdings
+/// listings apply this condition over an unaliased join of `cards`. `agg` is a fixed aggregate;
+/// user input binds.
 fn sibling_count(dialect: Dialect, agg: &str, op: Op, n: i64) -> Condition {
-    let sql = format!(
-        "(SELECT {agg} FROM cards c2 WHERE c2.game = ? AND \
-         ((cards.oracle_id IS NOT NULL AND c2.oracle_id = cards.oracle_id) \
-          OR (cards.oracle_id IS NULL AND c2.id = cards.id))) {} ?",
+    let grouped = format!(
+        "(cards.oracle_id IS NOT NULL AND cards.oracle_id IN \
+         (SELECT c2.oracle_id FROM cards c2 WHERE c2.game = ? AND c2.oracle_id IS NOT NULL \
+         GROUP BY c2.oracle_id HAVING {agg} {} ?))",
         cmp_sql(op)
     );
+    let sql = if lone_card_matches(op, n) {
+        format!("({grouped} OR cards.oracle_id IS NULL)")
+    } else {
+        grouped
+    };
     raw_vals(
         dialect,
         sql,
@@ -100,4 +126,17 @@ fn sibling_count(dialect: Dialect, agg: &str, op: Op, n: i64) -> Condition {
             Value::from(n),
         ],
     )
+}
+
+/// Whether a card counted as `1` (one printing, one set — a card without an `oracle_id`)
+/// satisfies `1 <op> n`, mirroring [`cmp_sql`]'s operator mapping.
+fn lone_card_matches(op: Op, n: i64) -> bool {
+    match op {
+        Op::Colon | Op::Eq => 1 == n,
+        Op::Ne => 1 != n,
+        Op::Gt => 1 > n,
+        Op::Ge => 1 >= n,
+        Op::Lt => 1 < n,
+        Op::Le => 1 <= n,
+    }
 }
