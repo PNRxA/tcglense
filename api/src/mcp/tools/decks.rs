@@ -170,8 +170,8 @@ impl DeckSummary {
     }
 
     /// The summary as the deck listings give it: the description cut to
-    /// [`MAX_DESCRIPTION_CHARS`] (with an ellipsis) — one rule for `list_decks`,
-    /// `get_public_profile` and `find_decks_with_card`, which list up to 100 decks of summary.
+    /// [`MAX_DESCRIPTION_CHARS`] (with an ellipsis) — one rule for `list_decks` (up to 100
+    /// decks a page), `get_public_profile` (up to 25) and `find_decks_with_card` (up to 100).
     pub fn listed(mut self) -> Self {
         self.description = self
             .description

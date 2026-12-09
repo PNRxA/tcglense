@@ -1059,3 +1059,48 @@ async fn set_missing_is_the_set_listing_less_what_is_held() {
     let own = analyse(&app, &reader, "set_missing", json!({ "set": code })).await;
     assert_eq!(own["missing_cards"].as_u64().unwrap(), set_total);
 }
+
+/// A held set with no `card_sets` row (metadata not synced yet) still gets a `sets` tile, but
+/// `set_missing` can't list it (`set not found`) — so the tile's missing figures are `null`,
+/// never totals the listing would then refuse.
+#[tokio::test]
+async fn a_set_without_metadata_has_null_missing_figures_like_its_set_missing_404() {
+    use sea_orm::{ActiveModelTrait, IntoActiveModel};
+
+    let app = mcp_app().await;
+    let (_, key) = user_with_key(&app, "mcp-hold-nometa@example.com", "read_write").await;
+    let card = crate::entities::card::Model {
+        external_id: "nometa-1".into(),
+        set_code: "nometa".into(),
+        set_name: "NOMETA".into(),
+        price_usd: Some("1.00".into()),
+        ..crate::test_support::card_model(990_001)
+    };
+    card.into_active_model()
+        .insert(&app.state.db)
+        .await
+        .expect("insert card");
+    hold(&app, &key, "collection", &[("nometa-1", 1, false)]).await;
+
+    let sets = analyse(&app, &key, "sets", json!({})).await;
+    let row = sets["sets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["code"] == json!("nometa"))
+        .expect("the metadata-less set's tile")
+        .clone();
+    assert!(row["missing_cards"].is_null(), "{row:?}");
+    assert!(row["missing_value_usd"].is_null(), "{row:?}");
+
+    let refused = tool_error(
+        &raw(
+            &app,
+            &key,
+            ANALYSIS,
+            json!({ "kind": "set_missing", "set": "nometa" }),
+        )
+        .await,
+    );
+    assert!(refused.contains("not found"), "{refused}");
+}

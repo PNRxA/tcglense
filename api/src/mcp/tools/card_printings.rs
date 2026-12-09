@@ -1,9 +1,9 @@
 //! `change_card_printings`: move held copies of a card on the caller's collection or wish
 //! list to another printing of the same card, per item, through the holdings move core
 //! ([`crate::handlers::shared::move_card_holding`] — the same-card check before any write,
-//! one transaction per item whose first statement locks the source row, exactly the copies
-//! removed added to the target, refusing rather than saturating, bumping the surface's
-//! analytics caches). The collection twin of `change_deck_card_printings`.
+//! one transaction per item whose first statements lock both rows in card-id order, exactly
+//! the copies removed added to the target, refusing rather than saturating, bumping the
+//! surface's analytics caches). The collection twin of `change_deck_card_printings`.
 //!
 //! Items apply in order, each on its own, so a printing moved in by one item can be the
 //! source of a later one (A→B then B→C). Shape problems refuse the whole call before

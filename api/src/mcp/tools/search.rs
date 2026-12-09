@@ -782,6 +782,24 @@ mod tests {
         assert!(crate::scryfall::search::parse(&filter, crate::db::Dialect::Sqlite).is_ok());
     }
 
+    /// Every other place that teaches listing a set's cards says the same recipe — without
+    /// `unique:prints` the default `unique:cards` folds a card's variants in the set.
+    #[test]
+    fn every_description_teaching_the_set_walk_says_unique_prints() {
+        for (tool, text) in [
+            ("list_sets", super::super::sets::list_tool().description),
+            ("get_set", super::super::sets::get_tool().description),
+            ("list_releases", super::super::releases::tool().description),
+        ] {
+            let text = text.unwrap_or_default();
+            assert!(text.contains("set:<code> unique:prints"), "{tool}: {text}");
+        }
+        let releases = super::super::releases::tool()
+            .description
+            .unwrap_or_default();
+        assert!(releases.contains("order:number"), "{releases}");
+    }
+
     /// The server instructions teach the same set recipe and the compact option.
     #[test]
     fn the_instructions_teach_unique_prints_for_a_set_and_compact() {
@@ -796,9 +814,11 @@ mod tests {
         }
     }
 
-    /// `compact` is one input with one meaning on the three listing tools.
+    /// `compact` is one input with one meaning on the three listing tools: the two card
+    /// listings share one doc; `list_holdings`' rows only ever carried `url`, so its doc
+    /// names just that — never `image_url` / `set_name`, which a held row never had.
     #[test]
-    fn compact_is_documented_identically_on_the_three_listings() {
+    fn compact_is_documented_accurately_on_the_three_listings() {
         let doc = |schema: std::sync::Arc<rmcp::model::JsonObject>| {
             schema["properties"]["compact"]["description"]
                 .as_str()
@@ -810,11 +830,26 @@ mod tests {
             search,
             doc(input_schema::<super::super::printings::ListPrintingsInput>())
         );
-        assert_eq!(
-            search,
-            doc(input_schema::<super::super::holdings_list::ListHoldingsInput>())
-        );
         assert!(search.contains("`links`"), "{search}");
+        let held = doc(input_schema::<super::super::holdings_list::ListHoldingsInput>());
+        for phrase in ["`links`", "`{id}`", "`url`", "`no_image: true`"] {
+            assert!(held.contains(phrase), "{phrase}: {held}");
+        }
+        for wrong in ["image_url", "set_name"] {
+            assert!(!held.contains(wrong), "{wrong}: {held}");
+        }
+        // Every listing's description says how an imageless compact card is marked.
+        for description in [
+            tool().description.unwrap_or_default(),
+            super::super::printings::tool()
+                .description
+                .unwrap_or_default(),
+            super::super::holdings_list::tool()
+                .description
+                .unwrap_or_default(),
+        ] {
+            assert!(description.contains("`no_image: true`"), "{description}");
+        }
     }
 
     #[test]

@@ -115,12 +115,14 @@ pub struct HeldSet {
     /// The held cards include specially treated printings: kind "set_subtypes" lists them
     /// by treatment.
     pub has_subtypes: bool,
-    /// Collection only (`null` on the wish list): the set's printings the collection does
-    /// not hold, exact — kind "set_missing" lists them. Can differ slightly from
+    /// Collection only (`null` on the wish list, and for a set whose details are not synced
+    /// yet, which kind "set_missing" can't list either): the set's printings the collection
+    /// does not hold, exact — kind "set_missing" lists them. Can differ slightly from
     /// `set_cards − held_cards` (that count includes printings the catalog doesn't list, and
     /// a held card and its held foil-★ twin are two held cards but one printing).
     pub missing_cards: Option<u64>,
-    /// Collection only (`null` on the wish list, and when no missing printing is priced): one
+    /// Collection only (`null` on the wish list, for a set whose details are not synced yet,
+    /// and when no missing printing is priced): one
     /// copy of each missing printing in its cheapest finish, USD.
     pub missing_value_usd: Option<String>,
     /// An absolute link to the set's page.
@@ -153,7 +155,8 @@ pub fn window<T>(all: Vec<T>, page: u64) -> Window<T> {
 }
 
 /// One page of the core's set tiles, with each set's missing totals when `missing` is given
-/// (the collection; `None` = the wish list, so both fields are `null`).
+/// (the collection; `None` = the wish list, so both fields are `null` — as they are for a
+/// collection set the map leaves out, one with no `card_sets` row).
 pub fn sets(
     links: &Links,
     game: &str,
@@ -164,7 +167,9 @@ pub fn sets(
         .items
         .into_iter()
         .map(|set| {
-            let totals = missing.map(|m| m.get(&set.code).cloned().unwrap_or_default());
+            // A code absent from the map has no `card_sets` row (`set_missing` would 404):
+            // `null`, never a zero default.
+            let totals = missing.and_then(|m| m.get(&set.code).cloned());
             HeldSet {
                 url: links.set_page(game, &set.code),
                 completion_pct: completion(set.owned_cards, set.card_count),
@@ -862,9 +867,12 @@ mod tests {
         );
         assert_eq!(out.sets[0].missing_cards, Some(7));
         assert_eq!(out.sets[0].missing_value_usd.as_deref(), Some("12.50"));
-        // A set the map has nothing for is complete: zero, unpriced.
-        assert_eq!(out.sets[1].missing_cards, Some(0));
+        // A set the map has nothing for has no `card_sets` row (the core leaves it out):
+        // both fields `null`, never a zero default.
+        assert_eq!(out.sets[1].missing_cards, None);
         assert_eq!(out.sets[1].missing_value_usd, None);
+        let json = serde_json::to_value(&out.sets[1]).expect("json");
+        assert!(json["missing_cards"].is_null() && json["missing_value_usd"].is_null());
     }
 
     #[test]

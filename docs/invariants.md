@@ -373,7 +373,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   row `(page − 1) × limit`, every order ending on the row id) — a batch of several queries, or
   no filter, is a lookup and never pages — and since the default folds a card's printings,
   every place that teaches listing a set or looking up set + number (the `search_cards` /
-  `get_set` / `list_sets` descriptions, `get_set`'s `note`, `INSTRUCTIONS`) says
+  `get_set` / `list_sets` / `list_releases` descriptions, `get_set`'s `note`, `INSTRUCTIONS`) says
   `set:<code> unique:prints` (`order:number` for collector order); `compact: true` on
   `search_cards` / `list_printings` / `list_holdings` drops the per-card links (and
   `set_name`) for one `links` template object built by `Links::card_templates` — the real
@@ -471,7 +471,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (`product_sets` — sealed copies, never cards), `collection::missing_in_set_page`
   (`set_missing` — collection only, by `handle` too; § Collection and wish list) and, on the
   `sets` kind's collection rows for that page's ≤50 sets only, `missing_totals_by_set`
-  (`missing_cards` / `missing_value_usd`, `null` on the wish list), with the bulk cutoff (`bulk_max_cents`)
+  (`missing_cards` / `missing_value_usd`, `null` on the wish list and for a set with no
+  `card_sets` row — the core leaves such a code out, as `set_missing` 404s it), with the bulk cutoff (`bulk_max_cents`)
   resolved through REST's own `resolve_bulk_threshold_cents`, and the
   cached-body cores `breakdown_body` (both twins), `value_history_body`, `value_change_body`,
   `movers_body` (the `analytics_cache` bytes, never a recompute — decoded through private
@@ -967,9 +968,13 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   MCP `change_card_printings`) moves `n` copies of **one finish** (foil — etched included — or
   regular) from one printing to another of the same card on either surface: the same-card
   check (`shared::lookup::require_same_card`, the deck printing swap's own) and
-  "a different printing" run before any write; then one transaction whose **first statement
-  is a write on the source row** (`UPDATE … SET updated_at`, the `touch_deck` pattern — so the
-  row is locked before its count is read; never read-then-write), then
+  "a different printing" run before any write; then one transaction whose **first statements
+  are writes on both rows, the lower card id first** (`UPDATE … SET updated_at` each, the
+  `touch_deck` pattern — so the rows are locked before a count is read; never
+  read-then-write — and in one fixed order, so opposite moves A→B / B→A serialize rather than
+  deadlock on Postgres, pinned by `integration_pg::holdings_move_serializes_opposite_moves_on_pg`;
+  the not-held `404` reads the source touch's `rows_affected`, and a failed move rolls the
+  target's `updated_at` bump back with the rest), then
   `holdings_adjust::apply_delta_in` — the adjust's statements on the caller's transaction —
   `-n` on the source and `+n` on the target, so exactly the copies removed are added, both
   zero still deletes the source row, and a target over `MAX_CARD_QUANTITY` rolls the source

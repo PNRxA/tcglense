@@ -434,8 +434,8 @@ it deliberately leaves out is listed at the end of this section.
   `update_deck` replaces a description whole, so every tool an assistant would edit from
   (`get_deck`, and the create/update echoes) returns the stored text whole (≤ 4000
   characters) — a cut read followed by a whole write would silently drop the rest. Only the
-  listings — `list_decks`, `get_public_profile` and `find_decks_with_card`, each up to 100
-  decks of summary — cut it to 200 characters, through one `DeckSummary::listed`. `list_decks`
+  listings — `list_decks` (up to 100 a page), `get_public_profile` (up to 25,
+  `MAX_PROFILE_DECKS`) and `find_decks_with_card` (up to 100) — cut it to 200 characters, through one `DeckSummary::listed`. `list_decks`
   pages (`limit` ≤ 100, `page`, exact `total`) and narrows to a folder **in memory** over
   `user_decks`' whole answer rather than a new paged query: a user holds at most 1000 decks a
   game, the core already builds every header, and one more SQL shape would be one more

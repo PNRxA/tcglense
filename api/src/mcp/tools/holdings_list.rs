@@ -15,7 +15,9 @@
 //! never an existence oracle.
 //!
 //! `compact: true` drops each row's `url` (the one link a held row carries) for one
-//! top-level `links` object of templates — the `search_cards` / `list_printings` mechanism.
+//! top-level `links` object of templates — the `search_cards` / `list_printings` mechanism —
+//! and marks a card without an image `no_image: true`, as their compact rows do, so the
+//! `card_image` template is never applied to a card the image proxy has nothing for.
 
 use rmcp::model::Tool;
 use rmcp::schemars::JsonSchema;
@@ -173,9 +175,10 @@ pub struct ListHoldingsInput {
     #[serde(default)]
     #[schemars(with = "u32")]
     pub page: Option<u32>,
-    /// `true` for long listings: each card leaves out its links and set name (`image_url`,
-    /// `url`, `set_name`) and the answer carries one `links` object of URL templates
-    /// instead (put a card's `id` in place of `{id}`). Default false.
+    /// `true` for long listings: each card leaves out its page link (`url`, the one link a
+    /// held row carries) and the answer carries one `links` object of URL templates instead
+    /// (put a card's `id` in place of `{id}`); a card without an image is marked
+    /// `no_image: true`. Default false.
     #[serde(default)]
     pub compact: bool,
     /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
@@ -209,6 +212,10 @@ pub struct HeldCard {
     /// An absolute link to the card's page on the site (absent with `compact: true`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// With `compact: true` only, and set (to `true`) only when the card has no image — so
+    /// `links.card_image` does not apply to it (the search listings' compact marker).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_image: bool,
     /// Regular copies held (wanted, on the wish list).
     pub quantity: i32,
     /// Foil copies held (wanted, on the wish list).
@@ -233,7 +240,8 @@ pub fn tool() -> Tool {
          are in get_holdings_analysis. This lists held cards only: for the printings of a set \
          the collection lacks (and what they would cost), use get_holdings_analysis kind \
          \"set_missing\". To list the printings of one card the user holds, query its exact \
-         name: '!\"Sol Ring\"'. {COMPACT_HINT}"
+         name: '!\"Sol Ring\"'. {COMPACT_HINT} A compact card without an image is marked \
+         `no_image: true`."
         ),
         input_schema::<ListHoldingsInput>(),
     )
@@ -359,6 +367,7 @@ pub async fn run(
             .into_iter()
             .map(|entry| HeldCard {
                 url: (!input.compact).then(|| ctx.links.card_page(&game, &entry.card.id)),
+                no_image: input.compact && !entry.card.has_image,
                 card: CardLine::from(entry.card),
                 quantity: entry.quantity,
                 foil_quantity: entry.foil_quantity,

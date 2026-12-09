@@ -626,6 +626,13 @@ async fn compact_listings_drop_the_card_links_for_one_template() {
     let row = &compact["cards"][0];
     assert!(row.get("url").is_none(), "{row}");
     assert_eq!(row["quantity"], 2);
+    // The dummy catalog is offline (no card has an image): the compact row is marked so
+    // `links.card_image` is never applied to it, as search_cards' compact rows are; a
+    // non-compact row never carries the marker.
+    let (_, _, card) = send(&app, get(&format!("/api/games/mtg/cards/{WHITE_SENTINEL}"))).await;
+    assert_eq!(card["has_image"], false, "{card}");
+    assert_eq!(row["no_image"], true, "{row}");
+    assert!(full["cards"][0].get("no_image").is_none(), "{full}");
     assert_eq!(
         full["cards"][0]["url"],
         compact["links"]["card_page"]

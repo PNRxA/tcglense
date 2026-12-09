@@ -269,7 +269,7 @@ pub struct GetHoldingsAnalysisInput {
     /// Which read to run.
     pub kind: HoldingsAnalysisKind,
     /// Which list: "collection" (default) or "wishlist" (not for value_history,
-    /// value_change or movers).
+    /// value_change, movers or set_missing).
     #[serde(default)]
     #[schemars(with = "HoldingList")]
     pub list: Option<HoldingList>,
@@ -367,7 +367,8 @@ pub fn tool() -> Tool {
              (`page`; exact `total_sets`, `has_more`): cards held of the set's total (the \
              app's N/M completion), copies, value and its bulk part, and whether the set \
              has drops / treatments to group by; collection rows also carry \
-             `missing_cards` and `missing_value_usd` (`null` on the wish list) — \
+             `missing_cards` and `missing_value_usd` (`null` on the wish list, and for a set \
+             whose details are not synced yet, which \"set_missing\" can't list) — \
              `missing_cards` can differ slightly from `set_cards − held_cards` (that count \
              includes printings the catalog doesn't list, and a held card and its held \
              foil-★ twin are two held cards but one printing). \"set_drops\": one `set`'s held cards \
@@ -1171,7 +1172,8 @@ mod tests {
             "`sort: \"number\"`",
             "cheapest finish",
             "`unpriced_missing`",
-            "`missing_cards` and `missing_value_usd` (`null` on the wish list)",
+            "`missing_cards` and `missing_value_usd` (`null` on the wish list, and for a set \
+             whose details are not synced yet",
             "set_cards − held_cards",
             "set_subtypes, set_missing and product_sets",
         ] {

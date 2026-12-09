@@ -31,7 +31,7 @@ use sea_orm::{
     QuerySelect, RelationTrait,
 };
 
-use crate::entities::prelude::{Card, CollectionItem};
+use crate::entities::prelude::{Card, CardSet, CollectionItem};
 use crate::entities::{card, card_set, collection_item};
 use crate::error::AppError;
 use crate::handlers::catalog::catalog_cards;
@@ -260,9 +260,11 @@ pub(crate) async fn missing_in_set_page(
     })
 }
 
-/// The missing totals of each of `codes` for `user_id`'s collection — one entry per code
-/// (a set with nothing missing, or unknown, is all zeros). Two queries for every code
-/// together, never one per set.
+/// The missing totals of each of `codes` for `user_id`'s collection — one entry per code that
+/// has a `card_sets` row (a set with nothing missing is all zeros). A code with **no**
+/// `card_sets` row is left out, never zeroed: [`missing_in_set_page`] answers `404` for such
+/// a set (`load_set`), so its tile must not claim figures the listing then refuses. Three
+/// queries for every code together, never one per set.
 pub(crate) async fn missing_totals_by_set(
     db: &DatabaseConnection,
     user_id: i32,
@@ -272,10 +274,28 @@ pub(crate) async fn missing_totals_by_set(
     if codes.is_empty() {
         return Ok(HashMap::new());
     }
-    let held = held_rows(db, user_id, game, codes).await?;
-    let printings = set_printings(db, game, codes).await?;
+    let known: HashSet<String> = CardSet::find()
+        .select_only()
+        .column(card_set::Column::Code)
+        .filter(card_set::Column::Game.eq(game))
+        .filter(card_set::Column::Code.is_in(codes.iter().cloned()))
+        .into_tuple::<String>()
+        .all(db)
+        .await?
+        .into_iter()
+        .collect();
+    let codes: Vec<String> = codes
+        .iter()
+        .filter(|code| known.contains(*code))
+        .cloned()
+        .collect();
+    if codes.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let held = held_rows(db, user_id, game, &codes).await?;
+    let printings = set_printings(db, game, &codes).await?;
     Ok(totals_by_set(
-        codes,
+        &codes,
         missing_of(printings, &covered_ids(&held)),
     ))
 }
@@ -433,6 +453,10 @@ mod tests {
         insert(&db, priced(5, "bbb", Some("3.00"), Some("2.00"))).await;
         insert(&db, priced(6, "bbb", Some("0.50"), None)).await;
 
+        // Both sets have metadata rows; "zzz" (and "nometa", below) has none.
+        crate::test_support::insert_card_set(&db, "aaa", "Set A", None).await;
+        crate::test_support::insert_card_set(&db, "bbb", "Set B", None).await;
+
         // I hold only the ★ of "aaa" and card 6; the other user holds everything else.
         hold(&db, me, 2).await;
         hold(&db, me, 6).await;
@@ -462,7 +486,16 @@ mod tests {
                 unpriced: 0,
             }
         );
-        assert_eq!(by_set["zzz"], MissingTotals::default());
+        // A code with no `card_sets` row is left out (its `set_missing` is a 404).
+        assert!(!by_set.contains_key("zzz"), "{by_set:?}");
+        // …even one whose cards are held and listed: no totals the listing would refuse.
+        insert(&db, priced(7, "nometa", Some("1.00"), None)).await;
+        insert(&db, priced(8, "nometa", Some("2.00"), None)).await;
+        hold(&db, me, 7).await;
+        let nometa = missing_totals_by_set(&db, me, "mtg", &["nometa".to_string()])
+            .await
+            .expect("totals");
+        assert!(nometa.is_empty(), "{nometa:?}");
         assert!(
             missing_totals_by_set(&db, me, "mtg", &[])
                 .await
