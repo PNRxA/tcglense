@@ -1118,26 +1118,41 @@ fn print_count_filters_compile() {
         assert!(!s.contains("= cards.oracle_id"), "no correlation: {s}");
         assert!(!s.contains("c2.id = cards.id"), "no correlation: {s}");
     }
-    // A lone (NULL-oracle) card counts 1: its arm is OR'd in exactly when `1 <op> n` holds,
-    // decided in Rust — no extra bind. An orphaned holdings row (the LEFT JOIN's all-NULL
-    // `cards`) counted 0 under the correlated form; its arm is OR'd in exactly when `0 <op> n`.
-    const LONE: &str = "OR (cards.oracle_id IS NULL AND cards.id IS NOT NULL)";
-    const ORPHAN: &str = "OR cards.id IS NULL";
-    for (q, lone, orphan) in [
+    // The fixed counts are `CASE` branches, never `OR` arms (an `OR`'d `cards`-only arm is
+    // pushed below the holdings LEFT JOIN and flips a small collection to a Seq Scan of
+    // `cards`): an orphaned holdings row (all-NULL `cards`) counts 0, a NULL-oracle card 1,
+    // each a literal decided in Rust — no extra bind. With neither matching, the bare guarded
+    // `IN` (the `CASE` tips `sort=set` deep catalog pages into a set-index walk).
+    for (q, orphan, lone) in [
         ("prints>=2", false, false),
         ("prints>=20", false, false),
-        ("prints=1", true, false),
+        ("prints=1", false, true),
         ("prints<3", true, true),
-        ("prints!=1", false, true),
+        ("prints!=1", true, false),
         ("prints!=2", true, true),
-        ("prints=0", false, true),
+        ("prints=0", true, false),
         ("prints>=0", true, true),
         ("sets>5", false, false),
-        ("sets=1", true, false),
+        ("sets=1", false, true),
     ] {
+        let lit = |b: bool| if b { "TRUE" } else { "FALSE" };
         for s in [sql(q), pg_sql(q)] {
-            assert_eq!(s.contains(LONE), lone, "{q}: {s}");
-            assert_eq!(s.contains(ORPHAN), orphan, "{q}: {s}");
+            assert!(!s.contains(" OR "), "no OR arm: {q}: {s}");
+            if orphan || lone {
+                let head = format!(
+                    "(CASE WHEN cards.id IS NULL THEN {} WHEN cards.oracle_id IS NULL THEN {} \
+                     ELSE cards.oracle_id IN (SELECT c2.oracle_id",
+                    lit(orphan),
+                    lit(lone)
+                );
+                assert!(s.contains(&head), "{q}: {s}");
+            } else {
+                assert!(!s.contains("CASE"), "{q}: {s}");
+                assert!(
+                    s.contains("(cards.oracle_id IS NOT NULL AND cards.oracle_id IN (SELECT"),
+                    "{q}: {s}"
+                );
+            }
         }
     }
     let s = sql("sets>1");

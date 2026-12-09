@@ -12,6 +12,10 @@ Needs the benchmarked API to be the only client of a local Postgres logging ever
     auto_explain.log_format = 'json'
     auto_explain.log_timing = off
     log_line_prefix = '%m [%p] '
+    log_timezone = 'UTC'
+
+(plans.py reads the `%m` timestamp as UTC and matches it against bench.py's epoch windows,
+so `log_timezone` must be UTC; it exits with an error when no plan parses.)
 
 A statement belongs to the request whose wall-clock window it started and ended in (run
 bench.py with --gap 0.012 so neighbouring requests cannot overlap). Adds per request:
@@ -71,6 +75,10 @@ for t, dur, lines in entries:
                    'rows': plan.get('Actual Rows', 0), 'scans': ' '.join(acc)[:400],
                    'sql': re.sub(r'\s+', ' ', q)[:6000]})
 parsed.sort(key=lambda p: p['t'])
+if not parsed:
+    sys.exit(f'plans.py: no auto_explain plans parsed from {log} -- is the log from a Postgres '
+             "with log_timezone = 'UTC', log_line_prefix = '%m [%p] ' and the auto_explain "
+             'settings in this header?')
 
 with open(out, 'w') as o:
     i = 0

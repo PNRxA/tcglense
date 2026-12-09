@@ -1,23 +1,60 @@
 #!/usr/bin/env python3
-"""compare.py BASE_plans.jsonl NEW_plans.jsonl [phase-prefix]  — per-request buffer/time deltas."""
-import json, sys, statistics as st, collections
+"""compare.py BASE_plans.jsonl NEW_plans.jsonl [phase-prefix] [n]  — per-request buffer/time deltas.
+
+A request is keyed by (tag, path, params): several phase-D tags vary only the id in the path.
+Every status is kept. A RESULT MISMATCH is a key present in only one run, a status that
+differs between the runs, or — for a request that answered 200 in both — a different `total`
+or body size. The buffer/time aggregates cover only the keys that answered 200 in both runs.
+"""
+import json, sys, collections
+
+
 def load(f):
     d = {}
     for l in open(f):
         r = json.loads(l)
-        if r['tag'] == 'baseline' or r['status'] != 200: continue
-        d[(r['tag'], json.dumps(r['params'], sort_keys=True))] = r
+        if r['tag'] == 'baseline':
+            continue
+        d[(r['tag'], r.get('path', ''), json.dumps(r['params'], sort_keys=True))] = r
     return d
+
+
+def ratio(new, old):
+    return f'{new / old:.3f}x' if old else 'n/a'
+
+
 a, b = load(sys.argv[1]), load(sys.argv[2])
 pre = sys.argv[3] if len(sys.argv) > 3 else ''
-keys = [k for k in a if k in b and k[0].startswith(pre)]
-print(f'matched {len(keys)} of {len(a)} base / {len(b)} new requests (prefix {pre!r})')
-mism = [k for k in keys if a[k].get('total_rows') != b[k].get('total_rows') or a[k]['bytes'] != b[k]['bytes']]
-print('RESULT MISMATCHES (total_rows or body bytes differ):', len(mism))
-for k in mism[:15]: print('   ', k[0], k[1][:80], a[k]['total_rows'], b[k]['total_rows'], a[k]['bytes'], b[k]['bytes'])
+keys_all = sorted(k for k in set(a) | set(b) if k[0].startswith(pre))
+keys = [k for k in keys_all if k in a and k in b and a[k]['status'] == b[k]['status'] == 200]
+print(f'matched {len(keys)} requests answering 200 in both runs, of {len(keys_all)} '
+      f'(base {len(a)} / new {len(b)}; prefix {pre!r})')
+
+
+def mismatch(k):
+    if k not in a or k not in b:
+        return True
+    if a[k]['status'] != b[k]['status']:
+        return True
+    return a[k]['status'] == 200 and (
+        a[k].get('total_rows') != b[k].get('total_rows') or a[k]['bytes'] != b[k]['bytes'])
+
+
+mism = [k for k in keys_all if mismatch(k)]
+print('RESULT MISMATCHES (only in one run, status differs, or total_rows / body bytes differ):',
+      len(mism))
+for k in mism[:25]:
+    ra, rb = a.get(k, {}), b.get(k, {})
+    print('   ', k[0], k[1][:60], k[2][:70],
+          'status', ra.get('status', '-'), '->', rb.get('status', '-'),
+          'total', ra.get('total_rows', '-'), '->', rb.get('total_rows', '-'),
+          'bytes', ra.get('bytes', '-'), '->', rb.get('bytes', '-'))
 ba, bb = sum(a[k]['buffers'] for k in keys), sum(b[k]['buffers'] for k in keys)
 ma, mb = sum(a[k]['ttfb_ms'] for k in keys), sum(b[k]['ttfb_ms'] for k in keys)
-print(f'total buffers {ba} -> {bb} ({bb/ba:.3f}x)   total ttfb {ma/1000:.1f}s -> {mb/1000:.1f}s ({mb/ma:.3f}x)')
+print(f'total buffers {ba} -> {bb} ({ratio(bb, ba)})   '
+      f'total ttfb {ma/1000:.1f}s -> {mb/1000:.1f}s ({ratio(mb, ma)})')
+if ba == 0 and bb == 0:
+    print('NOTE: no buffers in either run -- did plans.py parse any auto_explain plans?')
 g = collections.defaultdict(list)
 for k in keys:
     t = k[0].split('|'); fam = t[0] + '|' + (t[2] if t[0] in 'BC' else t[1]) + ('|' + t[3] if t[0] in 'AC' else '')

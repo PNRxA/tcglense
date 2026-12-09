@@ -824,8 +824,8 @@ it deliberately leaves out is listed at the end of this section.
   cosmetic display-order difference only, no pagination impact; (2) the `/regex/` filter
   runs the Rust-regex `REGEXP` UDF on SQLite vs POSIX ARE `~*` on Postgres, which parse
   exotic constructs (`\d`, `\b`, lookaround, lazy quantifiers) differently (and, on the
-  trgm-indexed columns, Postgres matches the lower-cased text — see "Search leaves and folds are
-  uncorrelated" below), so a given regex can match different rows per backend (a Rust-valid pattern POSIX rejects is a 422,
+  trgm-indexed columns, Postgres matches the lower-cased text — see "No search leaf or fold plans
+  as a per-row subplan" below), so a given regex can match different rows per backend (a Rust-valid pattern POSIX rejects is a 422,
   same as any bad pattern — via the SQLSTATE `2201B` mapping in `error.rs`); and (3)
   case-insensitive matching folds the column with the backend's `LOWER()` while the
   pattern is only ASCII-lowercased, so Postgres's locale-aware fold matches non-ASCII case
@@ -892,7 +892,8 @@ it deliberately leaves out is listed at the end of this section.
   fold is an outer `GROUP BY`), pages the id-only query, then reads the page's rows by primary
   key and restores the order in Rust; the count and the id query run concurrently so two scans
   of the same table share one pass of I/O on Postgres. `idx_cards_listing` — the default order
-  as key, partial on `folded_onto_id IS NULL`, the static filter/sort columns as `INCLUDE` —
+  as key, partial on `folded_onto_id IS NULL`, the filter/sort columns the daily sync doesn't rewrite
+  wholesale as `INCLUDE` —
   turns every non-price pass into a ~4.3k-buffer index-only scan. Measured on the real catalog
   over 1,203 replayed requests (identical totals and bodies): outside the `prints`/`sets`
   leaves 38.7M → 22.9M buffers, 213 s → 84 s to first byte; unfiltered 23.7k → 4.5k (page 1)
@@ -902,16 +903,30 @@ it deliberately leaves out is listed at the end of this section.
   so the rarer leaves (`loyalty`, `defense`, `color_indicator`, `stamp:`'s `security_stamp`,
   most `is:` booleans) still read the heap — `security_stamp` was traded out for
   `illustration_id`, which the `art:` leaf and the `unique:art` fold read (`art:animal`'s count
-  23.8k → 5.0k, `unique:art`'s passes 71k–112k → ~4.9k each, index 27 → 32 MB); prices and `updated_at` are kept
-  out on purpose (the daily rewrite stays HOT-eligible, the index stable) — a price leaf or sort
-  reads the heap once per pass; `sort=set` deep pages still walk the set index + heap (131k →
+  23.8k → 5.0k, `unique:art`'s passes 71k–112k → ~4.9k each, index 27 → 32 MB); prices and
+  `updated_at` are kept out on purpose (the daily rewrite stays HOT-eligible, the index stable)
+  — a price leaf or sort reads the heap once per pass; `edhrec_rank` is in although it is not
+  static (provider data `flush_cards` upserts each tick; Scryfall re-ranks as EDHREC's data
+  moves): `order:edhrec` is the MCP search default and a listing sort, and the price is that a
+  row whose rank changed takes a non-HOT update (a new entry in every `cards` index, this
+  32-column one included) — unchanged-rank rows stay HOT-eligible; `sort=set` deep pages still walk the set index + heap (131k →
   50k), since no key order serves both it and the name order. The id list is a plain bound
   `IN (…)`: one prepared statement per page length (the page size in practice), not worth a
-  backend-specific `= ANY($1)` array.
-- **Search leaves and folds are uncorrelated, and each paid something for it
+  backend-specific `= ANY($1)` array. **The win is a planner choice, so it is only as good as
+  the index is compact:** a whole-index pass is costed at `random_page_cost` per page (4 by
+  default) against 1 per heap page, and the index is ~17% of the heap, so it wins while the
+  index bloats no more than ~1.45× relative to the heap. Observed while benchmarking: after a
+  rolled-back full-table `UPDATE` left `idx_cards_listing` at twice its size (the vacuum
+  truncated the heap back, not the index), every count went back to the heap seq scan
+  (`r:common` 6.6k → 47.6k buffers) until a `REINDEX`. The daily sync does not do that
+  (price-only updates are HOT-eligible and the index holds no price), but a one-off rewrite of
+  `cards` can; the fix is `REINDEX INDEX CONCURRENTLY idx_cards_listing`, and on SSD-backed
+  Postgres the standard `random_page_cost = 1.1` widens the margin (not measured here).
+- **No search leaf or fold plans as a per-row subplan, and each rewrite paid something for it
   (`compile::sets::sibling_count`, `foil_variants::has_folded_foil_variant`,
   `catalog::fold_unique_by` / `fold_by_name_ranked`, `compile::text::regex_expr`, `m…090`).** Every
   rewrite was checked row-for-row (plain, negated, composed) against the real catalog on Postgres
+  (`art:`'s correlated `EXISTS` stays: Postgres plans it as a semi-join or hashed SubPlan)
   and is pinned against a verbatim copy of the old shape in `rewrite_equivalence_tests.rs`.
   Measured on the real catalog (buffers, warm), before `m…089`:
   - **`prints`/`sets`**: the per-row correlated count (5.0M buffers / 4.3 s for a bare
@@ -922,8 +937,19 @@ it deliberately leaves out is listed at the end of this section.
     key because without it `sets`' `COUNT(DISTINCT set_code)` heap-fetched every row
     (`t:creature -sets>5` page 1 649 → 112k); `m…009`'s narrower index stays (the planner keeps
     choosing it for `prints` and the per-card printings reads, unmeasured against the wider key).
-    The orphaned-holding arm (`cards.id IS NULL`, count 0) exists only so a holdings `total`
-    can't move; it is never rendered for a comparison 0 fails (`prints>=20`).
+    The fixed counts (an orphaned holding 0, a NULL-oracle card 1) are `CASE` branches with
+    literal results: the first cut OR'd them in, and Postgres pushed that `cards`-only
+    disjunction below the holdings listings' `collection_items LEFT JOIN cards`, so a ~200-card
+    collection's `prints=1` / `sets=1` went from 200 pkey probes to a Seq Scan of `cards`
+    (1.4k → 24k buffers, ~16 → ~80 ms warm, count and page); the `CASE` keeps the nested loop
+    and the catalog grid's `prints=1` pages are unchanged. It is rendered **only when a branch
+    is needed**: wrapping `prints>=20` / `sets>5` too made most catalog pages ~40% cheaper but
+    tipped their `sort=set` deep pages into walking the set index + heap (4.4k → 97k / 4.8k →
+    68.5k buffers), so those keep the bare guarded `IN`. (`prints=1` / `sets=1` sorted by set
+    walk that index at depth in either form — 58k / 41k — the known `sort=set` weakness.) **Holdings listings pay a floor for the decorrelation:** the grouped `IN` is
+    a whole-game aggregate whatever the collection's size — a 5-card collection 90 → ~670
+    buffers (`prints`) / ~1.5k (`sets`), a 200-card one 14.6k → 1.4k–2.3k, a 20k-card one
+    930k → 24k (the count; the old form was a per-row subplan over a hash join there).
   - **Regex on Postgres**: rendering `LOWER(COALESCE(col, ''))` lets `pg_trgm` answer
     `o:/whenever .* dies/` from the GIN index (23.9k → 2.1k buffers; `name:/^lightning/` 23.7k →
     400). Costs: a pattern with no extractable trigram (`o:/x/`, `o:/^$/`, `o:/\d+/`) keeps the
@@ -1222,9 +1248,12 @@ it deliberately leaves out is listed at the end of this section.
     Postgres 16 over a 108k-row catalog shaped like the real one: a listing page went
     48.2 ms / 7 050 buffers → **0.14 ms / 70**, and the pagination count 1 454 ms / 8 220 →
     **36.7 ms / 3 249**. An attribute comparison is also simply unwritable as portable SQL, so
-    the pass is plain Rust over a bounded set. The `is:foil` arm keeps an `EXISTS`, but its
-    subplan is an index-only scan of `m…076`'s partial index — its ~500 non-NULL entries and
-    nothing else (0.16 ms, built once) — not a heap scan.
+    the pass is plain Rust over a bounded set. The `is:foil` arm is an uncorrelated
+    `cards.id IS NOT NULL AND cards.id IN (SELECT fv.folded_onto_id … WHERE fv.folded_onto_id
+    IS NOT NULL)` probe (a correlated `EXISTS` until it planned as a serial per-row subplan),
+    whose subplan is an index-only scan of `m…076`'s partial index — its ~500 non-NULL entries
+    and nothing else (built once) — not a heap scan; the `cards.id IS NOT NULL` guard keeps an
+    orphaned holdings row (the LEFT JOIN's all-NULL `cards`) under `not:foil`.
   - **It is a presentation fold, never a delete.** The star row stays in `cards`, so its
     Scryfall id keeps resolving everywhere a card is looked up **by id** — the detail page and
     its prices/rulings/art-tags/sealed reads, existing collection/wishlist/deck/alert rows, and

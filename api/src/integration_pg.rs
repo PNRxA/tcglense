@@ -828,8 +828,9 @@ async fn foil_star_listing_fold_on_pg() {
     // The catalog-listing fold on live Postgres. The pass itself is Rust over a bounded set,
     // so what needs a real backend is (a) `m..076`'s column + index applying, (b) the
     // multibyte `★` surviving the `LIKE`/strip on the star scan, and (c) the two row
-    // predicates — `folded_onto_id IS NULL` and the `EXISTS` semi-join with its comma
-    // membership test — rendering and behaving as they do on SQLite.
+    // predicates — `folded_onto_id IS NULL` and the foil-star arm's guarded
+    // `cards.id IS NOT NULL AND cards.id IN (SELECT fv.folded_onto_id …)` semi-join with its
+    // comma membership test — rendering and behaving as they do on SQLite.
     use crate::entities::card;
     use crate::entities::prelude::Card;
     use sea_orm::IntoActiveModel;

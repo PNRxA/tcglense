@@ -2082,16 +2082,24 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   And a `Page`'s `total` is a second full pass over the filter: a surface that shows a handful
   of rows and never the count reads `/cards/preview` (`SearchGroup`, over-fetched `has_more`,
   no `COUNT(*)`) — the keyword glossary paid a 5 s scan per page for a number in a button label.
-- **No search leaf or fold is a per-row correlated subquery** — on Postgres each became a subplan
-  run once per candidate row (prod: `prints>=20`/`sets>5` 75–95 s, `is:foil` 7–21 s, `unique:` up to
-  14 s). Each is uncorrelated, with the guards that keep it **total** (so `-`/`not:` stay exact, also
-  over the holdings listings' LEFT JOIN of `cards`, where an orphaned holding is all-NULL):
-  `prints`/`sets`/`papersets` (`compile::sets::sibling_count`) is `cards.oracle_id IS NOT NULL AND
-  cards.oracle_id IN (SELECT c2.oracle_id … c2.game = ? AND c2.oracle_id IS NOT NULL GROUP BY
-  c2.oracle_id HAVING <agg> <op> ?)` — the inner `IS NOT NULL` keeps a NULL out of the list, and the
-  rows the correlated form counted as a constant are OR'd arms decided in Rust (`holds`): a NULL-oracle
-  card counts **1** (`cards.oracle_id IS NULL AND cards.id IS NOT NULL`), an orphaned holding **0**
-  (`cards.id IS NULL`); no extra bind. It rides `m..090`'s `(game, oracle_id, set_code)` index (the
+- **No search leaf or fold plans as a per-row subplan** — a correlated scalar subquery or
+  aggregate (or an `EXISTS` Postgres cannot turn into a join) runs once per candidate row (prod:
+  `prints>=20`/`sets>5` 75–95 s, `is:foil` 7–21 s, `unique:` up to 14 s). A correlated `EXISTS`
+  that Postgres plans as a semi-join / anti-join or a hashed SubPlan is fine — `art:`
+  (`compile::tags`) is one and stays. The rewritten ones are uncorrelated, with the guards that
+  keep each **total** (so `-`/`not:` stay exact, also over the holdings listings' LEFT JOIN of
+  `cards`, where an orphaned holding is all-NULL): `prints`/`sets`/`papersets`
+  (`compile::sets::sibling_count`) is `cards.oracle_id IN (SELECT c2.oracle_id … c2.game = ? AND
+  c2.oracle_id IS NOT NULL GROUP BY c2.oracle_id HAVING <agg> <op> ?)` (the inner `IS NOT NULL`
+  keeps a NULL out of the list), guarded `cards.oracle_id IS NOT NULL AND …` when neither fixed
+  count satisfies the comparison, else wrapped as `CASE WHEN cards.id IS NULL THEN <0 op n> WHEN
+  cards.oracle_id IS NULL THEN <1 op n> ELSE <the IN> END` — an orphaned holding counted **0**, a
+  NULL-oracle card **1**, `TRUE`/`FALSE` literals decided in Rust (`holds`; no extra bind). They
+  are **`CASE` branches, never `OR` arms** (Postgres pushes a `cards`-only disjunction below the
+  holdings join: a small collection's `prints=1` flipped from pkey probes to a Seq Scan of
+  `cards`), and the `CASE` is **only rendered when a branch is needed** (on the catalog it tipped
+  `sort=set` deep pages of `prints>=20`/`sets>5` into a set-index walk, 4.4k → 97k buffers). A holdings listing still pays the grouped `IN` as a whole-game floor (~0.7k–2.3k
+  buffers however small the collection). It rides `m..090`'s `(game, oracle_id, set_code)` index (the
   `sets` arm's `COUNT(DISTINCT set_code)` regressed 649 → 112k buffers without it; `m..009`'s
   `(game, oracle_id)` is kept — the `prints` arm and the printings lookups still choose it). The foil-★
   arm (`has_folded_foil_variant`) is `(cards.id IS NOT NULL AND cards.id IN (SELECT fv.folded_onto_id
@@ -2117,10 +2125,12 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   very `Select` (the builders are unchanged). `m..089`'s `idx_cards_listing` — key
   `(game, name, set_code, collector_number_int, id)`, partial on `folded_onto_id IS NULL` —
   makes both statements index-only on Postgres through its `INCLUDE` list, which holds **the
-  static columns the common filters, sorts and both `unique:` folds read (`illustration_id`
-  in, for `art:`/`unique:art`; `security_stamp` traded out), never a price and never
-  `updated_at`** (daily rewrites stay HOT-eligible; a price leaf reads the heap once per
-  pass) — and is full (Postgres' 32-column cap, key included; a test pins it), so a column
+  columns the common filters, sorts and both `unique:` folds read that are not rewritten
+  wholesale every day (`illustration_id` in, for `art:`/`unique:art`; `security_stamp` traded
+  out) — never a price and never `updated_at`** (daily price rewrites stay HOT-eligible; a
+  price leaf reads the heap once per pass). `edhrec_rank` is the one deliberate exception: a
+  provider column `flush_cards` upserts each tick, kept for `order:edhrec` (the MCP search
+  default), so a row whose rank moved takes a non-HOT update — and is full (Postgres' 32-column cap, key included; a test pins it), so a column
   joins it only by trading one out (drop-and-recreate migration);
   index-only rides `maintain_cards`' post-tick `VACUUM` (the ingest section's rule). SQLite has
   no `INCLUDE`: its copy is key-only plus a trailing `folded_onto_id` (its covering check needs

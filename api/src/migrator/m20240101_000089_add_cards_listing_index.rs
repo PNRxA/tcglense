@@ -4,8 +4,8 @@ use sea_orm_migration::prelude::*;
 /// `idx_cards_listing` — the card listings' **projection index**: keyed on the default
 /// listing order `(game, name, set_code, collector_number_int, id)`, partial on
 /// `folded_onto_id IS NULL` (the predicate every grid carries, `catalog::catalog_cards`),
-/// and on Postgres `INCLUDE`-ing every static column the listing's filters, sorts and
-/// `unique:` folds read, so the listing's count and its id-only page query
+/// and on Postgres `INCLUDE`-ing the columns the listing's filters, sorts and `unique:`
+/// folds read most that are not rewritten wholesale every day (never a price), so the listing's count and its id-only page query
 /// (`handlers::shared::card_page`) are index-only scans instead of passes over the wide
 /// `cards` heap.
 ///
@@ -35,7 +35,8 @@ use sea_orm_migration::prelude::*;
 /// `idx_cards_game_set_code_collector_number_int` + heap (131k → 50k) — this index's key order
 /// cannot serve that sort.
 ///
-/// **The `INCLUDE` list is the set of static columns the listing reads most** — the search
+/// **The `INCLUDE` list is the set of columns the listing reads most that the daily sync does
+/// not rewrite wholesale** — the search
 /// compiler's common column leaves (colour, identity, mana value/cost, type line, P/T,
 /// rarity, artist, language, layout, frame/border/watermark, finishes, promo types, produced
 /// mana, `is:reprint`/`promo`/`fullart`/`reserved`), the sorts' keys (`released_at`, `cmc`,
@@ -53,10 +54,16 @@ use sea_orm_migration::prelude::*;
 /// `unique:art` listings 71k–112k; with it, `art:animal`'s count is an index-only scan of this
 /// index (23.8k → 5.0k) and `unique:art`'s two passes ~4.9k each, for 27 → 32 MB of index.
 /// `stamp:` is the rarest filter on the list, so it is the one given up — it reads the heap,
-/// as it did before this index. Deliberately **never
-/// a price column and never `updated_at`**: prices are rewritten daily, and keeping every
-/// rewritten column out of every index keeps those updates HOT-eligible and this index stable
-/// (a price filter or sort still reads the heap — once per pass now, not per sorted row). And
+/// as it did before this index. Deliberately **never a price column and never `updated_at`**:
+/// prices are rewritten daily, and keeping those columns out of every index keeps their
+/// updates HOT-eligible and this index stable (a price filter or sort still reads the heap —
+/// once per pass now, not per sorted row). **`edhrec_rank` is the deliberate exception:** it
+/// is provider data `scryfall::ingest::flush_cards` upserts on every sync tick (the
+/// `upsert_changed_guard` counts a rank change as a change), and Scryfall re-ranks the pool
+/// when EDHREC's data moves — so a row whose rank changed now takes a non-HOT update and a new
+/// entry in this index (and every other `cards` index). Kept because `order:edhrec` is the MCP
+/// `search_cards` default and a listing sort; a row whose rank did not move stays
+/// HOT-eligible as before. And
 /// no wide text (`oracle_text`, `legalities`, `flavor_text`, `card_faces`, image URLs) — those
 /// leaves recheck the heap regardless (or ride the `m..027`/`m..078` trigram indexes), and
 /// they would bloat the index past the heap pages it saves.

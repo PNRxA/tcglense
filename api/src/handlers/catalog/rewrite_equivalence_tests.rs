@@ -5,7 +5,8 @@
 //! (the regex subject, the `unique:` fold, the card leg's pushed-down ranking) actually differ.
 //!
 //! - `prints`/`sets`/`papersets` (`scryfall::search::compile::sets::sibling_count`): the
-//!   correlated per-row count → a grouped `oracle_id IN (…)`;
+//!   correlated per-row count → a `CASE` whose fixed-count branches (orphaned holding = 0,
+//!   NULL `oracle_id` = 1) are literals and whose `ELSE` is a grouped `oracle_id IN (…)`;
 //! - the foil-★ arm (`scryfall::has_folded_foil_variant`): a correlated `EXISTS` →
 //!   `cards.id IN (…)`;
 //! - the Postgres regex leaf on a trigram-indexed column: `COALESCE(col, '') ~*` →
@@ -274,6 +275,47 @@ async fn assert_leaves_match(db: &DatabaseConnection, dialect: Dialect) -> usize
                 checked += 3;
             }
         }
+    }
+    // The fixed-count branches are exercised, not just compared: `prints=0` is exactly the
+    // orphaned holdings (count 0 — no card row), and `prints=1` / `sets=1` keep the NULL-oracle
+    // cards (count 1) — under the `CASE` and under the correlated original alike.
+    let orphans = vec![1001, 1002, 1003];
+    assert_eq!(
+        holding_keys(db, dialect, parse("prints=0", dialect).unwrap()).await,
+        orphans
+    );
+    let null_oracle: Vec<i64> = {
+        let rows = db
+            .query_all(Statement::from_string(
+                db.get_database_backend(),
+                "SELECT id FROM cards WHERE game = 'mtg' AND oracle_id IS NULL ORDER BY id",
+            ))
+            .await
+            .unwrap();
+        rows.iter()
+            .map(|row| {
+                row.try_get::<i64>("", "id")
+                    .or_else(|_| row.try_get::<i32>("", "id").map(i64::from))
+                    .unwrap()
+            })
+            .collect()
+    };
+    assert!(!null_oracle.is_empty(), "the fixture has NULL-oracle cards");
+    for (q, orphans_kept) in [
+        ("prints=1", false),
+        ("sets=1", false),
+        ("prints<=1", true),
+        ("-prints>1", true),
+    ] {
+        let kept = holding_keys(db, dialect, parse(q, dialect).unwrap()).await;
+        assert!(
+            null_oracle.iter().all(|id| kept.contains(id)),
+            "{q}: {kept:?}"
+        );
+        assert!(
+            orphans.iter().all(|k| kept.contains(k) == orphans_kept),
+            "{q}: {kept:?}"
+        );
     }
     for promo in [
         None,
