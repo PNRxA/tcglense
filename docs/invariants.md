@@ -99,7 +99,7 @@ handlers `api/src/handlers/oauth/`, wire shapes in
 - **The consent wording covers everything the grant can do.** The consent page's text for
   each resource kind (`web/src/lib/oauthConsent.ts` `OAUTH_ACCESS_DESCRIPTIONS`) is the
   user's informed consent, so it must describe every power the token gets: for `mcp`, what
-  the seventy-five MCP tools can read and write (read — the collection and wish list, cards and
+  the seventy-six MCP tools can read and write (read — the collection and wish list, cards and
   sealed products both, with their analytics and value history, exports of them and of any
   deck, the status of an import, the user's decks, deck folders, deck analysis, comparisons,
   needed cards and buy lists, the user's username, handle and display currency (never the
@@ -273,7 +273,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   the extractor. `mcp/server.rs`'s dispatch refuses every write tool (`is_write_tool`) for a
   read-only credential (a `read` key or `read` grant) **before** its arguments are read,
   answering `isError: true` with a message that names the fix — nothing is written. Of the
-  seventy-five tools, thirty-seven read and thirty-eight write: `add_cards`, `remove_cards`,
+  seventy-six tools, thirty-eight read and thirty-eight write: `add_cards`, `remove_cards`,
   `change_card_printings`, `add_products`, `remove_products`, `import_collection`, `import_deck`, `create_deck`,
   `update_deck`, `delete_deck`, `copy_deck`, `add_deck_cards`, `remove_deck_cards`,
   `move_deck_cards`, `change_deck_card_printings`, `create_deck_section`,
@@ -368,7 +368,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   defaults `unique:cards` + EDHREC order that the filter's own `unique:` / `order:` /
   `direction:` override as on the listing, **no** newest-printing swap (it would replace the
   printing the filter matched), one row of over-fetch for `has_more` (never a `COUNT(*)`), and
-  a static `note` on an empty first page (an unknown art tag or set code matches nothing);
+  a static `note` on an empty first page (an unknown art tag, oracle tag or set code matches nothing);
   filter mode with at most one query pages through `filter_cards`' `offset` (the same builder from
   row `(page − 1) × limit`, every order ending on the row id) — a batch of several queries, or
   no filter, is a lookup and never pages — and since the default folds a card's printings,
@@ -381,7 +381,10 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `list_printings` = the `/prints` order without its 200-row cap, paged
   (`handlers::catalog::other_printings_page` over `all_prints_query`, the query
   `prints_query` caps — the REST `/prints` answer is unchanged),
-  `search_art_tags` = the `GET /art-tags?q=` lookup core (`handlers::catalog::search_art_tags`),
+  `search_art_tags` / `search_oracle_tags` = the `GET /art-tags?q=` / `GET /oracle-tags?q=`
+  lookup cores (`handlers::catalog::search_art_tags` / `search_oracle_tags`, both over the
+  kind-generic `catalog/tags.rs`), through one tool engine (`tools::tag_lookup`,
+  `TagVocabulary`) — never a second matcher,
   `search_keywords` = the glossary's own name search (`catalog::keywords::search`, the
   universal search's keyword leg — no second matcher), `list_releases` = the release
   calendar's core (`handlers::catalog::release_calendar`, which `GET /releases` wraps — the
@@ -459,7 +462,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   The newer families, each over the REST body split out as a `pub(crate)` core (the same pure
   move): `get_card` = `catalog::card_detail` plus `card_ruling_list`, `card_price_history`,
   `card_combo_list` (with `shared::combos::combo_data_available`, the probe `analyse_combos`
-  now calls too), `card_sealed_refs`, `precons::card_precon_page`, `card_art_tag_list`;
+  now calls too), `card_sealed_refs`, `precons::card_precon_page`, `card_art_tag_list`, `card_oracle_tag_list`;
   `list_sets` / `get_set` = `all_sets` / `set_detail`, `set_subtype_page`, `set_drop_page`;
   `get_product_analysis` = `product_price_history`, `boosters::product_expected_value`,
   `product_opening` (REST still mints the seed and owns the seedless `no-store`),
@@ -790,7 +793,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `export_holdings`' / `get_buy_list`'s `filter`, `get_product`'s card `query`) shares the one
   `tools::MAX_SEARCH_SYNTAX_CHARS` (1000 — under the compiler's own 4096-byte / 256-token /
   depth-64 bounds, which still apply), while plain name/substring inputs stay at 200;
-  `list_printings` 60 printings a page (the requested one first), `page` 1–1000, `total` exact; `search_art_tags` 1–20 queries of 1–100 characters, `limit` 1–25
+  `list_printings` 60 printings a page (the requested one first), `page` 1–1000, `total` exact; `search_art_tags` / `search_oracle_tags` 1–20 queries of 1–100 characters, `limit` 1–25
   (descriptions cut to 200 characters); `search_keywords` 1–20 queries of 1–100 characters,
   `limit` 1–25 (default 3); `list_releases` the core's window (≤ 366 days), at most 100 sets
   and 100 drops (the rest counted in `sets_omitted` / `secret_lair_drops_omitted`, with
@@ -2121,7 +2124,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   bet loses and it walks the whole game partition: the `art:` leaf's semi-join
   (`scryfall::search::compile::tags`) was indexed on `card_art_tags` (`m..063`, `m..066`)
   but not on `cards`, and one page fetch took **86 s** in production (fixed by `m..068`,
-  which measures it). The planner only stops making that bet when it has a way to drive
+  which measures it). Its twin, the `otag:` leaf, landed with both sides: `card_oracle_tags`
+  `(game, tag_slug, oracle_id)` (`m..089`) and `cards (game, oracle_id)` (`m..009`'s
+  `idx_cards_game_oracle_id`, already there). The planner only stops making that bet when it has a way to drive
   from the *other* side, so a new leaf that probes a second table lands with the matching
   `cards` index in the same change. Same shape one level down: `deck_cards` had no index
   leading with `section_id`, which is all `decks::facets` selects on (`m..069`).
@@ -2228,8 +2233,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   owned `Arc<DropTable>`, and `sld::derivation_version` reads the **live** snapshot (computed, not
   memoised) so a refresh propagates to the sealed-contents gate — keep both dynamic.
 - **Every field of a Scryfall bulk-catalog entry is optional, and the files are gzipped
-  JSONL.** `cards`, `rulings` and `art_tags` all start from the one `/bulk-data` document, so
-  a *required* field there is a single point of failure for the whole catalog: when upstream
+  JSONL.** `cards`, `rulings`, `art_tags` and `oracle_tags` all start from the one
+  `/bulk-data` document, so a *required* field there is a single point of failure for the whole catalog: when upstream
   swapped `download_uri`/`size` for `jsonl_download_uri`/`compressed_size` (2026-07), serde
   rejected the list and every import died as "network error contacting the card-data source"
   — silently, since existing rows just went stale. Read the location through
@@ -2239,17 +2244,31 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   is the one seam that sniffs the gzip magic byte and inflates, and every bulk consumer must
   read through it rather than wrapping the stream itself. `cargo test -- --ignored
   live_bulk_catalog` is the manual canary when an import starts failing with a decode error.
-  Those three consumers share **one fetch per tick**: `catalog::refresh_all` builds a
-  `client::BulkCatalog` and lends it to each, so a fourth dataset takes the borrow and reads
-  its entry via `BulkCatalog::entry` rather than adding a fourth identical request (they were
+  Those consumers share **one fetch per tick**: `catalog::refresh_all` builds a
+  `client::BulkCatalog` and lends it to each, so a new dataset takes the borrow and reads
+  its entry via `BulkCatalog::entry` rather than adding another identical request (they were
   three, and each was its own chance for a transport blip to cost *that* dataset a full
-  `SYNC_INTERVAL_HOURS`). A failed catalog fetch skips all three and deliberately writes **no**
+  `SYNC_INTERVAL_HOURS`; `oracle_tags` was the fourth and took the borrow). A failed catalog
+  fetch skips them all and deliberately writes **no**
   `ingest_state` error: no import was attempted, so each dataset stays legitimately `complete`
   at its current version and the next tick's gate short-circuits instead of forcing a needless
   re-download — a `mark_error` there would defeat the gate, since every version gate tests
   `status == "complete"` *first*. Nothing in this path retries, and reqwest's own retry is
   compiled out (`is_retryable_error` has bodies only under the `http2`/`http3` features, which
   `Cargo.toml` doesn't enable), so a single lost packet is a lost sync interval.
+- **Tagger tags are one engine over a `TagKind`; a new tag kind is a kind, never a forked
+  module.** `scryfall/tags/` ingests art tags (keyed on `illustration_id`) and oracle tags
+  (keyed on `oracle_id`) through the same parse → hierarchy expansion at ingest → version gate
+  (the tag file's `updated_at` folded with the card dataset's imported version; an empty card
+  catalog defers without stamping) → zero-row wipe guard → both tables swapped in one
+  transaction; each kind has its own `ingest_state (mtg, <dataset>)` row and its own two tables
+  of one shape. The dummy seed (`scryfall/dummy/tags.rs`, upsert-only, no `ingest_state` row),
+  the search leaf (`compile/tags.rs` `tag_leaf::<K>` — only the kind's fixed table/column
+  constants are interpolated, both values bind), the HTTP cores (`handlers/catalog/tags.rs`)
+  and the MCP lookup (`mcp/tools/tag_lookup.rs`) are each written once over it, so a fix to one
+  lands for both. Only the wire DTOs differ (`ArtTagEntry` / `OracleTagEntry`), because
+  `count` is artworks for one and cards for the other. The deck analysis roles panel does
+  **not** read oracle tags (`docs/tradeoffs.md` § Data ingest & datasets, "Tagger oracle tags").
 - **The card-sync tick self-heals — keep all four legs** (the 2026-08 outage: a stranded
   `CARD_SYNC` advisory lock plus a boot-anchored 24h ticker cost a week of daily price
   snapshots). (1) The schedule anchors to the last *completed* tick persisted in

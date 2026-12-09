@@ -350,10 +350,10 @@ pub struct NameSuggestParams {
 /// other printings. Deliberately **not** applied to:
 ///
 /// - **Anything that resolves a card by id**, which is what keeps this a presentation fold —
-///   [`crate::handlers::shared::load_card`] (card detail, prices, image, rulings, art tags,
-///   holdings GET/PUT, deck-card writes, alert creation), the holdings listings' joins, and
-///   the life counter's commander lookups. A star's Scryfall id is live in URLs, bookmarks,
-///   API-key clients and existing rows, and must keep resolving.
+///   [`crate::handlers::shared::load_card`] (card detail, prices, image, rulings, art and
+///   oracle tags, holdings GET/PUT, deck-card writes, alert creation), the holdings listings'
+///   joins, and the life counter's commander lookups. A star's Scryfall id is live in URLs,
+///   bookmarks, API-key clients and existing rows, and must keep resolving.
 /// - **Sealed-product contents** — a product's membership rows name the foil printing in its
 ///   own right, with its own `foil` flag, so folding there would lose real information.
 /// - **The name autocomplete** — it returns distinct *names*, which a star never adds to.

@@ -17,8 +17,9 @@ pub struct BulkDataList {
 /// `size` (a plain JSON array). Both pairs are optional here so either shape
 /// deserializes — a required `download_uri` is what silently took every Scryfall import
 /// down when the field disappeared, since one missing field fails the whole list and
-/// cards, rulings and art tags all start from this catalog. Read the file location
-/// through [`Self::file_url`] and [`Self::transfer_size`], never the fields directly.
+/// cards, rulings, art tags and oracle tags all start from this catalog. Read the file
+/// location through [`Self::file_url`] and [`Self::transfer_size`], never the fields
+/// directly.
 #[derive(Debug, Deserialize)]
 pub struct BulkData {
     #[serde(rename = "type")]

@@ -206,12 +206,12 @@ tell an assistant "add these cards to my collection" — or "start a deck from t
 swap in these cards", "import my Archidekt collection", "what does my deck still need, and
 give me a TCGplayer link", "tell me when this drops under $5" — and have it search, confirm
 with them, and write, or keep a game's life totals by voice through the life counter. Its
-seventy-five tools cover nearly everything the REST API does for the user's own library; what
+seventy-six tools cover nearly everything the REST API does for the user's own library; what
 it deliberately leaves out is listed at the end of this section.
 
 - **In-process in the API binary, not a separate service.** Every tool is a thin wrapper
   over a core the REST handlers already use (the search card leg, the all-cards listing's
-  query builder, `/prints`, the art-tag lookup, the batch counts, the atomic `adjust`, the
+  query builder, `/prints`, the art- and oracle-tag lookups, the batch counts, the atomic `adjust`, the
   life counter's `*_for` cores, and the catalog, holdings, import/export, precon,
   sealed-product, deck, sharing and price-alert handlers' bodies split out as `pub(crate)`
   cores — a pure move, so REST and the tool cannot drift; only `adjust_deck_cards`,
@@ -302,12 +302,13 @@ it deliberately leaves out is listed at the end of this section.
   a set code to pin it. A query word that is exactly a set code does pin that set, even when
   it is also part of the name (`eld` / "Shi**eld**breaker"); a set-*name* word several sets
   share keeps the card leg's pick among them.
-- **One search tool: `search_cards` with an optional `filter`, plus `search_art_tags`.** A
+- **One search tool: `search_cards` with an optional `filter`, plus the two tag lookups
+  (`search_art_tags`, `search_oracle_tags`).** A
   user also describes cards by what they look like or do ("the Avatar card with a fish in
   the art", "a blue squirrel"), not only by name. Rather than a tool per criterion (an
   art-tag tool, a set input, …), `search_cards` takes `filter`: the all-cards listing's own
-  search grammar, compiled by its compiler and run through its builder, with `art:` as just
-  one leaf beside `set:`, `t:`, `c:`, `year`, `a:`, `o:`. One compiler and no second
+  search grammar, compiled by its compiler and run through its builder, with `art:` and
+  `otag:` as just two leaves beside `set:`, `t:`, `c:`, `year`, `a:`, `o:`. One compiler and no second
   vocabulary: the grammar is documented, tested on both backends and familiar to assistants
   from Scryfall, and a filter or sort added to the listing is automatically in the tool.
   - **The no-filter mode is kept intact** — the card leg, the newest-printing swap and the
@@ -352,14 +353,22 @@ it deliberately leaves out is listed at the end of this section.
     list would be a projection vocabulary to validate, document and keep in step with every
     row shape for a saving the one boolean already captures — and an assistant could drop
     `id` with it.
-  - **An unknown art tag or set code is an empty result, not an error** (Scryfall's
-    behaviour, and the compiler's). That is the accepted cost of reusing the grammar; it is
-    mitigated by a static `note` on every empty filter result pointing at `search_art_tags`.
+  - **An unknown art tag, oracle tag or set code is an empty result, not an error**
+    (Scryfall's behaviour, and the compiler's). That is the accepted cost of reusing the
+    grammar; it is mitigated by a static `note` on every empty filter result pointing at
+    `search_art_tags` and `search_oracle_tags`.
   - **`search_art_tags` is kept** because Tagger slugs can't be guessed (`sword` or
     `swords`? `squirrel-warrior`?): it maps each depicted thing to candidate slugs with their
     artwork counts, through the tag browser's own `?q=` lookup. Slugs are singular and the
     match is a substring, so its description steers the assistant to singular base words
     and to read an empty list as "try a shorter form", not "no such art".
+  - **`search_oracle_tags` is its twin for roles** (issue #760) — "ramp in Golgari under $2
+    that I own" is the commonest deckbuilding ask, and `ramp` / `mana-rock` / `spot-removal`
+    are just as unguessable. One engine (`tools::tag_lookup`, a `TagVocabulary` per kind)
+    serves both, with the same caps and shape; only the wording differs (`count` is cards,
+    not artworks). The slug then goes to `search_cards`' `filter` **or** `list_holdings`'
+    `query` — a tag is a card property, so it is a legitimate leaf of the shared grammar
+    there too — and `get_card`'s `include` gains `oracle_tags` beside `art_tags`.
 - **`search_keywords` and `list_releases`: catalog facts, not new vocabularies.** Both are
   read-only and the same for every caller. `search_keywords` is the glossary's own name
   search (the universal search's keyword leg), so "flying" answers Flying first through the
@@ -513,7 +522,7 @@ it deliberately leaves out is listed at the end of this section.
 - **The stricter classes are charged in the tool, not by classifying `/api/mcp`.** On REST
   the per-user class is picked from the path (`UserRoute::from_path`): the analysis reads
   are Analytics (30/min) and an add-to-collection is Import (10/min), because each does far
-  more work than a page read. `/api/mcp` is one path for seventy-five tools, so classifying it
+  more work than a page read. `/api/mcp` is one path for seventy-six tools, so classifying it
   would put every search under the analysis or import quota, and peeking into the JSON-RPC
   body from the limiter would couple the middleware to the protocol. Instead the seven tools
   that do that work (`get_deck_analysis`, `get_holdings_analysis`' analytics kinds,
@@ -1220,7 +1229,7 @@ it deliberately leaves out is listed at the end of this section.
     nothing else (0.16 ms, built once) — not a heap scan.
   - **It is a presentation fold, never a delete.** The star row stays in `cards`, so its
     Scryfall id keeps resolving everywhere a card is looked up **by id** — the detail page and
-    its prices/rulings/art-tags/sealed reads, existing collection/wishlist/deck/alert rows, and
+    its prices/rulings/art-tags/oracle-tags/sealed reads, existing collection/wishlist/deck/alert rows, and
     provider imports that name the `…★` printing. Sealed-product contents, the name
     autocomplete, the scanner's fingerprint index and the sitemap are exempt for the same
     reason (each wants the star specifically, or names it in its own right).
@@ -1645,13 +1654,43 @@ it deliberately leaves out is listed at the end of this section.
     art, empty branches) are dropped entirely so the browser never offers a zero-result tag.
   - **Not stored (deliberately):** tagging `weight`s/annotations (Scryfall search ignores
     them for plain `art:`, and an ancestor-expanded row has no single meaningful weight) and
-    tag `aliases` (1.3k across 11.4k tags; revisit if users ask). Oracle tags (`otag:`) stay
-    422 — same infra would work but they key on `oracle_id` and ship in a separate bulk file.
+    tag `aliases` (1.3k across 11.4k tags; revisit if users ask).
   - **Known limitation — multi-face artworks:** `cards.illustration_id` is the catalog's
     flattened artwork id (first face carrying one), so a tagging that applies only to a
     non-first face (a transform card's back-face painting) is dropped at ingest and `art:`
     won't match that card, where Scryfall would. Fixing it needs per-face artwork identity
     on `cards` — it equally affects `unique:art` grouping — and is deferred with that work.
+- **Tagger oracle tags (issue #760):** `otag:`/`oracletag:`/`function:` — what a card *does*
+  (`ramp`, `spot-removal`, `card-draw`) — come from the sibling `oracle_tags` entry of the
+  same bulk catalog (~4.6k tags), read off the tick's one `BulkCatalog` right after the art
+  pass and mirrored through the same generic `/api/mirror/scryfall/file/{kind}` route.
+  Everything above carries over, because it is **the same code**:
+  - **One engine parameterised by tag kind, never a fork.** `scryfall/tags/` is the art-tag
+    module generalised over a `TagKind` (`kind.rs`: the dataset and its own `ingest_state
+    (mtg, <dataset>)` row, the line `type` kept, the `cards` join column, the two tables) with
+    the marker types `ArtTags` / `OracleTags`; parsing, hierarchy expansion, the version gate,
+    the deferral, the wipe guard, the one-transaction swap, the dummy seed
+    (`scryfall/dummy/tags.rs`), the search leaf (`tag_leaf::<K>`), the HTTP cores
+    (`handlers/catalog/tags.rs`) and the MCP lookup (`tools::tag_lookup`) are each written
+    once. A second copy would have been ~400 lines that drift on the first fix; the price is
+    a trait with associated entity types where a plain module used to be.
+  - **Keyed on `oracle_id`, its own tables.** `oracle_tags` + `card_oracle_tags` (`m..089`)
+    mirror the art tables' shape — unique `(game, tag_slug, oracle_id)` for the probe,
+    the covering transpose `(game, oracle_id, tag_slug)` created up front (the lesson of
+    `m..066`), an i64 id — rather than one table with a `kind` column, which would widen
+    every index and every probe for no shared read. The `cards` side of the semi-join was
+    already indexed: `m..009`'s `idx_cards_game_oracle_id (game, oracle_id)`, which the
+    "other printings" lookup rides, so no new `cards` index. And `oracle_id` is per card,
+    so the art tags' first-face limit has no oracle twin.
+  - **A separate DTO (`OracleTagEntry`).** The rows share one shape and one core, but an
+    oracle tag's `count` is distinct **cards** where an art tag's is artworks; one DTO would
+    document one of them wrongly, so each kind maps the shared `TagRow` onto its own.
+  - **The deck analysis roles panel is deliberately unchanged.** `analysis/signals/` keeps
+    its own clause grammar over the rules text: it is provider-free (it answers on an
+    instance that never synced Tagger) and declines when unsure, whereas oracle tags are
+    community data with their own coverage and opinions. Mixing the two would make a role
+    count depend on which dataset happened to tag a card; tags as a suggestions candidate
+    filter is a possible follow-up.
 - **Sealed products (TCGCSV):** sealed-product price tracking is **built** — a TCGCSV
   provider (`crate::tcgcsv`) feeds the `products` + `product_price_history` tables and the
   public `/api/games/{game}/products*` endpoints (`handlers::catalog::products`). [TCGCSV](https://tcgcsv.com)
