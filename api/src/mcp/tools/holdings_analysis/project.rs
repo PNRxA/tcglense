@@ -15,14 +15,20 @@
 use serde::{Deserialize, Serialize};
 
 use crate::error::AppError;
-use crate::handlers::shared::CollectionSummary;
 use crate::handlers::shared::holdings::CollectionSet;
+use crate::handlers::shared::product_holdings::ProductHoldingSet;
+use crate::handlers::shared::{CollectionEntry, CollectionSummary, Page};
 use crate::mcp::dto::{CardLine, Links};
 use crate::mcp::tools::ToolFailure;
+use crate::mcp::tools::product_holdings::NOTE as PRODUCT_NOTE;
 use crate::mcp::tools::products::ProductSummary;
 
-/// Sets one `sets` page carries.
+/// Sets one `sets` or `product_sets` page carries.
 pub const SETS_PER_PAGE: usize = 50;
+/// Drops or treatments one `set_drops` / `set_subtypes` page carries.
+pub const GROUPS_PER_PAGE: u64 = 10;
+/// Most held printings listed per group (`held_cards` is exact).
+pub const MAX_GROUP_CARDS: usize = 30;
 /// Most points a `value_history` answer carries (every REST `range` but a long `all` fits).
 pub const MAX_HISTORY_POINTS: usize = 60;
 
@@ -47,8 +53,8 @@ pub struct SummaryOut {
     /// Market value of those copies, USD (regular at the regular price, foil at the foil
     /// price); `null` when nothing held is priced.
     pub total_value_usd: Option<String>,
-    /// The part of `total_value_usd` in copies priced under $1 each; `null` when nothing
-    /// held is priced.
+    /// The part of `total_value_usd` in copies priced under the bulk cutoff each
+    /// (`bulk_cutoff_cents`, default 100 = $1); `null` when nothing held is priced.
     pub bulk_value_usd: Option<String>,
 }
 
@@ -91,6 +97,15 @@ pub struct HeldSet {
     pub held_copies: i64,
     /// Market value of those copies, USD; `null` when none is priced.
     pub held_value_usd: Option<String>,
+    /// The part of `held_value_usd` in copies priced under the bulk cutoff each
+    /// (`bulk_cutoff_cents`); `null` when none is priced.
+    pub held_bulk_value_usd: Option<String>,
+    /// The set's cards are grouped into Secret Lair drops: kind "set_drops" lists the held
+    /// ones by drop.
+    pub has_drops: bool,
+    /// The held cards include specially treated printings: kind "set_subtypes" lists them
+    /// by treatment.
+    pub has_subtypes: bool,
     /// An absolute link to the set's page.
     pub url: String,
 }
@@ -115,6 +130,9 @@ pub fn sets(links: &Links, game: &str, all: Vec<CollectionSet>, page: u64) -> Se
             held_cards: set.owned_cards,
             held_copies: set.owned_copies,
             held_value_usd: set.owned_value_usd,
+            held_bulk_value_usd: set.owned_bulk_value_usd,
+            has_drops: set.has_drops,
+            has_subtypes: set.has_subtypes,
         })
         .collect();
     let shown = skip.saturating_add(sets.len()) as u64;
@@ -128,6 +146,189 @@ pub fn sets(links: &Links, game: &str, all: Vec<CollectionSet>, page: u64) -> Se
 
 fn completion(held: i64, of: i32) -> Option<f64> {
     (of > 0).then(|| (held as f64 * 1000.0 / f64::from(of)).round() / 10.0)
+}
+
+// ---------- set_drops / set_subtypes ----------
+
+/// One page of a set's held cards grouped by Secret Lair drop or by treatment.
+#[derive(Debug, Serialize)]
+pub struct GroupsOut {
+    /// The set code the groups are in.
+    pub set: String,
+    /// This page's groups, in the set's own order (drops as released; "Other" last).
+    pub groups: Vec<HeldGroup>,
+    pub page: u64,
+    /// How many groups hold at least one card of the list, exact.
+    pub total_groups: u64,
+    /// Whether a later page has more.
+    pub has_more: bool,
+}
+
+/// One drop or treatment and the list's cards in it.
+#[derive(Debug, Serialize)]
+pub struct HeldGroup {
+    /// Stable slug; `null` for the drops' catch-all "Other" group.
+    pub slug: Option<String>,
+    pub title: String,
+    /// Distinct printings of the group held, exact (never the group's size in the catalog:
+    /// get_set's drops give that, for completion).
+    pub held_cards: usize,
+    /// Copies held in the group, regular + foil.
+    pub held_copies: i64,
+    /// The held printings, collector-number order, at most [`MAX_GROUP_CARDS`].
+    pub cards: Vec<GroupCard>,
+    /// Whether `cards` stops short of `held_cards`.
+    pub cards_truncated: bool,
+    /// An absolute link to the drop on the set's page (drops only; not for "Other").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+/// One held printing inside a group.
+#[derive(Debug, Serialize)]
+pub struct GroupCard {
+    /// The printing's `card_id`.
+    pub id: String,
+    pub name: String,
+    pub collector_number: String,
+    /// Regular copies held (wanted, on the wish list).
+    pub quantity: i32,
+    /// Foil copies held (wanted, on the wish list).
+    pub foil_quantity: i32,
+}
+
+/// Which grouping a [`GroupsOut`] page is: drops link to their place on the set's page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Grouping {
+    Drops,
+    Subtypes,
+}
+
+/// A group as both REST groupings answer it (`CollectionDropGroup` /
+/// `CollectionSubtypeGroup` share the shape).
+pub struct GroupIn {
+    pub slug: Option<String>,
+    pub title: String,
+    pub cards: Vec<CollectionEntry>,
+}
+
+/// One REST page of groups, projected and bounded.
+pub fn groups(
+    links: &Links,
+    game: &str,
+    set: String,
+    grouping: Grouping,
+    page: Page<GroupIn>,
+) -> GroupsOut {
+    let groups = page
+        .data
+        .into_iter()
+        .map(|group| {
+            let held_cards = group.cards.len();
+            let held_copies = group
+                .cards
+                .iter()
+                .map(|e| i64::from(e.quantity) + i64::from(e.foil_quantity))
+                .sum();
+            let url = match (grouping, &group.slug) {
+                (Grouping::Drops, Some(_)) => Some(links.drop_page(game, &set, &group.title)),
+                _ => None,
+            };
+            HeldGroup {
+                slug: group.slug,
+                title: group.title,
+                held_cards,
+                held_copies,
+                cards: group
+                    .cards
+                    .into_iter()
+                    .take(MAX_GROUP_CARDS)
+                    .map(|e| GroupCard {
+                        id: e.card.id,
+                        name: e.card.name,
+                        collector_number: e.card.collector_number,
+                        quantity: e.quantity,
+                        foil_quantity: e.foil_quantity,
+                    })
+                    .collect(),
+                cards_truncated: held_cards > MAX_GROUP_CARDS,
+                url,
+            }
+        })
+        .collect();
+    GroupsOut {
+        set,
+        groups,
+        page: page.page,
+        total_groups: page.total,
+        has_more: page.has_more,
+    }
+}
+
+// ---------- product_sets ----------
+
+/// One page of the per-set sealed-product tiles.
+#[derive(Debug, Serialize)]
+pub struct ProductSetsOut {
+    /// This page's sets, newest set first.
+    pub sets: Vec<HeldProductSet>,
+    pub page: u64,
+    /// How many sets the list holds sealed products in, exact.
+    pub total_sets: u64,
+    /// Whether a later page has more.
+    pub has_more: bool,
+    /// What the counts mean.
+    pub note: &'static str,
+}
+
+/// One set the list holds sealed products in.
+#[derive(Debug, Serialize)]
+pub struct HeldProductSet {
+    pub code: String,
+    /// `null` when the set has no catalog row.
+    pub name: Option<String>,
+    /// How many different products of the set are held.
+    pub unique_products: i64,
+    /// Sealed copies held in the set, regular + foil — never a count of cards.
+    pub total_products: i64,
+    /// Market value of those sealed copies, USD; `null` when none is priced.
+    pub total_value_usd: Option<String>,
+    /// An absolute link to the set's page.
+    pub url: String,
+}
+
+/// One page of the core's sealed set tiles (`page` is 1-based and already range-checked).
+pub fn product_sets(
+    links: &Links,
+    game: &str,
+    all: Vec<ProductHoldingSet>,
+    page: u64,
+) -> ProductSetsOut {
+    let total_sets = all.len() as u64;
+    let skip = usize::try_from(page.saturating_sub(1))
+        .unwrap_or(usize::MAX)
+        .saturating_mul(SETS_PER_PAGE);
+    let sets: Vec<HeldProductSet> = all
+        .into_iter()
+        .skip(skip)
+        .take(SETS_PER_PAGE)
+        .map(|set| HeldProductSet {
+            url: links.set_page(game, &set.code),
+            code: set.code,
+            name: set.name,
+            unique_products: set.unique_products,
+            total_products: set.total_products,
+            total_value_usd: set.total_value_usd,
+        })
+        .collect();
+    let shown = skip.saturating_add(sets.len()) as u64;
+    ProductSetsOut {
+        sets,
+        page,
+        total_sets,
+        has_more: shown < total_sets,
+        note: PRODUCT_NOTE,
+    }
 }
 
 // ---------- the card line inside a cached body ----------
@@ -531,6 +732,117 @@ mod tests {
         assert_eq!(last.sets[0].completion_pct, None);
         let past = sets(&links, "mtg", vec![set("a", 1, 1)], 5);
         assert!(past.sets.is_empty() && !past.has_more);
+    }
+
+    #[test]
+    fn a_set_tile_carries_its_bulk_part_and_groupings() {
+        let links = Links::new("https://cards.example");
+        let mut tile = set("sld", 10, 2);
+        tile.owned_value_usd = Some("12.00".into());
+        tile.owned_bulk_value_usd = Some("0.40".into());
+        tile.has_drops = true;
+        let out = sets(&links, "mtg", vec![tile], 1);
+        let held = &out.sets[0];
+        assert_eq!(held.held_bulk_value_usd.as_deref(), Some("0.40"));
+        assert!(held.has_drops && !held.has_subtypes);
+    }
+
+    fn entry(id: &str, quantity: i32, foil_quantity: i32) -> CollectionEntry {
+        let card = crate::entities::card::Model {
+            external_id: id.into(),
+            name: format!("Card {id}"),
+            collector_number: id.into(),
+            ..crate::test_support::card_model(1)
+        };
+        CollectionEntry {
+            card: crate::handlers::shared::dto::CardResponse::from(card),
+            quantity,
+            foil_quantity,
+        }
+    }
+
+    fn page_of(groups: Vec<GroupIn>, total: u64, has_more: bool) -> Page<GroupIn> {
+        Page {
+            data: groups,
+            page: 2,
+            page_size: GROUPS_PER_PAGE,
+            total,
+            has_more,
+        }
+    }
+
+    #[test]
+    fn groups_count_exactly_and_list_a_bounded_few() {
+        let links = Links::new("https://cards.example");
+        let big: Vec<CollectionEntry> = (0..40).map(|i| entry(&i.to_string(), 1, 1)).collect();
+        let page = page_of(
+            vec![
+                GroupIn {
+                    slug: Some("bob-ross".into()),
+                    title: "Bob Ross".into(),
+                    cards: big,
+                },
+                GroupIn {
+                    slug: None,
+                    title: "Other".into(),
+                    cards: vec![entry("x", 3, 0)],
+                },
+            ],
+            12,
+            true,
+        );
+        let out = groups(&links, "mtg", "sld".into(), Grouping::Drops, page);
+        assert_eq!((out.page, out.total_groups, out.has_more), (2, 12, true));
+        let drop = &out.groups[0];
+        assert_eq!((drop.held_cards, drop.held_copies), (40, 80));
+        assert_eq!(drop.cards.len(), MAX_GROUP_CARDS);
+        assert!(drop.cards_truncated);
+        assert_eq!(
+            drop.url.as_deref(),
+            Some("https://cards.example/cards/mtg/sets/sld?drop=Bob%20Ross")
+        );
+        let other = &out.groups[1];
+        assert_eq!((other.held_cards, other.held_copies), (1, 3));
+        assert!(!other.cards_truncated && other.url.is_none());
+
+        // A treatment has no link of its own.
+        let page = page_of(
+            vec![GroupIn {
+                slug: Some("borderless".into()),
+                title: "Borderless".into(),
+                cards: vec![entry("1", 0, 2)],
+            }],
+            1,
+            false,
+        );
+        let out = groups(&links, "mtg", "dsk".into(), Grouping::Subtypes, page);
+        assert!(out.groups[0].url.is_none());
+        let json = serde_json::to_value(&out.groups[0]).expect("json");
+        assert!(json.get("url").is_none());
+    }
+
+    #[test]
+    fn product_sets_page_with_exact_counts_and_the_sealed_note() {
+        let links = Links::new("https://cards.example");
+        let all: Vec<ProductHoldingSet> = (0..60)
+            .map(|i| ProductHoldingSet {
+                code: format!("p{i}"),
+                name: None,
+                unique_products: 1,
+                total_products: 3,
+                total_value_usd: None,
+            })
+            .collect();
+        let first = product_sets(&links, "mtg", all, 2);
+        assert_eq!(first.sets.len(), 10);
+        assert_eq!(first.sets[0].code, "p50");
+        assert_eq!(first.sets[0].total_products, 3);
+        assert_eq!((first.total_sets, first.has_more), (60, false));
+        assert_eq!(
+            first.sets[0].url,
+            "https://cards.example/cards/mtg/sets/p50"
+        );
+        assert!(first.note.contains("never the cards inside"));
     }
 
     #[test]

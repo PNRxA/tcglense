@@ -375,7 +375,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   window's defaults, 366-day cap and messages are decided there, never in the tool; the tool
   only projects the response to a compact shape),
   `get_holdings` = the twins'
-  batch-count cores (`owned_counts_map` / `wanted_counts_map`), `add_cards`/`remove_cards` =
+  batch-count cores (`owned_counts_map` / `wanted_counts_map`; with a `handle`, the same cores
+  for the owner `public_list_owner` resolves — one list per call, the public `…/owned`
+  overlays' work), `add_cards`/`remove_cards` =
   `handlers::shared::adjust_card_holding` — signed **deltas**, saturating at zero, never an
   absolute set (no tool may "set" a count). The catalog reads: `search_precons` /
   `get_precon` = the precon browse's `precon_page` (still the one `filtered_query`) and
@@ -446,13 +448,20 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `product_opening` (REST still mints the seed and owns the seedless `no-store`),
   `product_container_list`; `list_holdings` = `collection::owned_list_page` /
   `wishlist::wanted_list_page`; `get_holdings_analysis` = `collection::summary` /
-  `wishlist::summary` over `resolve_set_scope`, `owned_sets` / `wanted_sets`, and the
+  `wishlist::summary` over `resolve_set_scope`, `owned_sets` / `wanted_sets`,
+  `owned_drop_page` / `wanted_drop_page` and `owned_subtype_page` / `wanted_subtype_page`
+  (`set_drops` / `set_subtypes`), `owned_product_sets` / `wanted_product_sets`
+  (`product_sets` — sealed copies, never cards), with the bulk cutoff (`bulk_max_cents`)
+  resolved through REST's own `resolve_bulk_threshold_cents`, and the
   cached-body cores `breakdown_body` (both twins), `value_history_body`, `value_change_body`,
   `movers_body` (the `analytics_cache` bytes, never a recompute — decoded through private
   mirrors in `holdings_analysis/project.rs`, so a change to those DTOs' kept fields keeps them
   in step, like the suggestions mirror below); `import_collection` = `collection::file_import_for`
   (pasted content, inline) or `start_import_for` (a link, a background job), `get_import_job` =
-  `import_job_for`; `export_holdings` = `collection_cards_export_statement` /
+  `import_job_for`; `export_holdings` (text / names) and `get_buy_list` (wish list) forward
+  `list_holdings`' own order and held-copy inputs (`holdings_list::HeldListOptions` — one
+  vocabulary onto the REST `ListParams`, checked by the listing's own `sort_spec` /
+  `copy_filter` before the rate charge); `export_holdings` = `collection_cards_export_statement` /
   `wishlist_cards_export_statement` paged by `card_export::holdings_export_page`, or
   `collection_csv_rows` + `build_collection_csv`; `import_deck` = `decks::import_deck_for`;
   `export_deck` = `deck_export_rows` + `render_deck_export` (after `load_deck`);
@@ -626,7 +635,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   precon and public-deck REST mirrors are anonymous per-IP reads, but over MCP the same fold
   would otherwise run uncached at the General rate), `get_holdings_analysis` (`HOLDINGS_ANALYSIS`
   — only `breakdown`, `value_history`, `value_change`, `movers`, the kinds whose routes are
-  Analytics; `summary` / `sets` are General as on REST), `get_buy_list` (`BUY_LIST` — both REST
+  Analytics; `summary`, `sets`, `set_drops`, `set_subtypes` and `product_sets` are General as
+  on REST), `get_buy_list` (`BUY_LIST` — both REST
   buy lists are Analytics) and `export_holdings` (`HOLDINGS_EXPORT` — every page, as every REST
   export request is charged). `StricterClass::Import`: `add_deck_to_collection`
   (`COLLECTION_ADD`, every source), `import_collection` (`COLLECTION_IMPORT`, both sources — REST
@@ -682,7 +692,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   opening (`OPEN_NOTE`) and the EV as an average (`EV_NOTE`); `/ev`'s `{ data: null }` is
   `available: false` with a reason, never an error.
 - **A `handle` reads only what its owner made public, through one seam.** Every tool taking
-  a `handle` (`list_holdings`, `get_holdings_analysis`, `list_product_holdings`, `list_decks`,
+  a `handle` (`get_holdings`, `list_holdings`, `get_holdings_analysis`, `list_product_holdings`, `list_decks`,
   `get_deck`, `get_deck_analysis`, `copy_deck`, `add_deck_to_collection`,
   `get_public_profile`) validates it with **one** helper and **one** length cap derived from
   the app's username limit (`mcp/tools/public_handle.rs`: `public_handle`, `MAX_HANDLE_CHARS`
@@ -783,8 +793,10 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (default 25), `page` 1–1000; `get_set` 10 drops a page, 30 cards per drop;
   `get_product_analysis` `copies` 1–36 (the core's 36 packs / 1200 cards), 10 top cards, 50
   containers; `list_holdings` `limit` 1–50 (default 25), `page` 1–10000;
-  `get_holdings_analysis` `sets` 50 a page (`page` 1–1000), 60 history points (newest kept), 10
-  top holdings, 5 movers a list; exports `limit` 1–500 rows (default 200), `page` 1–10000;
+  `get_holdings_analysis` `sets` / `product_sets` 50 a page, `set_drops` / `set_subtypes` 10
+  groups a page with 30 printings a group (`held_cards` exact; `page` 1–1000), `bulk_max_cents`
+  0–1000000 (REST's `MAX_BULK_THRESHOLD_CENTS`, refused rather than clamped), 60 history points
+  (newest kept), 10 top holdings, 5 movers a list; exports `limit` 1–500 rows (default 200), `page` 1–10000;
   `import_collection` / `import_deck` `url` ≤ 500, `provider` ≤ 50, the 20-entry
   `unmatched_sample`; `compare_decks` 200 deck-wide lines + 200 section entries;
   `get_needed_cards` `limit` 1–100 (default 50), 10 deck names per card; `get_buy_list`
