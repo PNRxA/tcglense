@@ -1243,6 +1243,43 @@ async fn unique_cards_dedupes_on_pg() {
     db.teardown().await;
 }
 
+/// The shared card-page seam (narrow sort-free count, ids then rows) returns exactly what
+/// SeaORM's paginator did — rows, order, total, past-the-end page — over Postgres' `unique:`
+/// fold (the min-id `IN` subquery) for every sort and direction; and `m..089`'s covering
+/// listing index exists with its `INCLUDE` payload and partial predicate.
+#[tokio::test]
+#[ignore = "requires a live Postgres; set TCGLENSE_TEST_POSTGRES_URL, run with --ignored"]
+async fn card_page_seam_matches_paginator_on_pg() {
+    use crate::handlers::catalog::card_page_tests::{assert_matches_paginator, seed};
+
+    let Some(base) = test_pg_url() else {
+        return;
+    };
+    let db = PgTestDb::create(&base).await;
+    seed(db.conn()).await;
+    assert_matches_paginator(db.conn(), crate::db::Dialect::Postgres).await;
+
+    let row = db
+        .conn()
+        .query_one(sea_orm::Statement::from_string(
+            sea_orm::DatabaseBackend::Postgres,
+            "SELECT indexdef FROM pg_indexes WHERE indexname = 'idx_cards_listing'",
+        ))
+        .await
+        .unwrap()
+        .expect("idx_cards_listing exists");
+    let def: String = row.try_get("", "indexdef").unwrap();
+    assert!(
+        def.contains("(game, name, set_code, collector_number_int, id) INCLUDE ("),
+        "{def}"
+    );
+    assert!(def.ends_with("WHERE (folded_onto_id IS NULL)"), "{def}");
+    assert!(!def.contains("price"), "never a price column: {def}");
+    assert!(!def.contains("updated_at"), "never updated_at: {def}");
+
+    db.teardown().await;
+}
+
 /// Run the MCP `search_cards` filter mode's core the way the tool does: the filter compiled
 /// once by the listing's compiler, then the listing's builder with the tool's defaults.
 async fn filter_mode(

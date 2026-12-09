@@ -51,6 +51,8 @@ mod sets;
 mod status;
 
 #[cfg(test)]
+pub(crate) mod card_page_tests;
+#[cfg(test)]
 mod tests;
 
 pub(crate) use art_tags::{ArtTagEntry, search_art_tags};

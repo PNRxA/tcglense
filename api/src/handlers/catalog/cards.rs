@@ -14,7 +14,8 @@ use crate::error::AppError;
 use crate::extract::{Path, Query};
 use crate::handlers::shared::{
     CardDetailResponse, CardResponse, DataBody, Page, SearchGroup, SortField, apply_card_sort,
-    build_page, every_word_matches_with, load_card, require_game, trim_query,
+    build_page, every_word_matches_with, fetch_card_page, fetch_card_rows, load_card, require_game,
+    trim_query,
 };
 use crate::scryfall::search::UniqueMode;
 use crate::state::AppState;
@@ -64,10 +65,7 @@ pub async fn list_cards(
     let (page, page_size) = params.page_and_size();
 
     let query = all_cards_query(&game, game_meta, &params, state.dialect())?;
-    let paginator = query.paginate(&state.db, page_size);
-
-    let total = paginator.num_items().await?;
-    let rows = paginator.fetch_page(page - 1).await?;
+    let (rows, total) = fetch_card_page(&state.db, query, page, page_size).await?;
     let data: Vec<CardResponse> = rows.into_iter().map(CardResponse::from).collect();
     Ok(Json(build_page(data, page, page_size, total)))
 }
@@ -115,10 +113,8 @@ pub async fn preview_cards(
         .unwrap_or(DEFAULT_PREVIEW_ROWS)
         .clamp(1, MAX_PREVIEW_ROWS);
 
-    let rows = all_cards_query(&game, game_meta, &params, state.dialect())?
-        .limit(limit + 1)
-        .all(&state.db)
-        .await?;
+    let query = all_cards_query(&game, game_meta, &params, state.dialect())?;
+    let rows = fetch_card_rows(&state.db, query, 0, limit + 1).await?;
     let data: Vec<CardResponse> = rows.into_iter().map(CardResponse::from).collect();
     Ok(Json(SearchGroup::from_overfetch(data, limit as usize)))
 }
@@ -231,18 +227,15 @@ pub(crate) async fn filter_cards(
     let narrow = name
         .map(|name| every_word_matches_with(name, |pattern| indexed_name_like(dialect, pattern)))
         .transpose()?;
-    let rows = card_search_query(
+    let query = card_search_query(
         game,
         &ListParams::default(),
         Some(filter.clone()),
         narrow,
         TOOL_SHAPE,
         dialect,
-    )?
-    .offset(offset)
-    .limit(limit as u64 + 1)
-    .all(&state.db)
-    .await?;
+    )?;
+    let rows = fetch_card_rows(&state.db, query, offset, limit as u64 + 1).await?;
     let data: Vec<CardResponse> = rows.into_iter().map(CardResponse::from).collect();
     Ok(SearchGroup::from_overfetch(data, limit))
 }

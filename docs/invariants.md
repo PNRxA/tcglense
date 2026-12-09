@@ -2073,6 +2073,27 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   And a `Page`'s `total` is a second full pass over the filter: a surface that shows a handful
   of rows and never the count reads `/cards/preview` (`SearchGroup`, over-fetched `has_more`,
   no `COUNT(*)`) — the keyword glossary paid a 5 s scan per page for a number in a button label.
+- **Card listings page through one seam: the count never carries the ORDER BY, rows are fetched
+  by id.** `list_cards`, `list_set_cards`, `/cards/preview` and the MCP `filter_cards` hand their
+  fully built `Select<card::Entity>` to `handlers/shared/card_page.rs` — never
+  `.paginate(..)`/`.all()` on it. The count is the query cut to `cards.id` with its ORDER BY
+  cleared, still a `COUNT(*) FROM (…)` (SQLite's `unique:` fold is an outer `GROUP BY`; only the
+  wrapper counts groups); the page is the id-only query with the full ORDER BY + LIMIT/OFFSET,
+  then `WHERE id IN (…)` re-ordered in Rust (which also makes SQLite's arbitrary fold
+  representative the row returned); count and ids run under `try_join!` (one statement each,
+  no connection held across). SeaORM's `num_items()` wraps the whole sorted, ~70-column
+  select, which Postgres cannot pull up — the unfiltered count walked the name index with a heap
+  visit per row (111k buffers against a 23.7k-page heap). The `.txt` export still streams the
+  very `Select` (the builders are unchanged). `m..089`'s `idx_cards_listing` — key
+  `(game, name, set_code, collector_number_int, id)`, partial on `folded_onto_id IS NULL` —
+  makes both statements index-only on Postgres through its `INCLUDE` list, which holds **the
+  static columns the common filters, sorts and the `unique:cards` fold read, never a price and
+  never `updated_at`** (daily rewrites stay HOT-eligible; a price leaf reads the heap once per
+  pass) — and is full (Postgres' 32-column cap, key included; a test pins it), so a column
+  joins it only by trading one out (drop-and-recreate migration);
+  index-only rides `maintain_cards`' post-tick `VACUUM` (the ingest section's rule). SQLite has
+  no `INCLUDE`: its copy is key-only plus a trailing `folded_onto_id` (its covering check needs
+  the predicate's column), pinned by a planner canary.
 
 ## Images, Secret Lair drops and catalog ingest
 
