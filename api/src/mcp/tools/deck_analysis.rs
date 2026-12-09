@@ -21,6 +21,7 @@
 
 mod cards;
 mod project;
+mod sections;
 mod source;
 mod suggestions;
 
@@ -34,6 +35,8 @@ use serde::{Deserialize, Serialize};
 use crate::handlers::decks::MAX_CARDS_SEEN;
 use crate::mcp::tools::decks::LegalitySummary;
 
+use super::deck_cards::MAX_CARD_ID_CHARS;
+use super::decks::MAX_SECTION_CHARS;
 use super::precons::MAX_SLUG_CHARS;
 use super::public_handle::MAX_HANDLE_CHARS;
 use super::{
@@ -47,6 +50,15 @@ pub const NAME: &str = "get_deck_analysis";
 pub const MAX_CARD_NAME_CHARS: usize = 200;
 /// Most mulligans a goldfish call takes: a London mulligan to a one-card hand.
 pub const MAX_MULLIGANS: i64 = 6;
+/// Largest goldfish opening hand — the REST read's own bound.
+pub const MAX_OPENING: i64 = 40;
+/// Most goldfish draws past the opening hand. REST allows 500; an answer lists every card
+/// in the hand, so the tool stops at 100 — past a whole Commander library.
+pub const MAX_DRAWS: i64 = 100;
+/// Most section names a `sections` list takes — the most sections a deck can have.
+pub const MAX_LIBRARY_SECTIONS: usize = crate::handlers::decks::MAX_SECTIONS_PER_DECK as usize;
+/// Last pricing page a call may ask for.
+pub const MAX_PRICING_PAGE: u32 = 10_000;
 
 /// Which analysis `get_deck_analysis` runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -138,6 +150,38 @@ pub struct GetDeckAnalysisInput {
     #[serde(default)]
     #[schemars(with = "i64")]
     pub mulligans: Option<i64>,
+    /// kind "goldfish" only: after a mulligan, the `card_id`s (from the returned `hand`) to
+    /// put on the bottom — at most one per mulligan, each a card in the opening hand as
+    /// dealt. Repeat the call with the same `seed` and `mulligans` to bottom from that hand.
+    #[schemars(length(max = MAX_MULLIGANS))]
+    #[serde(default)]
+    #[schemars(with = "Vec<String>")]
+    pub bottom: Option<Vec<String>>,
+    /// kind "goldfish" only: cards drawn past the opening hand (0–100, default 0; clamped to
+    /// the library). Same `seed` + more `draws` = the same game one draw step later.
+    #[schemars(range(min = 0, max = MAX_DRAWS))]
+    #[serde(default)]
+    #[schemars(with = "i64")]
+    pub draws: Option<i64>,
+    /// kind "goldfish" only: the opening hand size (0–40, default 7).
+    #[schemars(range(min = 0, max = MAX_OPENING))]
+    #[serde(default)]
+    #[schemars(with = "i64")]
+    pub opening: Option<i64>,
+    /// kinds "stats" and "goldfish": the names of the sections to shuffle as the library
+    /// (default — omitted or empty — everything but maybeboards, the command zone and the
+    /// sideboard). A precon's sections are "Command zone", "Deck" and "Sideboard". An
+    /// unknown name is refused.
+    #[schemars(length(max = MAX_LIBRARY_SECTIONS))]
+    #[serde(default)]
+    #[schemars(with = "Vec<String>")]
+    pub sections: Option<Vec<String>>,
+    /// kind "pricing" only: which page of rows (1-based, default 1; 50 rows a page, most
+    /// expensive first). The totals are the whole deck's on every page.
+    #[schemars(range(min = 1, max = MAX_PRICING_PAGE))]
+    #[serde(default)]
+    #[schemars(with = "u32")]
+    pub page: Option<u32>,
     /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
     #[serde(default)]
     #[schemars(with = "String")]
@@ -190,7 +234,11 @@ pub fn tool() -> Tool {
              finishes and every result folds by card, as in the deck a copy of it makes. \
              \"stats\": composition \
              (mana curve, colours, card types, lands, average mana value) and the chance of \
-             drawing a card (`card`, an exact name; `cards_seen`). \"legality\": the verdict \
+             drawing a card (`card`, an exact name; `cards_seen`) from the library — by \
+             default everything but maybeboards, the command zone and the sideboard; \
+             `sections` (section names, as get_deck lists them; a precon's are \"Command \
+             zone\", \"Deck\" and \"Sideboard\") picks other sections, and `library_sections` \
+             names the ones used. \"legality\": the verdict \
              against the deck's format — `legal`, the offending cards by name with their \
              status and copies, deck-wide breaches (size, command zone, colour identity) and \
              `unknown_count` (cards with no legality data, not counted as issues); null when \
@@ -206,11 +254,19 @@ pub fn tool() -> Tool {
              assemble and those one card short; `available: false` means no combo data — \
              unknown, not \"no combos\". \"pricing\": `total_usd` is the deck's value \
              (maybeboard excluded); rows most expensive first, each with the cheapest printing \
-             at the row's finish split. \"suggestions\" (the user's own decks only): cards in \
+             at the row's finish split; 50 rows a page — `page` walks them (`line_count` \
+             exact, `has_more`) while the totals and `swappable_count` stay the whole deck's, \
+             so every row's cheapest printing is reachable (to swap them, \
+             change_deck_card_printings). \"suggestions\" (the user's own decks only): cards in \
              the user's collection the deck could play, ranked by EDHREC's global popularity \
              (not synergy). \"goldfish\": a simulated opening hand, random unless `seed` is \
-             given (`mulligans` 0–6 optional; a library too large to shuffle is refused); pass \
-             the returned `seed` to deal the same hand again. `null` means \
+             given; pass the returned `seed` to deal the same hand again. A hand is a pure \
+             function of its inputs, so with the same `seed`: `mulligans` (0–6) takes London \
+             mulligans, then `bottom` puts up to one card per mulligan (`card_id`s from that \
+             hand) on the bottom; `draws` (0–100) steps through the draw step; `opening` \
+             (0–40, default 7) sets the hand size; `sections` picks the library as for \
+             \"stats\". A library too large to shuffle, or a `bottom` card not in the hand, is \
+             refused. `null` means \
              unknown or not applicable, never zero or none — except a combo's `mana_needed`, \
              `prerequisites` and `bracket_tag`, where `null` means none; lists are capped \
              (`truncated`, exact counts beside them). {}",
@@ -230,22 +286,97 @@ struct KindInputs {
     cards_seen: Option<i64>,
     seed: Option<u32>,
     mulligans: Option<u32>,
+    /// Card ids to bottom, trimmed (empty = none).
+    bottom: Vec<String>,
+    draws: Option<u32>,
+    opening: Option<u32>,
+    /// Library section names, trimmed (empty = the default library).
+    sections: Vec<String>,
+    /// The pricing page, 1-based.
+    page: u32,
+}
+
+/// A whole-number input in `0..=max`, as the core's unsigned parameter.
+fn zero_to(field: &str, value: Option<i64>, max: i64) -> Result<Option<u32>, ToolFailure> {
+    value
+        .map(|v| {
+            u32::try_from(v)
+                .ok()
+                .filter(|v| i64::from(*v) <= max)
+                .ok_or_else(|| ToolFailure::new(format!("{field} must be between 0 and {max}")))
+        })
+        .transpose()
+}
+
+/// A list of names or ids, each trimmed; blanks are dropped (as an unfilled optional is),
+/// and the list and each entry are bounded.
+fn trimmed_list(
+    field: &str,
+    list: Option<&[String]>,
+    max_items: usize,
+    max_chars: usize,
+) -> Result<Vec<String>, ToolFailure> {
+    let list: Vec<String> = list
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|item| trimmed(Some(item)))
+        .map(str::to_string)
+        .collect();
+    if list.len() > max_items {
+        return Err(ToolFailure::new(format!(
+            "{field} takes at most {max_items} entries"
+        )));
+    }
+    for item in &list {
+        check_len(field, item, max_chars)?;
+    }
+    Ok(list)
 }
 
 fn kind_inputs(input: &GetDeckAnalysisInput) -> Result<KindInputs, ToolFailure> {
+    let kind = input.kind;
     let card = trimmed(input.card.as_deref());
+    let bottom = trimmed_list(
+        "bottom",
+        input.bottom.as_deref(),
+        MAX_MULLIGANS as usize,
+        MAX_CARD_ID_CHARS,
+    )?;
+    let sections = trimmed_list(
+        "sections",
+        input.sections.as_deref(),
+        MAX_LIBRARY_SECTIONS,
+        MAX_SECTION_CHARS,
+    )?;
     let stats_only = card.is_some() || input.cards_seen.is_some();
-    let goldfish_only = input.seed.is_some() || input.mulligans.is_some();
-    if stats_only && input.kind != AnalysisKind::Stats {
+    let goldfish_only = input.seed.is_some()
+        || input.mulligans.is_some()
+        || !bottom.is_empty()
+        || input.draws.is_some()
+        || input.opening.is_some();
+    if stats_only && kind != AnalysisKind::Stats {
         return Err(ToolFailure::new(format!(
             "`card` and `cards_seen` apply only to kind \"stats\", not \"{}\"",
-            input.kind.as_str()
+            kind.as_str()
         )));
     }
-    if goldfish_only && input.kind != AnalysisKind::Goldfish {
+    if goldfish_only && kind != AnalysisKind::Goldfish {
         return Err(ToolFailure::new(format!(
-            "`seed` and `mulligans` apply only to kind \"goldfish\", not \"{}\"",
-            input.kind.as_str()
+            "`seed`, `mulligans`, `bottom`, `draws` and `opening` apply only to kind \
+             \"goldfish\", not \"{}\"",
+            kind.as_str()
+        )));
+    }
+    if !sections.is_empty() && !matches!(kind, AnalysisKind::Stats | AnalysisKind::Goldfish) {
+        return Err(ToolFailure::new(format!(
+            "`sections` applies only to kinds \"stats\" and \"goldfish\", not \"{}\"",
+            kind.as_str()
+        )));
+    }
+    if input.page.is_some() && kind != AnalysisKind::Pricing {
+        return Err(ToolFailure::new(format!(
+            "`page` applies only to kind \"pricing\", not \"{}\"",
+            kind.as_str()
         )));
     }
     if let Some(card) = card {
@@ -254,6 +385,7 @@ fn kind_inputs(input: &GetDeckAnalysisInput) -> Result<KindInputs, ToolFailure> 
     if let Some(seen) = input.cards_seen {
         check_range("cards_seen", seen, MAX_CARDS_SEEN)?;
     }
+    let page = check_range("page", input.page.unwrap_or(1), MAX_PRICING_PAGE)?;
     let seed = input
         .seed
         .map(|seed| {
@@ -261,22 +393,35 @@ fn kind_inputs(input: &GetDeckAnalysisInput) -> Result<KindInputs, ToolFailure> 
                 .map_err(|_| ToolFailure::new("seed must be between 0 and 4294967295"))
         })
         .transpose()?;
-    let mulligans = input
-        .mulligans
-        .map(|m| {
-            u32::try_from(m)
-                .ok()
-                .filter(|m| i64::from(*m) <= MAX_MULLIGANS)
-                .ok_or_else(|| {
-                    ToolFailure::new(format!("mulligans must be between 0 and {MAX_MULLIGANS}"))
-                })
-        })
-        .transpose()?;
+    let mulligans = zero_to("mulligans", input.mulligans, MAX_MULLIGANS)?;
+    let draws = zero_to("draws", input.draws, MAX_DRAWS)?;
+    let opening = zero_to("opening", input.opening, MAX_OPENING)?;
+    // One card to the bottom per mulligan (London) — the core's rule, restated here so the
+    // mistake is refused before the rate charge.
+    let allowed = mulligans.unwrap_or(0) as usize;
+    if bottom.len() > allowed {
+        return Err(ToolFailure::new(format!(
+            "bottom names {} card(s), but one card goes to the bottom per mulligan and \
+             mulligans is {allowed}",
+            bottom.len()
+        )));
+    }
+    // The core takes the ids comma-separated: a comma inside one would split it.
+    if bottom.iter().any(|id| id.contains(',')) {
+        return Err(ToolFailure::new(
+            "bottom takes card_ids from the hand, and a card_id never contains a comma",
+        ));
+    }
     Ok(KindInputs {
         card: card.map(str::to_string),
         cards_seen: input.cards_seen,
         seed,
         mulligans,
+        bottom,
+        draws,
+        opening,
+        sections,
+        page,
     })
 }
 
@@ -334,7 +479,126 @@ mod tests {
             cards_seen: None,
             seed: None,
             mulligans: None,
+            bottom: None,
+            draws: None,
+            opening: None,
+            sections: None,
+            page: None,
             game: None,
+        }
+    }
+
+    fn strings(list: &[&str]) -> Option<Vec<String>> {
+        Some(list.iter().map(|s| (*s).to_string()).collect())
+    }
+
+    #[test]
+    fn the_goldfish_inputs_belong_to_goldfish() {
+        let mut goldfish = input(AnalysisKind::Goldfish);
+        goldfish.seed = Some(9);
+        goldfish.mulligans = Some(2);
+        goldfish.bottom = strings(&[" a ", "", "b"]);
+        goldfish.draws = Some(3);
+        goldfish.opening = Some(8);
+        goldfish.sections = strings(&["Mainboard", "  "]);
+        let inputs = kind_inputs(&goldfish).expect("valid");
+        assert_eq!(inputs.bottom, ["a", "b"]);
+        assert_eq!((inputs.draws, inputs.opening), (Some(3), Some(8)));
+        assert_eq!(inputs.sections, ["Mainboard"]);
+
+        for set in [
+            |i: &mut GetDeckAnalysisInput| i.bottom = Some(vec!["x".into()]),
+            |i: &mut GetDeckAnalysisInput| i.draws = Some(1),
+            |i: &mut GetDeckAnalysisInput| i.opening = Some(7),
+        ] {
+            let mut stats = input(AnalysisKind::Stats);
+            set(&mut stats);
+            let message = kind_inputs(&stats).unwrap_err().0;
+            assert!(message.contains("only to kind \"goldfish\""), "{message}");
+        }
+        // Blank-only lists count as absent, as for every optional.
+        let mut blank = input(AnalysisKind::Roles);
+        blank.bottom = strings(&[" "]);
+        blank.sections = Some(Vec::new());
+        assert!(kind_inputs(&blank).is_ok());
+    }
+
+    #[test]
+    fn sections_are_for_stats_and_goldfish() {
+        let mut stats = input(AnalysisKind::Stats);
+        stats.sections = strings(&[" Deck "]);
+        assert_eq!(kind_inputs(&stats).unwrap().sections, ["Deck"]);
+        let mut mana = input(AnalysisKind::Mana);
+        mana.sections = strings(&["Deck"]);
+        let message = kind_inputs(&mana).unwrap_err().0;
+        assert!(message.contains("\"stats\" and \"goldfish\""), "{message}");
+        let mut many = input(AnalysisKind::Stats);
+        many.sections = Some(vec!["s".to_string(); MAX_LIBRARY_SECTIONS + 1]);
+        assert!(kind_inputs(&many).unwrap_err().0.contains("at most"));
+        let mut long = input(AnalysisKind::Stats);
+        long.sections = Some(vec!["x".repeat(MAX_SECTION_CHARS + 1)]);
+        assert!(kind_inputs(&long).unwrap_err().0.contains("sections"));
+    }
+
+    #[test]
+    fn page_is_for_pricing() {
+        let mut pricing = input(AnalysisKind::Pricing);
+        assert_eq!(kind_inputs(&pricing).unwrap().page, 1);
+        pricing.page = Some(3);
+        assert_eq!(kind_inputs(&pricing).unwrap().page, 3);
+        for bad in [0, MAX_PRICING_PAGE + 1] {
+            pricing.page = Some(bad);
+            assert!(
+                kind_inputs(&pricing).unwrap_err().0.contains("page"),
+                "{bad}"
+            );
+        }
+        let mut tokens = input(AnalysisKind::Tokens);
+        tokens.page = Some(2);
+        let message = kind_inputs(&tokens).unwrap_err().0;
+        assert!(message.contains("only to kind \"pricing\""), "{message}");
+    }
+
+    #[test]
+    fn bottom_is_one_card_per_mulligan() {
+        let mut goldfish = input(AnalysisKind::Goldfish);
+        goldfish.bottom = strings(&["a"]);
+        let message = kind_inputs(&goldfish).unwrap_err().0;
+        assert!(message.contains("mulligans is 0"), "{message}");
+        goldfish.mulligans = Some(1);
+        assert!(kind_inputs(&goldfish).is_ok());
+        goldfish.bottom = strings(&["a", "b"]);
+        assert!(kind_inputs(&goldfish).is_err());
+        goldfish.mulligans = Some(6);
+        goldfish.bottom = Some(vec!["a".to_string(); 7]);
+        assert!(kind_inputs(&goldfish).unwrap_err().0.contains("at most 6"));
+        goldfish.bottom = strings(&["a,b"]);
+        assert!(kind_inputs(&goldfish).unwrap_err().0.contains("comma"));
+        goldfish.bottom = Some(vec!["x".repeat(MAX_CARD_ID_CHARS + 1)]);
+        assert!(kind_inputs(&goldfish).unwrap_err().0.contains("bottom"));
+    }
+
+    #[test]
+    fn draws_and_opening_are_range_checked() {
+        for (value, ok) in [
+            (0, true),
+            (MAX_DRAWS, true),
+            (MAX_DRAWS + 1, false),
+            (-1, false),
+        ] {
+            let mut goldfish = input(AnalysisKind::Goldfish);
+            goldfish.draws = Some(value);
+            assert_eq!(kind_inputs(&goldfish).is_ok(), ok, "draws {value}");
+        }
+        for (value, ok) in [
+            (0, true),
+            (MAX_OPENING, true),
+            (MAX_OPENING + 1, false),
+            (-1, false),
+        ] {
+            let mut goldfish = input(AnalysisKind::Goldfish);
+            goldfish.opening = Some(value);
+            assert_eq!(kind_inputs(&goldfish).is_ok(), ok, "opening {value}");
         }
     }
 
@@ -394,6 +658,13 @@ mod tests {
             "user's collection",
             "random unless `seed`",
             "30 calls a minute",
+            // The inputs beyond the first ones, and how they combine.
+            "`bottom` puts up to one card per mulligan",
+            "`draws` (0–100)",
+            "`opening` (0–40, default 7)",
+            "`sections` picks the library as for",
+            "`page` walks them",
+            "`swappable_count` stay the whole deck's",
             "deck's value",
             // The three sources, the kinds each lacks, and the new kind's null.
             "`deck_id` with `handle`",

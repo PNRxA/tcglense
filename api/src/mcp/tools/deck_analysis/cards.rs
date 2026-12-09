@@ -22,6 +22,7 @@ use super::project::{
     MAX_COMBO_TEXT_CHARS, MAX_LISTED_COMBOS, MAX_LISTED_PRICE_LINES, MAX_LISTED_TOKEN_SOURCES,
     MAX_LISTED_TOKENS, capped, short_of,
 };
+use super::sections::AnalysisSections;
 
 // ---------- tokens ----------
 
@@ -173,13 +174,16 @@ pub struct PricingOut {
     pub saving_usd: Option<String>,
     /// Rows with no price in either finish; while non-zero `total_usd` is a floor.
     pub unpriced_count: i64,
-    /// Rows a cheaper printing would save money on.
+    /// Rows a cheaper printing would save money on — across the whole deck, not this page.
     pub swappable_count: i64,
-    /// Most expensive first (unpriced last), capped.
+    /// This page's rows: most expensive first (unpriced last), 50 a page.
     pub lines: Vec<PriceLineOut>,
-    /// Rows in the deck proper (exact).
+    /// Rows in the deck proper (exact) — every page's together.
     pub line_count: usize,
-    pub truncated: bool,
+    /// This page (1-based).
+    pub page: u32,
+    /// Whether a later page has more rows.
+    pub has_more: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -234,9 +238,18 @@ fn price_line(line: DeckPricingLine, sections: &HashMap<i32, String>) -> PriceLi
     }
 }
 
-pub fn pricing(pricing: DeckPricing, sections: &HashMap<i32, String>) -> PricingOut {
+/// The whole deck's totals, and `page`'s rows of the core's stable order (price, then name,
+/// then the row's identity) — the paging is a window over one answer, never a re-fold.
+pub fn pricing(pricing: DeckPricing, sections: &HashMap<i32, String>, page: u32) -> PricingOut {
     let line_count = pricing.lines.len();
-    let (lines, truncated) = capped(pricing.lines, MAX_LISTED_PRICE_LINES);
+    let skip = (page.max(1) as usize - 1).saturating_mul(MAX_LISTED_PRICE_LINES);
+    let lines: Vec<DeckPricingLine> = pricing
+        .lines
+        .into_iter()
+        .skip(skip)
+        .take(MAX_LISTED_PRICE_LINES)
+        .collect();
+    let has_more = skip.saturating_add(lines.len()) < line_count;
     PricingOut {
         total_usd: pricing.total_usd,
         cheapest_total_usd: pricing.cheapest_total_usd,
@@ -248,7 +261,8 @@ pub fn pricing(pricing: DeckPricing, sections: &HashMap<i32, String>) -> Pricing
             .map(|line| price_line(line, sections))
             .collect(),
         line_count,
-        truncated,
+        page,
+        has_more,
     }
 }
 
@@ -272,9 +286,11 @@ pub struct GoldfishOut {
     pub library_size: i64,
     /// The shuffled library's size before dealing.
     pub library_total: i64,
+    /// The sections shuffled as the library, by name, in display order.
+    pub sections: Vec<String>,
 }
 
-pub fn goldfish(hand: GoldfishHand) -> GoldfishOut {
+pub fn goldfish(hand: GoldfishHand, sections: &AnalysisSections) -> GoldfishOut {
     GoldfishOut {
         seed: hand.seed,
         mulligans: hand.mulligans,
@@ -285,5 +301,92 @@ pub fn goldfish(hand: GoldfishHand) -> GoldfishOut {
         bottomed: hand.bottomed.into_iter().map(CardLine::from).collect(),
         library_size: hand.library_size,
         library_total: hand.library_total,
+        sections: sections.names(&hand.section_ids),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entities::card;
+    use crate::handlers::shared::CardResponse;
+
+    fn line(index: usize) -> DeckPricingLine {
+        DeckPricingLine {
+            card: CardResponse::from(card::Model {
+                name: format!("Card {index:03}"),
+                external_id: format!("id-{index}"),
+                ..crate::test_support::card_model(index as i32 + 1)
+            }),
+            section_id: 1,
+            quantity: 1,
+            foil_quantity: 0,
+            price_usd: Some("1.00".into()),
+            cheapest: None,
+            saving_usd: None,
+        }
+    }
+
+    fn deck(rows: usize) -> DeckPricing {
+        DeckPricing {
+            lines: (0..rows).map(line).collect(),
+            total_usd: Some(format!("{rows}.00")),
+            cheapest_total_usd: Some("1.00".into()),
+            saving_usd: Some("2.00".into()),
+            unpriced_count: 0,
+            swappable_count: 77,
+        }
+    }
+
+    #[test]
+    fn pricing_pages_reach_every_row_with_whole_deck_totals() {
+        let sections: HashMap<i32, String> = [(1, "Mainboard".to_string())].into();
+        let rows = MAX_LISTED_PRICE_LINES * 2 + 7;
+        let mut seen: Vec<String> = Vec::new();
+        for page in 1..=3 {
+            let out = pricing(deck(rows), &sections, page);
+            // Totals are the deck's on every page, never this page's.
+            assert_eq!(out.line_count, rows);
+            assert_eq!(out.total_usd.as_deref(), Some("107.00"));
+            assert_eq!(out.cheapest_total_usd.as_deref(), Some("1.00"));
+            assert_eq!(out.swappable_count, 77);
+            assert_eq!(out.page, page);
+            assert_eq!(out.has_more, page < 3, "page {page}");
+            let expected = if page < 3 { MAX_LISTED_PRICE_LINES } else { 7 };
+            assert_eq!(out.lines.len(), expected, "page {page}");
+            assert!(out.lines.iter().all(|l| l.section == "Mainboard"));
+            seen.extend(out.lines.into_iter().map(|l| l.card.id));
+        }
+        // Every row once, in the core's order.
+        assert_eq!(
+            seen,
+            (0..rows).map(|i| format!("id-{i}")).collect::<Vec<_>>()
+        );
+        // Past the end: no rows, no more — and still the deck's totals.
+        let past = pricing(deck(rows), &sections, 4);
+        assert!(past.lines.is_empty() && !past.has_more);
+        assert_eq!(past.line_count, rows);
+        let small = pricing(deck(3), &sections, 1);
+        assert_eq!((small.lines.len(), small.has_more), (3, false));
+    }
+
+    #[test]
+    fn the_goldfish_names_its_library() {
+        let sections = AnalysisSections::from_pairs(&[(4, "Main"), (5, "Side")], "deck");
+        let hand = GoldfishHand {
+            seed: 1,
+            mulligans: 1,
+            opening: 7,
+            draws: 2,
+            to_bottom: 0,
+            hand: Vec::new(),
+            bottomed: Vec::new(),
+            library_size: 50,
+            library_total: 60,
+            section_ids: vec![5, 4],
+        };
+        let out = goldfish(hand, &sections);
+        assert_eq!(out.sections, ["Main", "Side"]);
+        assert_eq!((out.draws, out.mulligans, out.seed), (2, 1, 1));
     }
 }

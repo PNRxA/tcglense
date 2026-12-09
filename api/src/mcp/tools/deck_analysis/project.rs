@@ -1,8 +1,9 @@
 //! The compact per-kind shapes `get_deck_analysis` answers with, projected from the REST
 //! analysis DTOs. Every caveat a DTO carries survives: a `null` stays `null` (unknown, never
-//! zero or empty), exact counts stay beside every capped list (with `truncated`), the
-//! bracket stays a floor, combos keep `available`, the goldfish echoes its seed. What goes:
-//! presentation-only fields (chart colours and labels, the bracket ladder, section ids, the
+//! zero or empty), exact counts stay beside every capped list (with `truncated`, or a page
+//! and `has_more` for pricing's rows), the bracket stays a floor, combos keep `available`,
+//! the goldfish echoes its seed. What goes: presentation-only fields (chart colours and
+//! labels, the bracket ladder, section ids — a library's sections are named instead — the
 //! roles' per-printing filter map) and full card payloads, which become [`CardLine`]s.
 //!
 //! This file holds the reads about the deck's shape (stats, mana, roles, bracket, and
@@ -21,6 +22,8 @@ use crate::handlers::decks::{
 };
 use crate::mcp::tools::decks::{LegalityIssue, LegalitySummary};
 
+use super::sections::AnalysisSections;
+
 /// Most names listed per composition's copies-by-name list (`distinct_names` is exact).
 pub const MAX_LISTED_NAMES: usize = 20;
 /// Most cards listed per role, bracket category or colour's sources (their counts are exact).
@@ -34,7 +37,8 @@ pub const MAX_LISTED_COMBOS: usize = 25;
 /// A combo's description and prerequisites are cut to this many characters (its `url` has
 /// the whole text).
 pub const MAX_COMBO_TEXT_CHARS: usize = 400;
-/// Most pricing rows listed — most expensive first, so the cut keeps the ones that matter.
+/// Pricing rows per page — most expensive first, so page 1 keeps the ones that matter; the
+/// `page` input walks the rest.
 pub const MAX_LISTED_PRICE_LINES: usize = 50;
 
 /// The bracket's standing caveat, on every bracket result.
@@ -59,9 +63,11 @@ pub(super) fn short_of(listed: usize, count: i64) -> bool {
 pub struct StatsOut {
     /// The deck proper (maybeboards excluded; command zone and sideboard included).
     pub deck: CompositionOut,
-    /// The library the odds are drawn from: everything but maybeboards, the command zone and
-    /// the sideboard.
+    /// The library the odds are drawn from: by default everything but maybeboards, the
+    /// command zone and the sideboard; the `sections` input picks others.
     pub library: CompositionOut,
+    /// The sections that formed `library`, by name, in display order.
+    pub library_sections: Vec<String>,
     /// Draw odds for `card` (or the library's most-copied card); `null` only when the
     /// library is empty.
     pub odds: Option<OddsOut>,
@@ -163,7 +169,11 @@ fn composition(composition: DeckComposition) -> CompositionOut {
     }
 }
 
-pub fn stats(analytics: DeckAnalytics, card: Option<&str>) -> StatsOut {
+pub fn stats(
+    analytics: DeckAnalytics,
+    card: Option<&str>,
+    sections: &AnalysisSections,
+) -> StatsOut {
     let odds = analytics.odds.map(|odds| OddsOut {
         name: odds.name,
         copies: odds.copies,
@@ -176,6 +186,7 @@ pub fn stats(analytics: DeckAnalytics, card: Option<&str>) -> StatsOut {
     StatsOut {
         deck: composition(analytics.deck),
         library: composition(analytics.library),
+        library_sections: sections.names(&analytics.library_section_ids),
         odds,
         card_found,
     }

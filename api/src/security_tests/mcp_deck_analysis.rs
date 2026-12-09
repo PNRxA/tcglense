@@ -533,12 +533,41 @@ async fn the_caveats_survive_the_compact_shapes() {
     assert_eq!(pricing["line_count"], 60);
     assert_eq!(rest_pricing["lines"].as_array().unwrap().len(), 60);
     assert_eq!(pricing["lines"].as_array().unwrap().len(), 50);
-    assert_eq!(pricing["truncated"], true);
+    assert_eq!(
+        (pricing["page"].clone(), pricing["has_more"].clone()),
+        (json!(1), json!(true))
+    );
     assert_eq!(pricing["total_usd"], rest_pricing["total_usd"]);
     assert_eq!(
         ids(&pricing["lines"], "section"),
         vec!["Mainboard".to_string(); 50]
     );
+    // The second page holds the rest, with the whole deck's totals: every row is reachable,
+    // in REST's order.
+    let second = analyse(&app, &key, wide, "pricing", json!({ "page": 2 })).await;
+    assert_eq!(second["lines"].as_array().unwrap().len(), 10);
+    assert_eq!(
+        (second["page"].clone(), second["has_more"].clone()),
+        (json!(2), json!(false))
+    );
+    for field in [
+        "line_count",
+        "total_usd",
+        "cheapest_total_usd",
+        "swappable_count",
+    ] {
+        assert_eq!(second[field], pricing[field], "page 2 {field}");
+    }
+    let mut paged: Vec<Value> = pricing["lines"].as_array().unwrap().clone();
+    paged.extend(second["lines"].as_array().unwrap().iter().cloned());
+    let paged_ids: Vec<&Value> = paged.iter().map(|l| &l["card"]["id"]).collect();
+    let rest_ids: Vec<&Value> = rest_pricing["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| &l["card"]["id"])
+        .collect();
+    assert_eq!(paged_ids, rest_ids);
     let stats = analyse(&app, &key, wide, "stats", json!({})).await;
     assert_eq!(stats["deck"]["most_copied"].as_array().unwrap().len(), 20);
     assert_eq!(stats["deck"]["truncated"], true);
@@ -578,6 +607,10 @@ async fn kind_specific_inputs_are_validated_before_any_charge() {
         ("roles", json!({ "mulligans": 1 }), "goldfish"),
         ("goldfish", json!({ "card": "Bolt" }), "stats"),
         ("bracket", json!({ "cards_seen": 7 }), "stats"),
+        ("mana", json!({ "draws": 1 }), "goldfish"),
+        ("stats", json!({ "opening": 7 }), "goldfish"),
+        ("roles", json!({ "sections": ["Mainboard"] }), "stats"),
+        ("tokens", json!({ "page": 2 }), "pricing"),
     ] {
         let mut arguments = extra;
         arguments["kind"] = json!(kind);
@@ -597,6 +630,10 @@ async fn kind_specific_inputs_are_validated_before_any_charge() {
             json!({ "kind": "goldfish", "seed": 4_294_967_296_i64 }),
             "seed",
         ),
+        (json!({ "kind": "goldfish", "draws": 101 }), "draws"),
+        (json!({ "kind": "goldfish", "opening": 41 }), "opening"),
+        (json!({ "kind": "goldfish", "bottom": ["x"] }), "bottom"),
+        (json!({ "kind": "pricing", "page": 0 }), "page"),
     ] {
         let message = refused(extra.clone()).await;
         assert!(message.contains(field), "{extra:?}: {message}");
@@ -1340,4 +1377,227 @@ async fn precon_and_public_analysis_spend_the_same_budget() {
     assert!(message.contains("rate limited"), "{message}");
     // ... and the owner's REST analysis shares the empty bucket.
     assert_rest_limited(&app, &session, own, "roles").await;
+}
+
+// ---------- the library and hand inputs ----------
+
+/// A deck's sections as REST lists them: `(id, name)` in display order.
+async fn deck_sections(app: &TestApp, session: &str, deck_id: i64) -> Vec<(i64, String)> {
+    let (status, _, body) = send(
+        app,
+        get_with_bearer(&format!("/api/decks/mtg/{deck_id}"), session),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body:?}");
+    body["sections"]
+        .as_array()
+        .expect("sections")
+        .iter()
+        .map(|s| {
+            (
+                s["id"].as_i64().expect("an id"),
+                s["name"].as_str().expect("a name").to_string(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn the_library_and_hand_inputs_reach_the_rest_cores() {
+    let app = mcp_app().await;
+    let (session, key) = deck_user(&app, "mcp-analysis-library@example.com").await;
+    let deck_id = new_deck(&app, &key, json!({ "from_precon": COMMANDER_SLUG })).await;
+    let sections = deck_sections(&app, &session, deck_id).await;
+    assert!(sections.len() >= 2, "{sections:?}");
+    // Every section, the command zone included — named in lower case, which resolves.
+    let names: Vec<String> = sections.iter().map(|(_, n)| n.to_lowercase()).collect();
+    let id_list = sections
+        .iter()
+        .map(|(id, _)| id.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let display: Vec<&str> = sections.iter().map(|(_, n)| n.as_str()).collect();
+
+    // stats: the library REST builds from the same ids, named back.
+    let stats = analyse(&app, &key, deck_id, "stats", json!({ "sections": names })).await;
+    let rest_stats = rest(
+        &app,
+        &session,
+        deck_id,
+        &format!("stats?sections={id_list}"),
+    )
+    .await;
+    assert_eq!(
+        stats["library"]["total_copies"],
+        rest_stats["library"]["total_copies"]
+    );
+    assert_eq!(
+        stats["odds"]["library_size"],
+        rest_stats["odds"]["library_size"]
+    );
+    assert_eq!(stats["library_sections"], json!(display));
+    // The default library leaves the command zone out, and says which sections it used.
+    let default = analyse(&app, &key, deck_id, "stats", json!({})).await;
+    assert!(
+        default["library"]["total_copies"].as_i64() < stats["library"]["total_copies"].as_i64()
+    );
+    assert!(default["library_sections"].as_array().unwrap().len() < sections.len());
+
+    // goldfish: draws, opening and sections reach the core — REST's hand for the same query.
+    let tail = format!("goldfish?seed=777&mulligans=1&draws=3&opening=8&sections={id_list}");
+    let hand = analyse(
+        &app,
+        &key,
+        deck_id,
+        "goldfish",
+        json!({ "seed": 777, "mulligans": 1, "draws": 3, "opening": 8, "sections": names }),
+    )
+    .await;
+    let rest_hand = rest(&app, &session, deck_id, &tail).await;
+    assert_eq!(ids(&hand["hand"], "id"), ids(&rest_hand["hand"], "id"));
+    assert_eq!(hand["hand"].as_array().unwrap().len(), 11);
+    assert_eq!(
+        (hand["draws"].clone(), hand["opening"].clone()),
+        (json!(3), json!(8))
+    );
+    assert_eq!(hand["library_total"], rest_hand["library_total"]);
+    assert_eq!(hand["to_bottom"], 1);
+    assert_eq!(hand["sections"], json!(display));
+
+    // bottom: the London mulligan's card goes under, exactly as REST bottoms it.
+    let bottom = hand["hand"][0]["id"].as_str().expect("a card").to_string();
+    let bottomed = analyse(
+        &app,
+        &key,
+        deck_id,
+        "goldfish",
+        json!({ "seed": 777, "mulligans": 1, "opening": 8, "sections": names, "bottom": [bottom] }),
+    )
+    .await;
+    let rest_bottomed = rest(
+        &app,
+        &session,
+        deck_id,
+        &format!("goldfish?seed=777&mulligans=1&opening=8&sections={id_list}&bottom={bottom}"),
+    )
+    .await;
+    assert_eq!(ids(&bottomed["bottomed"], "id"), [bottom.clone()]);
+    assert_eq!(
+        ids(&bottomed["hand"], "id"),
+        ids(&rest_bottomed["hand"], "id")
+    );
+    assert_eq!(bottomed["hand"].as_array().unwrap().len(), 7);
+    assert_eq!(bottomed["to_bottom"], 0);
+
+    // A card not in the hand is the core's 422, as a tool failure.
+    let message = tool_error(
+        &call(
+            &app,
+            &key,
+            TOOL,
+            json!({ "deck_id": deck_id, "kind": "goldfish", "seed": 777, "mulligans": 1,
+                    "bottom": ["no-such-card"] }),
+        )
+        .await,
+    );
+    assert!(message.contains("not in the hand"), "{message}");
+    // An unknown section is refused, naming the deck's sections.
+    let message = tool_error(
+        &call(
+            &app,
+            &key,
+            TOOL,
+            json!({ "deck_id": deck_id, "kind": "stats", "sections": ["Nope"] }),
+        )
+        .await,
+    );
+    assert!(message.contains("no section named 'Nope'"), "{message}");
+    assert!(message.contains(&display.join(", ")), "{message}");
+    // Another user's deck is "deck not found" — never a list of its sections.
+    let (_, other) = deck_user(&app, "mcp-analysis-library-other@example.com").await;
+    let message = tool_error(
+        &call(
+            &app,
+            &other,
+            TOOL,
+            json!({ "deck_id": deck_id, "kind": "goldfish", "sections": ["Nope"] }),
+        )
+        .await,
+    );
+    assert_eq!(message, "deck not found");
+
+    // A precon's sections are its fixed vocabulary.
+    let precon = structured(
+        &call(
+            &app,
+            &key,
+            TOOL,
+            json!({ "precon": COMMANDER_SLUG, "kind": "stats", "sections": ["Command zone", "Deck"] }),
+        )
+        .await,
+    );
+    let (status, _, rest_precon) = send(
+        &app,
+        get(&format!(
+            "/api/games/mtg/precons/{COMMANDER_SLUG}/stats?sections=0,1"
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{rest_precon:?}");
+    assert_eq!(
+        precon["stats"]["library"]["total_copies"],
+        rest_precon["library"]["total_copies"]
+    );
+    assert_eq!(
+        precon["stats"]["library_sections"],
+        json!(["Command zone", "Deck"])
+    );
+    let message = tool_error(
+        &call(
+            &app,
+            &key,
+            TOOL,
+            json!({ "precon": COMMANDER_SLUG, "kind": "goldfish", "sections": ["Mainboard"] }),
+        )
+        .await,
+    );
+    assert!(
+        message.contains("Command zone, Deck, Sideboard"),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn a_public_decks_hand_takes_every_input() {
+    let app = mcp_app().await;
+    let (handle, deck_id, session, _) =
+        public_deck_owner(&app, "mcp-analysis-pub-hand@example.com", "pubhand").await;
+    let sections = deck_sections(&app, &session, deck_id).await;
+    let (_, key) = deck_user(&app, "mcp-analysis-pub-hand-reader@example.com").await;
+    let (first_id, first_name) = sections[0].clone();
+
+    let out = structured(
+        &call(
+            &app,
+            &key,
+            TOOL,
+            json!({ "deck_id": deck_id, "handle": handle, "kind": "goldfish", "seed": 99,
+                    "draws": 2, "opening": 5, "sections": [first_name] }),
+        )
+        .await,
+    );
+    let (status, _, theirs) = send(
+        &app,
+        get(&format!(
+            "/api/u/{handle}/decks/{deck_id}/goldfish?seed=99&draws=2&opening=5&sections={first_id}"
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{theirs:?}");
+    assert_eq!(
+        ids(&out["goldfish"]["hand"], "id"),
+        ids(&theirs["hand"], "id")
+    );
+    assert_eq!(out["goldfish"]["sections"], json!([first_name]));
+    assert_eq!(out["goldfish"]["library_total"], theirs["library_total"]);
 }

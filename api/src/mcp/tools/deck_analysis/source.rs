@@ -16,11 +16,18 @@
 //! Each source supports exactly the kinds its REST surface exposes: a precon has no
 //! `pricing` and no `suggestions` route, a public deck no `suggestions` (it reads the
 //! *caller's* collection, which is why REST never mirrors it).
+//!
+//! Every input a kind's REST read takes is forwarded: "stats" its `card`, `cards_seen` and
+//! `sections`; "goldfish" its `seed`, `mulligans`, `bottom`, `draws`, `opening` and
+//! `sections`. `sections` arrives as names and is resolved to the ids REST takes by
+//! [`AnalysisSections`] — for a deck only after the deck is proven readable (the own deck's
+//! `load_deck`, the public share's gate), so an unknown name never lists another user's
+//! sections.
 
 use crate::handlers::decks::{
-    GoldfishParams, StatsParams, owned_deck_bracket, owned_deck_combos, owned_deck_goldfish,
-    owned_deck_legality, owned_deck_mana, owned_deck_pricing, owned_deck_roles, owned_deck_stats,
-    owned_deck_suggestions_body, owned_deck_tokens,
+    GoldfishParams, StatsParams, load_deck, owned_deck_bracket, owned_deck_combos,
+    owned_deck_goldfish, owned_deck_legality, owned_deck_mana, owned_deck_pricing,
+    owned_deck_roles, owned_deck_stats, owned_deck_suggestions_body, owned_deck_tokens,
 };
 use crate::handlers::precons::{
     precon_bracket_for, precon_combos_for, precon_goldfish_for, precon_legality_for,
@@ -35,6 +42,7 @@ use crate::mcp::tools::precons::MAX_SLUG_CHARS;
 use crate::mcp::tools::public_handle::{public_deck, public_handle};
 use crate::mcp::tools::{ToolContext, ToolFailure, check_len, resolve_deck_id, trimmed};
 
+use super::sections::AnalysisSections;
 use super::{AnalysisKind, AnalysisResult, GetDeckAnalysisInput, KindInputs};
 use super::{cards, project, suggestions};
 
@@ -142,20 +150,37 @@ impl Source<'_> {
     }
 }
 
-fn stats_params(inputs: &KindInputs) -> StatsParams {
+/// The stats read's parameters; `library` is the resolved `sections` (`None` = default).
+fn stats_params(inputs: &KindInputs, library: Option<String>) -> StatsParams {
     StatsParams {
-        sections: None,
+        sections: library,
         card: inputs.card.clone(),
         cards_seen: inputs.cards_seen,
     }
 }
 
-fn goldfish_params(inputs: &KindInputs) -> GoldfishParams {
+/// The goldfish read's parameters — every one REST takes; `library` is the resolved
+/// `sections` (`None` = default).
+fn goldfish_params(inputs: &KindInputs, library: Option<String>) -> GoldfishParams {
     GoldfishParams {
         seed: inputs.seed,
         mulligans: inputs.mulligans,
-        ..GoldfishParams::default()
+        bottom: (!inputs.bottom.is_empty()).then(|| inputs.bottom.join(",")),
+        draws: inputs.draws,
+        opening: inputs.opening,
+        sections: library,
     }
+}
+
+/// One of the caller's decks' sections, for `sections`: `load_deck` first, so a deck that
+/// is not the caller's is the core's own "deck not found", never a list of its sections.
+async fn own_sections(
+    ctx: &ToolContext<'_>,
+    game: &str,
+    deck_id: i32,
+) -> Result<AnalysisSections, ToolFailure> {
+    let deck = load_deck(ctx.state, ctx.principal.user.id, game, deck_id).await?;
+    AnalysisSections::of_deck(ctx.state, deck.id).await
 }
 
 /// One of the caller's decks, through the `owned_deck_*` cores (each `load_deck`s first).
@@ -168,10 +193,15 @@ pub(super) async fn own(
 ) -> Result<AnalysisResult, ToolFailure> {
     let (state, user_id) = (ctx.state, ctx.principal.user.id);
     Ok(match kind {
-        AnalysisKind::Stats => AnalysisResult::Stats(project::stats(
-            owned_deck_stats(state, user_id, game, deck_id, &stats_params(inputs)).await?,
-            inputs.card.as_deref(),
-        )),
+        AnalysisKind::Stats => {
+            let sections = own_sections(ctx, game, deck_id).await?;
+            let params = stats_params(inputs, sections.resolve(&inputs.sections)?);
+            AnalysisResult::Stats(project::stats(
+                owned_deck_stats(state, user_id, game, deck_id, &params).await?,
+                inputs.card.as_deref(),
+                &sections,
+            ))
+        }
         AnalysisKind::Legality => AnalysisResult::Legality(
             owned_deck_legality(state, user_id, game, deck_id)
                 .await?
@@ -197,15 +227,20 @@ pub(super) async fn own(
         AnalysisKind::Pricing => {
             let pricing = owned_deck_pricing(state, user_id, game, deck_id).await?;
             let sections = cards::section_names(state, deck_id).await?;
-            AnalysisResult::Pricing(cards::pricing(pricing, &sections))
+            AnalysisResult::Pricing(cards::pricing(pricing, &sections, inputs.page))
         }
         AnalysisKind::Suggestions => {
             let body = owned_deck_suggestions_body(state, user_id, game, deck_id).await?;
             AnalysisResult::Suggestions(suggestions::project(&body)?)
         }
-        AnalysisKind::Goldfish => AnalysisResult::Goldfish(cards::goldfish(
-            owned_deck_goldfish(state, user_id, game, deck_id, &goldfish_params(inputs)).await?,
-        )),
+        AnalysisKind::Goldfish => {
+            let sections = own_sections(ctx, game, deck_id).await?;
+            let params = goldfish_params(inputs, sections.resolve(&inputs.sections)?);
+            AnalysisResult::Goldfish(cards::goldfish(
+                owned_deck_goldfish(state, user_id, game, deck_id, &params).await?,
+                &sections,
+            ))
+        }
     })
 }
 
@@ -220,10 +255,15 @@ pub(super) async fn precon(
 ) -> Result<AnalysisResult, ToolFailure> {
     let state = ctx.state;
     Ok(match kind {
-        AnalysisKind::Stats => AnalysisResult::Stats(project::stats(
-            precon_stats_for(state, game, slug, &stats_params(inputs)).await?,
-            inputs.card.as_deref(),
-        )),
+        AnalysisKind::Stats => {
+            let sections = AnalysisSections::of_precon();
+            let params = stats_params(inputs, sections.resolve(&inputs.sections)?);
+            AnalysisResult::Stats(project::stats(
+                precon_stats_for(state, game, slug, &params).await?,
+                inputs.card.as_deref(),
+                &sections,
+            ))
+        }
         AnalysisKind::Legality => AnalysisResult::Legality(
             precon_legality_for(state, game, slug)
                 .await?
@@ -246,9 +286,14 @@ pub(super) async fn precon(
         AnalysisKind::Combos => {
             AnalysisResult::Combos(cards::combos(precon_combos_for(state, game, slug).await?))
         }
-        AnalysisKind::Goldfish => AnalysisResult::Goldfish(cards::goldfish(
-            precon_goldfish_for(state, game, slug, &goldfish_params(inputs)).await?,
-        )),
+        AnalysisKind::Goldfish => {
+            let sections = AnalysisSections::of_precon();
+            let params = goldfish_params(inputs, sections.resolve(&inputs.sections)?);
+            AnalysisResult::Goldfish(cards::goldfish(
+                precon_goldfish_for(state, game, slug, &params).await?,
+                &sections,
+            ))
+        }
         // Refused by `check_kind` before the charge; kept a failure, never a panic.
         AnalysisKind::Pricing | AnalysisKind::Suggestions => {
             return Err(Source::Precon(slug).unsupported(kind));
@@ -271,10 +316,15 @@ pub(super) async fn public(
     // scoped to its `game`.
     let (_owner, deck) = public_deck(ctx, handle, deck_id, game).await?;
     Ok(match kind {
-        AnalysisKind::Stats => AnalysisResult::Stats(project::stats(
-            public_deck_stats_for(state, &deck, &stats_params(inputs)).await?,
-            inputs.card.as_deref(),
-        )),
+        AnalysisKind::Stats => {
+            let sections = AnalysisSections::of_deck(state, deck.id).await?;
+            let params = stats_params(inputs, sections.resolve(&inputs.sections)?);
+            AnalysisResult::Stats(project::stats(
+                public_deck_stats_for(state, &deck, &params).await?,
+                inputs.card.as_deref(),
+                &sections,
+            ))
+        }
         AnalysisKind::Legality => AnalysisResult::Legality(
             public_deck_legality_for(state, &deck)
                 .await?
@@ -300,11 +350,16 @@ pub(super) async fn public(
         AnalysisKind::Pricing => {
             let pricing = public_deck_pricing_for(state, &deck).await?;
             let sections = cards::section_names(state, deck.id).await?;
-            AnalysisResult::Pricing(cards::pricing(pricing, &sections))
+            AnalysisResult::Pricing(cards::pricing(pricing, &sections, inputs.page))
         }
-        AnalysisKind::Goldfish => AnalysisResult::Goldfish(cards::goldfish(
-            public_deck_goldfish_for(state, &deck, &goldfish_params(inputs)).await?,
-        )),
+        AnalysisKind::Goldfish => {
+            let sections = AnalysisSections::of_deck(state, deck.id).await?;
+            let params = goldfish_params(inputs, sections.resolve(&inputs.sections)?);
+            AnalysisResult::Goldfish(cards::goldfish(
+                public_deck_goldfish_for(state, &deck, &params).await?,
+                &sections,
+            ))
+        }
         // Refused by `check_kind` before the charge; kept a failure, never a panic.
         AnalysisKind::Suggestions => {
             return Err(Source::Public { handle, deck_id }.unsupported(kind));
@@ -330,8 +385,41 @@ mod tests {
             cards_seen: None,
             seed: None,
             mulligans: None,
+            bottom: None,
+            draws: None,
+            opening: None,
+            sections: None,
+            page: None,
             game: None,
         }
+    }
+
+    #[test]
+    fn every_library_and_hand_input_reaches_the_core() {
+        let inputs = KindInputs {
+            card: Some("Bolt".into()),
+            cards_seen: Some(9),
+            seed: Some(5),
+            mulligans: Some(2),
+            bottom: vec!["a".into(), "b".into()],
+            draws: Some(4),
+            opening: Some(8),
+            ..KindInputs::default()
+        };
+        let hand = goldfish_params(&inputs, Some("3,4".into()));
+        assert_eq!((hand.seed, hand.mulligans), (Some(5), Some(2)));
+        assert_eq!(hand.bottom.as_deref(), Some("a,b"));
+        assert_eq!((hand.draws, hand.opening), (Some(4), Some(8)));
+        assert_eq!(hand.sections.as_deref(), Some("3,4"));
+        let stats = stats_params(&inputs, Some("3".into()));
+        assert_eq!(stats.sections.as_deref(), Some("3"));
+        assert_eq!(stats.card.as_deref(), Some("Bolt"));
+        assert_eq!(stats.cards_seen, Some(9));
+
+        // Nothing named = the core's defaults (no bottom, the default library).
+        let defaults = goldfish_params(&KindInputs::default(), None);
+        assert!(defaults.bottom.is_none() && defaults.sections.is_none());
+        assert!(defaults.draws.is_none() && defaults.opening.is_none());
     }
 
     #[test]
