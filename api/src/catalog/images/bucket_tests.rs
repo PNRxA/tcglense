@@ -1,6 +1,7 @@
 //! The object-storage store end to end: an [`ImageCache`] with a bucket, against an
 //! in-process fake S3 (path-style, in-memory, counting, told to fail on demand) and the
-//! counting upstream from the sibling `tests` module.
+//! counting upstream from the sibling `tests` module. The fake is shared with
+//! `freshness_tests` (image-version refresh).
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -27,27 +28,53 @@ const BUCKET: &str = "test-bucket";
 /// travels on the wire.
 const SECRET: &str = "fake-secret-for-tests-only";
 
+/// How long [`FakeS3::assert_puts_settled`] waits for a stray background PUT. A loopback PUT
+/// lands in about a millisecond; this only bounds the wait when none comes.
+const PUT_SETTLE: Duration = Duration::from_millis(150);
+
+/// The object metadata header the store records an image version in.
+pub(super) const VERSION_HEADER: &str = "x-amz-meta-source-version";
+
 /// One request the fake received: method, the object key, the raw query, every header.
-struct Seen {
-    method: &'static str,
+pub(super) struct Seen {
+    pub(super) method: &'static str,
     key: String,
-    query: String,
-    headers: Vec<(String, String)>,
+    pub(super) query: String,
+    pub(super) headers: Vec<(String, String)>,
+}
+
+impl Seen {
+    pub(super) fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+/// One stored object: bytes, `Content-Type`, the `x-amz-meta-source-version` metadata (if
+/// it was written with one) and the `Last-Modified` the fake answers with (if any).
+#[derive(Clone)]
+struct StoredObject {
+    bytes: Vec<u8>,
+    content_type: String,
+    version: Option<String>,
+    last_modified: Option<String>,
 }
 
 /// In-memory S3 stand-in. `fail_get` / `fail_put` = a status to answer instead (0 = behave).
 #[derive(Default)]
-struct FakeS3 {
-    objects: Mutex<HashMap<String, (Vec<u8>, String)>>,
-    gets: AtomicU64,
-    puts: AtomicU64,
+pub(super) struct FakeS3 {
+    objects: Mutex<HashMap<String, StoredObject>>,
+    pub(super) gets: AtomicU64,
+    pub(super) puts: AtomicU64,
     /// PUTs the fake has finished handling — uploads run in a background task, so tests
     /// wait on this ([`FakeS3::wait_for_puts`]) rather than sleeping.
     puts_done: AtomicU64,
     put_done: tokio::sync::Notify,
     fail_get: AtomicU16,
-    fail_put: AtomicU16,
-    seen: Mutex<Vec<Seen>>,
+    pub(super) fail_put: AtomicU16,
+    pub(super) seen: Mutex<Vec<Seen>>,
 }
 
 impl FakeS3 {
@@ -70,7 +97,7 @@ impl FakeS3 {
     }
 
     /// Wait (bounded) until `n` PUTs have been handled.
-    async fn wait_for_puts(&self, n: u64) {
+    pub(super) async fn wait_for_puts(&self, n: u64) {
         let wait = async {
             loop {
                 let notified = self.put_done.notified();
@@ -85,16 +112,77 @@ impl FakeS3 {
             .expect("the background bucket PUT did not complete in time");
     }
 
-    fn object(&self, key: &str) -> Option<(Vec<u8>, String)> {
+    /// Assert that exactly `expected` PUTs were sent, after giving any stray background PUT
+    /// a real chance to land: uploads are spawned tasks, and on a current-thread test
+    /// runtime one has not run yet when the `get` that spawned it returns. Waits (bounded,
+    /// [`PUT_SETTLE`]) for a PUT beyond `expected` to be handled, then checks the count.
+    pub(super) async fn assert_puts_settled(&self, expected: u64) {
+        let stray = async {
+            loop {
+                let notified = self.put_done.notified();
+                if self.puts_done.load(Ordering::SeqCst) > expected {
+                    return;
+                }
+                notified.await;
+            }
+        };
+        let _ = tokio::time::timeout(PUT_SETTLE, stray).await;
+        assert_eq!(self.puts.load(Ordering::SeqCst), expected, "PUTs sent");
+    }
+
+    pub(super) fn object(&self, key: &str) -> Option<(Vec<u8>, String)> {
+        self.stored(key).map(|o| (o.bytes, o.content_type))
+    }
+
+    /// The `x-amz-meta-source-version` the object under `key` was written with, if any.
+    pub(super) fn object_version(&self, key: &str) -> Option<String> {
+        self.stored(key).and_then(|o| o.version)
+    }
+
+    fn stored(&self, key: &str) -> Option<StoredObject> {
         self.objects.lock().expect("objects lock").get(key).cloned()
     }
 
-    fn insert(&self, key: &str, bytes: &[u8], content_type: &str) {
+    pub(super) fn insert(&self, key: &str, bytes: &[u8], content_type: &str) {
+        self.insert_with(key, bytes, content_type, None, None);
+    }
+
+    /// Seed an object with optional version metadata and an optional `Last-Modified`
+    /// (epoch seconds, answered as an HTTP date).
+    pub(super) fn insert_with(
+        &self,
+        key: &str,
+        bytes: &[u8],
+        content_type: &str,
+        version: Option<u64>,
+        last_modified: Option<u64>,
+    ) {
+        let last_modified = last_modified.map(|secs| {
+            let at = chrono::DateTime::from_timestamp(secs as i64, 0).expect("valid epoch");
+            http_date(at)
+        });
+        self.put_object(
+            key,
+            StoredObject {
+                bytes: bytes.to_vec(),
+                content_type: content_type.to_string(),
+                version: version.map(|v| v.to_string()),
+                last_modified,
+            },
+        );
+    }
+
+    fn put_object(&self, key: &str, object: StoredObject) {
         self.objects
             .lock()
             .expect("objects lock")
-            .insert(key.to_string(), (bytes.to_vec(), content_type.to_string()));
+            .insert(key.to_string(), object);
     }
+}
+
+/// An RFC 7231 IMF-fixdate (`Sun, 06 Nov 1994 08:49:37 GMT`), as S3 sends `Last-Modified`.
+fn http_date(at: chrono::DateTime<chrono::Utc>) -> String {
+    at.format("%a, %d %b %Y %H:%M:%S GMT").to_string()
 }
 
 async fn fake_get(
@@ -102,17 +190,27 @@ async fn fake_get(
     Path((bucket, key)): Path<(String, String)>,
     RawQuery(query): RawQuery,
     headers: HeaderMap,
-) -> (AxumStatus, Vec<u8>) {
+) -> (AxumStatus, HeaderMap, Vec<u8>) {
     s3.gets.fetch_add(1, Ordering::SeqCst);
     s3.record("GET", &key, query, &headers);
+    let mut out = HeaderMap::new();
     let fail = s3.fail_get.load(Ordering::SeqCst);
     if fail != 0 {
-        return (AxumStatus::from_u16(fail).expect("status"), Vec::new());
+        return (AxumStatus::from_u16(fail).expect("status"), out, Vec::new());
     }
-    match (bucket == BUCKET).then(|| s3.object(&key)).flatten() {
-        Some((bytes, _)) => (AxumStatus::OK, bytes),
+    match (bucket == BUCKET).then(|| s3.stored(&key)).flatten() {
+        Some(object) => {
+            if let Some(version) = object.version {
+                out.insert(VERSION_HEADER, version.parse().expect("header value"));
+            }
+            if let Some(at) = object.last_modified {
+                out.insert("last-modified", at.parse().expect("header value"));
+            }
+            (AxumStatus::OK, out, object.bytes)
+        }
         None => (
             AxumStatus::NOT_FOUND,
+            out,
             b"<Error><Code>NoSuchKey</Code></Error>".to_vec(),
         ),
     }
@@ -147,15 +245,26 @@ fn handle_put(
     if bucket != BUCKET {
         return AxumStatus::NOT_FOUND;
     }
-    let content_type = headers
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default();
-    s3.insert(&key, &body, content_type);
+    let text = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
+    };
+    // Like S3: the object keeps the PUT's metadata, stamped with the time it was written.
+    s3.put_object(
+        &key,
+        StoredObject {
+            bytes: body.to_vec(),
+            content_type: text("content-type").unwrap_or_default(),
+            version: text(VERSION_HEADER),
+            last_modified: Some(http_date(chrono::Utc::now())),
+        },
+    );
     AxumStatus::OK
 }
 
-async fn spawn_fake_s3() -> (SocketAddr, Arc<FakeS3>) {
+pub(super) async fn spawn_fake_s3() -> (SocketAddr, Arc<FakeS3>) {
     let s3 = Arc::new(FakeS3::default());
     let app = axum::Router::new()
         .route("/{bucket}/{*key}", get(fake_get).put(fake_put))
@@ -170,7 +279,7 @@ async fn spawn_fake_s3() -> (SocketAddr, Arc<FakeS3>) {
     (addr, s3)
 }
 
-fn bucket_at(addr: SocketAddr) -> ImageBucket {
+pub(super) fn bucket_at(addr: SocketAddr) -> ImageBucket {
     ImageBucket::new(&ImageBucketConfig {
         endpoint: Url::parse(&format!("http://{addr}")).expect("endpoint"),
         name: BUCKET.to_string(),
@@ -182,7 +291,11 @@ fn bucket_at(addr: SocketAddr) -> ImageBucket {
     .expect("bucket client")
 }
 
-fn cache_with_bucket(dir: &std::path::Path, addr: SocketAddr, cdn_mode: bool) -> ImageCache {
+pub(super) fn cache_with_bucket(
+    dir: &std::path::Path,
+    addr: SocketAddr,
+    cdn_mode: bool,
+) -> ImageCache {
     ImageCache::new(dir.to_path_buf(), Client::new(), cdn_mode).with_bucket(Some(bucket_at(addr)))
 }
 
@@ -219,7 +332,7 @@ async fn miss_fetches_once_stores_and_a_redeploy_serves_from_the_bucket() {
     assert_eq!(served.bytes, b"CARD-ART");
     assert_eq!(served.content_type, "image/jpeg");
     assert_eq!(hits.load(Ordering::SeqCst), 1, "no second provider fetch");
-    assert_eq!(s3.puts.load(Ordering::SeqCst), 1, "a hit writes nothing");
+    s3.assert_puts_settled(1).await; // a hit writes nothing
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -318,11 +431,7 @@ async fn upstream_unavailable_is_negatively_cached_and_never_stored() {
         1,
         "a negative-cache hit short-circuits before the bucket too"
     );
-    assert_eq!(
-        s3.puts.load(Ordering::SeqCst),
-        0,
-        "nothing is written for a 4xx"
-    );
+    s3.assert_puts_settled(0).await; // nothing is written for a 4xx
 }
 
 #[tokio::test]
@@ -336,7 +445,7 @@ async fn transient_upstream_failure_writes_nothing() {
         .get("mtg", "normal", "k", &format!("http://{upstream}/k.jpg"))
         .await;
     assert!(matches!(out, Err(ImageError::Http(_))));
-    assert_eq!(s3.puts.load(Ordering::SeqCst), 0);
+    s3.assert_puts_settled(0).await;
 }
 
 #[tokio::test]
@@ -351,7 +460,7 @@ async fn empty_bodies_are_never_stored_or_served() {
         .await
         .expect("empty upstream");
     assert!(image.bytes.is_empty());
-    assert_eq!(s3.puts.load(Ordering::SeqCst), 0);
+    s3.assert_puts_settled(0).await;
 
     // An empty object already in the bucket is a miss: re-fetched and overwritten.
     let (upstream, hits) = spawn_counting_server(500, 0, b"REAL".to_vec()).await;
@@ -431,9 +540,14 @@ async fn bucket_requests_are_sigv4_signed_and_never_carry_the_secret() {
     let put = &seen[1];
     assert!(
         put.query
-            .contains("X-Amz-SignedHeaders=content-type%3Bhost"),
-        "the PUT signs its Content-Type: {}",
+            .contains("X-Amz-SignedHeaders=content-type%3Bhost&"),
+        "the PUT signs its Content-Type (and nothing else): {}",
         put.query
+    );
+    assert_eq!(
+        put.header(VERSION_HEADER),
+        None,
+        "an unversioned source URL sends no version metadata"
     );
 }
 
@@ -478,11 +592,7 @@ async fn an_upstream_redirect_is_unavailable_and_never_stored() {
         assert!(matches!(out, Err(ImageError::Unavailable(s)) if s == StatusCode::FOUND));
     }
     assert_eq!(hits.load(Ordering::SeqCst), 1, "negatively cached");
-    assert_eq!(
-        s3.puts.load(Ordering::SeqCst),
-        0,
-        "nothing uploaded for a 3xx"
-    );
+    s3.assert_puts_settled(0).await; // nothing uploaded for a 3xx
 }
 
 /// A "bucket" that accepts each connection and drops it straight away — a transport-level

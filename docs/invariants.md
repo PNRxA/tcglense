@@ -2092,8 +2092,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
 - **The optional image bucket (`IMAGE_BUCKET_*`) is the same lazy cache, durable.** When
   configured it is the store (over disk and `CDN_MODE`; `base_dir` untouched), keyed exactly
   like the disk layout (`<game>/<size>/<key>.<ext>`, the negative-cache identity). An object
-  is written **only** by the cache-or-fetch core after a live view missed and the provider
-  answered 2xx with a non-empty body — **`ImageCache::fetch_bytes` (the fingerprint build)
+  is written **only** by the cache-or-fetch core after a live view missed (or found it
+  stale — next bullet) and the provider answered 2xx with a non-empty body —
+  **`ImageCache::fetch_bytes` (the fingerprint build)
   never reads or writes it**; writing there would be the forbidden bulk image path. The
   store **fails open**: any bucket outcome but `200`/`404` is a miss that falls through to
   the provider (still under the `fetch_limit` permit and `fetch_tracked`), a failed PUT
@@ -2101,6 +2102,29 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (`config::resolve_image_bucket`), keys redacted in `Debug`, and a presigned bucket URL is
   never logged (only bucket + key). Seams: `catalog/images/bucket.rs`,
   `ImageCache::get_via_bucket`. Rationale: `docs/tradeoffs.md` §Images & assets.
+- **A stored image is refreshed lazily when its image version moves.** The version is the
+  stored URL's `?<epoch>` (Scryfall's `image_updated_at`, rewritten by every bulk sync), read
+  by the one `images::image_version` seam (whole query, ASCII digits, fits `u64`, else
+  `None`). The store records the version a copy was fetched for — bucket metadata
+  `x-amz-meta-source-version` (signed; an unmarked legacy object is judged by
+  `Last-Modified` against `version + LEGACY_MARGIN`, 2 days), disk the file's mtime (set on
+  the temp file before the rename and read back — a coarse-mtime filesystem that rounds it
+  below the version gets "now" instead; no margin) — and a copy is stale iff **strictly older**
+  (`<`, never `!=`: instances sharing a bucket, or a DB restored from an older snapshot,
+  must never re-fetch back and forth); the rule is `catalog/images/freshness.rs`. Refresh
+  happens **only inside the cache-or-fetch core when a live view hits a stale copy** (same
+  permit, `fetch_tracked`, overwrite in place) — never a sweep, scan or proactive pass:
+  that would be the forbidden bulk path. **Every refresh attempt that reached the provider,
+  success included, is remembered under its own key** (`freshness::refresh_key`,
+  `<identity>?v=<version>`, recorded in `ImageCache::fetch_refresh`) for the negative-cache
+  window → at most one provider request per asset version per window per process; later
+  views serve whatever the store holds, so a failed refresh (transient, definitive or an
+  empty body) or a failed store write **serves the stale copy** until the window passes
+  rather than re-downloading per view. Never the asset's plain key — that would turn a
+  servable image into a 6 h 404; a newer version is a new key, refreshed at once. A `None` version never refreshes: TCGplayer
+  product URLs, and set icons (`get_svg` passes `None`). The object key / disk path is
+  unchanged; `fetch_bytes` still never touches the store; `CDN_MODE` without a bucket has
+  nothing to refresh.
 - **Secret Lair drop titles are a runtime overlay, not just a static file.** They aren't in
   the bulk card API, so `scryfall::drops` is a swappable `RwLock<Arc<Tables>>` **seeded** by the
   committed `scryfall/sld_drops.json` (still the offline fallback; `gen-sld-drops.mjs` regenerates

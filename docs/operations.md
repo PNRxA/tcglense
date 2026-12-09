@@ -449,7 +449,8 @@ must route `/api/mcp` to the API like the rest of `/api/*` and also proxy the
   **all five or none** — a partial set refuses to boot, naming what's missing): an
   S3-compatible bucket (Spaces, R2, S3, MinIO) as the image cache's durable store,
   overriding the disk dir **and** `CDN_MODE` — each asset is fetched from the provider
-  once, ever, and survives redeploys. The endpoint is a bare `https` origin (e.g.
+  once per image version (a re-scanned card image is refreshed on its next view), and
+  survives redeploys. The endpoint is a bare `https` origin (e.g.
   `https://nyc3.digitaloceanspaces.com`; `http` only on loopback; **not** the bucket's
   Origin Endpoint `https://<bucket>.<region>…`, refused at boot), the name a valid bucket
   name; both keys are redacted in logs. Give the key read+write (incl. list) on the bucket
