@@ -40,6 +40,7 @@ mod life_counter;
 mod login;
 mod mcp;
 mod mcp_alerts;
+mod mcp_card_printings;
 mod mcp_catalog;
 mod mcp_catalog_detail;
 mod mcp_catalog_paging;

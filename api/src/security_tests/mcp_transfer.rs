@@ -482,7 +482,7 @@ async fn the_holdings_export_pages_the_rest_files() {
         (json!({ "limit": 0 }), "limit must be between 1 and 500"),
         (json!({ "limit": 501 }), "limit must be between 1 and 500"),
         (json!({ "page": 0 }), "page must be between 1 and 10000"),
-        (json!({ "filter": "x".repeat(201) }), "at most 200"),
+        (json!({ "filter": "x".repeat(1001) }), "at most 1000"),
         (json!({ "set": "x".repeat(21) }), "at most 20"),
         (json!({ "filter": "(((" }), ""),
         (json!({ "game": "pokemon" }), "unknown game"),

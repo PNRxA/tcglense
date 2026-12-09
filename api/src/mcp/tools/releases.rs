@@ -176,7 +176,8 @@ pub fn tool() -> Tool {
          `sets_next_from` / `secret_lair_drops_next_from` give the first left-out entry's \
          date — to continue, call again with `from` set to that date (entries already listed \
          on that date appear again, so skip repeats). Use a set's `code` in search_cards' `filter` as \
-         `set:<code>` to list its cards.",
+         `set:<code> unique:prints` (add `order:number` for collector order) to list its \
+         cards.",
         input_schema::<ListReleasesInput>(),
     )
     .with_title("List releases")

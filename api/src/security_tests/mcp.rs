@@ -34,6 +34,7 @@ const RELIC_ART: &str = "dummy-illustration-relic-0001";
 pub(super) const WRITE_TOOLS: &[&str] = &[
     "add_cards",
     "remove_cards",
+    "change_card_printings",
     "add_products",
     "remove_products",
     "import_collection",
@@ -472,6 +473,7 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
             "get_holdings",
             "add_cards",
             "remove_cards",
+            "change_card_printings",
             "list_holdings",
             "get_holdings_analysis",
             "get_product_holdings",
@@ -560,6 +562,7 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
                 matches!(
                     name,
                     "remove_cards"
+                        | "change_card_printings"
                         | "remove_products"
                         | "import_collection"
                         | "update_deck"
@@ -599,9 +602,10 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
     // `[]` is valid with a filter, so the schema sets no minimum.
     assert!(search["queries"].get("minItems").is_none(), "{search:?}");
     assert_eq!(search["queries"]["items"]["maxLength"], 200);
-    assert_eq!(search["limit"]["maximum"], 50);
+    assert_eq!(search["limit"]["maximum"], 100);
     assert_eq!(search["page"]["maximum"], 1000);
-    assert_eq!(search["filter"]["maxLength"], 200);
+    assert_eq!(search["filter"]["maxLength"], 1000);
+    assert_eq!(search["compact"]["type"], "boolean");
     // Either `queries` or `filter` may be given, so neither is required by the schema.
     assert!(
         tools[0]["inputSchema"]["required"]
@@ -861,6 +865,59 @@ async fn search_cards_resolves_several_queries_with_absolute_links() {
     )
     .await;
     assert!(tool_error(&result).contains("unknown game"));
+}
+
+/// A number beside a word that is exactly a set code sits in that set only, so `tla 129` is the Avatar #129
+/// and never an Ou*tla*ws of Thunder Junction #129 whose name sorts first.
+#[tokio::test]
+async fn search_cards_confines_an_exact_set_code_word_to_that_set() {
+    use sea_orm::{ActiveModelTrait, Set};
+
+    let app = mcp_app().await;
+    let db = &app.state.db;
+    crate::test_support::insert_card_set(db, "tla", "Avatar: The Last Airbender", None).await;
+    crate::test_support::insert_card_set(db, "otj", "Outlaws of Thunder Junction", None).await;
+    for (id, name, set) in [
+        ("temple-tla", "Crescent Island Temple", "tla"),
+        ("round-otj", "Another Round", "otj"),
+    ] {
+        let now = chrono::Utc::now();
+        card::ActiveModel {
+            game: Set(crate::scryfall::GAME.to_string()),
+            external_id: Set(id.to_string()),
+            name: Set(name.to_string()),
+            set_code: Set(set.to_string()),
+            set_name: Set(set.to_uppercase()),
+            collector_number: Set("129".to_string()),
+            lang: Set("en".to_string()),
+            digital: Set(false),
+            created_at: Set(now),
+            updated_at: Set(now),
+            ..Default::default()
+        }
+        .insert(db)
+        .await
+        .expect("insert card");
+    }
+    let (_, key) = user_with_key(&app, "mcp-search-tla@example.com", "read").await;
+
+    let result = call(
+        &app,
+        &key,
+        "search_cards",
+        json!({ "queries": ["tla 129", "thunder 129"] }),
+    )
+    .await;
+    let results = structured(&result)["results"].clone();
+    let tla = results[0]["cards"].as_array().unwrap();
+    assert_eq!(tla.len(), 1, "{results:?}");
+    assert_eq!(tla[0]["name"], "Crescent Island Temple");
+    assert_eq!(tla[0]["set_code"], "tla");
+    assert_eq!(tla[0]["collector_number"], "129");
+    // A word that is no code still names the set by its name.
+    let thunder = results[1]["cards"].as_array().unwrap();
+    assert_eq!(thunder.len(), 1, "{results:?}");
+    assert_eq!(thunder[0]["set_code"], "otj");
 }
 
 #[tokio::test]
@@ -1621,10 +1678,10 @@ async fn input_caps_are_enforced_and_nothing_is_written() {
         &app,
         &key,
         "search_cards",
-        json!({ "filter": "f".repeat(201) }),
+        json!({ "filter": "f".repeat(1001) }),
     )
     .await;
-    assert!(tool_error(&result).contains("filter must be at most 200"));
+    assert!(tool_error(&result).contains("filter must be at most 1000"));
 
     let queries: Vec<String> = (0..21).map(|i| format!("q{i}")).collect();
     let result = call(&app, &key, "search_keywords", json!({ "queries": queries })).await;

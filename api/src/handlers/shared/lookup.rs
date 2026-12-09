@@ -44,6 +44,29 @@ pub(crate) async fn load_card(
         .ok_or_else(|| AppError::NotFound(format!("card '{id}' not found")))
 }
 
+/// `422` unless `replacement` is another printing of `current`'s card: the same gameplay
+/// identity (`oracle_id` equal; when neither has one, the same name — a card with an oracle
+/// id is never the same card as one without). The one check every printing swap runs before
+/// it writes — a deck row ([`crate::handlers::decks::change_deck_card_printing_in`]) or held
+/// copies ([`super::holdings_move::move_card_holding`]).
+pub(crate) fn require_same_card(
+    current: &card::Model,
+    replacement: &card::Model,
+) -> Result<(), AppError> {
+    let same_identity = match (&current.oracle_id, &replacement.oracle_id) {
+        (Some(current), Some(next)) => current == next,
+        (None, None) => current.name == replacement.name,
+        _ => false,
+    };
+    if same_identity {
+        Ok(())
+    } else {
+        Err(AppError::Validation(
+            "replacement must be another printing of the same card".to_string(),
+        ))
+    }
+}
+
 /// Every internal card id sharing `card`'s gameplay identity (Scryfall `oracle_id`)
 /// within its game, the card itself included — the id set a "which containers hold this
 /// card" lookup filters membership rows by, so owning any printing counts (the same

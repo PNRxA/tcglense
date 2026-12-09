@@ -9,6 +9,9 @@
 //! routes' own cores (`public_decks_for`, `GET /api/u/{handle}/decks`, and
 //! `load_public_deck`, `GET /api/u/{handle}/decks/{deck_id}`): a private deck and an unknown
 //! handle answer exactly as an unknown deck does.
+//! `list_decks` pages (and, for the user's own decks, narrows to one folder) in memory over
+//! the list core's whole answer — the deck list has no paged core, and a user holds at most
+//! 1000 decks a game (the deck rule) — with the exact `total`.
 //! Also home to the deck shapes the write tools answer with ([`DeckSummary`],
 //! [`SectionSummary`]).
 
@@ -21,9 +24,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::auth::username::handle_of;
 use crate::entities::deck;
+use crate::error::AppError;
 use crate::handlers::decks::{
     DeckDetail, DeckIssueStatus, DeckResponse, DeckRuleViolation, analyse_legality, deck_detail,
-    deck_header, load_analysis, load_deck, user_decks,
+    deck_header, list_folders_for, load_analysis, load_deck, user_decks,
 };
 
 use crate::handlers::sharing::decks::public_decks_for;
@@ -35,16 +39,19 @@ use super::public_handle::{
     MAX_HANDLE_CHARS, PublicSurface, not_public, public_deck, public_handle,
 };
 use super::{
-    MAX_LIST_CARDS, ToolContext, ToolFailure, check_len, input_schema, read_only, resolve_deck_id,
-    resolve_game, trimmed,
+    MAX_LIST_CARDS, ToolContext, ToolFailure, check_len, check_range, input_schema, read_only,
+    resolve_deck_id, resolve_folder_id, resolve_game, trimmed,
 };
 
 pub const LIST_NAME: &str = "list_decks";
 pub const GET_NAME: &str = "get_deck";
-/// Most decks `list_decks` returns; more sets `truncated`.
-pub const MAX_DECKS_LISTED: usize = 100;
-/// In `list_decks`, a deck description longer than this many characters is cut (with an
-/// ellipsis); every other deck tool returns it whole.
+/// Most decks one `list_decks` page returns (and its default `limit`).
+pub const MAX_DECKS_LISTED: u8 = 100;
+/// Highest `list_decks` `page` accepted (a user holds far fewer decks a game).
+pub const MAX_DECK_PAGE: u32 = 1_000;
+/// In the deck listings (`list_decks`, `get_public_profile`, `find_decks_with_card` — through
+/// [`DeckSummary::listed`]), a deck description longer than this many characters is cut
+/// (with an ellipsis); every other deck tool returns it whole.
 pub const MAX_DESCRIPTION_CHARS: usize = 200;
 /// Longest `list_decks` `query`, in characters (after trimming).
 pub const MAX_QUERY_CHARS: usize = 200;
@@ -66,6 +73,23 @@ pub struct ListDecksInput {
     #[serde(default)]
     #[schemars(with = "String")]
     pub handle: Option<String>,
+    /// Only the decks filed in this folder (a `folder_id` from list_deck_folders). The
+    /// user's own decks only: folders are private, so not with `handle`.
+    #[schemars(range(min = 1))]
+    #[serde(default)]
+    #[schemars(with = "i64")]
+    pub folder_id: Option<i64>,
+    /// Decks per page (1–100, default 100).
+    #[schemars(range(min = 1, max = MAX_DECKS_LISTED))]
+    #[serde(default)]
+    #[schemars(with = "u8")]
+    pub limit: Option<u8>,
+    /// Which page of `limit` decks (1-based, default 1); `has_more` says whether to ask for
+    /// the next.
+    #[schemars(range(min = 1, max = MAX_DECK_PAGE))]
+    #[serde(default)]
+    #[schemars(with = "u32")]
+    pub page: Option<u32>,
     /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
     #[serde(default)]
     #[schemars(with = "String")]
@@ -103,7 +127,8 @@ pub struct DeckSummary {
     pub deck_id: i32,
     pub name: String,
     pub format: Option<String>,
-    /// The whole description, except in list_decks (cut to 200 characters there).
+    /// The whole description, except in the deck listings (list_decks, get_public_profile,
+    /// find_decks_with_card), which cut it to 200 characters.
     pub description: Option<String>,
     /// Copies in the deck (regular + foil), maybeboard excluded.
     pub card_count: i64,
@@ -142,6 +167,16 @@ impl DeckSummary {
             updated_at: deck.updated_at,
             folder_id: deck.folder_id,
         }
+    }
+
+    /// The summary as the deck listings give it: the description cut to
+    /// [`MAX_DESCRIPTION_CHARS`] (with an ellipsis) — one rule for `list_decks` (up to 100
+    /// decks a page), `get_public_profile` (up to 25) and `find_decks_with_card` (up to 100).
+    pub fn listed(mut self) -> Self {
+        self.description = self
+            .description
+            .map(|d| truncate_chars(&d, MAX_DESCRIPTION_CHARS));
+        self
     }
 
     /// The header of one deck row ([`deck_header`], the deck list's own shaping).
@@ -187,10 +222,13 @@ pub fn section_summaries(detail: &DeckDetail) -> Vec<SectionSummary> {
 
 #[derive(Debug, Serialize)]
 pub struct ListDecksOutput {
-    /// Most recently updated first.
+    /// This page, most recently updated first.
     pub decks: Vec<DeckSummary>,
-    /// Whether more decks matched than were returned (narrow with `query`).
-    pub truncated: bool,
+    pub page: u32,
+    /// How many decks match in all (the query, the folder).
+    pub total: usize,
+    /// Whether a later page has more.
+    pub has_more: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -252,17 +290,18 @@ pub struct LegalityIssue {
 pub fn list_tool() -> Tool {
     Tool::new(
         LIST_NAME,
-        "List the user's decks, most recently updated first (up to 100): name, format, card \
-         count, colours, commanders, value and the description (cut to 200 characters; \
-         get_deck returns it whole). `query` keeps only the decks whose name contains every \
-         one of its words. `truncated: true` means more decks matched than were returned — \
-         narrow with `query` (a word of the deck's name) to reach the others. Use a deck's \
-         `deck_id` with get_deck and the deck write tools. A deck's `folder_id` is the \
-         folder it is filed under (list_deck_folders names them), `null` for none. With \
-         `handle` (another player's public handle, e.g. \"alice-0001\") it lists that \
-         player's public decks instead — read-only to you: pass the same `handle` to \
-         get_deck, `url` is the public page and `folder_id` is always null; an unknown \
-         handle and one with no public deck answer the same not-found.",
+        "List the user's decks, most recently updated first, a page at a time (`limit` \
+         1–100, default 100; `page`): name, format, card count, colours, commanders, value \
+         and the description (cut to 200 characters; get_deck returns it whole). `total` is \
+         the exact number of matching decks and `has_more` says whether to ask for the next \
+         page. `query` keeps only the decks whose name contains every one of its words; \
+         `folder_id` (from list_deck_folders) only the decks filed in that folder. Use a \
+         deck's `deck_id` with get_deck and the deck write tools. A deck's `folder_id` is \
+         the folder it is filed under, `null` for none. With `handle` (another player's \
+         public handle, e.g. \"alice-0001\") it lists that player's public decks instead — \
+         read-only to you: pass the same `handle` to get_deck, `url` is the public page and \
+         `folder_id` is always null (folders are private, so `folder_id` cannot go with \
+         `handle`); an unknown handle and one with no public deck answer the same not-found.",
         input_schema::<ListDecksInput>(),
     )
     .with_title("List decks")
@@ -300,8 +339,32 @@ pub async fn list(
         check_len("query", query, MAX_QUERY_CHARS)?;
     }
     let handle = public_handle(input.handle.as_deref())?;
-    let decks = match handle {
-        None => user_decks(ctx.state, ctx.principal.user.id, &game, query).await?,
+    let folder_id = input.folder_id.map(resolve_folder_id).transpose()?;
+    if folder_id.is_some() && handle.is_some() {
+        return Err(ToolFailure::new(
+            "folder_id lists the user's own decks (folders are private); omit it with handle",
+        ));
+    }
+    let limit = usize::from(check_range(
+        "limit",
+        input.limit.unwrap_or(MAX_DECKS_LISTED),
+        MAX_DECKS_LISTED,
+    )?);
+    let page = check_range("page", input.page.unwrap_or(1), MAX_DECK_PAGE)?;
+    if let Some(folder_id) = folder_id {
+        // The folder tools' own not-found: a folder that is not the caller's (or this
+        // game's) is unknown, never an empty folder.
+        let folders = list_folders_for(ctx.state, ctx.principal.user.id, &game).await?;
+        if !folders.iter().any(|folder| folder.id == folder_id) {
+            return Err(AppError::NotFound("folder not found".to_string()).into());
+        }
+    }
+    let decks: Vec<DeckResponse> = match handle {
+        None => user_decks(ctx.state, ctx.principal.user.id, &game, query)
+            .await?
+            .into_iter()
+            .filter(|deck| folder_id.is_none_or(|id| deck.folder_id == Some(id)))
+            .collect(),
         // Another player's public decks, through the public list's own core (across games,
         // newest first), narrowed to the game and the name words here.
         Some(handle) => public_decks_for(ctx.state, handle)
@@ -312,24 +375,33 @@ pub async fn list(
             .filter(|deck| query.is_none_or(|q| name_has_every_word(&deck.name, q)))
             .collect(),
     };
-    let truncated = decks.len() > MAX_DECKS_LISTED;
+    let total = decks.len();
+    let (skip, has_more) = page_window(total, page, limit);
     Ok(ListDecksOutput {
         decks: decks
             .into_iter()
-            .take(MAX_DECKS_LISTED)
+            .skip(skip)
+            .take(limit)
             .map(|deck| {
-                let mut summary = DeckSummary::new(ctx.links, deck);
-                if let Some(handle) = handle {
-                    summary = summary.public(ctx.links, handle);
+                let summary = DeckSummary::new(ctx.links, deck);
+                match handle {
+                    Some(handle) => summary.public(ctx.links, handle),
+                    None => summary,
                 }
-                summary.description = summary
-                    .description
-                    .map(|d| truncate_chars(&d, MAX_DESCRIPTION_CHARS));
-                summary
+                .listed()
             })
             .collect(),
-        truncated,
+        page,
+        total,
+        has_more,
     })
+}
+
+/// Where page `page` of `limit` rows starts in a list of `total`, and whether a later page
+/// has more: `(skip, has_more)`.
+fn page_window(total: usize, page: u32, limit: usize) -> (usize, bool) {
+    let skip = (page as usize - 1).saturating_mul(limit);
+    (skip, skip.saturating_add(limit) < total)
 }
 
 /// Whether `name` contains every whitespace-separated word of `query`, ignoring case — the
@@ -448,5 +520,41 @@ mod tests {
         assert!(name_has_every_word("Dragon Tribal", "  drag  "));
         assert!(!name_has_every_word("Dragon Tribal", "dragon elves"));
         assert!(name_has_every_word("Anything", ""));
+    }
+
+    #[test]
+    fn a_page_window_walks_the_list_to_its_end() {
+        assert_eq!(page_window(250, 1, 100), (0, true));
+        assert_eq!(page_window(250, 2, 100), (100, true));
+        assert_eq!(page_window(250, 3, 100), (200, false));
+        assert_eq!(page_window(250, 4, 100), (300, false));
+        assert_eq!(page_window(100, 1, 100), (0, false));
+        assert_eq!(page_window(0, 1, 100), (0, false));
+        assert!(!page_window(5, MAX_DECK_PAGE, 100).1);
+    }
+
+    #[test]
+    fn a_listed_summary_cuts_its_description_to_200_characters() {
+        let links = Links::new("https://cards.example");
+        let deck = |description: Option<String>| DeckSummary {
+            deck_id: 1,
+            name: "Deck".to_string(),
+            format: None,
+            description,
+            card_count: 0,
+            color_identity: None,
+            commanders: Vec::new(),
+            value_usd: None,
+            is_public: false,
+            updated_at: DateTimeUtc::default(),
+            url: links.deck_page("mtg", 1),
+            folder_id: None,
+        };
+        let cut = deck(Some("é".repeat(4000))).listed().description.unwrap();
+        assert_eq!(cut.chars().count(), MAX_DESCRIPTION_CHARS);
+        assert!(cut.ends_with('…'));
+        let short = "short".to_string();
+        assert_eq!(deck(Some(short.clone())).listed().description, Some(short));
+        assert_eq!(deck(None).listed().description, None);
     }
 }

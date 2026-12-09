@@ -180,7 +180,9 @@ async fn list_and_get_deck_read_sections_cards_and_legality() {
     let copied = new_deck(&app, &key, json!({ "from_precon": COMMANDER_SLUG })).await;
 
     let listed = structured(&call(&app, &key, "list_decks", json!({})).await);
-    assert_eq!(listed["truncated"], false);
+    assert_eq!(listed["has_more"], false);
+    assert_eq!(listed["page"], 1);
+    assert!(listed.get("truncated").is_none(), "{listed:?}");
     let ids: Vec<i64> = listed["decks"]
         .as_array()
         .unwrap()
@@ -484,7 +486,7 @@ async fn deck_input_caps_are_enforced_and_nothing_is_written() {
 }
 
 #[tokio::test]
-async fn deck_descriptions_are_whole_except_in_the_list() {
+async fn deck_descriptions_are_whole_except_in_the_listings() {
     let app = mcp_app().await;
     let (_, key) = deck_user(&app, "mcp-deck-description@example.com").await;
     let description = format!("{} the end.", "Long notes. ".repeat(30));
@@ -518,15 +520,35 @@ async fn deck_descriptions_are_whole_except_in_the_list() {
     );
     assert_eq!(updated["description"], edited);
 
-    // Only the list cuts it.
+    // Only the listings cut it — list_decks and find_decks_with_card, one rule.
     let listed = structured(&call(&app, &key, "list_decks", json!({})).await);
     let cut = listed["decks"][0]["description"].as_str().unwrap();
     assert_eq!(cut.chars().count(), 200, "{cut}");
     assert!(cut.ends_with('…'), "{cut}");
+    structured(
+        &call(
+            &app,
+            &key,
+            "add_deck_cards",
+            json!({ "deck_id": deck_id, "items": [{ "card_id": super::mcp::WHITE_SENTINEL }] }),
+        )
+        .await,
+    );
+    let found = structured(
+        &call(
+            &app,
+            &key,
+            "find_decks_with_card",
+            json!({ "card_id": super::mcp::WHITE_SENTINEL }),
+        )
+        .await,
+    );
+    assert_eq!(found["decks"][0]["deck"]["deck_id"], deck_id);
+    assert_eq!(found["decks"][0]["deck"]["description"], cut);
 }
 
 #[tokio::test]
-async fn list_decks_query_reaches_decks_past_the_cap() {
+async fn list_decks_pages_and_its_query_reaches_decks_past_the_first_page() {
     let app = mcp_app().await;
     let (_, key) = deck_user(&app, "mcp-deck-query@example.com").await;
     let dragons = new_deck(&app, &key, json!({ "name": "Dragon Tribal" })).await;
@@ -564,9 +586,45 @@ async fn list_decks_query_reaches_decks_past_the_cap() {
             .collect()
     };
     let all = structured(&call(&app, &key, "list_decks", json!({})).await);
-    assert_eq!(all["truncated"], true);
+    assert_eq!(all["has_more"], true);
+    assert_eq!(all["total"], 102);
     assert_eq!(ids(&all).len(), 100);
     assert!(!ids(&all).contains(&dragons));
+    // Page 2 reaches the rest — the oldest deck last — and is the end.
+    let second = structured(&call(&app, &key, "list_decks", json!({ "page": 2 })).await);
+    assert_eq!(
+        (second["page"].clone(), second["has_more"].clone()),
+        (json!(2), json!(false))
+    );
+    assert_eq!(second["total"], 102);
+    assert_eq!(ids(&second).len(), 2);
+    assert_eq!(ids(&second).last(), Some(&dragons));
+    let mut walked = ids(&all);
+    walked.extend(ids(&second));
+    assert_eq!(
+        walked
+            .iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
+        102
+    );
+    // A smaller `limit` pages the same order.
+    let small =
+        structured(&call(&app, &key, "list_decks", json!({ "limit": 10, "page": 3 })).await);
+    assert_eq!(ids(&small), ids(&all)[20..30]);
+    assert_eq!(small["has_more"], true);
+    // Past the end: an empty page, still the exact total.
+    let past = structured(&call(&app, &key, "list_decks", json!({ "page": 4 })).await);
+    assert_eq!(past["decks"], json!([]));
+    assert_eq!(past["total"], 102);
+    for (arguments, phrase) in [
+        (json!({ "limit": 0 }), "limit must be between 1 and 100"),
+        (json!({ "limit": 101 }), "limit must be between 1 and 100"),
+        (json!({ "page": 0 }), "page must be between 1 and 1000"),
+    ] {
+        let message = tool_error(&call(&app, &key, "list_decks", arguments.clone()).await);
+        assert!(message.contains(phrase), "{arguments}: {message}");
+    }
 
     // Every word, any order, any case — applied before the cap.
     let found = structured(
@@ -578,10 +636,16 @@ async fn list_decks_query_reaches_decks_past_the_cap() {
         )
         .await,
     );
-    assert_eq!(found["truncated"], false);
+    assert_eq!(
+        (found["total"].clone(), found["has_more"].clone()),
+        (json!(1), json!(false))
+    );
     assert_eq!(ids(&found), [dragons]);
     let fillers = structured(&call(&app, &key, "list_decks", json!({ "query": "filler" })).await);
-    assert_eq!(fillers["truncated"], true);
+    assert_eq!(
+        (fillers["total"].clone(), fillers["has_more"].clone()),
+        (json!(101), json!(true))
+    );
     assert_eq!(ids(&fillers).len(), 100);
     let none = structured(
         &call(
@@ -593,10 +657,13 @@ async fn list_decks_query_reaches_decks_past_the_cap() {
         .await,
     );
     assert_eq!(none["decks"], json!([]));
-    assert_eq!(none["truncated"], false);
+    assert_eq!(
+        (none["total"].clone(), none["has_more"].clone()),
+        (json!(0), json!(false))
+    );
     // A blank query is no filter; an over-long one is refused.
     let blank = structured(&call(&app, &key, "list_decks", json!({ "query": "  " })).await);
-    assert_eq!(blank["truncated"], true);
+    assert_eq!(blank["has_more"], true);
     let message = tool_error(
         &call(
             &app,

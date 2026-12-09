@@ -124,7 +124,12 @@ fn contains_pattern(word: &str) -> String {
 /// printing as surely as its name does (`cmr 129` is the Commander Legends Sol Ring; that is
 /// how a checklist, a binder page and a deck export all spell it), so a digit-bearing word
 /// that is the collector number of a printing in a set another word names counts too — but
-/// only paired with a set word: `129` alone names nothing (every set has a #129).
+/// only paired with a set word: `129` alone names nothing (every set has a #129). For that
+/// number arm a word that is exactly a set's code names **that set alone**
+/// ([`WordSets::for_number`]): `tla 129` is Avatar #129, never an Ou*tla*ws #129. A word's
+/// own arm keeps every set it names, code and name substring both, so a set named by name
+/// words that include another set's code (`brothers war`, with `war` War of the Spark's
+/// code) still answers.
 ///
 /// **A term that names a set asks about the set, not its cards** (`term_names_a_set`, the
 /// caller's answer from [`term_names_a_set`]). Without that gate `bloomburrow`, `commander
@@ -139,7 +144,7 @@ fn contains_pattern(word: &str) -> String {
 /// name word is the set-and-number pair, which is meant.
 ///
 /// The set half is resolved in Rust from the set map the handler already holds
-/// (`set_codes_for`: a word → the codes of every set it names), so what reaches SQL is
+/// (`set_codes_for`: a word → the [`WordSets`] it names), so what reaches SQL is
 /// `name LIKE … OR set_code IN (…) OR (set_code IN (…) AND collector_number IN (…))` —
 /// bound lists the `(game, set_code[, collector_number])` indexes answer — and never a
 /// `LIKE` on `cards.set_name` (no index) or a correlated subquery, either of which turns the
@@ -170,7 +175,7 @@ pub(crate) fn every_word_in_name_or_set_with<C>(
     mut like: impl FnMut(String) -> SimpleExpr,
     set_column: C,
     number_column: C,
-    set_codes_for: impl Fn(&str) -> Vec<String>,
+    set_codes_for: impl Fn(&str) -> WordSets,
     term_names_a_set: bool,
 ) -> Result<NameOrSetMatch, AppError>
 where
@@ -192,21 +197,27 @@ where
         });
     }
 
-    let codes_per_word: Vec<Vec<String>> = words
+    let sets_per_word: Vec<WordSets> = words
         .iter()
         .map(|word| {
-            let codes = set_codes_for(word);
-            if codes.len() > MAX_SET_CODES_PER_WORD {
-                Vec::new()
+            let sets = set_codes_for(word);
+            if sets.codes.len() > MAX_SET_CODES_PER_WORD {
+                WordSets::default()
             } else {
-                codes
+                sets
             }
         })
         .collect();
-    // Every set any word names — the sets a collector-number word may sit in.
-    let mut named_sets: Vec<String> = codes_per_word.iter().flatten().cloned().collect();
+    // The sets a collector-number word may sit in: per word, the one set it is the exact
+    // code of, else every set its name substring reaches — so `tla 129` is Avatar #129
+    // only, while the `tla` word's own arm below still reaches Ou*tla*ws by name.
+    let mut named_sets: Vec<String> = sets_per_word
+        .iter()
+        .flat_map(WordSets::for_number)
+        .collect();
     named_sets.sort();
     named_sets.dedup();
+    let codes_per_word = sets_per_word.into_iter().map(|sets| sets.codes);
     let mut number_words = 0;
     let mut widened = false;
 
@@ -311,12 +322,53 @@ fn dedup_words(words: Vec<&str>) -> Vec<&str> {
 /// [`term_names_a_set`] gate are for.
 const MIN_SET_NAME_WORD_CHARS: usize = 3;
 
+/// The sets one search word names, as [`every_word_in_name_or_set_with`] needs them: every
+/// set the word names ([`set_codes_matching`] — its own every-word arm), plus the one set
+/// it is exactly the code of, if any — the only set a collector number beside it is looked
+/// up in.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct WordSets {
+    /// Every set the word names: the set it is the code of **and** every set whose name
+    /// contains it. Sorted.
+    pub(crate) codes: Vec<String>,
+    /// The set whose code the word is, if any.
+    pub(crate) exact: Option<String>,
+}
+
+impl WordSets {
+    /// Both halves for `word` out of a game's `code → name` set map.
+    pub(crate) fn of(word: &str, sets: &HashMap<String, String>) -> Self {
+        Self {
+            codes: set_codes_matching(word, sets),
+            exact: sets
+                .keys()
+                .find(|code| code.eq_ignore_ascii_case(word))
+                .cloned(),
+        }
+    }
+
+    /// The sets a collector number beside this word may sit in: **the exact code alone when
+    /// the word is one** (`tla 129` is Avatar #129, how a checklist spells a printing — never
+    /// also #129 of Ou*tla*ws of Thunder Junction and its commander, token and promo sets,
+    /// whose names merely contain `tla`), else every set the word names by name.
+    fn for_number(&self) -> Vec<String> {
+        match &self.exact {
+            Some(code) => vec![code.clone()],
+            None => self.codes.clone(),
+        }
+    }
+}
+
 /// The set codes one search word names, out of a game's `code → name` set map: a set whose
 /// **code** is the word (`cmr`, case-insensitively, whole — a code is an identifier, and a
 /// substring of one names nothing) or whose **name** contains it (`legends` → Commander
 /// Legends, Legends, …; [`MIN_SET_NAME_WORD_CHARS`] or longer), under the same ASCII
-/// lower-case fold as the SQL `LIKE`s beside it. Sorted, so the SQL a term compiles to is
-/// deterministic. The word arrives raw — not `LIKE`-escaped — since this match is in Rust.
+/// lower-case fold as the SQL `LIKE`s beside it. Both, even for a word that is a code: a
+/// set named by its name words may carry another set's code among them (`war` in "The
+/// Brothers' War", `all` and `one` in "Phyrexia: All Will Be One"), and every word must
+/// match. Only the collector-number arm confines a code word to its own set
+/// ([`WordSets::for_number`]). Sorted, so the SQL a term compiles to is deterministic. The
+/// word arrives raw — not `LIKE`-escaped — since this match is in Rust.
 pub(crate) fn set_codes_matching(word: &str, sets: &HashMap<String, String>) -> Vec<String> {
     let needle = word.to_ascii_lowercase();
     let by_name = needle.chars().count() >= MIN_SET_NAME_WORD_CHARS;
@@ -454,7 +506,7 @@ mod tests {
             name_like,
             card::Column::SetCode,
             card::Column::CollectorNumber,
-            |word| set_codes_matching(word, sets),
+            |word| WordSets::of(word, sets),
             term_names_a_set(term, sets),
         )
         .expect("compiles");
@@ -489,6 +541,95 @@ mod tests {
         assert!(set_codes_matching("zzz", &sets()).is_empty());
     }
 
+    /// Codes that are also substrings of other sets' names: `tla` sits inside "Ou*tla*ws",
+    /// `leg` inside "Commander *Leg*ends". Its own fixture, so `sets()`'s asserts don't shift.
+    fn overlapping_sets() -> HashMap<String, String> {
+        HashMap::from([
+            ("tla".to_string(), "Avatar: The Last Airbender".to_string()),
+            ("otj".to_string(), "Outlaws of Thunder Junction".to_string()),
+            (
+                "otc".to_string(),
+                "Outlaws of Thunder Junction Commander".to_string(),
+            ),
+            ("leg".to_string(), "Legends".to_string()),
+            ("cmr".to_string(), "Commander Legends".to_string()),
+        ])
+    }
+
+    #[test]
+    fn a_word_that_is_a_code_names_its_set_and_every_set_whose_name_holds_it() {
+        let sets = overlapping_sets();
+        // Its own arm: the code's set and every set whose name carries the word…
+        assert_eq!(set_codes_matching("tla", &sets), vec!["otc", "otj", "tla"]);
+        assert_eq!(set_codes_matching("TLA", &sets), vec!["otc", "otj", "tla"]);
+        assert_eq!(set_codes_matching("leg", &sets), vec!["cmr", "leg"]);
+        // …but a collector number beside it sits in the code's set alone.
+        assert_eq!(WordSets::of("TLA", &sets).for_number(), vec!["tla"]);
+        assert_eq!(WordSets::of("leg", &sets).for_number(), vec!["leg"]);
+        // A word that is no code names sets by substring, for both.
+        assert_eq!(set_codes_matching("thunder", &sets), vec!["otc", "otj"]);
+        assert_eq!(set_codes_matching("Outlaws", &sets), vec!["otc", "otj"]);
+        assert_eq!(set_codes_matching("legends", &sets), vec!["cmr", "leg"]);
+        assert_eq!(set_codes_matching("airbender", &sets), vec!["tla"]);
+        let thunder = WordSets::of("thunder", &sets);
+        assert_eq!(thunder.exact, None);
+        assert_eq!(thunder.for_number(), vec!["otc", "otj"]);
+    }
+
+    #[test]
+    fn a_code_and_a_number_bind_the_number_arm_to_that_one_code() {
+        let sets = overlapping_sets();
+        assert!(!term_names_a_set("tla 129", &sets));
+        let (sql, binds) = compile("tla 129", &sets, false);
+        assert_eq!(sql.matches("\"collector_number\" IN (").count(), 1, "{sql}");
+        // The number arm's named-set list is `tla` alone, never `otj`/`otc`…
+        assert!(
+            sql.contains("\"set_code\" IN (?) AND \"cards\".\"collector_number\" IN ("),
+            "{sql}"
+        );
+        assert_eq!(sql.matches("\"set_code\" IN (?)").count(), 1, "{sql}");
+        // …while the `tla` word's own arm keeps all three sets it names.
+        assert_eq!(sql.matches("\"set_code\" IN (?, ?, ?)").count(), 1, "{sql}");
+        // `SELECT 1`, two name patterns, three codes, one code, one number spelling.
+        assert_eq!(binds, 8);
+        // A name word still reaches every set it is part of, number arm included.
+        let (sql, _) = compile("thunder 129", &sets, false);
+        assert!(
+            sql.contains("\"set_code\" IN (?, ?) AND \"cards\".\"collector_number\" IN ("),
+            "{sql}"
+        );
+        // Beside a name word the number arm takes the union: `thunder` names Outlaws by
+        // name, `tla` adds its own code — so `thunder tla 129` may be Outlaws #129 (every
+        // word explained: `thunder` and `tla` both by Outlaws' name).
+        let (sql, _) = compile("thunder tla 129", &sets, false);
+        assert!(
+            sql.contains("\"set_code\" IN (?, ?, ?) AND \"cards\".\"collector_number\" IN ("),
+            "{sql}"
+        );
+    }
+
+    /// The regression the exact-code rule must not cause: a set named by its name words,
+    /// one of them another set's code (`war`, War of the Spark), still names that set —
+    /// every word must match, so dropping The Brothers' War from `war`'s arm would match
+    /// nothing at all.
+    #[test]
+    fn a_set_name_word_that_is_another_sets_code_still_names_the_set() {
+        let sets = HashMap::from([
+            ("bro".to_string(), "The Brothers' War".to_string()),
+            ("war".to_string(), "War of the Spark".to_string()),
+            ("one".to_string(), "Phyrexia: All Will Be One".to_string()),
+            ("all".to_string(), "Alliances".to_string()),
+        ]);
+        assert_eq!(set_codes_matching("war", &sets), vec!["bro", "war"]);
+        assert_eq!(set_codes_matching("one", &sets), vec!["one"]);
+        assert_eq!(set_codes_matching("all", &sets), vec!["all", "one"]);
+        assert!(!term_names_a_set("urza brothers war", &sets));
+        let (sql, _) = compile("urza brothers war", &sets, false);
+        // `brothers` → bro; `war` → bro and war: the BRO printing satisfies both arms.
+        assert!(sql.contains("\"set_code\" IN (?, ?)"), "{sql}");
+        assert!(!sql.contains("collector_number"), "{sql}");
+    }
+
     #[test]
     fn term_names_a_set_takes_every_word_of_any_length_or_a_whole_code() {
         assert!(term_names_a_set("oath of the gatewatch", &sets()));
@@ -516,7 +657,7 @@ mod tests {
             name_like,
             card::Column::SetCode,
             card::Column::CollectorNumber,
-            |_| Vec::new(),
+            |_| WordSets::default(),
             false,
         )
         .expect("compiles");
@@ -602,7 +743,7 @@ mod tests {
                 name_like,
                 card::Column::SetCode,
                 card::Column::CollectorNumber,
-                |_| Vec::new(),
+                |_| WordSets::default(),
                 false,
             ),
             Err(AppError::Validation(_))

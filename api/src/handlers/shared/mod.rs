@@ -18,6 +18,7 @@ pub(crate) mod dto;
 pub(crate) mod grouping;
 pub(crate) mod holdings;
 pub(crate) mod holdings_adjust;
+pub(crate) mod holdings_move;
 pub(crate) mod lookup;
 pub(crate) mod pagination;
 pub(crate) mod pricing;
@@ -52,8 +53,10 @@ pub(crate) use holdings::{
     resolve_set_scope, summarize_holdings, validate_quantity,
 };
 pub(crate) use holdings_adjust::{AdjustQuantitiesRequest, HoldingDelta, adjust_card_holding};
+pub(crate) use holdings_move::move_card_holding;
 pub(crate) use lookup::{
     identity_printing_ids, load_card, load_group_set_codes, load_set, require_game,
+    require_same_card,
 };
 pub(crate) use pagination::{
     DEFAULT_DROP_PAGE_SIZE, DEFAULT_PAGE_SIZE, DataBody, MAX_DROP_PAGE_SIZE, MAX_PAGE_SIZE, Page,
@@ -65,8 +68,8 @@ pub(crate) use product_holdings::{
 };
 pub(crate) use product_holdings_adjust::adjust_product_holding;
 pub(crate) use search::{
-    every_word_in_name_or_set_with, every_word_matches, every_word_matches_with,
-    leading_words_rank, search_condition, set_codes_matching, starts_with_rank, term_names_a_set,
+    WordSets, every_word_in_name_or_set_with, every_word_matches, every_word_matches_with,
+    leading_words_rank, search_condition, starts_with_rank, term_names_a_set,
 };
 pub(crate) use sort::{SortDir, SortField, apply_card_sort};
 pub(crate) use type_line::split_type_line;

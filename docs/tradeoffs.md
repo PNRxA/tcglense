@@ -206,7 +206,7 @@ tell an assistant "add these cards to my collection" — or "start a deck from t
 swap in these cards", "import my Archidekt collection", "what does my deck still need, and
 give me a TCGplayer link", "tell me when this drops under $5" — and have it search, confirm
 with them, and write, or keep a game's life totals by voice through the life counter. Its
-seventy-four tools cover nearly everything the REST API does for the user's own library; what
+seventy-five tools cover nearly everything the REST API does for the user's own library; what
 it deliberately leaves out is listed at the end of this section.
 
 - **In-process in the API binary, not a separate service.** Every tool is a thin wrapper
@@ -215,12 +215,37 @@ it deliberately leaves out is listed at the end of this section.
   life counter's `*_for` cores, and the catalog, holdings, import/export, precon,
   sealed-product, deck, sharing and price-alert handlers' bodies split out as `pub(crate)`
   cores — a pure move, so REST and the tool cannot drift; only `adjust_deck_cards`,
-  `adjust_product_holding`, `precons_shipped_in`, `holdings_export_page` and
-  `delivery_status_for` are new cores with no REST route over them yet). A separate MCP service would either call the REST API over
+  `adjust_product_holding`, `move_card_holding`, `precons_shipped_in`, `holdings_export_page`,
+  `delivery_status_for` and `missing_in_set_page` / `missing_totals_by_set` are new cores with
+  no REST route over them yet). A separate MCP service would either call the REST API over
   HTTP (a second hop, a second auth translation, and a service that drifts from the API) or
   duplicate the query logic. In-process, a tool gets the exact REST semantics for free, the
   endpoint shares the API's auth seams, rate limiters, DB pool and deploy, and self-hosters
   run nothing extra.
+- **"What am I missing from this set?" is one MCP call, over a core with no REST route.** The
+  question took an assistant ~37 calls (page the set, page the holdings, diff, price), so
+  `get_holdings_analysis` answers it: kind `set_missing` pages one set's unheld printings with
+  an exact count and value, and the `sets` kind's collection rows carry the same two figures.
+  - *Enumerated, not subtracted.* `missing_cards` is the set's grid printings
+    (`catalog_cards`) less those a held card covers (`COALESCE(folded_onto_id, id)`), counted
+    one by one — the rows the value sums over and the listing's own total — rather than
+    `card_count − owned_cards`. The stored count is the provider's (it includes printings the
+    catalog doesn't list) and `owned_cards` counts a held base and its held ★ twice, so the
+    subtraction can be off by a few and could not be summed; the description says the two may
+    differ instead of clamping one to the other.
+  - *Cheapest finish, never etched.* The value is what completing the set would cost — one
+    copy of each, at the lower of `usd` / `usd_foil` (`cheapest_single_cents`, the Secret Lair
+    drops' floor). Etched is a price, not a holding, so it is ignored; an unpriced printing is
+    counted apart, never valued at zero.
+  - *Sorted and paged in Rust.* One set is bounded, and sorting by the same cents the total
+    sums keeps the order and the figure one number (the catalog's SQL `price` sort is a
+    `COALESCE`, not the minimum).
+  - *MCP-only on `sets`, for the page's sets only.* Two extra queries per 50-set page, never one
+    per set and never through `analytics_cache`; adding the fields to the REST
+    `CollectionSet` would change a ts-rs wire type and cost every landing load the extra
+    queries for figures the SPA does not show yet.
+  - *No REST route yet.* The SPA has no "missing cards" view; when it gets one, the route
+    wraps the same core (the precedent of `holdings_export_page` / `precons_shipped_in`).
 - **The official `rmcp` SDK, not hand-rolled JSON-RPC.** MCP has had several revisions in
   18 months (2024-11-05, 2025-03-26, 2025-06-18, 2025-11-25, 2026-07-28), and the current one
   is a different wire era — stateless, no `initialize`, per-request `_meta`, mandatory
@@ -297,13 +322,36 @@ it deliberately leaves out is listed at the end of this section.
     is what "which card is this?" wants; `unique:prints` (every matching printing — "every
     Sol Ring with that art"), `unique:art` and `order:` / `direction:` override exactly as on
     the listing, because this is the general search. `has_more` is one row of over-fetch, no
-    `COUNT(*)`.
-  - **Only a filtered listing pages.** `page` (with `limit` up to 50) walks a filter with at
+    `COUNT(*)`. The cost: `filter: "set:dsk"` answers distinct card **names** — a set's
+    showcase / borderless / extended variants and duplicate printings fold away, the walk
+    never matches `get_set`'s `card_count`, and `set:x (cn:1 or cn:300)` drops one of two
+    numbers that are the same card. Rather than a set-specific default (a second vocabulary),
+    every place that teaches the set walk or a set + number lookup says `set:<code>
+    unique:prints` (`order:number` for collector order).
+  - **Only a filtered listing pages.** `page` (with `limit` up to 100, default 25 — a
+    listing that omitted `limit` used to walk a set 5 cards a call) walks a filter with at
     most one query by offset — "every card in `set:blb`" is a loop until `has_more` is false,
     with no total (a `COUNT(*)` per page would double every read). A batch of several queries
     is a lookup, capped at 10 each and refused past page 1, and so is the no-filter mode,
     whose order is a relevance rank plus a printing swap — a page 2 of it would answer
-    nothing an assistant asks.
+    nothing an assistant asks. A lookup keeps its default of 5: it is a batch of names whose
+    first hit is usually the answer.
+  - **The grammar inputs take 1000 characters, not 200.** One `set:x unique:prints (cn:1 or
+    … )` call fits ~90 collector numbers instead of ~15; the compiler's own 4096-byte,
+    256-token and depth-64 bounds (REST `q`'s only limits) still guard the SQL, and 1000
+    four-byte characters stay under 4096 bytes. One const (`tools::MAX_SEARCH_SYNTAX_CHARS`)
+    covers every tool input in that grammar; plain name/substring inputs, which compile to
+    `LIKE` terms per word, stay at 200.
+  - **`compact` is opt-in, and a boolean rather than a `fields` list.** A full row's
+    `image_url`, `url` and `set_name` are derivable from `id` and `set_code`, and on a long
+    listing they are roughly two thirds of the payload. But the server's rule is that the
+    user sees the image link before any collection change, so the default keeps the links on
+    every row (and the wire shape byte-for-byte); `compact: true` moves them into one `links`
+    object of URL templates (built by the real links' own functions, so they cannot drift),
+    and the descriptions say to build the image link from it before a change. A `fields`
+    list would be a projection vocabulary to validate, document and keep in step with every
+    row shape for a saving the one boolean already captures — and an assistant could drop
+    `id` with it.
   - **An unknown art tag or set code is an empty result, not an error** (Scryfall's
     behaviour, and the compiler's). That is the accepted cost of reusing the grammar; it is
     mitigated by a static `note` on every empty filter result pointing at `search_art_tags`.
@@ -382,14 +430,17 @@ it deliberately leaves out is listed at the end of this section.
   `commander`: the browse tile's face card is the first card upstream lists when the deck has
   no command zone (a Jumpstart theme), and only `get_precon`'s `board: "commander"` rows say
   what the command zone holds.
-- **Deck descriptions are whole except in the list; the list is narrowed by name.**
+- **Deck descriptions are whole except in the listings; the list pages in memory.**
   `update_deck` replaces a description whole, so every tool an assistant would edit from
   (`get_deck`, and the create/update echoes) returns the stored text whole (≤ 4000
-  characters) — a cut read followed by a whole write would silently drop the rest. Only
-  `list_decks` cuts it to 200 characters, since it is up to 100 decks of summary. The list
-  stays capped at 100 with no offset; a `query` (the precon/product every-word name rule,
-  applied in `user_decks`' query before any header is built) is how an assistant reaches an
-  older deck, which is how a user names one anyway. `update_deck` is annotated destructive
+  characters) — a cut read followed by a whole write would silently drop the rest. Only the
+  listings — `list_decks` (up to 100 a page), `get_public_profile` (up to 25,
+  `MAX_PROFILE_DECKS`) and `find_decks_with_card` (up to 100) — cut it to 200 characters, through one `DeckSummary::listed`. `list_decks`
+  pages (`limit` ≤ 100, `page`, exact `total`) and narrows to a folder **in memory** over
+  `user_decks`' whole answer rather than a new paged query: a user holds at most 1000 decks a
+  game, the core already builds every header, and one more SQL shape would be one more
+  place for the REST list and the tool to drift. A `query` (the precon/product every-word
+  name rule, applied in `user_decks`' query before any header is built) still narrows first. `update_deck` is annotated destructive
   because it can overwrite or clear those fields.
 - **`get_deck` folds legality in; the analysis reads are one tool with a `kind`.** The
   question an assistant gets after an edit is "is it legal now?", so `get_deck` carries the
@@ -447,7 +498,8 @@ it deliberately leaves out is listed at the end of this section.
   `CardSummary`'s two absolute URLs (image + page) per row roughly double the tokens for links
   the assistant rarely shows. `CardLine` keeps what a decklist reads (name, set, number, type,
   cost, prices) and the descriptions point at `search_cards` / `list_printings` for a card's
-  links when the user wants to check a printing.
+  links when the user wants to check a printing. (`list_holdings` keeps a page `url` per
+  row, which its `compact: true` trades for the `links` templates.)
 - **`get_card` mirrors only four stores.** An assistant has no SPA to build "Where to buy",
   so `get_card` rebuilds the card page's links (`card_detail/stores.rs`, a mirror of
   `buyLinks.ts`) — but only TCGplayer and Cardmarket (the two that deep-link the exact
@@ -461,7 +513,7 @@ it deliberately leaves out is listed at the end of this section.
 - **The stricter classes are charged in the tool, not by classifying `/api/mcp`.** On REST
   the per-user class is picked from the path (`UserRoute::from_path`): the analysis reads
   are Analytics (30/min) and an add-to-collection is Import (10/min), because each does far
-  more work than a page read. `/api/mcp` is one path for seventy-four tools, so classifying it
+  more work than a page read. `/api/mcp` is one path for seventy-five tools, so classifying it
   would put every search under the analysis or import quota, and peeking into the JSON-RPC
   body from the limiter would couple the middleware to the protocol. Instead the seven tools
   that do that work (`get_deck_analysis`, `get_holdings_analysis`' analytics kinds,
@@ -699,6 +751,19 @@ it deliberately leaves out is listed at the end of this section.
   set codes and collector numbers). An assistant already repairs speech-to-text and
   spelling errors before it calls, and can retry with a shorter query; a server-side fuzzy
   resolver (trigram similarity ranking) is future work if transcripts show it is needed.
+- **A collector number beside a word that is exactly a set code is looked up in that set
+  only** (the universal search's card leg, which `search_cards` resolves through;
+  `shared::WordSets::for_number`). Before, the number arm bound every set the code word named,
+  including every set whose name contained it, so `tla 129` matched #129 in Avatar *and* in
+  every Ou*tla*ws of Thunder Junction set, and the name order picked an Outlaws card for most
+  such lookups. The rule is confined to the set + collector-number spelling: the code word's
+  own every-word arm still names its code's set **and** every set whose name contains it,
+  because every word must match and a set's name words can include another set's code —
+  confining that arm too broke `urza brothers war` (`war` is War of the Spark's code) and
+  `phyrexia all will one` (`all`, `one`). The cost: `<code> <number>` can't reach #N of a
+  set whose name merely contains the code — spell that set by a name word (`thunder 129`),
+  and beside such a word the number may sit in any set either word names (`thunder tla 129`
+  is the Outlaws #129). The benefit: a checklist's "set number" spelling is unambiguous.
 - **A generous per-IP ceiling (600/min), checked before the per-user one.** Real calls are
   authenticated and capped per user (the General bucket, shared with the user's session and
   keys); the per-IP class only backstops unauthenticated floods. It runs outside the per-user

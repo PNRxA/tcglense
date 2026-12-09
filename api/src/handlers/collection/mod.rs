@@ -14,7 +14,8 @@
 //!
 //! The handlers are split across submodules by concern — [`read`] (list / summary /
 //! owned-count reads), [`sets`] (per-set landing + by-drop), [`write`] (the owned-count
-//! upsert and its additive `adjust` twin), [`import`] (one-off external import), and the analytics quartet
+//! upsert and its additive `adjust` twin), [`import`] (one-off external import), [`missing`]
+//! (what a set lacks, for MCP — no REST route yet), and the analytics quartet
 //! [`value_history`] / [`value_change`] / [`price_movements`] / [`breakdown`] — with the
 //! import-specific DTOs kept here. The entity-agnostic wire DTOs, params, and helpers
 //! live in [`crate::handlers::shared::holdings`], shared with the wish list (its
@@ -35,6 +36,7 @@ mod analytics_inputs;
 mod breakdown;
 mod export;
 mod import;
+mod missing;
 mod price_movements;
 mod products;
 mod read;
@@ -70,6 +72,11 @@ pub(crate) use products::{
 };
 pub(crate) use read::{owned_counts_map, owned_list_page, summary};
 pub(crate) use sets::{owned_drop_page, owned_sets, owned_subtype_page};
+// "What is missing from a set, and what would it cost" — a core with no REST route yet,
+// read by the MCP `get_holdings_analysis` tool (`set_missing`, and the `sets` rows' totals).
+pub(crate) use missing::{
+    MissingSetPage, MissingSort, MissingTotals, missing_in_set_page, missing_totals_by_set,
+};
 // The import and export bodies, split out as cores the MCP import / export tools call
 // (`crate::mcp::tools::transfer`) so a rule added to a REST route is in the tool too.
 pub(crate) use export::{

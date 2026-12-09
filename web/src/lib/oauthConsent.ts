@@ -95,8 +95,8 @@ export type OAuthAccessDescriptions = {
  * informed consent, so it must cover everything the grant can do** (docs/invariants.md §
  * OAuth authorization server):
  *
- * - `mcp`: the MCP server's seventy-four tools (`api/src/mcp/server.rs` `tool_list()`), of
- *   which `is_write_tool` flags thirty-seven. Read, by item:
+ * - `mcp`: the MCP server's seventy-five tools (`api/src/mcp/server.rs` `tool_list()`), of
+ *   which `is_write_tool` flags thirty-eight. Read, by item:
  *   1. collection and wish list — `get_holdings` / `list_holdings` (counts, and paging the
  *      cards on either list), `get_holdings_analysis` (summary, per-set completion,
  *      breakdown; the collection's value history, value change and movers),
@@ -124,8 +124,9 @@ export type OAuthAccessDescriptions = {
  *      `list_releases`, `get_catalog_info` (formats, product / precon types, data freshness).
  *   Write, by item:
  *   1. `add_cards` / `remove_cards` / `add_products` / `remove_products` (deltas, either
- *      list) and `add_deck_to_collection` (one of the user's decks, a precon, or another
- *      player's public deck by handle);
+ *      list), `change_card_printings` (held copies to another printing, either list) and
+ *      `add_deck_to_collection` (one of the user's decks, a precon, or another player's
+ *      public deck by handle);
  *   2. `import_collection` (merge, overwrite, or **replace** — deletes every owned card the
  *      import does not hold);
  *   3. `create_deck` (incl. from a precon) / `import_deck` / `copy_deck` (own, or another
@@ -172,7 +173,7 @@ export const OAUTH_ACCESS_DESCRIPTIONS = {
     write: {
       lead: 'Change your cards, decks, games, sharing and price alerts:',
       items: [
-        'Add and remove cards and sealed products in your collection and wish list, ' +
+        'Add, change and remove cards and sealed products in your collection and wish list, ' +
           'including every card of a deck or preconstructed deck',
         'Import into your collection — or replace it, removing every card not in the import',
         'Create, import, copy, edit and delete decks and deck folders, including copies of ' +

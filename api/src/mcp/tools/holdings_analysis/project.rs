@@ -6,15 +6,22 @@
 //! mirrors of just the fields projected (the REST DTOs are `Serialize`-only wire types and
 //! stay untouched), then bounded:
 //!
-//! - `sets`: [`SETS_PER_PAGE`] sets a page, in the core's order (newest set first);
+//! - `sets`: [`SETS_PER_PAGE`] sets a page, in the core's order (newest set first); a
+//!   collection row also carries its missing totals (`collection::missing_totals_by_set`,
+//!   read for that page's sets only);
+//! - `set_missing`: [`MISSING_PER_PAGE`] compact card lines a page (no per-row link or image:
+//!   the envelope carries the set's page link);
 //! - `value_history`: the REST route's own down-sampled `range` series (never the full
 //!   daily one), then at most [`MAX_HISTORY_POINTS`] points, the newest kept;
 //! - `breakdown` and `movers`: already bounded by their cores (ten top holdings; five
 //!   gainers and five losers per kind, one window).
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::error::AppError;
+use crate::handlers::collection::{MissingSetPage, MissingTotals};
 use crate::handlers::shared::holdings::CollectionSet;
 use crate::handlers::shared::product_holdings::ProductHoldingSet;
 use crate::handlers::shared::{CollectionEntry, CollectionSummary, Page};
@@ -31,6 +38,8 @@ pub const GROUPS_PER_PAGE: u64 = 10;
 pub const MAX_GROUP_CARDS: usize = 30;
 /// Most points a `value_history` answer carries (every REST `range` but a long `all` fits).
 pub const MAX_HISTORY_POINTS: usize = 60;
+/// Missing printings one `set_missing` page carries.
+pub const MISSING_PER_PAGE: u64 = 100;
 
 /// Decode a cached analytics body. It is our own serialised payload, so a failure is an
 /// internal error (logged, reported generically).
@@ -106,41 +115,84 @@ pub struct HeldSet {
     /// The held cards include specially treated printings: kind "set_subtypes" lists them
     /// by treatment.
     pub has_subtypes: bool,
+    /// Collection only (`null` on the wish list, and for a set whose details are not synced
+    /// yet, which kind "set_missing" can't list either): the set's printings the collection
+    /// does not hold, exact — kind "set_missing" lists them. Can differ slightly from
+    /// `set_cards − held_cards` (that count includes printings the catalog doesn't list, and
+    /// a held card and its held foil-★ twin are two held cards but one printing).
+    pub missing_cards: Option<u64>,
+    /// Collection only (`null` on the wish list, for a set whose details are not synced yet,
+    /// and when no missing printing is priced): one
+    /// copy of each missing printing in its cheapest finish, USD.
+    pub missing_value_usd: Option<String>,
     /// An absolute link to the set's page.
     pub url: String,
 }
 
-/// One page of the core's set tiles (`page` is 1-based and already range-checked).
-pub fn sets(links: &Links, game: &str, all: Vec<CollectionSet>, page: u64) -> SetsOut {
-    let total_sets = all.len() as u64;
+/// One page of a list paged in memory: the page's items and the exact totals.
+pub struct Window<T> {
+    pub items: Vec<T>,
+    pub page: u64,
+    pub total: u64,
+    pub has_more: bool,
+}
+
+/// [`SETS_PER_PAGE`] of `all` at 1-based `page` (already range-checked) — the one slice
+/// `sets` and `product_sets` page by, so the codes a caller reads more for are the page's.
+pub fn window<T>(all: Vec<T>, page: u64) -> Window<T> {
+    let total = all.len() as u64;
     let skip = usize::try_from(page.saturating_sub(1))
         .unwrap_or(usize::MAX)
         .saturating_mul(SETS_PER_PAGE);
-    let sets: Vec<HeldSet> = all
+    let items: Vec<T> = all.into_iter().skip(skip).take(SETS_PER_PAGE).collect();
+    let shown = skip.saturating_add(items.len()) as u64;
+    Window {
+        items,
+        page,
+        total,
+        has_more: shown < total,
+    }
+}
+
+/// One page of the core's set tiles, with each set's missing totals when `missing` is given
+/// (the collection; `None` = the wish list, so both fields are `null` — as they are for a
+/// collection set the map leaves out, one with no `card_sets` row).
+pub fn sets(
+    links: &Links,
+    game: &str,
+    window: Window<CollectionSet>,
+    missing: Option<&HashMap<String, MissingTotals>>,
+) -> SetsOut {
+    let sets: Vec<HeldSet> = window
+        .items
         .into_iter()
-        .skip(skip)
-        .take(SETS_PER_PAGE)
-        .map(|set| HeldSet {
-            url: links.set_page(game, &set.code),
-            completion_pct: completion(set.owned_cards, set.card_count),
-            code: set.code,
-            name: set.name,
-            released_at: set.released_at,
-            set_cards: set.card_count,
-            held_cards: set.owned_cards,
-            held_copies: set.owned_copies,
-            held_value_usd: set.owned_value_usd,
-            held_bulk_value_usd: set.owned_bulk_value_usd,
-            has_drops: set.has_drops,
-            has_subtypes: set.has_subtypes,
+        .map(|set| {
+            // A code absent from the map has no `card_sets` row (`set_missing` would 404):
+            // `null`, never a zero default.
+            let totals = missing.and_then(|m| m.get(&set.code).cloned());
+            HeldSet {
+                url: links.set_page(game, &set.code),
+                completion_pct: completion(set.owned_cards, set.card_count),
+                code: set.code,
+                name: set.name,
+                released_at: set.released_at,
+                set_cards: set.card_count,
+                held_cards: set.owned_cards,
+                held_copies: set.owned_copies,
+                held_value_usd: set.owned_value_usd,
+                held_bulk_value_usd: set.owned_bulk_value_usd,
+                has_drops: set.has_drops,
+                has_subtypes: set.has_subtypes,
+                missing_cards: totals.as_ref().map(|t| t.cards),
+                missing_value_usd: totals.and_then(|t| t.value_usd),
+            }
         })
         .collect();
-    let shown = skip.saturating_add(sets.len()) as u64;
     SetsOut {
         sets,
-        page,
-        total_sets,
-        has_more: shown < total_sets,
+        page: window.page,
+        total_sets: window.total,
+        has_more: window.has_more,
     }
 }
 
@@ -297,21 +349,15 @@ pub struct HeldProductSet {
     pub url: String,
 }
 
-/// One page of the core's sealed set tiles (`page` is 1-based and already range-checked).
+/// One page of the core's sealed set tiles.
 pub fn product_sets(
     links: &Links,
     game: &str,
-    all: Vec<ProductHoldingSet>,
-    page: u64,
+    window: Window<ProductHoldingSet>,
 ) -> ProductSetsOut {
-    let total_sets = all.len() as u64;
-    let skip = usize::try_from(page.saturating_sub(1))
-        .unwrap_or(usize::MAX)
-        .saturating_mul(SETS_PER_PAGE);
-    let sets: Vec<HeldProductSet> = all
+    let sets: Vec<HeldProductSet> = window
+        .items
         .into_iter()
-        .skip(skip)
-        .take(SETS_PER_PAGE)
         .map(|set| HeldProductSet {
             url: links.set_page(game, &set.code),
             code: set.code,
@@ -321,13 +367,59 @@ pub fn product_sets(
             total_value_usd: set.total_value_usd,
         })
         .collect();
-    let shown = skip.saturating_add(sets.len()) as u64;
     ProductSetsOut {
         sets,
-        page,
-        total_sets,
-        has_more: shown < total_sets,
+        page: window.page,
+        total_sets: window.total,
+        has_more: window.has_more,
         note: PRODUCT_NOTE,
+    }
+}
+
+// ---------- set_missing ----------
+
+/// One page of a set's printings the collection does not hold, and what they would cost.
+#[derive(Debug, Serialize)]
+pub struct MissingOut {
+    /// The set's code.
+    pub set: String,
+    pub name: String,
+    /// An absolute link to the set's page.
+    pub url: String,
+    /// Distinct cards in the set (the sets tile's completion denominator).
+    pub set_cards: i32,
+    /// Printings of the set held (the sets tile's `held_cards`).
+    pub held_cards: u64,
+    /// The set's printings not held, exact (the total this read pages through).
+    pub missing_cards: u64,
+    /// One copy of each missing printing in its cheapest finish (the lower of `usd` and
+    /// `usd_foil`), USD; `null` when none is priced.
+    pub missing_value_usd: Option<String>,
+    /// Missing printings with no regular or foil price: in `missing_cards`, not in the value.
+    pub unpriced_missing: u64,
+    /// The order: "price" (dearest first, unpriced last) or "number" (collector order).
+    pub sort: &'static str,
+    /// This page's missing printings.
+    pub cards: Vec<CardLine>,
+    pub page: u64,
+    /// Whether a later page has more.
+    pub has_more: bool,
+}
+
+pub fn missing(links: &Links, game: &str, sort: &'static str, read: MissingSetPage) -> MissingOut {
+    MissingOut {
+        url: links.set_page(game, &read.set.code),
+        set: read.set.code,
+        name: read.set.name,
+        set_cards: read.set_cards,
+        held_cards: read.held_cards,
+        missing_cards: read.totals.cards,
+        missing_value_usd: read.totals.value_usd,
+        unpriced_missing: read.totals.unpriced,
+        sort,
+        cards: read.page.data.into_iter().map(CardLine::from).collect(),
+        page: read.page.page,
+        has_more: read.page.has_more,
     }
 }
 
@@ -717,7 +809,7 @@ mod tests {
     fn sets_page_in_the_cores_order_with_exact_counts() {
         let links = Links::new("https://cards.example");
         let all: Vec<CollectionSet> = (0..120).map(|i| set(&format!("s{i}"), 3, 1)).collect();
-        let first = sets(&links, "mtg", all, 1);
+        let first = sets(&links, "mtg", window(all, 1), None);
         assert_eq!(first.sets.len(), SETS_PER_PAGE);
         assert_eq!(first.sets[0].code, "s0");
         assert_eq!((first.total_sets, first.has_more), (120, true));
@@ -725,12 +817,12 @@ mod tests {
         assert_eq!(first.sets[0].url, "https://cards.example/cards/mtg/sets/s0");
 
         let all: Vec<CollectionSet> = (0..120).map(|i| set(&format!("s{i}"), 0, 1)).collect();
-        let last = sets(&links, "mtg", all, 3);
+        let last = sets(&links, "mtg", window(all, 3), None);
         assert_eq!(last.sets.len(), 20);
         assert_eq!(last.sets[0].code, "s100");
         assert!(!last.has_more);
         assert_eq!(last.sets[0].completion_pct, None);
-        let past = sets(&links, "mtg", vec![set("a", 1, 1)], 5);
+        let past = sets(&links, "mtg", window(vec![set("a", 1, 1)], 5), None);
         assert!(past.sets.is_empty() && !past.has_more);
     }
 
@@ -741,10 +833,93 @@ mod tests {
         tile.owned_value_usd = Some("12.00".into());
         tile.owned_bulk_value_usd = Some("0.40".into());
         tile.has_drops = true;
-        let out = sets(&links, "mtg", vec![tile], 1);
+        let out = sets(&links, "mtg", window(vec![tile], 1), None);
         let held = &out.sets[0];
         assert_eq!(held.held_bulk_value_usd.as_deref(), Some("0.40"));
         assert!(held.has_drops && !held.has_subtypes);
+        // The wish list (no missing map): both missing fields present and null.
+        assert_eq!(
+            (held.missing_cards, held.missing_value_usd.as_deref()),
+            (None, None)
+        );
+        let json = serde_json::to_value(held).expect("json");
+        assert!(json["missing_cards"].is_null() && json["missing_value_usd"].is_null());
+    }
+
+    #[test]
+    fn collection_set_rows_carry_their_missing_totals() {
+        let links = Links::new("https://cards.example");
+        let missing: HashMap<String, MissingTotals> = [(
+            "aaa".to_string(),
+            MissingTotals {
+                cards: 7,
+                value_usd: Some("12.50".into()),
+                unpriced: 2,
+            },
+        )]
+        .into_iter()
+        .collect();
+        let out = sets(
+            &links,
+            "mtg",
+            window(vec![set("aaa", 10, 3), set("bbb", 4, 4)], 1),
+            Some(&missing),
+        );
+        assert_eq!(out.sets[0].missing_cards, Some(7));
+        assert_eq!(out.sets[0].missing_value_usd.as_deref(), Some("12.50"));
+        // A set the map has nothing for has no `card_sets` row (the core leaves it out):
+        // both fields `null`, never a zero default.
+        assert_eq!(out.sets[1].missing_cards, None);
+        assert_eq!(out.sets[1].missing_value_usd, None);
+        let json = serde_json::to_value(&out.sets[1]).expect("json");
+        assert!(json["missing_cards"].is_null() && json["missing_value_usd"].is_null());
+    }
+
+    #[test]
+    fn the_missing_page_projects_compact_lines_and_exact_totals() {
+        let links = Links::new("https://cards.example");
+        let card = crate::entities::card::Model {
+            external_id: "abc".into(),
+            name: "Missing One".into(),
+            set_code: "aaa".into(),
+            price_usd: Some("3.00".into()),
+            price_usd_foil: Some("1.00".into()),
+            ..crate::test_support::card_model(1)
+        };
+        let read = MissingSetPage {
+            set: crate::entities::card_set::Model {
+                name: "Alpha A".into(),
+                ..crate::test_support::card_set_model("aaa")
+            },
+            set_cards: 250,
+            held_cards: 140,
+            totals: MissingTotals {
+                cards: 101,
+                value_usd: Some("99.00".into()),
+                unpriced: 3,
+            },
+            page: Page::new(
+                vec![crate::handlers::shared::dto::CardResponse::from(card)],
+                2,
+                MISSING_PER_PAGE,
+                101,
+            ),
+        };
+        let out = missing(&links, "mtg", "price", read);
+        assert_eq!((out.set.as_str(), out.name.as_str()), ("aaa", "Alpha A"));
+        assert_eq!(out.url, "https://cards.example/cards/mtg/sets/aaa");
+        assert_eq!(
+            (out.set_cards, out.held_cards, out.missing_cards),
+            (250, 140, 101)
+        );
+        assert_eq!(out.missing_value_usd.as_deref(), Some("99.00"));
+        assert_eq!((out.unpriced_missing, out.sort), (3, "price"));
+        assert_eq!((out.page, out.has_more), (2, false));
+        assert_eq!(out.cards[0].id, "abc");
+        assert_eq!(out.cards[0].usd_foil.as_deref(), Some("1.00"));
+        // A compact line: no per-row link or image.
+        let json = serde_json::to_value(&out.cards[0]).expect("json");
+        assert!(json.get("url").is_none() && json.get("image").is_none());
     }
 
     fn entry(id: &str, quantity: i32, foil_quantity: i32) -> CollectionEntry {
@@ -833,7 +1008,7 @@ mod tests {
                 total_value_usd: None,
             })
             .collect();
-        let first = product_sets(&links, "mtg", all, 2);
+        let first = product_sets(&links, "mtg", window(all, 2));
         assert_eq!(first.sets.len(), 10);
         assert_eq!(first.sets[0].code, "p50");
         assert_eq!(first.sets[0].total_products, 3);

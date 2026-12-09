@@ -10,7 +10,8 @@
 //! the bounded seams the universal search's set leg uses
 //! ([`crate::handlers::catalog::dress_sets_in`]): `/sets` dresses every set with whole-game
 //! scans it can afford under the CDN, and an uncached tool call must not pay them. `get_set` never lists a set's cards: they are read with
-//! `search_cards` and a `set:<code>` filter, which the description says.
+//! `search_cards` and a `set:<code> unique:prints` filter (the tool's default folds a card's
+//! printings in the set into one row), which the description says.
 
 use std::collections::BTreeMap;
 
@@ -221,7 +222,7 @@ pub fn list_tool() -> Tool {
          newest first, optionally narrowed by name words or exact code (`query`) and \
          `set_type`. Returns a page of sets with the exact `total`, `has_more`, and the set \
          types among the matches. Use a set's `code` with get_set for its detail, and with \
-         search_cards (filter set:<code>) for its cards.",
+         search_cards (filter set:<code> unique:prints) for its cards.",
         input_schema::<ListSetsInput>(),
     )
     .with_title("List sets")
@@ -237,8 +238,11 @@ pub fn get_tool() -> Tool {
          (`has_drops`), a page of 10 drops (`drops_page`, optionally narrowed by title with \
          `drop`), each with its release date, its printings (at most 30 listed, \
          `card_count` exact) and a cheapest-printings total. It does not list the set's \
-         cards: read them with search_cards and a filter such as set:<code> (add more terms \
-         to narrow).",
+         cards: read them with search_cards and the filter set:<code> unique:prints \
+         (`unique:prints` keeps every printing — without it a card's variants in the set \
+         collapse into one row — so paging to the end matches the set's `card_count`; add \
+         order:number for collector order and more terms to narrow), and look up collector \
+         numbers with set:<code> unique:prints (cn:1 or cn:2 …).",
         input_schema::<GetSetInput>(),
     )
     .with_title("Get set")
@@ -434,7 +438,8 @@ pub async fn get(ctx: &ToolContext<'_>, input: GetSetInput) -> Result<GetSetOutp
     };
 
     let note = format!(
-        "This lists no cards: call search_cards with the filter set:{} to read them.",
+        "This lists no cards: call search_cards with the filter set:{} unique:prints to read \
+         every printing (paging to the end matches card_count).",
         set.code
     );
     Ok(GetSetOutput {

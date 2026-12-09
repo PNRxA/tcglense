@@ -18,7 +18,9 @@ use crate::entities::prelude::DeckCard;
 use crate::entities::{card, deck, deck_card};
 use crate::error::AppError;
 use crate::extract::{JsonBody, Path};
-use crate::handlers::shared::{CollectionQuantities, load_card, require_game, validate_quantity};
+use crate::handlers::shared::{
+    CollectionQuantities, load_card, require_game, require_same_card, validate_quantity,
+};
 use crate::state::AppState;
 
 use super::{
@@ -183,16 +185,7 @@ pub(crate) async fn change_deck_card_printing_in(
     current_card: &card::Model,
     replacement: &card::Model,
 ) -> Result<CollectionQuantities, AppError> {
-    let same_identity = match (&current_card.oracle_id, &replacement.oracle_id) {
-        (Some(current), Some(next)) => current == next,
-        (None, None) => current_card.name == replacement.name,
-        _ => false,
-    };
-    if !same_identity {
-        return Err(AppError::Validation(
-            "replacement must be another printing of the same card".to_string(),
-        ));
-    }
+    require_same_card(current_card, replacement)?;
 
     let txn = state.db.begin().await?;
     let now = Utc::now();

@@ -8,6 +8,10 @@
 //! - `set_drops` / `set_subtypes`: one set's held cards grouped by Secret Lair drop or by
 //!   treatment — `collection::{owned_drop_page, owned_subtype_page}` and their wish-list
 //!   twins (`GET …/sets/{code}/drops` / `…/subtypes`, and the public mirrors);
+//! - `set_missing` (collection only): one set's printings the collection does not hold and
+//!   what they would cost — `collection::missing_in_set_page`, a core with no REST route yet
+//!   (the `sets` kind's collection rows carry the same totals, from
+//!   `collection::missing_totals_by_set` over that page's sets);
 //! - `product_sets`: the per-set sealed-product tiles — `collection::owned_product_sets` /
 //!   `wishlist::wanted_product_sets` (`GET …/products/sets`, and the public mirrors);
 //! - `breakdown`: `collection::breakdown_body` / `wishlist::breakdown_body`;
@@ -26,7 +30,8 @@
 //! the same figure in both; the answer names the cutoff applied (`bulk_cutoff_cents`).
 //!
 //! `handle` reads another user's public list for every kind the public API mirrors
-//! (`summary`, `sets`, `set_drops`, `set_subtypes`, `product_sets`), through the public
+//! (`summary`, `sets`, `set_drops`, `set_subtypes`, `product_sets`) and for `set_missing`
+//! (whose figures are computed from the same public holdings), through the public
 //! routes' visibility gate ([`super::public_handle::public_list_owner`]).
 //!
 //! The answer is one envelope, `{ list, kind, handle, <kind>: {...} }`; the compact,
@@ -55,7 +60,9 @@ use super::{
     trimmed,
 };
 
-use project::{GROUPS_PER_PAGE, Grouping, MAX_GROUP_CARDS, MAX_HISTORY_POINTS, SETS_PER_PAGE};
+use project::{
+    GROUPS_PER_PAGE, Grouping, MAX_GROUP_CARDS, MAX_HISTORY_POINTS, MISSING_PER_PAGE, SETS_PER_PAGE,
+};
 
 pub const NAME: &str = "get_holdings_analysis";
 /// Highest `page` a paged kind accepts.
@@ -74,6 +81,9 @@ pub enum HoldingsAnalysisKind {
     SetDrops,
     /// One set's held cards grouped by treatment (borderless, showcase, …).
     SetSubtypes,
+    /// The printings of one set the collection does not hold, and what they would cost
+    /// (collection only).
+    SetMissing,
     /// Per-set sealed-product copies and value, newest set first.
     ProductSets,
     /// Value and copies by rarity, colour, card type and finish; the top holdings.
@@ -93,6 +103,7 @@ impl HoldingsAnalysisKind {
             Self::Sets => "sets",
             Self::SetDrops => "set_drops",
             Self::SetSubtypes => "set_subtypes",
+            Self::SetMissing => "set_missing",
             Self::ProductSets => "product_sets",
             Self::Breakdown => "breakdown",
             Self::ValueHistory => "value_history",
@@ -109,16 +120,25 @@ impl HoldingsAnalysisKind {
         )
     }
 
-    /// Whether the read exists for the collection only (price-history analytics).
+    /// Whether the read exists for the collection only (price-history analytics, and what
+    /// a set lacks — a wish list is wants, so nothing is missing from it).
     fn collection_only(self) -> bool {
-        matches!(self, Self::ValueHistory | Self::ValueChange | Self::Movers)
+        matches!(
+            self,
+            Self::ValueHistory | Self::ValueChange | Self::Movers | Self::SetMissing
+        )
     }
 
     /// Whether a public profile mirrors it (so `handle` is allowed).
     fn public(self) -> bool {
         matches!(
             self,
-            Self::Summary | Self::Sets | Self::SetDrops | Self::SetSubtypes | Self::ProductSets
+            Self::Summary
+                | Self::Sets
+                | Self::SetDrops
+                | Self::SetSubtypes
+                | Self::SetMissing
+                | Self::ProductSets
         )
     }
 
@@ -127,7 +147,12 @@ impl HoldingsAnalysisKind {
         matches!(self, Self::Summary | Self::Sets | Self::Breakdown)
     }
 
-    /// Whether the read groups one set's cards (so `set` is required).
+    /// Whether the read is about one set (so `set` is required).
+    fn needs_set(self) -> bool {
+        self.grouping().is_some() || self == Self::SetMissing
+    }
+
+    /// Whether the read groups one set's cards.
     fn grouping(self) -> Option<Grouping> {
         match self {
             Self::SetDrops => Some(Grouping::Drops),
@@ -140,8 +165,35 @@ impl HoldingsAnalysisKind {
     fn paged(self) -> bool {
         matches!(
             self,
-            Self::Sets | Self::SetDrops | Self::SetSubtypes | Self::ProductSets
+            Self::Sets | Self::SetDrops | Self::SetSubtypes | Self::SetMissing | Self::ProductSets
         )
+    }
+}
+
+/// The order kind `set_missing` lists a set's missing printings in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars", inline)]
+#[serde(rename_all = "snake_case")]
+pub enum MissingOrder {
+    /// The priciest first (by the cheapest finish), unpriced last (the default).
+    Price,
+    /// Collector-number order.
+    Number,
+}
+
+impl MissingOrder {
+    fn token(self) -> &'static str {
+        match self {
+            Self::Price => "price",
+            Self::Number => "number",
+        }
+    }
+
+    fn core(self) -> collection::MissingSort {
+        match self {
+            Self::Price => collection::MissingSort::Price,
+            Self::Number => collection::MissingSort::Number,
+        }
     }
 }
 
@@ -217,19 +269,20 @@ pub struct GetHoldingsAnalysisInput {
     /// Which read to run.
     pub kind: HoldingsAnalysisKind,
     /// Which list: "collection" (default) or "wishlist" (not for value_history,
-    /// value_change or movers).
+    /// value_change, movers or set_missing).
     #[serde(default)]
     #[schemars(with = "HoldingList")]
     pub list: Option<HoldingList>,
-    /// kinds "summary", "sets", "set_drops", "set_subtypes" and "product_sets" only:
-    /// another user's public handle (e.g. "alice-0001") to read their *public* list
+    /// kinds "summary", "sets", "set_drops", "set_subtypes", "set_missing" and
+    /// "product_sets" only: another user's public handle (e.g. "alice-0001") to read their *public* list
     /// instead of the user's own.
     #[schemars(length(max = MAX_HANDLE_CHARS))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub handle: Option<String>,
     /// A set code, e.g. "dsk": optional for kind "summary" (scopes the figures to the
-    /// set), required for "set_drops" and "set_subtypes" (the set to group).
+    /// set), required for "set_drops" and "set_subtypes" (the set to group) and
+    /// "set_missing" (the set to check).
     #[schemars(length(max = MAX_SET_CHARS))]
     #[serde(default)]
     #[schemars(with = "String")]
@@ -247,7 +300,8 @@ pub struct GetHoldingsAnalysisInput {
     #[schemars(with = "i64")]
     pub bulk_max_cents: Option<i64>,
     /// kinds "sets" and "product_sets" (50 sets a page), "set_drops" and "set_subtypes"
-    /// (10 groups a page) only: which page (1-based, default 1).
+    /// (10 groups a page) and "set_missing" (100 cards a page) only: which page (1-based,
+    /// default 1).
     #[schemars(range(min = 1, max = MAX_PAGE))]
     #[serde(default)]
     #[schemars(with = "u32")]
@@ -260,6 +314,11 @@ pub struct GetHoldingsAnalysisInput {
     #[serde(default)]
     #[schemars(with = "MoveWindow")]
     pub window: Option<MoveWindow>,
+    /// kind "set_missing" only: "price" (default, priciest first) or "number"
+    /// (collector-number order).
+    #[serde(default)]
+    #[schemars(with = "MissingOrder")]
+    pub sort: Option<MissingOrder>,
     /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
     #[serde(default)]
     #[schemars(with = "String")]
@@ -289,6 +348,7 @@ pub enum AnalysisResult {
     Sets(project::SetsOut),
     SetDrops(project::GroupsOut),
     SetSubtypes(project::GroupsOut),
+    SetMissing(project::MissingOut),
     ProductSets(project::ProductSetsOut),
     Breakdown(project::BreakdownOut),
     ValueHistory(project::HistoryOut),
@@ -306,13 +366,23 @@ pub fn tool() -> Tool {
              \"sets\": each set the list holds cards in, newest first, {SETS_PER_PAGE} a page \
              (`page`; exact `total_sets`, `has_more`): cards held of the set's total (the \
              app's N/M completion), copies, value and its bulk part, and whether the set \
-             has drops / treatments to group by. \"set_drops\": one `set`'s held cards \
+             has drops / treatments to group by; collection rows also carry \
+             `missing_cards` and `missing_value_usd` (`null` on the wish list, and for a set \
+             whose details are not synced yet, which \"set_missing\" can't list) — \
+             `missing_cards` can differ slightly from `set_cards − held_cards` (that count \
+             includes printings the catalog doesn't list, and a held card and its held \
+             foil-★ twin are two held cards but one printing). \"set_drops\": one `set`'s held cards \
              grouped by Secret Lair drop (a set with `has_drops`); \"set_subtypes\": one \
              `set`'s held cards grouped by treatment (borderless, showcase, …) — \
              {GROUPS_PER_PAGE} groups a page, in the set's order (exact `total_groups`), each \
              with its held printings and copies and up to {MAX_GROUP_CARDS} of the printings \
              (`held_cards` exact; only groups with a held card appear — get_set's drops give \
-             each drop's full size, for completion). \"product_sets\": each set the list \
+             each drop's full size, for completion). \"set_missing\": one `set`'s \
+             printings the collection does not hold (collection only), {MISSING_PER_PAGE} a \
+             page, priciest first or `sort: \"number\"`; exact `missing_cards`, \
+             `missing_value_usd` = one copy of each in its cheapest finish (the lower of \
+             `usd` and `usd_foil`), unpriced ones counted in `unpriced_missing`, never as \
+             zero. \"product_sets\": each set the list \
              holds sealed products in, newest first, {SETS_PER_PAGE} a page: products and \
              sealed copies held (never cards) and their value. \"breakdown\": copies and \
              value by rarity, colour identity, card type and finish, plus the ten most \
@@ -332,8 +402,8 @@ pub fn tool() -> Tool {
              biggest gainers and losers over the `window` among held cards and, separately, \
              held sealed products — each the price change of ONE copy, never multiplied by \
              the copies held. `null` means unknown or unpriced, never zero. With `handle`, \
-             kinds summary, sets, set_drops, set_subtypes and product_sets read another \
-             user's public list (an unknown handle and a list that is not public are the \
+             kinds summary, sets, set_drops, set_subtypes, set_missing and product_sets read \
+             another user's public list (an unknown handle and a list that is not public are the \
              same not-found). Kinds breakdown, value_history, value_change and movers only: \
              {}",
             rate::HOLDINGS_ANALYSIS.sentence()
@@ -355,6 +425,7 @@ struct KindInputs {
     page: u32,
     range: Option<HistoryRange>,
     window: Option<MoveWindow>,
+    sort: Option<MissingOrder>,
 }
 
 fn kind_inputs(input: &GetHoldingsAnalysisInput) -> Result<KindInputs, ToolFailure> {
@@ -368,9 +439,15 @@ fn kind_inputs(input: &GetHoldingsAnalysisInput) -> Result<KindInputs, ToolFailu
         )))
     };
     if kind.collection_only() && matches!(list, HoldingList::Wishlist) {
+        let why = if kind == K::SetMissing {
+            "a wish list is what is wanted, so nothing is missing from it (kind \"summary\" \
+             with `set` says what its cards of a set would cost)"
+        } else {
+            "the wish list has no value or price analytics (use kind \"summary\" or \
+             \"breakdown\" for what it would cost)"
+        };
         return Err(ToolFailure::new(format!(
-            "kind \"{}\" reads the collection only: the wish list has no value or price \
-             analytics (use kind \"summary\" or \"breakdown\" for what it would cost)",
+            "kind \"{}\" reads the collection only: {why}",
             kind.as_str()
         )));
     }
@@ -378,24 +455,30 @@ fn kind_inputs(input: &GetHoldingsAnalysisInput) -> Result<KindInputs, ToolFailu
     if handle.is_some() && !kind.public() {
         return refuse(
             "`handle`",
-            "kinds \"summary\", \"sets\", \"set_drops\", \"set_subtypes\" and \"product_sets\" \
-             (what a public profile shares)",
+            "kinds \"summary\", \"sets\", \"set_drops\", \"set_subtypes\", \"set_missing\" and \
+             \"product_sets\" (what a public profile shares)",
         );
     }
     let set = trimmed(input.set.as_deref());
-    if set.is_some() && !(kind == K::Summary || kind.grouping().is_some()) {
+    if set.is_some() && !(kind == K::Summary || kind.needs_set()) {
         return refuse(
             "`set`",
-            "kinds \"summary\", \"set_drops\" and \"set_subtypes\"",
+            "kinds \"summary\", \"set_drops\", \"set_subtypes\" and \"set_missing\"",
         );
     }
     if let Some(set) = set {
         check_len("set", set, MAX_SET_CHARS)?;
     }
-    if set.is_none() && kind.grouping().is_some() {
+    if set.is_none() && kind.needs_set() {
+        let what = if kind == K::SetMissing {
+            "the code of the set to check (kind \"sets\" lists the sets the collection holds; \
+             list_sets every set)"
+        } else {
+            "the code of the set to group (kind \"sets\" says which sets have drops or \
+             treatments)"
+        };
         return Err(ToolFailure::new(format!(
-            "kind \"{}\" needs `set`: the code of the set to group (kind \"sets\" says which \
-             sets have drops or treatments)",
+            "kind \"{}\" needs `set`: {what}",
             kind.as_str()
         )));
     }
@@ -425,7 +508,8 @@ fn kind_inputs(input: &GetHoldingsAnalysisInput) -> Result<KindInputs, ToolFailu
     if input.page.is_some() && !kind.paged() {
         return refuse(
             "`page`",
-            "kinds \"sets\", \"set_drops\", \"set_subtypes\" and \"product_sets\"",
+            "kinds \"sets\", \"set_drops\", \"set_subtypes\", \"set_missing\" and \
+             \"product_sets\"",
         );
     }
     let page = check_range("page", input.page.unwrap_or(1), MAX_PAGE)?;
@@ -434,6 +518,9 @@ fn kind_inputs(input: &GetHoldingsAnalysisInput) -> Result<KindInputs, ToolFailu
     }
     if input.window.is_some() && !matches!(kind, K::ValueChange | K::Movers) {
         return refuse("`window`", "kinds \"value_change\" and \"movers\"");
+    }
+    if input.sort.is_some() && kind != K::SetMissing {
+        return refuse("`sort`", "kind \"set_missing\"");
     }
     Ok(KindInputs {
         handle,
@@ -444,6 +531,7 @@ fn kind_inputs(input: &GetHoldingsAnalysisInput) -> Result<KindInputs, ToolFailu
         page,
         range: input.range,
         window: input.window,
+        sort: input.sort,
     })
 }
 
@@ -538,12 +626,38 @@ pub async fn run(
                 }
                 HoldingList::Wishlist => wishlist::wanted_sets(state, user_id, &game, bulk).await?,
             };
-            AnalysisResult::Sets(project::sets(
-                ctx.links,
+            let window = project::window(sets.data, u64::from(inputs.page));
+            // The collection's rows also carry what each set lacks: read for this page's
+            // sets only (two queries, whatever the page holds). A wish list is wants, so
+            // nothing is missing from it.
+            let missing = match list {
+                HoldingList::Collection => {
+                    let codes: Vec<String> =
+                        window.items.iter().map(|set| set.code.clone()).collect();
+                    Some(
+                        collection::missing_totals_by_set(&state.db, user_id, &game, &codes)
+                            .await?,
+                    )
+                }
+                HoldingList::Wishlist => None,
+            };
+            AnalysisResult::Sets(project::sets(ctx.links, &game, window, missing.as_ref()))
+        }
+        HoldingsAnalysisKind::SetMissing => {
+            // `kind_inputs` requires the set and refuses the wish list.
+            let set = inputs.set.unwrap_or_default();
+            let sort = inputs.sort.unwrap_or(MissingOrder::Price);
+            let read = collection::missing_in_set_page(
+                state,
+                user_id,
                 &game,
-                sets.data,
+                &set,
+                sort.core(),
                 u64::from(inputs.page),
-            ))
+                MISSING_PER_PAGE,
+            )
+            .await?;
+            AnalysisResult::SetMissing(project::missing(ctx.links, &game, sort.token(), read))
         }
         HoldingsAnalysisKind::SetDrops | HoldingsAnalysisKind::SetSubtypes => {
             let meta = require_game(&game)?;
@@ -602,8 +716,7 @@ pub async fn run(
             AnalysisResult::ProductSets(project::product_sets(
                 ctx.links,
                 &game,
-                sets,
-                u64::from(inputs.page),
+                project::window(sets, u64::from(inputs.page)),
             ))
         }
         HoldingsAnalysisKind::Breakdown => {
@@ -658,11 +771,12 @@ pub async fn run(
 mod tests {
     use super::*;
 
-    const ALL_KINDS: [HoldingsAnalysisKind; 9] = [
+    const ALL_KINDS: [HoldingsAnalysisKind; 10] = [
         HoldingsAnalysisKind::Summary,
         HoldingsAnalysisKind::Sets,
         HoldingsAnalysisKind::SetDrops,
         HoldingsAnalysisKind::SetSubtypes,
+        HoldingsAnalysisKind::SetMissing,
         HoldingsAnalysisKind::ProductSets,
         HoldingsAnalysisKind::Breakdown,
         HoldingsAnalysisKind::ValueHistory,
@@ -681,6 +795,7 @@ mod tests {
             page: None,
             range: None,
             window: None,
+            sort: None,
             game: None,
         }
     }
@@ -803,6 +918,105 @@ mod tests {
             ..input(K::ProductSets)
         };
         assert!(kind_inputs(&call).is_ok());
+    }
+
+    #[test]
+    fn set_missing_needs_a_set_reads_the_collection_and_owns_sort() {
+        use HoldingsAnalysisKind as K;
+        let failure = kind_inputs(&input(K::SetMissing)).expect_err("needs a set");
+        assert!(failure.0.contains("needs `set`"), "{}", failure.0);
+        assert!(failure.0.contains("set to check"), "{}", failure.0);
+
+        // A handle (a public collection), a page and a sort are its own.
+        let call = GetHoldingsAnalysisInput {
+            set: Some(" DSK ".into()),
+            page: Some(4),
+            handle: Some("bob-0002".into()),
+            sort: Some(MissingOrder::Number),
+            ..input(K::SetMissing)
+        };
+        let inputs = kind_inputs(&call).expect("valid");
+        assert_eq!(inputs.set.as_deref(), Some("dsk"));
+        assert_eq!(inputs.page, 4);
+        assert_eq!(inputs.handle.as_deref(), Some("bob-0002"));
+        assert_eq!(inputs.sort, Some(MissingOrder::Number));
+
+        // The wish list is wants: nothing is missing from it.
+        let call = GetHoldingsAnalysisInput {
+            set: Some("dsk".into()),
+            list: Some(HoldingList::Wishlist),
+            ..input(K::SetMissing)
+        };
+        let failure = kind_inputs(&call).expect_err("collection only");
+        assert!(failure.0.contains("collection only"), "{}", failure.0);
+
+        // `sort` belongs to set_missing alone; the inputs of other kinds are refused on it.
+        for kind in ALL_KINDS.into_iter().filter(|k| *k != K::SetMissing) {
+            let call = GetHoldingsAnalysisInput {
+                set: Some("dsk".into()),
+                sort: Some(MissingOrder::Price),
+                ..input(kind)
+            };
+            // (`set` is refused first on the kinds that take none.)
+            let failure = kind_inputs(&call).expect_err("refused");
+            assert!(
+                failure.0.starts_with("`sort`") || failure.0.starts_with("`set`"),
+                "{kind:?}: {}",
+                failure.0
+            );
+        }
+        let call = GetHoldingsAnalysisInput {
+            sort: Some(MissingOrder::Price),
+            ..input(K::Sets)
+        };
+        assert!(
+            kind_inputs(&call)
+                .expect_err("refused")
+                .0
+                .starts_with("`sort`")
+        );
+        for (field, call) in [
+            (
+                "`bulk_max_cents`",
+                GetHoldingsAnalysisInput {
+                    set: Some("dsk".into()),
+                    bulk_max_cents: Some(50),
+                    ..input(K::SetMissing)
+                },
+            ),
+            (
+                "`include_related`",
+                GetHoldingsAnalysisInput {
+                    set: Some("dsk".into()),
+                    include_related: Some(true),
+                    ..input(K::SetMissing)
+                },
+            ),
+            (
+                "`range`",
+                GetHoldingsAnalysisInput {
+                    set: Some("dsk".into()),
+                    range: Some(HistoryRange::Week),
+                    ..input(K::SetMissing)
+                },
+            ),
+            (
+                "`window`",
+                GetHoldingsAnalysisInput {
+                    set: Some("dsk".into()),
+                    window: Some(MoveWindow::Week),
+                    ..input(K::SetMissing)
+                },
+            ),
+        ] {
+            let failure = kind_inputs(&call).expect_err(field);
+            assert!(failure.0.starts_with(field), "{}", failure.0);
+        }
+        for order in [MissingOrder::Price, MissingOrder::Number] {
+            let parsed: MissingOrder =
+                serde_json::from_value(serde_json::json!(order.token())).expect("round trip");
+            assert_eq!(parsed, order);
+        }
     }
 
     #[test]
@@ -953,6 +1167,15 @@ mod tests {
             "same not-found",
             "30 calls a minute",
             "never zero",
+            "\"set_missing\"",
+            "100 a page",
+            "`sort: \"number\"`",
+            "cheapest finish",
+            "`unpriced_missing`",
+            "`missing_cards` and `missing_value_usd` (`null` on the wish list, and for a set \
+             whose details are not synced yet",
+            "set_cards − held_cards",
+            "set_subtypes, set_missing and product_sets",
         ] {
             assert!(description.contains(phrase), "{phrase}");
         }

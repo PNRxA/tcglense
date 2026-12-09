@@ -16,14 +16,14 @@ use crate::handlers::sharing::PublicGameSummary;
 use crate::handlers::sharing::decks::public_decks_for;
 use crate::handlers::sharing::public::public_profile_for;
 
-use super::super::dto::{Links, truncate_chars};
-use super::decks::{DeckSummary, MAX_DESCRIPTION_CHARS};
+use super::super::dto::Links;
+use super::decks::DeckSummary;
 use super::public_handle::{MAX_HANDLE_CHARS, PublicSurface, not_public, public_handle};
 use super::{ToolContext, ToolFailure, input_schema, read_only, resolve_game};
 
 pub const NAME: &str = "get_public_profile";
-/// Most public decks `get_public_profile` lists; `list_decks` with the `handle` lists up
-/// to 100.
+/// Most public decks `get_public_profile` lists; `list_decks` with the `handle` pages
+/// through them all.
 pub const MAX_PROFILE_DECKS: usize = 25;
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -56,7 +56,7 @@ pub struct GetPublicProfileOutput {
     /// How many public decks the game has in all.
     pub deck_count: usize,
     /// Whether there were more public decks than were listed (list_decks with this handle
-    /// lists up to 100).
+    /// pages through them all).
     pub decks_truncated: bool,
 }
 
@@ -148,11 +148,9 @@ pub async fn run(
         .into_iter()
         .take(MAX_PROFILE_DECKS)
         .map(|deck| {
-            let mut summary = DeckSummary::new(ctx.links, deck).public(ctx.links, &canonical);
-            summary.description = summary
-                .description
-                .map(|d| truncate_chars(&d, MAX_DESCRIPTION_CHARS));
-            summary
+            DeckSummary::new(ctx.links, deck)
+                .public(ctx.links, &canonical)
+                .listed()
         })
         .collect();
 

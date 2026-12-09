@@ -768,6 +768,47 @@ fn card_name_search_resolves_set_words_to_an_indexed_code_list() {
     assert!(!filter.contains("collector_number"), "{filter}");
 }
 
+/// A collector number beside a word that is exactly a set code sits in that set only:
+/// `tla 129`'s number arm binds `tla`, never `otj`, whose name ("Ou*tla*ws of Thunder
+/// Junction") merely contains the word — though the `tla` word's own arm still binds it.
+#[test]
+fn card_name_search_binds_the_number_to_only_the_set_an_exact_code_word_names() {
+    let sets = std::collections::HashMap::from([
+        ("tla".to_string(), "Avatar: The Last Airbender".to_string()),
+        ("otj".to_string(), "Outlaws of Thunder Junction".to_string()),
+    ]);
+    // The sets the collector-number arm binds: the `$n` list right before
+    // `AND "cards"."collector_number" IN (`, read back out of the bound values.
+    let number_arm_sets = |term: &str| -> Vec<String> {
+        let stmt = card_name_search_query("mtg", term, 6, Dialect::Postgres, &sets)
+            .expect("query")
+            .build(sea_orm::DbBackend::Postgres);
+        let marker = ") AND \"cards\".\"collector_number\" IN (";
+        let at = stmt.sql.find(marker).expect("a number arm");
+        let open = stmt.sql[..at].rfind('(').expect("the set list");
+        stmt.sql[open + 1..at]
+            .split(", ")
+            .map(|p| {
+                let i: usize = p.trim_start_matches('$').parse().expect("placeholder");
+                format!("{:?}", stmt.values.as_ref().expect("binds").0[i - 1])
+            })
+            .collect()
+    };
+    let tla = number_arm_sets("tla 129");
+    assert_eq!(tla.len(), 1, "{tla:?}");
+    assert!(tla[0].contains("\"tla\""), "{tla:?}");
+    // The name substring rule still reaches it for a word that is no code.
+    let thunder = number_arm_sets("thunder 129");
+    assert_eq!(thunder.len(), 1, "{thunder:?}");
+    assert!(thunder[0].contains("\"otj\""), "{thunder:?}");
+    // The `tla` word's own arm still binds Ou*tla*ws, which carries it in its name.
+    let stmt = card_name_search_query("mtg", "tla 129", 6, Dialect::Postgres, &sets)
+        .expect("query")
+        .build(sea_orm::DbBackend::Postgres);
+    let bound = format!("{:?}", stmt.values);
+    assert!(bound.contains("\"otj\""), "{bound}");
+}
+
 #[test]
 fn drop_page_and_size_clamps() {
     let p = ListParams {
