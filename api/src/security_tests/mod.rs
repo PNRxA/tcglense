@@ -64,6 +64,7 @@ mod oauth;
 mod oauth_api;
 mod oauth_revoke;
 mod openapi;
+mod oracle_tags;
 mod pagination;
 mod password_reset;
 mod play;

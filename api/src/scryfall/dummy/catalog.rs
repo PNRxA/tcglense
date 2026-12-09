@@ -591,6 +591,17 @@ fn token_card(set: &SetDef, n: i32) -> ScryfallCard {
 /// the reprinted card show the same "Notes and Rules Information" offline.
 pub(super) const REPRINT_ORACLE_ID: &str = "dummy-oracle-reprint-0001";
 
+/// The gameplay identities the seed gives base cards #1–#6 (see [`dummy_cards`]), in
+/// order — the ids the dummy combos and the oracle-tag seed (`seed_oracle_tags`) hang off.
+pub(super) const BASE_ORACLE_IDS: [&str; 6] = [
+    "dummy-oracle-base-0001",
+    "dummy-oracle-base-0002",
+    "dummy-oracle-base-0003",
+    "dummy-oracle-base-0004",
+    "dummy-oracle-base-0005",
+    "dummy-oracle-base-0006",
+];
+
 /// Artwork identities for the art-tag seed (`seed_art_tags`): the reprint pair shares
 /// one illustration (a reprint reuses the painting, which is exactly what art tags key
 /// on), and base #1 carries its own.
@@ -729,8 +740,8 @@ pub(super) fn dummy_cards() -> Vec<ScryfallCard> {
     // combo database keys its pieces by `oracle_id`, so the dummy combos
     // (`spellbook::dummy`) need cards that carry one — a single-printing card otherwise
     // has none here. Distinct ids, so nothing groups as a reprint.
-    for (index, card) in cards.iter_mut().take(6).enumerate() {
-        card.oracle_id = Some(format!("dummy-oracle-base-{:04}", index + 1));
+    for (card, oracle_id) in cards.iter_mut().zip(BASE_ORACLE_IDS) {
+        card.oracle_id = Some(oracle_id.to_string());
     }
     // Print details on a deterministic handful of the base set's cards (issue #673): the
     // card page renders flavour text, the Reserved List badge, the popularity ranks and the

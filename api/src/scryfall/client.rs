@@ -44,11 +44,12 @@ pub async fn bulk_data(client: &Client, url: &str) -> Result<Vec<BulkData>, Inge
 
 /// One sync tick's bulk-data catalog: every dataset entry, fetched once and lent out.
 ///
-/// Cards, rulings and art tags each need exactly one entry from this same small JSON
-/// document. They used to fetch it independently — three identical requests per tick,
-/// each an independent chance for a transport blip to cost *that* dataset a whole sync
-/// interval, and each carrying its own copy of the same find-or-error lookup.
-/// [`crate::catalog::refresh_all`] now fetches once and passes a borrow to all three.
+/// Cards, rulings, art tags and oracle tags each need exactly one entry from this same
+/// small JSON document. They used to fetch it independently — one identical request per
+/// dataset per tick, each an independent chance for a transport blip to cost *that*
+/// dataset a whole sync interval, and each carrying its own copy of the same
+/// find-or-error lookup. [`crate::catalog::refresh_all`] now fetches once and passes a
+/// borrow to all of them.
 #[derive(Debug)]
 pub struct BulkCatalog {
     entries: Vec<BulkData>,
@@ -135,9 +136,9 @@ const GZIP_MAGIC_FIRST: u8 = 0x1f;
 
 /// Buffer the download and hand back its lines, inflating a gzipped body on the way.
 ///
-/// The single seam every bulk dataset (cards, rulings, art tags) reads through, in either
-/// dataset mode: upstream serves gzipped JSONL, and the mirror proxies those same bytes
-/// through untouched, so both look identical here.
+/// The single seam every bulk dataset (cards, rulings, art and oracle tags) reads
+/// through, in either dataset mode: upstream serves gzipped JSONL, and the mirror proxies
+/// those same bytes through untouched, so both look identical here.
 ///
 /// Compression is **sniffed from the body**, not from the URL suffix or `Content-Type`:
 /// that keeps the older plain-JSON-array files working, tolerates a mirror or CDN that
@@ -324,12 +325,14 @@ mod tests {
             entry_named(crate::scryfall::DATASET),
             entry_named(crate::scryfall::DATASET_RULINGS),
             entry_named(crate::scryfall::DATASET_ART_TAGS),
+            entry_named(crate::scryfall::DATASET_ORACLE_TAGS),
         ]);
 
         for kind in [
             crate::scryfall::DATASET,
             crate::scryfall::DATASET_RULINGS,
             crate::scryfall::DATASET_ART_TAGS,
+            crate::scryfall::DATASET_ORACLE_TAGS,
         ] {
             assert_eq!(catalog.entry(kind).expect("entry present").kind, kind);
         }

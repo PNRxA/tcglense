@@ -34,13 +34,13 @@ use crate::{
             public_holdings_cache_layer,
         },
         catalog::{
-            card_art_tags, card_combos, card_image, card_names, card_prices, card_prints,
-            card_rulings, card_sealed, export_cards, export_set_cards, get_card, get_product,
-            get_set, ingest_status, list_art_tags, list_cards, list_games, list_keywords,
-            list_products, list_releases, list_set_cards, list_set_drops, list_set_subtypes,
-            list_sets, open_product, preview_cards, product_card_sections, product_cards,
-            product_containers, product_contents, product_ev, product_facets, product_image,
-            product_prices, scan_cards, set_icon,
+            card_art_tags, card_combos, card_image, card_names, card_oracle_tags, card_prices,
+            card_prints, card_rulings, card_sealed, export_cards, export_set_cards, get_card,
+            get_product, get_set, ingest_status, list_art_tags, list_cards, list_games,
+            list_keywords, list_oracle_tags, list_products, list_releases, list_set_cards,
+            list_set_drops, list_set_subtypes, list_sets, open_product, preview_cards,
+            product_card_sections, product_cards, product_containers, product_contents, product_ev,
+            product_facets, product_image, product_prices, scan_cards, set_icon,
         },
         cli_auth::{cli_authorize, cli_token},
         collection::{
@@ -729,6 +729,9 @@ pub fn build_router(state: AppState) -> Router {
         // Art-tag lookup for the advanced-search panel: `?q=` autocomplete matches, or
         // the full tag list (the tag-browser payload) without `q`.
         .route("/api/games/{game}/art-tags", get(list_art_tags))
+        // Its oracle-tag twin (issue #760): the vocabulary behind `otag:` / `function:` —
+        // same `?q=` matches / full-list shape, same shared core.
+        .route("/api/games/{game}/oracle-tags", get(list_oracle_tags))
         // The rules-keyword glossary powering the SPA's inline card-text tooltips and
         // its `/keywords` pages. A curated static table, so this is the cheapest read
         // in the group — and the most cacheable.
@@ -770,6 +773,12 @@ pub fn build_router(state: AppState) -> Router {
         // panel), keyed by illustration_id. Another static-suffix sibling; the
         // vocabulary-wide lookup stays at `/api/games/{game}/art-tags` above.
         .route("/api/games/{game}/cards/{id}/art-tags", get(card_art_tags))
+        // The Tagger oracle (function) tags on this card (issue #760), keyed by oracle_id
+        // like the rulings, so every printing answers the same. The art-tag route's twin.
+        .route(
+            "/api/games/{game}/cards/{id}/oracle-tags",
+            get(card_oracle_tags),
+        )
         // Sealed products (booster boxes, bundles, decks, …) from TCGCSV. `facets`
         // is a static sibling of `/products/{id}` (static segments win in axum), so
         // it never collides with a product id.

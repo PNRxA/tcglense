@@ -9,11 +9,11 @@
 //! collector number, language, layout, release date, legality (`f:`/`banned:`/…),
 //! keywords, artist, flavour text, watermark, border/frame/stamp, finishes and the
 //! print-flag `is:` subjects, printing counts (`prints`/`sets`), Tagger art tags
-//! (`art:`/`arttag:`/`atag:`, from the ingested `art_tags` bulk dataset), plus boolean
-//! `and`/`or`, `-` negation, parentheses, quoted phrases, and the `order:` /
-//! `direction:` / `unique:` result-shaping directives. Filters backed by datasets we
-//! don't ingest — Tagger oracle tags (`otag:`/`function:`) and `cube:` — return a
-//! [`SearchError`] the handler maps to HTTP 422.
+//! (`art:`/`arttag:`/`atag:`, from the ingested `art_tags` bulk dataset) and oracle tags
+//! (`otag:`/`oracletag:`/`function:`, from `oracle_tags`), plus boolean `and`/`or`, `-`
+//! negation, parentheses, quoted phrases, and the `order:` / `direction:` / `unique:`
+//! result-shaping directives. Filters backed by datasets we don't ingest — `cube:` —
+//! return a [`SearchError`] the handler maps to HTTP 422.
 //!
 //! Pipeline: [`lex`] → [`Parser::parse_query`] (recursive descent → `Node`) →
 //! [`compile`] (→ `Condition`). Three rules keep it safe and predictable:

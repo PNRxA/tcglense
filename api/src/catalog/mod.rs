@@ -77,15 +77,15 @@ pub async fn refresh_all(
     for game in GAMES {
         match game.id {
             crate::scryfall::GAME => {
-                // The three Scryfall datasets below (cards, rulings, art tags) each read
-                // one entry out of the same small bulk-data catalog. Fetch it once and
-                // lend it to all three: one request per tick instead of three identical
-                // ones, so a transport blip has a third as many chances to cost a dataset
-                // its whole sync interval — the expected loss is unchanged (one failure
-                // now skips three datasets instead of one skipping one), but the failure
-                // events are a third as many and so is the load on Scryfall.
+                // The four Scryfall datasets below (cards, rulings, art tags, oracle tags)
+                // each read one entry out of the same small bulk-data catalog. Fetch it
+                // once and lend it to all four: one request per tick instead of four
+                // identical ones, so a transport blip has a quarter as many chances to cost
+                // a dataset its whole sync interval — the expected loss is unchanged (one
+                // failure now skips four datasets instead of one skipping one), but the
+                // failure events are a quarter as many and so is the load on Scryfall.
                 //
-                // A failed fetch skips all three: none of them can resolve a download URL
+                // A failed fetch skips all four: none of them can resolve a download URL
                 // without it. It deliberately does *not* mark `ingest_state` errors — no
                 // import was attempted, so each dataset stays legitimately `complete` at
                 // its current version and the next tick's version gates short-circuit
@@ -153,9 +153,26 @@ pub async fn refresh_all(
                 // independently, so an unchanged tick is skipped.
                 if let Some(catalog) = &catalog
                     && let Err(err) =
-                        crate::scryfall::art_tags::refresh(db, client, source, catalog).await
+                        crate::scryfall::tags::refresh::<crate::scryfall::tags::ArtTags>(
+                            db, client, source, catalog,
+                        )
+                        .await
                 {
                     tracing::error!(game = game.id, error = %err, "art tags refresh failed");
+                    providers_succeeded = false;
+                }
+                // Tagger oracle tags (issue #760): community "what does this card do"
+                // labels keyed by oracle_id, behind the `otag:` / `function:` search
+                // filters. The art-tag engine over another kind: runs after the card sync
+                // so taggings scope to stored cards; version-gated independently in its
+                // own `(mtg, oracle_tags)` row, so an unchanged tick is skipped.
+                if let Some(catalog) = &catalog
+                    && let Err(err) = crate::scryfall::tags::refresh::<
+                        crate::scryfall::tags::OracleTags,
+                    >(db, client, source, catalog)
+                    .await
+                {
+                    tracing::error!(game = game.id, error = %err, "oracle tags refresh failed");
                     providers_succeeded = false;
                 }
                 // The Commander Spellbook combo database (issue #683): which cards go

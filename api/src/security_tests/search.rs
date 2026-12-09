@@ -429,7 +429,7 @@ async fn set_drops_report_release_date() {
 /// End-to-end (issue #140): `art:` (and aliases) match by tagged **artwork** against
 /// the seeded dummy art tags — a tag matches every printing sharing the tagged
 /// illustration, the ingest-expanded ancestor tag matches the same artworks, negation
-/// stays total, an unknown tag matches nothing, and oracle tags remain 422.
+/// stays total, an unknown tag matches nothing, and `cube:` remains 422.
 #[tokio::test]
 async fn art_tag_search_matches_by_artwork() {
     let game = crate::scryfall::GAME;
@@ -503,12 +503,23 @@ async fn art_tag_search_matches_by_artwork() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["total"].as_u64(), Some(0));
 
-    // Oracle tags are still deliberately unsupported (422).
+    // Oracle tags are supported (issue #760, `security_tests::oracle_tags`) — an unknown
+    // one is the same empty 200 — while `cube:` is still deliberately unsupported (422).
+    let (status, _, body) = send(
+        &app,
+        get(&format!(
+            "/api/games/{game}/cards?q={}",
+            url_encode("otag:no-such-tag")
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["total"].as_u64(), Some(0));
     let (status, _, _) = send(
         &app,
         get(&format!(
             "/api/games/{game}/cards?q={}",
-            url_encode("otag:removal")
+            url_encode("cube:vintage")
         )),
     )
     .await;

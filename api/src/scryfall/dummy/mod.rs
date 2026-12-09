@@ -24,6 +24,7 @@ mod catalog;
 mod precons;
 mod prices;
 mod products;
+mod tags;
 
 use chrono::{Duration, Utc};
 use rand::SeedableRng;
@@ -39,20 +40,20 @@ use super::ingest::{self, IngestError};
 use super::map;
 use super::price_history;
 use crate::entities::prelude::{
-    ArtTag, Card, CardArtTag, CardRuling, Product, ProductPriceHistory, SealedComponent,
-    SealedContent,
+    Card, CardRuling, Product, ProductPriceHistory, SealedComponent, SealedContent,
 };
 use crate::entities::sealed_component::ComponentKind;
 use crate::entities::sealed_content::Membership;
 use crate::entities::{
-    art_tag, card, card_art_tag, card_price_history, card_ruling, product, product_price_history,
-    sealed_component, sealed_content,
+    card, card_price_history, card_ruling, product, product_price_history, sealed_component,
+    sealed_content,
 };
 use boosters::seed_boosters;
 use catalog::{dummy_cards, dummy_sets};
 use precons::seed_precons;
 use prices::price_walk;
 use products::dummy_products;
+use tags::{seed_art_tags, seed_oracle_tags};
 
 /// Synthetic `ingest_state.source_updated_at` recorded for a dummy seed. It never
 /// equals a real Scryfall RFC3339 timestamp, so a later real sync's version gate
@@ -619,203 +620,6 @@ async fn seed_rulings(db: &DatabaseConnection) -> Result<u64, IngestError> {
     Ok(total)
 }
 
-/// One fabricated Tagger art tag in the offline seed: its stable id, slug, label,
-/// optional description, how many artworks it covers catalog-wide (`taggings_count` —
-/// the relevance/specificity signal both the autocomplete and the card page's
-/// rarest-first ordering read), and the artwork it hangs off.
-struct DummyArtTag {
-    scryfall_id: &'static str,
-    slug: &'static str,
-    label: &'static str,
-    description: Option<&'static str>,
-    taggings_count: i32,
-    illustration_id: &'static str,
-}
-
-/// Seed dummy Tagger art tags (issue #140) over the seeded artworks, so the `art:`
-/// search filter, the art-tag autocomplete/browser, and the card page's "Artwork tags"
-/// panel all work offline. The shape mirrors what the real ingest produces
-/// post-expansion: the reprint pair's shared illustration carries a specific tag plus
-/// the ancestors it expanded into (`relic` → `artifact-object` → `object`), and a second
-/// artwork carries its own little chain. `taggings_count` widens up each chain, since
-/// that's what makes a tag an ancestor — and it's what the card page orders by, so the
-/// offline catalog exercises the specific-first cut and its "show more" too, not just a
-/// two-chip stub. **Upsert-only** like the rest of the dummy seed (never deletes — the
-/// module contract): keyed on the same unique indexes the real ingest's tables carry
-/// (`(game, slug)` / `(game, tag_slug, illustration_id)`), so a reseed overwrites its own
-/// tags and leaves anything else alone. Returns the number of tag + mapping rows written.
-async fn seed_art_tags(db: &DatabaseConnection) -> Result<u64, IngestError> {
-    let tag =
-        |scryfall_id, slug, label, description, taggings_count, illustration_id| DummyArtTag {
-            scryfall_id,
-            slug,
-            label,
-            description,
-            taggings_count,
-            illustration_id,
-        };
-    let relic = catalog::REPRINT_ILLUSTRATION_ID;
-    let base_one = catalog::BASE_ONE_ILLUSTRATION_ID;
-    let tags: &[DummyArtTag] = &[
-        // The reprinted relic's painting: a specific subject, then the chain of
-        // progressively broader ancestors an ingest expansion would have added.
-        tag(
-            "dummy-art-tag-0001",
-            "relic",
-            "Relic",
-            Some("Fabricated offline tag — real tags come from Scryfall's `art_tags` bulk data."),
-            14,
-            relic,
-        ),
-        tag(
-            "dummy-art-tag-0004",
-            "carved-stone",
-            "Carved Stone",
-            None,
-            61,
-            relic,
-        ),
-        tag(
-            "dummy-art-tag-0005",
-            "glowing-rune",
-            "Glowing Rune",
-            None,
-            88,
-            relic,
-        ),
-        tag("dummy-art-tag-0014", "altar", "Altar", None, 96, relic),
-        tag(
-            "dummy-art-tag-0006",
-            "pedestal",
-            "Pedestal",
-            None,
-            137,
-            relic,
-        ),
-        tag(
-            "dummy-art-tag-0015",
-            "moonlight",
-            "Moonlight",
-            None,
-            248,
-            relic,
-        ),
-        tag("dummy-art-tag-0007", "ruins", "Ruins", None, 402, relic),
-        tag(
-            "dummy-art-tag-0008",
-            "gemstone",
-            "Gemstone",
-            None,
-            515,
-            relic,
-        ),
-        tag("dummy-art-tag-0016", "chain", "Chain", None, 733, relic),
-        tag("dummy-art-tag-0009", "stone", "Stone", None, 1_240, relic),
-        tag(
-            "dummy-art-tag-0017",
-            "magic-symbol",
-            "Magic Symbol",
-            None,
-            1_612,
-            relic,
-        ),
-        tag(
-            "dummy-art-tag-0010",
-            "artifact-object",
-            "Artifact Object",
-            None,
-            2_806,
-            relic,
-        ),
-        tag(
-            "dummy-art-tag-0011",
-            "no-creature",
-            "No Creature",
-            None,
-            4_130,
-            relic,
-        ),
-        tag("dummy-art-tag-0002", "object", "Object", None, 9_517, relic),
-        // A second artwork with its own chain, so `art:` provably narrows by artwork.
-        tag(
-            "dummy-art-tag-0003",
-            "squirrel",
-            "Squirrel",
-            None,
-            23,
-            base_one,
-        ),
-        tag(
-            "dummy-art-tag-0012",
-            "rodent",
-            "Rodent",
-            None,
-            190,
-            base_one,
-        ),
-        tag(
-            "dummy-art-tag-0013",
-            "animal",
-            "Animal",
-            None,
-            3_044,
-            base_one,
-        ),
-    ];
-
-    let now = Utc::now();
-    let tag_models: Vec<art_tag::ActiveModel> = tags
-        .iter()
-        .map(|t| art_tag::ActiveModel {
-            id: NotSet,
-            game: Set(GAME.to_string()),
-            scryfall_id: Set(t.scryfall_id.to_string()),
-            slug: Set(t.slug.to_string()),
-            label: Set(t.label.to_string()),
-            description: Set(t.description.map(str::to_string)),
-            taggings_count: Set(t.taggings_count),
-            created_at: Set(now),
-        })
-        .collect();
-    let mapping_models: Vec<card_art_tag::ActiveModel> = tags
-        .iter()
-        .map(|t| card_art_tag::ActiveModel {
-            id: NotSet,
-            game: Set(GAME.to_string()),
-            tag_slug: Set(t.slug.to_string()),
-            illustration_id: Set(t.illustration_id.to_string()),
-        })
-        .collect();
-
-    let total = (tag_models.len() + mapping_models.len()) as u64;
-    ArtTag::insert_many(tag_models)
-        .on_conflict(
-            OnConflict::columns([art_tag::Column::Game, art_tag::Column::Slug])
-                .update_columns([
-                    art_tag::Column::ScryfallId,
-                    art_tag::Column::Label,
-                    art_tag::Column::Description,
-                    art_tag::Column::TaggingsCount,
-                ])
-                .to_owned(),
-        )
-        .exec_without_returning(db)
-        .await?;
-    CardArtTag::insert_many(mapping_models)
-        .on_conflict(
-            OnConflict::columns([
-                card_art_tag::Column::Game,
-                card_art_tag::Column::TagSlug,
-                card_art_tag::Column::IllustrationId,
-            ])
-            .do_nothing()
-            .to_owned(),
-        )
-        .exec_without_returning(db)
-        .await?;
-    Ok(total)
-}
-
 /// Seed the dummy MTG catalog, recording status in `ingest_state`. On failure the
 /// state row is best-effort marked `"error"` (mirroring `super::ingest::refresh`) so
 /// `GET /status` stays honest, and the error is returned for the caller to log.
@@ -930,6 +734,12 @@ async fn seed_inner(db: &DatabaseConnection) -> Result<(), IngestError> {
     // browser work offline. Runs after the cards (it tags their illustrations).
     let art_tag_rows = seed_art_tags(db).await?;
     tracing::info!(rows = art_tag_rows, "seeded dummy art tags");
+
+    // Tagger oracle (function) tags over the seeded cards' gameplay identities, so
+    // `otag:` searches and the oracle-tag lookup work offline. Runs after the cards (it
+    // tags their oracle ids). Like the art tags, no `ingest_state` row of its own.
+    let oracle_tag_rows = seed_oracle_tags(db).await?;
+    tracing::info!(rows = oracle_tag_rows, "seeded dummy oracle tags");
 
     // Record ONE ingest_state row under the same dataset key the real importer uses,
     // because `ingest_status` loads it with `.one()` filtered only by game (not

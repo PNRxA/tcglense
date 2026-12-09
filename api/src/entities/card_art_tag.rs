@@ -9,7 +9,7 @@ use sea_orm::entity::prelude::*;
 /// `animal`, …) — so the search is a single indexed `EXISTS` lookup with no
 /// query-time tag-tree traversal. The tag slug is denormalized onto each row for the
 /// same reason (no join against `art_tags` on the hot path); the whole game's rows are
-/// rebuilt wholesale by `scryfall::art_tags::refresh`, so slug drift self-corrects.
+/// rebuilt wholesale by `scryfall::tags::refresh::<ArtTags>`, so slug drift self-corrects.
 ///
 /// `id` is `i64`: the daily wholesale rebuild re-inserts ~1M rows per refresh, which
 /// would exhaust an `i32` sequence on Postgres within a few years.

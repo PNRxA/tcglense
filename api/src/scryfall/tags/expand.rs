@@ -1,10 +1,12 @@
-//! Pure hierarchy expansion for the art-tag ingest.
+//! Pure hierarchy expansion for the Tagger tag ingests (art and oracle tags alike).
 //!
-//! The bulk file holds only *direct* taggings: a parent tag such as `animal` carries no
-//! taggings of its own — its artworks are the union of its descendants'. Scryfall's own
-//! `art:` search resolves that hierarchy, so for parity we expand it here, at ingest,
-//! and store one `(tag, artwork)` row per tag **and every ancestor** — the search then
-//! stays a single indexed `EXISTS` probe with no query-time tree walk.
+//! The bulk file holds only *direct* taggings: a parent tag such as `animal` (or the
+//! oracle tag `removal`) carries no taggings of its own — its targets are the union of its
+//! descendants'. Scryfall's own `art:` / `otag:` search resolves that hierarchy, so for
+//! parity we expand it here, at ingest, and store one `(tag, target)` row per tag **and
+//! every ancestor** — the search then stays a single indexed `EXISTS` probe with no
+//! query-time tree walk. A *target* is whatever the kind keys on: an artwork
+//! (`illustration_id`) for art tags, a gameplay identity (`oracle_id`) for oracle tags.
 //!
 //! Everything in this module is pure and synchronous; the orchestration (download,
 //! parse, DB swap) lives in the parent module.
@@ -20,38 +22,39 @@ pub(super) struct TagInput {
     pub description: Option<String>,
     /// Child tags (bulk-file UUIDs); unknown ids are ignored.
     pub child_ids: Vec<String>,
-    /// Directly tagged artworks (`illustration_id`s).
+    /// Directly tagged targets (`illustration_id`s / `oracle_id`s, per the tag kind).
     pub taggings: Vec<String>,
 }
 
-/// A tag after expansion: its metadata plus every known artwork in its subtree.
+/// A tag after expansion: its metadata plus every known target in its subtree.
 pub(super) struct ExpandedTag {
     pub scryfall_id: String,
     pub slug: String,
     pub label: String,
     pub description: Option<String>,
-    /// Indices into [`Expanded::illustrations`], sorted and deduplicated.
-    pub illustrations: Vec<u32>,
+    /// Indices into [`Expanded::targets`], sorted and deduplicated.
+    pub targets: Vec<u32>,
 }
 
-/// The expansion result: an interner of artwork ids plus the per-tag artwork sets.
+/// The expansion result: an interner of target ids plus the per-tag target sets.
 pub(super) struct Expanded {
-    /// Interned `illustration_id`s; [`ExpandedTag::illustrations`] indexes into this.
-    /// Interning keeps the peak footprint small — each 36-byte UUID string is held
-    /// once, not once per (tag, artwork) row.
-    pub illustrations: Vec<String>,
-    /// Tags whose expanded artwork set is non-empty, in input order. Tags that match
-    /// nothing we store (digital-only artworks, empty branches) are dropped so the
+    /// Interned target ids; [`ExpandedTag::targets`] indexes into this. Interning keeps
+    /// the peak footprint small — each 36-byte UUID string is held once, not once per
+    /// (tag, target) row.
+    pub targets: Vec<String>,
+    /// Tags whose expanded target set is non-empty, in input order. Tags that match
+    /// nothing we store (digital-only artworks/cards, empty branches) are dropped so the
     /// autocomplete never suggests a tag with zero results.
     pub tags: Vec<ExpandedTag>,
-    /// Total mapping rows (`Σ tags[i].illustrations.len()`).
+    /// Total mapping rows (`Σ tags[i].targets.len()`).
     pub rows: usize,
 }
 
-/// Expand the tag hierarchy over the artworks we actually store.
+/// Expand the tag hierarchy over the targets we actually store.
 ///
-/// `known` is the set of `cards.illustration_id`s in the catalog; taggings outside it
-/// are discarded (same scoping as the rulings import). Each tag's artwork set is its
+/// `known` is the set of the kind's join ids on `cards` (`illustration_id` /
+/// `oracle_id`); taggings outside it are discarded (same scoping as the rulings import).
+/// Each tag's target set is its
 /// direct taggings unioned with every descendant's, memoized so shared subtrees
 /// (multi-parent tags are common) are computed once. A hierarchy cycle — not promised
 /// impossible by the data — is broken by treating the back-edge as empty rather than
@@ -63,10 +66,10 @@ pub(super) fn expand(tags: Vec<TagInput>, known: &HashSet<String>) -> Expanded {
         .map(|(i, t)| (t.scryfall_id.as_str(), i))
         .collect();
 
-    // Intern the known illustration ids and resolve each tag's direct taggings to
+    // Intern the known target ids and resolve each tag's direct taggings to
     // interned indices up front.
     let mut interner: HashMap<String, u32> = HashMap::new();
-    let mut illustrations: Vec<String> = Vec::new();
+    let mut targets: Vec<String> = Vec::new();
     let direct: Vec<Vec<u32>> = tags
         .iter()
         .map(|t| {
@@ -75,8 +78,8 @@ pub(super) fn expand(tags: Vec<TagInput>, known: &HashSet<String>) -> Expanded {
                 .filter(|ill| known.contains(*ill))
                 .map(|ill| {
                     *interner.entry(ill.clone()).or_insert_with(|| {
-                        illustrations.push(ill.clone());
-                        (illustrations.len() - 1) as u32
+                        targets.push(ill.clone());
+                        (targets.len() - 1) as u32
                     })
                 })
                 .collect()
@@ -119,13 +122,13 @@ pub(super) fn expand(tags: Vec<TagInput>, known: &HashSet<String>) -> Expanded {
                 slug: t.slug,
                 label: t.label,
                 description: t.description,
-                illustrations: ills,
+                targets: ills,
             })
         })
         .collect();
 
     Expanded {
-        illustrations,
+        targets,
         tags: expanded,
         rows,
     }
@@ -146,14 +149,14 @@ struct Dfs<'a> {
 }
 
 impl Dfs<'_> {
-    /// The tag's expanded artwork set (sorted, deduped), memoized. Recursion depth is
+    /// The tag's expanded target set (sorted, deduped), memoized. Recursion depth is
     /// bounded by the hierarchy depth (~10 in today's data; a Gray mark breaks cycles).
     fn subtree(&mut self, i: usize) -> &[u32] {
         if self.color[i] == Color::Gray {
             // Back-edge: we're already computing `i` somewhere up the stack. Treat the
             // cycle edge as empty; the in-flight computation still gathers the union.
             // Within a cycle this makes results order-dependent (a member memoized
-            // before the loop closes can miss artworks only reachable back through
+            // before the loop closes can miss targets only reachable back through
             // it) — accepted: real Tagger data is acyclic (verified against the live
             // bulk file), every tag always keeps at least its own direct taggings,
             // and the guard exists purely so a malformed file terminates.
@@ -202,9 +205,9 @@ mod tests {
             .find(|t| t.slug == slug)
             .unwrap_or_else(|| panic!("tag {slug} missing"));
         let mut ids: Vec<&str> = tag
-            .illustrations
+            .targets
             .iter()
-            .map(|&i| out.illustrations[i as usize].as_str())
+            .map(|&i| out.targets[i as usize].as_str())
             .collect();
         ids.sort_unstable();
         ids

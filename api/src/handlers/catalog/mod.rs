@@ -40,6 +40,7 @@ mod combos;
 mod export;
 mod image;
 mod keywords;
+mod oracle_tags;
 mod prices;
 /// Visible to the crate root so [`crate::state::AppState`] can hold the memo handle.
 pub(crate) mod product_index_cache;
@@ -49,6 +50,7 @@ mod rulings;
 mod scan;
 mod sets;
 mod status;
+mod tags;
 
 #[cfg(test)]
 mod tests;
@@ -64,6 +66,11 @@ pub use combos::card_combos;
 pub use export::{export_cards, export_set_cards};
 pub use image::card_image;
 pub use keywords::list_keywords;
+// The oracle-tag cores (issue #760) for in-process callers — the MCP tools' twins of
+// `search_art_tags` / `card_art_tag_list`; unused by the REST side itself.
+#[allow(unused_imports)]
+pub(crate) use oracle_tags::{OracleTagEntry, card_oracle_tag_list, search_oracle_tags};
+pub use oracle_tags::{card_oracle_tags, list_oracle_tags};
 pub use prices::card_prices;
 pub(crate) use products::search_products;
 // The sealed-product cores the MCP `search_products` / `get_product` tools share with the
@@ -119,6 +126,7 @@ pub use cards::{
 pub use combos::__path_card_combos;
 pub use export::{__path_export_cards, __path_export_set_cards};
 pub use keywords::__path_list_keywords;
+pub use oracle_tags::{__path_card_oracle_tags, __path_list_oracle_tags};
 pub use prices::__path_card_prices;
 pub use products::{
     __path_card_sealed, __path_get_product, __path_list_products, __path_product_card_sections,
