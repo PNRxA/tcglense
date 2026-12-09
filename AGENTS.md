@@ -216,7 +216,8 @@ area**; rationale: `docs/tradeoffs.md`; wire shapes: `docs/api-contracts.md`.
 
 **[Search & indexes](./docs/invariants.md#search-and-indexes)**
 - The universal search composes each surface's own seam under the every-word substring rule, never the Scryfall grammar; the card leg widens by set/number behind three guards; SQL stays bounded and indexed (`indexed_name_like`, bound `set_code IN`); the response is the same for every visitor.
-- A leaf that joins another table needs an index on **both** sides; an expression leaf and its index come from one seam (changing it needs a drop-and-recreate migration); a surface that never shows the count reads `/cards/preview`.
+- A leaf that joins another table needs an index on **both** sides; an expression leaf and its index come from one seam (changing it needs a drop-and-recreate migration; a Postgres `/regex/` on a trgm column renders `indexed_text_expr` too); a surface that never shows the count reads `/cards/preview`.
+- No leaf or fold is a per-row correlated subquery: `prints`/`sets` are a grouped `oracle_id IN` on `m..090`'s index, the foil-★ arm a `cards.id IN`, Postgres `unique:` a hashed `MIN(id) … OR key IS NULL`, the card leg's ranking pushed into its fold — NULL guards and constant arms keep each total, equivalence pinned in `catalog/rewrite_equivalence_tests.rs`.
 - Card listings page through `shared/card_page.rs` (count without ORDER BY, ids then rows by id, never `.paginate()`); `idx_cards_listing`'s `INCLUDE` holds static filter/sort columns, never a price or `updated_at`.
 
 **[Images, Secret Lair drops & ingest](./docs/invariants.md#images-secret-lair-drops-and-catalog-ingest)**

@@ -91,10 +91,12 @@ pub(super) fn sets_filter(dialect: Dialect, op: Op, value: &str) -> Result<Condi
 ///    GROUP BY c2.oracle_id HAVING <agg> <op> ?))
 /// ```
 ///
-/// plus `OR cards.oracle_id IS NULL` exactly when a lone card satisfies the comparison: a card
-/// with no `oracle_id` is its own sole printing, in one set, so its count is always 1 — decided
-/// here in Rust ([`lone_card_matches`]), so the binds stay `[game, n]`. The correlated form this
-/// replaced (`(SELECT <agg> FROM cards c2 WHERE … c2.oracle_id = cards.oracle_id …) <op> ?`) ran
+/// plus `OR (cards.oracle_id IS NULL AND cards.id IS NOT NULL)` exactly when a lone card
+/// satisfies the comparison: a card with no `oracle_id` is its own sole printing, in one set,
+/// so its count is always 1 — decided here in Rust ([`holds`]), so the binds stay
+/// `[game, n]` (and `OR cards.id IS NULL` when a count of 0 does: an orphaned holdings row,
+/// which the correlated form counted 0). The correlated form this replaced
+/// (`(SELECT <agg> FROM cards c2 WHERE … c2.oracle_id = cards.oracle_id …) <op> ?`) ran
 /// once per candidate row — 5.0M buffers for a bare `prints>=20` on the real catalog, 75–95 s a
 /// request on prod; this one is a single pass of `m..090`'s `(game, oracle_id, set_code)` index
 /// (which also keeps `sets`' `COUNT(DISTINCT set_code)` covering — without it `-sets>5`'s first
@@ -113,10 +115,20 @@ fn sibling_count(dialect: Dialect, agg: &str, op: Op, n: i64) -> Condition {
          GROUP BY c2.oracle_id HAVING {agg} {} ?))",
         cmp_sql(op)
     );
-    let sql = if lone_card_matches(op, n) {
-        format!("({grouped} OR cards.oracle_id IS NULL)")
+    let mut arms = vec![grouped];
+    if holds(1, op, n) {
+        arms.push("(cards.oracle_id IS NULL AND cards.id IS NOT NULL)".to_string());
+    }
+    // A holdings row whose card is gone (the listings' LEFT JOIN of `cards`, all-NULL) counted
+    // 0 under the correlated form; keep that, so a holdings `total` can't shift either. Never
+    // rendered for a catalog comparison that 0 doesn't satisfy (`prints>=20`, `sets>5`).
+    if holds(0, op, n) {
+        arms.push("cards.id IS NULL".to_string());
+    }
+    let sql = if arms.len() == 1 {
+        arms.remove(0)
     } else {
-        grouped
+        format!("({})", arms.join(" OR "))
     };
     raw_vals(
         dialect,
@@ -128,15 +140,15 @@ fn sibling_count(dialect: Dialect, agg: &str, op: Op, n: i64) -> Condition {
     )
 }
 
-/// Whether a card counted as `1` (one printing, one set — a card without an `oracle_id`)
-/// satisfies `1 <op> n`, mirroring [`cmp_sql`]'s operator mapping.
-fn lone_card_matches(op: Op, n: i64) -> bool {
+/// Whether a row whose count is the constant `count` satisfies `count <op> n`, mirroring
+/// [`cmp_sql`]'s operator mapping — decided in Rust so the fixed-count arms need no bind.
+fn holds(count: i64, op: Op, n: i64) -> bool {
     match op {
-        Op::Colon | Op::Eq => 1 == n,
-        Op::Ne => 1 != n,
-        Op::Gt => 1 > n,
-        Op::Ge => 1 >= n,
-        Op::Lt => 1 < n,
-        Op::Le => 1 <= n,
+        Op::Colon | Op::Eq => count == n,
+        Op::Ne => count != n,
+        Op::Gt => count > n,
+        Op::Ge => count >= n,
+        Op::Lt => count < n,
+        Op::Le => count <= n,
     }
 }

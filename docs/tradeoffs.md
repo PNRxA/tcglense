@@ -823,8 +823,9 @@ it deliberately leaves out is listed at the end of this section.
   alphabetical tiebreak) follows each backend's default collation — SQLite `BINARY` (byte order) vs Postgres's DB locale — a
   cosmetic display-order difference only, no pagination impact; (2) the `/regex/` filter
   runs the Rust-regex `REGEXP` UDF on SQLite vs POSIX ARE `~*` on Postgres, which parse
-  exotic constructs (`\d`, `\b`, lookaround, lazy quantifiers) differently, so a given
-  regex can match different rows per backend (a Rust-valid pattern POSIX rejects is a 422,
+  exotic constructs (`\d`, `\b`, lookaround, lazy quantifiers) differently (and, on the
+  trgm-indexed columns, Postgres matches the lower-cased text — see "Search leaves and folds are
+  uncorrelated" below), so a given regex can match different rows per backend (a Rust-valid pattern POSIX rejects is a 422,
   same as any bad pattern — via the SQLSTATE `2201B` mapping in `error.rs`); and (3)
   case-insensitive matching folds the column with the backend's `LOWER()` while the
   pattern is only ASCII-lowercased, so Postgres's locale-aware fold matches non-ASCII case
@@ -905,6 +906,50 @@ it deliberately leaves out is listed at the end of this section.
   50k), since no key order serves both it and the name order. The id list is a plain bound
   `IN (…)`: one prepared statement per page length (the page size in practice), not worth a
   backend-specific `= ANY($1)` array.
+- **Search leaves and folds are uncorrelated, and each paid something for it
+  (`compile::sets::sibling_count`, `foil_variants::has_folded_foil_variant`,
+  `catalog::fold_unique_by` / `fold_by_name_ranked`, `compile::text::regex_expr`, `m…090`).** Every
+  rewrite was checked row-for-row (plain, negated, composed) against the real catalog on Postgres
+  and is pinned against a verbatim copy of the old shape in `rewrite_equivalence_tests.rs`.
+  Measured on the real catalog (buffers, warm), before `m…089`:
+  - **`prints`/`sets`**: the per-row correlated count (5.0M buffers / 4.3 s for a bare
+    `prints>=20`; 75–95 s on prod) → one grouped pass of an oracle-id index then a hash probe
+    (`prints>=20` 25k count / 2.9k page 1). Cost: the pass is decorrelated, so it is paid even
+    when another filter is very selective — `set:cmr prints>=20` is still ~8× cheaper than before,
+    but a tiny result now has a ~2k-buffer floor instead of tens. `m…090` adds `set_code` to the
+    key because without it `sets`' `COUNT(DISTINCT set_code)` heap-fetched every row
+    (`t:creature -sets>5` page 1 649 → 112k); `m…009`'s narrower index stays (the planner keeps
+    choosing it for `prints` and the per-card printings reads, unmeasured against the wider key).
+    The orphaned-holding arm (`cards.id IS NULL`, count 0) exists only so a holdings `total`
+    can't move; it is never rendered for a comparison 0 fails (`prints>=20`).
+  - **Regex on Postgres**: rendering `LOWER(COALESCE(col, ''))` lets `pg_trgm` answer
+    `o:/whenever .* dies/` from the GIN index (23.9k → 2.1k buffers; `name:/^lightning/` 23.7k →
+    400). Costs: a pattern with no extractable trigram (`o:/x/`, `o:/^$/`, `o:/\d+/`) keeps the
+    same seq scan and pays ~30–80 ms more CPU for the per-row `LOWER`; and lowering the subject
+    differs from `~*` alone for `İ`, titlecase digraphs and final sigma — absent from every
+    indexed column today, so theoretical (only the three trgm-indexed columns are lowered; `ft:`
+    `a:` `wm:` keep the bare subject).
+  - **`unique:` fold (Postgres)**: `id IN (SELECT MIN(id) … GROUP BY COALESCE(key, '#'||id))`
+    planned, always, as a nested loop of primary-key probes (Postgres estimates 200 rows for any
+    aggregate's output) — 139k (`unique:cards`) / 183k (`unique:art`). `(id IN (SELECT MIN(id) …
+    key IS NOT NULL GROUP BY key) OR key IS NULL)` is a hashed SubPlan: two passes of the filter,
+    47k pre-`m…089`, ~8.7k over `idx_cards_listing` for `unique:cards`. **Not a free win:** the
+    old shape cost one pass plus ~3 buffers per surviving group, so a *selective, unindexed*
+    filter (few groups) now costs up to ~2× (`unique:cards r:special` 24.8k → 47.3k pre-index),
+    and a selective filter's first page can flip to a name-index walk (the OR'd subplan is costed
+    at ~50%). Taken because the new worst case is bounded at two filter passes, while the old one
+    scaled with the result (3–20× worse for any bare or broad `unique:`).
+  - **Foil-★ arm**: the correlated `EXISTS` was already at the seq-scan buffer floor but planned
+    serially; `cards.id IN (…)` parallelises (`is:foil` count 0.6 s → 80 ms, `is:rainbowfoil`
+    1.2 s → 73 ms). One pre-`m…089` regression: `set:sld is:rainbowfoil` page 1 flipped to a
+    name-index walk (3.1k → 31.7k) on the same ~50% OR-subplan estimate; over the listing index
+    both shapes pick the same 1.1k-buffer plan. The extra `cards.id IS NOT NULL` is for the
+    holdings LEFT JOIN (an orphan's `NULL IN (…)` would be NULL, and `not:foil` would drop it).
+  - **Universal search card leg (Postgres)**: the fold grouped every matching name and probed the
+    primary key once per group to keep six (`a` 111k, `ar` 45k); with the ranking and `LIMIT`
+    pushed into the grouped subquery it is one filter pass (~23.7k pre-index, ~4.3k over it) and
+    never worse in any term measured. The cost is statement size: the rank expressions render
+    twice, so the worst-case term's bind count grows (still far under 65,535; pinned).
 
 ## Transactional email (Resend / Cloudflare)
 

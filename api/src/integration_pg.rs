@@ -1280,6 +1280,67 @@ async fn card_page_seam_matches_paginator_on_pg() {
     db.teardown().await;
 }
 
+/// The uncorrelated search-leaf and fold rewrites select exactly what the shapes they
+/// replaced did, on live Postgres — where the regex subject, the `unique:` fold and the card
+/// leg's pushed-down ranking actually differ from SQLite's: `prints`/`sets`/`papersets`, the
+/// foil-★ arm and the regex leaves (plain, negated, OR-composed, over a holdings LEFT JOIN with
+/// orphaned rows), the `unique:` fold (same `MIN(id)` representatives) and the universal
+/// search's card leg (same rows, same order, every arm, several limits). Also that `m..090`'s
+/// `(game, oracle_id, set_code)` index exists beside the kept `m..009` one.
+#[tokio::test]
+#[ignore = "requires a live Postgres; set TCGLENSE_TEST_POSTGRES_URL, run with --ignored"]
+async fn search_rewrites_match_their_originals_on_pg() {
+    use crate::handlers::catalog::rewrite_equivalence_tests::{assert_rewrites_match, seed};
+
+    let Some(base) = test_pg_url() else {
+        return;
+    };
+    let db = PgTestDb::create(&base).await;
+    seed(db.conn()).await;
+    db.conn()
+        .execute_unprepared("ANALYZE cards")
+        .await
+        .expect("analyze");
+    assert_rewrites_match(db.conn(), crate::db::Dialect::Postgres).await;
+
+    for (index, expected) in [
+        (
+            "idx_cards_game_oracle_id_set_code",
+            "(game, oracle_id, set_code)",
+        ),
+        ("idx_cards_game_oracle_id", "(game, oracle_id)"),
+    ] {
+        let row = db
+            .conn()
+            .query_one(sea_orm::Statement::from_string(
+                sea_orm::DatabaseBackend::Postgres,
+                format!("SELECT indexdef FROM pg_indexes WHERE indexname = '{index}'"),
+            ))
+            .await
+            .unwrap()
+            .unwrap_or_else(|| panic!("{index} exists"));
+        let def: String = row.try_get("", "indexdef").unwrap();
+        assert!(def.ends_with(expected), "{def}");
+    }
+    // The m..027 trigram indexes are built on the seam's expression.
+    let row = db
+        .conn()
+        .query_one(sea_orm::Statement::from_string(
+            sea_orm::DatabaseBackend::Postgres,
+            "SELECT indexdef FROM pg_indexes WHERE indexname = 'idx_cards_oracle_text_trgm'",
+        ))
+        .await
+        .unwrap()
+        .expect("idx_cards_oracle_text_trgm exists");
+    let def: String = row.try_get("", "indexdef").unwrap();
+    assert!(
+        def.contains("lower(COALESCE(oracle_text, ''::text)) gin_trgm_ops"),
+        "{def}"
+    );
+
+    db.teardown().await;
+}
+
 /// Run the MCP `search_cards` filter mode's core the way the tool does: the filter compiled
 /// once by the listing's compiler, then the listing's builder with the tool's defaults.
 async fn filter_mode(

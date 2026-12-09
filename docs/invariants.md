@@ -2039,8 +2039,13 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   rest. The sets leg also answers the **whole term as a set code**, and dresses its rows through
   `sets::dress_set` (the seam the set list and the release calendar share) over the *bounded*
   `sets_with_subtypes_in` / `folded_counts_in_sets` forms, never the list's whole-game scans. The card leg folds
-  **one row per name** through `fold_unique_by` (the engine behind `unique:cards`) and spells its `LIKE` as
-  `indexed_name_like`, the exact expression Postgres's `idx_cards_name_trgm` is built on — a new per-keystroke
+  **one row per name** through `fold_by_name_ranked` — on SQLite `fold_unique_by` (the engine behind
+  `unique:cards`) then the ranking; on Postgres the fold's `MIN(id)` with the ranking's ORDER BY and the
+  `LIMIT` **pushed into the grouped subquery** (and repeated outside), which is exact only because every
+  rank key is a pure function of the `NOT NULL` `name` and the list ends in `name` (a new rank key must
+  keep that, or the inner `LIMIT` keeps the wrong names; pinned row-for-row against the unpushed shape)
+  — and spells its `LIKE` as `indexed_name_like` (rendered through `indexed_text_expr`), the exact
+  expression Postgres's `idx_cards_name_trgm` is built on — a new per-keystroke
   name read must use that spelling or it seq-scans `cards`. `has_more` is one row of over-fetch, never a
   `COUNT(*)`. The response is **the same for every visitor** (public, CDN/ETag-cached, per-IP limited like
   the autocomplete): the signed-in user's decks join **client-side** in `composables/useUniversalSearch.ts`
@@ -2061,7 +2066,11 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   **A leaf on a `cards` expression has the mirror rule:** Postgres uses an expression index
   only while the query renders the identical expression, so the leaf and the index are built
   from **one seam** — `kw:` rides `m..078`'s trgm index on `array_member_expr` (drift canary in
-  `search/tests.rs`), as `name:`/`t:`/`o:` ride `m..027`'s — never a second copy of the string.
+  `search/tests.rs`), as `name:`/`t:`/`o:` ride `m..027`'s on `indexed_text_expr` (the migration
+  iterates the compiler's `TRGM_INDEXED_TEXT_COLUMNS`; canary `text_leaves_render_the_trgm_indexed_expression`)
+  — the `LIKE` forms on both backends and, **on Postgres, the `/regex/` form too**
+  (`LOWER(COALESCE(col, '')) ~*`, only for those three columns; `ft:`/`a:`/`wm:` keep the bare
+  `COALESCE(col, '') ~*`, SQLite keeps `REGEXP` unchanged) — never a second copy of the string.
   The seam keeps a *fresh* build in step; a deployed Postgres keeps the index it already built,
   so changing the expression needs a **new migration that drops and recreates the index** (the
   canary pins the literal so the change can't ship without one).
@@ -2073,6 +2082,27 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   And a `Page`'s `total` is a second full pass over the filter: a surface that shows a handful
   of rows and never the count reads `/cards/preview` (`SearchGroup`, over-fetched `has_more`,
   no `COUNT(*)`) — the keyword glossary paid a 5 s scan per page for a number in a button label.
+- **No search leaf or fold is a per-row correlated subquery** — on Postgres each became a subplan
+  run once per candidate row (prod: `prints>=20`/`sets>5` 75–95 s, `is:foil` 7–21 s, `unique:` up to
+  14 s). Each is uncorrelated, with the guards that keep it **total** (so `-`/`not:` stay exact, also
+  over the holdings listings' LEFT JOIN of `cards`, where an orphaned holding is all-NULL):
+  `prints`/`sets`/`papersets` (`compile::sets::sibling_count`) is `cards.oracle_id IS NOT NULL AND
+  cards.oracle_id IN (SELECT c2.oracle_id … c2.game = ? AND c2.oracle_id IS NOT NULL GROUP BY
+  c2.oracle_id HAVING <agg> <op> ?)` — the inner `IS NOT NULL` keeps a NULL out of the list, and the
+  rows the correlated form counted as a constant are OR'd arms decided in Rust (`holds`): a NULL-oracle
+  card counts **1** (`cards.oracle_id IS NULL AND cards.id IS NOT NULL`), an orphaned holding **0**
+  (`cards.id IS NULL`); no extra bind. It rides `m..090`'s `(game, oracle_id, set_code)` index (the
+  `sets` arm's `COUNT(DISTINCT set_code)` regressed 649 → 112k buffers without it; `m..009`'s
+  `(game, oracle_id)` is kept — the `prints` arm and the printings lookups still choose it). The foil-★
+  arm (`has_folded_foil_variant`) is `(cards.id IS NOT NULL AND cards.id IN (SELECT fv.folded_onto_id
+  … fv.folded_onto_id IS NOT NULL …))`. The Postgres `unique:` fold (`fold_unique_by`) is
+  `(cards.id IN (SELECT MIN(cards.id) … <filter> AND key IS NOT NULL GROUP BY key) OR key IS NULL)` —
+  inside an `OR` the sublink is a hashed SubPlan, never the pkey-probe nested loop the `MIN(id)`
+  semi-join planned (no statistics on `MIN(id)`); it still picks `MIN(id)` among the rows the filter
+  kept, the outer query repeating the filter. Each rewrite is pinned against a verbatim copy of the
+  shape it replaced (`handlers/catalog/rewrite_equivalence_tests.rs`, SQLite on every `cargo test`,
+  Postgres in `integration_pg::search_rewrites_match_their_originals_on_pg`) — re-derive a leaf only
+  by adding its old shape there.
 - **Card listings page through one seam: the count never carries the ORDER BY, rows are fetched
   by id.** `list_cards`, `list_set_cards`, `/cards/preview` and the MCP `filter_cards` hand their
   fully built `Select<card::Entity>` to `handlers/shared/card_page.rs` — never

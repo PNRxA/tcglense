@@ -14,7 +14,9 @@ use sea_orm_migration::prelude::*;
 /// timing out. The leaf is now uncorrelated — `cards.oracle_id IN (SELECT c2.oracle_id FROM
 /// cards c2 WHERE c2.game = ? AND c2.oracle_id IS NOT NULL GROUP BY c2.oracle_id HAVING
 /// <agg> <op> ?)`, one pass then a hash probe per row: `prints>=20` **25k** buffers / ~160 ms
-/// for the count, 2.9k for page 1.
+/// for the count, 2.9k for page 1 (before `m..089`'s listing index; with it, replaying the
+/// benchmark's requests: `prints>=20` 5.0–10.0M → 15k buffers a request, 3.4–4.6 s → ~60 ms;
+/// `sets>5` 5.0–9.0M → 7.7–12k, 4.8–5.6 s → 70–100 ms; identical totals and bodies).
 ///
 /// This index is what keeps the `sets` arm from regressing under that rewrite: its
 /// `COUNT(DISTINCT c2.set_code)` was fed by a sorted scan of `(game, oracle_id)` with a heap

@@ -654,7 +654,7 @@ fn name_suggestions_compile_the_trgm_indexed_expression() {
 /// The universal search's card leg is the *other* per-keystroke name read and rides the same
 /// `m..027` expression index. A drift to the typed `every_word_matches` form compiles, is
 /// byte-identical on SQLite (so `security_tests::universal_search` stays green), and silently
-/// un-indexes the homepage box on Postgres — where `fold_unique_by` then evaluates the
+/// un-indexes the homepage box on Postgres — where `fold_by_name_ranked` then evaluates the
 /// un-indexed filter twice. Pin the compiled shape.
 #[test]
 fn card_name_search_compiles_the_trgm_indexed_expression() {
@@ -663,7 +663,7 @@ fn card_name_search_compiles_the_trgm_indexed_expression() {
         .expect("query")
         .build(sea_orm::DbBackend::Postgres)
         .to_string();
-    // One indexed leaf per word in the outer WHERE, and `fold_unique_by`'s Postgres arm
+    // One indexed leaf per word in the outer WHERE, and `fold_by_name_ranked`'s Postgres arm
     // repeats the whole filter inside its MIN(id) subquery — so four, never zero. With no
     // set named there is no name-alone rank in the ORDER BY either: the plain name rule.
     assert_eq!(
@@ -766,6 +766,129 @@ fn card_name_search_resolves_set_words_to_an_indexed_code_list() {
     let filter = &s[s.find(" WHERE ").expect("a WHERE clause")..];
     assert!(!filter.contains("set_code"), "{filter}");
     assert!(!filter.contains("collector_number"), "{filter}");
+}
+
+/// The card leg's Postgres fold pushes the ranking **into** the grouped subquery: `MIN(id)`
+/// per name, `ORDER BY` the same keys, `LIMIT` the same cap — so it groups and ranks names
+/// once and keeps `limit` of them, instead of probing the primary key once per matching name
+/// (111k buffers for `a` on the real catalog). Row-for-row equivalence with the unpushed
+/// shape is `rewrite_equivalence_tests` (SQLite) / `integration_pg` (Postgres).
+#[test]
+fn card_name_search_pushes_the_ranking_into_the_fold_on_postgres() {
+    let sets =
+        std::collections::HashMap::from([("cmr".to_string(), "Commander Legends".to_string())]);
+    let s = card_name_search_query("mtg", "sol ring cmr", 7, Dialect::Postgres, &sets)
+        .expect("query")
+        .build(sea_orm::DbBackend::Postgres)
+        .to_string();
+    let inner_start = s
+        .find("IN (SELECT MIN(\"cards\".\"id\")")
+        .expect("the fold");
+    let inner = &s[inner_start..];
+    let inner_order = inner.find("GROUP BY \"cards\".\"name\" ORDER BY (CASE WHEN");
+    assert!(inner_order.is_some(), "rank pushed into the fold: {s}");
+    assert!(inner.contains("\"cards\".\"name\" ASC LIMIT $"), "{s}");
+    // …and the outer query keeps the same keys plus the id tie-break and cap.
+    let outer = &s[s.rfind(") ORDER BY ").expect("outer order")..];
+    assert!(outer.starts_with(") ORDER BY (CASE WHEN"), "{outer}");
+    assert!(
+        outer.contains("\"cards\".\"name\" ASC, \"cards\".\"id\" ASC LIMIT $"),
+        "{outer}"
+    );
+    // No `COALESCE(name, '#'||id)` group key: `name` is NOT NULL.
+    assert!(!s.contains("'#'"), "{s}");
+    // SQLite keeps its historical shape: a `GROUP BY` on the outer query.
+    let lite = card_name_search_query("mtg", "sol ring cmr", 7, Dialect::Sqlite, &sets)
+        .expect("query")
+        .build(sea_orm::DbBackend::Sqlite)
+        .to_string();
+    assert!(
+        lite.contains("GROUP BY COALESCE(cards.name, '#' || cards.id)"),
+        "{lite}"
+    );
+    assert!(!lite.contains("MIN("), "{lite}");
+}
+
+/// The worst term a caller can build, rendered as the **real** Postgres statement (filter and
+/// ranking twice: the outer query and the pushed-down fold), stays under both backends' bind
+/// limits — the arithmetic twin is `shared::search`'s
+/// `the_worst_case_term_stays_under_the_bind_limits`.
+#[test]
+fn card_name_search_worst_case_statement_stays_under_the_bind_limits() {
+    use crate::handlers::shared::search::{
+        MAX_NAME_SEARCH_WORDS, MAX_NUMBER_WORDS, MAX_SET_CODES_PER_WORD,
+    };
+    let words: Vec<String> = (0..MAX_NAME_SEARCH_WORDS - MAX_NUMBER_WORDS)
+        .map(|i| format!("w{i:02}"))
+        .chain((0..MAX_NUMBER_WORDS).map(|i| format!("{i}00")))
+        .collect();
+    let term = words.join(" ");
+    // Every set name carries every name word (so each names every set) but not the digit
+    // words — so the term doesn't name a set (the plain-name gate) and both digit words get
+    // the number arm over the whole list.
+    let name_words = words[..MAX_NAME_SEARCH_WORDS - MAX_NUMBER_WORDS].join(" ");
+    let sets: std::collections::HashMap<String, String> = (0..MAX_SET_CODES_PER_WORD)
+        .map(|i| {
+            let tag: String = [b'a' + (i / 26) as u8, b'a' + (i % 26) as u8]
+                .iter()
+                .map(|b| *b as char)
+                .collect();
+            (format!("s{i:04}"), format!("Set {tag} {name_words}"))
+        })
+        .collect();
+    assert!(!crate::handlers::shared::term_names_a_set(&term, &sets));
+    let count = |dialect: Dialect, backend: sea_orm::DbBackend| {
+        card_name_search_query("mtg", &term, 7, dialect, &sets)
+            .expect("query")
+            .build(backend)
+            .values
+            .map_or(0, |v| v.0.len())
+    };
+    let pg = count(Dialect::Postgres, sea_orm::DbBackend::Postgres);
+    let lite = count(Dialect::Sqlite, sea_orm::DbBackend::Sqlite);
+    assert!(
+        pg > 4 * MAX_SET_CODES_PER_WORD,
+        "the worst case is wide: {pg}"
+    );
+    assert!(pg < 65_535, "{pg}");
+    assert!(lite < 32_766, "{lite}");
+}
+
+/// The Postgres `unique:` fold is `MIN(id)` per **non-NULL** key `OR key IS NULL` — the shape
+/// Postgres plans as a hashed SubPlan (one subquery pass, a hash probe per row). The
+/// `GROUP BY COALESCE(key, '#'||id)` semi-join it replaced always became a nested loop of
+/// primary-key probes (no statistics on `MIN(id)`; 139k/183k buffers for
+/// `unique:cards`/`unique:art`). SQLite keeps its `GROUP BY`.
+#[test]
+fn unique_fold_renders_the_hashed_subplan_shape_on_postgres() {
+    use crate::scryfall::search::UniqueMode;
+    for (mode, col) in [
+        (UniqueMode::Cards, "oracle_id"),
+        (UniqueMode::Art, "illustration_id"),
+    ] {
+        let s = apply_unique(catalog_cards("mtg"), Some(mode), Dialect::Postgres)
+            .build(sea_orm::DbBackend::Postgres)
+            .to_string();
+        assert!(
+            s.contains(&format!(
+                "\"cards\".\"{col}\" IS NOT NULL GROUP BY \"cards\".\"{col}\") \
+                 OR \"cards\".\"{col}\" IS NULL)"
+            )),
+            "{s}"
+        );
+        assert!(
+            s.contains("(\"cards\".\"id\" IN (SELECT MIN(\"cards\".\"id\")"),
+            "{s}"
+        );
+        assert!(!s.contains("'#'"), "{s}");
+        let lite = apply_unique(catalog_cards("mtg"), Some(mode), Dialect::Sqlite)
+            .build(sea_orm::DbBackend::Sqlite)
+            .to_string();
+        assert!(
+            lite.contains(&format!("GROUP BY COALESCE(cards.{col}, '#' || cards.id)")),
+            "{lite}"
+        );
+    }
 }
 
 #[test]

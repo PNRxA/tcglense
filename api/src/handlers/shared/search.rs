@@ -571,7 +571,11 @@ mod tests {
 
     /// The worst term a caller can build — the word cap's worth of distinct three-letter
     /// words, each naming the most sets a word may, two of them digit-bearing — stays under
-    /// both backends' bind limits even with the Postgres fold repeating the filter.
+    /// both backends' bind limits even with the Postgres fold repeating the filter **and**
+    /// the ranking (`catalog::fold_by_name_ranked` pushes the ORDER BY into its subquery, so
+    /// the name-alone rank's and `leading_words_rank`'s one bind a word each are rendered
+    /// twice too). The real statement is counted in `handlers/catalog/tests.rs`
+    /// (`card_name_search_worst_case_statement_stays_under_the_bind_limits`).
     #[test]
     fn the_worst_case_term_stays_under_the_bind_limits() {
         let words: Vec<String> = (0..MAX_NAME_SEARCH_WORDS - MAX_NUMBER_WORDS)
@@ -590,7 +594,10 @@ mod tests {
         let (_, pg_binds) = compile(&term, &many, true);
         assert_eq!(sqlite_binds, pg_binds);
         assert!(sqlite_binds < 32_766, "{sqlite_binds}");
-        assert!(pg_binds * 2 < 65_535, "{pg_binds}");
+        // Filter, name-alone rank (a word each) and leading-words rank (a word each), all
+        // twice: outer query and the pushed-down fold.
+        let rank_binds = 2 * words.len();
+        assert!((pg_binds + rank_binds) * 2 < 65_535, "{pg_binds}");
     }
 
     #[test]

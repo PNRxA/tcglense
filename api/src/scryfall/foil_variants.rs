@@ -534,14 +534,15 @@ async fn folded_counts(
 ///
 /// `promo_type` narrows the folded star the semi-join looks for (the treatment leaves pass
 /// their `promo_types` membership test); `None` asks only that a folded star exists. The
-/// probe is **uncorrelated** — `cards.id IN (SELECT fv.folded_onto_id FROM cards AS fv WHERE
-/// fv.folded_onto_id IS NOT NULL [AND <star's promo_types test>])` — over `m..076`'s index,
-/// non-`NULL` on only ~500 rows: one small pass, then a hash probe per row. The correlated
-/// `EXISTS (… fv.folded_onto_id = cards.id …)` it replaced selected the same rows (162/162
-/// leaf × {plain, NOT} × context cases identical on the real catalog) but planned as a
+/// probe is **uncorrelated** — `cards.id IS NOT NULL AND cards.id IN (SELECT fv.folded_onto_id
+/// FROM cards AS fv WHERE fv.folded_onto_id IS NOT NULL [AND <star's promo_types test>])` —
+/// over `m..076`'s index, non-`NULL` on only ~500 rows: one small pass, then a hash probe per
+/// row. The correlated `EXISTS (… fv.folded_onto_id = cards.id …)` it replaced selected the
+/// same rows (162/162 leaf × {plain, NOT} × context cases identical on the real catalog) but
+/// planned as a
 /// *serial* per-row subplan on Postgres: `is:foil` 0.6 s → 80 ms (parallel) for the same
-/// buffers, `is:rainbowfoil` 1.2 s → 73 ms. `cards.id` is never NULL and the list is NULL-free
-/// (the `IS NOT NULL` below), so the `IN` is total and `not:foil` stays exact.
+/// buffers, `is:rainbowfoil` 1.2 s → 73 ms. The list is NULL-free and the outer `cards.id` is
+/// guarded non-NULL (both below), so the leaf is total and `not:foil` stays exact.
 pub(crate) fn has_folded_foil_variant(dialect: Dialect, promo_type: Option<&str>) -> SimpleExpr {
     // The spelled-out `IS NOT NULL` is **lock-step with `m..076`**, not redundancy: that index
     // is *partial* on exactly `folded_onto_id IS NOT NULL`, and a planner reaches for a partial
@@ -549,17 +550,22 @@ pub(crate) fn has_folded_foil_variant(dialect: Dialect, promo_type: Option<&str>
     // (the index's `WHERE` terms must appear among the query's), so keeping the clause is what
     // holds both backends on the ~500 index entries instead of every row's `folded_onto_id`.
     // It is also what keeps a NULL out of the `IN` list, so the leaf negates totally.
-    const BASE: &str = "cards.id IN (SELECT fv.folded_onto_id FROM cards AS fv \
-                        WHERE fv.folded_onto_id IS NOT NULL";
+    //
+    // The leading `cards.id IS NOT NULL` is for the holdings listings, which apply this over a
+    // LEFT JOIN of `cards`: a holding whose card is gone has a NULL `cards.id`, where `IN`
+    // would answer NULL (and `not:foil` drop the row) — the `EXISTS` this replaced answered
+    // FALSE. Always true in the catalog.
+    const BASE: &str = "(cards.id IS NOT NULL AND cards.id IN (SELECT fv.folded_onto_id \
+                        FROM cards AS fv WHERE fv.folded_onto_id IS NOT NULL";
     match promo_type {
-        None => Expr::cust(format!("{BASE})")),
+        None => Expr::cust(format!("{BASE}))")),
         // The same comma-membership test `search::compile::array_member` renders, applied to the
         // folded star's `promo_types` — so `is:rainbowfoil` finds the base whose rainbow foil we
         // folded, exactly as `is:foil` finds the base whose foil we folded.
         Some(token) => cust_vals(
             dialect,
             format!(
-                "{BASE} AND (',' || LOWER(COALESCE(fv.promo_types, '')) || ',') LIKE ? ESCAPE '\\')"
+                "{BASE} AND (',' || LOWER(COALESCE(fv.promo_types, '')) || ',') LIKE ? ESCAPE '\\'))"
             ),
             [format!("%,{},%", escape_like(&token.to_lowercase()))],
         ),

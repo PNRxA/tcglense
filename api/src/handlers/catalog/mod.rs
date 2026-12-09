@@ -14,8 +14,8 @@
 use std::collections::HashMap;
 
 use sea_orm::{
-    ColumnTrait, Condition, EntityTrait, IdenStatic, Order, QueryFilter, QueryOrder, QuerySelect, QueryTrait,
-    Select,
+    ColumnTrait, Condition, EntityTrait, IdenStatic, Order, QueryFilter, QueryOrder, QuerySelect,
+    QueryTrait, Select,
     sea_query::{Expr, Func, NullOrdering, SimpleExpr},
 };
 use serde::Deserialize;
@@ -52,6 +52,8 @@ mod status;
 
 #[cfg(test)]
 pub(crate) mod card_page_tests;
+#[cfg(test)]
+pub(crate) mod rewrite_equivalence_tests;
 #[cfg(test)]
 mod tests;
 
@@ -498,6 +500,18 @@ pub(crate) fn card_name_search_query(
     dialect: Dialect,
     set_names: &HashMap<String, String>,
 ) -> Result<Select<card::Entity>, AppError> {
+    let (query, order) = card_name_search_parts(game, term, dialect, set_names)?;
+    Ok(fold_by_name_ranked(query, order, limit, dialect))
+}
+
+/// [`card_name_search_query`] before its fold: the filtered (unordered, unfolded) query and
+/// the ranking keys, each a pure function of `cards.name`, ending in `cards.name`.
+fn card_name_search_parts(
+    game: &str,
+    term: &str,
+    dialect: Dialect,
+    set_names: &HashMap<String, String>,
+) -> Result<(Select<card::Entity>, Vec<SimpleExpr>), AppError> {
     let matches = every_word_in_name_or_set_with(
         term,
         |pattern| indexed_name_like(dialect, pattern),
@@ -512,12 +526,7 @@ pub(crate) fn card_name_search_query(
     let mut order: Vec<SimpleExpr> = matches.by_name_alone_rank().into_iter().collect();
     order.push(leading_words_rank((card::Entity, card::Column::Name), term));
     order.push(Expr::col((card::Entity, card::Column::Name)).into());
-    Ok(fold_by_name_ranked(
-        catalog_cards(game).filter(matches.filter),
-        order,
-        limit,
-        dialect,
-    ))
+    Ok((catalog_cards(game).filter(matches.filter), order))
 }
 
 /// The card leg's one-row-per-name fold, ordered by `order` (then `cards.id`) and capped at
