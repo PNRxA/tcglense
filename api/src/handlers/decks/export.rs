@@ -11,7 +11,7 @@ use serde::Deserialize;
 use crate::auth::extractor::AuthUser;
 use crate::deck_import::render_text_section_header;
 use crate::entities::prelude::{Card, DeckCard, DeckSection};
-use crate::entities::{card, deck_card, deck_section};
+use crate::entities::{card, deck, deck_card, deck_section};
 use crate::error::AppError;
 use crate::extract::{Path, Query};
 use crate::handlers::shared::{csv_download, require_game, text_download};
@@ -24,15 +24,16 @@ pub struct ExportParams {
     pub format: Option<String>,
 }
 
-#[derive(Clone, Copy)]
-enum ExportFormat {
+/// The deck export's three shapes (`?format=`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ExportFormat {
     Archidekt,
     Moxfield,
     MoxfieldText,
 }
 
 impl ExportFormat {
-    fn parse(value: Option<&str>) -> Result<Self, AppError> {
+    pub(crate) fn parse(value: Option<&str>) -> Result<Self, AppError> {
         match value
             .map(|value| value.trim().to_ascii_lowercase())
             .as_deref()
@@ -79,6 +80,30 @@ pub async fn export_deck(
     require_game(&game)?;
     let deck = load_deck(&state, user.id, &game, deck_id).await?;
     let format = ExportFormat::parse(params.format.as_deref())?;
+    let DeckExportRows { rows, sections } = deck_export_rows(&state, &deck).await?;
+    let file = render_deck_export(format, &game, deck.id, &rows, &sections)?;
+    match file.kind {
+        DeckExportKind::Csv => csv_download(file.content, &file.filename),
+        DeckExportKind::Text => text_download(file.content, &file.filename),
+    }
+}
+
+/// A deck's rows as [`export_deck`] writes them, with the section `(position, name)` each
+/// row's `section_id` names.
+pub(crate) struct DeckExportRows {
+    /// Every card row of the deck with its card (`None` when a catalog re-import removed
+    /// it — the builders skip those), in section order, then by card name, set and number.
+    pub rows: Vec<(deck_card::Model, Option<card::Model>)>,
+    pub sections: HashMap<i32, (i32, String)>,
+}
+
+/// Read one (already loaded, so already owner-checked) deck's rows in export order — the
+/// first half of [`export_deck`], shared with the MCP `export_deck` tool, which writes a
+/// page of them through the same [`render_deck_export`].
+pub(crate) async fn deck_export_rows(
+    state: &AppState,
+    deck: &deck::Model,
+) -> Result<DeckExportRows, AppError> {
     let sections = DeckSection::find()
         .filter(deck_section::Column::DeckId.eq(deck.id))
         .order_by_asc(deck_section::Column::Position)
@@ -107,21 +132,53 @@ pub async fn export_deck(
             .cmp(&right_section)
             .then_with(|| card_sort(left_card.as_ref()).cmp(&card_sort(right_card.as_ref())))
     });
+    Ok(DeckExportRows {
+        rows,
+        sections: section_names,
+    })
+}
 
-    match format {
-        ExportFormat::Archidekt => csv_download(
-            build_csv(ExportFormat::Archidekt, &rows, &section_names)?,
-            &format!("tcglense-{game}-deck-{}-archidekt.csv", deck.id),
-        ),
-        ExportFormat::Moxfield => csv_download(
-            build_csv(ExportFormat::Moxfield, &rows, &section_names)?,
-            &format!("tcglense-{game}-deck-{}-moxfield.csv", deck.id),
-        ),
-        ExportFormat::MoxfieldText => text_download(
-            build_text(&rows, &section_names),
-            &format!("tcglense-{game}-deck-{}-moxfield.txt", deck.id),
-        ),
-    }
+/// Whether a rendered deck export is served as `text/csv` or `text/plain`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DeckExportKind {
+    Csv,
+    Text,
+}
+
+/// A rendered deck export: its download filename, body and content kind.
+pub(crate) struct DeckExportFile {
+    pub filename: String,
+    pub content: String,
+    pub kind: DeckExportKind,
+}
+
+/// Render `rows` (in [`deck_export_rows`]' order) in `format` — the second half of
+/// [`export_deck`]. Each format restates the section of the first row it writes, so any
+/// contiguous run of rows renders as a file the deck importer reads on its own.
+pub(crate) fn render_deck_export(
+    format: ExportFormat,
+    game: &str,
+    deck_id: i32,
+    rows: &[(deck_card::Model, Option<card::Model>)],
+    section_names: &HashMap<i32, (i32, String)>,
+) -> Result<DeckExportFile, AppError> {
+    Ok(match format {
+        ExportFormat::Archidekt => DeckExportFile {
+            content: build_csv(ExportFormat::Archidekt, rows, section_names)?,
+            filename: format!("tcglense-{game}-deck-{deck_id}-archidekt.csv"),
+            kind: DeckExportKind::Csv,
+        },
+        ExportFormat::Moxfield => DeckExportFile {
+            content: build_csv(ExportFormat::Moxfield, rows, section_names)?,
+            filename: format!("tcglense-{game}-deck-{deck_id}-moxfield.csv"),
+            kind: DeckExportKind::Csv,
+        },
+        ExportFormat::MoxfieldText => DeckExportFile {
+            content: build_text(rows, section_names),
+            filename: format!("tcglense-{game}-deck-{deck_id}-moxfield.txt"),
+            kind: DeckExportKind::Text,
+        },
+    })
 }
 
 fn card_sort(card: Option<&card::Model>) -> (String, String, String) {

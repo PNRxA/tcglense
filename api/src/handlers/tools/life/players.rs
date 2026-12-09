@@ -56,8 +56,23 @@ pub async fn add_player(
     Path((game, session_id)): Path<(String, i32)>,
     JsonBody(payload): JsonBody<LifeSeatInput>,
 ) -> Result<Json<LifeSessionDetail>, AppError> {
-    require_game(&game)?;
-    let session = load_session(&state, user.id, &game, session_id).await?;
+    Ok(Json(
+        add_player_for(&state, user.id, &game, session_id, payload).await?,
+    ))
+}
+
+/// The core behind [`add_player`] (and the MCP `add_life_player` tool): seat another player at
+/// one of the user's active games, appended after the last seat on their own full life, and
+/// return the game in full.
+pub(crate) async fn add_player_for(
+    state: &AppState,
+    user_id: i32,
+    game: &str,
+    session_id: i32,
+    payload: LifeSeatInput,
+) -> Result<LifeSessionDetail, AppError> {
+    require_game(game)?;
+    let session = load_session(state, user_id, game, session_id).await?;
     require_active(&session)?;
 
     let seats = seats_of(&state.db, session.id).await?;
@@ -72,7 +87,7 @@ pub async fn add_player(
         player_count: position + 1,
         starting_life: session.starting_life,
     };
-    let seat = resolve_seat(&state, user.id, &game, payload, position, &defaults).await?;
+    let seat = resolve_seat(state, user_id, game, payload, position, &defaults).await?;
 
     let now = Utc::now();
     let txn = state.db.begin().await?;
@@ -95,7 +110,7 @@ pub async fn add_player(
     touch_session(&txn, session.id, now).await?;
     txn.commit().await?;
 
-    Ok(Json(session_detail(&state, user.id, &session).await?))
+    session_detail(state, user_id, &session).await
 }
 
 /// Edit a player
@@ -134,15 +149,31 @@ pub async fn update_player(
     Path((game, session_id, player_id)): Path<(String, i32, i32)>,
     JsonBody(payload): JsonBody<UpdateLifeSeatRequest>,
 ) -> Result<Json<LifeSeatResponse>, AppError> {
-    require_game(&game)?;
-    let session = load_session(&state, user.id, &game, session_id).await?;
+    Ok(Json(
+        update_player_for(&state, user.id, &game, session_id, player_id, payload).await?,
+    ))
+}
+
+/// The core behind [`update_player`] (and the MCP `update_life_player` tool): replace one seat's
+/// name, deck-or-commander link and rotation in one of the user's active games — a full replace,
+/// never touching life or starting life — and return the seat.
+pub(crate) async fn update_player_for(
+    state: &AppState,
+    user_id: i32,
+    game: &str,
+    session_id: i32,
+    player_id: i32,
+    payload: UpdateLifeSeatRequest,
+) -> Result<LifeSeatResponse, AppError> {
+    require_game(game)?;
+    let session = load_session(state, user_id, game, session_id).await?;
     require_active(&session)?;
-    let seat = load_seat(&state, session.id, player_id).await?;
+    let seat = load_seat(state, session.id, player_id).await?;
 
     let name = validate_name(&payload.name, "player name", MAX_PLAYER_NAME)?;
     let rotation = validate_rotation(payload.rotation)?;
-    let deck_id = resolve_deck_ref(&state, user.id, &game, payload.deck_id).await?;
-    let commander_card_id = resolve_commander_ref(&state, &game, payload.commander_card_id).await?;
+    let deck_id = resolve_deck_ref(state, user_id, game, payload.deck_id).await?;
+    let commander_card_id = resolve_commander_ref(state, game, payload.commander_card_id).await?;
     require_single_link(deck_id, commander_card_id)?;
 
     let now = Utc::now();
@@ -155,7 +186,7 @@ pub async fn update_player(
     let seat = active.update(&state.db).await?;
     touch_session(&state.db, session.id, now).await?;
 
-    Ok(Json(seat_response(&state, user.id, &game, seat).await?))
+    seat_response(state, user_id, game, seat).await
 }
 
 /// Remove a player
@@ -190,10 +221,25 @@ pub async fn remove_player(
     WritableUser(user): WritableUser,
     Path((game, session_id, player_id)): Path<(String, i32, i32)>,
 ) -> Result<Json<LifeSessionDetail>, AppError> {
-    require_game(&game)?;
-    let session = load_session(&state, user.id, &game, session_id).await?;
+    Ok(Json(
+        remove_player_for(&state, user.id, &game, session_id, player_id).await?,
+    ))
+}
+
+/// The core behind [`remove_player`] (and the MCP `remove_life_player` tool): take one seat off
+/// one of the user's active games — its own history goes with it — renumber the rest, and return
+/// the game in full. The last seat is a `422`.
+pub(crate) async fn remove_player_for(
+    state: &AppState,
+    user_id: i32,
+    game: &str,
+    session_id: i32,
+    player_id: i32,
+) -> Result<LifeSessionDetail, AppError> {
+    require_game(game)?;
+    let session = load_session(state, user_id, game, session_id).await?;
     require_active(&session)?;
-    let seat = load_seat(&state, session.id, player_id).await?;
+    let seat = load_seat(state, session.id, player_id).await?;
 
     let seats = seats_of(&state.db, session.id).await?;
     if seats.len() <= 1 {
@@ -211,7 +257,7 @@ pub async fn remove_player(
     touch_session(&txn, session.id, now).await?;
     txn.commit().await?;
 
-    Ok(Json(session_detail(&state, user.id, &session).await?))
+    session_detail(state, user_id, &session).await
 }
 
 /// Reorder the table
@@ -245,8 +291,23 @@ pub async fn reorder_players(
     Path((game, session_id)): Path<(String, i32)>,
     JsonBody(payload): JsonBody<ReorderLifeSeatsRequest>,
 ) -> Result<Json<LifeSessionDetail>, AppError> {
-    require_game(&game)?;
-    let session = load_session(&state, user.id, &game, session_id).await?;
+    Ok(Json(
+        reorder_players_for(&state, user.id, &game, session_id, payload).await?,
+    ))
+}
+
+/// The core behind [`reorder_players`] (and the MCP `reorder_life_players` tool): set the seat
+/// order of one of the user's active games — `player_ids` exactly its seats, each once — and
+/// return the game in full.
+pub(crate) async fn reorder_players_for(
+    state: &AppState,
+    user_id: i32,
+    game: &str,
+    session_id: i32,
+    payload: ReorderLifeSeatsRequest,
+) -> Result<LifeSessionDetail, AppError> {
+    require_game(game)?;
+    let session = load_session(state, user_id, game, session_id).await?;
     require_active(&session)?;
 
     let seats = seats_of(&state.db, session.id).await?;
@@ -283,7 +344,7 @@ pub async fn reorder_players(
     touch_session(&txn, session.id, now).await?;
     txn.commit().await?;
 
-    Ok(Json(session_detail(&state, user.id, &session).await?))
+    session_detail(state, user_id, &session).await
 }
 
 /// Rewrite `position` over an already-ordered run of seats so it is 0-based and gap-free.

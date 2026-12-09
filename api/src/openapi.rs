@@ -92,10 +92,13 @@ acts as a read-only key and `read write` as a read-write key, and like any key i
 manage API keys or other session-only settings. A token issued for a different resource \
 is rejected. Discover the authorization server at \
 `{origin}/.well-known/oauth-authorization-server`.\n\n\
-**MCP.** When the instance enables its remote MCP server, AI assistants can search the \
-catalog (cards, preconstructed decks and sealed products), track games on the life counter \
+**MCP.** When the instance enables its remote MCP server, AI assistants can read the \
+catalog (cards, sets, releases, keywords, preconstructed decks and sealed products, with \
+their prices and analysis), the user's collection, wish list, decks and price alerts, and \
+what another player shares publicly under their handle; track games on the life counter; \
 and, with the user's confirmation, add or remove collection and wish-list cards and sealed \
-products and create, edit and delete decks and deck folders, through the Model Context \
+products, import cards and decks, create, copy, edit and delete decks, their sections and \
+folders, change what the user shares and manage price alerts, through the Model Context \
 Protocol endpoint `{origin}/api/mcp` (Streamable HTTP, stateless). It is not a REST endpoint and is not described here; it accepts an API key or \
 an OAuth access token issued for the resource `{origin}/api/mcp`.",
         license(name = "See repository")

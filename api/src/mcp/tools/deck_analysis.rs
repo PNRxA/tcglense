@@ -1,37 +1,46 @@
-//! `get_deck_analysis`: one of the deck page's analysis reads for one of the caller's decks,
-//! through the REST handlers' own `owned_deck_*` cores (`handlers/decks/analysis/read.rs` —
-//! each runs `load_deck` itself, so a deck that is not the caller's, another game's or
-//! unknown is the same `"deck not found"` as every other deck tool).
+//! `get_deck_analysis`: one of the deck page's analysis reads for one of three sources —
+//! one of the caller's decks (`deck_id`), a published precon (`precon`) or another user's
+//! public deck (`deck_id` + `handle`) — through the cores each source's REST mirror runs
+//! (the owner's `owned_deck_*`, the precon page's `precon_*_for`, the public share's
+//! `public_deck_*_for`, all over the same `analyse_*` functions). [`source`] decides the
+//! source and the kinds it supports, and dispatches.
 //!
-//! On REST every analysis read is the per-user **Analytics** rate class (classified by
-//! path); `/api/mcp` is one path in the General bucket, so this tool charges the stricter
+//! On REST the owner's analysis reads are the per-user **Analytics** rate class (classified
+//! by path); `/api/mcp` is one path in the General bucket, so this tool charges the stricter
 //! class itself ([`rate::ANALYSIS`]) — the very bucket the REST routes drain, so an
-//! assistant and the app share one budget. The charge comes after the
-//! argument-shape checks (which touch nothing) and **before** `load_deck` or any analysis
-//! work, so a refused call computes nothing; like REST, a call that then fails (an unknown
-//! deck, a core's 422) has still spent its unit.
+//! assistant and the app share one budget. **Every source is charged**, though the precon
+//! and public mirrors are not Analytics on REST: there they are anonymous, CDN-cached reads
+//! behind the per-IP public limiters, none of which an MCP call passes through — so the
+//! fold over a whole deck per call is bounded the one way this endpoint can bound it, and
+//! one rule covers the tool. The charge comes after the argument-shape checks (which touch
+//! nothing) and **before** any DB read, so a refused call computes nothing; like REST, a
+//! call that then fails (an unknown deck or precon, a core's 422) has still spent its unit.
 //!
-//! The answer is one envelope, `{ deck_id, kind, <kind>: {...} }`; the per-kind compact
-//! projections live in [`project`], [`cards`] and [`suggestions`].
+//! The answer is one envelope, `{ deck_id | precon, handle?, kind, <kind>: {...} }`; the
+//! per-kind compact projections live in [`project`], [`cards`] and [`suggestions`].
 
 mod cards;
 mod project;
+mod source;
 mod suggestions;
+
+/// A deck's legality verdict as `get_deck` and the `legality` kind both report it.
+pub(crate) use project::legality as legality_summary;
 
 use rmcp::model::Tool;
 use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::handlers::decks::{
-    GoldfishParams, MAX_CARDS_SEEN, StatsParams, owned_deck_bracket, owned_deck_combos,
-    owned_deck_goldfish, owned_deck_mana, owned_deck_pricing, owned_deck_roles, owned_deck_stats,
-    owned_deck_suggestions_body, owned_deck_tokens,
-};
+use crate::handlers::decks::MAX_CARDS_SEEN;
+use crate::mcp::tools::decks::LegalitySummary;
 
+use super::precons::MAX_SLUG_CHARS;
+use super::public_handle::MAX_HANDLE_CHARS;
 use super::{
-    ToolContext, ToolFailure, check_len, input_schema, rate, read_only, resolve_deck_id,
-    resolve_game, trimmed,
+    ToolContext, ToolFailure, check_len, check_range, input_schema, rate, read_only, resolve_game,
+    trimmed,
 };
+use source::Source;
 
 pub const NAME: &str = "get_deck_analysis";
 /// Longest `card` name, in characters (after trimming).
@@ -62,10 +71,12 @@ pub enum AnalysisKind {
     Suggestions,
     /// A simulated opening hand (random unless `seed` is given).
     Goldfish,
+    /// The verdict against the deck's format (null when the format is not tracked).
+    Legality,
 }
 
 impl AnalysisKind {
-    fn as_str(self) -> &'static str {
+    pub(super) fn as_str(self) -> &'static str {
         match self {
             Self::Stats => "stats",
             Self::Mana => "mana",
@@ -76,6 +87,7 @@ impl AnalysisKind {
             Self::Pricing => "pricing",
             Self::Suggestions => "suggestions",
             Self::Goldfish => "goldfish",
+            Self::Legality => "legality",
         }
     }
 }
@@ -83,9 +95,24 @@ impl AnalysisKind {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct GetDeckAnalysisInput {
-    /// The deck's `deck_id`, as returned by list_decks.
+    /// One of the user's decks (a `deck_id` from list_decks); with `handle`, that user's
+    /// public deck instead. Give `deck_id`, `deck_id` + `handle`, or `precon` — exactly one
+    /// source.
     #[schemars(range(min = 1))]
-    pub deck_id: i64,
+    #[serde(default)]
+    #[schemars(with = "i64")]
+    pub deck_id: Option<i64>,
+    /// With `deck_id`: the public handle (`name-1234`) of the user whose public deck to
+    /// analyse. A private or unknown deck or handle is "deck not found".
+    #[schemars(length(min = 1, max = MAX_HANDLE_CHARS))]
+    #[serde(default)]
+    #[schemars(with = "String")]
+    pub handle: Option<String>,
+    /// A published precon's `slug` (from search_precons), instead of a deck.
+    #[schemars(length(min = 1, max = MAX_SLUG_CHARS))]
+    #[serde(default)]
+    #[schemars(with = "String")]
+    pub precon: Option<String>,
     /// Which analysis to run.
     pub kind: AnalysisKind,
     /// kind "stats" only: the exact name of the card to compute draw odds for (default: the
@@ -117,10 +144,16 @@ pub struct GetDeckAnalysisInput {
     pub game: Option<String>,
 }
 
-/// The tool's answer: the deck, the kind, and that kind's result under its own key.
+/// The tool's answer: the source (`deck_id`, plus `handle` for a public deck, or `precon`),
+/// the kind, and that kind's result under its own key.
 #[derive(Debug, Serialize)]
 pub struct GetDeckAnalysisOutput {
-    pub deck_id: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deck_id: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handle: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub precon: Option<String>,
     pub kind: AnalysisKind,
     #[serde(flatten)]
     pub result: AnalysisResult,
@@ -140,15 +173,29 @@ pub enum AnalysisResult {
     Pricing(cards::PricingOut),
     Suggestions(suggestions::SuggestionsOut),
     Goldfish(cards::GoldfishOut),
+    /// `null` when the format is not one legality is tracked for (never "illegal").
+    Legality(Option<LegalitySummary>),
 }
 
 pub fn tool() -> Tool {
     Tool::new(
         NAME,
         format!(
-            "Analyse one of the user's decks; `kind` picks the analysis. \"stats\": composition \
+            "Analyse a deck; `kind` picks the analysis. Give exactly one source: `deck_id` for \
+             one of the user's decks (from list_decks; every kind), `deck_id` with `handle` \
+             for that user's public deck (every kind but \"suggestions\"; a private or unknown \
+             deck or handle is \"deck not found\"), or `precon` for a published precon (a slug \
+             from search_precons; every kind but \"pricing\" and \"suggestions\"). A precon is \
+             analysed as published, against the format its type states: its rows are single \
+             finishes and every result folds by card, as in the deck a copy of it makes. \
+             \"stats\": composition \
              (mana curve, colours, card types, lands, average mana value) and the chance of \
-             drawing a card (`card`, an exact name; `cards_seen`). \"mana\": coloured pips \
+             drawing a card (`card`, an exact name; `cards_seen`). \"legality\": the verdict \
+             against the deck's format — `legal`, the offending cards by name with their \
+             status and copies, deck-wide breaches (size, command zone, colour identity) and \
+             `unknown_count` (cards with no legality data, not counted as issues); null when \
+             the format is not one legality is tracked for, never \"illegal\" (the same shape \
+             get_deck embeds). \"mana\": coloured pips \
              against sources per colour, judged by Frank Karsten's tables, with a verdict — read \
              its caveats. \"roles\": counts of ramp, draw, removal, wipes, counterspells, tutors, \
              recursion and protection, read off rules text (a card the grammar is unsure of is \
@@ -159,13 +206,14 @@ pub fn tool() -> Tool {
              assemble and those one card short; `available: false` means no combo data — \
              unknown, not \"no combos\". \"pricing\": `total_usd` is the deck's value \
              (maybeboard excluded); rows most expensive first, each with the cheapest printing \
-             at the row's finish split. \"suggestions\": cards in the user's \
-             collection the deck could play, ranked by EDHREC's global popularity (not synergy). \
-             \"goldfish\": a simulated opening hand, random unless `seed` is given (`mulligans` \
-             optional); pass the returned `seed` to deal the same hand again. `null` means \
+             at the row's finish split. \"suggestions\" (the user's own decks only): cards in \
+             the user's collection the deck could play, ranked by EDHREC's global popularity \
+             (not synergy). \"goldfish\": a simulated opening hand, random unless `seed` is \
+             given (`mulligans` 0–6 optional; a library too large to shuffle is refused); pass \
+             the returned `seed` to deal the same hand again. `null` means \
              unknown or not applicable, never zero or none — except a combo's `mana_needed`, \
              `prerequisites` and `bracket_tag`, where `null` means none; lists are capped \
-             (`truncated`, exact counts beside them). Legality is in get_deck. {}",
+             (`truncated`, exact counts beside them). {}",
             rate::ANALYSIS.sentence()
         ),
         input_schema::<GetDeckAnalysisInput>(),
@@ -203,12 +251,8 @@ fn kind_inputs(input: &GetDeckAnalysisInput) -> Result<KindInputs, ToolFailure> 
     if let Some(card) = card {
         check_len("card", card, MAX_CARD_NAME_CHARS)?;
     }
-    if let Some(seen) = input.cards_seen
-        && !(1..=MAX_CARDS_SEEN).contains(&seen)
-    {
-        return Err(ToolFailure::new(format!(
-            "cards_seen must be between 1 and {MAX_CARDS_SEEN}"
-        )));
+    if let Some(seen) = input.cards_seen {
+        check_range("cards_seen", seen, MAX_CARDS_SEEN)?;
     }
     let seed = input
         .seed
@@ -241,67 +285,37 @@ pub async fn run(
     input: GetDeckAnalysisInput,
 ) -> Result<GetDeckAnalysisOutput, ToolFailure> {
     // The argument-shape checks first: they read nothing, and a malformed call is the
-    // caller's to fix whatever its budget.
+    // caller's to fix whatever its budget — the source, whether it has this kind, and the
+    // kind's own inputs.
     let game = resolve_game(input.game.as_deref())?;
-    let deck_id = resolve_deck_id(input.deck_id)?;
+    let source = source::source(&input)?;
+    source.check_kind(input.kind)?;
     let inputs = kind_inputs(&input)?;
 
-    // Then the Analytics unit, before any DB read: REST charges every request to these
-    // paths, valid or not, so an unknown deck spends one here too.
+    // Then the Analytics unit, before any DB read, for every source: REST charges every
+    // request to the owner's paths, valid or not, so an unknown deck spends one here too.
     rate::ANALYSIS.charge(ctx, NAME).await?;
-    let user_id = ctx.principal.user.id;
 
-    let state = ctx.state;
-    let result = match input.kind {
-        AnalysisKind::Stats => {
-            let params = StatsParams {
-                sections: None,
-                card: inputs.card.clone(),
-                cards_seen: inputs.cards_seen,
-            };
-            let analytics = owned_deck_stats(state, user_id, &game, deck_id, &params).await?;
-            AnalysisResult::Stats(project::stats(analytics, inputs.card.as_deref()))
+    let kind = input.kind;
+    let (deck_id, handle, precon, result) = match source {
+        Source::Own(deck_id) => {
+            let result = source::own(ctx, &game, deck_id, kind, &inputs).await?;
+            (Some(deck_id), None, None, result)
         }
-        AnalysisKind::Mana => AnalysisResult::Mana(project::mana(
-            owned_deck_mana(state, user_id, &game, deck_id).await?,
-        )),
-        AnalysisKind::Roles => AnalysisResult::Roles(project::roles(
-            owned_deck_roles(state, user_id, &game, deck_id).await?,
-        )),
-        AnalysisKind::Bracket => AnalysisResult::Bracket(
-            owned_deck_bracket(state, user_id, &game, deck_id)
-                .await?
-                .map(project::bracket),
-        ),
-        AnalysisKind::Tokens => AnalysisResult::Tokens(cards::tokens(
-            owned_deck_tokens(state, user_id, &game, deck_id).await?,
-        )),
-        AnalysisKind::Combos => AnalysisResult::Combos(cards::combos(
-            owned_deck_combos(state, user_id, &game, deck_id).await?,
-        )),
-        AnalysisKind::Pricing => {
-            let pricing = owned_deck_pricing(state, user_id, &game, deck_id).await?;
-            let sections = cards::section_names(state, deck_id).await?;
-            AnalysisResult::Pricing(cards::pricing(pricing, &sections))
+        Source::Precon(slug) => {
+            let result = source::precon(ctx, &game, slug, kind, &inputs).await?;
+            (None, None, Some(slug.to_string()), result)
         }
-        AnalysisKind::Suggestions => {
-            let body = owned_deck_suggestions_body(state, user_id, &game, deck_id).await?;
-            AnalysisResult::Suggestions(suggestions::project(&body)?)
-        }
-        AnalysisKind::Goldfish => {
-            let params = GoldfishParams {
-                seed: inputs.seed,
-                mulligans: inputs.mulligans,
-                ..GoldfishParams::default()
-            };
-            AnalysisResult::Goldfish(cards::goldfish(
-                owned_deck_goldfish(state, user_id, &game, deck_id, &params).await?,
-            ))
+        Source::Public { handle, deck_id } => {
+            let result = source::public(ctx, &game, handle, deck_id, kind, &inputs).await?;
+            (Some(deck_id), Some(handle.to_string()), None, result)
         }
     };
     Ok(GetDeckAnalysisOutput {
         deck_id,
-        kind: input.kind,
+        handle,
+        precon,
+        kind,
         result,
     })
 }
@@ -312,7 +326,9 @@ mod tests {
 
     fn input(kind: AnalysisKind) -> GetDeckAnalysisInput {
         GetDeckAnalysisInput {
-            deck_id: 1,
+            deck_id: Some(1),
+            handle: None,
+            precon: None,
             kind,
             card: None,
             cards_seen: None,
@@ -379,6 +395,13 @@ mod tests {
             "random unless `seed`",
             "30 calls a minute",
             "deck's value",
+            // The three sources, the kinds each lacks, and the new kind's null.
+            "`deck_id` with `handle`",
+            "every kind but \"suggestions\"",
+            "every kind but \"pricing\" and \"suggestions\"",
+            "rows are single finishes and every result folds by card",
+            "never \"illegal\"",
+            "the same shape get_deck embeds",
             "except a combo's `mana_needed`, `prerequisites` and `bracket_tag`, where `null` \
              means none",
         ] {

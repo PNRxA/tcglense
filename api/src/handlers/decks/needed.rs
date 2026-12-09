@@ -93,7 +93,21 @@ pub async fn needed_cards(
     Query(params): Query<NeededParams>,
 ) -> Result<Json<NeededCards>, AppError> {
     require_game(&game)?;
-    let NeededResult { deck, rows } = needed_rows(&state, user.id, &game, &params).await?;
+    Ok(Json(
+        needed_cards_for(&state, user.id, &game, &params).await?,
+    ))
+}
+
+/// The priced shopping list for `user_id`'s decks of `game` (already validated): the
+/// [`needed_rows`] fold shaped as `NeededCard`s, with the totals folded over them. The core
+/// behind [`needed_cards`], shared with the MCP `get_needed_cards` tool.
+pub(crate) async fn needed_cards_for(
+    state: &AppState,
+    user_id: i32,
+    game: &str,
+    params: &NeededParams,
+) -> Result<NeededCards, AppError> {
+    let NeededResult { deck, rows } = needed_rows(state, user_id, game, params).await?;
     let data: Vec<NeededCard> = rows
         .into_iter()
         .map(|row| NeededCard {
@@ -107,7 +121,7 @@ pub async fn needed_cards(
         })
         .collect();
     let totals = fold_totals(&data);
-    Ok(Json(NeededCards { data, deck, totals }))
+    Ok(NeededCards { data, deck, totals })
 }
 
 /// Deck shopping list as bulk-buy rows
@@ -143,7 +157,21 @@ pub async fn needed_buy_list(
     Query(params): Query<NeededParams>,
 ) -> Result<Json<BuyList>, AppError> {
     require_game(&game)?;
-    let NeededResult { rows, .. } = needed_rows(&state, user.id, &game, &params).await?;
+    Ok(Json(
+        needed_buy_list_for(&state, user.id, &game, &params).await?,
+    ))
+}
+
+/// The same shortfall as bulk-buy rows, capped at the buy-list row cap: the core behind
+/// [`needed_buy_list`], shared with the MCP `get_buy_list` tool. Reads [`needed_rows`], so
+/// it can never disagree with [`needed_cards_for`] on what is short.
+pub(crate) async fn needed_buy_list_for(
+    state: &AppState,
+    user_id: i32,
+    game: &str,
+    params: &NeededParams,
+) -> Result<BuyList, AppError> {
+    let NeededResult { rows, .. } = needed_rows(state, user_id, game, params).await?;
     let cards = rows
         .iter()
         // `needed` is always positive and bounded by what the decks list, which the deck
@@ -151,7 +179,7 @@ pub async fn needed_buy_list(
         .map(|row| card_row_from_model(&row.card, i32::try_from(row.needed).unwrap_or(i32::MAX), 0))
         .collect();
     let (cards, total) = cap_rows(cards);
-    Ok(Json(build_buy_list(cards, total, Vec::new(), 0)))
+    Ok(build_buy_list(cards, total, Vec::new(), 0))
 }
 
 /// One shortfall row before it is shaped for a wire: the representative printing's whole

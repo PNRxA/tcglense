@@ -48,7 +48,7 @@ use crate::entities::prelude::{Combo, ComboPiece};
 use crate::entities::{combo, combo_piece};
 use crate::error::AppError;
 use crate::handlers::shared::combos::{
-    COMBO_CHUNK, ComboSummary, load_combos, representative_printings,
+    COMBO_CHUNK, ComboSummary, combo_data_available, load_combos, representative_printings,
 };
 use crate::spellbook;
 use crate::state::AppState;
@@ -363,17 +363,9 @@ pub(crate) async fn analyse_combos(
         source: spellbook::ATTRIBUTION.to_string(),
         source_url: spellbook::SITE_URL.to_string(),
     };
-    // "Any data at all?" — one indexed probe, so an unsynced self-host's panel can say
-    // "no combo data" rather than "no combos".
-    response.available = Combo::find()
-        .filter(combo::Column::Game.eq(game))
-        .select_only()
-        .column(combo::Column::Id)
-        .limit(1)
-        .into_tuple::<i32>()
-        .one(&state.db)
-        .await?
-        .is_some();
+    // "Any data at all?" — so an unsynced self-host's panel can say "no combo data" rather
+    // than "no combos".
+    response.available = combo_data_available(&state.db, game).await?;
     if !response.available {
         return Ok(response);
     }

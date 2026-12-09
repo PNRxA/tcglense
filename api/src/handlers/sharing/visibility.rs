@@ -5,6 +5,7 @@
 use axum::{Json, extract::State};
 
 use crate::auth::extractor::{AuthUser, WritableUser};
+use crate::entities::user;
 use crate::error::AppError;
 use crate::extract::{JsonBody, Path};
 use crate::handlers::shared::require_game;
@@ -37,13 +38,24 @@ pub async fn get_collection_visibility(
     Path(game): Path<String>,
 ) -> Result<Json<CollectionVisibility>, AppError> {
     require_game(&game)?;
-    let s = visibility_state(&state.db, user.id, &game).await?;
-    Ok(Json(CollectionVisibility {
+    Ok(Json(collection_visibility_for(&state, &user, &game).await?))
+}
+
+/// The (user, game) collection sharing + display state and the user's handle: the core
+/// behind [`get_collection_visibility`], shared with the MCP `get_sharing` tool. The caller
+/// has already checked `game`.
+pub(crate) async fn collection_visibility_for(
+    state: &AppState,
+    user: &user::Model,
+    game: &str,
+) -> Result<CollectionVisibility, AppError> {
+    let s = visibility_state(&state.db, user.id, game).await?;
+    Ok(CollectionVisibility {
         public: s.is_public,
         show_value_chart: s.show_value_chart,
         show_movers: s.show_movers,
-        handle: crate::auth::username::handle_of(&user),
-    }))
+        handle: crate::auth::username::handle_of(user),
+    })
 }
 
 /// Set collection visibility
@@ -77,7 +89,21 @@ pub async fn set_collection_visibility(
     JsonBody(payload): JsonBody<SetVisibilityRequest>,
 ) -> Result<Json<CollectionVisibility>, AppError> {
     require_game(&game)?;
+    Ok(Json(
+        set_collection_visibility_for(&state, &user, &game, payload).await?,
+    ))
+}
 
+/// Apply a [`SetVisibilityRequest`] patch to `user`'s (user, game) row — refusing to make
+/// the collection public before they have a username (`409`) — and return the resulting
+/// state. The core behind [`set_collection_visibility`], shared with the MCP `set_sharing`
+/// tool. The caller has already checked `game`.
+pub(crate) async fn set_collection_visibility_for(
+    state: &AppState,
+    user: &user::Model,
+    game: &str,
+    payload: SetVisibilityRequest,
+) -> Result<CollectionVisibility, AppError> {
     if payload.public == Some(true) && user.username.is_none() {
         return Err(AppError::Conflict(
             "set a username before making a collection public".to_string(),
@@ -87,7 +113,7 @@ pub async fn set_collection_visibility(
     let s = apply_visibility_patch(
         &state.db,
         user.id,
-        &game,
+        game,
         payload.public,
         payload.show_value_chart,
         payload.show_movers,
@@ -96,10 +122,10 @@ pub async fn set_collection_visibility(
     )
     .await?;
 
-    Ok(Json(CollectionVisibility {
+    Ok(CollectionVisibility {
         public: s.is_public,
         show_value_chart: s.show_value_chart,
         show_movers: s.show_movers,
-        handle: crate::auth::username::handle_of(&user),
-    }))
+        handle: crate::auth::username::handle_of(user),
+    })
 }

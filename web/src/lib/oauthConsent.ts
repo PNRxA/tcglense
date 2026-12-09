@@ -76,10 +76,14 @@ export type OAuthAccessChoice = 'read write' | 'read'
  */
 export type OAuthAccessLevel = { readonly lead: string; readonly items: readonly string[] }
 
-/** What each access level means, in plain language. */
+/**
+ * What each access level means, in plain language, plus — where a user could reasonably
+ * expect more — one sentence naming what the grant can never do, at either level.
+ */
 export type OAuthAccessDescriptions = {
   readonly read: OAuthAccessLevel
   readonly write: OAuthAccessLevel
+  readonly notGranted?: string
 }
 
 /**
@@ -87,30 +91,52 @@ export type OAuthAccessDescriptions = {
  * informed consent, so it must cover everything the grant can do** (docs/invariants.md §
  * OAuth authorization server):
  *
- * - `mcp`: the MCP server's forty-three tools. Read: `search_cards` / `list_printings` /
- *   `search_art_tags` / `search_keywords` / `list_releases` (the public catalog, incl. art
- *   tags, the keyword glossary and the release calendar), `search_precons` / `get_precon`
- *   (preconstructed decklists), `search_products` / `get_product` (sealed products),
- *   `get_holdings` / `get_product_holdings` / `list_product_holdings` (card and
- *   sealed-product counts in the collection and wish list, and each list's sealed products
- *   with their value summary), `list_decks` / `get_deck` (the user's decks, with legality),
- *   `list_deck_folders`, `get_deck_analysis` (stats, mana base, roles, bracket, tokens,
- *   combos, pricing, suggestions — which read the collection — and a goldfish simulation),
- *   `list_life_games` / `get_life_game` (life-counter games with their seats, life totals,
- *   counters, history, results and linked deck / commander names) and `get_deck_records`
- *   (each deck's win/loss record). Write: `add_cards` / `remove_cards` / `add_products` /
- *   `remove_products` (card and sealed-product counts in the collection or wish list, as
- *   deltas), `add_deck_to_collection` (every card of one of the user's decks or of a
- *   published precon into the collection), `create_deck` (incl. from a precon) /
- *   `update_deck` / `delete_deck` / `add_deck_cards` / `remove_deck_cards` /
- *   `move_deck_cards` / `change_deck_card_printings` (the user's decks and their cards, incl.
- *   a printing swap), `create_deck_section` / `update_deck_section` / `delete_deck_section` /
- *   `reorder_deck_sections` (their sections), `create_deck_folder` / `rename_deck_folder` /
- *   `delete_deck_folder` / `move_deck_to_folder` (deck folders and moving decks between
- *   them), and `start_life_game` (may link a seat to one of the user's decks by its
- *   `deck_id` from `list_decks`) / `change_life` / `undo_life_change` / `finish_life_game`
- *   (the result feeds the per-deck record). Nothing else — no publishing, imports, exports,
- *   account settings or deleting life-counter games.
+ * - `mcp`: the MCP server's seventy-two tools (`api/src/mcp/server.rs` `tool_list()`), of
+ *   which `is_write_tool` flags thirty-seven. Read, by item:
+ *   1. collection and wish list — `get_holdings` / `list_holdings` (counts, and paging the
+ *      cards on either list), `get_holdings_analysis` (summary, per-set completion,
+ *      breakdown; the collection's value history, value change and movers),
+ *      `get_product_holdings` / `list_product_holdings` (sealed copies, value summary);
+ *   2. exports and imports — `export_holdings` / `export_deck` (text / CSV),
+ *      `get_import_job`;
+ *   3. decks — `list_decks` / `get_deck` (with legality), `list_deck_folders`,
+ *      `get_deck_analysis` (stats, legality, mana, roles, bracket, tokens, combos, pricing,
+ *      suggestions — which read the collection — goldfish; also on a precon or another
+ *      player's public deck), `compare_decks`, `get_needed_cards`, `get_buy_list` (from the
+ *      needed cards or the wish list, with a TCGplayer link), `find_decks_with_card`;
+ *   4. life counter — `list_life_games` / `get_life_game`, `get_deck_records`;
+ *   5. sharing and alerts — `get_sharing` (what is public, the handle and profile link),
+ *      `list_price_alerts` (the alerts, and only *whether* a delivery channel is on — never
+ *      its webhook, token, chat id or address);
+ *   6. other players — `get_public_profile`, and the `handle` argument of `list_holdings`,
+ *      `get_holdings_analysis`, `list_product_holdings`, `list_decks`, `get_deck` and
+ *      `get_deck_analysis` (only what that player made public);
+ *   7. the public catalog — `search_cards` / `list_printings` / `get_card` (rules text,
+ *      legality, prices, rulings, price history, combos, containing products / precons, art
+ *      tags) / `search_art_tags` / `search_keywords`, `list_sets` / `get_set`,
+ *      `search_products` / `get_product` / `get_product_analysis` (price history, expected
+ *      value, a simulated opening, containing products), `search_precons` / `get_precon`,
+ *      `list_releases`.
+ *   Write, by item:
+ *   1. `add_cards` / `remove_cards` / `add_products` / `remove_products` (deltas, either
+ *      list) and `add_deck_to_collection` (one of the user's decks, a precon, or another
+ *      player's public deck by handle);
+ *   2. `import_collection` (merge, overwrite, or **replace** — deletes every owned card the
+ *      import does not hold);
+ *   3. `create_deck` (incl. from a precon) / `import_deck` / `copy_deck` (own, or another
+ *      player's public deck) / `update_deck` / `delete_deck` / `add_deck_cards` /
+ *      `remove_deck_cards` / `move_deck_cards` / `change_deck_card_printings`, the section
+ *      tools `create_` / `update_` / `delete_` / `reorder_deck_sections`, and the folder
+ *      tools `create_` / `rename_` / `delete_deck_folder` / `move_deck_to_folder`;
+ *   4. `set_sharing` (publishing: the collection, wish list or a deck public or private);
+ *   5. `start_life_game` / `change_life` / `undo_life_change` / `finish_life_game` (the
+ *      result feeds the deck records), `update_life_game` / `delete_life_game` (deleting
+ *      also drops a finished game from those records), `add_` / `update_` / `remove_` /
+ *      `reorder_life_players`;
+ *   6. `create_price_alert` / `update_price_alert` / `delete_price_alert`.
+ *   `notGranted` names the rest: no tool reads the email or touches account settings, API
+ *   keys, connected apps, alert delivery channels, the online play table or photo scanning.
+ *   A new tool means revisiting these lists (and their spec).
  * - `api`: an API-audience token has API-key semantics wholesale — every `AuthUser` route
  *   (read) and, with write, every `WritableUser` route in `api/src/router.rs`. The lists
  *   below group those routes: account (`/api/auth/me` returns the email; username,
@@ -123,20 +149,38 @@ export type OAuthAccessDescriptions = {
 export const OAUTH_ACCESS_DESCRIPTIONS = {
   mcp: {
     read: {
-      lead:
-        'View your collection and wish list (cards and sealed products), your decks, deck ' +
-        'folders, deck analysis, life-counter games and deck win/loss records, and search ' +
-        'the card catalog, preconstructed decks and sealed products.',
-      items: [],
+      lead: 'View your cards, decks, games and price alerts, and browse the catalog:',
+      items: [
+        'Your collection and wish list (cards and sealed products), with their value, set ' +
+          'completion, value history and price movers',
+        'Your decks and deck folders, with their analysis, comparisons, the cards they still ' +
+          'need and buy lists',
+        'Exports of your collection, wish list and decks, and the progress of your imports',
+        'Your life-counter games and your decks’ win/loss records',
+        'What you share publicly, and your price alerts',
+        'Other players’ public profiles, collections, wish lists, sealed products and decks',
+        'The card catalog: cards, prices, rulings, sets, sealed products, preconstructed ' +
+          'decks and release dates',
+      ],
     },
     write: {
-      lead:
-        'Add and remove cards and sealed products in your collection and wish list, add ' +
-        'every card of one of your decks or a preconstructed deck to your collection, ' +
-        'create, edit and delete your decks and deck folders, move decks between folders, ' +
-        'and start, update and finish life-counter games.',
-      items: [],
+      lead: 'Change your cards, decks, games, sharing and price alerts:',
+      items: [
+        'Add and remove cards and sealed products in your collection and wish list, ' +
+          'including every card of a deck or preconstructed deck',
+        'Import into your collection — or replace it, removing every card not in the import',
+        'Create, import, copy, edit and delete decks and deck folders, including copies of ' +
+          'other players’ public decks',
+        'Make your collection, wish list or decks public — visible to anyone on the internet ' +
+          '— or private again',
+        'Record, edit and delete life-counter games and their players',
+        'Create, change and delete price alerts',
+      ],
     },
+    notGranted:
+      'It can never see your email address, change your account settings or password, ' +
+      'manage API keys or connected apps, see or change where your alerts are sent ' +
+      '(Discord, Telegram, email), or use the online play table or photo scanning.',
   },
   api: {
     read: {

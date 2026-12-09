@@ -36,9 +36,12 @@ pub(super) const WRITE_TOOLS: &[&str] = &[
     "remove_cards",
     "add_products",
     "remove_products",
+    "import_collection",
+    "import_deck",
     "create_deck",
     "update_deck",
     "delete_deck",
+    "copy_deck",
     "add_deck_cards",
     "remove_deck_cards",
     "move_deck_cards",
@@ -52,10 +55,20 @@ pub(super) const WRITE_TOOLS: &[&str] = &[
     "delete_deck_folder",
     "move_deck_to_folder",
     "add_deck_to_collection",
+    "set_sharing",
     "start_life_game",
     "change_life",
     "undo_life_change",
     "finish_life_game",
+    "update_life_game",
+    "delete_life_game",
+    "add_life_player",
+    "update_life_player",
+    "remove_life_player",
+    "reorder_life_players",
+    "create_price_alert",
+    "update_price_alert",
+    "delete_price_alert",
 ];
 
 // ---------- helpers ----------
@@ -452,23 +465,39 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
             "search_art_tags",
             "search_keywords",
             "list_releases",
+            "get_card",
+            "list_sets",
+            "get_set",
             "get_holdings",
             "add_cards",
             "remove_cards",
+            "list_holdings",
+            "get_holdings_analysis",
             "get_product_holdings",
             "list_product_holdings",
             "add_products",
             "remove_products",
+            "import_collection",
+            "get_import_job",
+            "export_holdings",
+            "import_deck",
+            "export_deck",
             "search_precons",
             "get_precon",
             "search_products",
             "get_product",
+            "get_product_analysis",
             "list_decks",
             "get_deck",
             "get_deck_analysis",
+            "compare_decks",
+            "get_needed_cards",
+            "get_buy_list",
+            "find_decks_with_card",
             "create_deck",
             "update_deck",
             "delete_deck",
+            "copy_deck",
             "add_deck_cards",
             "remove_deck_cards",
             "move_deck_cards",
@@ -483,6 +512,9 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
             "delete_deck_folder",
             "move_deck_to_folder",
             "add_deck_to_collection",
+            "get_sharing",
+            "set_sharing",
+            "get_public_profile",
             "list_life_games",
             "get_life_game",
             "get_deck_records",
@@ -490,6 +522,16 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
             "change_life",
             "undo_life_change",
             "finish_life_game",
+            "update_life_game",
+            "delete_life_game",
+            "add_life_player",
+            "update_life_player",
+            "remove_life_player",
+            "reorder_life_players",
+            "list_price_alerts",
+            "create_price_alert",
+            "update_price_alert",
+            "delete_price_alert",
         ]
     );
     for tool in tools {
@@ -502,7 +544,11 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
             "{name}"
         );
         let annotations = &tool["annotations"];
-        assert_eq!(annotations["openWorldHint"], false, "{name}");
+        assert_eq!(
+            annotations["openWorldHint"],
+            matches!(name, "import_collection" | "import_deck"),
+            "{name}"
+        );
         let writes = WRITE_TOOLS.contains(&name);
         assert_eq!(annotations["readOnlyHint"], !writes, "{name}");
         if writes {
@@ -513,6 +559,7 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
                     name,
                     "remove_cards"
                         | "remove_products"
+                        | "import_collection"
                         | "update_deck"
                         | "delete_deck"
                         | "remove_deck_cards"
@@ -521,7 +568,14 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
                         | "delete_deck_section"
                         | "rename_deck_folder"
                         | "delete_deck_folder"
+                        | "set_sharing"
                         | "undo_life_change"
+                        | "update_life_game"
+                        | "delete_life_game"
+                        | "update_life_player"
+                        | "remove_life_player"
+                        | "update_price_alert"
+                        | "delete_price_alert"
                 ),
                 "{name}"
             );
@@ -553,8 +607,15 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
         "{:?}",
         tools[0]["inputSchema"]
     );
-    let add = &tools[6]["inputSchema"];
-    assert_eq!(tools[6]["name"], "add_cards");
+    // Looked up by name, so a tool added ahead of it does not move the assertion.
+    let by_name = |name: &str| {
+        tools
+            .iter()
+            .find(|t| t["name"] == name)
+            .map(|t| t["inputSchema"].clone())
+            .expect(name)
+    };
+    let add = by_name("add_cards");
     let keywords = &tools[3]["inputSchema"]["properties"];
     assert_eq!(keywords["queries"]["maxItems"], 20);
     assert_eq!(keywords["limit"]["maximum"], 25);
@@ -568,13 +629,6 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
     assert_eq!(add["properties"]["items"]["maxItems"], 50);
     assert_eq!(add["required"], json!(["items"]));
 
-    let by_name = |name: &str| {
-        tools
-            .iter()
-            .find(|t| t["name"] == name)
-            .map(|t| t["inputSchema"].clone())
-            .expect(name)
-    };
     let deck_add = by_name("add_deck_cards");
     assert_eq!(deck_add["properties"]["items"]["maxItems"], 100);
     assert_eq!(deck_add["required"], json!(["deck_id", "items"]));
@@ -587,10 +641,15 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
     assert_eq!(precons["properties"]["limit"]["maximum"], 25);
     assert!(precons["properties"]["type"].is_object(), "{precons:?}");
     let analysis = by_name("get_deck_analysis");
-    assert_eq!(analysis["required"], json!(["deck_id", "kind"]));
+    // Three sources (`deck_id`, `deck_id` + `handle`, `precon`): only the kind is required.
+    assert_eq!(analysis["required"], json!(["kind"]));
+    for source in ["deck_id", "handle", "precon"] {
+        assert!(analysis["properties"][source].is_object(), "{source}");
+    }
     let kinds = analysis["properties"]["kind"].to_string();
     for kind in [
         "stats",
+        "legality",
         "mana",
         "roles",
         "bracket",
@@ -1397,6 +1456,8 @@ async fn read_only_credentials_can_read_but_never_write() {
             ("list_decks", json!({})),
             ("get_deck", json!({ "deck_id": deck_id })),
             ("get_holdings", json!({ "card_ids": [WHITE_SENTINEL] })),
+            ("list_holdings", json!({})),
+            ("get_holdings_analysis", json!({ "kind": "summary" })),
             ("get_product_holdings", json!({ "product_ids": ["900001"] })),
             ("list_product_holdings", json!({})),
             (
@@ -1404,8 +1465,26 @@ async fn read_only_credentials_can_read_but_never_write() {
                 json!({ "deck_id": deck_id, "kind": "tokens" }),
             ),
             ("list_deck_folders", json!({})),
+            (
+                "compare_decks",
+                json!({ "deck_id": deck_id, "other_deck_id": deck_id }),
+            ),
+            ("get_needed_cards", json!({})),
+            ("get_buy_list", json!({ "source": "wishlist" })),
+            ("find_decks_with_card", json!({ "card_id": WHITE_SENTINEL })),
+            ("get_sharing", json!({})),
             ("list_life_games", json!({})),
             ("get_deck_records", json!({})),
+            ("get_card", json!({ "card_id": WHITE_SENTINEL })),
+            ("list_sets", json!({})),
+            ("get_set", json!({ "code": "dmb" })),
+            (
+                "get_product_analysis",
+                json!({ "product_id": "900002", "kind": "containers" }),
+            ),
+            ("list_price_alerts", json!({})),
+            ("export_holdings", json!({})),
+            ("export_deck", json!({ "deck_id": deck_id })),
         ];
         // Between them (and the three `search_*` calls above), the reads and the write
         // refusals below cover every listed tool.
@@ -1413,6 +1492,13 @@ async fn read_only_credentials_can_read_but_never_write() {
         // `get_life_game` needs a game, so its read-only call is in `mcp_life`'s own suite
         // (`read_only_credentials_can_read_games_but_every_life_write_is_refused`).
         covered.extend(["search_cards", "search_art_tags", "get_life_game"]);
+        // `get_public_profile` needs someone's public handle, so its read-only call is in
+        // `mcp_sharing`'s own suite
+        // (`a_read_only_credential_reads_sharing_and_profiles_but_never_sets_sharing`).
+        covered.extend(["get_public_profile"]);
+        // `get_import_job` needs a link import's job, so its read-only call is in
+        // `mcp_transfer`'s own suite (`a_read_only_credential_can_export_but_never_import`).
+        covered.push("get_import_job");
         covered.extend(WRITE_TOOLS);
         for name in crate::mcp::server::tool_list()
             .iter()

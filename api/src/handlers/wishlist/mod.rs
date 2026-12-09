@@ -53,6 +53,7 @@ mod tests;
 
 pub use breakdown::wishlist_breakdown;
 pub use buy_list::wishlist_buy_list;
+pub(crate) use buy_list::wishlist_buy_list_for;
 pub use export::export_wishlist_cards;
 pub use products::{
     get_wishlist_product_entry, list_wishlist_product_sets, list_wishlist_products,
@@ -71,6 +72,12 @@ pub(crate) use products::{
 };
 pub(crate) use read::{summary, wanted_counts_map, wanted_list_page};
 pub(crate) use sets::{wanted_drop_page, wanted_sets, wanted_subtype_page};
+// The card export's statement, split out as the core the MCP `export_holdings` tool pages.
+pub(crate) use export::wishlist_cards_export_statement;
+
+// The breakdown's extractor-free core (the cached JSON body the route serves), reused by the
+// MCP `get_holdings_analysis` tool so it rides the same analytics cache.
+pub(crate) use breakdown::breakdown_body;
 
 // The `#[utoipa::path]`-generated route metadata structs, re-exported so
 // `crate::openapi::ApiDoc` can name them at `crate::handlers::wishlist::__path_<fn>`

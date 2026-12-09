@@ -46,6 +46,12 @@ pub use analysis::{
     precon_bracket, precon_combos, precon_goldfish, precon_legality, precon_mana, precon_roles,
     precon_stats, precon_tokens,
 };
+// The cores behind those analysis handlers (load the precon + analyse), shared with the
+// MCP `get_deck_analysis` tool so an assistant reads the analysis the precon page shows.
+pub(crate) use analysis::{
+    precon_bracket_for, precon_combos_for, precon_goldfish_for, precon_legality_for,
+    precon_mana_for, precon_roles_for, precon_stats_for, precon_tokens_for,
+};
 pub use copy::copy_precon_deck;
 pub use read::{card_precons, get_precon, list_precon_groups, list_precons, precon_facets};
 pub(crate) use read::{face_cards, search_precons};
@@ -57,6 +63,8 @@ pub(crate) use read::{precon_detail, precon_page, precons_shipped_in};
 // The add-to-collection core, shared with the MCP `add_deck_to_collection` tool.
 pub(crate) use to_collection::add_precon_cards_to_collection;
 pub use to_collection::add_precon_to_collection;
+// The card -> precons core, shared with the MCP `get_card` tool.
+pub(crate) use read::card_precon_page;
 
 pub use analysis::{
     __path_precon_bracket, __path_precon_combos, __path_precon_goldfish, __path_precon_legality,

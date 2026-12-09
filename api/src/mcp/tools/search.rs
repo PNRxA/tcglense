@@ -51,7 +51,10 @@ use crate::handlers::shared::{CardResponse, set_name_map};
 use crate::scryfall::FOIL_STAR;
 
 use super::super::dto::CardSummary;
-use super::{ToolContext, ToolFailure, app_error_message, input_schema, read_only, resolve_game};
+use super::{
+    ToolContext, ToolFailure, app_error_message, check_range, input_schema, read_only,
+    resolve_game, trimmed_queries,
+};
 
 pub const NAME: &str = "search_cards";
 /// Most queries in one call.
@@ -172,23 +175,8 @@ fn validate(input: &SearchCardsInput) -> Result<SearchRequest, ToolFailure> {
             "queries must contain at most {MAX_QUERIES} entries"
         )));
     }
-    let mut queries = Vec::with_capacity(input.queries.len());
-    for query in &input.queries {
-        let query = query.trim();
-        let chars = query.chars().count();
-        if chars == 0 || chars > MAX_QUERY_CHARS {
-            return Err(ToolFailure::new(format!(
-                "each query must be 1 to {MAX_QUERY_CHARS} characters"
-            )));
-        }
-        queries.push(query.to_string());
-    }
-    let limit = input.limit.unwrap_or(DEFAULT_LIMIT);
-    if !(1..=MAX_LIMIT).contains(&limit) {
-        return Err(ToolFailure::new(format!(
-            "limit must be between 1 and {MAX_LIMIT}"
-        )));
-    }
+    let queries = trimmed_queries(&input.queries, MAX_QUERY_CHARS)?;
+    let limit = check_range("limit", input.limit.unwrap_or(DEFAULT_LIMIT), MAX_LIMIT)?;
     Ok(SearchRequest {
         queries,
         filter: filter.map(str::to_string),

@@ -76,17 +76,30 @@ pub use products::{
     card_sealed, get_product, list_products, product_card_sections, product_cards,
     product_containers, product_contents, product_facets, product_image, product_prices,
 };
+// The card-detail, set and sealed-analysis cores the MCP `get_card`, `list_sets`, `get_set`
+// and `get_product_analysis` tools share with the REST handlers.
+pub(crate) use art_tags::card_art_tag_list;
+pub(crate) use boosters::{
+    MAX_CARDS_PER_OPENING, MAX_PACKS_PER_OPENING, PackCardOdds, product_expected_value,
+    product_opening,
+};
+pub(crate) use cards::card_detail;
+pub(crate) use combos::card_combo_list;
+pub(crate) use prices::card_price_history;
+pub(crate) use products::{card_sealed_refs, product_container_list, product_price_history};
 pub use releases::list_releases;
 pub(crate) use releases::{
     ReleaseCalendarResponse, ReleaseParams, SecretLairDropReleaseResponse, SetReleaseResponse,
     release_calendar,
 };
+pub(crate) use rulings::card_ruling_list;
 pub use rulings::card_rulings;
 pub use scan::scan_cards;
 pub(crate) use sets::search_sets;
 pub use sets::{
     SetResponse, get_set, list_set_cards, list_set_drops, list_set_subtypes, list_sets, set_icon,
 };
+pub(crate) use sets::{dress_sets_in, set_detail, set_drop_page, set_rows, set_subtype_page};
 pub use status::{ingest_status, list_games};
 
 // The `#[utoipa::path]`-generated route metadata structs, re-exported alongside the

@@ -5,6 +5,10 @@
 //!
 //! Every deck tool loads the deck first ([`load_deck`]): a deck that is not the caller's,
 //! another game's or unknown is the same `"deck not found"` — never an existence oracle.
+//! With a `handle`, both read another player's **public** decks instead, through the public
+//! routes' own cores (`public_decks_for`, `GET /api/u/{handle}/decks`, and
+//! `load_public_deck`, `GET /api/u/{handle}/decks/{deck_id}`): a private deck and an unknown
+//! handle answer exactly as an unknown deck does.
 //! Also home to the deck shapes the write tools answer with ([`DeckSummary`],
 //! [`SectionSummary`]).
 
@@ -22,8 +26,14 @@ use crate::handlers::decks::{
     deck_header, load_analysis, load_deck, user_decks,
 };
 
+use crate::handlers::sharing::decks::public_decks_for;
+
 use super::super::dto::{CardLine, Links, truncate_chars};
+use super::deck_analysis::legality_summary;
 use super::deck_sections::find_by_name;
+use super::public_handle::{
+    MAX_HANDLE_CHARS, PublicSurface, not_public, public_deck, public_handle,
+};
 use super::{
     MAX_LIST_CARDS, ToolContext, ToolFailure, check_len, input_schema, read_only, resolve_deck_id,
     resolve_game, trimmed,
@@ -50,6 +60,12 @@ pub struct ListDecksInput {
     #[serde(default)]
     #[schemars(with = "String")]
     pub query: Option<String>,
+    /// Another player's public handle (e.g. "alice-0001"): list their **public** decks
+    /// instead of the user's own. Omit for the user's own decks.
+    #[schemars(length(max = MAX_HANDLE_CHARS))]
+    #[serde(default)]
+    #[schemars(with = "String")]
+    pub handle: Option<String>,
     /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
     #[serde(default)]
     #[schemars(with = "String")]
@@ -59,9 +75,16 @@ pub struct ListDecksInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct GetDeckInput {
-    /// The deck's `deck_id`, as returned by list_decks.
+    /// The deck's `deck_id`, as returned by list_decks (with the same `handle`, for
+    /// another player's public deck).
     #[schemars(range(min = 1))]
     pub deck_id: i64,
+    /// Another player's public handle (e.g. "alice-0001"): read their **public** deck
+    /// `deck_id` instead of one of the user's own. Omit for the user's own decks.
+    #[schemars(length(max = MAX_HANDLE_CHARS))]
+    #[serde(default)]
+    #[schemars(with = "String")]
+    pub handle: Option<String>,
     /// Only list the cards of this section (a section name, case-insensitive).
     #[schemars(length(max = 100))]
     #[serde(default)]
@@ -235,7 +258,11 @@ pub fn list_tool() -> Tool {
          one of its words. `truncated: true` means more decks matched than were returned — \
          narrow with `query` (a word of the deck's name) to reach the others. Use a deck's \
          `deck_id` with get_deck and the deck write tools. A deck's `folder_id` is the \
-         folder it is filed under (list_deck_folders names them), `null` for none.",
+         folder it is filed under (list_deck_folders names them), `null` for none. With \
+         `handle` (another player's public handle, e.g. \"alice-0001\") it lists that \
+         player's public decks instead — read-only to you: pass the same `handle` to \
+         get_deck, `url` is the public page and `folder_id` is always null; an unknown \
+         handle and one with no public deck answer the same not-found.",
         input_schema::<ListDecksInput>(),
     )
     .with_title("List decks")
@@ -253,7 +280,10 @@ pub fn get_tool() -> Tool {
          The command zone is the section named \"Commander\" — in a format with a command \
          zone the deck's commander, colours and legality are read from it; \"Sideboard\" is \
          the sideboard and a maybeboard section sits outside the deck. A card's `id` is the `card_id` the other tools take; \
-         search_cards or list_printings give its links.",
+         search_cards or list_printings give its links. With `handle` (another player's \
+         public handle) it reads that player's public deck `deck_id` (from list_decks with \
+         the same `handle`) — the same read, its `url` the public page; a private, unknown \
+         or other player's deck is the same \"deck not found\".",
         input_schema::<GetDeckInput>(),
     )
     .with_title("Get deck")
@@ -269,7 +299,19 @@ pub async fn list(
     if let Some(query) = query {
         check_len("query", query, MAX_QUERY_CHARS)?;
     }
-    let decks = user_decks(ctx.state, ctx.principal.user.id, &game, query).await?;
+    let handle = public_handle(input.handle.as_deref())?;
+    let decks = match handle {
+        None => user_decks(ctx.state, ctx.principal.user.id, &game, query).await?,
+        // Another player's public decks, through the public list's own core (across games,
+        // newest first), narrowed to the game and the name words here.
+        Some(handle) => public_decks_for(ctx.state, handle)
+            .await
+            .map_err(not_public(handle, &game, PublicSurface::Decks))?
+            .into_iter()
+            .filter(|deck| deck.game == game)
+            .filter(|deck| query.is_none_or(|q| name_has_every_word(&deck.name, q)))
+            .collect(),
+    };
     let truncated = decks.len() > MAX_DECKS_LISTED;
     Ok(ListDecksOutput {
         decks: decks
@@ -277,6 +319,9 @@ pub async fn list(
             .take(MAX_DECKS_LISTED)
             .map(|deck| {
                 let mut summary = DeckSummary::new(ctx.links, deck);
+                if let Some(handle) = handle {
+                    summary = summary.public(ctx.links, handle);
+                }
                 summary.description = summary
                     .description
                     .map(|d| truncate_chars(&d, MAX_DESCRIPTION_CHARS));
@@ -287,6 +332,16 @@ pub async fn list(
     })
 }
 
+/// Whether `name` contains every whitespace-separated word of `query`, ignoring case — the
+/// deck list's `every_word_matches` filter, applied to the public list (which the public
+/// core returns whole).
+fn name_has_every_word(name: &str, query: &str) -> bool {
+    let name = name.to_lowercase();
+    query
+        .split_whitespace()
+        .all(|word| name.contains(&word.to_lowercase()))
+}
+
 pub async fn get(ctx: &ToolContext<'_>, input: GetDeckInput) -> Result<GetDeckOutput, ToolFailure> {
     let game = resolve_game(input.game.as_deref())?;
     let deck_id = resolve_deck_id(input.deck_id)?;
@@ -295,8 +350,21 @@ pub async fn get(ctx: &ToolContext<'_>, input: GetDeckInput) -> Result<GetDeckOu
         check_len("section", section, MAX_SECTION_CHARS)?;
     }
 
-    let deck = load_deck(ctx.state, ctx.principal.user.id, &game, deck_id).await?;
-    let detail = deck_detail(ctx.state, &deck, handle_of(&ctx.principal.user)).await?;
+    let handle = public_handle(input.handle.as_deref())?;
+
+    let (deck, owner_handle) = match handle {
+        None => (
+            load_deck(ctx.state, ctx.principal.user.id, &game, deck_id).await?,
+            handle_of(&ctx.principal.user),
+        ),
+        // Another player's public deck, through the public read's own gate: an unknown
+        // handle, a private deck and another game's are the one "deck not found".
+        Some(handle) => {
+            let (owner, deck) = public_deck(ctx, handle, deck_id, &game).await?;
+            (deck, handle_of(&owner))
+        }
+    };
+    let detail = deck_detail(ctx.state, &deck, owner_handle.clone()).await?;
     let only = match section {
         Some(name) => Some(
             find_by_name(&detail.sections, name, |s| &s.name)
@@ -317,23 +385,12 @@ pub async fn get(ctx: &ToolContext<'_>, input: GetDeckInput) -> Result<GetDeckOu
         deck.format.as_deref(),
         &load_analysis(ctx.state, deck.id).await?,
     )
-    .map(|verdict| LegalitySummary {
-        format: verdict.format_label,
-        legal: verdict.legal,
-        issues: verdict
-            .issues
-            .into_iter()
-            .map(|issue| LegalityIssue {
-                name: issue.name,
-                status: issue.status,
-                quantity: issue.quantity,
-            })
-            .collect(),
-        violations: verdict.violations,
-        unknown_count: verdict.unknown_count,
-    });
+    .map(legality_summary);
 
     let mut header = DeckSummary::of(ctx, &deck).await?;
+    if let (Some(_), Some(owner)) = (handle, owner_handle.as_deref()) {
+        header = header.public(ctx.links, owner);
+    }
     // The deck page's own figures: the summary over the deck proper.
     header.card_count = detail.summary.total_cards;
     header.value_usd = detail.summary.total_value_usd.clone();
@@ -379,4 +436,17 @@ pub async fn get(ctx: &ToolContext<'_>, input: GetDeckInput) -> Result<GetDeckOu
         },
         legality,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_public_deck_name_matches_every_query_word_in_any_case_and_order() {
+        assert!(name_has_every_word("Dragon Tribal", "tribal DRAGON"));
+        assert!(name_has_every_word("Dragon Tribal", "  drag  "));
+        assert!(!name_has_every_word("Dragon Tribal", "dragon elves"));
+        assert!(name_has_every_word("Anything", ""));
+    }
 }

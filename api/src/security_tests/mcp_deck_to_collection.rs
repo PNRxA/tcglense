@@ -1,5 +1,6 @@
 //! The MCP server's `add_deck_to_collection` tool, driven through the real router over the
-//! seeded dummy catalog: a deck's (maybeboards skipped) or a precon's cards into the
+//! seeded dummy catalog: a deck's (maybeboards skipped) — the user's own, or another user's
+//! public deck by `handle` — or a precon's cards into the
 //! collection through the REST add-to-collection cores — additive and not idempotent, the
 //! collection REST reads agreeing with every summary, the wish list and the deck untouched,
 //! the exactly-one-source validation, isolation between users, the read-only refusal, and the
@@ -293,6 +294,150 @@ async fn a_precon_goes_into_the_collection_as_its_page_lists_it() {
         );
     }
     assert_eq!(wishlist_total(&app, &session).await, 0);
+}
+
+/// Give the user a handle and publish `deck_id`: the handle.
+async fn publish(app: &TestApp, session: &str, username: &str, deck_id: i64) -> String {
+    let (status, _, user) = send(
+        app,
+        json_with_bearer(
+            "PUT",
+            "/api/auth/username",
+            session,
+            json!({ "username": username }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{user:?}");
+    let (status, _, body) = send(
+        app,
+        json_with_bearer(
+            "PUT",
+            &format!("/api/decks/mtg/{deck_id}/visibility"),
+            session,
+            json!({ "public": true }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body:?}");
+    user["handle"].as_str().expect("handle").to_string()
+}
+
+#[tokio::test]
+async fn another_users_public_deck_goes_into_the_callers_collection_by_handle() {
+    let app = mcp_app().await;
+    let (alice_session, alice) = deck_user(&app, "mcp-d2c-pub-alice@example.com").await;
+    let (bob_session, bob) = deck_user(&app, "mcp-d2c-pub-bob@example.com").await;
+    let public = build_deck(&app, &alice, "Shared list").await;
+    let private = build_deck(&app, &alice, "Private list").await;
+    let handle = publish(&app, &alice_session, "alicelist", public).await;
+    let (_, deck_before) = rest_deck(&app, &alice_session, public).await;
+
+    let added = structured(
+        &call(
+            &app,
+            &bob,
+            TOOL,
+            json!({ "deck_id": public, "handle": format!(" {handle} ") }),
+        )
+        .await,
+    );
+    assert_eq!(
+        added["source"],
+        json!({
+            "kind": "public_deck",
+            "deck_id": public,
+            "name": "Shared list",
+            "handle": handle,
+            "card_count": 5,
+            "url": format!("https://sitemap.test/u/{handle}/decks/{public}"),
+        })
+    );
+    assert_eq!(
+        added["added_to_collection"],
+        json!({
+            "distinct_cards": 3,
+            "regular_copies": 4,
+            "foil_copies": 1,
+            "total_copies": 5,
+            "skipped_cards": 0,
+        })
+    );
+    // Bob's collection, never Alice's; her deck is untouched.
+    assert_eq!(rest_collection(&app, &bob_session).await, deck_expected(1));
+    assert!(rest_collection(&app, &alice_session).await.is_empty());
+    let (_, deck_after) = rest_deck(&app, &alice_session, public).await;
+    assert_eq!(deck_after, deck_before);
+
+    // The REST public route answers the same summary for a third user.
+    let (carol_session, _) = deck_user(&app, "mcp-d2c-pub-carol@example.com").await;
+    let (status, rest) = rest_add(
+        &app,
+        &carol_session,
+        &format!("/api/u/{handle}/decks/{public}/collection"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{rest:?}");
+    assert_eq!(as_tool_summary(&rest), added["added_to_collection"]);
+
+    // A private deck, an unknown handle, the wrong handle, a handle alone or beside a precon:
+    // refused, nothing written.
+    for (arguments, expected) in [
+        (
+            json!({ "deck_id": private, "handle": handle }),
+            "deck not found",
+        ),
+        (
+            json!({ "deck_id": public, "handle": "nobody-9999" }),
+            "deck not found",
+        ),
+        (
+            json!({ "deck_id": 999_999, "handle": handle }),
+            "deck not found",
+        ),
+        (json!({ "handle": handle }), "with that deck's deck_id"),
+        (
+            json!({ "handle": handle, "precon": COMMANDER_SLUG }),
+            "with that deck's deck_id",
+        ),
+        (
+            json!({ "deck_id": public, "handle": handle, "precon": COMMANDER_SLUG }),
+            "exactly one",
+        ),
+        (
+            json!({ "deck_id": public, "handle": "h".repeat(26) }),
+            "handle must be at most 25 characters",
+        ),
+    ] {
+        let message = tool_error(&call(&app, &bob, TOOL, arguments.clone()).await);
+        assert!(message.contains(expected), "{arguments}: {message}");
+    }
+    assert_eq!(rest_collection(&app, &bob_session).await, deck_expected(1));
+
+    // A read-only credential is refused with a handle too.
+    let (status, _, body) = send(
+        &app,
+        json_with_bearer(
+            "POST",
+            "/api/auth/api-keys",
+            &bob_session,
+            json!({ "name": "ro", "scope": "read" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body:?}");
+    let read_key = body["key"].as_str().expect("key");
+    let message = tool_error(
+        &call(
+            &app,
+            read_key,
+            TOOL,
+            json!({ "deck_id": public, "handle": handle }),
+        )
+        .await,
+    );
+    assert!(message.contains("read-only"), "{message}");
+    assert_eq!(rest_collection(&app, &bob_session).await, deck_expected(1));
 }
 
 #[tokio::test]

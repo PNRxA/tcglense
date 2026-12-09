@@ -68,11 +68,13 @@ Full usage, auth, and the command reference are in the
 
 With `MCP_ENABLED=true`, an instance also serves a remote MCP server at `/api/mcp`: add it
 as a custom connector in claude.ai or ChatGPT (OAuth sign-in, no key needed) or to Claude
-Code, and an assistant can look up cards, preconstructed decks and sealed products, read
-your collection, wish list and decks (deck analysis included) and — after you confirm — add
-or remove cards and sealed products in your collection or wish list, add a deck or precon
-to your collection, or create, edit and delete your decks, their sections and deck folders;
-it can also keep a game's life totals on the life counter as you call them out. Setup:
+Code, and an assistant can look up cards, sets, preconstructed decks and sealed products,
+read your collection, wish list and decks (analytics, deck analysis, needed cards and buy
+lists included), export them, and read other players' public profiles — and, after you
+confirm, add or remove cards and sealed products, import a collection or deck, add a deck or
+precon to your collection, create, copy, edit and delete your decks, their sections and deck
+folders, share your lists and decks publicly, and manage your price alerts; it can also keep
+a game's life totals on the life counter as you call them out. Setup:
 [`docs/operations.md`](./docs/operations.md#connecting-an-assistant-mcp).
 
 ## Documentation

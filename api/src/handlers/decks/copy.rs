@@ -35,7 +35,7 @@ use crate::entities::prelude::{Deck, DeckCard, DeckSection};
 use crate::entities::{deck, deck_card, deck_section};
 use crate::error::AppError;
 use crate::extract::Path;
-use crate::handlers::shared::require_game;
+use crate::handlers::shared::{require_game, validate_name};
 use crate::handlers::sharing::decks::load_public_deck;
 use crate::state::AppState;
 
@@ -91,25 +91,8 @@ pub async fn copy_public_deck(
     // handle, gated on `is_public`. Any miss — bad handle, private deck, wrong owner — collapses
     // to the one identical 404 body, so this write is no more of an existence oracle than the read.
     let (_owner, source) = load_public_deck(&state, &handle, deck_id).await?;
-
-    // Read the source's sections and cards up front, outside the transaction — they're
-    // another user's already-committed rows.
-    let new_sections = source_sections(&state, source.id).await?;
-
-    let new_deck = insert_deck_with_cards(
-        &state,
-        user.id,
-        NewDeck {
-            game: source.game.clone(),
-            name: copy_name(&source.name),
-            description: source.description.clone(),
-            format: source.format.clone(),
-            // Someone else's folders mean nothing to the caller: the copy starts loose.
-            folder_id: None,
-        },
-        new_sections,
-    )
-    .await?;
+    // Someone else's folders mean nothing to the caller: the copy starts loose.
+    let new_deck = copy_deck_into_decks(&state, user.id, &source, None, None).await?;
 
     // Return the full detail of the caller's new deck (owner handle = the caller's own).
     Ok(Json(
@@ -151,26 +134,51 @@ pub async fn copy_deck(
     // Ownership first: a deck that isn't the caller's is the uniform 404, like every other
     // deck-scoped route (never a 403 — no existence oracle over deck ids).
     let source = load_deck(&state, user.id, &game, deck_id).await?;
-    let new_sections = source_sections(&state, source.id).await?;
-
-    let new_deck = insert_deck_with_cards(
-        &state,
-        user.id,
-        NewDeck {
-            game: source.game.clone(),
-            name: copy_name(&source.name),
-            description: source.description.clone(),
-            format: source.format.clone(),
-            // The caller's own folder, so the v2 lands beside the v1 on the shelf.
-            folder_id: source.folder_id,
-        },
-        new_sections,
-    )
-    .await?;
+    // The caller's own folder, so the v2 lands beside the v1 on the shelf.
+    let new_deck = copy_deck_into_decks(&state, user.id, &source, source.folder_id, None).await?;
 
     // A header, like an import's response: the SPA navigates to the copy and loads its detail
     // there. Built through the one `deck_header` seam every `DeckResponse` producer uses.
     Ok(Json(deck_header(&state.db, &new_deck).await?))
+}
+
+/// Copy the deck `source` into `user_id`'s decks, returning the new deck row: its sections
+/// ([`source_sections`]) and cards written through [`insert_deck_with_cards`] (its deck cap,
+/// its one transaction), private, filed under `folder_id`. `name` names the copy when given —
+/// held to the deck-name rule (`422` when blank or over [`MAX_DECK_NAME`]) before anything is
+/// read; `None` is the usual `"<name> (copy)"`.
+///
+/// The core behind [`copy_deck`] (the caller's own deck after [`load_deck`], kept in its
+/// folder) and [`copy_public_deck`] (someone's public deck after `load_public_deck`, loose),
+/// shared with the MCP `copy_deck` tool: proving `source` may be read is the caller's job, and
+/// so is passing a `folder_id` only off a deck the caller owns (the seam trusts it).
+pub(crate) async fn copy_deck_into_decks(
+    state: &AppState,
+    user_id: i32,
+    source: &deck::Model,
+    folder_id: Option<i32>,
+    name: Option<String>,
+) -> Result<deck::Model, AppError> {
+    let name = match name {
+        Some(name) => validate_name(&name, "name", MAX_DECK_NAME)?,
+        None => copy_name(&source.name),
+    };
+    // Read the source's sections and cards up front, outside the transaction — for a public
+    // source they are another user's already-committed rows.
+    let new_sections = source_sections(state, source.id).await?;
+    insert_deck_with_cards(
+        state,
+        user_id,
+        NewDeck {
+            game: source.game.clone(),
+            name,
+            description: source.description.clone(),
+            format: source.format.clone(),
+            folder_id,
+        },
+        new_sections,
+    )
+    .await
 }
 
 /// Read an existing deck's sections (in display order) and cards into the shape

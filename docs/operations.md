@@ -360,14 +360,20 @@ be edge-cached), alongside `/api/collection/*` and `/api/wishlist/*`.
 ### Connecting an assistant (MCP)
 
 With `MCP_ENABLED=true` (see the entry below) the instance serves a remote MCP endpoint at
-**`{PUBLIC_SITE_URL}/api/mcp`**: an assistant can search the catalog (cards, preconstructed
-decks, sealed products), read the user's card and sealed-product holdings, decks, deck
-folders and deck analysis and, after the user confirms, add or remove cards and sealed
-products in their collection or wish list, add every card of a deck or precon to their
-collection, or create, edit and delete their decks, deck sections and deck folders; it can
-also keep a game on the life counter — start it and record the result after the user
-confirms, change and undo life and counters as the user states them (tools and wire shapes:
-`docs/api-contracts.md` § *MCP server*).
+**`{PUBLIC_SITE_URL}/api/mcp`**: an assistant can search and read the catalog (cards in
+full, sets, preconstructed decks, sealed products with their price history and expected
+value), read the user's card and sealed-product holdings with their analytics, decks, deck
+folders, deck analysis (precons and public decks too), comparisons, needed cards and buy
+lists (with a TCGplayer Mass Entry link), export them a page at a time, read other players'
+public profiles, and list the user's price alerts; after the user confirms, it can add or
+remove cards and sealed products in their collection or wish list, import into the
+collection (replace mode included) or import a deck, add every card of a deck or precon to
+their collection, create, copy, edit and delete their decks, deck sections and deck folders,
+make the collection, wish list or a deck public or private, and create, change and delete
+price alerts (never their Discord / Telegram / email delivery settings, which stay in the
+app). It can also keep a game on the life counter — start it, manage its players and record
+the result after the user confirms, change and undo life and counters as the user states
+them (tools and wire shapes: `docs/api-contracts.md` § *MCP server*).
 
 - **claude.ai / ChatGPT custom connectors:** add a custom connector with the URL
   `{PUBLIC_SITE_URL}/api/mcp` and nothing else. The client discovers the authorization

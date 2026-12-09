@@ -57,14 +57,28 @@ pub async fn wishlist_buy_list(
     Path(game): Path<String>,
     Query(params): Query<ListParams>,
 ) -> Result<Json<BuyList>, AppError> {
-    let game_meta = require_game(&game)?;
+    Ok(Json(
+        wishlist_buy_list_for(&state, user.id, &game, &params).await?,
+    ))
+}
+
+/// `user_id`'s wish-list shopping list for `game` under the list's own `params`: the core
+/// behind [`wishlist_buy_list`] (game validation included, so an unknown game is its `404`),
+/// shared with the MCP `get_buy_list` tool.
+pub(crate) async fn wishlist_buy_list_for(
+    state: &AppState,
+    user_id: i32,
+    game: &str,
+    params: &ListParams,
+) -> Result<BuyList, AppError> {
+    let game_meta = require_game(game)?;
     // The same resolution + query builder as `list_wishlist` and the `.txt` export, so
     // the rows are provably the grid's, never a second implementation of its filters.
-    let parts = resolve_holdings_list(&state, game_meta, &game, &params).await?;
+    let parts = resolve_holdings_list(state, game_meta, game, params).await?;
     let filtered = params.search().is_some() || params.set().is_some() || parts.copies.is_active();
     let query = wishlist_query(
-        user.id,
-        &game,
+        user_id,
+        game,
         parts.set_codes.as_deref(),
         parts.search,
         parts.copies,
@@ -88,9 +102,9 @@ pub async fn wishlist_buy_list(
         (Vec::new(), 0)
     } else {
         let page = wanted_products_page(
-            &state,
-            user.id,
-            &game,
+            state,
+            user_id,
+            game,
             ProductHoldingListParams {
                 page: Some(1),
                 page_size: Some(MAX_PAGE_SIZE),
@@ -102,10 +116,5 @@ pub async fn wishlist_buy_list(
         (product_rows(page.data), page.total as u64)
     };
 
-    Ok(Json(build_buy_list(
-        cards,
-        total_cards,
-        products,
-        total_products,
-    )))
+    Ok(build_buy_list(cards, total_cards, products, total_products))
 }

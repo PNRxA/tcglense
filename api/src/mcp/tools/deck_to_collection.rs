@@ -2,7 +2,11 @@
 //! sideboard — maybeboards skipped) or of a published precon (every board) into the user's
 //! card collection, through the REST "add to collection" cores
 //! ([`add_deck_cards_to_collection`] after [`load_deck`], [`add_precon_cards_to_collection`])
-//! — i.e. `collection_import::merge_holdings`: additive, **not** idempotent.
+//! — i.e. `collection_import::merge_holdings`: additive, **not** idempotent. With a `handle`,
+//! the deck is another user's **public** deck, resolved as the REST public route
+//! (`add_public_deck_to_collection`) resolves it — `load_public_deck`, an unknown handle and a
+//! private deck one "deck not found" — then the same [`add_deck_cards_to_collection`] core,
+//! into the caller's collection (the owner's is never touched).
 //!
 //! A write tool: `server.rs`'s dispatch refuses it for a read-only credential before `run` is
 //! reached (so such a call spends no rate budget either). On REST the same work is the
@@ -14,11 +18,15 @@ use rmcp::model::Tool;
 use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::handlers::decks::{CollectionAddSummary, add_deck_cards_to_collection, load_deck};
+use crate::handlers::decks::{
+    CollectionAddSummary, add_deck_cards_to_collection, deck_header, load_deck,
+};
 use crate::handlers::precons::{add_precon_cards_to_collection, load_precon};
 
 use super::deck_cards::{DeckRef, deck_ref};
+use super::deck_copy::load_public_source;
 use super::precons::MAX_SLUG_CHARS;
+use super::public_handle::{MAX_HANDLE_CHARS, public_handle};
 use super::{
     COLLECTION_ADD_CONFIRMATION, ToolContext, ToolFailure, check_len, input_schema, rate,
     resolve_deck_id, resolve_game, trimmed, write,
@@ -29,12 +37,18 @@ pub const NAME: &str = "add_deck_to_collection";
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct AddDeckToCollectionInput {
-    /// One of the user's decks (a `deck_id` from list_decks). Give exactly one of `deck_id`
-    /// and `precon`.
+    /// One of the user's decks (a `deck_id` from list_decks) — or, with `handle`, the id of
+    /// that user's public deck. Give exactly one of `deck_id` and `precon`.
     #[schemars(range(min = 1))]
     #[serde(default)]
     #[schemars(with = "i64")]
     pub deck_id: Option<i64>,
+    /// Another user's public handle (e.g. "alice-0001"), to add their public deck `deck_id`
+    /// to the user's own collection. Only with `deck_id`.
+    #[schemars(length(max = MAX_HANDLE_CHARS))]
+    #[serde(default)]
+    #[schemars(with = "String")]
+    pub handle: Option<String>,
     /// A published precon's `slug` (from search_precons). Give exactly one of `deck_id` and
     /// `precon`.
     #[schemars(length(min = 1, max = MAX_SLUG_CHARS))]
@@ -60,6 +74,17 @@ pub struct AddDeckToCollectionOutput {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Source {
     Deck(DeckRef),
+    /// Another user's public deck.
+    PublicDeck {
+        deck_id: i32,
+        name: String,
+        /// The owner's public handle.
+        handle: String,
+        /// Copies in the deck (maybeboard excluded).
+        card_count: i64,
+        /// An absolute link to the deck's public page.
+        url: String,
+    },
     Precon {
         slug: String,
         name: String,
@@ -102,7 +127,10 @@ pub fn tool() -> Tool {
         format!(
             "Add every card of one of the user's decks (`deck_id`; its maybeboards don't \
              count, its sideboard does) or of a published precon (`precon`, a slug from \
-             search_precons) to the user's card collection — give exactly one. Additive and \
+             search_precons) to the user's card collection — give exactly one. With `handle`, \
+             `deck_id` is that user's public deck (its maybeboards don't count either), added \
+             to this user's collection; a private deck or unknown handle is \"deck not \
+             found\". Additive and \
              NOT idempotent: the counts go up by the deck's, so calling it twice adds \
              everything twice. It does not touch the wish list or the deck. {} Returns the \
              source and how many distinct cards and regular / foil copies were added. \
@@ -119,17 +147,31 @@ pub fn tool() -> Tool {
 #[derive(Debug, PartialEq, Eq)]
 enum Target<'a> {
     Deck(i32),
+    PublicDeck(i32, &'a str),
     Precon(&'a str),
 }
 
-/// Exactly one of `deck_id` / `precon`, range- and length-checked — no DB work. A blank
-/// `precon` counts as absent (some clients send `""` for an unfilled optional).
+/// Exactly one of `deck_id` / `precon`, range- and length-checked, and `handle` only beside a
+/// `deck_id` — no DB work. A blank `precon` or `handle` counts as absent (some clients send
+/// `""` for an unfilled optional).
 fn target(input: &AddDeckToCollectionInput) -> Result<Target<'_>, ToolFailure> {
+    let handle = public_handle(input.handle.as_deref())?;
+    if handle.is_some() && input.deck_id.is_none() {
+        return Err(ToolFailure::new(
+            "handle names whose public deck to add: give it with that deck's deck_id",
+        ));
+    }
     match (input.deck_id, trimmed(input.precon.as_deref())) {
         (Some(_), Some(_)) | (None, None) => Err(ToolFailure::new(
             "give exactly one of deck_id (one of the user's decks) or precon (a precon slug)",
         )),
-        (Some(deck_id), None) => Ok(Target::Deck(resolve_deck_id(deck_id)?)),
+        (Some(deck_id), None) => {
+            let deck_id = resolve_deck_id(deck_id)?;
+            Ok(match handle {
+                Some(handle) => Target::PublicDeck(deck_id, handle),
+                None => Target::Deck(deck_id),
+            })
+        }
         // As `create_deck`'s `from_precon`: trimmed, capped at the precon slug length.
         (None, Some(slug)) => {
             check_len("precon", slug, MAX_SLUG_CHARS)?;
@@ -163,6 +205,23 @@ pub async fn run(
             let summary = add_deck_cards_to_collection(ctx.state, user_id, &deck).await?;
             (source, summary)
         }
+        Target::PublicDeck(deck_id, handle) => {
+            // The REST public route's resolver: an unknown handle, a private deck and another
+            // game's deck are the one "deck not found".
+            let (handle, deck) = load_public_source(ctx, handle, deck_id, &game).await?;
+            // Every read before the write, as for the user's own deck.
+            let header = deck_header(&ctx.state.db, &deck).await?;
+            let source = Source::PublicDeck {
+                deck_id: deck.id,
+                name: deck.name.clone(),
+                url: ctx.links.public_deck_page(&handle, deck.id),
+                handle,
+                card_count: header.card_count,
+            };
+            // The caller's collection — the owner's is never touched.
+            let summary = add_deck_cards_to_collection(ctx.state, user_id, &deck).await?;
+            (source, summary)
+        }
         Target::Precon(slug) => {
             // Read for the answer's name (the core loads it again; an unknown slug is its
             // own "preconstructed deck not found" either way).
@@ -189,9 +248,45 @@ mod tests {
     fn input(deck_id: Option<i64>, precon: Option<&str>) -> AddDeckToCollectionInput {
         AddDeckToCollectionInput {
             deck_id,
+            handle: None,
             precon: precon.map(str::to_string),
             game: None,
         }
+    }
+
+    fn public(
+        deck_id: Option<i64>,
+        handle: &str,
+        precon: Option<&str>,
+    ) -> AddDeckToCollectionInput {
+        AddDeckToCollectionInput {
+            handle: Some(handle.to_string()),
+            ..input(deck_id, precon)
+        }
+    }
+
+    #[test]
+    fn a_handle_names_a_public_deck_and_only_beside_a_deck_id() {
+        assert_eq!(
+            target(&public(Some(3), " alice-0001 ", None)).ok(),
+            Some(Target::PublicDeck(3, "alice-0001"))
+        );
+        // A blank handle is absent: the user's own deck.
+        assert_eq!(
+            target(&public(Some(3), "  ", None)).ok(),
+            Some(Target::Deck(3))
+        );
+        for bad in [
+            public(None, "alice-0001", None),
+            public(None, "alice-0001", Some("some-slug")),
+            public(Some(3), "alice-0001", Some("some-slug")),
+            public(Some(0), "alice-0001", None),
+            public(Some(3), &"h".repeat(MAX_HANDLE_CHARS + 1), None),
+        ] {
+            assert!(target(&bad).is_err(), "{bad:?}");
+        }
+        let alone = target(&public(None, "alice-0001", None)).unwrap_err().0;
+        assert!(alone.contains("with that deck's deck_id"), "{alone}");
     }
 
     #[test]

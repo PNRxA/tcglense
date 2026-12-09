@@ -798,6 +798,18 @@ pub async fn card_precons(
 ) -> Result<Json<Page<CardPreconRef>>, AppError> {
     require_game(&game)?;
     let card = load_card(&state, &game, &id).await?;
+    Ok(Json(card_precon_page(&state, &game, &card, &params).await?))
+}
+
+/// The `/cards/{id}/precons` core: a page of the precons in `game` containing any printing
+/// of `card`, newest deck first. Shared by [`card_precons`] and the MCP `get_card` tool;
+/// the caller has validated the game and loaded `card` ([`load_card`]).
+pub(crate) async fn card_precon_page(
+    state: &AppState,
+    game: &str,
+    card: &card::Model,
+    params: &CardPreconsParams,
+) -> Result<Page<CardPreconRef>, AppError> {
     let (page, page_size) = resolve_page(
         params.page,
         params.page_size,
@@ -808,7 +820,7 @@ pub async fn card_precons(
     // Every membership row for any printing of the card (hits
     // idx_precon_deck_cards_card_id). No game filter here — a precon card row carries
     // none; the printing ids are already scoped to this game's cards.
-    let printing_ids = identity_printing_ids(&state, &card).await?;
+    let printing_ids = identity_printing_ids(state, card).await?;
     let rows: Vec<(i32, String, i32, bool)> = PreconDeckCard::find()
         .select_only()
         .column(precon_deck_card::Column::PreconDeckId)
@@ -820,7 +832,7 @@ pub async fn card_precons(
         .all(&state.db)
         .await?;
     if rows.is_empty() {
-        return Ok(Json(build_page(Vec::new(), page, page_size, 0)));
+        return Ok(build_page(Vec::new(), page, page_size, 0));
     }
 
     // Fold to one entry per precon: copies summed across boards/printings/finishes, `foil`
@@ -847,7 +859,7 @@ pub async fn card_precons(
     // default sort so the two lists read the same way.
     let precon_ids: Vec<i32> = memberships.keys().copied().collect();
     let query = PreconDeck::find()
-        .filter(precon_deck::Column::Game.eq(game.as_str()))
+        .filter(precon_deck::Column::Game.eq(game))
         .filter(precon_deck::Column::Id.is_in(precon_ids))
         .order_by_with_nulls(
             precon_deck::Column::ReleasedAt,
@@ -860,8 +872,8 @@ pub async fn card_precons(
     let total = paginator.num_items().await?;
     let precon_rows = paginator.fetch_page(page - 1).await?;
 
-    let names = set_name_map(&state, &game).await?;
-    let faces = face_cards(&state, &precon_rows).await?;
+    let names = set_name_map(state, game).await?;
+    let faces = face_cards(state, &precon_rows).await?;
     let data: Vec<CardPreconRef> = precon_rows
         .iter()
         .filter_map(|row| {
@@ -877,5 +889,5 @@ pub async fn card_precons(
             })
         })
         .collect();
-    Ok(Json(build_page(data, page, page_size, total)))
+    Ok(build_page(data, page, page_size, total))
 }

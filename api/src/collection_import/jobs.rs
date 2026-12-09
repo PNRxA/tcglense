@@ -157,6 +157,17 @@ impl ImportQueue {
         Ok((id, progress))
     }
 
+    /// Register a job already in `status`, for a test that must read a job without a
+    /// provider fetch (the suites run offline).
+    #[cfg(test)]
+    pub(crate) fn insert_for_test(&self, user_id: i32, game: &str, status: JobStatus) -> u64 {
+        let (id, _) = self
+            .create(user_id, game)
+            .expect("room for a test import job");
+        self.set(id, status);
+        id
+    }
+
     fn set(&self, id: u64, status: JobStatus) {
         if let Some(j) = self
             .jobs

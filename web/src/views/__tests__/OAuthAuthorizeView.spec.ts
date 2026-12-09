@@ -119,19 +119,31 @@ describe('OAuthAuthorizeView', () => {
     expect(wrapper.find('[data-test="resource-kind"]').text()).toBe(
       'It will connect as an AI assistant (MCP).',
     )
-    expect(text).toContain(
-      'View your collection and wish list (cards and sealed products), your decks, deck ' +
-        'folders, deck analysis, life-counter games and deck win/loss records, and search ' +
-        'the card catalog, preconstructed decks and sealed products.',
+    // The read level is granted either way and listed once.
+    const read = wrapper.find('[data-test="access-read"]')
+    expect(read.text()).toContain(
+      'View your cards, decks, games and price alerts, and browse the catalog:',
     )
-    expect(text).toContain(
-      'Add and remove cards and sealed products in your collection and wish list, add ' +
-        'every card of one of your decks or a preconstructed deck to your collection, ' +
-        'create, edit and delete your decks and deck folders, move decks between folders, ' +
-        'and start, update and finish life-counter games.',
+    expect(read.text()).toContain(
+      'Other players’ public profiles, collections, wish lists, sealed products and decks',
     )
-    // An assistant's levels are one line each — no lists.
-    expect(wrapper.findAll('li')).toHaveLength(0)
+    expect(read.findAll('li')).toHaveLength(7)
+    // The write level names the risky powers outright.
+    const write = wrapper.find('[data-test="access-write"]')
+    expect(write.text()).toContain('Change your cards, decks, games, sharing and price alerts:')
+    expect(write.text()).toContain(
+      'Import into your collection — or replace it, removing every card not in the import',
+    )
+    expect(write.text()).toContain('Make your collection, wish list or decks public')
+    expect(write.text()).toContain('visible to anyone on the internet')
+    expect(write.text()).toContain('Create, import, copy, edit and delete decks')
+    expect(write.text()).toContain('Record, edit and delete life-counter games')
+    expect(write.text()).toContain('Create, change and delete price alerts')
+    expect(write.findAll('li')).toHaveLength(6)
+    // What the grant can never do is said plainly.
+    expect(wrapper.find('[data-test="access-not-granted"]').text()).toContain(
+      'It can never see your email address, change your account settings or password',
+    )
     expect(text).toContain('Allow changes')
     expect(text).toContain('Read-only')
     expect(approveBtn(wrapper).exists()).toBe(true)
@@ -158,6 +170,7 @@ describe('OAuthAuthorizeView', () => {
     )
     const text = wrapper.text()
     expect(text).not.toContain('AI assistant')
+    expect(wrapper.find('[data-test="access-not-granted"]').exists()).toBe(false)
     // The read level is granted either way and listed once; it names the email address.
     const read = wrapper.find('[data-test="access-read"]')
     expect(read.text()).toContain('View everything in your account and search the card catalog')

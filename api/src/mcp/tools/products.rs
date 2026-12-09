@@ -23,7 +23,10 @@ use crate::handlers::precons::precons_shipped_in;
 use crate::handlers::shared::{ProductResponse, load_product, product_response, set_name_map};
 
 use super::super::dto::{CardLine, Links};
-use super::{ToolContext, ToolFailure, check_len, input_schema, read_only, resolve_game, trimmed};
+use super::{
+    ToolContext, ToolFailure, check_len, check_range, input_schema, read_only, resolve_game,
+    trimmed,
+};
 
 pub const SEARCH_NAME: &str = "search_products";
 pub const GET_NAME: &str = "get_product";
@@ -301,12 +304,7 @@ fn search_params(input: &SearchProductsInput) -> Result<ProductListParams, ToolF
     if let Some(product_type) = product_type {
         check_len("type", product_type, MAX_TYPE_CHARS)?;
     }
-    let limit = input.limit.unwrap_or(DEFAULT_LIMIT);
-    if !(1..=MAX_LIMIT).contains(&limit) {
-        return Err(ToolFailure::new(format!(
-            "limit must be between 1 and {MAX_LIMIT}"
-        )));
-    }
+    let limit = check_range("limit", input.limit.unwrap_or(DEFAULT_LIMIT), MAX_LIMIT)?;
     Ok(ProductListParams {
         page: Some(1),
         page_size: Some(u64::from(limit)),
@@ -349,12 +347,7 @@ pub async fn get(
     if let Some(component) = &component {
         check_len("component", component, MAX_ID_CHARS)?;
     }
-    let page = input.page.unwrap_or(1);
-    if !(1..=MAX_CARD_PAGE).contains(&page) {
-        return Err(ToolFailure::new(format!(
-            "page must be between 1 and {MAX_CARD_PAGE}"
-        )));
-    }
+    let page = check_range("page", input.page.unwrap_or(1), MAX_CARD_PAGE)?;
     // A component alone pages the whole component (as REST's `?component=` does); the
     // product alone pages its guaranteed contents.
     let section = match (input.section, &component) {

@@ -73,8 +73,9 @@ impl From<CardResponse> for CardLine {
 }
 
 /// Builds the absolute links the tools carry (a [`CardSummary`]'s image and card page, and
-/// the deck, precon, sealed-product, set, drop, release-calendar and keyword-glossary pages,
-/// and a tracked life-counter game's page), from `PUBLIC_SITE_URL` (a bare origin — config
+/// the deck, precon, sealed-product, set, drop, release-calendar, keyword-glossary and
+/// price-alert pages, a tracked life-counter game's page and the public profile, collection,
+/// wish-list and deck pages), from `PUBLIC_SITE_URL` (a bare origin — config
 /// load normalises it to no trailing slash).
 #[derive(Debug, Clone)]
 pub struct Links {
@@ -176,6 +177,43 @@ impl Links {
         format!("{}/tools/{}/life/{id}", self.base, encode_segment(game))
     }
 
+    /// The app page where the user manages price alerts and sets up their delivery
+    /// channels: `/alerts`.
+    pub fn alerts_page(&self) -> String {
+        format!("{}/alerts", self.base)
+    }
+
+    /// A user's public profile: `/u/{handle}` (`web/src/router/index.ts`, `public-profile`).
+    pub fn public_profile_page(&self, handle: &str) -> String {
+        format!("{}/u/{}", self.base, encode_segment(handle))
+    }
+
+    /// A user's public collection for a game: `/u/{handle}/{game}` (`public-collection`).
+    pub fn public_collection_page(&self, handle: &str, game: &str) -> String {
+        format!(
+            "{}/u/{}/{}",
+            self.base,
+            encode_segment(handle),
+            encode_segment(game)
+        )
+    }
+
+    /// A user's public wish list for a game: `/u/{handle}/wishlist/{game}`
+    /// (`public-wishlist`).
+    pub fn public_wishlist_page(&self, handle: &str, game: &str) -> String {
+        format!(
+            "{}/u/{}/wishlist/{}",
+            self.base,
+            encode_segment(handle),
+            encode_segment(game)
+        )
+    }
+
+    /// A public deck: `/u/{handle}/decks/{deck_id}` (`public-deck`).
+    pub fn public_deck_page(&self, handle: &str, deck_id: i32) -> String {
+        format!("{}/u/{}/decks/{deck_id}", self.base, encode_segment(handle))
+    }
+
     /// Summarise one catalog card.
     pub fn summary(&self, game: &str, card: CardResponse) -> CardSummary {
         let image_url = card.has_image.then(|| self.image(game, &card.id));
@@ -274,6 +312,28 @@ mod tests {
         assert_eq!(
             links.keyword_page("mtg", "first-strike"),
             "https://cards.example/keywords/mtg/first-strike"
+        );
+        assert_eq!(links.alerts_page(), "https://cards.example/alerts");
+    }
+
+    #[test]
+    fn public_sharing_links_are_absolute_and_encoded() {
+        let links = Links::new("https://cards.example/");
+        assert_eq!(
+            links.public_profile_page("alice-0001"),
+            "https://cards.example/u/alice-0001"
+        );
+        assert_eq!(
+            links.public_collection_page("alice-0001", "mtg"),
+            "https://cards.example/u/alice-0001/mtg"
+        );
+        assert_eq!(
+            links.public_wishlist_page("alice-0001", "mtg"),
+            "https://cards.example/u/alice-0001/wishlist/mtg"
+        );
+        assert_eq!(
+            links.public_deck_page("a b", 7),
+            "https://cards.example/u/a%20b/decks/7"
         );
     }
 

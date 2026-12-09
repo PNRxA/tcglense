@@ -74,9 +74,14 @@ pub use write::{create_session, delete_session, finish_session, update_session};
 // The in-process cores behind the REST handlers above, shared with the MCP life tools
 // (`crate::mcp::tools::life`) so both surfaces answer with the same semantics.
 pub(crate) use events::{adjust_life_for, undo_life_event_for};
+pub(crate) use players::{
+    add_player_for, remove_player_for, reorder_players_for, update_player_for,
+};
 pub(crate) use read::{get_session_for, list_sessions_for};
 pub(crate) use stats::deck_records_for;
-pub(crate) use write::{create_session_for, finish_session_for};
+pub(crate) use write::{
+    create_session_for, delete_session_for, finish_session_for, update_session_for,
+};
 
 // The `#[utoipa::path]`-generated route metadata structs, re-exported so
 // `crate::openapi::ApiDoc` can name them at `crate::handlers::tools::life::__path_<fn>`.

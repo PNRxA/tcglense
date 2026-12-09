@@ -8,6 +8,12 @@
 //! The sealed wording rule (`docs/invariants.md` § "Sealed products and booster odds")
 //! holds: a sealed-product holding counts sealed copies of the product, never the cards
 //! inside it, so every count here is named and noted as copies ([`NOTE`]).
+//!
+//! `list_product_holdings` with a `handle` reads another player's **public** list instead,
+//! through the public routes' own cores (`public_products_for` /
+//! `public_product_summary_for` and their wish-list twins — `GET /api/u/{handle}/{game}/
+//! products{,/summary}` and `…/wishlist/{game}/products{,/summary}`), each gated on that
+//! list's own visibility flag: an unknown handle and a private list are one not-found.
 
 use std::collections::HashSet;
 
@@ -16,12 +22,20 @@ use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::handlers::shared::ProductHoldingListParams;
+use crate::handlers::sharing::public::{
+    public_product_summary_for, public_products_for, public_wishlist_product_summary_for,
+    public_wishlist_products_for,
+};
 use crate::handlers::{collection, wishlist};
 
 use super::super::dto::Counts;
 use super::adjust::HoldingList;
 use super::products::{MAX_ID_CHARS, MAX_QUERY_CHARS, MAX_SET_CHARS, ProductSummary};
-use super::{ToolContext, ToolFailure, check_len, input_schema, read_only, resolve_game, trimmed};
+use super::public_handle::{MAX_HANDLE_CHARS, PublicSurface, not_public, public_handle};
+use super::{
+    ToolContext, ToolFailure, check_len, check_range, input_schema, read_only, resolve_game,
+    trimmed,
+};
 
 pub const GET_NAME: &str = "get_product_holdings";
 pub const LIST_NAME: &str = "list_product_holdings";
@@ -92,6 +106,12 @@ pub struct ListProductHoldingsInput {
     #[serde(default)]
     #[schemars(with = "u32")]
     pub page: Option<u32>,
+    /// Another player's public handle (e.g. "alice-0001"): read their **public** collection
+    /// or wish list instead of the user's own. Omit for the user's own.
+    #[schemars(length(max = MAX_HANDLE_CHARS))]
+    #[serde(default)]
+    #[schemars(with = "String")]
+    pub handle: Option<String>,
     /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
     #[serde(default)]
     #[schemars(with = "String")]
@@ -157,7 +177,10 @@ pub fn list_tool() -> Tool {
          optionally narrowed by name words (`query`) and set code; plus the whole list's \
          summary (`unique_products`, `total_products` — sealed copies, not cards — and \
          `total_value_usd`). These count sealed products, never the cards inside them. Use \
-         `page` for more.",
+         `page` for more. With `handle` (another player's public handle, e.g. \
+         \"alice-0001\") it reads that player's public collection or wish list instead — \
+         only a list they made public; an unknown handle and a list they keep private \
+         answer the same not-found.",
         input_schema::<ListProductHoldingsInput>(),
     )
     .with_title("List product holdings")
@@ -221,18 +244,8 @@ fn list_params(input: &ListProductHoldingsInput) -> Result<ProductHoldingListPar
     if let Some(set) = set {
         check_len("set", set, MAX_SET_CHARS)?;
     }
-    let limit = input.limit.unwrap_or(DEFAULT_LIMIT);
-    if !(1..=MAX_LIMIT).contains(&limit) {
-        return Err(ToolFailure::new(format!(
-            "limit must be between 1 and {MAX_LIMIT}"
-        )));
-    }
-    let page = input.page.unwrap_or(1);
-    if !(1..=MAX_PAGE).contains(&page) {
-        return Err(ToolFailure::new(format!(
-            "page must be between 1 and {MAX_PAGE}"
-        )));
-    }
+    let limit = check_range("limit", input.limit.unwrap_or(DEFAULT_LIMIT), MAX_LIMIT)?;
+    let page = check_range("page", input.page.unwrap_or(1), MAX_PAGE)?;
     Ok(ProductHoldingListParams {
         page: Some(u64::from(page)),
         page_size: Some(u64::from(limit)),
@@ -249,17 +262,42 @@ pub async fn list(
     let game = resolve_game(input.game.as_deref())?;
     let list = input.list.unwrap_or_default();
     let params = list_params(&input)?;
+    let handle = public_handle(input.handle.as_deref())?;
 
     let user_id = ctx.principal.user.id;
-    let (page, summary) = match list {
-        HoldingList::Collection => (
+    let (page, summary) = match (handle, list) {
+        (None, HoldingList::Collection) => (
             collection::owned_products_page(ctx.state, user_id, &game, params).await?,
             collection::owned_product_summary(ctx.state, user_id, &game).await?,
         ),
-        HoldingList::Wishlist => (
+        (None, HoldingList::Wishlist) => (
             wishlist::wanted_products_page(ctx.state, user_id, &game, params).await?,
             wishlist::wanted_product_summary(ctx.state, user_id, &game).await?,
         ),
+        // Another player's public list, through the public routes' own cores (each gated on
+        // that list's own visibility flag).
+        (Some(handle), HoldingList::Collection) => {
+            let hidden = || not_public(handle, &game, PublicSurface::Collection);
+            (
+                public_products_for(ctx.state, handle, &game, params)
+                    .await
+                    .map_err(hidden())?,
+                public_product_summary_for(ctx.state, handle, &game)
+                    .await
+                    .map_err(hidden())?,
+            )
+        }
+        (Some(handle), HoldingList::Wishlist) => {
+            let hidden = || not_public(handle, &game, PublicSurface::Wishlist);
+            (
+                public_wishlist_products_for(ctx.state, handle, &game, params)
+                    .await
+                    .map_err(hidden())?,
+                public_wishlist_product_summary_for(ctx.state, handle, &game)
+                    .await
+                    .map_err(hidden())?,
+            )
+        }
     };
 
     Ok(ListProductHoldingsOutput {
@@ -301,6 +339,7 @@ mod tests {
             set: set.map(str::to_string),
             limit,
             page,
+            handle: None,
             game: None,
         }
     }

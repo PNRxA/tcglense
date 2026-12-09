@@ -12,7 +12,7 @@ use sea_orm::{ColumnTrait, EntityTrait, Order, QueryFilter, QueryOrder, QuerySel
 use serde::{Deserialize, Serialize};
 
 use crate::entities::prelude::{ArtTag, CardArtTag};
-use crate::entities::{art_tag, card_art_tag};
+use crate::entities::{art_tag, card, card_art_tag};
 use crate::error::AppError;
 use crate::extract::{Path, Query};
 use crate::handlers::shared::{DataBody, load_card, require_game, trim_query};
@@ -178,19 +178,30 @@ pub async fn card_art_tags(
 ) -> Result<Json<DataBody<Vec<ArtTagEntry>>>, AppError> {
     require_game(&game)?;
     let card = load_card(&state, &game, &id).await?;
+    let data = card_art_tag_list(&state, &game, &card).await?;
+    Ok(Json(DataBody { data }))
+}
 
+/// The `/cards/{id}/art-tags` core: the Tagger tags on `card`'s artwork in `game`, rarest
+/// (most specific) first. Shared by [`card_art_tags`] and the MCP `get_card` tool; the
+/// caller has validated the game and loaded `card` ([`load_card`]).
+pub(crate) async fn card_art_tag_list(
+    state: &AppState,
+    game: &str,
+    card: &card::Model,
+) -> Result<Vec<ArtTagEntry>, AppError> {
     // Art tags key on the artwork, not the printing; a card with no stored illustration
     // identity (an unillustrated token, a layout whose faces the mapper couldn't flatten)
     // can't have any.
     let Some(illustration_id) = card.illustration_id.as_deref() else {
-        return Ok(Json(DataBody { data: Vec::new() }));
+        return Ok(Vec::new());
     };
 
     // Two narrow queries rather than a join: the mapping table carries no SeaORM relation
     // to `art_tags` (the slug is denormalized onto it precisely so the hot `art:` probe
     // needs no join), and an artwork carries tens of tags, not thousands.
     let slugs: Vec<String> = CardArtTag::find()
-        .filter(card_art_tag::Column::Game.eq(game.as_str()))
+        .filter(card_art_tag::Column::Game.eq(game))
         .filter(card_art_tag::Column::IllustrationId.eq(illustration_id))
         .select_only()
         .column(card_art_tag::Column::TagSlug)
@@ -198,7 +209,7 @@ pub async fn card_art_tags(
         .all(&state.db)
         .await?;
     if slugs.is_empty() {
-        return Ok(Json(DataBody { data: Vec::new() }));
+        return Ok(Vec::new());
     }
 
     // Rarest tag first: `count` is how many stored artworks carry the tag, so ascending
@@ -207,14 +218,12 @@ pub async fn card_art_tags(
     // page's "show the first few" cut keep the descriptive ones. A slug with no metadata
     // row can't happen (both tables are swapped in one transaction) and is dropped.
     let query = ArtTag::find()
-        .filter(art_tag::Column::Game.eq(game.as_str()))
+        .filter(art_tag::Column::Game.eq(game))
         .filter(art_tag::Column::Slug.is_in(slugs))
         .order_by_asc(art_tag::Column::TaggingsCount)
         .order_by_asc(art_tag::Column::Slug);
 
-    Ok(Json(DataBody {
-        data: collect_entries(&state, query).await?,
-    }))
+    collect_entries(state, query).await
 }
 
 /// Run an already-filtered/ordered `art_tags` select, selecting just the wire columns.

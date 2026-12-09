@@ -34,7 +34,7 @@ pub enum TrackedCounter {
 }
 
 impl TrackedCounter {
-    fn slug(self) -> &'static str {
+    pub(super) fn slug(self) -> &'static str {
         match self {
             Self::CommanderDamage => "commander_damage",
             Self::Poison => "poison",
@@ -110,6 +110,26 @@ pub struct StartPlayer {
     pub starting_life: Option<i32>,
 }
 
+impl StartPlayer {
+    /// Whether the seat names both a deck and a commander — refused before anything is read
+    /// (the core's `require_single_link` would answer the same, after the lookups).
+    pub(super) fn links_both(&self) -> bool {
+        self.deck_id.is_some() && self.commander_card_id.is_some()
+    }
+
+    /// The core's seat input. Rotation is never an argument: the core seats the player the
+    /// way the game's layout seats that position.
+    pub(super) fn into_seat(self) -> LifeSeatInput {
+        LifeSeatInput {
+            name: self.name,
+            deck_id: self.deck_id,
+            commander_card_id: self.commander_card_id,
+            starting_life: self.starting_life,
+            rotation: None,
+        }
+    }
+}
+
 pub fn tool() -> Tool {
     Tool::new(
         NAME,
@@ -139,7 +159,7 @@ fn check(input: &StartLifeGameInput) -> Result<(), ToolFailure> {
         ));
     }
     for (index, player) in input.players.iter().enumerate() {
-        if player.deck_id.is_some() && player.commander_card_id.is_some() {
+        if player.links_both() {
             return Err(ToolFailure::new(format!(
                 "player {}: a player has a deck or a commander, not both",
                 index + 1
@@ -172,13 +192,7 @@ pub async fn run(
     let players = input
         .players
         .into_iter()
-        .map(|player| LifeSeatInput {
-            name: player.name,
-            deck_id: player.deck_id,
-            commander_card_id: player.commander_card_id,
-            starting_life: player.starting_life,
-            rotation: None,
-        })
+        .map(StartPlayer::into_seat)
         .collect();
     let request = CreateLifeSessionRequest {
         name: input.name,

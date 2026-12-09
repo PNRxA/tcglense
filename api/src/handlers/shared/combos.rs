@@ -110,6 +110,25 @@ impl ComboSummary {
     }
 }
 
+/// Whether any combo data is stored for `game` at all — one indexed probe. `false` means the
+/// dataset hasn't been synced (or was switched off), so an empty combo list is then
+/// "unknown", never "none". Shared by the deck analysis (`available`) and the MCP
+/// `get_card` tool's combos section.
+pub(crate) async fn combo_data_available(
+    db: &DatabaseConnection,
+    game: &str,
+) -> Result<bool, DbErr> {
+    Ok(Combo::find()
+        .filter(combo::Column::Game.eq(game))
+        .select_only()
+        .column(combo::Column::Id)
+        .limit(1)
+        .into_tuple::<i32>()
+        .one(db)
+        .await?
+        .is_some())
+}
+
 /// Load combos by row id **in the order given**, each with its pieces in position order.
 /// An id that no longer resolves (a rebuild between two reads) is skipped.
 pub(crate) async fn load_combos(

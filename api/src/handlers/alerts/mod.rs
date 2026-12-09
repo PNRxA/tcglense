@@ -30,20 +30,22 @@ use crate::state::AppState;
 mod read;
 mod write;
 
+pub(crate) use read::{DeliveryStatus, alert_rows_for, delivery_status_for};
 pub use read::{get_alert_channels, list_alerts};
 pub use write::{
     create_alert, delete_alert, set_alert_channels, test_alert_channels, update_alert,
 };
+pub(crate) use write::{create_alert_for, delete_alert_for, update_alert_for};
 
 // ---------- Limits ----------
 
 /// Generous per-user alert cap — far above any real user, but bounded so a single account
 /// can't create unbounded rows the evaluator must scan each tick.
-const MAX_ALERTS_PER_USER: u64 = 500;
+pub(crate) const MAX_ALERTS_PER_USER: u64 = 500;
 
 /// Upper bound on a threshold: $1,000,000 in cents. Well past any real card/sealed price,
 /// but bounded so a wild value can't be stored.
-const MAX_THRESHOLD_CENTS: i128 = 100_000_000;
+pub(crate) const MAX_THRESHOLD_CENTS: i128 = 100_000_000;
 
 // ---------- Response DTOs ----------
 

@@ -10,7 +10,7 @@ use crate::handlers::tools::life::{
     list_sessions_for,
 };
 
-use super::super::{ToolContext, ToolFailure, input_schema, read_only, resolve_game};
+use super::super::{ToolContext, ToolFailure, check_range, input_schema, read_only, resolve_game};
 use super::view::{self, LifeGame, LifeGameDetail};
 
 pub const LIST_NAME: &str = "list_life_games";
@@ -138,12 +138,7 @@ pub fn records_tool() -> Tool {
 
 /// Validate `limit` (1–20, default 10).
 fn list_limit(limit: Option<u64>) -> Result<u64, ToolFailure> {
-    let limit = limit.unwrap_or(DEFAULT_LIST_LIMIT);
-    if !(1..=MAX_LIST_LIMIT).contains(&limit) {
-        return Err(ToolFailure::new(format!(
-            "limit must be between 1 and {MAX_LIST_LIMIT}"
-        )));
-    }
+    let limit = check_range("limit", limit.unwrap_or(DEFAULT_LIST_LIMIT), MAX_LIST_LIMIT)?;
     Ok(limit)
 }
 

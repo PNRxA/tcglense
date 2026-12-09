@@ -14,8 +14,8 @@ use crate::handlers::precons::{PreconDeckResponse, PreconListParams, precon_deta
 
 use super::super::dto::{CardLine, Links};
 use super::{
-    MAX_LIST_CARDS, ToolContext, ToolFailure, check_len, input_schema, read_only, resolve_game,
-    trimmed,
+    MAX_LIST_CARDS, ToolContext, ToolFailure, check_len, check_range, input_schema, read_only,
+    resolve_game, trimmed,
 };
 
 pub const SEARCH_NAME: &str = "search_precons";
@@ -243,12 +243,7 @@ fn search_params(input: &SearchPreconsInput) -> Result<PreconListParams, ToolFai
     if let Some(deck_type) = deck_type {
         check_len("type", deck_type, MAX_TYPE_CHARS)?;
     }
-    let limit = input.limit.unwrap_or(DEFAULT_LIMIT);
-    if !(1..=MAX_LIMIT).contains(&limit) {
-        return Err(ToolFailure::new(format!(
-            "limit must be between 1 and {MAX_LIMIT}"
-        )));
-    }
+    let limit = check_range("limit", input.limit.unwrap_or(DEFAULT_LIMIT), MAX_LIMIT)?;
     Ok(PreconListParams {
         page: Some(1),
         page_size: Some(u64::from(limit)),

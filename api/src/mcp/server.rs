@@ -23,9 +23,12 @@ use super::dto::Links;
 use super::tools::{
     ToolContext, ToolFailure,
     adjust::{self, Direction},
-    art_tags, deck_analysis, deck_cards, deck_folders, deck_move, deck_printings,
-    deck_section_write, deck_to_collection, deck_write, decks, holdings, keywords, life, precons,
-    printings, product_adjust, product_holdings, products, releases, search,
+    alerts, art_tags, buy_list, card_detail, deck_analysis, deck_cards, deck_compare,
+    deck_containing, deck_copy, deck_folders, deck_move, deck_needed, deck_printings,
+    deck_section_write, deck_to_collection, deck_write, decks, holdings, holdings_analysis,
+    holdings_list, keywords, life, precons, printings, product_adjust, product_analysis,
+    product_holdings, products, public_profile, releases, search, sets, sharing,
+    transfer::{collection_import, deck_export, deck_import, holdings_export},
 };
 
 /// Shown to the assistant at connect (`initialize` / `server/discover`). It orients and
@@ -36,50 +39,97 @@ call search_cards once with all the names the user gave and pick the best match 
 first result is the newest printing unless you named a set, so when the user wants a particular \
 printing put its set code (and collector number) in the query or use list_printings. When the \
 user describes a card by its artwork or other traits, call search_art_tags for the things \
-depicted, then search_cards with a filter such as art:<slug> set:<code> t:<type> (several \
-art: terms narrow). To explain a rules keyword (such as ward), call search_keywords with its \
-name; for cards that have one, filter search_cards with kw:<name>. For what is releasing soon or \
+depicted, then search_cards with a filter such as art:<slug> set:<code> t:<type> (several art: \
+terms narrow). To explain a rules keyword (such as ward), call search_keywords with its name; \
+for cards that have one, filter search_cards with kw:<name>. For what is releasing soon or \
 recently (sets, precon decks, Secret Lair drops), call list_releases with a date window: its \
-dates are the catalog's own, and a drop's sale time is only the usual one. Always show the \
-user the exact cards you intend to change — name, set, collector number, quantity, foil or \
-not, and the image link — and get their explicit confirmation before every add_cards or \
-remove_cards call. Quantities are deltas, never absolute counts; foil goes in `foil: true`; \
-after a change, report the resulting counts the tool returned; get_holdings reads the \
-counts held now. search_products and get_product read sealed products (only a product's \
-`contains` cards are guaranteed contents); get_product_holdings, list_product_holdings, \
-add_products and remove_products read and change the sealed copies the user holds, never \
-the cards inside: adding a product does not add its cards. search_precons and get_precon read published preconstructed \
-decklists. To work on decks use list_decks and get_deck: a deck is addressed by its deck_id, \
-its sections by name (the deck's commander sits in the section named Commander), and a \
-folder by its folder_id from list_deck_folders; a deck is filed in at most one folder, and \
-deleting a folder keeps its decks. create_deck with from_precon starts a deck from a precon. \
-The section tools create, rename, flag, move and delete a deck's sections by name; deleting \
-one re-files its cards into the deck's first remaining section. change_deck_card_printings \
-swaps cards for another printing of the same card. get_deck_analysis runs one `kind` per \
-call (stats, mana, roles, bracket, tokens, combos, pricing, suggestions, goldfish): the \
-bracket is a floor, not a verdict, and combos with `available: false` are unknown, not \
-none. add_deck_to_collection adds every card of a deck or precon to the collection: \
-additive, not idempotent. get_deck_analysis and add_deck_to_collection are rate limited \
-(a budget shared with the TCGLense app). TCGLense also tracks games with its life counter: \
-to find the game being played, call list_life_games with status \"active\" — player ids \
-come from that game (get_life_game reads one in full, get_deck_records a deck's results); \
-a player's deck is its deck_id from list_decks. Before every call that changes anything \
-(add_cards, remove_cards, add_products, remove_products, create_deck, update_deck, \
-delete_deck, add_deck_cards, remove_deck_cards, move_deck_cards, \
-change_deck_card_printings, create_deck_section, update_deck_section, delete_deck_section, \
-reorder_deck_sections, create_deck_folder, rename_deck_folder, delete_deck_folder, \
-move_deck_to_folder, add_deck_to_collection, start_life_game, finish_life_game) show the \
-user exactly what will change — for deck cards: name, set, collector number, quantity, \
-foil or not, section, and which deck; for sealed products: name, set, quantity, foil or \
-not, and which list; for a section or folder: which one, and its new name or place; for \
-add_deck_to_collection: which deck or precon, how many cards, and that calling it again \
-adds them again; before start_life_game the players, their decks or commanders, the \
-format and starting life; before finish_life_game the winner or draw (a finished game \
-cannot be edited) — and get their explicit confirmation; deleting a deck cannot be \
-undone. The only exception to confirming first is change_life and undo_life_change, which \
-need no second confirmation: call them only for a change the user has explicitly stated, \
-never one you inferred or guessed, ask when the player, counter or amount is ambiguous, \
-and report the resulting totals.";
+dates are the catalog's own, and a drop's sale time is only the usual one. Always show the user \
+the exact cards you intend to change — name, set, collector number, quantity, foil or not, and \
+the image link — and get their explicit confirmation before every add_cards or remove_cards \
+call. Quantities are deltas, never absolute counts; foil goes in `foil: true`; after a change, \
+report the resulting counts the tool returned; get_holdings reads the counts held now. \
+search_products and get_product read sealed products (only a product's `contains` cards are \
+guaranteed contents); get_product_holdings, list_product_holdings, add_products and \
+remove_products read and change the sealed copies the user holds, never the cards inside: adding \
+a product does not add its cards. search_precons and get_precon read published preconstructed \
+decklists. To work on decks use list_decks and get_deck: a deck is addressed by its deck_id, its \
+sections by name (the deck's commander sits in the section named Commander), and a folder by its \
+folder_id from list_deck_folders; a deck is filed in at most one folder, and deleting a folder \
+keeps its decks. create_deck with from_precon starts a deck from a precon. The section tools \
+create, rename, flag, move and delete a deck's sections by name; deleting one re-files its cards \
+into the deck's first remaining section. change_deck_card_printings swaps cards for another \
+printing of the same card. get_deck_analysis runs one `kind` per call (stats, legality, mana, \
+roles, bracket, tokens, combos, pricing, suggestions, goldfish) on one of the user's decks \
+(deck_id), a precon (precon, a slug from search_precons, with no copy needed) or someone's \
+public deck (deck_id and handle) — suggestions only for the user's own decks, pricing not for a \
+precon: the bracket is a floor, not a verdict, and combos with `available: false` are unknown, \
+not none. add_deck_to_collection adds every card of a deck or precon to the collection: \
+additive, not idempotent. get_deck_analysis and add_deck_to_collection are rate limited (a \
+budget shared with the TCGLense app). TCGLense also tracks games with its life counter: to find \
+the game being played, call list_life_games with status \"active\" — player ids come from that \
+game (get_life_game reads one in full, get_deck_records a deck's results); a player's deck is \
+its deck_id from list_decks. get_card reads one printing in full (rules text, legality, prices) \
+and, with `include`, its rulings, price history, combos, sealed products, precons and art tags. \
+list_sets and get_set browse sets; a set's cards come from search_cards with set:<code>. \
+get_product_analysis reads a sealed product's price history, its expected value (an average over \
+many openings, not what a copy holds), one simulated opening, or the products that contain it. \
+list_holdings pages through the cards on the collection or wish list (held-copy filters such as \
+finish are arguments, never query terms) and get_holdings_analysis reads one summary or \
+analytics `kind` per call (summary, sets, breakdown; value_history, value_change and movers for \
+the collection only — a mover's change is one copy's price); with a handle both read another \
+user's public list. import_collection imports a pasted card list or CSV export, or an Archidekt \
+collection link, into the collection: mode merge (default) adds on top, overwrite sets the \
+imported cards' counts, replace deletes every owned card the import does not hold; a link import \
+runs in the background, so poll get_import_job with its job_id. import_deck creates a new deck \
+from a deck link or pasted list. export_holdings (the collection or wish list) and export_deck \
+return importable text a page at a time — keep asking for next_page while truncated. \
+import_collection, import_deck and export_holdings are rate limited too. copy_deck duplicates \
+one of the user's decks, or with a handle another user's public deck, into a new private deck of \
+theirs; add_deck_to_collection takes a handle the same way. compare_decks says what differs \
+between two of the user's decks (folded by card name: a printing swap is no difference). \
+get_needed_cards lists the cards the user's decks need beyond their collection, and get_buy_list \
+turns that or the wish list into a buy list with a TCGplayer Mass Entry link to give the user \
+(it shares the app's analytics rate limit). find_decks_with_card says which of the user's decks \
+hold a card (any printing). get_sharing reads what the user shares publicly (their collection, \
+wish list and decks; sharing needs a username) and set_sharing makes one of them public or \
+private. get_public_profile reads another player's public profile by their handle (e.g. \
+alice-0001), and list_decks, get_deck and list_product_holdings take that `handle` to read their \
+public decks and sealed products — only what they made public. update_life_game edits a game's \
+name, format or tracked counters and delete_life_game deletes it; add_life_player, \
+update_life_player, remove_life_player and reorder_life_players change an active game's players, \
+never their life. list_price_alerts reads the user's price alerts (a card or sealed product, a \
+USD threshold below or above which it notifies) and whether any notification channel is set up; \
+create_price_alert, update_price_alert and delete_price_alert change the alerts. Notification \
+channels (Discord, Telegram, email) cannot be read or changed here: when none is set up, tell \
+the user to set one up in the TCGLense app, or no alert reaches them. Before every call that \
+changes anything (add_cards, remove_cards, add_products, remove_products, import_collection, \
+import_deck, create_deck, update_deck, delete_deck, copy_deck, add_deck_cards, \
+remove_deck_cards, move_deck_cards, change_deck_card_printings, create_deck_section, \
+update_deck_section, delete_deck_section, reorder_deck_sections, create_deck_folder, \
+rename_deck_folder, delete_deck_folder, move_deck_to_folder, add_deck_to_collection, \
+set_sharing, start_life_game, finish_life_game, update_life_game, delete_life_game, \
+add_life_player, update_life_player, remove_life_player, reorder_life_players, \
+create_price_alert, update_price_alert, delete_price_alert) show the user exactly what will \
+change — for deck cards: name, set, collector number, quantity, foil or not, section, and which \
+deck; for sealed products: name, set, quantity, foil or not, and which list; for \
+import_collection: the source, the mode, and for replace that every card not in the import is \
+removed from the collection; for import_deck: the source and the new deck's name; for a section \
+or folder: which one, and its new name or place; for add_deck_to_collection: which deck or \
+precon, how many cards, and that calling it again adds them again; for copy_deck: which deck is \
+copied (and whose, for another user's public deck) and what the copy will be called; for \
+set_sharing: which list or deck becomes visible to anyone on the internet (or stops being \
+visible), and at which public URL; before start_life_game the players, their decks or \
+commanders, the format and starting life; before finish_life_game the winner or draw (a finished \
+game's result, life totals, players and history can no longer be changed); before \
+update_life_game which game and its new settings; before the \
+player tools which game, which player and what changes; before delete_life_game or \
+remove_life_player that it cannot be undone; for a price alert: the card or sealed product \
+(name, set), the finish, the direction and the threshold in USD, and for a change or deletion \
+which existing alert — and get their explicit confirmation; deleting a deck cannot be undone. \
+The only exception to confirming first is change_life and undo_life_change, which need no second \
+confirmation: call them only for a change the user has explicitly stated, never one you inferred \
+or guessed, ask when the player, counter or amount is ambiguous, and report the resulting \
+totals.";
 
 /// The message a read-only credential gets from a write tool (nothing is written).
 fn read_only_message(via: CredentialKind) -> &'static str {
@@ -115,10 +165,12 @@ impl TcgLenseMcp {
 }
 
 /// Every tool, in a fixed order (the spec asks for a deterministic list), grouped by what it
-/// works on: the card catalog, the user's cards, the user's sealed products, the precon and
-/// product catalog, then decks — read and analyse, the deck itself, its cards and printings,
-/// its sections, folders, and into the collection — and last the life counter. `is_write_tool`, the dispatch `match` and
-/// the tests' lists keep this order.
+/// works on: the card catalog (cards, sets), the user's cards (on the collection or wish
+/// list, and their analytics), the user's sealed products, importing and exporting, the
+/// precon and product catalog, then decks — read and analyse, the deck itself, its cards and
+/// printings, its sections, folders, and into the collection — then sharing and public
+/// profiles, the life counter (read, play a game, manage games and their players), and last
+/// price alerts. `is_write_tool`, the dispatch `match` and the tests' lists keep this order.
 pub fn tool_list() -> Vec<Tool> {
     vec![
         // The card catalog.
@@ -127,28 +179,45 @@ pub fn tool_list() -> Vec<Tool> {
         art_tags::tool(),
         keywords::tool(),
         releases::tool(),
+        card_detail::tool(),
+        sets::list_tool(),
+        sets::get_tool(),
         // The user's cards.
         holdings::tool(),
         adjust::add_tool(),
         adjust::remove_tool(),
+        holdings_list::tool(),
+        holdings_analysis::tool(),
         // The user's sealed products.
         product_holdings::get_tool(),
         product_holdings::list_tool(),
         product_adjust::add_tool(),
         product_adjust::remove_tool(),
+        // Importing and exporting.
+        collection_import::import_tool(),
+        collection_import::job_tool(),
+        holdings_export::tool(),
+        deck_import::tool(),
+        deck_export::tool(),
         // Precons and sealed products in the catalog.
         precons::search_tool(),
         precons::get_tool(),
         products::search_tool(),
         products::get_tool(),
+        product_analysis::tool(),
         // Decks: read and analyse.
         decks::list_tool(),
         decks::get_tool(),
         deck_analysis::tool(),
+        deck_compare::tool(),
+        deck_needed::tool(),
+        buy_list::tool(),
+        deck_containing::tool(),
         // A deck itself.
         deck_write::create_tool(),
         deck_write::update_tool(),
         deck_write::delete_tool(),
+        deck_copy::tool(),
         // A deck's cards and printings.
         deck_cards::add_tool(),
         deck_cards::remove_tool(),
@@ -167,7 +236,11 @@ pub fn tool_list() -> Vec<Tool> {
         deck_folders::move_tool(),
         // A deck or precon into the collection.
         deck_to_collection::tool(),
-        // The life counter: read, then play a game.
+        // Sharing and public profiles.
+        sharing::get_tool(),
+        sharing::set_tool(),
+        public_profile::tool(),
+        // The life counter: read, play a game, then manage games and their players.
         life::read::list_tool(),
         life::read::get_tool(),
         life::read::records_tool(),
@@ -175,6 +248,17 @@ pub fn tool_list() -> Vec<Tool> {
         life::change::change_tool(),
         life::change::undo_tool(),
         life::finish::tool(),
+        life::manage::update_tool(),
+        life::manage::delete_tool(),
+        life::players::add_tool(),
+        life::players::update_tool(),
+        life::players::remove_tool(),
+        life::players::reorder_tool(),
+        // Price alerts.
+        alerts::read::list_tool(),
+        alerts::write::create_tool(),
+        alerts::write::update_tool(),
+        alerts::write::delete_tool(),
     ]
 }
 
@@ -186,9 +270,12 @@ fn is_write_tool(name: &str) -> bool {
             | adjust::REMOVE_NAME
             | product_adjust::ADD_NAME
             | product_adjust::REMOVE_NAME
+            | collection_import::IMPORT_NAME
+            | deck_import::NAME
             | deck_write::CREATE_NAME
             | deck_write::UPDATE_NAME
             | deck_write::DELETE_NAME
+            | deck_copy::NAME
             | deck_cards::ADD_NAME
             | deck_cards::REMOVE_NAME
             | deck_move::NAME
@@ -202,10 +289,20 @@ fn is_write_tool(name: &str) -> bool {
             | deck_folders::DELETE_NAME
             | deck_folders::MOVE_NAME
             | deck_to_collection::NAME
+            | sharing::SET_NAME
             | life::start::NAME
             | life::change::CHANGE_NAME
             | life::change::UNDO_NAME
             | life::finish::NAME
+            | life::manage::UPDATE_NAME
+            | life::manage::DELETE_NAME
+            | life::players::ADD_NAME
+            | life::players::UPDATE_NAME
+            | life::players::REMOVE_NAME
+            | life::players::REORDER_NAME
+            | alerts::write::CREATE_NAME
+            | alerts::write::UPDATE_NAME
+            | alerts::write::DELETE_NAME
     )
 }
 
@@ -268,11 +365,18 @@ impl TcgLenseMcp {
             art_tags::NAME => finish(art_tags::run(&ctx, parse(arguments)?).await),
             keywords::NAME => finish(keywords::run(&ctx, parse(arguments)?).await),
             releases::NAME => finish(releases::run(&ctx, parse(arguments)?).await),
+            card_detail::NAME => finish(card_detail::run(&ctx, parse(arguments)?).await),
+            sets::LIST_NAME => finish(sets::list(&ctx, parse(arguments)?).await),
+            sets::GET_NAME => finish(sets::get(&ctx, parse(arguments)?).await),
             // The user's cards.
             holdings::NAME => finish(holdings::run(&ctx, parse(arguments)?).await),
             adjust::ADD_NAME => finish(adjust::run(&ctx, parse(arguments)?, Direction::Add).await),
             adjust::REMOVE_NAME => {
                 finish(adjust::run(&ctx, parse(arguments)?, Direction::Remove).await)
+            }
+            holdings_list::NAME => finish(holdings_list::run(&ctx, parse(arguments)?).await),
+            holdings_analysis::NAME => {
+                finish(holdings_analysis::run(&ctx, parse(arguments)?).await)
             }
             // The user's sealed products.
             product_holdings::GET_NAME => {
@@ -287,19 +391,35 @@ impl TcgLenseMcp {
             product_adjust::REMOVE_NAME => {
                 finish(product_adjust::run(&ctx, parse(arguments)?, Direction::Remove).await)
             }
+            // Importing and exporting.
+            collection_import::IMPORT_NAME => {
+                finish(collection_import::import(&ctx, parse(arguments)?).await)
+            }
+            collection_import::JOB_NAME => {
+                finish(collection_import::job(&ctx, parse(arguments)?).await)
+            }
+            holdings_export::NAME => finish(holdings_export::run(&ctx, parse(arguments)?).await),
+            deck_import::NAME => finish(deck_import::run(&ctx, parse(arguments)?).await),
+            deck_export::NAME => finish(deck_export::run(&ctx, parse(arguments)?).await),
             // Precons and sealed products in the catalog.
             precons::SEARCH_NAME => finish(precons::search(&ctx, parse(arguments)?).await),
             precons::GET_NAME => finish(precons::get(&ctx, parse(arguments)?).await),
             products::SEARCH_NAME => finish(products::search(&ctx, parse(arguments)?).await),
             products::GET_NAME => finish(products::get(&ctx, parse(arguments)?).await),
+            product_analysis::NAME => finish(product_analysis::run(&ctx, parse(arguments)?).await),
             // Decks: read and analyse.
             decks::LIST_NAME => finish(decks::list(&ctx, parse(arguments)?).await),
             decks::GET_NAME => finish(decks::get(&ctx, parse(arguments)?).await),
             deck_analysis::NAME => finish(deck_analysis::run(&ctx, parse(arguments)?).await),
+            deck_compare::NAME => finish(deck_compare::run(&ctx, parse(arguments)?).await),
+            deck_needed::NAME => finish(deck_needed::run(&ctx, parse(arguments)?).await),
+            buy_list::NAME => finish(buy_list::run(&ctx, parse(arguments)?).await),
+            deck_containing::NAME => finish(deck_containing::run(&ctx, parse(arguments)?).await),
             // A deck itself.
             deck_write::CREATE_NAME => finish(deck_write::create(&ctx, parse(arguments)?).await),
             deck_write::UPDATE_NAME => finish(deck_write::update(&ctx, parse(arguments)?).await),
             deck_write::DELETE_NAME => finish(deck_write::delete(&ctx, parse(arguments)?).await),
+            deck_copy::NAME => finish(deck_copy::run(&ctx, parse(arguments)?).await),
             // A deck's cards and printings.
             deck_cards::ADD_NAME => {
                 finish(deck_cards::run(&ctx, parse(arguments)?, deck_cards::Direction::Add).await)
@@ -340,6 +460,10 @@ impl TcgLenseMcp {
             deck_to_collection::NAME => {
                 finish(deck_to_collection::run(&ctx, parse(arguments)?).await)
             }
+            // Sharing and public profiles.
+            sharing::GET_NAME => finish(sharing::get(&ctx, parse(arguments)?).await),
+            sharing::SET_NAME => finish(sharing::set(&ctx, parse(arguments)?).await),
+            public_profile::NAME => finish(public_profile::run(&ctx, parse(arguments)?).await),
             // The life counter.
             life::read::LIST_NAME => finish(life::read::list(&ctx, parse(arguments)?).await),
             life::read::GET_NAME => finish(life::read::get(&ctx, parse(arguments)?).await),
@@ -350,6 +474,33 @@ impl TcgLenseMcp {
             }
             life::change::UNDO_NAME => finish(life::change::undo(&ctx, parse(arguments)?).await),
             life::finish::NAME => finish(life::finish::run(&ctx, parse(arguments)?).await),
+            life::manage::UPDATE_NAME => {
+                finish(life::manage::update(&ctx, parse(arguments)?).await)
+            }
+            life::manage::DELETE_NAME => {
+                finish(life::manage::delete(&ctx, parse(arguments)?).await)
+            }
+            life::players::ADD_NAME => finish(life::players::add(&ctx, parse(arguments)?).await),
+            life::players::UPDATE_NAME => {
+                finish(life::players::update(&ctx, parse(arguments)?).await)
+            }
+            life::players::REMOVE_NAME => {
+                finish(life::players::remove(&ctx, parse(arguments)?).await)
+            }
+            life::players::REORDER_NAME => {
+                finish(life::players::reorder(&ctx, parse(arguments)?).await)
+            }
+            // Price alerts.
+            alerts::read::LIST_NAME => finish(alerts::read::list(&ctx, parse(arguments)?).await),
+            alerts::write::CREATE_NAME => {
+                finish(alerts::write::create(&ctx, parse(arguments)?).await)
+            }
+            alerts::write::UPDATE_NAME => {
+                finish(alerts::write::update(&ctx, parse(arguments)?).await)
+            }
+            alerts::write::DELETE_NAME => {
+                finish(alerts::write::delete(&ctx, parse(arguments)?).await)
+            }
             _ => Err(ErrorData::invalid_params(
                 format!("unknown tool: {name}"),
                 None,
@@ -401,7 +552,14 @@ impl ServerHandler for TcgLenseMcp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mcp::tools::life::{FINISH_CONFIRMATION, START_CONFIRMATION, STATED_CHANGE};
+    use crate::mcp::tools::alerts::ALERT_CONFIRMATION;
+    use crate::mcp::tools::deck_copy::COPY_CONFIRMATION;
+    use crate::mcp::tools::life::{
+        FINISH_CONFIRMATION, GAME_DELETE_CONFIRMATION, GAME_EDIT_CONFIRMATION, PLAYER_CONFIRMATION,
+        PLAYER_REMOVE_CONFIRMATION, START_CONFIRMATION, STATED_CHANGE,
+    };
+    use crate::mcp::tools::sharing::SHARING_CONFIRMATION;
+    use crate::mcp::tools::transfer::{COLLECTION_IMPORT_CONFIRMATION, DECK_IMPORT_CONFIRMATION};
     use crate::mcp::tools::{
         CARD_CONFIRMATION, COLLECTION_ADD_CONFIRMATION, DECK_CONFIRMATION, FOLDER_CONFIRMATION,
         PRODUCT_CONFIRMATION, SECTION_CONFIRMATION,
@@ -430,23 +588,39 @@ mod tests {
                 "search_art_tags",
                 "search_keywords",
                 "list_releases",
+                "get_card",
+                "list_sets",
+                "get_set",
                 "get_holdings",
                 "add_cards",
                 "remove_cards",
+                "list_holdings",
+                "get_holdings_analysis",
                 "get_product_holdings",
                 "list_product_holdings",
                 "add_products",
                 "remove_products",
+                "import_collection",
+                "get_import_job",
+                "export_holdings",
+                "import_deck",
+                "export_deck",
                 "search_precons",
                 "get_precon",
                 "search_products",
                 "get_product",
+                "get_product_analysis",
                 "list_decks",
                 "get_deck",
                 "get_deck_analysis",
+                "compare_decks",
+                "get_needed_cards",
+                "get_buy_list",
+                "find_decks_with_card",
                 "create_deck",
                 "update_deck",
                 "delete_deck",
+                "copy_deck",
                 "add_deck_cards",
                 "remove_deck_cards",
                 "move_deck_cards",
@@ -461,6 +635,9 @@ mod tests {
                 "delete_deck_folder",
                 "move_deck_to_folder",
                 "add_deck_to_collection",
+                "get_sharing",
+                "set_sharing",
+                "get_public_profile",
                 "list_life_games",
                 "get_life_game",
                 "get_deck_records",
@@ -468,6 +645,16 @@ mod tests {
                 "change_life",
                 "undo_life_change",
                 "finish_life_game",
+                "update_life_game",
+                "delete_life_game",
+                "add_life_player",
+                "update_life_player",
+                "remove_life_player",
+                "reorder_life_players",
+                "list_price_alerts",
+                "create_price_alert",
+                "update_price_alert",
+                "delete_price_alert",
             ]
         );
         let writes: Vec<String> = tool_list()
@@ -482,9 +669,12 @@ mod tests {
                 "remove_cards",
                 "add_products",
                 "remove_products",
+                "import_collection",
+                "import_deck",
                 "create_deck",
                 "update_deck",
                 "delete_deck",
+                "copy_deck",
                 "add_deck_cards",
                 "remove_deck_cards",
                 "move_deck_cards",
@@ -498,10 +688,20 @@ mod tests {
                 "delete_deck_folder",
                 "move_deck_to_folder",
                 "add_deck_to_collection",
+                "set_sharing",
                 "start_life_game",
                 "change_life",
                 "undo_life_change",
                 "finish_life_game",
+                "update_life_game",
+                "delete_life_game",
+                "add_life_player",
+                "update_life_player",
+                "remove_life_player",
+                "reorder_life_players",
+                "create_price_alert",
+                "update_price_alert",
+                "delete_price_alert",
             ]
         );
         for tool in tool_list() {
@@ -512,7 +712,17 @@ mod tests {
                 "{}",
                 tool.name
             );
-            assert_eq!(annotations.open_world_hint, Some(false));
+            // Open world exactly where the server fetches from a host the user names (a
+            // deck or collection link); every other tool touches this server's data only.
+            assert_eq!(
+                annotations.open_world_hint,
+                Some(matches!(
+                    tool.name.as_ref(),
+                    "import_collection" | "import_deck"
+                )),
+                "{}",
+                tool.name
+            );
             if is_write_tool(&tool.name) {
                 assert_eq!(annotations.idempotent_hint, Some(false), "{}", tool.name);
                 assert_eq!(
@@ -521,6 +731,7 @@ mod tests {
                         tool.name.as_ref(),
                         "remove_cards"
                             | "remove_products"
+                            | "import_collection"
                             | "update_deck"
                             | "delete_deck"
                             | "remove_deck_cards"
@@ -529,7 +740,14 @@ mod tests {
                             | "delete_deck_section"
                             | "rename_deck_folder"
                             | "delete_deck_folder"
+                            | "set_sharing"
                             | "undo_life_change"
+                            | "update_life_game"
+                            | "delete_life_game"
+                            | "update_life_player"
+                            | "remove_life_player"
+                            | "update_price_alert"
+                            | "delete_price_alert"
                     )),
                     "{}",
                     tool.name
@@ -542,7 +760,7 @@ mod tests {
                 .iter()
                 .filter(|t| is_write_tool(&t.name))
                 .count(),
-            24
+            37
         );
     }
 
@@ -551,12 +769,16 @@ mod tests {
     const STATED_CHANGE_TOOLS: [&str; 2] = ["change_life", "undo_life_change"];
 
     /// The sentence a write tool's description ends with — one per kind of change (cards,
-    /// sealed products, a deck or its cards, a section, a folder, a deck into the collection,
-    /// starting or finishing a life-counter game), or the stated-change carve-out.
+    /// sealed products, a collection or deck import, a deck or its cards, a section, a folder,
+    /// a deck into the collection, a deck copy, sharing, starting, finishing, editing or
+    /// deleting a life-counter game, its players, a price alert), or the stated-change
+    /// carve-out.
     fn closing_sentence_of(name: &str) -> &'static str {
         match name {
             "add_cards" | "remove_cards" => CARD_CONFIRMATION,
             "add_products" | "remove_products" => PRODUCT_CONFIRMATION,
+            "import_collection" => COLLECTION_IMPORT_CONFIRMATION,
+            "import_deck" => DECK_IMPORT_CONFIRMATION,
             "create_deck"
             | "update_deck"
             | "delete_deck"
@@ -573,8 +795,19 @@ mod tests {
             | "delete_deck_folder"
             | "move_deck_to_folder" => FOLDER_CONFIRMATION,
             "add_deck_to_collection" => COLLECTION_ADD_CONFIRMATION,
+            "copy_deck" => COPY_CONFIRMATION,
+            "set_sharing" => SHARING_CONFIRMATION,
             "start_life_game" => START_CONFIRMATION,
             "finish_life_game" => FINISH_CONFIRMATION,
+            "update_life_game" => GAME_EDIT_CONFIRMATION,
+            "delete_life_game" => GAME_DELETE_CONFIRMATION,
+            "add_life_player" | "update_life_player" | "reorder_life_players" => {
+                PLAYER_CONFIRMATION
+            }
+            "remove_life_player" => PLAYER_REMOVE_CONFIRMATION,
+            "create_price_alert" | "update_price_alert" | "delete_price_alert" => {
+                ALERT_CONFIRMATION
+            }
             "change_life" | "undo_life_change" => STATED_CHANGE,
             other => panic!("{other} has no closing sentence: add it to this table"),
         }
@@ -592,11 +825,19 @@ mod tests {
         // What the user is shown for the other kinds of change.
         for phrase in [
             "name, set, quantity, foil or not, and which list",
+            "for import_collection: the source, the mode, and for replace that every card not \
+             in the import is removed from the collection",
+            "for import_deck: the source and the new deck's name",
             "which one, and its new name or place",
             "which deck or precon, how many cards, and that calling it again adds them again",
+            "for copy_deck: which deck is copied (and whose, for another user's public deck) \
+             and what the copy will be called",
+            "for set_sharing: which list or deck becomes visible to anyone on the internet (or \
+             stops being visible), and at which public URL",
             "before start_life_game the players, their decks or commanders, the format and \
              starting life",
-            "before finish_life_game the winner or draw (a finished game cannot be edited)",
+            "before finish_life_game the winner or draw (a finished game's result, life totals, \
+             players and history can no longer be changed)",
         ] {
             assert!(INSTRUCTIONS.contains(phrase), "{phrase}");
         }
@@ -616,7 +857,7 @@ mod tests {
             let confirms_first = is_write_tool(name) && !STATED_CHANGE_TOOLS.contains(&name);
             assert_eq!(listed.contains(&name), confirms_first, "{name}");
         }
-        assert_eq!(listed.len(), 22, "{listed:?}");
+        assert_eq!(listed.len(), 35, "{listed:?}");
 
         // Every confirmation sentence asks for explicit confirmation; every write tool's
         // description ends with its kind's sentence — and only the carve-out lacks one.
@@ -626,9 +867,18 @@ mod tests {
             DECK_CONFIRMATION,
             SECTION_CONFIRMATION,
             FOLDER_CONFIRMATION,
+            COLLECTION_IMPORT_CONFIRMATION,
+            DECK_IMPORT_CONFIRMATION,
             COLLECTION_ADD_CONFIRMATION,
+            COPY_CONFIRMATION,
+            SHARING_CONFIRMATION,
             START_CONFIRMATION,
             FINISH_CONFIRMATION,
+            GAME_EDIT_CONFIRMATION,
+            GAME_DELETE_CONFIRMATION,
+            PLAYER_CONFIRMATION,
+            PLAYER_REMOVE_CONFIRMATION,
+            ALERT_CONFIRMATION,
         ] {
             assert!(sentence.contains("explicit confirmation"), "{sentence}");
         }
@@ -651,11 +901,25 @@ mod tests {
         assert!(SECTION_CONFIRMATION.contains("which deck and section"));
         assert!(FOLDER_CONFIRMATION.contains("its new name or place"));
         assert!(COLLECTION_ADD_CONFIRMATION.contains("calling it again adds them again"));
+        assert!(SHARING_CONFIRMATION.contains("visible to anyone on the internet"));
+        assert!(SHARING_CONFIRMATION.contains("at which public URL"));
+        assert!(COLLECTION_IMPORT_CONFIRMATION.contains("will be removed from the collection"));
+        assert!(DECK_IMPORT_CONFIRMATION.contains("creates a second deck"));
         let start = description("start_life_game");
         for phrase in ["seat", "deck or commander", "format", "starting life"] {
             assert!(start.contains(phrase), "start_life_game must show {phrase}");
         }
-        assert!(description("finish_life_game").contains("cannot be edited afterwards"));
+        let finish = description("finish_life_game");
+        for phrase in [
+            "the winner, or a draw",
+            "result, life totals, players and history can no longer be changed",
+            "explicit confirmation",
+        ] {
+            assert!(
+                finish.contains(phrase),
+                "finish_life_game must say {phrase}"
+            );
+        }
     }
 
     #[test]
