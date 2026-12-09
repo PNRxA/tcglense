@@ -1482,6 +1482,8 @@ async fn read_only_credentials_can_read_but_never_write() {
             ("get_card", json!({ "card_id": WHITE_SENTINEL })),
             ("list_sets", json!({})),
             ("get_set", json!({ "code": "dmb" })),
+            ("get_catalog_info", json!({})),
+            ("get_account", json!({})),
             (
                 "get_product_analysis",
                 json!({ "product_id": "900002", "kind": "containers" }),
