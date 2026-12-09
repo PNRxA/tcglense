@@ -17,6 +17,13 @@
 //! one that may not match. An empty result carries a short `note`, since an unknown art tag
 //! or set code matches nothing.
 //!
+//! **Paging** is a filter-mode feature: with a filter and at most one query, `page` walks
+//! the listing's own order (`offset = (page - 1) × limit`, every order ending on the row
+//! id), and `limit` goes up to [`MAX_PAGE_LIMIT`], so "every card in set BLB" is a loop
+//! over pages until `has_more` is false. A batch of several queries is a lookup, not a
+//! listing: its `limit` stays at [`MAX_LIMIT`] per query and `page > 1` is refused, as it is
+//! without a filter (the by-name mode is a resolver, whose order is a relevance rank).
+//!
 //! **Which printing represents a name** follows the importers, not the search box: the card
 //! leg's own representative is the fold's pick (lowest id — usually the oldest printing),
 //! which is right for a suggestion list but wrong for "add a Sol Ring". So a hit the query
@@ -69,8 +76,12 @@ pub const NO_MATCH_NOTE: &str = "No cards matched. An unknown art tag or set cod
      nothing — check art tags with search_art_tags.";
 /// Matches per query when the call names no `limit`.
 pub const DEFAULT_LIMIT: u8 = 5;
-/// Most matches per query.
+/// Most matches per query in a batch of several queries.
 pub const MAX_LIMIT: u8 = 10;
+/// Most matches one page returns for a single query or a filter alone (a listing).
+pub const MAX_PAGE_LIMIT: u8 = 50;
+/// Highest `page` accepted (50 000 cards at the largest `limit`).
+pub const MAX_PAGE: u32 = 1_000;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
@@ -90,11 +101,18 @@ pub struct SearchCardsInput {
     #[serde(default)]
     #[schemars(with = "String")]
     pub filter: Option<String>,
-    /// Most matches to return per query (1–10, default 5).
-    #[schemars(range(min = 1, max = 10))]
+    /// Most matches to return per query (default 5): up to 50 for one query or a filter
+    /// alone, up to 10 each when several queries are given.
+    #[schemars(range(min = 1, max = MAX_PAGE_LIMIT))]
     #[serde(default)]
     #[schemars(with = "u8")]
     pub limit: Option<u8>,
+    /// Which page of `limit` matches (1-based, default 1). Needs a `filter` and at most one
+    /// query; keep asking for the next page while `has_more` is true.
+    #[schemars(range(min = 1, max = MAX_PAGE))]
+    #[serde(default)]
+    #[schemars(with = "u32")]
+    pub page: Option<u32>,
     /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
     #[serde(default)]
     #[schemars(with = "String")]
@@ -104,6 +122,8 @@ pub struct SearchCardsInput {
 #[derive(Debug, Serialize)]
 pub struct SearchCardsOutput {
     pub results: Vec<QueryResult>,
+    /// The page answered (always 1 without a filter).
+    pub page: u32,
 }
 
 #[derive(Debug, Serialize)]
@@ -111,7 +131,8 @@ pub struct QueryResult {
     /// The query as given (trimmed); `""` for a filter-only search.
     pub query: String,
     pub cards: Vec<CardSummary>,
-    /// Whether more matched than were returned.
+    /// Whether more matched than this page returned (with a filter: ask for the next
+    /// `page`).
     pub has_more: bool,
     /// A hint when a filter search matched nothing.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -134,9 +155,13 @@ pub fn tool() -> Tool {
          in the filter as `set:`/`cn:`), `queries` may be omitted, and each card appears \
          once, as a printing that matches the filter, most popular first; add `unique:prints` \
          to list every matching printing (e.g. every Sol Ring printing with that art) or \
-         `unique:art` for one per artwork; `order:`/`direction:` work too. An unknown art tag \
-         or set code matches nothing. Use the returned `id` as `card_id` in the other tools. \
-         To see every printing of a card, call list_printings.",
+         `unique:art` for one per artwork; `order:`/`direction:` work too (e.g. `order:usd` \
+         for the priciest first). To list a whole result set (\"every card in set:blb\", \
+         \"all r:mythic in set:dsk\"), give the filter with at most one query, `limit` up \
+         to 50, and page with `page` until `has_more` is false; several queries return at \
+         most 10 each and cannot page. An unknown art tag or set code matches nothing. Use \
+         the returned `id` as `card_id` in the other tools. To see every printing of a card, \
+         call list_printings.",
         input_schema::<SearchCardsInput>(),
     )
     .with_title("Search cards")
@@ -151,6 +176,7 @@ struct SearchRequest {
     /// The trimmed filter text; `None` when absent or blank.
     filter: Option<String>,
     limit: usize,
+    page: u32,
 }
 
 /// Validate the input before any query runs: an out-of-range call is rejected whole.
@@ -176,11 +202,35 @@ fn validate(input: &SearchCardsInput) -> Result<SearchRequest, ToolFailure> {
         )));
     }
     let queries = trimmed_queries(&input.queries, MAX_QUERY_CHARS)?;
-    let limit = check_range("limit", input.limit.unwrap_or(DEFAULT_LIMIT), MAX_LIMIT)?;
+    let limit = input.limit.unwrap_or(DEFAULT_LIMIT);
+    let limit = if queries.len() > 1 {
+        check_range("limit", limit, MAX_LIMIT).map_err(|_| {
+            ToolFailure::new(format!(
+                "limit must be between 1 and {MAX_LIMIT} with several queries (up to \
+                 {MAX_PAGE_LIMIT} with one query or a filter alone)"
+            ))
+        })?
+    } else {
+        check_range("limit", limit, MAX_PAGE_LIMIT)?
+    };
+    let page = check_range("page", input.page.unwrap_or(1), MAX_PAGE)?;
+    if page > 1 && filter.is_none() {
+        return Err(ToolFailure::new(
+            "page needs a filter: paging walks a filtered listing (e.g. filter \"set:blb\"); \
+             a name lookup returns its best matches on page 1",
+        ));
+    }
+    if page > 1 && queries.len() > 1 {
+        return Err(ToolFailure::new(
+            "page needs at most one query: page through one query (or the filter alone) at \
+             a time",
+        ));
+    }
     Ok(SearchRequest {
         queries,
         filter: filter.map(str::to_string),
-        limit: limit as usize,
+        limit: usize::from(limit),
+        page,
     })
 }
 
@@ -190,21 +240,28 @@ pub async fn run(
 ) -> Result<SearchCardsOutput, ToolFailure> {
     let game = resolve_game(input.game.as_deref())?;
     let request = validate(&input)?;
-    match request.filter.as_deref() {
-        Some(filter) => run_filtered(ctx, &game, filter, request.queries, request.limit).await,
-        None => run_by_name(ctx, &game, request.queries, request.limit).await,
-    }
+    let page = request.page;
+    let results = match request.filter.as_deref() {
+        Some(filter) => {
+            let offset = u64::from(page - 1) * request.limit as u64;
+            run_filtered(ctx, &game, filter, request.queries, offset, request.limit).await?
+        }
+        None => run_by_name(ctx, &game, request.queries, request.limit).await?,
+    };
+    Ok(SearchCardsOutput { results, page })
 }
 
 /// Filter mode (see the module docs): the filter compiled once, before any query, then one
-/// [`filter_cards`] read per query — or one for the filter alone, reported as `query: ""`.
+/// [`filter_cards`] read per query — or one for the filter alone, reported as
+/// `query: ""` — from row `offset` (non-zero only for a single query's later page).
 async fn run_filtered(
     ctx: &ToolContext<'_>,
     game: &str,
     filter: &str,
     queries: Vec<String>,
+    offset: u64,
     limit: usize,
-) -> Result<SearchCardsOutput, ToolFailure> {
+) -> Result<Vec<QueryResult>, ToolFailure> {
     let filter = CardFilter::parse(game, filter, ctx.state.dialect())?;
     let queries = if queries.is_empty() {
         vec![String::new()]
@@ -215,9 +272,10 @@ async fn run_filtered(
     let mut results = Vec::with_capacity(queries.len());
     for query in queries {
         let name = (!query.is_empty()).then_some(query.as_str());
-        let result = match filter_cards(ctx.state, game, &filter, name, limit).await {
+        let result = match filter_cards(ctx.state, game, &filter, name, offset, limit).await {
             Ok(group) => QueryResult {
-                note: group.data.is_empty().then_some(NO_MATCH_NOTE),
+                // Past the last page is an empty page, not "no cards matched".
+                note: (group.data.is_empty() && offset == 0).then_some(NO_MATCH_NOTE),
                 has_more: group.has_more,
                 cards: group
                     .data
@@ -237,7 +295,7 @@ async fn run_filtered(
         };
         results.push(result);
     }
-    Ok(SearchCardsOutput { results })
+    Ok(results)
 }
 
 /// By-name mode (no filter): the universal search's card leg plus the printing rules the
@@ -247,7 +305,7 @@ async fn run_by_name(
     game: &str,
     queries: Vec<String>,
     limit: usize,
-) -> Result<SearchCardsOutput, ToolFailure> {
+) -> Result<Vec<QueryResult>, ToolFailure> {
     let game = game.to_string();
     // The set map resolves the card leg's set words; load it once for every query.
     let set_names = set_name_map(ctx.state, &game).await?;
@@ -321,7 +379,7 @@ async fn run_by_name(
             },
         })
         .collect();
-    Ok(SearchCardsOutput { results })
+    Ok(results)
 }
 
 /// One query's words, split the way the card leg splits them (whitespace, ASCII case fold),
@@ -555,8 +613,48 @@ mod tests {
             queries: queries.iter().map(|q| q.to_string()).collect(),
             filter: filter.map(str::to_string),
             limit: None,
+            page: None,
             game: None,
         }
+    }
+
+    fn paged(queries: &[&str], filter: Option<&str>, limit: u8, page: u32) -> SearchCardsInput {
+        SearchCardsInput {
+            limit: Some(limit),
+            page: Some(page),
+            ..input(queries, filter)
+        }
+    }
+
+    #[test]
+    fn one_query_or_a_filter_alone_pages_up_to_fifty_a_page() {
+        // A listing: a filter alone or with one query takes a limit up to 50 and any page.
+        let request = validate(&paged(&[], Some("set:blb"), 50, 3)).expect("valid");
+        assert_eq!((request.limit, request.page), (50, 3));
+        assert!(validate(&paged(&["dragon"], Some("set:blb"), 50, 2)).is_ok());
+        assert_eq!(
+            validate(&input(&[], Some("set:blb"))).expect("valid").page,
+            1
+        );
+        // One name lookup without a filter may also ask for 50, on page 1 only.
+        assert!(validate(&paged(&["dragon"], None, 50, 1)).is_ok());
+        let failure = validate(&paged(&["dragon"], None, 50, 2)).expect_err("no filter");
+        assert!(failure.0.contains("page needs a filter"), "{}", failure.0);
+        // Bounds.
+        assert!(validate(&paged(&[], Some("set:blb"), 51, 1)).is_err());
+        assert!(validate(&paged(&[], Some("set:blb"), 0, 1)).is_err());
+        assert!(validate(&paged(&[], Some("set:blb"), 10, 0)).is_err());
+        assert!(validate(&paged(&[], Some("set:blb"), 10, MAX_PAGE + 1)).is_err());
+        assert!(validate(&paged(&[], Some("set:blb"), 10, MAX_PAGE)).is_ok());
+    }
+
+    #[test]
+    fn a_batch_of_queries_stays_at_ten_each_on_page_one() {
+        assert!(validate(&paged(&["a", "b"], None, 10, 1)).is_ok());
+        let failure = validate(&paged(&["a", "b"], Some("t:fish"), 11, 1)).expect_err("cap");
+        assert!(failure.0.contains("several queries"), "{}", failure.0);
+        let failure = validate(&paged(&["a", "b"], Some("t:fish"), 10, 2)).expect_err("page");
+        assert!(failure.0.contains("at most one query"), "{}", failure.0);
     }
 
     #[test]
@@ -580,7 +678,7 @@ mod tests {
         let many: Vec<&str> = many.iter().map(String::as_str).collect();
         assert!(validate(&input(&many, Some("t:fish"))).is_err());
         assert!(validate(&input(&["  "], Some("t:fish"))).is_err());
-        let mut limited = input(&[], Some("t:fish"));
+        let mut limited = input(&["a", "b"], Some("t:fish"));
         limited.limit = Some(11);
         assert!(validate(&limited).is_err());
     }

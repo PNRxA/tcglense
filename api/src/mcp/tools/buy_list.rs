@@ -422,8 +422,8 @@ fn mass_entry(game: &str, list: &BuyList) -> Option<MassEntry> {
 }
 
 /// JavaScript's `encodeURIComponent`: `A–Z a–z 0–9 - _ . ! ~ * ' ( )` pass, every other UTF-8
-/// byte becomes `%XX`.
-fn encode_uri_component(text: &str) -> String {
+/// byte becomes `%XX`. Shared with `get_card`'s store links (`card_detail/stores.rs`).
+pub(crate) fn encode_uri_component(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for byte in text.bytes() {
         if byte.is_ascii_alphanumeric()

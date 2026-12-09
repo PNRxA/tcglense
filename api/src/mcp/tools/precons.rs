@@ -32,6 +32,8 @@ pub const MAX_SLUG_CHARS: usize = 200;
 pub const DEFAULT_LIMIT: u8 = 10;
 /// Most results one search returns.
 pub const MAX_LIMIT: u8 = 25;
+/// Highest search `page` accepted.
+pub const MAX_PAGE: u32 = 1_000;
 
 /// How `search_precons` orders its results.
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, JsonSchema)]
@@ -72,7 +74,7 @@ pub struct SearchPreconsInput {
     #[schemars(with = "String")]
     pub set: Option<String>,
     /// Only decks of this type, exactly as a result's `deck_type` reads, e.g.
-    /// "Commander Deck".
+    /// "Commander Deck". The get_catalog_info tool lists every valid type.
     #[schemars(length(max = 100))]
     #[serde(default, rename = "type")]
     #[schemars(with = "String")]
@@ -86,6 +88,12 @@ pub struct SearchPreconsInput {
     #[serde(default)]
     #[schemars(with = "u8")]
     pub limit: Option<u8>,
+    /// Which page of `limit` decks (1-based, default 1); `has_more` says whether to ask for
+    /// the next.
+    #[schemars(range(min = 1, max = MAX_PAGE))]
+    #[serde(default)]
+    #[schemars(with = "u32")]
+    pub page: Option<u32>,
     /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
     #[serde(default)]
     #[schemars(with = "String")]
@@ -155,6 +163,7 @@ impl PreconSummary {
 #[derive(Debug, Serialize)]
 pub struct SearchPreconsOutput {
     pub precons: Vec<PreconSummary>,
+    pub page: u64,
     /// How many precons match in all.
     pub total: u64,
     /// Whether more matched than were returned.
@@ -203,9 +212,10 @@ pub fn search_tool() -> Tool {
     Tool::new(
         SEARCH_NAME,
         "Search the catalog's preconstructed decks (Commander decks, starter decks, Secret \
-         Lair decks, Jumpstart themes, …) by name words, set code and/or deck type, newest \
-         first by default. Every filter is optional; with none it lists the newest precons. \
-         Use a result's `slug` with get_precon to read its decklist, or as `from_precon` in \
+         Lair decks, Jumpstart themes, …) by name words, set code and/or deck type \
+         (get_catalog_info lists the types), newest first by default. Every filter is \
+         optional; with none it lists the newest precons. `total` is the exact match count, \
+         and while `has_more` is true the next `page` has more. Use a result's `slug` with get_precon to read its decklist, or as `from_precon` in \
          create_deck to start a deck from it.",
         input_schema::<SearchPreconsInput>(),
     )
@@ -244,8 +254,9 @@ fn search_params(input: &SearchPreconsInput) -> Result<PreconListParams, ToolFai
         check_len("type", deck_type, MAX_TYPE_CHARS)?;
     }
     let limit = check_range("limit", input.limit.unwrap_or(DEFAULT_LIMIT), MAX_LIMIT)?;
+    let page = check_range("page", input.page.unwrap_or(1), MAX_PAGE)?;
     Ok(PreconListParams {
-        page: Some(1),
+        page: Some(u64::from(page)),
         page_size: Some(u64::from(limit)),
         q: query.map(str::to_string),
         set: set.map(str::to_string),
@@ -268,6 +279,7 @@ pub async fn search(
             .into_iter()
             .map(|precon| PreconSummary::new(ctx.links, &game, precon))
             .collect(),
+        page: page.page,
         total: page.total,
         has_more: page.has_more,
     })
@@ -323,7 +335,22 @@ mod tests {
             deck_type: None,
             sort: None,
             limit,
+            page: None,
             game: None,
+        }
+    }
+
+    #[test]
+    fn the_page_is_passed_through_and_bounded() {
+        assert_eq!(search_params(&input(None, None)).unwrap().page, Some(1));
+        let paged = |page| SearchPreconsInput {
+            page: Some(page),
+            ..input(None, None)
+        };
+        assert_eq!(search_params(&paged(3)).unwrap().page, Some(3));
+        assert!(search_params(&paged(MAX_PAGE)).is_ok());
+        for page in [0, MAX_PAGE + 1] {
+            assert!(search_params(&paged(page)).is_err(), "{page}");
         }
     }
 

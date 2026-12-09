@@ -366,8 +366,13 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   defaults `unique:cards` + EDHREC order that the filter's own `unique:` / `order:` /
   `direction:` override as on the listing, **no** newest-printing swap (it would replace the
   printing the filter matched), one row of over-fetch for `has_more` (never a `COUNT(*)`), and
-  a static `note` on an empty result (an unknown art tag or set code matches nothing);
-  `list_printings` = the `/prints` core (`handlers::catalog::other_printings`),
+  a static `note` on an empty first page (an unknown art tag or set code matches nothing);
+  filter mode with at most one query pages through `filter_cards`' `offset` (the same builder from
+  row `(page − 1) × limit`, every order ending on the row id) — a batch of several queries, or
+  no filter, is a lookup and never pages;
+  `list_printings` = the `/prints` order without its 200-row cap, paged
+  (`handlers::catalog::other_printings_page` over `all_prints_query`, the query
+  `prints_query` caps — the REST `/prints` answer is unchanged),
   `search_art_tags` = the `GET /art-tags?q=` lookup core (`handlers::catalog::search_art_tags`),
   `search_keywords` = the glossary's own name search (`catalog::keywords::search`, the
   universal search's keyword leg — no second matcher), `list_releases` = the release
@@ -383,7 +388,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `get_precon` = the precon browse's `precon_page` (still the one `filtered_query`) and
   `precon_detail`; `search_products` / `get_product` = `product_page`, `load_product`,
   `product_components`, `product_card_section_list`, `product_cards_page` (the
-  `/products/{id}/…` handlers' bodies) plus `precons_shipped_in` (the precons whose
+  `/products/{id}/…` handlers' bodies, taking the REST params as-is: `search_products`' `sort`
+  / `dir` / `page`, `get_product`'s `query` → `q` — passed to the section list too, so the
+  counts and the page agree — and `sort` / `dir`) plus `precons_shipped_in` (the precons whose
   `product_id` is that product, dressed like browse tiles). The deck tools:
   `list_decks` = `user_decks` (the deck list's body; its optional name filter, `None` on
   REST, is the shared `every_word_matches` rule in the query), `get_deck` = `load_deck` +
@@ -691,6 +698,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `component`: a `component` alone pages the **whole** component (`product_cards_page` with
   `section: None`, as REST's `?component=`), echoing `cards.section: null`, and every item
   carries its `membership`, so a may-be-included card is listed but never read as contents.
+  A card `query` narrows the section list and the page alike, and the page's own count is
+  `cards.distinct_cards` (distinct matching cards, never a copy's count).
   The same rule binds `get_card`'s `products` section (`PRODUCTS_NOTE`) and
   `get_product_analysis`, which renames the booster expectations (`expected_cards_per_pack`,
   `expected_picks`, `packs_per_copy`, `ev_usd_per_pack` / `ev_usd_per_copy`) so none reads as a
@@ -758,8 +767,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `get_product`'s `section`, `search_precons`' `sort`, `get_deck_analysis`' `kind` or a
   holdings tool's `list`, and a non-integer `deck_id` / `folder_id`). No `unwrap`/`expect`/`panic!` on these paths.
 - **Caps.** `search_cards` 1–20 queries of 1–200 characters and/or a `filter` of ≤ 200
-  characters (at least one of the two), `limit` 1–10; `list_printings` at most 60 printings
-  (`truncated`); `search_art_tags` 1–20 queries of 1–100 characters, `limit` 1–25
+  characters (at least one of the two), `limit` 1–50 for one query or a filter alone, 1–10
+  each with several queries, `page` 1–1000 (above 1 only with a filter and at most one query);
+  `list_printings` 60 printings a page (the requested one first), `page` 1–1000, `total` exact; `search_art_tags` 1–20 queries of 1–100 characters, `limit` 1–25
   (descriptions cut to 200 characters); `search_keywords` 1–20 queries of 1–100 characters,
   `limit` 1–25 (default 3); `list_releases` the core's window (≤ 366 days), at most 100 sets
   and 100 drops (the rest counted in `sets_omitted` / `secret_lair_drops_omitted`, with
@@ -767,14 +777,14 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   continuation call's `from` starts — a cut can split one day, so never the day after), at most
   10 precon and 8 product names per entry (exact counts beside them); `get_holdings` 1–100 ids;
   `add_cards`/`remove_cards` 1–50 items, quantity 1–100 per item; `search_precons` /
-  `search_products` `limit` 1–25 (queries ≤ 200 characters); `get_precon` and `get_deck` at
+  `search_products` `limit` 1–25, `page` 1–1000 (queries ≤ 200 characters); `get_precon` and `get_deck` at
   most 500 card rows (`tools::MAX_LIST_CARDS`, `truncated`); `list_decks` at most 100 decks
   (`tools::decks::MAX_DECKS_LISTED`, `truncated` — narrowed by its `query`, ≤ 200
   characters, every word in the deck's name, applied before the cap); `add_deck_cards` /
   `remove_deck_cards` / `move_deck_cards` 1–100 items (`tools::deck_cards::MAX_DECK_ITEMS`;
   `create_deck`'s `cards` 0–100), quantity 1–100 (`MAX_ITEM_QUANTITY`), `card_id` ≤ 200
   (`MAX_CARD_ID_CHARS`); `get_product` one card page of 100 (`tools::products::CARD_PAGE_SIZE`), `page` 1–10000
-  (`MAX_CARD_PAGE`); precon slugs and product ids ≤ 200, set codes ≤ 20, types ≤ 100;
+  (`MAX_CARD_PAGE`), card `query` ≤ 200, `dir` only with a `sort`; precon slugs and product ids ≤ 200, set codes ≤ 20, types ≤ 100;
   deck names 1–200, formats ≤ 50, descriptions ≤ 4000 (returned whole — `update_deck`
   replaces one whole — except cut to 200 characters in `list_decks`), section names ≤ 100 characters — in the precon, product and deck tools
   every length counts characters after trimming, a blank optional string counts as absent
@@ -1848,7 +1858,11 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   the page. The one exception to "rows, not store URLs" is the MCP `get_buy_list`, whose
   assistant has no SPA to build the link: `mcp/tools/buy_list.rs` rebuilds the TCGplayer link
   server-side as a mirror of `bulkBuy.ts` (format, encoding, budget, product line — change both
-  together; § MCP server). The EDHREC reference link slugs `searchName`'s answer, never the printing name — EDHREC
+  together; § MCP server), and likewise `get_card` — the MCP detail tool, so it projects the ids
+  (`store_ids`, never on a search row) and rebuilds the card page's "Where to buy" links in
+  `mcp/tools/card_detail/stores.rs` as a mirror of `buyLinks.ts` (a subset: TCGplayer +
+  Cardmarket by product id with the name-search fallback, Card Kingdom and MTG Mate by name;
+  `searchName`, the templates and `encodeURIComponent` verbatim — change both together). The EDHREC reference link slugs `searchName`'s answer, never the printing name — EDHREC
   files a split card under its combined name but every other multi-faced card under its **front
   face**, and a reversible printing's `Okaun // Okaun` would double. The deck shopping list has
   the same read — `GET /api/decks/{game}/needed/buy-list`, the **same `needed_rows` fold** as

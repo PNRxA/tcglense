@@ -298,6 +298,12 @@ it deliberately leaves out is listed at the end of this section.
     Sol Ring with that art"), `unique:art` and `order:` / `direction:` override exactly as on
     the listing, because this is the general search. `has_more` is one row of over-fetch, no
     `COUNT(*)`.
+  - **Only a filtered listing pages.** `page` (with `limit` up to 50) walks a filter with at
+    most one query by offset — "every card in `set:blb`" is a loop until `has_more` is false,
+    with no total (a `COUNT(*)` per page would double every read). A batch of several queries
+    is a lookup, capped at 10 each and refused past page 1, and so is the no-filter mode,
+    whose order is a relevance rank plus a printing swap — a page 2 of it would answer
+    nothing an assistant asks.
   - **An unknown art tag or set code is an empty result, not an error** (Scryfall's
     behaviour, and the compiler's). That is the accepted cost of reusing the grammar; it is
     mitigated by a static `note` on every empty filter result pointing at `search_art_tags`.
@@ -442,6 +448,12 @@ it deliberately leaves out is listed at the end of this section.
   the assistant rarely shows. `CardLine` keeps what a decklist reads (name, set, number, type,
   cost, prices) and the descriptions point at `search_cards` / `list_printings` for a card's
   links when the user wants to check a printing.
+- **`get_card` mirrors only four stores.** An assistant has no SPA to build "Where to buy",
+  so `get_card` rebuilds the card page's links (`card_detail/stores.rs`, a mirror of
+  `buyLinks.ts`) — but only TCGplayer and Cardmarket (the two that deep-link the exact
+  printing by id) and the other featured stores (Card Kingdom, MTG Mate), not the twenty-odd
+  regional ones: each mirrored template is one more place to keep in step, and the raw
+  `store_ids` beside them let a client build any other.
 - **Deck writes ride the General bucket.** MCP deck writes — cards, sections, folders,
   printings — are ordinary deck edits, not imports, so they share the per-user General bucket
   like every other MCP call rather than a class of their own; the caps (100 items, 100
