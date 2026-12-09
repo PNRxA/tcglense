@@ -6,7 +6,9 @@
 use std::collections::HashMap;
 
 use axum::{Json, extract::State};
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
+use sea_orm::{
+    ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Select,
+};
 
 use crate::auth::extractor::AuthUser;
 use crate::entities::prelude::{LifeSession, LifeSessionPlayer};
@@ -60,26 +62,20 @@ pub async fn list_sessions(
         &game,
         params.status.as_deref(),
         params.limit,
+        0,
     )
     .await?;
     Ok(Json(DataBody { data }))
 }
 
-/// The core behind [`list_sessions`] (and the MCP `list_life_games` tool): the user's tracked
-/// games for `game`, newest first, narrowed by `status` (`active` / `finished`, else `422`) and
-/// capped at `limit` (clamped to `1..=200`, default 50).
-pub(crate) async fn list_sessions_for(
-    state: &AppState,
+/// The user's tracked games for `game`, narrowed by `status` (`active` / `finished`, else
+/// `422`) — the one filter [`list_sessions_for`] pages and [`count_sessions_for`] counts, so a
+/// page and its total can never disagree about which games match.
+fn filtered_sessions(
     user_id: i32,
     game: &str,
     status: Option<&str>,
-    limit: Option<u64>,
-) -> Result<Vec<LifeSessionResponse>, AppError> {
-    require_game(game)?;
-    let limit = limit
-        .unwrap_or(DEFAULT_SESSION_LIMIT)
-        .clamp(1, MAX_SESSION_LIMIT);
-
+) -> Result<Select<LifeSession>, AppError> {
     let mut query = LifeSession::find()
         .filter(life_session::Column::UserId.eq(user_id))
         .filter(life_session::Column::Game.eq(game));
@@ -91,9 +87,31 @@ pub(crate) async fn list_sessions_for(
         }
         query = query.filter(life_session::Column::Status.eq(status));
     }
-    let sessions = query
+    Ok(query)
+}
+
+/// The core behind [`list_sessions`] (and the MCP `list_life_games` tool): the user's tracked
+/// games for `game`, newest first, narrowed by `status` (`active` / `finished`, else `422`),
+/// skipping the first `offset` of them and capped at `limit` (clamped to `1..=200`, default
+/// 50). REST always starts at `0`; the MCP tool pages with it.
+pub(crate) async fn list_sessions_for(
+    state: &AppState,
+    user_id: i32,
+    game: &str,
+    status: Option<&str>,
+    limit: Option<u64>,
+    offset: u64,
+) -> Result<Vec<LifeSessionResponse>, AppError> {
+    require_game(game)?;
+    let limit = limit
+        .unwrap_or(DEFAULT_SESSION_LIMIT)
+        .clamp(1, MAX_SESSION_LIMIT);
+
+    let sessions = filtered_sessions(user_id, game, status)?
+        // `id` breaks `started_at` ties, so consecutive pages never repeat or skip a game.
         .order_by_desc(life_session::Column::StartedAt)
         .order_by_desc(life_session::Column::Id)
+        .offset(offset)
         .limit(limit)
         .all(&state.db)
         .await?;
@@ -125,6 +143,20 @@ pub(crate) async fn list_sessions_for(
             session_response(session, seats, &refs)
         })
         .collect())
+}
+
+/// How many tracked games [`list_sessions_for`] pages through for the same `status` — the
+/// exact total the MCP `list_life_games` tool reports beside each page.
+pub(crate) async fn count_sessions_for(
+    state: &AppState,
+    user_id: i32,
+    game: &str,
+    status: Option<&str>,
+) -> Result<u64, AppError> {
+    require_game(game)?;
+    Ok(filtered_sessions(user_id, game, status)?
+        .count(&state.db)
+        .await?)
 }
 
 /// Get a tracked game

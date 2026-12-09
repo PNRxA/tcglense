@@ -1050,9 +1050,9 @@ a layout or a rotation, and none of the management tools writes a seat's life.
 
 | Tool | Annotations | Input | Output |
 |------|-------------|-------|--------|
-| `list_life_games` | read-only | `status?: "active" \| "finished"` (default both), `limit?: 1–20` (default 10) | `{ games: LifeGame[] }`, newest started first (`list_sessions_for`); players carry no `counters` here |
-| `get_life_game` | read-only | `game_id` | `LifeGameDetail` (`get_session_for`) |
-| `get_deck_records` | read-only | `deck_id?` | `{ records: [{ deck_id, deck_name, games, wins, losses, draws, win_rate, last_played_at }], truncated }` — the REST `LifeDeckRecord` rows (`deck_records_for`: finished games only, most-played first), at most 50 |
+| `list_life_games` | read-only | `status?: "active" \| "finished"` (default both), `limit?: 1–20` (default 10), `page?: 1–10000` (default 1) | `{ games: LifeGame[], page, total, has_more }`, newest started first (`list_sessions_for` with `offset = (page − 1) × limit`; `total` = `count_sessions_for`, exact under the same `status`); players carry no `counters` here |
+| `get_life_game` | read-only | `game_id`, `history_page?: 1–10000` (default 1 = the newest 30 changes; each later page the 30 before) | `LifeGameDetail` (`get_session_for`) with that history page; a page past the oldest change is an empty `history` |
+| `get_deck_records` | read-only | `deck_id?`, `page?: 1–1000` (default 1) | `{ records: [{ deck_id, deck_name, games, wins, losses, draws, win_rate, last_played_at }], page, total, has_more }` — the REST `LifeDeckRecord` rows (`deck_records_for`: finished games only, most-played first), 50 a page, `total` exact |
 | `start_life_game` | not read-only, not destructive, not idempotent | `name?` (≤ 200), `format?` (≤ 50), `starting_life?: 1–9999`, `counters?: ("commander_damage" \| "poison" \| "energy" \| "experience")[]`, `players: [{ name?, deck_id?, commander_card_id?, starting_life? }]` (≤ 12; empty only with `from_game_id`), `from_game_id?` (rematch = REST `from_session_id`) | `LifeGameDetail` of the new game (`create_session_for`; layout/rotation are never inputs — a new game, or a rematch given a new seat list, gets the default layout for its player count; a rematch that copies the seats keeps the earlier game's layout and rotations). At most one of `deck_id` / `commander_card_id` per player (else refused before anything is read). A seat's deck is a `deck_id` from `list_decks` — the one way to name a deck; a foreign or unknown one is not found |
 | `change_life` | not read-only, not destructive, not idempotent | `game_id`, `changes: [{ player_id, delta?: −1000…1000, set_to?, counter?: "life" \| "poison" \| "energy" \| "experience" \| "commander_damage" (default life), source_player_id? }]` (1–20) | `{ game_id, changes: [{ player_id, player_name, counter, source_player_id?, source_player_name?, value, event_id, error? }] }` — `value` is the counter's resulting value, `event_id` the change to undo; on a failed item both `null` and `error` set. Exactly one of `delta` / `set_to` (`set_to` within the counter's range: life −9999…9999, others 0…999), `source_player_id` required for and only for `commander_damage` and never the player itself — all validated before anything is written (one bad item refuses the call, `change N: …`). Then the game's ownership (foreign/unknown = not found) and active status (finished = conflict) are checked once for the whole call, and each item goes through `adjust_life_for` as its own event: an unknown player or untracked counter fails on its item and the others still apply. A commander-damage change never moves life |
 | `undo_life_change` | not read-only, destructive, not idempotent | `game_id`, `event_id` | `LifeGameDetail` after the undo (`undo_life_event_for`: any change, the seat re-folded); a finished game is `isError` |
@@ -1084,9 +1084,11 @@ a layout or a rotation, and none of the management tools writes a seat's life.
 `experience` when the game tracks that counter or the player has a recorded value for it
 (`0` when tracked and untouched), and `commander_damage` (omitted when empty) per source
 player — `from_player_name` is `null` for a seat that has left. `LifeGameDetail` is `LifeGame`
-plus `history` — the newest **30** changes, oldest of them first, each `{ event_id, player_id,
-player_name, counter, delta, value_after, kind: "adjust" | "set", source_player_id?,
-source_player_name?, at }` — and `history_truncated` (older changes exist).
+plus `history` — one page of at most **30** changes (page 1, all a write ever returns, is the
+newest), oldest of them first, each `{ event_id, player_id, player_name, counter, delta,
+value_after, kind: "adjust" | "set", source_player_id?, source_player_name?, at }` —
+`history_page`, `history_total` (every change in the game, exact) and `history_truncated`
+(older changes exist before this page — `get_life_game`'s next `history_page` reads them).
 
 The life tools ride the life counter's cores, so their errors are those of the
 [REST routes](#tools-api-contract--life-counter) (a foreign or unknown game, seat, event, deck
