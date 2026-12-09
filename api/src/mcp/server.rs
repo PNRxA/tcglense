@@ -21,9 +21,9 @@ use crate::state::AppState;
 use super::auth::{CredentialKind, McpPrincipal};
 use super::dto::Links;
 use super::tools::{
-    ToolContext, ToolFailure,
+    ToolContext, ToolFailure, account,
     adjust::{self, Direction},
-    alerts, art_tags, buy_list, card_detail, deck_analysis, deck_cards, deck_compare,
+    alerts, art_tags, buy_list, card_detail, catalog_info, deck_analysis, deck_cards, deck_compare,
     deck_containing, deck_copy, deck_folders, deck_move, deck_needed, deck_printings,
     deck_section_write, deck_to_collection, deck_write, decks, holdings, holdings_analysis,
     holdings_list, keywords, life, precons, printings, product_adjust, product_analysis,
@@ -71,13 +71,21 @@ game (get_life_game reads one in full, get_deck_records a deck's results); a pla
 its deck_id from list_decks. get_card reads one printing in full (rules text, legality, prices) \
 and, with `include`, its rulings, price history, combos, sealed products, precons and art tags. \
 list_sets and get_set browse sets; a set's cards come from search_cards with set:<code>. \
+get_catalog_info lists the deck formats, sealed product types and precon types (the exact \
+strings a deck's format and the search tools' `type` take) and how fresh the card, price and \
+sealed data is. Prices are in USD (`usd`, `usd_foil`, `usd_etched` and `*_usd` fields) — except \
+get_card's `eur` (already euros) and `tix` (Magic Online tickets), which are never converted: \
+get_account gives the user's username and handle, and their display currency with the rate from \
+USD, so you can quote prices the way the TCGLense app shows them. \
 get_product_analysis reads a sealed product's price history, its expected value (an average over \
 many openings, not what a copy holds), one simulated opening, or the products that contain it. \
 list_holdings pages through the cards on the collection or wish list (held-copy filters such as \
 finish are arguments, never query terms) and get_holdings_analysis reads one summary or \
-analytics `kind` per call (summary, sets, breakdown; value_history, value_change and movers for \
-the collection only — a mover's change is one copy's price); with a handle both read another \
-user's public list. import_collection imports a pasted card list or CSV export, or an Archidekt \
+analytics `kind` per call (summary, sets, set_drops and set_subtypes for one set's held cards by \
+Secret Lair drop or treatment, product_sets for held sealed products by set, breakdown; \
+value_history, value_change and movers for the collection only — a mover's change is one copy's \
+price); with a handle both read another user's public list, and get_holdings counts cards on one \
+public list per call. import_collection imports a pasted card list or CSV export, or an Archidekt \
 collection link, into the collection: mode merge (default) adds on top, overwrite sets the \
 imported cards' counts, replace deletes every owned card the import does not hold; a link import \
 runs in the background, so poll get_import_job with its job_id. import_deck creates a new deck \
@@ -168,8 +176,8 @@ impl TcgLenseMcp {
 /// works on: the card catalog (cards, sets), the user's cards (on the collection or wish
 /// list, and their analytics), the user's sealed products, importing and exporting, the
 /// precon and product catalog, then decks — read and analyse, the deck itself, its cards and
-/// printings, its sections, folders, and into the collection — then sharing and public
-/// profiles, the life counter (read, play a game, manage games and their players), and last
+/// printings, its sections, folders, and into the collection — then the account, sharing and
+/// public profiles, the life counter (read, play a game, manage games and their players), and last
 /// price alerts. `is_write_tool`, the dispatch `match` and the tests' lists keep this order.
 pub fn tool_list() -> Vec<Tool> {
     vec![
@@ -182,6 +190,7 @@ pub fn tool_list() -> Vec<Tool> {
         card_detail::tool(),
         sets::list_tool(),
         sets::get_tool(),
+        catalog_info::tool(),
         // The user's cards.
         holdings::tool(),
         adjust::add_tool(),
@@ -236,7 +245,8 @@ pub fn tool_list() -> Vec<Tool> {
         deck_folders::move_tool(),
         // A deck or precon into the collection.
         deck_to_collection::tool(),
-        // Sharing and public profiles.
+        // The account, sharing and public profiles.
+        account::tool(),
         sharing::get_tool(),
         sharing::set_tool(),
         public_profile::tool(),
@@ -368,6 +378,7 @@ impl TcgLenseMcp {
             card_detail::NAME => finish(card_detail::run(&ctx, parse(arguments)?).await),
             sets::LIST_NAME => finish(sets::list(&ctx, parse(arguments)?).await),
             sets::GET_NAME => finish(sets::get(&ctx, parse(arguments)?).await),
+            catalog_info::NAME => finish(catalog_info::run(&ctx, parse(arguments)?).await),
             // The user's cards.
             holdings::NAME => finish(holdings::run(&ctx, parse(arguments)?).await),
             adjust::ADD_NAME => finish(adjust::run(&ctx, parse(arguments)?, Direction::Add).await),
@@ -460,7 +471,8 @@ impl TcgLenseMcp {
             deck_to_collection::NAME => {
                 finish(deck_to_collection::run(&ctx, parse(arguments)?).await)
             }
-            // Sharing and public profiles.
+            // The account, sharing and public profiles.
+            account::NAME => finish(account::run(&ctx, parse(arguments)?).await),
             sharing::GET_NAME => finish(sharing::get(&ctx, parse(arguments)?).await),
             sharing::SET_NAME => finish(sharing::set(&ctx, parse(arguments)?).await),
             public_profile::NAME => finish(public_profile::run(&ctx, parse(arguments)?).await),
@@ -591,6 +603,7 @@ mod tests {
                 "get_card",
                 "list_sets",
                 "get_set",
+                "get_catalog_info",
                 "get_holdings",
                 "add_cards",
                 "remove_cards",
@@ -635,6 +648,7 @@ mod tests {
                 "delete_deck_folder",
                 "move_deck_to_folder",
                 "add_deck_to_collection",
+                "get_account",
                 "get_sharing",
                 "set_sharing",
                 "get_public_profile",

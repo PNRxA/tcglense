@@ -99,12 +99,14 @@ handlers `api/src/handlers/oauth/`, wire shapes in
 - **The consent wording covers everything the grant can do.** The consent page's text for
   each resource kind (`web/src/lib/oauthConsent.ts` `OAUTH_ACCESS_DESCRIPTIONS`) is the
   user's informed consent, so it must describe every power the token gets: for `mcp`, what
-  the seventy-two MCP tools can read and write (read — the collection and wish list, cards and
+  the seventy-four MCP tools can read and write (read — the collection and wish list, cards and
   sealed products both, with their analytics and value history, exports of them and of any
   deck, the status of an import, the user's decks, deck folders, deck analysis, comparisons,
-  needed cards and buy lists, what the user shares publicly, other players' **public**
+  needed cards and buy lists, the user's username, handle and display currency (never the
+  email), what the user shares publicly, other players' **public**
   profiles, lists and decks by handle (and their analysis), the card catalog (full card
-  detail, sets, its keyword glossary and release calendar included), precons and sealed
+  detail, sets, its keyword glossary and release calendar, the format / product-type /
+  precon-type vocabularies and data freshness included), precons and sealed
   products with their price history and expected value, the life counter's tracked games and
   per-deck win/loss records, and the user's price alerts with whether a notification channel
   is on — never the channel itself; write — collection / wish-list card and sealed-product
@@ -122,7 +124,8 @@ handlers `api/src/handlers/oauth/`, wire shapes in
   or decks public). So a new route on `AuthUser`/`WritableUser` (or a new MCP tool) means
   revisiting that wording and its unit spec (`lib/__tests__/oauthConsent.spec.ts`); keep it
   a short lead plus a compact list the card shows on a phone. The `mcp` entry also states what
-  the grant can **never** do (`notGranted`: the email address, account settings and password,
+  the grant can **never** do (`notGranted`: the email address, changing account settings
+  (the username and display currency are read, never written) and the password,
   API keys and connected apps, where alerts are sent, the online play table, photo scanning) —
   a new tool that reaches any of those must change that line too.
 - **Only hashes are stored.** Client ids, codes, access and refresh tokens are opaque
@@ -270,7 +273,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   the extractor. `mcp/server.rs`'s dispatch refuses every write tool (`is_write_tool`) for a
   read-only credential (a `read` key or `read` grant) **before** its arguments are read,
   answering `isError: true` with a message that names the fix — nothing is written. Of the
-  seventy-two tools, thirty-five read and thirty-seven write: `add_cards`, `remove_cards`,
+  seventy-four tools, thirty-seven read and thirty-seven write: `add_cards`, `remove_cards`,
   `add_products`, `remove_products`, `import_collection`, `import_deck`, `create_deck`,
   `update_deck`, `delete_deck`, `copy_deck`, `add_deck_cards`, `remove_deck_cards`,
   `move_deck_cards`, `change_deck_card_printings`, `create_deck_section`,
@@ -363,8 +366,13 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   defaults `unique:cards` + EDHREC order that the filter's own `unique:` / `order:` /
   `direction:` override as on the listing, **no** newest-printing swap (it would replace the
   printing the filter matched), one row of over-fetch for `has_more` (never a `COUNT(*)`), and
-  a static `note` on an empty result (an unknown art tag or set code matches nothing);
-  `list_printings` = the `/prints` core (`handlers::catalog::other_printings`),
+  a static `note` on an empty first page (an unknown art tag or set code matches nothing);
+  filter mode with at most one query pages through `filter_cards`' `offset` (the same builder from
+  row `(page − 1) × limit`, every order ending on the row id) — a batch of several queries, or
+  no filter, is a lookup and never pages;
+  `list_printings` = the `/prints` order without its 200-row cap, paged
+  (`handlers::catalog::other_printings_page` over `all_prints_query`, the query
+  `prints_query` caps — the REST `/prints` answer is unchanged),
   `search_art_tags` = the `GET /art-tags?q=` lookup core (`handlers::catalog::search_art_tags`),
   `search_keywords` = the glossary's own name search (`catalog::keywords::search`, the
   universal search's keyword leg — no second matcher), `list_releases` = the release
@@ -372,13 +380,17 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   window's defaults, 366-day cap and messages are decided there, never in the tool; the tool
   only projects the response to a compact shape),
   `get_holdings` = the twins'
-  batch-count cores (`owned_counts_map` / `wanted_counts_map`), `add_cards`/`remove_cards` =
+  batch-count cores (`owned_counts_map` / `wanted_counts_map`; with a `handle`, the same cores
+  for the owner `public_list_owner` resolves — one list per call, the public `…/owned`
+  overlays' work), `add_cards`/`remove_cards` =
   `handlers::shared::adjust_card_holding` — signed **deltas**, saturating at zero, never an
   absolute set (no tool may "set" a count). The catalog reads: `search_precons` /
   `get_precon` = the precon browse's `precon_page` (still the one `filtered_query`) and
   `precon_detail`; `search_products` / `get_product` = `product_page`, `load_product`,
   `product_components`, `product_card_section_list`, `product_cards_page` (the
-  `/products/{id}/…` handlers' bodies) plus `precons_shipped_in` (the precons whose
+  `/products/{id}/…` handlers' bodies, taking the REST params as-is: `search_products`' `sort`
+  / `dir` / `page`, `get_product`'s `query` → `q` — passed to the section list too, so the
+  counts and the page agree — and `sort` / `dir`) plus `precons_shipped_in` (the precons whose
   `product_id` is that product, dressed like browse tiles). The deck tools:
   `list_decks` = `user_decks` (the deck list's body; its optional name filter, `None` on
   REST, is the shared `every_word_matches` rule in the query), `get_deck` = `load_deck` +
@@ -443,13 +455,20 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `product_opening` (REST still mints the seed and owns the seedless `no-store`),
   `product_container_list`; `list_holdings` = `collection::owned_list_page` /
   `wishlist::wanted_list_page`; `get_holdings_analysis` = `collection::summary` /
-  `wishlist::summary` over `resolve_set_scope`, `owned_sets` / `wanted_sets`, and the
+  `wishlist::summary` over `resolve_set_scope`, `owned_sets` / `wanted_sets`,
+  `owned_drop_page` / `wanted_drop_page` and `owned_subtype_page` / `wanted_subtype_page`
+  (`set_drops` / `set_subtypes`), `owned_product_sets` / `wanted_product_sets`
+  (`product_sets` — sealed copies, never cards), with the bulk cutoff (`bulk_max_cents`)
+  resolved through REST's own `resolve_bulk_threshold_cents`, and the
   cached-body cores `breakdown_body` (both twins), `value_history_body`, `value_change_body`,
   `movers_body` (the `analytics_cache` bytes, never a recompute — decoded through private
   mirrors in `holdings_analysis/project.rs`, so a change to those DTOs' kept fields keeps them
   in step, like the suggestions mirror below); `import_collection` = `collection::file_import_for`
   (pasted content, inline) or `start_import_for` (a link, a background job), `get_import_job` =
-  `import_job_for`; `export_holdings` = `collection_cards_export_statement` /
+  `import_job_for`; `export_holdings` (text / names) and `get_buy_list` (wish list) forward
+  `list_holdings`' own order and held-copy inputs (`holdings_list::HeldListOptions` — one
+  vocabulary onto the REST `ListParams`, checked by the listing's own `sort_spec` /
+  `copy_filter` before the rate charge); `export_holdings` = `collection_cards_export_statement` /
   `wishlist_cards_export_statement` paged by `card_export::holdings_export_page`, or
   `collection_csv_rows` + `build_collection_csv`; `import_deck` = `decks::import_deck_for`;
   `export_deck` = `deck_export_rows` + `render_deck_export` (after `load_deck`);
@@ -470,6 +489,16 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `delete_alert_for` after `load_alert`. Two of these are new cores with no REST route:
   `card_export::holdings_export_page` (the uncapped drain's two-phase read bounded to one page,
   for a one-body caller) and `handlers::alerts::delivery_status_for` (below).
+  `get_catalog_info` = `decks::deck_formats_for` (`/formats`), `catalog::product_types` and
+  `precons::precon_types` (the `types` halves of `/products/facets` and `/precons/facets`,
+  split out of those handlers), and `catalog::ingest_status_for` (`/status`) — reported
+  **without** its free-text `detail` — plus the sealed syncs' `ingest_state` rows (status and
+  end time only; their stored versions are internal hashes) and the newest `as_of_date` of
+  each price-history table (index-only through `(game, as_of_date, …)`). `get_account` reads
+  the credential's own user row (`/api/auth/me`'s source) — username, `handle_of`, display
+  currency, **never** the email, id or accent — and, for a non-USD user only, that currency's
+  rate from `state.currency_rates.latest` (`/api/currencies`' cache; unavailable = a `null`
+  rate and a quote-USD note, never a tool error). Account settings stay unwritable.
 - **A deck is addressed by id and loaded first.** Every deck tool takes a `deck_id` (an
   integer in `1..=i32::MAX`, checked by `tools::resolve_deck_id`) and runs `decks::load_deck`
   (the caller's, this game's) before reading anything else; a deck that is not the caller's,
@@ -588,8 +617,12 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   reads the caller's collection), a precon neither `suggestions` nor `pricing` — refused with
   the reason and the source's kinds (`Source::supports`; a new kind goes into `ALL_KINDS` and
   each source's REST surface together, or is excluded there). `card` / `cards_seen` (1–30)
-  belong to `stats` and `seed` (0–4294967295) / `mulligans`
-  (0–6) to `goldfish`, and an input given with another kind refuses the call. The answer is
+  belong to `stats`; `seed` (0–4294967295) / `mulligans` (0–6) / `bottom` (card ids, at most
+  one per mulligan) / `draws` (0–100) / `opening` (0–40) to `goldfish`; `sections` (names,
+  resolved like every deck tool's — a deck's only after the deck is proven readable, a
+  precon's against its fixed `Command zone` / `Deck` / `Sideboard` — unknown = refused) to
+  both; `page` to `pricing` — every input the kind's REST read takes reaches its core, and an
+  input given with another kind refuses the call. The answer is
   `{ deck_id?, handle?, precon?, kind, <kind>: … }`, a compact projection (`tools/deck_analysis/`) of the REST
   DTO that drops presentation-only fields and full card payloads (cards become `CardLine`s)
   but never a caveat: a `null` stays `null` (unknown, never zero or `[]`), the bracket stays
@@ -598,7 +631,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `total_usd` is the deck's value, the goldfish echoes its seed, and every capped list keeps
   its exact count beside it with `truncated` (`MAX_LISTED_NAMES` 20, `MAX_LISTED_CARDS` 25,
   `MAX_LISTED_TOKENS` 50 with 10 sources each, `MAX_LISTED_COMBOS` 25 per list with text cut
-  to 400 characters, `MAX_LISTED_PRICE_LINES` 50). `suggestions` reads the very
+  to 400 characters) — except pricing's rows, which page instead (`MAX_LISTED_PRICE_LINES`
+  50 a page, `page` / `has_more`, `line_count` exact, the totals and `swappable_count` the
+  whole deck's on every page) so every row's cheapest printing is reachable. `suggestions` reads the very
   `analytics_cache` memo the REST read stores (`owned_deck_suggestions_body` answers the
   serialised body) and parses it through a private mirror of the `DeckSuggestions` wire
   shape, so a change to that DTO's kept fields must keep `tools/deck_analysis/suggestions.rs`
@@ -613,7 +648,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   precon and public-deck REST mirrors are anonymous per-IP reads, but over MCP the same fold
   would otherwise run uncached at the General rate), `get_holdings_analysis` (`HOLDINGS_ANALYSIS`
   — only `breakdown`, `value_history`, `value_change`, `movers`, the kinds whose routes are
-  Analytics; `summary` / `sets` are General as on REST), `get_buy_list` (`BUY_LIST` — both REST
+  Analytics; `summary`, `sets`, `set_drops`, `set_subtypes` and `product_sets` are General as
+  on REST), `get_buy_list` (`BUY_LIST` — both REST
   buy lists are Analytics) and `export_holdings` (`HOLDINGS_EXPORT` — every page, as every REST
   export request is charged). `StricterClass::Import`: `add_deck_to_collection`
   (`COLLECTION_ADD`, every source), `import_collection` (`COLLECTION_IMPORT`, both sources — REST
@@ -662,6 +698,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `component`: a `component` alone pages the **whole** component (`product_cards_page` with
   `section: None`, as REST's `?component=`), echoing `cards.section: null`, and every item
   carries its `membership`, so a may-be-included card is listed but never read as contents.
+  A card `query` narrows the section list and the page alike, and the page's own count is
+  `cards.distinct_cards` (distinct matching cards, never a copy's count).
   The same rule binds `get_card`'s `products` section (`PRODUCTS_NOTE`) and
   `get_product_analysis`, which renames the booster expectations (`expected_cards_per_pack`,
   `expected_picks`, `packs_per_copy`, `ev_usd_per_pack` / `ev_usd_per_copy`) so none reads as a
@@ -669,7 +707,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   opening (`OPEN_NOTE`) and the EV as an average (`EV_NOTE`); `/ev`'s `{ data: null }` is
   `available: false` with a reason, never an error.
 - **A `handle` reads only what its owner made public, through one seam.** Every tool taking
-  a `handle` (`list_holdings`, `get_holdings_analysis`, `list_product_holdings`, `list_decks`,
+  a `handle` (`get_holdings`, `list_holdings`, `get_holdings_analysis`, `list_product_holdings`, `list_decks`,
   `get_deck`, `get_deck_analysis`, `copy_deck`, `add_deck_to_collection`,
   `get_public_profile`) validates it with **one** helper and **one** length cap derived from
   the app's username limit (`mcp/tools/public_handle.rs`: `public_handle`, `MAX_HANDLE_CHARS`
@@ -729,8 +767,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `get_product`'s `section`, `search_precons`' `sort`, `get_deck_analysis`' `kind` or a
   holdings tool's `list`, and a non-integer `deck_id` / `folder_id`). No `unwrap`/`expect`/`panic!` on these paths.
 - **Caps.** `search_cards` 1–20 queries of 1–200 characters and/or a `filter` of ≤ 200
-  characters (at least one of the two), `limit` 1–10; `list_printings` at most 60 printings
-  (`truncated`); `search_art_tags` 1–20 queries of 1–100 characters, `limit` 1–25
+  characters (at least one of the two), `limit` 1–50 for one query or a filter alone, 1–10
+  each with several queries, `page` 1–1000 (above 1 only with a filter and at most one query);
+  `list_printings` 60 printings a page (the requested one first), `page` 1–1000, `total` exact; `search_art_tags` 1–20 queries of 1–100 characters, `limit` 1–25
   (descriptions cut to 200 characters); `search_keywords` 1–20 queries of 1–100 characters,
   `limit` 1–25 (default 3); `list_releases` the core's window (≤ 366 days), at most 100 sets
   and 100 drops (the rest counted in `sets_omitted` / `secret_lair_drops_omitted`, with
@@ -738,14 +777,14 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   continuation call's `from` starts — a cut can split one day, so never the day after), at most
   10 precon and 8 product names per entry (exact counts beside them); `get_holdings` 1–100 ids;
   `add_cards`/`remove_cards` 1–50 items, quantity 1–100 per item; `search_precons` /
-  `search_products` `limit` 1–25 (queries ≤ 200 characters); `get_precon` and `get_deck` at
+  `search_products` `limit` 1–25, `page` 1–1000 (queries ≤ 200 characters); `get_precon` and `get_deck` at
   most 500 card rows (`tools::MAX_LIST_CARDS`, `truncated`); `list_decks` at most 100 decks
   (`tools::decks::MAX_DECKS_LISTED`, `truncated` — narrowed by its `query`, ≤ 200
   characters, every word in the deck's name, applied before the cap); `add_deck_cards` /
   `remove_deck_cards` / `move_deck_cards` 1–100 items (`tools::deck_cards::MAX_DECK_ITEMS`;
   `create_deck`'s `cards` 0–100), quantity 1–100 (`MAX_ITEM_QUANTITY`), `card_id` ≤ 200
   (`MAX_CARD_ID_CHARS`); `get_product` one card page of 100 (`tools::products::CARD_PAGE_SIZE`), `page` 1–10000
-  (`MAX_CARD_PAGE`); precon slugs and product ids ≤ 200, set codes ≤ 20, types ≤ 100;
+  (`MAX_CARD_PAGE`), card `query` ≤ 200, `dir` only with a `sort`; precon slugs and product ids ≤ 200, set codes ≤ 20, types ≤ 100;
   deck names 1–200, formats ≤ 50, descriptions ≤ 4000 (returned whole — `update_deck`
   replaces one whole — except cut to 200 characters in `list_decks`), section names ≤ 100 characters — in the precon, product and deck tools
   every length counts characters after trimming, a blank optional string counts as absent
@@ -755,14 +794,18 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   1–200 names (`MAX_REORDER_SECTIONS`, the core's per-deck section cap);
   `update_deck_section`'s `position` 0–10000; `change_deck_card_printings` 1–100 items with
   both ids ≤ 200; `get_deck_analysis` `card` ≤ 200, `cards_seen` 1–30 (the stats read's
-  `MAX_CARDS_SEEN`), `seed` 0–4294967295, `mulligans` 0–6 and the list caps above;
+  `MAX_CARDS_SEEN`), `seed` 0–4294967295, `mulligans` 0–6, `bottom` ≤ `mulligans` ids (each
+  ≤ 200, no comma), `draws` 0–100, `opening` 0–40, `sections` ≤ 200 names (each ≤ 100),
+  pricing `page` 1–10000 and the list caps above;
   `get_product_holdings` 1–100 product ids (each ≤ 200); `list_product_holdings` `limit` 1–25
   (default 10), `page` 1–10000, `query` ≤ 200, `set` ≤ 20; `add_products` / `remove_products`
   1–50 items, quantity 1–100 per item, product ids ≤ 200 (the card adjust's caps, through its
   own `check_item_count` / `item_delta`); `add_deck_to_collection`'s `precon` ≤ 200;
-  `list_life_games` `limit` 1–20 (default 10); `get_life_game` (and every life write that
-  answers with a game) the newest 30 history entries (`history_truncated`); `get_deck_records`
-  at most 50 (`truncated`); `start_life_game` at most 12 players; `change_life` 1–20 changes,
+  `list_life_games` `limit` 1–20 (default 10), `page` 1–10000 (exact `total`, `has_more`);
+  `get_life_game` 30 history entries a page, `history_page` 1–10000 counted back from the
+  newest (exact `history_total`, `history_truncated` = older changes remain) — every life
+  write that answers with a game returns the newest page only; `get_deck_records` 50 a page,
+  `page` 1–1000 (exact `total`, `has_more`); `start_life_game` at most 12 players; `change_life` 1–20 changes,
   `delta` −1000…1000, `set_to` within the counter's own range; `add_life_player` the core's
   12 seats, `reorder_life_players` 1–12 ids; every `handle` ≤ 25 (the one handle cap);
   `get_card` 25 combos (text ≤ 400), 50 products, 25 precons a page (`precons_page` 1–1000),
@@ -770,8 +813,10 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (default 25), `page` 1–1000; `get_set` 10 drops a page, 30 cards per drop;
   `get_product_analysis` `copies` 1–36 (the core's 36 packs / 1200 cards), 10 top cards, 50
   containers; `list_holdings` `limit` 1–50 (default 25), `page` 1–10000;
-  `get_holdings_analysis` `sets` 50 a page (`page` 1–1000), 60 history points (newest kept), 10
-  top holdings, 5 movers a list; exports `limit` 1–500 rows (default 200), `page` 1–10000;
+  `get_holdings_analysis` `sets` / `product_sets` 50 a page, `set_drops` / `set_subtypes` 10
+  groups a page with 30 printings a group (`held_cards` exact; `page` 1–1000), `bulk_max_cents`
+  0–1000000 (REST's `MAX_BULK_THRESHOLD_CENTS`, refused rather than clamped), 60 history points
+  (newest kept), 10 top holdings, 5 movers a list; exports `limit` 1–500 rows (default 200), `page` 1–10000;
   `import_collection` / `import_deck` `url` ≤ 500, `provider` ≤ 50, the 20-entry
   `unmatched_sample`; `compare_decks` 200 deck-wide lines + 200 section entries;
   `get_needed_cards` `limit` 1–100 (default 50), 10 deck names per card; `get_buy_list`
@@ -1813,7 +1858,11 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   the page. The one exception to "rows, not store URLs" is the MCP `get_buy_list`, whose
   assistant has no SPA to build the link: `mcp/tools/buy_list.rs` rebuilds the TCGplayer link
   server-side as a mirror of `bulkBuy.ts` (format, encoding, budget, product line — change both
-  together; § MCP server). The EDHREC reference link slugs `searchName`'s answer, never the printing name — EDHREC
+  together; § MCP server), and likewise `get_card` — the MCP detail tool, so it projects the ids
+  (`store_ids`, never on a search row) and rebuilds the card page's "Where to buy" links in
+  `mcp/tools/card_detail/stores.rs` as a mirror of `buyLinks.ts` (a subset: TCGplayer +
+  Cardmarket by product id with the name-search fallback, Card Kingdom and MTG Mate by name;
+  `searchName`, the templates and `encodeURIComponent` verbatim — change both together). The EDHREC reference link slugs `searchName`'s answer, never the printing name — EDHREC
   files a split card under its combined name but every other multi-faced card under its **front
   face**, and a reversible printing's `Okaun // Okaun` would double. The deck shopping list has
   the same read — `GET /api/decks/{game}/needed/buy-list`, the **same `needed_rows` fold** as

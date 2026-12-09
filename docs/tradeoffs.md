@@ -206,7 +206,7 @@ tell an assistant "add these cards to my collection" — or "start a deck from t
 swap in these cards", "import my Archidekt collection", "what does my deck still need, and
 give me a TCGplayer link", "tell me when this drops under $5" — and have it search, confirm
 with them, and write, or keep a game's life totals by voice through the life counter. Its
-seventy-two tools cover nearly everything the REST API does for the user's own library; what
+seventy-four tools cover nearly everything the REST API does for the user's own library; what
 it deliberately leaves out is listed at the end of this section.
 
 - **In-process in the API binary, not a separate service.** Every tool is a thin wrapper
@@ -298,6 +298,12 @@ it deliberately leaves out is listed at the end of this section.
     Sol Ring with that art"), `unique:art` and `order:` / `direction:` override exactly as on
     the listing, because this is the general search. `has_more` is one row of over-fetch, no
     `COUNT(*)`.
+  - **Only a filtered listing pages.** `page` (with `limit` up to 50) walks a filter with at
+    most one query by offset — "every card in `set:blb`" is a loop until `has_more` is false,
+    with no total (a `COUNT(*)` per page would double every read). A batch of several queries
+    is a lookup, capped at 10 each and refused past page 1, and so is the no-filter mode,
+    whose order is a relevance rank plus a printing swap — a page 2 of it would answer
+    nothing an assistant asks.
   - **An unknown art tag or set code is an empty result, not an error** (Scryfall's
     behaviour, and the compiler's). That is the accepted cost of reusing the grammar; it is
     mitigated by a static `note` on every empty filter result pointing at `search_art_tags`.
@@ -392,8 +398,15 @@ it deliberately leaves out is listed at the end of this section.
   suggestions, goldfish) are `get_deck_analysis { source, kind }` rather than ten tools:
   ten more entries would crowd every assistant's tool list for questions users ask now and
   then, the reads share one input (a deck) and one rate class, and the few kind-specific
-  inputs (`card` / `cards_seen`, `seed` / `mulligans`) are refused on the wrong kind rather
-  than silently ignored. One tool also means one place that charges the Analytics class.
+  inputs (`card` / `cards_seen`; `seed` / `mulligans` / `bottom` / `draws` / `opening`;
+  `sections` for both stats and goldfish; pricing's `page`) are refused on the wrong kind
+  rather than silently ignored. One tool also means one place that charges the Analytics class.
+  Each kind forwards **every** input its REST read takes — a goldfish that could mulligan
+  but not choose what goes to the bottom, or deal but not draw, is half a London mulligan —
+  but `sections` takes **names**, not the REST ids (resolved like every deck tool's, a deck's
+  only once it is proven readable so a refusal never lists another user's sections), and
+  `draws` stops at 100 where REST allows 500: the answer lists every card in the hand, and
+  100 already draws a whole Commander library.
   `legality` became a kind too once the tool could analyse a precon — a source `get_deck` does
   not read — and it is the same projection as `get_deck`'s (which, with a `handle`, carries a
   public deck's verdict through that same projection), so the two cannot disagree.
@@ -420,6 +433,11 @@ it deliberately leaves out is listed at the end of this section.
   `truncated` flag, and no caveat is dropped (a `null` stays unknown, the bracket stays a
   floor with its note, combos keep `available`, mana keeps its caveats, the goldfish echoes
   its seed), because the caveats are what stop an assistant from over-reading the numbers.
+  Pricing's rows **page** rather than cap: "swap everything to its cheapest printing" needs
+  every row's target, so a 50-row cut would make the SPA's swap-all impossible on a bigger
+  deck. A page is a window over the core's one stable order (price, name, row identity),
+  and the totals and `swappable_count` stay the whole deck's on every page — the invariant
+  that `total_usd` is the deck's value cannot depend on which page was asked for.
   Suggestions is the exception in mechanism, not in rule: its core answers the
   `analytics_cache`'s serialised body (the REST read's exact bytes), so the tool parses that
   body through a narrow private mirror of the wire shape rather than recomputing it or
@@ -430,6 +448,12 @@ it deliberately leaves out is listed at the end of this section.
   the assistant rarely shows. `CardLine` keeps what a decklist reads (name, set, number, type,
   cost, prices) and the descriptions point at `search_cards` / `list_printings` for a card's
   links when the user wants to check a printing.
+- **`get_card` mirrors only four stores.** An assistant has no SPA to build "Where to buy",
+  so `get_card` rebuilds the card page's links (`card_detail/stores.rs`, a mirror of
+  `buyLinks.ts`) — but only TCGplayer and Cardmarket (the two that deep-link the exact
+  printing by id) and the other featured stores (Card Kingdom, MTG Mate), not the twenty-odd
+  regional ones: each mirrored template is one more place to keep in step, and the raw
+  `store_ids` beside them let a client build any other.
 - **Deck writes ride the General bucket.** MCP deck writes — cards, sections, folders,
   printings — are ordinary deck edits, not imports, so they share the per-user General bucket
   like every other MCP call rather than a class of their own; the caps (100 items, 100
@@ -437,7 +461,7 @@ it deliberately leaves out is listed at the end of this section.
 - **The stricter classes are charged in the tool, not by classifying `/api/mcp`.** On REST
   the per-user class is picked from the path (`UserRoute::from_path`): the analysis reads
   are Analytics (30/min) and an add-to-collection is Import (10/min), because each does far
-  more work than a page read. `/api/mcp` is one path for seventy-two tools, so classifying it
+  more work than a page read. `/api/mcp` is one path for seventy-four tools, so classifying it
   would put every search under the analysis or import quota, and peeking into the JSON-RPC
   body from the limiter would couple the middleware to the protocol. Instead the seven tools
   that do that work (`get_deck_analysis`, `get_holdings_analysis`' analytics kinds,
@@ -515,14 +539,25 @@ it deliberately leaves out is listed at the end of this section.
   it is made private again. Hosts that put destructive tools behind an extra prompt should do so
   for a publish; for an unpublish the cost is only an extra click.
 - **A `handle` argument on the existing reads, not a parallel `list_public_*` family.** A
-  public profile's lists and decks are the same shapes as the user's own, so `list_holdings`,
-  `get_holdings_analysis`, `list_product_holdings`, `list_decks`, `get_deck`,
+  public profile's lists and decks are the same shapes as the user's own, so `get_holdings`,
+  `list_holdings`, `get_holdings_analysis`, `list_product_holdings`, `list_decks`, `get_deck`,
   `get_deck_analysis`, `copy_deck` and `add_deck_to_collection` take an optional `handle`
   instead of a second family of near-identical tools — the tool list stays short, the
   assistant learns one shape, and only `get_public_profile` (the one shape with no private
   twin) is new. The reads go through the public routes' own resolvers, so "private" and
   "unknown" stay indistinguishable exactly as on REST, and one validation helper with one cap
-  serves every tool.
+  serves every tool. `get_holdings` with a `handle` reads one list per call rather than both,
+  because each list is its own public surface with its own flag: answering both at once would
+  need a combined "one of them is private" shape that the REST overlays never give.
+- **New holdings reads are kinds and inputs on the existing tools, not new tools.** The by-drop
+  / by-treatment groupings and the sealed per-set tiles are `get_holdings_analysis` kinds
+  (`set_drops`, `set_subtypes`, `product_sets`) and the dropped `ListParams` fields are inputs
+  on `export_holdings` / `get_buy_list` in `list_holdings`' own vocabulary
+  (`HeldListOptions`). The bulk cutoff is an input (`bulk_max_cents`), not a server-side read of
+  the user's setting, because that setting lives only in the browser (`stores/bulkThreshold.ts`)
+  — the assistant passes it when the user names it, and the answer says which cutoff applied
+  (`bulk_cutoff_cents`). Out of range is refused, where REST clamps: a tool argument is a
+  model's guess, and a silent clamp would report a figure for a cutoff nobody asked for.
 - **Public reads over MCP ride General, not REST's per-IP public class.** That class exists to
   bound anonymous, CDN-cached traffic per address. An MCP call is authenticated, never
   CDN-cached, and already behind `IpRoute::Mcp` and the per-user General bucket, so a second
@@ -570,8 +605,23 @@ it deliberately leaves out is listed at the end of this section.
   model to percent-encode a few hundred rows under a byte budget invites a broken link, so the
   tool builds the same link in Rust — a mirror the invariants pin to `bulkBuy.ts`. MTG Mate's
   paste list is not built: its rows are name + quantity, which the assistant can write itself.
-- **Deliberately not exposed.** Account settings (username, email, password, currency and
-  display preferences — `set_sharing` says to choose a username in the app); API keys and
+- **Prices stay USD; `get_account` hands over the rate.** Every tool returns USD (`usd`,
+  `usd_foil`, `usd_etched`, `*_usd`), as REST does — `get_card`'s `eur` (Cardmarket's own euro
+  price) and `tix` (Magic Online tickets) are the only non-USD figures, and the instructions and
+  `get_account`'s notes say never to convert them — and the user's display currency is applied at the edge — in the SPA, and for an
+  assistant by `get_account`'s `currency` + `usd_rate` (+ `rate_as_of`). Converting inside
+  every tool would fork each price-bearing projection (cards, products, decks, holdings,
+  analytics, buy lists, alerts) on a per-user setting, make one tool's answer differ by who
+  asks, and put a non-USD figure beside the USD-only alert thresholds; one rate the assistant
+  applies keeps every tool's output stable and the conversion in one place, as the SPA's is.
+  Only the user's own rate is returned, not the table: a USD user then needs no rate feed at
+  all, and an unavailable feed is a `null` rate with a quote-USD note — the SPA's own
+  fallback — never a failed call. `get_catalog_info` is the companion "how current" read: the
+  card import's status and provider timestamp (the `/status` route minus its free-text
+  `detail`) and the newest price snapshot dates.
+- **Deliberately not exposed.** Writing account settings (username, email, password, currency
+  and display preferences — `set_sharing` says to choose a username in the app; the username,
+  handle and display currency are **readable** through `get_account`, the email never); API keys and
   OAuth grants (an MCP credential must never mint or revoke credentials); the price-alert
   **channels** and release heads-ups (above) and test notifications; the online table (a
   realtime WebSocket surface, not a request/response tool); card scanning (an image upload);
@@ -606,6 +656,16 @@ it deliberately leaves out is listed at the end of this section.
   and read games and is refused every write — and the consent page's MCP wording
   (`web/src/lib/oauthConsent.ts`) is updated going forward to name the life counter.
 - **A seat's deck is a `deck_id` from `list_decks`** — the one way an assistant names a deck.
+- **The life reads page; they never just truncate.** REST hands the SPA a game's whole
+  history and up to 200 games at once; an assistant's answer must stay small, so
+  `list_life_games` (`limit` 1–20), `get_life_game`'s history (30 changes) and
+  `get_deck_records` (50) are bounded pages — each with an exact total and a "more" flag
+  (`page`, `history_page`) rather than a dead-end `truncated`, because `undo_life_change` takes
+  any `event_id` and a change the assistant can't see is one it can't undo. History pages count
+  back from the newest (page 1 = the latest 30, oldest of them first); the game list pages
+  through the core's own `offset` over the same `started_at, id` order REST uses, with the
+  total from one shared filter (`count_sessions_for`). The writes that answer with a game only
+  ever return its newest page — a write's answer is a confirmation, not a reading tool.
 - **The life counter's management is exposed; layout and rotation are not.** Deleting a game,
   editing its header (name, format, tracked counters) and adding, editing, removing and
   reordering seats are exposed, each behind explicit confirmation (`delete_life_game` and

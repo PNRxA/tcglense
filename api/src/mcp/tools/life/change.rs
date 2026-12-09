@@ -134,7 +134,8 @@ pub struct ChangeResult {
 pub struct UndoLifeChangeInput {
     /// The tracked game's `id`. It must be active.
     pub game_id: i32,
-    /// The change's `event_id` (from change_life, or get_life_game's history).
+    /// The change's `event_id` (from change_life, or get_life_game's history — older changes
+    /// are on its later `history_page`s).
     pub event_id: i32,
     /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
     #[serde(default)]
@@ -164,8 +165,10 @@ pub fn undo_tool() -> Tool {
     Tool::new(
         UNDO_NAME,
         format!(
-            "Undo one recorded change on an active tracked game, by its event_id; the \
-             player's later values are re-derived. Returns the game as it now stands. \
+            "Undo one recorded change on an active tracked game, by its event_id (from \
+             change_life, or get_life_game's history — page back with its history_page to \
+             find an older change); the player's later values are re-derived. Returns the \
+             game as it now stands. \
              {STATED_CHANGE}"
         ),
         input_schema::<UndoLifeChangeInput>(),

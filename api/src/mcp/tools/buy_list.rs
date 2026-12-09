@@ -22,6 +22,9 @@ use crate::handlers::shared::{BuyList, ListParams};
 use crate::handlers::wishlist::wishlist_buy_list_for;
 
 use super::deck_needed::Matching;
+use super::holdings_list::{
+    HeldFinish, HeldListOptions, HoldingSort, SortDirection, check_held_params,
+};
 use super::precons::MAX_SET_CHARS;
 use super::search::MAX_FILTER_CHARS;
 use super::{
@@ -81,6 +84,36 @@ pub struct GetBuyListInput {
     #[serde(default)]
     #[schemars(with = "String")]
     pub set: Option<String>,
+    /// Wish list only, with `set`: also the set's related sub-sets (its promos, tokens,
+    /// commander decks), as in list_holdings.
+    #[serde(default)]
+    #[schemars(with = "bool")]
+    pub include_related: Option<bool>,
+    /// Wish list only: row order, as in list_holdings (default "updated": most recently
+    /// changed first).
+    #[serde(default)]
+    #[schemars(with = "HoldingSort")]
+    pub sort: Option<HoldingSort>,
+    /// Wish list only: "asc" or "desc"; default is the sort's natural direction.
+    #[serde(default)]
+    #[schemars(with = "SortDirection")]
+    pub dir: Option<SortDirection>,
+    /// Wish list only: which wanted counter `min_copies` / `max_copies` read — "any"
+    /// (default), "regular" or "foil" (the latter two also keep only cards wanted in that
+    /// finish), as in list_holdings.
+    #[serde(default)]
+    #[schemars(with = "HeldFinish")]
+    pub finish: Option<HeldFinish>,
+    /// Wish list only: only cards wanted in at least this many copies (of `finish`).
+    #[schemars(range(min = 0))]
+    #[serde(default)]
+    #[schemars(with = "i32")]
+    pub min_copies: Option<i32>,
+    /// Wish list only: only cards wanted in at most this many copies (of `finish`).
+    #[schemars(range(min = 0))]
+    #[serde(default)]
+    #[schemars(with = "i32")]
+    pub max_copies: Option<i32>,
     /// Card rows per page (1–200, default 100).
     #[schemars(range(min = 1, max = 200))]
     #[serde(default)]
@@ -164,8 +197,10 @@ pub fn tool() -> Tool {
         NAME,
         format!(
             "A shopping list for a store: `source` \"wishlist\" lists the user's wanted cards \
-             (narrow with `filter`, in the search_cards filter syntax, or `set`; an unfiltered \
-             wish list also lists its wanted sealed products), \"decks\" the cards their \
+             (narrowed and ordered as list_holdings: `filter`, in the search_cards filter \
+             syntax, `set` with `include_related`, the wanted-copy filters `finish` / \
+             `min_copies` / `max_copies`, and `sort` / `dir`; a list with no filter, set or \
+             copy filter also lists its wanted sealed products), \"decks\" the cards their \
              decks need beyond their collection (`mode` and `deck_id` as get_needed_cards; \
              the copies are regular — pick the finish at the store). Each row is a printing \
              with the copies to buy and its TCGplayer product id (`tcgplayer_id`, `null` \
@@ -195,11 +230,20 @@ fn request(input: &GetBuyListInput) -> Result<(Request, u32, u16), ToolFailure> 
     let page = check_range("page", input.page.unwrap_or(1), MAX_PAGE)?;
     let filter = trimmed(input.filter.as_deref());
     let set = trimmed(input.set.as_deref());
+    let options = HeldListOptions {
+        include_related: input.include_related,
+        sort: input.sort,
+        dir: input.dir,
+        finish: input.finish,
+        min_copies: input.min_copies,
+        max_copies: input.max_copies,
+    };
     let request = match input.source {
         BuyListSource::Wishlist => {
             if input.mode.is_some() || input.deck_id.is_some() {
                 return Err(ToolFailure::new(
-                    "mode and deck_id are for source \"decks\"; a wish list takes filter and set",
+                    "mode and deck_id are for source \"decks\"; a wish list takes filter, set, \
+                     include_related, sort, dir, finish, min_copies and max_copies",
                 ));
             }
             if let Some(filter) = filter {
@@ -208,25 +252,21 @@ fn request(input: &GetBuyListInput) -> Result<(Request, u32, u16), ToolFailure> 
             if let Some(set) = set {
                 check_len("set", set, MAX_SET_CHARS)?;
             }
-            Request::Wishlist(ListParams {
-                page: None,
-                page_size: None,
+            let params = options.apply(ListParams {
                 q: filter.map(str::to_string),
-                sort: None,
-                dir: None,
                 // Set codes are stored lower-case.
                 set: set.map(str::to_lowercase),
-                include_related: None,
-                format: None,
-                min_copies: None,
-                max_copies: None,
-                finish: None,
-            })
+                ..ListParams::default()
+            });
+            // The listing's own order / copy-bound checks, before the rate charge.
+            check_held_params(&params)?;
+            Request::Wishlist(params)
         }
         BuyListSource::Decks => {
-            if filter.is_some() || set.is_some() {
+            if filter.is_some() || set.is_some() || options.is_given() {
                 return Err(ToolFailure::new(
-                    "filter and set are for source \"wishlist\"; the decks' list takes mode and \
+                    "filter, set, include_related, sort, dir, finish, min_copies and \
+                     max_copies are for source \"wishlist\"; the decks' list takes mode and \
                      deck_id",
                 ));
             }
@@ -382,8 +422,8 @@ fn mass_entry(game: &str, list: &BuyList) -> Option<MassEntry> {
 }
 
 /// JavaScript's `encodeURIComponent`: `A–Z a–z 0–9 - _ . ! ~ * ' ( )` pass, every other UTF-8
-/// byte becomes `%XX`.
-fn encode_uri_component(text: &str) -> String {
+/// byte becomes `%XX`. Shared with `get_card`'s store links (`card_detail/stores.rs`).
+pub(crate) fn encode_uri_component(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for byte in text.bytes() {
         if byte.is_ascii_alphanumeric()
@@ -424,10 +464,47 @@ mod tests {
             deck_id: None,
             filter: None,
             set: None,
+            include_related: None,
+            sort: None,
+            dir: None,
+            finish: None,
+            min_copies: None,
+            max_copies: None,
             limit: None,
             page: None,
             game: None,
         }
+    }
+
+    #[test]
+    fn a_wish_list_forwards_the_listings_order_and_wanted_filters() {
+        let mut wish = input(BuyListSource::Wishlist);
+        wish.set = Some("dsk".to_string());
+        wish.include_related = Some(true);
+        wish.sort = Some(HoldingSort::Name);
+        wish.dir = Some(SortDirection::Asc);
+        wish.finish = Some(HeldFinish::Regular);
+        wish.min_copies = Some(1);
+        wish.max_copies = Some(3);
+        match request(&wish) {
+            Ok((Request::Wishlist(params), ..)) => {
+                assert_eq!(params.include_related, Some(true));
+                assert_eq!(params.sort.as_deref(), Some("name"));
+                assert_eq!(params.dir.as_deref(), Some("asc"));
+                assert_eq!(params.finish.as_deref(), Some("regular"));
+                assert_eq!((params.min_copies, params.max_copies), (Some(1), Some(3)));
+            }
+            other => panic!("{other:?}"),
+        }
+        // The listing's own copy-bound rules refuse before the charge.
+        let mut inverted = input(BuyListSource::Wishlist);
+        inverted.min_copies = Some(4);
+        inverted.max_copies = Some(1);
+        assert!(request(&inverted).is_err());
+        // The decks' shortfall takes none of them.
+        let mut decks = input(BuyListSource::Decks);
+        decks.sort = Some(HoldingSort::Price);
+        assert!(request(&decks).is_err());
     }
 
     #[test]

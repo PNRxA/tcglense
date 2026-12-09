@@ -19,8 +19,9 @@ use crate::handlers::tools::life::{
 
 use crate::mcp::dto::Links;
 
-/// Most history entries `get_life_game` (and every write that answers with a game) returns —
-/// the newest ones, oldest of them first.
+/// Most history entries one page holds, oldest of them first. Page 1 is the newest changes —
+/// all every write that answers with a game ever returns; `get_life_game`'s `history_page`
+/// walks back through the older ones, so every `event_id` is reachable.
 pub const MAX_HISTORY: usize = 30;
 
 /// One tracked game: its header and seats.
@@ -91,14 +92,18 @@ pub struct CommanderDamage {
     pub value: i32,
 }
 
-/// One game in full: header + seats with their counters + the recent history.
+/// One game in full: header + seats with their counters + one page of the history.
 #[derive(Debug, Serialize)]
 pub struct LifeGameDetail {
     #[serde(flatten)]
     pub game: LifeGame,
-    /// The most recent changes (at most 30), oldest of them first.
+    /// One page of changes (at most 30), oldest of them first: page 1 is the most recent.
     pub history: Vec<HistoryEntry>,
-    /// Whether older changes exist beyond `history`.
+    /// Which page `history` is (1 = the newest changes; each later page is older).
+    pub history_page: u32,
+    /// Every change recorded in the game (exact), across all pages.
+    pub history_total: usize,
+    /// Whether older changes exist before `history` — ask for the next `history_page`.
     pub history_truncated: bool,
 }
 
@@ -243,8 +248,22 @@ fn history_entry(event: LifeEventResponse, names: &HashMap<i32, String>) -> Hist
 }
 
 /// The single-game shape: header, seats with their counters, and the newest
-/// [`MAX_HISTORY`] changes.
+/// [`MAX_HISTORY`] changes — what every write that answers with a game returns.
 pub fn detail(links: &Links, detail: LifeSessionDetail) -> LifeGameDetail {
+    detail_page(links, detail, 1)
+}
+
+/// The `[start, end)` slice of a `total`-long, oldest-first history that `page` (1-based,
+/// counted back from the newest) covers. A page past the oldest change is empty.
+fn history_window(total: usize, page: u32) -> (usize, usize) {
+    let newer = (page.saturating_sub(1) as usize).saturating_mul(MAX_HISTORY);
+    let end = total.saturating_sub(newer);
+    (end.saturating_sub(MAX_HISTORY), end)
+}
+
+/// [`detail`] with history page `page` (1 = the newest [`MAX_HISTORY`] changes, 2 the ones
+/// before those, …) — `get_life_game`'s shape.
+pub fn detail_page(links: &Links, detail: LifeSessionDetail, page: u32) -> LifeGameDetail {
     let LifeSessionDetail {
         session,
         events,
@@ -265,17 +284,20 @@ pub fn detail(links: &Links, detail: LifeSessionDetail) -> LifeGameDetail {
         })
         .collect();
 
-    let history_truncated = events.len() > MAX_HISTORY;
-    let skip = events.len().saturating_sub(MAX_HISTORY);
+    let history_total = events.len();
+    let (start, end) = history_window(history_total, page);
     let history = events
         .into_iter()
-        .skip(skip)
+        .skip(start)
+        .take(end - start)
         .map(|event| history_entry(event, &names))
         .collect();
     LifeGameDetail {
         game: header(links, h, players),
         history,
-        history_truncated,
+        history_page: page,
+        history_total,
+        history_truncated: start > 0,
     }
 }
 
@@ -363,6 +385,60 @@ mod tests {
         );
         assert!(!short.history_truncated);
         assert_eq!(short.history.len(), 1);
+        assert_eq!(short.history_total, 1);
+        assert_eq!(short.history_page, 1);
+    }
+
+    fn paged(events: i32, page: u32) -> LifeGameDetail {
+        detail_page(
+            &Links::new("https://cards.example"),
+            LifeSessionDetail {
+                session: session(&[], vec![seat(1, "Ann")]),
+                events: (1..=events).map(|id| event(id, 1)).collect(),
+                counters: Vec::new(),
+            },
+            page,
+        )
+    }
+
+    fn ids(out: &LifeGameDetail) -> Vec<i32> {
+        out.history.iter().map(|e| e.event_id).collect()
+    }
+
+    #[test]
+    fn history_pages_walk_back_to_the_first_change_with_an_exact_total() {
+        // 75 changes: page 1 = 46..=75, page 2 = 16..=45, page 3 = 1..=15 (the short last page).
+        let first = paged(75, 1);
+        assert_eq!(ids(&first), (46..=75).collect::<Vec<_>>());
+        assert_eq!(first.history_total, 75);
+        assert!(first.history_truncated);
+
+        let second = paged(75, 2);
+        assert_eq!(ids(&second), (16..=45).collect::<Vec<_>>());
+        assert_eq!(second.history_page, 2);
+        assert_eq!(second.history_total, 75);
+        assert!(second.history_truncated, "page 3 still holds older changes");
+
+        let last = paged(75, 3);
+        assert_eq!(ids(&last), (1..=15).collect::<Vec<_>>());
+        assert!(!last.history_truncated, "the first change is on this page");
+
+        // Past the oldest change: empty, nothing older, the total still exact.
+        let past = paged(75, 4);
+        assert!(past.history.is_empty());
+        assert!(!past.history_truncated);
+        assert_eq!(past.history_total, 75);
+
+        // An exact multiple of the page size ends cleanly.
+        assert!(!paged(60, 2).history_truncated);
+        assert_eq!(ids(&paged(60, 2)), (1..=30).collect::<Vec<_>>());
+        assert!(paged(60, 3).history.is_empty());
+
+        // No history at all, and a huge page never overflows.
+        assert!(paged(0, 1).history.is_empty());
+        assert!(paged(5, u32::MAX).history.is_empty());
+        // The write tools' `detail` is page 1.
+        assert_eq!(history_window(75, 1), (45, 75));
     }
 
     #[test]

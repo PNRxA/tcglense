@@ -40,8 +40,9 @@ pub struct CreateDeckInput {
     #[serde(default)]
     #[schemars(with = "String")]
     pub name: Option<String>,
-    /// The deck's format, e.g. "Commander", "Modern" (up to 50 characters). Not with
-    /// `from_precon`.
+    /// The deck's format, e.g. "Commander", "Modern" (up to 50 characters) — a format label
+    /// from get_catalog_info's `formats`, or legality and analysis won't recognise it. Not
+    /// with `from_precon`.
     #[schemars(length(max = 50))]
     #[serde(default)]
     #[schemars(with = "String")]
@@ -84,7 +85,9 @@ pub struct UpdateDeckInput {
     #[serde(default)]
     #[schemars(with = "String")]
     pub name: Option<String>,
-    /// A new format (up to 50 characters); "" clears it. Omitted = unchanged.
+    /// A new format (up to 50 characters) — a format label from get_catalog_info's
+    /// `formats`, or legality and analysis won't recognise it; "" clears it. Omitted =
+    /// unchanged.
     #[schemars(length(max = 50))]
     #[serde(default)]
     #[schemars(with = "String")]

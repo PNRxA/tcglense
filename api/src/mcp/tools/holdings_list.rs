@@ -224,6 +224,62 @@ pub fn tool() -> Tool {
     .with_annotations(read_only("List holdings"))
 }
 
+/// The listing's order and held-copy filters in this tool's vocabulary — the inputs
+/// `list_holdings` takes beside its `query` / `set` / paging, which `export_holdings` and
+/// `get_buy_list` forward too (the REST card export and wish-list buy list take the whole
+/// `ListParams`), so the three tools speak one vocabulary for one seam: each is a
+/// [`ListParams`] field resolved in `resolve_holdings_list`, never a `q:` leaf.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct HeldListOptions {
+    pub include_related: Option<bool>,
+    pub sort: Option<HoldingSort>,
+    pub dir: Option<SortDirection>,
+    pub finish: Option<HeldFinish>,
+    pub min_copies: Option<i32>,
+    pub max_copies: Option<i32>,
+}
+
+impl HeldListOptions {
+    /// Whether any option is given (a tool shape that takes none refuses them).
+    pub fn is_given(&self) -> bool {
+        self.include_related.is_some()
+            || self.sort.is_some()
+            || self.dir.is_some()
+            || self.finish.is_some()
+            || self.min_copies.is_some()
+            || self.max_copies.is_some()
+    }
+
+    /// `params` with these options written onto the REST listing's own fields.
+    pub fn apply(self, params: ListParams) -> ListParams {
+        ListParams {
+            sort: self.sort.map(|s| s.key().to_string()),
+            dir: self.dir.map(|d| {
+                match d {
+                    SortDirection::Asc => "asc",
+                    SortDirection::Desc => "desc",
+                }
+                .to_string()
+            }),
+            include_related: self.include_related,
+            min_copies: self.min_copies,
+            max_copies: self.max_copies,
+            finish: self.finish.map(|f| f.key().to_string()),
+            ..params
+        }
+    }
+}
+
+/// The REST listing's own checks of the order and the copy bounds (an unknown sort, a
+/// negative bound, a ceiling below the floor), run on `params` before a tool charges its
+/// rate class or reads anything — they are pure, so a malformed call costs nothing; the
+/// cores run them again.
+pub fn check_held_params(params: &ListParams) -> Result<(), ToolFailure> {
+    params.sort_spec()?;
+    params.copy_filter()?;
+    Ok(())
+}
+
 /// Validate a call before it reads anything, into the REST listing's own params. The
 /// copy-count bounds' own rules (not negative, ceiling ≥ floor) are the core's to enforce.
 fn list_params(input: &ListHoldingsInput) -> Result<ListParams, ToolFailure> {
@@ -237,26 +293,22 @@ fn list_params(input: &ListHoldingsInput) -> Result<ListParams, ToolFailure> {
     }
     let limit = check_range("limit", input.limit.unwrap_or(DEFAULT_LIMIT), MAX_LIMIT)?;
     let page = check_range("page", input.page.unwrap_or(1), MAX_PAGE)?;
-    Ok(ListParams {
+    let options = HeldListOptions {
+        include_related: input.include_related,
+        sort: input.sort,
+        dir: input.dir,
+        finish: input.finish,
+        min_copies: input.min_copies,
+        max_copies: input.max_copies,
+    };
+    Ok(options.apply(ListParams {
         page: Some(u64::from(page)),
         page_size: Some(u64::from(limit)),
         q: query.map(str::to_string),
-        sort: input.sort.map(|s| s.key().to_string()),
-        dir: input.dir.map(|d| {
-            match d {
-                SortDirection::Asc => "asc",
-                SortDirection::Desc => "desc",
-            }
-            .to_string()
-        }),
         // Set codes are stored lower-case (the catalog search folds them the same way).
         set: set.map(str::to_lowercase),
-        include_related: input.include_related,
-        format: None,
-        min_copies: input.min_copies,
-        max_copies: input.max_copies,
-        finish: input.finish.map(|f| f.key().to_string()),
-    })
+        ..ListParams::default()
+    }))
 }
 
 pub async fn run(

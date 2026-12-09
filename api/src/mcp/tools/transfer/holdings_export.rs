@@ -22,6 +22,9 @@ use crate::handlers::shared::require_game;
 use crate::handlers::wishlist::wishlist_cards_export_statement;
 
 use super::super::adjust::HoldingList;
+use super::super::holdings_list::{
+    HeldFinish, HeldListOptions, HoldingSort, SortDirection, check_held_params,
+};
 use super::super::products::{MAX_QUERY_CHARS, MAX_SET_CHARS};
 use super::super::{
     ToolContext, ToolFailure, check_len, input_schema, rate, read_only, resolve_game, trimmed,
@@ -80,6 +83,36 @@ pub struct ExportHoldingsInput {
     #[serde(default)]
     #[schemars(with = "String")]
     pub set: Option<String>,
+    /// "text" / "names" only, with `set`: also the set's related sub-sets (its promos,
+    /// tokens, commander decks), as in list_holdings.
+    #[serde(default)]
+    #[schemars(with = "bool")]
+    pub include_related: Option<bool>,
+    /// "text" / "names" only: row order, as in list_holdings (default "updated": most
+    /// recently changed first).
+    #[serde(default)]
+    #[schemars(with = "HoldingSort")]
+    pub sort: Option<HoldingSort>,
+    /// "text" / "names" only: "asc" or "desc"; default is the sort's natural direction.
+    #[serde(default)]
+    #[schemars(with = "SortDirection")]
+    pub dir: Option<SortDirection>,
+    /// "text" / "names" only: which held counter `min_copies` / `max_copies` read — "any"
+    /// (default), "regular" or "foil" (the latter two also keep only cards held in that
+    /// finish), as in list_holdings.
+    #[serde(default)]
+    #[schemars(with = "HeldFinish")]
+    pub finish: Option<HeldFinish>,
+    /// "text" / "names" only: only cards held in at least this many copies (of `finish`).
+    #[schemars(range(min = 0))]
+    #[serde(default)]
+    #[schemars(with = "i32")]
+    pub min_copies: Option<i32>,
+    /// "text" / "names" only: only cards held in at most this many copies (of `finish`).
+    #[schemars(range(min = 0))]
+    #[serde(default)]
+    #[schemars(with = "i32")]
+    pub max_copies: Option<i32>,
     /// Rows per page (1–500, default 200).
     #[schemars(range(min = 1, max = 500))]
     #[serde(default)]
@@ -128,8 +161,11 @@ pub fn tool() -> Tool {
              finish, foil on a \" *F*\" line — the line format import_collection and the \
              deck importers read), \"names\" (each card name once), or for the collection \
              only \"archidekt\" / \"moxfield\" (those sites' collection CSVs, sorted by name). \
-             \"text\" and \"names\" take an optional `filter` (card-search syntax) and `set`, \
-             and list cards most recently changed first. Returns `content` (the page as a \
+             \"text\" and \"names\" take list_holdings' narrowing — an optional `filter` \
+             (card-search syntax, matching what a card is, never what is held), `set` (with \
+             `include_related`), and the held-copy filters `finish` / `min_copies` / \
+             `max_copies` — and its order (`sort`, `dir`; default most recently changed \
+             first). Returns `content` (the page as a \
              file), its `filename`, `rows`, the exact `total_rows`, and `truncated` / \
              `next_page` when more remain (`limit` 1–500 rows, default 200) — show or save \
              the content as it is. Sealed products are not included. {}",
@@ -148,10 +184,19 @@ fn list_params(
 ) -> Result<ListParams, ToolFailure> {
     let filter = trimmed(input.filter.as_deref());
     let set = trimmed(input.set.as_deref());
-    if format.csv().is_some() && (filter.is_some() || set.is_some()) {
+    let options = HeldListOptions {
+        include_related: input.include_related,
+        sort: input.sort,
+        dir: input.dir,
+        finish: input.finish,
+        min_copies: input.min_copies,
+        max_copies: input.max_copies,
+    };
+    if format.csv().is_some() && (filter.is_some() || set.is_some() || options.is_given()) {
         return Err(ToolFailure::new(
-            "filter and set go with the text and names formats; a CSV export is the whole \
-             collection",
+            "filter and set go with the text and names formats, as do include_related, \
+             sort, dir, finish, min_copies and max_copies; a CSV export is the whole \
+             collection, sorted by name",
         ));
     }
     if let Some(filter) = filter {
@@ -160,11 +205,15 @@ fn list_params(
     if let Some(set) = set {
         check_len("set", set, MAX_SET_CHARS)?;
     }
-    Ok(ListParams {
+    let params = options.apply(ListParams {
         q: filter.map(str::to_string),
-        set: set.map(str::to_string),
+        // Set codes are stored lower-case (the catalog search folds them the same way).
+        set: set.map(str::to_lowercase),
         ..ListParams::default()
-    })
+    });
+    // The listing's own order / copy-bound checks, before the rate charge.
+    check_held_params(&params)?;
+    Ok(params)
 }
 
 pub async fn run(
@@ -270,9 +319,59 @@ mod tests {
             format: Some(format),
             filter: filter.map(str::to_string),
             set: set.map(str::to_string),
+            include_related: None,
+            sort: None,
+            dir: None,
+            finish: None,
+            min_copies: None,
+            max_copies: None,
             limit: None,
             page: None,
             game: None,
+        }
+    }
+
+    #[test]
+    fn the_text_shapes_forward_the_listings_order_and_held_filters() {
+        let call = ExportHoldingsInput {
+            include_related: Some(true),
+            sort: Some(HoldingSort::Price),
+            dir: Some(SortDirection::Desc),
+            finish: Some(HeldFinish::Foil),
+            min_copies: Some(2),
+            max_copies: Some(4),
+            ..input(HoldingsExportFormat::Text, None, Some(" DSK "))
+        };
+        let params = list_params(&call, HoldingsExportFormat::Text).expect("valid");
+        assert_eq!(params.set.as_deref(), Some("dsk"));
+        assert_eq!(params.include_related, Some(true));
+        assert_eq!(params.sort.as_deref(), Some("price"));
+        assert_eq!(params.dir.as_deref(), Some("desc"));
+        assert_eq!(params.finish.as_deref(), Some("foil"));
+        assert_eq!((params.min_copies, params.max_copies), (Some(2), Some(4)));
+
+        // The listing's own copy-bound rules refuse before anything is charged or read.
+        for (min, max) in [(Some(-1), None), (Some(3), Some(2))] {
+            let call = ExportHoldingsInput {
+                min_copies: min,
+                max_copies: max,
+                ..input(HoldingsExportFormat::Names, None, None)
+            };
+            assert!(
+                list_params(&call, HoldingsExportFormat::Names).is_err(),
+                "{min:?} {max:?}"
+            );
+        }
+        // A CSV export is the whole collection: none of them applies.
+        for format in [
+            HoldingsExportFormat::Archidekt,
+            HoldingsExportFormat::Moxfield,
+        ] {
+            let call = ExportHoldingsInput {
+                sort: Some(HoldingSort::Name),
+                ..input(format, None, None)
+            };
+            assert!(list_params(&call, format).is_err());
         }
     }
 

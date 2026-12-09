@@ -468,6 +468,7 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
             "get_card",
             "list_sets",
             "get_set",
+            "get_catalog_info",
             "get_holdings",
             "add_cards",
             "remove_cards",
@@ -512,6 +513,7 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
             "delete_deck_folder",
             "move_deck_to_folder",
             "add_deck_to_collection",
+            "get_account",
             "get_sharing",
             "set_sharing",
             "get_public_profile",
@@ -597,7 +599,8 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
     // `[]` is valid with a filter, so the schema sets no minimum.
     assert!(search["queries"].get("minItems").is_none(), "{search:?}");
     assert_eq!(search["queries"]["items"]["maxLength"], 200);
-    assert_eq!(search["limit"]["maximum"], 10);
+    assert_eq!(search["limit"]["maximum"], 50);
+    assert_eq!(search["page"]["maximum"], 1000);
     assert_eq!(search["filter"]["maxLength"], 200);
     // Either `queries` or `filter` may be given, so neither is required by the schema.
     assert!(
@@ -879,7 +882,8 @@ async fn list_printings_lists_the_card_then_its_other_printings() {
         .map(|p| p["id"].as_str().unwrap())
         .collect();
     assert_eq!(ids, [RELIC_DMU, RELIC_DMB]);
-    assert_eq!(out["truncated"], false);
+    assert_eq!(out["total"], 2);
+    assert_eq!(out["has_more"], false);
 
     let result = call(&app, &key, "list_printings", json!({ "card_id": "nope" })).await;
     assert!(tool_error(&result).contains("not found"));
@@ -1478,6 +1482,8 @@ async fn read_only_credentials_can_read_but_never_write() {
             ("get_card", json!({ "card_id": WHITE_SENTINEL })),
             ("list_sets", json!({})),
             ("get_set", json!({ "code": "dmb" })),
+            ("get_catalog_info", json!({})),
+            ("get_account", json!({})),
             (
                 "get_product_analysis",
                 json!({ "product_id": "900002", "kind": "containers" }),
@@ -1567,7 +1573,7 @@ async fn input_caps_are_enforced_and_nothing_is_written() {
         &app,
         &key,
         "search_cards",
-        json!({ "queries": ["x"], "limit": 11 }),
+        json!({ "queries": ["x", "y"], "limit": 11 }),
     )
     .await;
     assert!(tool_error(&result).contains("limit"));

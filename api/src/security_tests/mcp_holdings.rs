@@ -716,3 +716,148 @@ async fn the_rest_analytics_budget_limits_the_tool() {
     );
     assert!(message.contains("rate limited"), "{message}");
 }
+
+/// The by-set reads the tool added beside `summary` / `sets` — the bulk cutoff, the
+/// by-treatment grouping and the sealed per-set tiles — against the REST reads they wrap,
+/// for the user's own lists and a public one by handle; and `get_holdings` by handle.
+#[tokio::test]
+async fn the_set_groupings_bulk_cutoff_and_public_counts_match_rest() {
+    let app = mcp_app().await;
+    let (session, key) = user_with_key(&app, "mcp-hold-groups@example.com", "read_write").await;
+    let ids = priced_ids(&app, 3).await;
+    hold(
+        &app,
+        &key,
+        "collection",
+        &[(&ids[0], 2, false), (&ids[1], 1, true), (&ids[2], 4, false)],
+    )
+    .await;
+    hold(&app, &key, "wishlist", &[(&ids[2], 1, false)]).await;
+    structured(
+        &call(
+            &app,
+            &key,
+            "add_products",
+            json!({ "items": [{ "product_id": "900001", "quantity": 2 }] }),
+        )
+        .await,
+    );
+
+    // A custom bulk cutoff reads REST's figure for the same cutoff, and is named back.
+    let out = structured(
+        &call(
+            &app,
+            &key,
+            ANALYSIS,
+            json!({ "kind": "summary", "bulk_max_cents": 100000 }),
+        )
+        .await,
+    );
+    assert_eq!(out["bulk_cutoff_cents"], 100000);
+    let theirs = rest(
+        &app,
+        &session,
+        "/api/collection/mtg/summary?bulk_max_cents=100000",
+    )
+    .await;
+    assert_eq!(out["summary"]["bulk_value_usd"], theirs["bulk_value_usd"]);
+    assert_eq!(out["summary"]["bulk_value_usd"], theirs["total_value_usd"]);
+    let sets = analyse(&app, &key, "sets", json!({ "bulk_max_cents": 0 })).await;
+    let tiles = rest(&app, &session, "/api/collection/mtg/sets?bulk_max_cents=0").await;
+    for (ours, tile) in sets["sets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(tiles["data"].as_array().unwrap())
+    {
+        assert_eq!(ours["held_bulk_value_usd"], tile["owned_bulk_value_usd"]);
+        assert_eq!(ours["has_drops"], tile["has_drops"]);
+        assert_eq!(ours["has_subtypes"], tile["has_subtypes"]);
+    }
+    let refused = tool_error(
+        &raw(
+            &app,
+            &key,
+            ANALYSIS,
+            json!({ "kind": "summary", "bulk_max_cents": -1 }),
+        )
+        .await,
+    );
+    assert!(refused.contains("between 0 and"), "{refused}");
+
+    // The by-treatment grouping of the first held set: REST's groups, counted exactly.
+    let code = sets["sets"][0]["code"].as_str().unwrap().to_string();
+    let ours = analyse(&app, &key, "set_subtypes", json!({ "set": code })).await;
+    let theirs = rest(
+        &app,
+        &session,
+        &format!("/api/collection/mtg/sets/{code}/subtypes?page_size=10"),
+    )
+    .await;
+    assert_eq!(ours["total_groups"], theirs["total"]);
+    assert!(ours["total_groups"].as_u64().unwrap() >= 1);
+    for (group, rest_group) in ours["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(theirs["data"].as_array().unwrap())
+    {
+        assert_eq!(group["title"], rest_group["title"]);
+        assert_eq!(group["held_cards"], rest_group["card_count"]);
+    }
+    let refused = tool_error(&raw(&app, &key, ANALYSIS, json!({ "kind": "set_drops" })).await);
+    assert!(refused.contains("needs `set`"), "{refused}");
+
+    // The sealed per-set tiles: sealed copies, never cards.
+    let ours = analyse(&app, &key, "product_sets", json!({})).await;
+    let theirs = rest(&app, &session, "/api/collection/mtg/products/sets").await;
+    let tiles = theirs["data"].as_array().unwrap();
+    assert_eq!(ours["total_sets"].as_u64().unwrap() as usize, tiles.len());
+    assert_eq!(ours["sets"][0]["code"], tiles[0]["code"]);
+    assert_eq!(ours["sets"][0]["total_products"], 2);
+    assert!(ours["note"].as_str().unwrap().contains("sealed copies"));
+
+    // Public by handle: the shared collection's counts and tiles; the private wish list is
+    // the same not-found as an unknown handle.
+    let handle = name(&app, &session, "grouper").await;
+    share(&app, &session, "collection").await;
+    let (_, reader) = user_with_key(&app, "mcp-hold-groups-reader@example.com", "read").await;
+    let counts = structured(
+        &call(
+            &app,
+            &reader,
+            "get_holdings",
+            json!({ "card_ids": [ids[0], ids[1]], "handle": handle }),
+        )
+        .await,
+    );
+    assert_eq!(counts["handle"], json!(handle));
+    let rows = counts["holdings"].as_array().unwrap();
+    assert_eq!(rows[0]["collection"]["quantity"], 2);
+    assert_eq!(rows[1]["collection"]["foil_quantity"], 1);
+    assert!(rows[0].get("wishlist").is_none());
+    let public_sets = analyse(&app, &reader, "product_sets", json!({ "handle": handle })).await;
+    assert_eq!(public_sets["total_sets"], ours["total_sets"]);
+    let private = tool_error(
+        &raw(
+            &app,
+            &reader,
+            "get_holdings",
+            json!({ "card_ids": [ids[2]], "handle": handle, "list": "wishlist" }),
+        )
+        .await,
+    );
+    let unknown = tool_error(
+        &raw(
+            &app,
+            &reader,
+            "get_holdings",
+            json!({ "card_ids": [ids[2]], "handle": "nobody-9999", "list": "wishlist" }),
+        )
+        .await,
+    );
+    assert_eq!(
+        private.replace(&handle, "?"),
+        unknown.replace("nobody-9999", "?")
+    );
+}

@@ -8,11 +8,13 @@
 //! act on. JSON-RPC errors are reserved for a call the server cannot route or whose
 //! arguments do not deserialise (`-32602`, in `server.rs`).
 
+pub mod account;
 pub mod adjust;
 pub mod alerts;
 pub mod art_tags;
 pub mod buy_list;
 pub mod card_detail;
+pub mod catalog_info;
 pub mod deck_analysis;
 pub mod deck_cards;
 pub mod deck_compare;

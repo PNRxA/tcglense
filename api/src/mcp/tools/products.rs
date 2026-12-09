@@ -10,6 +10,11 @@
 //! `booster` are a pull pool and `variable` "may be included"; card sections list distinct
 //! cards with no quantities, so a section's count is `distinct_cards` and nothing here reads
 //! as "the number of cards in the product". Every `get_product` answer carries [`NOTE`].
+//!
+//! `search_products` takes the sealed browse's `sort` / `dir` / `page`, and `get_product`
+//! the product-cards route's `q` (as `query`), `sort` and `dir` — the REST params, passed
+//! through to the same cores. A `query` narrows the section list too (as the page does), so
+//! the sections, their `distinct_cards` and the paged cards all describe the matching cards.
 
 use rmcp::model::Tool;
 use rmcp::schemars::JsonSchema;
@@ -23,6 +28,7 @@ use crate::handlers::precons::precons_shipped_in;
 use crate::handlers::shared::{ProductResponse, load_product, product_response, set_name_map};
 
 use super::super::dto::{CardLine, Links};
+use super::holdings_list::SortDirection;
 use super::{
     ToolContext, ToolFailure, check_len, check_range, input_schema, read_only, resolve_game,
     trimmed,
@@ -42,6 +48,10 @@ pub const MAX_ID_CHARS: usize = 200;
 pub const DEFAULT_LIMIT: u8 = 10;
 /// Most results one search returns.
 pub const MAX_LIMIT: u8 = 25;
+/// Highest search `page` accepted.
+pub const MAX_SEARCH_PAGE: u32 = 1_000;
+/// Longest `get_product` card `query`, in characters (after trimming).
+pub const MAX_CARD_QUERY_CHARS: usize = 200;
 /// Cards per `get_product` page.
 pub const CARD_PAGE_SIZE: u64 = 100;
 /// Highest `page` accepted (a million cards — far past any product).
@@ -52,6 +62,71 @@ pub const NOTE: &str = "Only `contains` cards are guaranteed in every copy. `exc
      — they are not contents. Card sections list each distinct card once, with no \
      quantities (`distinct_cards` is not a count of cards in the box); for a deck product \
      use get_precon (see `precons`) for exact counts.";
+
+/// How `search_products` orders its results (the sealed browse's `sort` keys).
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars", inline)]
+#[serde(rename_all = "lowercase")]
+pub enum ProductSortArg {
+    /// By name, A–Z (the default).
+    Name,
+    /// By market price, priciest first.
+    Price,
+    /// By release date, newest first.
+    Released,
+}
+
+impl ProductSortArg {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Name => "name",
+            Self::Price => "price",
+            Self::Released => "released",
+        }
+    }
+}
+
+/// How `get_product` orders a page of cards (the shared card-list `sort` keys).
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars", inline)]
+#[serde(rename_all = "lowercase")]
+pub enum ProductCardSort {
+    Name,
+    /// Collector number.
+    Number,
+    /// Rarest first.
+    Rarity,
+    /// Mana value.
+    Cmc,
+    /// Priciest first (USD, the foil price when a card has no regular one).
+    Price,
+    /// Newest printing first.
+    Released,
+    /// Most played on EDHREC first.
+    Edhrec,
+}
+
+impl ProductCardSort {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Name => "name",
+            Self::Number => "number",
+            Self::Rarity => "rarity",
+            Self::Cmc => "cmc",
+            Self::Price => "price",
+            Self::Released => "released",
+            Self::Edhrec => "edhrec",
+        }
+    }
+}
+
+/// A sort direction's REST spelling.
+fn dir_key(dir: SortDirection) -> &'static str {
+    match dir {
+        SortDirection::Asc => "asc",
+        SortDirection::Desc => "desc",
+    }
+}
 
 /// Which card section of a product `get_product` pages.
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, JsonSchema)]
@@ -95,16 +170,30 @@ pub struct SearchProductsInput {
     #[schemars(with = "String")]
     pub set: Option<String>,
     /// Only products of this type, exactly as a result's `product_type` reads, e.g.
-    /// "collector_display".
+    /// "collector_display". The get_catalog_info tool lists every valid type.
     #[schemars(length(max = 100))]
     #[serde(default, rename = "type")]
     #[schemars(with = "String")]
     pub product_type: Option<String>,
+    /// Order: "name" (default, A–Z), "price" (priciest first) or "released" (newest first).
+    #[serde(default)]
+    #[schemars(with = "ProductSortArg")]
+    pub sort: Option<ProductSortArg>,
+    /// "asc" or "desc"; default is the sort's natural direction.
+    #[serde(default)]
+    #[schemars(with = "SortDirection")]
+    pub dir: Option<SortDirection>,
     /// Most products to return (1–25, default 10).
     #[schemars(range(min = 1, max = 25))]
     #[serde(default)]
     #[schemars(with = "u8")]
     pub limit: Option<u8>,
+    /// Which page of `limit` products (1-based, default 1); `has_more` says whether to ask
+    /// for the next.
+    #[schemars(range(min = 1, max = MAX_SEARCH_PAGE))]
+    #[serde(default)]
+    #[schemars(with = "u32")]
+    pub page: Option<u32>,
     /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
     #[serde(default)]
     #[schemars(with = "String")]
@@ -130,6 +219,24 @@ pub struct GetProductInput {
     #[serde(default)]
     #[schemars(with = "String")]
     pub component: Option<String>,
+    /// Search syntax narrowing the product's cards — the same grammar as search_cards'
+    /// filter, e.g. "r:mythic", "t:creature c:g", "lightning" (name words). The sections
+    /// and their `distinct_cards` then describe only the matching cards.
+    #[schemars(length(max = MAX_CARD_QUERY_CHARS))]
+    #[serde(default)]
+    #[schemars(with = "String")]
+    pub query: Option<String>,
+    /// Order of the page's cards: "name", "number", "rarity", "cmc", "price", "released" or
+    /// "edhrec". Default: the product's own order (guaranteed cards first, then by set
+    /// number). With no `section`, it orders the cards within each section.
+    #[serde(default)]
+    #[schemars(with = "ProductCardSort")]
+    pub sort: Option<ProductCardSort>,
+    /// "asc" or "desc" for `sort`; default is the sort's natural direction (e.g. priciest
+    /// first for "price").
+    #[serde(default)]
+    #[schemars(with = "SortDirection")]
+    pub dir: Option<SortDirection>,
     /// Which page of 100 cards (default 1).
     #[schemars(range(min = 1, max = 10000))]
     #[serde(default)]
@@ -175,6 +282,7 @@ impl ProductSummary {
 #[derive(Debug, Serialize)]
 pub struct SearchProductsOutput {
     pub products: Vec<ProductSummary>,
+    pub page: u64,
     /// How many products match in all.
     pub total: u64,
     /// Whether more matched than were returned.
@@ -242,7 +350,12 @@ pub struct CardPage {
     /// The section paged; `null` for a whole component (`component` without `section`).
     pub section: Option<ProductSection>,
     pub component: Option<String>,
+    /// The card `query` applied, if any.
+    pub query: Option<String>,
     pub page: u64,
+    /// How many **distinct** cards the paged section or component lists (matching `query`)
+    /// — not a count of cards in the box.
+    pub distinct_cards: u64,
     pub has_more: bool,
     pub items: Vec<ProductCardLine>,
 }
@@ -264,8 +377,11 @@ pub fn search_tool() -> Tool {
     Tool::new(
         SEARCH_NAME,
         "Search the catalog's sealed products (booster boxes and packs, bundles, Commander \
-         decks, Secret Lair drops, …) by name words, set code and/or product type. Every \
-         filter is optional. Use a result's `id` with get_product to see what is in it.",
+         decks, Secret Lair drops, …) by name words, set code and/or product type \
+         (get_catalog_info lists the types). Every filter is optional. Order with `sort` \
+         (\"name\" A–Z by default, \"price\" priciest first, \"released\" newest first) \
+         and `dir`; `total` is the exact match count, and while `has_more` is true the next \
+         `page` has more. Use a result's `id` with get_product to see what is in it.",
         input_schema::<SearchProductsInput>(),
     )
     .with_title("Search products")
@@ -278,7 +394,9 @@ pub fn get_tool() -> Tool {
         "Read one sealed product: what is in the box (`components`), the preconstructed decks \
          it ships (`precons`), its card sections and one page of 100 cards from one section (default \
          `contains`) or one `component` (all its sections unless `section` is given). \
-         Only `contains` cards are guaranteed in every copy; `exclusive` and `booster` cards \
+         Narrow the cards with `query` (search syntax, e.g. \"r:mythic\", \"t:creature\") and \
+         order them with `sort` / `dir` (e.g. `sort: \"price\"` for the priciest first); \
+         `page` walks the rest while `has_more` is true. Only `contains` cards are guaranteed in every copy; `exclusive` and `booster` cards \
          are the pool its boosters can open and `variable` cards may be included — never \
          describe those as contents. A section lists each distinct card once with no \
          quantities, so `distinct_cards` is not how many cards the box holds; for a deck \
@@ -305,13 +423,15 @@ fn search_params(input: &SearchProductsInput) -> Result<ProductListParams, ToolF
         check_len("type", product_type, MAX_TYPE_CHARS)?;
     }
     let limit = check_range("limit", input.limit.unwrap_or(DEFAULT_LIMIT), MAX_LIMIT)?;
+    let page = check_range("page", input.page.unwrap_or(1), MAX_SEARCH_PAGE)?;
     Ok(ProductListParams {
-        page: Some(1),
+        page: Some(u64::from(page)),
         page_size: Some(u64::from(limit)),
         q: query.map(str::to_string),
         set: set.map(str::to_string),
         type_filter: product_type.map(str::to_string),
-        ..ProductListParams::default()
+        sort: input.sort.map(|sort| sort.key().to_string()),
+        dir: input.dir.map(|dir| dir_key(dir).to_string()),
     })
 }
 
@@ -328,6 +448,7 @@ pub async fn search(
             .into_iter()
             .map(|product| ProductSummary::new(ctx.links, &game, product))
             .collect(),
+        page: page.page,
         total: page.total,
         has_more: page.has_more,
     })
@@ -348,6 +469,13 @@ pub async fn get(
         check_len("component", component, MAX_ID_CHARS)?;
     }
     let page = check_range("page", input.page.unwrap_or(1), MAX_CARD_PAGE)?;
+    let query = trimmed(input.query.as_deref()).map(str::to_string);
+    if let Some(query) = &query {
+        check_len("query", query, MAX_CARD_QUERY_CHARS)?;
+    }
+    if input.dir.is_some() && input.sort.is_none() {
+        return Err(ToolFailure::new("`dir` applies only with `sort`"));
+    }
     // A component alone pages the whole component (as REST's `?component=` does); the
     // product alone pages its guaranteed contents.
     let section = match (input.section, &component) {
@@ -381,7 +509,7 @@ pub async fn get(
         ctx.state,
         &game,
         &product,
-        &ProductCardSectionsParams::default(),
+        &ProductCardSectionsParams { q: query.clone() },
     )
     .await?
     .into_iter()
@@ -401,7 +529,9 @@ pub async fn get(
             page_size: Some(CARD_PAGE_SIZE),
             section: section.map(|s| s.as_str().to_string()),
             component: component.clone(),
-            ..ProductCardsParams::default()
+            q: query.clone(),
+            sort: input.sort.map(|sort| sort.key().to_string()),
+            dir: input.dir.map(|dir| dir_key(dir).to_string()),
         },
     )
     .await?;
@@ -416,7 +546,9 @@ pub async fn get(
         cards: CardPage {
             section,
             component,
+            query,
             page: cards.page,
+            distinct_cards: cards.total,
             has_more: cards.has_more,
             items: cards
                 .data
@@ -443,7 +575,10 @@ mod tests {
             query: None,
             set: set.map(str::to_string),
             product_type: None,
+            sort: None,
+            dir: None,
             limit,
+            page: None,
             game: None,
         };
         assert!(search_params(&input(None, Some(0))).is_err());
@@ -452,6 +587,38 @@ mod tests {
         let params = search_params(&input(Some(" dmb "), Some(3))).expect("valid");
         assert_eq!(params.set.as_deref(), Some("dmb"));
         assert_eq!(params.page_size, Some(3));
+        assert_eq!(params.page, Some(1));
+        assert_eq!((params.sort, params.dir), (None, None));
+    }
+
+    #[test]
+    fn search_passes_sort_direction_and_page_through() {
+        let input = |sort, dir, page| SearchProductsInput {
+            query: None,
+            set: None,
+            product_type: None,
+            sort,
+            dir,
+            limit: None,
+            page,
+            game: None,
+        };
+        let params = search_params(&input(
+            Some(ProductSortArg::Price),
+            Some(SortDirection::Asc),
+            Some(4),
+        ))
+        .expect("valid");
+        assert_eq!(params.sort.as_deref(), Some("price"));
+        assert_eq!(params.dir.as_deref(), Some("asc"));
+        assert_eq!(params.page, Some(4));
+        for page in [0, MAX_SEARCH_PAGE + 1] {
+            assert!(
+                search_params(&input(None, None, Some(page))).is_err(),
+                "{page}"
+            );
+        }
+        assert!(search_params(&input(None, None, Some(MAX_SEARCH_PAGE))).is_ok());
     }
 
     #[test]

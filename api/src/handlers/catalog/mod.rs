@@ -59,7 +59,7 @@ pub use boosters::{open_product, product_ev};
 #[cfg(test)]
 pub(crate) use cards::MAX_PREVIEW_ROWS;
 pub use cards::{card_names, card_prints, get_card, list_cards, preview_cards};
-pub(crate) use cards::{filter_cards, other_printings, search_cards};
+pub(crate) use cards::{filter_cards, other_printings_page, search_cards};
 pub use combos::card_combos;
 pub use export::{export_cards, export_set_cards};
 pub use image::card_image;
@@ -101,6 +101,10 @@ pub use sets::{
 };
 pub(crate) use sets::{dress_sets_in, set_detail, set_drop_page, set_rows, set_subtype_page};
 pub use status::{ingest_status, list_games};
+// The catalog-info cores the MCP `get_catalog_info` tool shares with the REST handlers:
+// the card-data import status and the sealed-product type vocabulary.
+pub(crate) use products::product_types;
+pub(crate) use status::ingest_status_for;
 
 // The `#[utoipa::path]`-generated route metadata structs, re-exported alongside the
 // handlers they document so `crate::openapi::ApiDoc`'s `paths(...)` list can name them
@@ -371,6 +375,13 @@ fn catalog_cards(game: &str) -> Select<card::Entity> {
 /// `MAX_PAGE_SIZE` rather than an unbounded response. Built on [`catalog_cards`], so a
 /// folded foil-★ variant isn't offered as a separate printing of its own base.
 fn prints_query(game: &str, oracle_id: &str, exclude_id: i32) -> Select<card::Entity> {
+    all_prints_query(game, oracle_id, exclude_id).limit(MAX_PAGE_SIZE)
+}
+
+/// [`prints_query`] without its cap: every other printing, in the same order. The MCP
+/// `list_printings` tool pages it ([`cards::other_printings_page`]) so a card with more
+/// printings than one `/prints` answer holds is still listable in full, a page at a time.
+fn all_prints_query(game: &str, oracle_id: &str, exclude_id: i32) -> Select<card::Entity> {
     catalog_cards(game)
         .filter(card::Column::OracleId.eq(oracle_id))
         .filter(card::Column::Id.ne(exclude_id))
@@ -383,7 +394,6 @@ fn prints_query(game: &str, oracle_id: &str, exclude_id: i32) -> Select<card::En
         )
         .order_by_asc(card::Column::CollectorNumber)
         .order_by_asc(card::Column::Id)
-        .limit(MAX_PAGE_SIZE)
 }
 
 /// Query the game's **distinct** card names whose name contains `term`
