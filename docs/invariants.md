@@ -791,9 +791,11 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (default 10), `page` 1–10000, `query` ≤ 200, `set` ≤ 20; `add_products` / `remove_products`
   1–50 items, quantity 1–100 per item, product ids ≤ 200 (the card adjust's caps, through its
   own `check_item_count` / `item_delta`); `add_deck_to_collection`'s `precon` ≤ 200;
-  `list_life_games` `limit` 1–20 (default 10); `get_life_game` (and every life write that
-  answers with a game) the newest 30 history entries (`history_truncated`); `get_deck_records`
-  at most 50 (`truncated`); `start_life_game` at most 12 players; `change_life` 1–20 changes,
+  `list_life_games` `limit` 1–20 (default 10), `page` 1–10000 (exact `total`, `has_more`);
+  `get_life_game` 30 history entries a page, `history_page` 1–10000 counted back from the
+  newest (exact `history_total`, `history_truncated` = older changes remain) — every life
+  write that answers with a game returns the newest page only; `get_deck_records` 50 a page,
+  `page` 1–1000 (exact `total`, `has_more`); `start_life_game` at most 12 players; `change_life` 1–20 changes,
   `delta` −1000…1000, `set_to` within the counter's own range; `add_life_player` the core's
   12 seats, `reorder_life_players` 1–12 ids; every `handle` ≤ 25 (the one handle cap);
   `get_card` 25 combos (text ≤ 400), 50 products, 25 precons a page (`precons_page` 1–1000),

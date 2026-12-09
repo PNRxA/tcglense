@@ -5,8 +5,8 @@
 //! `remove_life_player`, `reorder_life_players`).
 //!
 //! Every tool is a thin wrapper over the in-process cores the REST handlers in
-//! [`crate::handlers::tools::life`] use (`list_sessions_for`, `get_session_for`,
-//! `deck_records_for`, `create_session_for`, `adjust_life_for`, `undo_life_event_for`,
+//! [`crate::handlers::tools::life`] use (`list_sessions_for` + `count_sessions_for`,
+//! `get_session_for`, `deck_records_for`, `create_session_for`, `adjust_life_for`, `undo_life_event_for`,
 //! `finish_session_for`, `update_session_for`, `delete_session_for`, `add_player_for`,
 //! `update_player_for`, `remove_player_for`, `reorder_players_for`), so the life counter's
 //! invariants — ownership via `load_session` (a foreign game is not-found), a finished game's

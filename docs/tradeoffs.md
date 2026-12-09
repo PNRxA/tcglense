@@ -642,6 +642,16 @@ it deliberately leaves out is listed at the end of this section.
   and read games and is refused every write — and the consent page's MCP wording
   (`web/src/lib/oauthConsent.ts`) is updated going forward to name the life counter.
 - **A seat's deck is a `deck_id` from `list_decks`** — the one way an assistant names a deck.
+- **The life reads page; they never just truncate.** REST hands the SPA a game's whole
+  history and up to 200 games at once; an assistant's answer must stay small, so
+  `list_life_games` (`limit` 1–20), `get_life_game`'s history (30 changes) and
+  `get_deck_records` (50) are bounded pages — each with an exact total and a "more" flag
+  (`page`, `history_page`) rather than a dead-end `truncated`, because `undo_life_change` takes
+  any `event_id` and a change the assistant can't see is one it can't undo. History pages count
+  back from the newest (page 1 = the latest 30, oldest of them first); the game list pages
+  through the core's own `offset` over the same `started_at, id` order REST uses, with the
+  total from one shared filter (`count_sessions_for`). The writes that answer with a game only
+  ever return its newest page — a write's answer is a confirmation, not a reading tool.
 - **The life counter's management is exposed; layout and rotation are not.** Deleting a game,
   editing its header (name, format, tracked counters) and adding, editing, removing and
   reordering seats are exposed, each behind explicit confirmation (`delete_life_game` and

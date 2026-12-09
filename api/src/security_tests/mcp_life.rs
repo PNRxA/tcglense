@@ -320,7 +320,8 @@ async fn start_change_undo_finish_round_trip() {
     assert_eq!(finished["players"][1]["result"], "loss");
 
     let records = structured(&call(&app, &key, "get_deck_records", json!({})).await);
-    assert_eq!(records["truncated"], false);
+    assert_eq!(records["has_more"], false);
+    assert_eq!(records["total"], 1);
     assert_eq!(records["records"][0]["deck_id"], deck);
     assert_eq!(records["records"][0]["games"], 1);
     assert_eq!(records["records"][0]["wins"], 1);
@@ -651,4 +652,170 @@ async fn a_malformed_change_refuses_the_whole_call_but_a_bad_item_fails_alone() 
     // So is a list over its cap.
     let message = tool_error(&call(&app, &key, "list_life_games", json!({ "limit": 21 })).await);
     assert!(message.contains("limit"), "{message}");
+}
+
+/// The ids on one page of `list_life_games` / one page of a game's history.
+fn ids_of(list: &Value, key: &str) -> Vec<i64> {
+    list.as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v[key].as_i64().unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn older_games_and_older_history_are_reachable_page_by_page() {
+    let app = mcp_app().await;
+    let (_, key) = user_with_key(&app, "mcp-life-paging@example.com", "read_write").await;
+
+    // 23 games, then a page of 10 walks back through them: 10 + 10 + 3, newest first, no
+    // game repeated or skipped, the total exact on every page.
+    let mut started = Vec::new();
+    for _ in 0..23 {
+        started.push(id(&start_duel(&app, &key).await));
+    }
+    let mut seen = Vec::new();
+    for (page, len, more) in [(1, 10, true), (2, 10, true), (3, 3, false)] {
+        let listed = structured(
+            &call(
+                &app,
+                &key,
+                "list_life_games",
+                json!({ "limit": 10, "page": page }),
+            )
+            .await,
+        );
+        assert_eq!(listed["total"], 23);
+        assert_eq!(listed["page"], page);
+        assert_eq!(listed["has_more"], more);
+        let games = ids_of(&listed["games"], "id");
+        assert_eq!(games.len(), len);
+        seen.extend(games);
+    }
+    seen.sort_unstable();
+    let mut expected = started.clone();
+    expected.sort_unstable();
+    assert_eq!(seen, expected, "every game exactly once across the pages");
+
+    // The status filter holds across pages: finish one, and only it is "finished".
+    let finished_id = started[0];
+    let game = structured(
+        &call(
+            &app,
+            &key,
+            "get_life_game",
+            json!({ "game_id": finished_id }),
+        )
+        .await,
+    );
+    structured(
+        &call(
+            &app,
+            &key,
+            "finish_life_game",
+            json!({ "game_id": finished_id, "winner_player_id": player(&game, 0) }),
+        )
+        .await,
+    );
+    let done = structured(
+        &call(
+            &app,
+            &key,
+            "list_life_games",
+            json!({ "status": "finished" }),
+        )
+        .await,
+    );
+    assert_eq!(done["total"], 1);
+    assert_eq!(done["games"][0]["id"], finished_id);
+    let active = structured(
+        &call(
+            &app,
+            &key,
+            "list_life_games",
+            json!({ "status": "active", "limit": 20, "page": 2 }),
+        )
+        .await,
+    );
+    assert_eq!(active["total"], 22);
+    assert_eq!(active["games"].as_array().unwrap().len(), 2);
+    assert_eq!(active["has_more"], false);
+
+    // 35 changes on one game: page 1 is the newest 30, page 2 the first 5 — and the very first
+    // change, only reachable there, can be undone.
+    let game_id = started[1];
+    let game = structured(&call(&app, &key, "get_life_game", json!({ "game_id": game_id })).await);
+    let ann = player(&game, 0);
+    let mut event_ids = Vec::new();
+    for count in [20, 15] {
+        let changes: Vec<Value> = (0..count)
+            .map(|_| json!({ "player_id": ann, "delta": -1 }))
+            .collect();
+        let changed = structured(
+            &call(
+                &app,
+                &key,
+                "change_life",
+                json!({ "game_id": game_id, "changes": changes }),
+            )
+            .await,
+        );
+        event_ids.extend(ids_of(&changed["changes"], "event_id"));
+    }
+    let newest =
+        structured(&call(&app, &key, "get_life_game", json!({ "game_id": game_id })).await);
+    assert_eq!(newest["history_total"], 35);
+    assert_eq!(newest["history_page"], 1);
+    assert_eq!(newest["history_truncated"], true);
+    assert_eq!(
+        ids_of(&newest["history"], "event_id"),
+        event_ids[5..].to_vec()
+    );
+    let older = structured(
+        &call(
+            &app,
+            &key,
+            "get_life_game",
+            json!({ "game_id": game_id, "history_page": 2 }),
+        )
+        .await,
+    );
+    assert_eq!(older["history_total"], 35);
+    assert_eq!(older["history_truncated"], false);
+    assert_eq!(
+        ids_of(&older["history"], "event_id"),
+        event_ids[..5].to_vec()
+    );
+
+    let undone = structured(
+        &call(
+            &app,
+            &key,
+            "undo_life_change",
+            json!({ "game_id": game_id, "event_id": event_ids[0] }),
+        )
+        .await,
+    );
+    assert_eq!(undone["players"][0]["life"], 20 - 34);
+    // A write answers with the newest page only.
+    assert_eq!(undone["history_total"], 34);
+    assert_eq!(undone["history_page"], 1);
+    assert_eq!(undone["history"].as_array().unwrap().len(), 30);
+
+    // Every new page argument is bounded.
+    for (tool, args) in [
+        ("list_life_games", json!({ "page": 0 })),
+        ("list_life_games", json!({ "page": 10_001 })),
+        (
+            "get_life_game",
+            json!({ "game_id": game_id, "history_page": 0 }),
+        ),
+        ("get_deck_records", json!({ "page": 1001 })),
+    ] {
+        let message = tool_error(&call(&app, &key, tool, args).await);
+        assert!(
+            message.contains("page must be between 1 and"),
+            "{tool}: {message}"
+        );
+    }
 }
