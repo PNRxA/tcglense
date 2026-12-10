@@ -113,12 +113,15 @@ pub(crate) use tokens::{DeckTokens, analyse_tokens};
 /// Everything the analysis reads off one catalog row, extracted once per deck card so the
 /// pure modules below never touch a `card::Model`, a JSON blob, or a comma-joined column.
 ///
-/// Two type lines, deliberately: composition counts a card's types off the **raw**
-/// top-level `type_line` (word-exact, `Creature` / `Land` / …), while the construction
-/// rules read a **lowercased front face with a faces fallback**, so a transforming
-/// commander whose top-level line is absent still reads as legendary. That difference is
-/// the SPA's, preserved rather than quietly unified — the two answer different questions,
-/// and reconciling them here would change verdicts while moving code.
+/// Two type lines, deliberately: composition counts a card's types off the **case-kept**
+/// `type_line` (word-exact, `Creature` / `Land` / …), while the construction rules read a
+/// **lowercased front face**, so a transforming commander still reads as legendary. That
+/// difference is the SPA's, preserved rather than quietly unified — the two answer
+/// different questions, and reconciling them here would change verdicts while moving code.
+/// Both fall back to the first stored face when the top level has no line: a
+/// `reversible_card` printing ("Sol Ring // Sol Ring") stores its type line, mana cost and
+/// mana value per face only, and without the fallback it would bucket as "Other", leave
+/// the curve, and a reversible land would not count as a land.
 #[derive(Clone, Debug)]
 pub(crate) struct CardFacts {
     /// Provider external id — what the wire and the goldfish `bottom` list address.
@@ -127,7 +130,8 @@ pub(crate) struct CardFacts {
     /// database keys its pieces by; `None` on a row that has none (a token).
     pub oracle_id: Option<String>,
     pub name: String,
-    /// The stored top-level type line, untouched (composition splits this itself).
+    /// The stored top-level type line, else the first face's, untouched otherwise
+    /// (composition splits this itself).
     pub type_line: Option<String>,
     /// Front face only, lowercased, falling back to the first face's line.
     pub front_type_line: String,
@@ -141,6 +145,11 @@ pub(crate) struct CardFacts {
     /// legendary Spacecraft that may lead a deck and one that may not.
     pub has_power_toughness_box: bool,
     pub color_identity: Vec<String>,
+    /// The stored `cmc`, else — for a row whose top level has none (a `reversible_card`
+    /// printing) — the mana value this module's cost reader takes off the first face's
+    /// `mana_cost` (`""`, a land's, is 0). Scryfall's own per-face `cmc` is not stored, so
+    /// that fallback is the reader's value, with its conservative gaps: a symbol it does
+    /// not know (`{S}`, `{HW}`) is left out. No face with a cost stays `None`.
     pub cmc: Option<f64>,
     /// Per-format legality object, or `None` when the row carries no legality data —
     /// which is "unknown", never "illegal".
@@ -222,12 +231,20 @@ impl From<&card::Model> for CardFacts {
             id: m.external_id.clone(),
             oracle_id: m.oracle_id.clone(),
             name: m.name.clone(),
-            type_line: m.type_line.clone(),
+            type_line: m
+                .type_line
+                .clone()
+                .or_else(|| faces.first().and_then(|f| f.type_line.clone())),
             front_type_line,
             oracle_text,
             has_power_toughness_box,
             color_identity: split_csv(m.color_identity.clone()),
-            cmc: m.cmc,
+            cmc: m.cmc.or_else(|| {
+                faces
+                    .first()
+                    .and_then(|f| f.mana_cost.as_deref())
+                    .map(|cost| mana::mana_value_of(cost) as f64)
+            }),
             legalities: parse_legalities(m.legalities.as_deref()),
             game_changer: m.game_changer,
             // A column that is present but unparseable is treated as absent — "unknown",
@@ -657,9 +674,11 @@ mod tests {
             facts.oracle_text.contains("Flying"),
             "both faces' rules text joins, so a back-face keyword still reads"
         );
-        // Composition still counts types off the *raw* top-level line, which is absent here —
-        // the two readings answer different questions and this pins the difference.
-        assert_eq!(facts.type_line, None);
+        // Composition's case-kept line takes the same faces fallback, unsplit and unlowered.
+        assert_eq!(
+            facts.type_line.as_deref(),
+            Some("Legendary Creature — Human Wizard")
+        );
     }
 
     /// The top level wins when it is present, faces or no faces.
@@ -714,5 +733,100 @@ mod tests {
             ..card_model(5)
         };
         assert!(CardFacts::from(&two_faced).has_power_toughness_box);
+    }
+
+    /// A `reversible_card` printing as `scryfall::map` stores it: no top-level type line,
+    /// mana cost or mana value — those live on its two identical faces only.
+    fn reversible(id: i32, type_line: &str, mana_cost: &str) -> card::Model {
+        let face = serde_json::json!({
+            "name": "Face",
+            "type_line": type_line,
+            "mana_cost": mana_cost,
+        });
+        card::Model {
+            type_line: None,
+            cmc: None,
+            mana_cost: None,
+            card_faces: Some(serde_json::json!([face, face]).to_string()),
+            ..card_model(id)
+        }
+    }
+
+    /// The type line and mana value fall back to the first face, so a reversible printing
+    /// keeps its type and its place on the curve; a face's `""` cost (a land) is 0.
+    #[test]
+    fn a_reversible_printing_reads_its_type_and_mana_value_off_the_first_face() {
+        let sol_ring = CardFacts::from(&reversible(1, "Artifact", "{1}"));
+        assert_eq!(sol_ring.type_line.as_deref(), Some("Artifact"));
+        assert_eq!(sol_ring.cmc, Some(1.0));
+        assert_eq!(sol_ring.mana_cost.as_deref(), Some("{1}"));
+
+        let land = CardFacts::from(&reversible(2, "Land", ""));
+        assert_eq!(land.type_line.as_deref(), Some("Land"));
+        assert_eq!(land.cmc, Some(0.0));
+    }
+
+    /// The top level wins over the faces, and a row with neither stays `None`.
+    #[test]
+    fn a_top_level_mana_value_wins_and_no_faces_stay_unknown() {
+        let model = card::Model {
+            type_line: Some("Creature — Bear".to_string()),
+            cmc: Some(2.0),
+            ..reversible(3, "Artifact", "{7}")
+        };
+        let facts = CardFacts::from(&model);
+        assert_eq!(facts.type_line.as_deref(), Some("Creature — Bear"));
+        assert_eq!(facts.cmc, Some(2.0));
+
+        let bare = CardFacts::from(&card_model(4));
+        assert_eq!(bare.type_line, None);
+        assert_eq!(bare.cmc, None);
+
+        // A face without a cost at all is not read as a free spell.
+        let costless = card::Model {
+            card_faces: Some(serde_json::json!([{ "type_line": "Artifact" }]).to_string()),
+            ..card_model(5)
+        };
+        assert_eq!(CardFacts::from(&costless).cmc, None);
+    }
+
+    /// End to end through composition and the mana base: the reversible artifact lands in
+    /// its type bucket and on the curve, and the reversible land counts as a land.
+    #[test]
+    fn a_reversible_printing_is_composed_and_counted_like_its_card() {
+        let row = |model: card::Model, quantity: i32| AnalysisEntry {
+            facts: CardFacts::from(&model),
+            section_id: 1,
+            quantity,
+            foil_quantity: 0,
+        };
+        let rows = [
+            row(reversible(1, "Artifact", "{1}"), 2),
+            row(reversible(2, "Land", ""), 3),
+        ];
+        let refs: Vec<&AnalysisEntry> = rows.iter().collect();
+        let composed = stats::compose(&refs);
+        let count = |key: &str| {
+            composed
+                .card_types
+                .iter()
+                .find(|item| item.key == key)
+                .map(|item| item.count)
+        };
+        assert_eq!(count("Artifact"), Some(2));
+        assert_eq!(count("Land"), Some(3));
+        assert_eq!(count("Other"), None);
+        assert_eq!(composed.land_copies, 3);
+        assert_eq!(composed.mana_curve[1].count, 2);
+        assert_eq!(composed.average_mana_value, Some(1.0));
+
+        let base = analyse_mana(
+            None,
+            &test_fixtures::deck(
+                vec![test_fixtures::section(1, "Deck", false)],
+                rows.to_vec(),
+            ),
+        );
+        assert_eq!(base.land_count, 3);
     }
 }

@@ -2060,6 +2060,29 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   of `ingest::flush_cards` — the
   `update_columns` list *and* `upsert_changed_guard` — or every sync wipes it and mass-bumps
   `updated_at`, the cursor the price-alert narrowing reads.
+- **`cards.oracle_id` is the top-level id, else the first face's** (issue #769,
+  `scryfall::map::map_card`, the `face_stat` fallback `illustration_id` already used).
+  Scryfall leaves the top-level `oracle_id` off every `reversible_card` printing (92 at the
+  time of writing, mostly `sld`) and puts it on each face; without the fallback those rows were
+  NULL and silently lost `/prints` siblings, rulings, combos, oracle tags (`otag:` never
+  matched, `-otag:` always did), the cheapest-printing floor and every identity fold. With it a
+  reversible printing is a **full member of its card's oracle group** — counted by
+  `prints:`/`sets:`, folded by `unique:cards`, owned-as-the-card by the needed-cards list,
+  suggestions and the "in your decks"/precon lookups, a valid printing swap target (and deck
+  pricing's `cheapest`) — its `type_line`, `mana_cost` and `cmc` stay NULL top-level, so deck
+  analysis's `CardFacts::from` reads them off the first stored face (`cmc` via the mana
+  module's cost reader). Today both
+  faces always share one id, so the first face is exact; a reversible pairing two different
+  cards would join the **first** face's card (decided, like its art). Name-keyed folds are
+  untouched: "Sol Ring // Sol Ring" is still its own row in the universal search's card leg,
+  the deck analysis `fold_by_name` and the deck diff — `rules::answers_to` is what lets a
+  `//`-name answer for its halves. The NULL-oracle branches (`prints`/`sets` fixed count 1,
+  `unique:` own group, name-keyed `identity_key`) stay for rows that genuinely have no id
+  anywhere. Stored rows heal on the next card bulk import — the first tick after the bulk
+  file's `updated_at` moves (daily upstream); the column is in both halves of `flush_cards`, so
+  a NULL → id change is a real write, no migration — and the oracle-keyed tables (tags,
+  rulings, combos) join at read time and already hold every reversible card's id from its
+  other printings, so nothing derived needs a rebuild.
 - **Etched foil is a first-class *price*, not a holding** (issue #676). `PricesResponse.usd_etched`,
   `card_price_history.price_usd_etched` (`m..081`, snapshotted since, `NULL` before — no backfill,
   a past day's price isn't recoverable) and the `etched` alert finish all read `cards.price_usd_etched`,
