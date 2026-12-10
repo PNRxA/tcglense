@@ -72,6 +72,15 @@ pub const DECK_IMPORT: Budget = Budget {
     untouched: "no deck was created",
 };
 
+/// `create_deck` with `from_opening`: the REST `decks/{game}/from-opening` route's Import
+/// class (a seeded opening of up to 1,200 cards written in one transaction).
+pub const OPENING_DECK: Budget = Budget {
+    class: StricterClass::Import,
+    work: "saving a simulated opening as a deck",
+    shared_with: "imports in the TCGLense app",
+    untouched: "no deck was created",
+};
+
 /// `export_holdings`: the REST collection CSV and card-list exports' Analytics class (the
 /// wish-list card export's too).
 pub const HOLDINGS_EXPORT: Budget = Budget {

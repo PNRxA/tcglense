@@ -13,6 +13,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import ManaSymbols from '@/components/cards/ManaSymbols.vue'
 import UpdatingCue from '@/components/cards/UpdatingCue.vue'
 import DeckStatBars from '@/components/decks/DeckStatBars.vue'
+import DeckGroupOdds from '@/components/decks/DeckGroupOdds.vue'
 import {
   useDeckStatsQuery,
   usePreconStatsQuery,
@@ -202,6 +203,9 @@ const hasCurve = computed(() => stats.value?.mana_curve.some((item) => item.coun
  * dressed as an answer. Because the pool behind it is chosen by controls the collapsed panel
  * hides, the line spells its own library size out rather than leaving a bare percentage. */
 const restingOdds = computed(() => (activeCard.value ? odds.value : null))
+
+/** The library's card names, for the group-odds editor's card picker. */
+const libraryCardNames = computed(() => library.value?.card_odds.map((item) => item.name) ?? [])
 </script>
 
 <template>
@@ -455,6 +459,18 @@ const restingOdds = computed(() => (activeCard.value ? odds.value : null))
               <p class="text-muted-foreground text-xs">at least one</p>
             </div>
           </div>
+          <!-- Several conditions at once (issue #763), over the same library and read at the
+            same depth as the slider above. -->
+          <DeckGroupOdds
+            :game="game"
+            :deck-id="$props.deckId"
+            :handle="$props.handle"
+            :precon-slug="$props.preconSlug"
+            :sections="sections"
+            :library-section-ids="chosenSections"
+            :card-names="libraryCardNames"
+            :cards-seen="seenIndex"
+          />
         </section>
       </div>
     </CardContent>

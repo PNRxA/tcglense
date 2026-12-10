@@ -169,6 +169,8 @@ describe('resource-kind wording', () => {
     // delete_deck / delete_deck_folder (and import_deck / copy_deck, incl. a public deck),
     expect(write).toContain('Create, import, copy, edit and delete decks and deck folders')
     expect(write).toContain('copies of other players’ public decks')
+    // create_deck's from_opening (issue #763): a deck saved from a simulated opening.
+    expect(write).toContain('decks saved from a simulated pack opening')
     // snapshot_deck / restore_deck_snapshot — which overwrites a deck — / delete_deck_snapshot,
     expect(write).toContain('save, restore and delete saved versions of a deck')
     expect(write).toContain('restoring one replaces the deck’s cards')

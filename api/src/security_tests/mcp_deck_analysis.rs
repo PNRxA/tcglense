@@ -610,6 +610,16 @@ async fn kind_specific_inputs_are_validated_before_any_charge() {
         ("mana", json!({ "draws": 1 }), "goldfish"),
         ("stats", json!({ "opening": 7 }), "goldfish"),
         ("roles", json!({ "sections": ["Mainboard"] }), "stats"),
+        (
+            "stats",
+            json!({ "conditions": [{ "group": "lands" }] }),
+            "odds",
+        ),
+        (
+            "goldfish",
+            json!({ "conditions": [{ "group": "lands" }] }),
+            "odds",
+        ),
         ("tokens", json!({ "page": 2 }), "pricing"),
     ] {
         let mut arguments = extra;
@@ -634,6 +644,19 @@ async fn kind_specific_inputs_are_validated_before_any_charge() {
         (json!({ "kind": "goldfish", "opening": 41 }), "opening"),
         (json!({ "kind": "goldfish", "bottom": ["x"] }), "bottom"),
         (json!({ "kind": "pricing", "page": 0 }), "page"),
+        (json!({ "kind": "odds" }), "conditions"),
+        (
+            json!({ "kind": "odds", "conditions": [{ "group": "lands", "min": 11 }] }),
+            "min",
+        ),
+        (
+            json!({ "kind": "odds", "conditions": [{ "group": "role", "role": "ramp", "max": 2 }] }),
+            "no max",
+        ),
+        (
+            json!({ "kind": "odds", "conditions": [{ "group": "lands" }], "cards_seen": 31 }),
+            "cards_seen",
+        ),
     ] {
         let message = refused(extra.clone()).await;
         assert!(message.contains(field), "{extra:?}: {message}");
@@ -999,6 +1022,41 @@ fn assert_kind_matches(kind: &str, ours: &Value, theirs: &Value) {
                 theirs["lines"].as_array().unwrap().len()
             );
         }
+        "odds" => {
+            same(
+                ours,
+                theirs,
+                &[
+                    "probability",
+                    "cards_seen",
+                    "curve",
+                    "library_size",
+                    "command_zone_copies",
+                    "is_floor",
+                    "caveats",
+                ],
+                "odds",
+            );
+            let rest_conditions = theirs["conditions"].as_array().unwrap();
+            assert_eq!(
+                ours["conditions"].as_array().unwrap().len(),
+                rest_conditions.len()
+            );
+            for (ours, theirs) in ours["conditions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .zip(rest_conditions)
+            {
+                same(
+                    ours,
+                    theirs,
+                    &["label", "min", "max", "copies", "probability", "is_floor"],
+                    "odds condition",
+                );
+                assert_eq!(ours["group"], theirs["group"]["kind"]);
+            }
+        }
         "goldfish" => {
             same(
                 ours,
@@ -1016,6 +1074,7 @@ fn assert_kind_matches(kind: &str, ours: &Value, theirs: &Value) {
 fn rest_tail(kind: &str) -> &str {
     match kind {
         "goldfish" => "goldfish?seed=4242&mulligans=1",
+        "odds" => "odds?conditions=2%3Alands%3B1%3Arole%3Aramp&cards_seen=9",
         other => other,
     }
 }
@@ -1024,6 +1083,10 @@ fn rest_tail(kind: &str) -> &str {
 fn kind_arguments(kind: &str) -> Value {
     match kind {
         "goldfish" => json!({ "kind": kind, "seed": 4242, "mulligans": 1 }),
+        "odds" => json!({ "kind": kind, "cards_seen": 9, "conditions": [
+            { "group": "lands", "min": 2 },
+            { "group": "role", "role": "ramp" },
+        ] }),
         _ => json!({ "kind": kind }),
     }
 }
@@ -1067,7 +1130,7 @@ async fn a_precon_is_analysed_like_its_rest_page() {
     let (_, key) = deck_user(&app, "mcp-analysis-precon@example.com").await;
 
     for kind in [
-        "stats", "legality", "mana", "roles", "bracket", "tokens", "combos", "goldfish",
+        "stats", "odds", "legality", "mana", "roles", "bracket", "tokens", "combos", "goldfish",
     ] {
         let mut arguments = kind_arguments(kind);
         arguments["precon"] = json!(COMMANDER_SLUG);
@@ -1190,7 +1253,8 @@ async fn a_public_deck_is_analysed_like_its_share() {
     let (_, key) = deck_user(&app, "mcp-analysis-pub-reader@example.com").await;
 
     for kind in [
-        "stats", "legality", "mana", "roles", "bracket", "tokens", "combos", "pricing", "goldfish",
+        "stats", "odds", "legality", "mana", "roles", "bracket", "tokens", "combos", "pricing",
+        "goldfish",
     ] {
         let mut arguments = kind_arguments(kind);
         arguments["deck_id"] = json!(deck_id);
@@ -1237,7 +1301,7 @@ async fn a_public_deck_is_analysed_like_its_share() {
         message.contains("only for the user's own decks"),
         "{message}"
     );
-    assert!(message.contains("stats, legality"), "{message}");
+    assert!(message.contains("stats, odds, legality"), "{message}");
 }
 
 #[tokio::test]
@@ -1324,7 +1388,8 @@ async fn sources_and_kinds_are_validated_before_any_charge() {
         let message = refused(json!({ "kind": kind, "precon": COMMANDER_SLUG })).await;
         assert!(message.contains(contains), "{kind}: {message}");
         assert!(
-            message.contains("stats, legality, mana, roles, bracket, tokens, combos, goldfish"),
+            message
+                .contains("stats, odds, legality, mana, roles, bracket, tokens, combos, goldfish"),
             "{kind}: {message}"
         );
     }
@@ -1600,4 +1665,76 @@ async fn a_public_decks_hand_takes_every_input() {
     );
     assert_eq!(out["goldfish"]["sections"], json!([first_name]));
     assert_eq!(out["goldfish"]["library_total"], theirs["library_total"]);
+}
+
+/// The odds kind end to end on one of the user's own decks: the REST read's answer for the
+/// same conditions, a section group by name, a foreign deck's one not-found — and the
+/// conditions refused (before the charge) under every other kind, which the unit tests pin.
+#[tokio::test]
+async fn odds_conditions_reach_the_rest_core() {
+    let app = mcp_app().await;
+    let (session, key) = deck_user(&app, "mcp-analysis-odds@example.com").await;
+    let (_, other) = deck_user(&app, "mcp-analysis-odds-b@example.com").await;
+    let deck_id = new_deck(&app, &key, json!({ "from_precon": COMMANDER_SLUG })).await;
+
+    let odds = analyse(&app, &key, deck_id, "odds", kind_arguments("odds")).await;
+    let rest_odds = rest(&app, &session, deck_id, rest_tail("odds")).await;
+    assert_kind_matches("odds", &odds, &rest_odds);
+    assert_eq!(odds["conditions"][1]["role"], "ramp");
+    assert_eq!(odds["is_floor"], true);
+    assert!(
+        odds["library_sections"]
+            .as_array()
+            .is_some_and(|s| !s.is_empty())
+    );
+
+    // A cards group, a section group and a library override, by name.
+    let sections = deck_sections(&app, &session, deck_id).await;
+    let (_, first_name) = sections
+        .iter()
+        .find(|(_, name)| name != "Commander")
+        .expect("a section besides the command zone")
+        .clone();
+    let out = analyse(
+        &app,
+        &key,
+        deck_id,
+        "odds",
+        json!({
+            "sections": [first_name.clone()],
+            "conditions": [
+                { "group": "section", "section": first_name.to_lowercase(), "min": 1 },
+                { "group": "cards", "names": ["No Such Card"], "min": 0, "max": 0 },
+            ],
+        }),
+    )
+    .await;
+    assert_eq!(out["library_sections"], json!([first_name]));
+    assert_eq!(out["conditions"][0]["copies"], out["library_size"]);
+    assert_eq!(
+        out["conditions"][1]["unmatched_names"],
+        json!(["No Such Card"])
+    );
+    let message = tool_error(
+        &call(
+            &app,
+            &key,
+            TOOL,
+            json!({ "deck_id": deck_id, "kind": "odds",
+                    "conditions": [{ "group": "section", "section": "Nope" }] }),
+        )
+        .await,
+    );
+    assert!(message.contains("no section named"), "{message}");
+
+    // Someone else's deck is the one not-found.
+    let message = tool_error(
+        &call(&app, &other, TOOL, {
+            let mut arguments = kind_arguments("odds");
+            arguments["deck_id"] = json!(deck_id);
+            arguments
+        })
+        .await,
+    );
+    assert_eq!(message, "deck not found");
 }

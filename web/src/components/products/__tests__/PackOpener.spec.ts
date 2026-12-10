@@ -5,6 +5,7 @@ import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import type { Ref } from 'vue'
 import { ApiError } from '@/lib/api'
+import { useAuthStore } from '@/stores/auth'
 import type { Card, OpenedPack, PackEv, PackOpening, Product, ProductEv } from '@/lib/api'
 import { PRODUCT_OPENER_MODAL_KEYS, type PackOpenerKeys } from '@/lib/productQueryKeys'
 import PackOpener from '../PackOpener.vue'
@@ -20,6 +21,9 @@ const state = vi.hoisted(() => ({
   opening: null as PackOpening | null,
   error: null as Error | null,
   pending: false,
+  // TanStack's `keepPreviousData` as it really behaves: the previous key's run is handed to
+  // the new key — even a disabled one (seed null) — flagged `isPlaceholderData`.
+  placeholder: false,
 }))
 // The refs the component owns, captured through the stubbed query so the test can read the
 // seed it minted and the copies it asked for.
@@ -42,7 +46,10 @@ vi.mock('@/composables/useProducts', async () => {
       captured.seed = seed
       captured.copies = copies
       return {
-        data: computed(() => (seed.value === null ? undefined : (state.opening ?? undefined))),
+        data: computed(() =>
+          seed.value === null && !state.placeholder ? undefined : (state.opening ?? undefined),
+        ),
+        isPlaceholderData: computed(() => (seed.value, state.placeholder)),
         error: computed(() => (seed.value === null ? null : state.error)),
         isPending: computed(() => seed.value !== null && state.pending && !state.opening),
         isFetching: computed(() => seed.value !== null && state.pending),
@@ -148,11 +155,23 @@ function openButton(wrapper: VueWrapper) {
   return wrapper.findAll('button').find((b) => /open a pack|open a copy/i.test(b.text()))
 }
 
+/** The "Save as deck" button (signed-in visitors only). */
+function saveButton(wrapper: VueWrapper) {
+  return wrapper.findAll('button').find((b) => /save as deck/i.test(b.text()))
+}
+
+function signIn() {
+  const auth = useAuthStore()
+  auth.sessionResolved = true
+  auth.accessToken = 'token'
+}
+
 beforeEach(() => {
   state.ev = null
   state.opening = null
   state.error = null
   state.pending = false
+  state.placeholder = false
 })
 
 describe('PackOpener', () => {
@@ -320,6 +339,34 @@ describe('PackOpener', () => {
     await flushPromises()
     expect(captured.seed.value).toBeNull()
     expect(wrapper.text()).not.toContain('Sheoldred')
+  })
+
+  it('shows no held-over run, and offers no save, after stepping to a product with no seed', async () => {
+    const { wrapper, router } = await mountOpener({ path: '/sealed/mtg/900002?pack=4242' })
+    signIn()
+    await flushPromises()
+    expect(saveButton(wrapper)?.attributes('disabled')).toBeUndefined()
+
+    // keepPreviousData hands the disabled (seedless) query the last product's run.
+    state.placeholder = true
+    await router.replace({ path: '/sealed/mtg/900003', query: {} })
+    await wrapper.setProps({ id: '900003' })
+    await flushPromises()
+    expect(captured.seed.value).toBeNull()
+    expect(wrapper.text()).not.toContain('Sheoldred')
+    expect(saveButton(wrapper)).toBeUndefined()
+  })
+
+  it('never saves placeholder data: the new product’s id with the old run’s seed', async () => {
+    const { wrapper, router } = await mountOpener({ path: '/sealed/mtg/900002?pack=4242' })
+    signIn()
+    state.placeholder = true
+    await router.replace({ path: '/sealed/mtg/900003', query: { pack: '77' } })
+    await wrapper.setProps({ id: '900003' })
+    await flushPromises()
+    expect(captured.seed.value).toBe(77)
+    // The run on screen is still product 900002's seed-12345 roll, so saving it is refused.
+    expect(saveButton(wrapper)?.attributes('disabled')).toBeDefined()
   })
 
   it('adopts the destination product’s own seed on that step', async () => {

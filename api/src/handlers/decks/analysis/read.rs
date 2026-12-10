@@ -22,11 +22,11 @@ use crate::state::AppState;
 use super::super::load_deck;
 use super::suggestions::deck_side;
 use super::{
-    DeckAnalysisInput, DeckAnalytics, DeckBracketEstimate, DeckCombos, DeckLegality, DeckManaBase,
-    DeckPricing, DeckRoles, DeckSuggestions, DeckTokens, GoldfishHand, GoldfishParams, StatsParams,
-    analyse_bracket, analyse_combos, analyse_goldfish, analyse_legality, analyse_mana,
-    analyse_pricing, analyse_roles, analyse_stats, analyse_suggestions, analyse_tokens,
-    load_analysis, load_analysis_with_cards,
+    DeckAnalysisInput, DeckAnalytics, DeckBracketEstimate, DeckCombos, DeckGroupOdds, DeckLegality,
+    DeckManaBase, DeckPricing, DeckRoles, DeckSuggestions, DeckTokens, GoldfishHand,
+    GoldfishParams, OddsParams, OddsRequest, StatsParams, analyse_bracket, analyse_combos,
+    analyse_goldfish, analyse_legality, analyse_mana, analyse_odds, analyse_pricing, analyse_roles,
+    analyse_stats, analyse_suggestions, analyse_tokens, load_analysis, load_analysis_with_cards,
 };
 
 /// Deck analytics
@@ -77,6 +77,58 @@ pub(crate) async fn owned_deck_stats(
     let deck = load_deck(state, user_id, game, deck_id).await?;
     let input = load_analysis(state, deck.id).await?;
     analyse_stats(&input, params)
+}
+
+/// Group draw odds
+///
+/// `GET /api/decks/{game}/{deck_id}/odds` -> the exact chance that every condition holds after
+/// `cards_seen` cards from the library (issue #763): up to 4 conditions combined with AND, each
+/// "at least `min` (and at most `max`) of a group", where a group is card names, the lands, a
+/// role (`ramp`, `card_draw`, …) or a section. Answers each group's resolved copy count, each
+/// condition's own odds, the joint probability and its curve over 1..=30. A role group is a
+/// **floor** (`is_floor`, `caveats`). `422` for a malformed or out-of-bounds condition, before
+/// anything is computed; `404` if the deck isn't the caller's.
+#[utoipa::path(
+    get,
+    path = "/api/decks/{game}/{deck_id}/odds",
+    tag = "Decks",
+    security(("api_key" = [])),
+    params(
+        ("game" = String, Path, description = "Game id slug, e.g. `mtg`"),
+        ("deck_id" = i32, Path, description = "Deck id"),
+        OddsParams,
+    ),
+    responses(
+        (status = 200, description = "The joint probability, its curve, and each condition's group and odds.", body = DeckGroupOdds),
+        (status = 401, description = "Missing or invalid API key."),
+        (status = 404, description = "Unknown game, or the deck is not the caller's."),
+        (status = 422, description = "A condition is malformed or out of bounds, `cards_seen` is outside 1–30, a section id is not a number, or a section group names no section of the deck."),
+    ),
+)]
+pub async fn deck_odds(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path((game, deck_id)): Path<(String, i32)>,
+    Query(params): Query<OddsParams>,
+) -> Result<Json<DeckGroupOdds>, AppError> {
+    require_game(&game)?;
+    let request = params.parse()?;
+    Ok(Json(
+        owned_deck_odds(&state, user.id, &game, deck_id, &request).await?,
+    ))
+}
+
+/// The core behind [`deck_odds`]: `user_id`'s deck's group draw odds for `request`.
+pub(crate) async fn owned_deck_odds(
+    state: &AppState,
+    user_id: i32,
+    game: &str,
+    deck_id: i32,
+    request: &OddsRequest,
+) -> Result<DeckGroupOdds, AppError> {
+    let deck = load_deck(state, user_id, game, deck_id).await?;
+    let input = load_analysis(state, deck.id).await?;
+    analyse_odds(&input, request)
 }
 
 /// Deck legality

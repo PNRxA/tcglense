@@ -11,6 +11,8 @@ import type {
   DeckDetail,
   DeckDiff,
   DeckFolder,
+  DeckFromOpeningRequest,
+  DeckFromOpeningResponse,
   DeckImportRequest,
   DeckImportResponse,
   DeckSection,
@@ -50,9 +52,12 @@ export type {
   DeckDiffSide,
   DeckDiffSummary,
   DeckFolder,
+  DeckFromOpeningRequest,
+  DeckFromOpeningResponse,
   DeckImportFileFormat,
   DeckImportRequest,
   DeckImportResponse,
+  DeckOpeningSummary,
   DeckSection,
   DeckSnapshotDiff,
   DeckSnapshotMissingCard,
@@ -146,6 +151,22 @@ export function importDeck(
   body: DeckImportRequest,
 ): Promise<DeckImportResponse> {
   return request<DeckImportResponse>(`${base(game)}/import`, { method: 'POST', body, token })
+}
+
+/** Save a simulated sealed opening as a new deck (issue #763): the server replays the seeded
+ * opening of `copies` of `product_id` — the one `openProduct` showed — into a `Pool`
+ * maybeboard section beside an empty `Mainboard`. The cards are not added to the collection;
+ * the response's `opening` carries the run's `note` and `caveats`. */
+export function deckFromOpening(
+  token: string,
+  game: string,
+  body: DeckFromOpeningRequest,
+): Promise<DeckFromOpeningResponse> {
+  return request<DeckFromOpeningResponse>(`${base(game)}/from-opening`, {
+    method: 'POST',
+    body,
+    token,
+  })
 }
 
 /** Replace a deck's editable metadata (name/description/format). */
