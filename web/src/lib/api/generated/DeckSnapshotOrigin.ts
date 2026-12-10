@@ -2,8 +2,8 @@
 
 /**
  * Who took a snapshot: the owner (`manual`), the app before a restore (`auto`, the restore's
- * undo), or the app before an assistant's (MCP) deck edit (`assistant`, the first edit after
- * a quiet period). Each has its own per-deck budget; the last two are both "automatic" to the
+ * undo), or the app before an assistant's (MCP) deck edit (`assistant`, at most one per 30
+ * minutes per deck). Each has its own per-deck budget; the last two are both "automatic" to the
  * owner.
  */
 export type DeckSnapshotOrigin = "manual" | "auto" | "assistant";
