@@ -1378,7 +1378,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   public copy starts unfiled) and the precon
   copy (the REST route and MCP `create_deck`'s `from_precon`, both through
   `precons::copy_precon_into_decks`) all write through it, so the deck cap, the transaction and the chunked insert are stated
-  once; a deck-sourced clone also reads its sections through `copy::source_sections`. **The deck
+  once (its section-and-card half, `copy::insert_sections_with_cards`, is also the snapshot
+  restore's insert — never a second copy of it); a deck-sourced clone also reads its sections through `copy::source_sections`. **The deck
   diff** (`GET …/{deck_id}/diff/{other_id}`, `decks::diff`) is a pure fold over two `DeckDetail`s
   that **folds by card name** across printings and finishes — the `analysis::fold_by_name`
   identity the bracket and mana base count by (not the precon copy's `push_folded`, which folds by
@@ -1389,6 +1390,30 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   lives in `web/src/lib/deckDiff.ts`; the panel keys its pick on `?compare=` so a comparison is a
   link (the first pick pushes history, a re-pick replaces it, and a `No comparison` item clears it),
   and an id the deck list doesn't offer is treated as no pick once the list has loaded.
+  **Deck snapshots** (`…/{deck_id}/snapshots*`, issue #764, `handlers/decks/snapshots/`) freeze a
+  deck's sections and cards into one versioned JSON text column (`deck_snapshots.payload`,
+  `snapshots::payload` — each card carries its name) and are **private**: every route `load_deck`s
+  first, then scopes the snapshot by that deck through the one `snapshots::load_snapshot` — a foreign
+  deck, an unknown snapshot and **another deck's snapshot** (even the same user's) are all 404; reads
+  (list, read, diff) are `AuthUser`, writes (take, restore, delete) `WritableUser`; nothing is mirrored
+  under `/api/u/{handle}`, and no copy (owner duplicate, public copy, precon copy) carries one — the
+  copy seam reads only sections and cards, so a new deck starts with none. `deck_id` cascades
+  (`ON DELETE CASCADE`), so deleting a deck removes its snapshots. **Budgets live in one place**
+  (`snapshots::MAX_MANUAL_SNAPSHOTS` 25 / `MAX_AUTO_SNAPSHOTS` 5): a 26th manual snapshot is a `422`,
+  an automatic one prunes the oldest automatic ones (never the snapshot being restored) and is never
+  refused; `take_snapshot_in` is the only writer and locks the deck row first. The read and the diff
+  build the snapshot as a `DeckDetail` (`view::snapshot_deck_detail` → `read::shape_deck_detail`, the
+  deck read's own pure shaping; current header, synthetic negative section ids), and the diff is the
+  existing `diff_decks` with the **snapshot as base** and the deck now as other — never a second
+  diff. **Restore** (`restore::restore_deck_snapshot`) is **one transaction, `touch_deck` first**:
+  an automatic snapshot of the current state (its undo, returned as `undo_snapshot`), then the
+  deck's cards and sections deleted and the snapshot's written back through
+  `copy::insert_sections_with_cards` — the section-and-card half of `insert_deck_with_cards`, so
+  the insert is still stated once. It restores **cards and sections only, never the header** (id,
+  name, format, description, folder, sharing stay), and a card that no longer resolves is
+  **skipped and reported** by name, never a failed restore. A stored payload is data:
+  `SnapshotPayload::decode` refuses one past `MAX_SECTIONS_PER_DECK`, with duplicate section names
+  or a count past `MAX_CARD_QUANTITY` (and merges duplicate rows) before anything is written.
   **Adding a deck or a precon to the collection** (`POST /api/decks/{game}/{deck_id}/collection`,
   `POST /api/decks/{game}/precons/{slug}/collection`, and someone's public deck at
   `POST /api/u/{handle}/decks/{deck_id}/collection`) is the bridge *back* to the holdings

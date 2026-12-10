@@ -20,6 +20,7 @@ pub use super::deck::Entity as Deck;
 pub use super::deck_card::Entity as DeckCard;
 pub use super::deck_folder::Entity as DeckFolder;
 pub use super::deck_section::Entity as DeckSection;
+pub use super::deck_snapshot::Entity as DeckSnapshot;
 pub use super::email_token::Entity as EmailToken;
 pub use super::ingest_state::Entity as IngestState;
 pub use super::life_event::Entity as LifeEvent;

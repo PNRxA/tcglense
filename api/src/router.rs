@@ -57,13 +57,15 @@ use crate::{
         currency::currency_rates,
         decks::{
             MAX_DECK_UPLOAD_BYTES, add_deck_to_collection, add_public_deck_to_collection,
-            change_deck_card_printing, copy_deck, copy_public_deck, create_deck, create_folder,
-            create_section, deck_bracket, deck_combos, deck_goldfish, deck_legality, deck_mana,
-            deck_pricing, deck_roles, deck_stats, deck_suggestions, deck_tokens,
-            decks_containing_card, delete_deck, delete_folder, delete_section, diff_deck,
-            export_deck, get_deck, import_deck, list_deck_formats, list_decks, list_folders,
+            change_deck_card_printing, copy_deck, copy_public_deck, create_deck,
+            create_deck_snapshot, create_folder, create_section, deck_bracket, deck_combos,
+            deck_goldfish, deck_legality, deck_mana, deck_pricing, deck_roles, deck_stats,
+            deck_suggestions, deck_tokens, decks_containing_card, delete_deck, delete_folder,
+            delete_section, delete_snapshot, diff_deck, diff_snapshot, export_deck, get_deck,
+            get_snapshot, import_deck, list_deck_formats, list_decks, list_folders, list_snapshots,
             move_deck_card, move_deck_to_folder, needed_buy_list, needed_cards, reorder_sections,
-            set_deck_card, set_deck_visibility, update_deck, update_folder, update_section,
+            restore_snapshot, set_deck_card, set_deck_visibility, update_deck, update_folder,
+            update_section,
         },
         health::{health, maintenance, maintenance_ready, ready},
         mirror::{
@@ -488,6 +490,25 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/decks/{game}/{deck_id}/diff/{other_id}",
             get(diff_deck),
+        )
+        // Snapshots and restore (issue #764): private to the owner (never mirrored under
+        // `/api/u/{handle}`), reads `AuthUser`, writes (take / restore / delete) `WritableUser`;
+        // every route `load_deck`s and then scopes the snapshot by that deck.
+        .route(
+            "/api/decks/{game}/{deck_id}/snapshots",
+            get(list_snapshots).post(create_deck_snapshot),
+        )
+        .route(
+            "/api/decks/{game}/{deck_id}/snapshots/{snapshot_id}",
+            get(get_snapshot).delete(delete_snapshot),
+        )
+        .route(
+            "/api/decks/{game}/{deck_id}/snapshots/{snapshot_id}/diff",
+            get(diff_snapshot),
+        )
+        .route(
+            "/api/decks/{game}/{deck_id}/snapshots/{snapshot_id}/restore",
+            post(restore_snapshot),
         )
         // Add the deck's cards to the caller's collection, on top of what they own ("I bought
         // this"). A write on the collection addressed by the deck it reads — filed here with

@@ -51,6 +51,9 @@ mod import;
 mod needed;
 mod read;
 mod sections;
+// `pub(crate)` so the MCP tools reach its cores at `handlers::decks::snapshots::*` (each takes a
+// deck the caller has already proved is theirs through `load_deck`).
+pub(crate) mod snapshots;
 mod to_collection;
 mod write;
 
@@ -70,6 +73,8 @@ pub(crate) use diff::{
 };
 // The whole-deck write seam, shared with the precon copy (`handlers::precons::copy`) — both
 // duplicate a source whose card ids are already internal, so both write through it.
+// Its section-and-card half (`copy::insert_sections_with_cards`) is shared with the snapshot
+// restore (`snapshots::restore`).
 pub(crate) use copy::{
     NewDeck, NewDeckCard, NewDeckSection, copy_deck_into_decks, insert_deck_with_cards,
 };
@@ -90,6 +95,11 @@ pub use needed::{needed_buy_list, needed_cards};
 pub(crate) use needed::{needed_buy_list_for, needed_cards_for};
 pub use read::{get_deck, list_decks};
 pub use sections::{create_section, delete_section, reorder_sections, update_section};
+// Deck snapshots and restore (issue #764): the six routes.
+pub use snapshots::{
+    create_deck_snapshot, delete_snapshot, diff_snapshot, get_snapshot, list_snapshots,
+    restore_snapshot,
+};
 // The add-to-collection write + the seam the precon entry point (`handlers::precons::to_collection`)
 // shares: both hand catalog-joined rows to the import engine's `merge`, stated once there.
 pub use to_collection::{
@@ -118,6 +128,10 @@ pub use needed::{__path_needed_buy_list, __path_needed_cards};
 pub use read::{__path_get_deck, __path_list_decks};
 pub use sections::{
     __path_create_section, __path_delete_section, __path_reorder_sections, __path_update_section,
+};
+pub use snapshots::{
+    __path_create_deck_snapshot, __path_delete_snapshot, __path_diff_snapshot, __path_get_snapshot,
+    __path_list_snapshots, __path_restore_snapshot,
 };
 pub use to_collection::{__path_add_deck_to_collection, __path_add_public_deck_to_collection};
 pub use write::{
