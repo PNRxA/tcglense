@@ -25,8 +25,8 @@ use super::tools::{
     adjust::{self, Direction},
     alerts, art_tags, buy_list, card_detail, card_printings, catalog_info, deck_analysis,
     deck_cards, deck_compare, deck_containing, deck_copy, deck_folders, deck_move, deck_needed,
-    deck_printings, deck_section_write, deck_to_collection, deck_write, decks, holdings,
-    holdings_analysis, holdings_list, keywords, life, oracle_tags, precons, printings,
+    deck_printings, deck_section_write, deck_snapshots, deck_to_collection, deck_write, decks,
+    holdings, holdings_analysis, holdings_list, keywords, life, oracle_tags, precons, printings,
     product_adjust, product_analysis, product_holdings, products, public_profile, releases, search,
     sets, sharing,
     transfer::{collection_import, deck_export, deck_import, holdings_export},
@@ -66,8 +66,15 @@ seed and copies) as a deck whose cards sit in a maybeboard section named Pool �
 opening, not a real copy, and cards the user does not own. The section tools \
 create, rename, flag, move and delete a deck's sections by name; deleting one re-files its cards \
 into the deck's first remaining section. change_deck_card_printings swaps cards for another \
-printing of the same card. get_deck_analysis runs one `kind` per call (stats, odds, legality, \
-mana, roles, bracket, tokens, combos, pricing, suggestions, goldfish) on one of the user's decks \
+printing of the same card. Before a multi-step deck edit, take a snapshot with snapshot_deck — \
+show it as the plan's first step, so the user's one confirmation covers both. \
+restore_deck_snapshot undoes deck edits (\"undo that\"): it puts back a snapshot's sections and \
+cards, never the deck's name, format or description, after taking its own automatic snapshot \
+(undo_snapshot) — restoring that one undoes the restore. list_deck_snapshots lists a deck's \
+snapshots, compare_decks with a snapshot_id says what changed since one, and \
+delete_deck_snapshot deletes one. get_deck_analysis runs one `kind` per call (stats, odds, \
+legality, mana, roles, bracket, tokens, combos, pricing, suggestions, goldfish) on one of the \
+user's decks \
 (deck_id), a precon (precon, a slug from search_precons, with no copy needed) or someone's \
 public deck (deck_id and handle) — suggestions only for the user's own decks, pricing not for a \
 precon: the bracket is a floor, not a verdict, odds with a role group are a floor too, and \
@@ -129,7 +136,8 @@ changes anything (add_cards, remove_cards, change_card_printings, add_products, 
 remove_products, import_collection, import_deck, create_deck, update_deck, delete_deck, \
 copy_deck, add_deck_cards, \
 remove_deck_cards, move_deck_cards, change_deck_card_printings, create_deck_section, \
-update_deck_section, delete_deck_section, reorder_deck_sections, create_deck_folder, \
+update_deck_section, delete_deck_section, reorder_deck_sections, snapshot_deck, \
+restore_deck_snapshot, delete_deck_snapshot, create_deck_folder, \
 rename_deck_folder, delete_deck_folder, move_deck_to_folder, add_deck_to_collection, \
 set_sharing, start_life_game, finish_life_game, update_life_game, delete_life_game, \
 add_life_player, update_life_player, remove_life_player, reorder_life_players, \
@@ -138,7 +146,9 @@ change — for deck cards: name, set, collector number, quantity, foil or not, s
 deck; for sealed products: name, set, quantity, foil or not, and which list; for \
 import_collection: the source, the mode, and for replace that every card not in the import is \
 removed from the collection; for import_deck: the source and the new deck's name; for a section \
-or folder: which one, and its new name or place; for add_deck_to_collection: which deck or \
+or folder: which one, and its new name or place; for a snapshot: which deck and which snapshot \
+(its label and date), and for restore_deck_snapshot what the deck gains and loses \
+(compare_decks); for add_deck_to_collection: which deck or \
 precon, how many cards, and that calling it again adds them again; for copy_deck: which deck is \
 copied (and whose, for another user's public deck) and what the copy will be called; for \
 set_sharing: which list or deck becomes visible to anyone on the internet (or stops being \
@@ -192,9 +202,9 @@ impl TcgLenseMcp {
 /// works on: the card catalog (cards, sets), the user's cards (on the collection or wish
 /// list, and their analytics), the user's sealed products, importing and exporting, the
 /// precon and product catalog, then decks — read and analyse, the deck itself, its cards and
-/// printings, its sections, folders, and into the collection — then the account, sharing and
-/// public profiles, the life counter (read, play a game, manage games and their players), and last
-/// price alerts. `is_write_tool`, the dispatch `match` and the tests' lists keep this order.
+/// printings, its sections, its snapshots, folders, and into the collection — then the account,
+/// sharing and public profiles, the life counter (read, play a game, manage games and their
+/// players), and last price alerts. `is_write_tool`, the dispatch `match` and the tests' lists keep this order.
 pub fn tool_list() -> Vec<Tool> {
     vec![
         // The card catalog.
@@ -255,6 +265,11 @@ pub fn tool_list() -> Vec<Tool> {
         deck_section_write::update_tool(),
         deck_section_write::delete_tool(),
         deck_section_write::reorder_tool(),
+        // A deck's snapshots (saved versions).
+        deck_snapshots::list_tool(),
+        deck_snapshots::take_tool(),
+        deck_snapshots::restore_tool(),
+        deck_snapshots::delete_tool(),
         // Deck folders.
         deck_folders::list_tool(),
         deck_folders::create_tool(),
@@ -313,6 +328,9 @@ fn is_write_tool(name: &str) -> bool {
             | deck_section_write::UPDATE_NAME
             | deck_section_write::DELETE_NAME
             | deck_section_write::REORDER_NAME
+            | deck_snapshots::TAKE_NAME
+            | deck_snapshots::RESTORE_NAME
+            | deck_snapshots::DELETE_NAME
             | deck_folders::CREATE_NAME
             | deck_folders::RENAME_NAME
             | deck_folders::DELETE_NAME
@@ -474,6 +492,19 @@ impl TcgLenseMcp {
             deck_section_write::REORDER_NAME => {
                 finish(deck_section_write::reorder(&ctx, parse(arguments)?).await)
             }
+            // A deck's snapshots.
+            deck_snapshots::LIST_NAME => {
+                finish(deck_snapshots::list(&ctx, parse(arguments)?).await)
+            }
+            deck_snapshots::TAKE_NAME => {
+                finish(deck_snapshots::take(&ctx, parse(arguments)?).await)
+            }
+            deck_snapshots::RESTORE_NAME => {
+                finish(deck_snapshots::restore(&ctx, parse(arguments)?).await)
+            }
+            deck_snapshots::DELETE_NAME => {
+                finish(deck_snapshots::delete(&ctx, parse(arguments)?).await)
+            }
             // Deck folders.
             deck_folders::LIST_NAME => finish(deck_folders::list(&ctx, parse(arguments)?).await),
             deck_folders::CREATE_NAME => {
@@ -587,6 +618,7 @@ mod tests {
     use super::*;
     use crate::mcp::tools::alerts::ALERT_CONFIRMATION;
     use crate::mcp::tools::deck_copy::COPY_CONFIRMATION;
+    use crate::mcp::tools::deck_snapshots::SNAPSHOT_CONFIRMATION;
     use crate::mcp::tools::life::{
         FINISH_CONFIRMATION, GAME_DELETE_CONFIRMATION, GAME_EDIT_CONFIRMATION, PLAYER_CONFIRMATION,
         PLAYER_REMOVE_CONFIRMATION, START_CONFIRMATION, STATED_CHANGE,
@@ -665,6 +697,10 @@ mod tests {
                 "update_deck_section",
                 "delete_deck_section",
                 "reorder_deck_sections",
+                "list_deck_snapshots",
+                "snapshot_deck",
+                "restore_deck_snapshot",
+                "delete_deck_snapshot",
                 "list_deck_folders",
                 "create_deck_folder",
                 "rename_deck_folder",
@@ -721,6 +757,9 @@ mod tests {
                 "update_deck_section",
                 "delete_deck_section",
                 "reorder_deck_sections",
+                "snapshot_deck",
+                "restore_deck_snapshot",
+                "delete_deck_snapshot",
                 "create_deck_folder",
                 "rename_deck_folder",
                 "delete_deck_folder",
@@ -777,6 +816,8 @@ mod tests {
                             | "change_deck_card_printings"
                             | "update_deck_section"
                             | "delete_deck_section"
+                            | "restore_deck_snapshot"
+                            | "delete_deck_snapshot"
                             | "rename_deck_folder"
                             | "delete_deck_folder"
                             | "set_sharing"
@@ -799,7 +840,7 @@ mod tests {
                 .iter()
                 .filter(|t| is_write_tool(&t.name))
                 .count(),
-            38
+            41
         );
     }
 
@@ -808,8 +849,8 @@ mod tests {
     const STATED_CHANGE_TOOLS: [&str; 2] = ["change_life", "undo_life_change"];
 
     /// The sentence a write tool's description ends with — one per kind of change (cards,
-    /// sealed products, a collection or deck import, a deck or its cards, a section, a folder,
-    /// a deck into the collection, a deck copy, sharing, starting, finishing, editing or
+    /// sealed products, a collection or deck import, a deck or its cards, a section, a snapshot,
+    /// a folder, a deck into the collection, a deck copy, sharing, starting, finishing, editing or
     /// deleting a life-counter game, its players, a price alert), or the stated-change
     /// carve-out.
     fn closing_sentence_of(name: &str) -> &'static str {
@@ -829,6 +870,9 @@ mod tests {
             | "update_deck_section"
             | "delete_deck_section"
             | "reorder_deck_sections" => SECTION_CONFIRMATION,
+            "snapshot_deck" | "restore_deck_snapshot" | "delete_deck_snapshot" => {
+                SNAPSHOT_CONFIRMATION
+            }
             "create_deck_folder"
             | "rename_deck_folder"
             | "delete_deck_folder"
@@ -896,7 +940,7 @@ mod tests {
             let confirms_first = is_write_tool(name) && !STATED_CHANGE_TOOLS.contains(&name);
             assert_eq!(listed.contains(&name), confirms_first, "{name}");
         }
-        assert_eq!(listed.len(), 36, "{listed:?}");
+        assert_eq!(listed.len(), 39, "{listed:?}");
 
         // Every confirmation sentence asks for explicit confirmation; every write tool's
         // description ends with its kind's sentence — and only the carve-out lacks one.
@@ -910,6 +954,7 @@ mod tests {
             DECK_IMPORT_CONFIRMATION,
             COLLECTION_ADD_CONFIRMATION,
             COPY_CONFIRMATION,
+            SNAPSHOT_CONFIRMATION,
             SHARING_CONFIRMATION,
             START_CONFIRMATION,
             FINISH_CONFIRMATION,
@@ -975,6 +1020,28 @@ mod tests {
         let delete = description("delete_deck_folder");
         assert!(delete.contains("decks are kept"), "{delete}");
         assert!(delete.contains("unfiled"), "{delete}");
+        // A restore replaces contents only and is undoable through its own snapshot; a deleted
+        // snapshot is gone.
+        let restore = description("restore_deck_snapshot");
+        for phrase in [
+            "name, format, description, folder and sharing are never changed",
+            "`undo_snapshot`: restoring that `snapshot_id` undoes this restore",
+            "skipped",
+        ] {
+            assert!(restore.contains(phrase), "{phrase}: {restore}");
+        }
+        assert!(description("delete_deck_snapshot").contains("cannot be undone"));
+        assert!(description("snapshot_deck").contains("Take one before a multi-step deck edit"));
+        // The instructions: snapshot first, restore undoes, the restore's own undo snapshot —
+        // and the pre-edit snapshot is confirmed with the edit, never exempt from confirming.
+        for phrase in [
+            "Before a multi-step deck edit, take a snapshot with snapshot_deck",
+            "so the user's one confirmation covers both",
+            "restore_deck_snapshot undoes deck edits (\"undo that\")",
+            "restoring that one undoes the restore",
+        ] {
+            assert!(INSTRUCTIONS.contains(phrase), "{phrase}");
+        }
         // A sealed product is never its cards.
         for name in ["add_products", "remove_products"] {
             assert!(description(name).contains("never the cards"), "{name}");

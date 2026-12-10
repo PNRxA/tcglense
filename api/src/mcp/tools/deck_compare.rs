@@ -1,6 +1,13 @@
-//! `compare_decks`: what differs between two of the user's decks, through the REST diff's
-//! core ([`diff_decks_for`] — both decks [`load_deck`]ed, both read through the deck page's
-//! `deck_detail`, then the pure fold). The fold is by card **name**: every printing and both
+//! `compare_decks`: what differs between two of the user's decks — either side optionally as
+//! it was at one of its snapshots (`snapshot_id` / `other_snapshot_id`) — through the REST
+//! diffs' own pieces: both decks [`load_deck`]ed (base first, as `diff_decks_for` does), a
+//! live side read through the deck page's `deck_detail`, a snapshot side through the snapshot
+//! read's `snapshot_deck_detail` (after `load_snapshot` scopes it to that deck: another deck's
+//! snapshot is "snapshot not found"), then the one pure fold, `diff_decks` — never a second
+//! diff. With neither snapshot this is exactly `GET …/diff/{other_id}`; with the same deck on
+//! both sides and `snapshot_id` it is `GET …/snapshots/{id}/diff` ("what changed since").
+//! A snapshot is only ever of one of the caller's own decks — this tool has no public or
+//! precon side for one to combine with. The fold is by card **name**: every printing and both
 //! finishes of a card are one entry, so a printing swap is not a change and a split playset
 //! is one card; a different regular/foil split alone is a `finish` change. The deck-wide list
 //! is over the deck proper (maybeboards out); the per-section lists match sections by name
@@ -16,8 +23,16 @@ use rmcp::model::Tool;
 use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::handlers::decks::{DeckDiff, DeckDiffChange, DeckDiffEntry, diff_decks_for};
+use crate::auth::username::handle_of;
+use crate::entities::deck;
+use crate::handlers::decks::snapshots::{
+    DeckSnapshotMissingCard, load_snapshot, snapshot_deck_detail,
+};
+use crate::handlers::decks::{
+    DeckDetail, DeckDiff, DeckDiffChange, DeckDiffEntry, deck_detail, diff_decks, load_deck,
+};
 
+use super::deck_snapshots::{SnapshotSummary, resolve_snapshot_id};
 use super::{ToolContext, ToolFailure, input_schema, read_only, resolve_deck_id, resolve_game};
 
 pub const NAME: &str = "compare_decks";
@@ -32,9 +47,19 @@ pub struct CompareDecksInput {
     /// The base deck (a `deck_id` from list_decks).
     #[schemars(range(min = 1))]
     pub deck_id: i64,
-    /// The deck to compare it with (another `deck_id` from list_decks).
+    /// The deck to compare it with (another `deck_id` from list_decks, or the same one).
     #[schemars(range(min = 1))]
     pub other_deck_id: i64,
+    /// Compare the base deck as it was at this snapshot of it (a `snapshot_id` from
+    /// list_deck_snapshots for `deck_id`) instead of as it is now.
+    #[serde(default)]
+    #[schemars(range(min = 1))]
+    pub snapshot_id: Option<i64>,
+    /// Compare the other deck as it was at this snapshot of it (a `snapshot_id` from
+    /// list_deck_snapshots for `other_deck_id`) instead of as it is now.
+    #[serde(default)]
+    #[schemars(range(min = 1))]
+    pub other_snapshot_id: Option<i64>,
     /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
     #[serde(default)]
     #[schemars(with = "String")]
@@ -58,7 +83,7 @@ pub struct CompareDecksOutput {
     /// deck has), listed only when something in it differs. A card moved between sections
     /// shows in both. At most 200 entries across every section.
     pub sections: Vec<DiffSection>,
-    /// Whether `cards` or any section's `entries` was cut.
+    /// Whether `cards`, any section's `entries` or a snapshot side's `missing` was cut.
     pub truncated: bool,
 }
 
@@ -72,6 +97,15 @@ pub struct DiffSide {
     pub total_cards: i64,
     /// An absolute link to the deck's page.
     pub url: String,
+    /// The snapshot this side is the deck as of; absent when it is the deck now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<SnapshotSummary>,
+    /// For a snapshot side: the cards it holds that are no longer in the catalog (so not
+    /// compared), by name — at most 200, the rest counted in `missing_total`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub missing: Option<Vec<DeckSnapshotMissingCard>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub missing_total: Option<usize>,
 }
 
 /// One card that differs, folded across every printing and both finishes.
@@ -143,8 +177,12 @@ pub fn tool() -> Tool {
          which section a card is in; `sections` matches sections by name (maybeboards \
          included, flagged), so a card moved between sections shows as removed from one and \
          added to the other there. Up to 200 deck-wide entries and 200 section entries in all, \
-         with exact totals and `truncated`. A deck that is not the user's is \"deck not \
-         found\"; a deck compared with itself has no differences.",
+         with exact totals and `truncated`. Either side can be the deck as it was at one of \
+         its snapshots (`snapshot_id` for the base, `other_snapshot_id` for the other; from \
+         list_deck_snapshots): the same deck on both sides with `snapshot_id` says what \
+         changed since that snapshot, and with `other_snapshot_id` what restoring it would \
+         change. A deck that is not the user's is \"deck not found\" and another deck's \
+         snapshot \"snapshot not found\"; a deck compared with itself has no differences.",
         input_schema::<CompareDecksInput>(),
     )
     .with_title("Compare decks")
@@ -159,20 +197,89 @@ pub async fn run(
     let deck_id = resolve_deck_id(input.deck_id)?;
     let other_id = resolve_deck_id(input.other_deck_id)
         .map_err(|_| ToolFailure::new("other_deck_id must be a positive integer"))?;
-    let diff = diff_decks_for(ctx.state, &ctx.principal.user, &game, deck_id, other_id).await?;
-    Ok(project(ctx, &game, diff))
+    let snapshot_id = input
+        .snapshot_id
+        .map(|id| resolve_snapshot_id("snapshot_id", id))
+        .transpose()?;
+    let other_snapshot_id = input
+        .other_snapshot_id
+        .map(|id| resolve_snapshot_id("other_snapshot_id", id))
+        .transpose()?;
+
+    // Both sides are ownership-checked first, base then other — `diff_decks_for`'s order, so
+    // a foreign id on either is the one "deck not found" before any snapshot is looked at.
+    let user = &ctx.principal.user;
+    let base = load_deck(ctx.state, user.id, &game, deck_id).await?;
+    let other = load_deck(ctx.state, user.id, &game, other_id).await?;
+    let base = side_detail(ctx, &base, snapshot_id).await?;
+    let other = side_detail(ctx, &other, other_snapshot_id).await?;
+    let diff = diff_decks(&base.detail, &other.detail);
+    Ok(project(ctx, &game, diff, base.snapshot, other.snapshot))
+}
+
+/// One side, read as a deck: the deck now, or as it was at one of its snapshots.
+struct Side {
+    detail: DeckDetail,
+    snapshot: Option<(SnapshotSummary, Vec<DeckSnapshotMissingCard>)>,
+}
+
+async fn side_detail(
+    ctx: &ToolContext<'_>,
+    deck: &deck::Model,
+    snapshot_id: Option<i32>,
+) -> Result<Side, ToolFailure> {
+    let handle = handle_of(&ctx.principal.user);
+    let Some(snapshot_id) = snapshot_id else {
+        return Ok(Side {
+            detail: deck_detail(ctx.state, deck, handle).await?,
+            snapshot: None,
+        });
+    };
+    let snapshot = load_snapshot(ctx.state, deck.id, snapshot_id).await?;
+    let (detail, missing) = snapshot_deck_detail(ctx.state, deck, &snapshot, handle).await?;
+    let summary = crate::handlers::decks::snapshots::DeckSnapshotSummary::from(&snapshot);
+    Ok(Side {
+        detail,
+        snapshot: Some((summary.into(), missing)),
+    })
 }
 
 /// Shape the diff for an assistant, within the caps.
-fn project(ctx: &ToolContext<'_>, game: &str, diff: DeckDiff) -> CompareDecksOutput {
-    let side = |side: crate::handlers::decks::DeckDiffSide| DiffSide {
-        url: ctx.links.deck_page(game, side.id),
-        deck_id: side.id,
-        name: side.name,
-        format: side.format,
-        total_cards: side.total_cards,
-    };
-    let (cards, cards_total, mut truncated) = capped(diff.cards, MAX_DIFF_CARDS);
+fn project(
+    ctx: &ToolContext<'_>,
+    game: &str,
+    diff: DeckDiff,
+    base_snapshot: Option<(SnapshotSummary, Vec<DeckSnapshotMissingCard>)>,
+    other_snapshot: Option<(SnapshotSummary, Vec<DeckSnapshotMissingCard>)>,
+) -> CompareDecksOutput {
+    let mut truncated = false;
+    let mut side =
+        |side: crate::handlers::decks::DeckDiffSide,
+         snapshot: Option<(SnapshotSummary, Vec<DeckSnapshotMissingCard>)>| {
+            let (snapshot, missing, missing_total) = match snapshot {
+                Some((summary, missing)) => {
+                    let total = missing.len();
+                    truncated |= total > MAX_DIFF_CARDS;
+                    let kept = missing.into_iter().take(MAX_DIFF_CARDS).collect();
+                    (Some(summary), Some(kept), Some(total))
+                }
+                None => (None, None, None),
+            };
+            DiffSide {
+                url: ctx.links.deck_page(game, side.id),
+                deck_id: side.id,
+                name: side.name,
+                format: side.format,
+                total_cards: side.total_cards,
+                snapshot,
+                missing,
+                missing_total,
+            }
+        };
+    let base = side(diff.base, base_snapshot);
+    let other = side(diff.other, other_snapshot);
+    let (cards, cards_total, cut) = capped(diff.cards, MAX_DIFF_CARDS);
+    truncated |= cut;
     let mut budget = MAX_SECTION_ENTRIES;
     let sections = diff
         .sections
@@ -193,8 +300,8 @@ fn project(ctx: &ToolContext<'_>, game: &str, diff: DeckDiff) -> CompareDecksOut
         })
         .collect();
     CompareDecksOutput {
-        base: side(diff.base),
-        other: side(diff.other),
+        base,
+        other,
         summary: diff.summary,
         cards,
         cards_total,

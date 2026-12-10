@@ -95,8 +95,8 @@ export type OAuthAccessDescriptions = {
  * informed consent, so it must cover everything the grant can do** (docs/invariants.md §
  * OAuth authorization server):
  *
- * - `mcp`: the MCP server's seventy-six tools (`api/src/mcp/server.rs` `tool_list()`), of
- *   which `is_write_tool` flags thirty-eight. Read, by item:
+ * - `mcp`: the MCP server's eighty tools (`api/src/mcp/server.rs` `tool_list()`), of
+ *   which `is_write_tool` flags forty-one. Read, by item:
  *   1. collection and wish list — `get_holdings` / `list_holdings` (counts, and paging the
  *      cards on either list), `get_holdings_analysis` (summary, per-set completion,
  *      breakdown; the collection's value history, value change and movers),
@@ -106,8 +106,9 @@ export type OAuthAccessDescriptions = {
  *   3. decks — `list_decks` / `get_deck` (with legality), `list_deck_folders`,
  *      `get_deck_analysis` (stats, group odds, legality, mana, roles, bracket, tokens, combos,
  *      pricing, suggestions — which read the collection — goldfish; also on a precon or another
- *      player's public deck), `compare_decks`, `get_needed_cards`, `get_buy_list` (from the
- *      needed cards or the wish list, with a TCGplayer link), `find_decks_with_card`;
+ *      player's public deck), `compare_decks` (either side optionally as of a snapshot),
+ *      `list_deck_snapshots`, `get_needed_cards`, `get_buy_list` (from the needed cards or
+ *      the wish list, with a TCGplayer link), `find_decks_with_card`;
  *   4. life counter — `list_life_games` / `get_life_game`, `get_deck_records`;
  *   5. account, sharing and alerts — `get_account` (the username, handle and display
  *      currency — never the email), `get_sharing` (what is public, the handle and profile
@@ -134,8 +135,10 @@ export type OAuthAccessDescriptions = {
  *      cards the user doesn't own, written to a new deck only) / `import_deck` / `copy_deck` (own, or another
  *      player's public deck) / `update_deck` / `delete_deck` / `add_deck_cards` /
  *      `remove_deck_cards` / `move_deck_cards` / `change_deck_card_printings`, the section
- *      tools `create_` / `update_` / `delete_` / `reorder_deck_sections`, and the folder
- *      tools `create_` / `rename_` / `delete_deck_folder` / `move_deck_to_folder`;
+ *      tools `create_` / `update_` / `delete_` / `reorder_deck_sections`, the snapshot tools
+ *      `snapshot_deck` / `restore_deck_snapshot` (**overwrites** the deck's sections and
+ *      cards with an earlier version) / `delete_deck_snapshot`, and the folder tools
+ *      `create_` / `rename_` / `delete_deck_folder` / `move_deck_to_folder`;
  *   4. `set_sharing` (publishing: the collection, wish list or a deck public or private);
  *   5. `start_life_game` / `change_life` / `undo_life_change` / `finish_life_game` (the
  *      result feeds the deck records), `update_life_game` / `delete_life_game` (deleting
@@ -152,7 +155,9 @@ export type OAuthAccessDescriptions = {
  *   currency and accent), collection / wish list / sealed products (incl. analytics, exports,
  *   imports — replace mode included — and the visibility toggles that make them public),
  *   decks, folders and deck analysis (incl. copying precons and public decks, saving a
- *   simulated sealed opening as a deck, adding a deck to the collection, deck visibility), the life counter, and catalog search / photo scan.
+ *   simulated sealed opening as a deck, adding a deck to the collection, deck visibility,
+ *   and deck snapshots — taking, restoring [overwriting a deck's cards], deleting), the
+ *   life counter, and catalog search / photo scan.
  *   A new delegated-credential route means revisiting these lists.
  */
 export const OAUTH_ACCESS_DESCRIPTIONS = {
@@ -162,8 +167,8 @@ export const OAUTH_ACCESS_DESCRIPTIONS = {
       items: [
         'Your collection and wish list (cards and sealed products), with their value, set ' +
           'completion, value history and price movers',
-        'Your decks and deck folders, with their analysis, comparisons, the cards they still ' +
-          'need and buy lists',
+        'Your decks and deck folders, with their analysis, comparisons, saved versions, the ' +
+          'cards they still need and buy lists',
         'Exports of your collection, wish list and decks, and the progress of your imports',
         'Your life-counter games and your decks’ win/loss records',
         'Your username and display currency, what you share publicly, and your price alerts',
@@ -179,7 +184,9 @@ export const OAUTH_ACCESS_DESCRIPTIONS = {
           'including every card of a deck or preconstructed deck',
         'Import into your collection — or replace it, removing every card not in the import',
         'Create, import, copy, edit and delete decks and deck folders, including copies of ' +
-          'other players’ public decks and decks saved from a simulated pack opening',
+          'other players’ public decks and decks saved from a simulated pack opening, and ' +
+          'save, restore and delete saved versions of a deck — restoring one replaces the ' +
+          'deck’s cards',
         'Make your collection, wish list or decks public — visible to anyone on the internet ' +
           '— or private again',
         'Record, edit and delete life-counter games and their players',
@@ -197,7 +204,7 @@ export const OAUTH_ACCESS_DESCRIPTIONS = {
       items: [
         'Your email address, username and display settings',
         'Your collection, wish list and sealed products, with value history and sharing settings',
-        'Your decks and deck folders, with their analysis',
+        'Your decks and deck folders, with their analysis and saved versions',
         'Your life-counter games',
       ],
     },
@@ -206,7 +213,8 @@ export const OAUTH_ACCESS_DESCRIPTIONS = {
       items: [
         'Add, change and remove cards and sealed products in your collection and wish list',
         'Import into your collection, or replace it entirely',
-        'Create, edit, copy and delete decks and deck folders',
+        'Create, edit, copy and delete decks and deck folders, and save, restore and delete ' +
+          'saved versions of a deck — restoring one replaces the deck’s cards',
         'Change your username and display settings',
         'Make your collection, wish list or decks public',
         'Record and delete life-counter games',

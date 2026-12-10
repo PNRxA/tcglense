@@ -391,8 +391,9 @@ pub async fn diff_deck(
 
 /// Diff two of `user`'s decks of `game` (already validated): both ownership-checked through
 /// [`load_deck`], both read through the deck page's own `deck_detail`, then the pure
-/// [`diff_decks`] fold. The core behind [`diff_deck`], shared with the MCP `compare_decks`
-/// tool.
+/// [`diff_decks`] fold. The core behind [`diff_deck`]; the MCP `compare_decks` tool takes the
+/// same steps in the same order, reading a side through `snapshots::snapshot_deck_detail`
+/// instead when it names a snapshot, then folds through the same [`diff_decks`].
 pub(crate) async fn diff_decks_for(
     state: &AppState,
     user: &crate::entities::user::Model,
