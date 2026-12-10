@@ -65,6 +65,7 @@ mod mcp_life;
 mod mcp_life_manage;
 mod mcp_oracle_tags;
 mod mcp_products;
+mod mcp_prompts_resources;
 mod mcp_shared_cards;
 mod mcp_sharing;
 mod mcp_transfer;

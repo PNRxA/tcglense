@@ -590,10 +590,12 @@ Content-Type: application/json
 - Every request is answered with one `application/json` body (no SSE). A notification
   (e.g. `notifications/initialized`) is `202` with no body.
 - Both protocol eras: the legacy handshake (`initialize` with `2024-11-05`, `2025-03-26`,
-  `2025-06-18` or `2025-11-25`, then `tools/list`, `tools/call`, `ping`), and the stateless
-  `2026-07-28` revision (`server/discover`; every request carries
+  `2025-06-18` or `2025-11-25`, then `tools/list`, `tools/call`, `prompts/list`,
+  `prompts/get`, `resources/list`, `resources/templates/list`, `resources/read`, `ping`), and
+  the stateless `2026-07-28` revision (`server/discover`; every request carries
   `_meta["io.modelcontextprotocol/protocolVersion" | "/clientInfo" | "/clientCapabilities"]`
-  and the `MCP-Protocol-Version`, `Mcp-Method` and — for `tools/call` — `Mcp-Name` headers;
+  and the `MCP-Protocol-Version`, `Mcp-Method` and — for `tools/call`, `prompts/get` and
+  `resources/read` — `Mcp-Name` headers;
   results carry `resultType: "complete"`). The client must send
   `Accept: application/json, text/event-stream` and `Content-Type: application/json` (`406` /
   `415` otherwise).
@@ -626,7 +628,8 @@ Content-Type: application/json
   written. Every other tool — the public `handle` reads, `get_needed_cards` without a
   `precon` and `create_deck` without `from_opening` included — rides the General bucket only. Every response is `Cache-Control: no-store`.
 
-**Server.** `serverInfo.name` `"tcglense"`, capability `tools`, and `instructions` telling the
+**Server.** `serverInfo.name` `"tcglense"`, capabilities `tools`, `prompts` and `resources`
+(the last two bare: no `listChanged`, no `subscribe`), and `instructions` telling the
 assistant to search once for every name (the first result is the newest printing unless the
 query named a set) and, when the user describes a card by its artwork or other traits, to look
 up art-tag slugs with `search_art_tags` and then call `search_cards` with a `filter` such as
@@ -687,7 +690,9 @@ public deck into a new private deck; `add_deck_to_collection` takes a `handle` t
 `compare_decks` (folded by card name; either side optionally a snapshot), the deck snapshots
 (take one with `snapshot_deck` before a multi-step deck edit — shown as the plan's first step,
 so the user's one confirmation covers both; `restore_deck_snapshot` undoes edits and takes its
-own automatic undo snapshot first; `list_deck_snapshots`, `delete_deck_snapshot`),
+own automatic undo snapshot first; `list_deck_snapshots`, `delete_deck_snapshot`), that
+the user's decks are also attachable resources (`tcglense://deck/{deck_id}`) carrying the same
+data as `get_deck` and that the prompts are canned workflows over these same tools,
 `get_needed_cards`, `get_buy_list` (a TCGplayer Mass
 Entry link to give the user; the app's analytics budget; both take `demand` "max" when the
 user moves cards between decks), `find_decks_with_card` and `get_shared_cards` (owned cards
@@ -720,6 +725,39 @@ or deletion which existing alert; and deleting a deck cannot be undone. The **on
 `change_life` / `undo_life_change`, which need no second confirmation but may only be called
 for a change the user explicitly stated — never inferred or guessed — asking when the player,
 counter or amount is ambiguous, and reporting the resulting totals.
+
+**Prompts.** `prompts/list` returns six static workflows (`mcp/prompts/`), each with a
+`title`, `description` and argument metadata: `upgrade_precon { precon, budget? }`,
+`tune_mana_base { deck }`, `review_deck { deck }`, `budget_deck { deck, budget? }`,
+`finish_deck { deck }`, `game_night` (none). `deck` is a deck name (or part of one) or a
+`deck_id`; an omitted `budget` makes the prompt ask for one. `prompts/get` answers
+`{ description, messages: [{ role: "user", content: { type: "text", text } }] }` — one user
+message naming the tools to call, reading no user data. Each argument is a string (`null` =
+absent), sanitised (every whitespace character but a plain space → a space, so
+U+2028/U+2029/U+0085 cannot open a line; other control characters, bidi controls and Unicode
+tag characters U+E0000–U+E007F dropped; trimmed), ≤ 200 characters after that (`MAX_ARGUMENT_CHARS`), and appears in the text only as
+a quoted JSON string. An unknown prompt, an argument the prompt does not take, a non-string
+value, an over-long value or a missing required one is JSON-RPC `-32602`.
+
+**Resources.** Only the caller's own decks (`mcp/resources.rs`):
+
+- URI `tcglense://deck/{deck_id}` — the one entry of `resources/templates/list`.
+- `resources/list` — the caller's decks as `{ uri, name, title, description: "<format or
+  No format> deck, <n> card(s)", mimeType: "application/json" }`: the `list_decks` core's first
+  page, most recently updated first, at most 100 (`MAX_DECKS_LISTED`), no `nextCursor`.
+- `resources/read` — `{ contents: [{ uri, mimeType: "application/json", text }] }`, where
+  `text` is exactly `get_deck`'s output (`tools::decks::get`, the same `structuredContent`)
+  serialised as JSON.
+- A foreign, unknown or malformed deck id and any other URI (only the canonical form parses:
+  no sign, leading zero, suffix or other scheme) are one error `{ code, message: "resource not
+  found" }` — `-32002` in the legacy era, `-32602` in the 2026-07-28 era (rmcp rewrites it).
+- An internal failure (the `list_decks` / `get_deck` core's `AppError::Internal`, logged and
+  reported generically, or serialising the read's result) is JSON-RPC `-32603` — resources have
+  no `isError` result. A request with no principal would be `-32600`, but auth runs before
+  JSON-RPC, so that answer is unreachable.
+- A `read` credential may list and read; nothing writes. Prompts and resources ride the
+  per-IP class and the General bucket like every request (no Analytics / Import charge). 2026-07-28 results carry `cacheScope: "private"`, `ttlMs: 0` (absent for
+  legacy peers).
 
 **Tools.** Every tool takes an optional `game` (default `"mtg"`). A result carries the output
 below as `structuredContent` and the same JSON as one text block. A validation failure (a

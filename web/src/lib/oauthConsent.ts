@@ -151,6 +151,9 @@ export type OAuthAccessDescriptions = {
  *   `notGranted` names the rest: no tool reads the email or changes account settings (the
  *   username and display currency are read, never written), and none touches API keys,
  *   connected apps, alert delivery channels, the online play table or photo scanning.
+ *   The grant also serves the server's prompts (`api/src/mcp/prompts/` — static text that
+ *   reads nothing) and the user's decks as resources (`api/src/mcp/resources.rs` — the same
+ *   read as `get_deck` / `list_decks`), so neither needs wording of its own.
  *   A new tool means revisiting these lists (and their spec).
  * - `api`: an API-audience token has API-key semantics wholesale — every `AuthUser` route
  *   (read) and, with write, every `WritableUser` route in `api/src/router.rs`. The lists
