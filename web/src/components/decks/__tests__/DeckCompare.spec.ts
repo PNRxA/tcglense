@@ -17,6 +17,8 @@ const state = vi.hoisted(() => ({
   decksLoaded: true,
   diff: null as DeckDiff | null,
   pending: false,
+  /** A deck id whose diff is still loading — so the diff can go away and come back. */
+  pendingFor: null as number | null,
   fetching: false,
   loadingError: false,
   refetchError: false,
@@ -40,10 +42,11 @@ vi.mock('@/composables/useDecks', async () => {
     ) => {
       state.enabledRef = enabled
       state.otherIdRef = otherId
+      const pending = computed(() => state.pending || otherId.value === state.pendingFor)
       return {
-        data: computed(() => (state.pending ? undefined : (state.diff ?? undefined))),
-        isPending: computed(() => state.pending),
-        isFetching: computed(() => state.fetching || state.pending),
+        data: computed(() => (pending.value ? undefined : (state.diff ?? undefined))),
+        isPending: pending,
+        isFetching: computed(() => state.fetching || pending.value),
         isLoadingError: computed(() => state.loadingError),
         isRefetchError: computed(() => state.refetchError),
       }
@@ -149,6 +152,7 @@ beforeEach(() => {
   state.decksLoaded = true
   state.diff = null
   state.pending = false
+  state.pendingFor = null
   state.fetching = false
   state.loadingError = false
   state.refetchError = false
@@ -291,6 +295,50 @@ describe('DeckCompare', () => {
     await buttons[0]!.trigger('click')
     expect(wrapper.findAll('h3')).toHaveLength(0)
     expect(wrapper.text()).toContain('only which section')
+  })
+
+  it('keeps the layout choice while another comparison loads', async () => {
+    state.pendingFor = 3
+    state.diff = diff({
+      sections: [
+        {
+          name: 'Ramp',
+          base_section_id: 10,
+          other_section_id: 20,
+          is_maybeboard: false,
+          unchanged: 0,
+          entries: [
+            {
+              card: makeCard('sol', { name: 'Sol Ring' }),
+              name: 'Sol Ring',
+              change: 'removed',
+              base_quantity: 1,
+              other_quantity: 0,
+              delta: -1,
+              base_foil_quantity: 0,
+              other_foil_quantity: 0,
+            },
+          ],
+        },
+      ],
+    })
+    const { wrapper } = await mountAt('/decks/mtg/1?compare=2')
+    const whole = () => wrapper.findAll('button').find((b) => b.text() === 'Whole deck')
+    await whole()!.trigger('click')
+    expect(whole()!.attributes('aria-pressed')).toBe('true')
+
+    // Another deck: the diff view goes away while its comparison loads…
+    const picker = wrapper.find('[data-test="picker"]')
+    await picker.setValue('3')
+    await flushPromises()
+    expect(whole()).toBeUndefined()
+    expect(wrapper.text()).toContain('Comparing…')
+
+    // …and comes back on the owner's choice, not the default.
+    await picker.setValue('2')
+    await flushPromises()
+    expect(whole()!.attributes('aria-pressed')).toBe('true')
+    expect(wrapper.findAll('h3')).toHaveLength(0)
   })
 
   it('words a finish-only change with its foil counts and links the card', async () => {

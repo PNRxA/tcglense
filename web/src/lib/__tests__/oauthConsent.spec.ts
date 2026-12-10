@@ -137,6 +137,8 @@ describe('resource-kind wording', () => {
     // get_needed_cards, get_buy_list, find_decks_with_card.
     expect(read).toContain('Your decks and deck folders, with their analysis, comparisons')
     expect(read).toContain('the cards they still need and buy lists')
+    // list_deck_snapshots (and compare_decks against a snapshot).
+    expect(read).toContain('saved versions')
     // export_holdings / export_deck and get_import_job.
     expect(read).toContain('Exports of your collection, wish list and decks')
     expect(read).toContain('the progress of your imports')
@@ -167,6 +169,11 @@ describe('resource-kind wording', () => {
     // delete_deck / delete_deck_folder (and import_deck / copy_deck, incl. a public deck),
     expect(write).toContain('Create, import, copy, edit and delete decks and deck folders')
     expect(write).toContain('copies of other players’ public decks')
+    // create_deck's from_opening (issue #763): a deck saved from a simulated opening.
+    expect(write).toContain('decks saved from a simulated pack opening')
+    // snapshot_deck / restore_deck_snapshot — which overwrites a deck — / delete_deck_snapshot,
+    expect(write).toContain('save, restore and delete saved versions of a deck')
+    expect(write).toContain('restoring one replaces the deck’s cards')
     // set_sharing — publishing,
     expect(write).toContain('Make your collection, wish list or decks public')
     expect(write).toContain('visible to anyone on the internet')
@@ -220,6 +227,9 @@ describe('resource-kind wording', () => {
       'cards and sealed products in your collection and wish list',
       'replace it entirely',
       'Create, edit, copy and delete decks',
+      // The snapshot routes: take, restore (overwrites the deck's cards), delete.
+      'save, restore and delete saved versions of a deck',
+      'restoring one replaces the deck’s cards',
       'Change your username and display settings',
       'Make your collection, wish list or decks public',
       'life-counter games',

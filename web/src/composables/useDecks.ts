@@ -9,6 +9,7 @@ import {
   createDeck,
   createFolder,
   createSection,
+  deckFromOpening,
   deleteDeck,
   deleteFolder,
   deleteSection,
@@ -41,6 +42,8 @@ import type {
   DeckDetail,
   DeckDiff,
   DeckFolder,
+  DeckFromOpeningRequest,
+  DeckFromOpeningResponse,
   DeckImportRequest,
   DeckImportResponse,
   DeckSection,
@@ -185,6 +188,9 @@ export function invalidateDeck(qc: QueryClient, game: string, deckId?: number) {
   // …and every diff for the game: a diff reads two decks, and the edited one may be the
   // *other* side of a comparison open on a different deck's page, so the whole family goes.
   qc.invalidateQueries({ queryKey: ['deck-diff', game] })
+  // …and every "what changed since this snapshot" (issue #764): its other side is the deck
+  // now, so any write to the deck moves it.
+  qc.invalidateQueries({ queryKey: ['deck-snapshot-diff', game] })
   // …and the server-side analysis (issue #596), whose keys are their own family and would
   // otherwise leave the page showing last edit's curve, verdict, and sample hand.
   invalidateDeckAnalysis(qc, game, deckId)
@@ -209,6 +215,10 @@ export interface CreateDeckVars {
 export interface ImportDeckVars {
   game: string
   body: DeckImportRequest
+}
+export interface DeckFromOpeningVars {
+  game: string
+  body: DeckFromOpeningRequest
 }
 export interface CopyPublicDeckVars {
   handle: string
@@ -344,6 +354,22 @@ export function useImportDeckMutation() {
       invalidateDeck(qc, vars.game, _d?.deck.id),
   }
   return useAuthedMutation<DeckImportResponse, ImportDeckVars>(options)
+}
+
+/** Save a simulated sealed opening as a new deck (issue #763). The deck is new, so the deck
+ * list refreshes; nothing touches the collection, so nothing else does. */
+export function useDeckFromOpeningMutation() {
+  const qc = useQueryClient()
+  const options = {
+    mutationFn: (token: string, vars: DeckFromOpeningVars) =>
+      deckFromOpening(token, vars.game, vars.body),
+    onSettled: (
+      d: DeckFromOpeningResponse | undefined,
+      _e: ApiError | null,
+      vars: DeckFromOpeningVars,
+    ) => invalidateDeck(qc, vars.game, d?.deck.id),
+  }
+  return useAuthedMutation<DeckFromOpeningResponse, DeckFromOpeningVars>(options)
 }
 
 /** Copy a public deck into the caller's own decks (issue #502). The source is handle-addressed

@@ -2,7 +2,6 @@
 import { computed, ref, toRef, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { ArrowRightLeft, GitCompareArrows } from '@lucide/vue'
-import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import {
   Select,
@@ -13,18 +12,9 @@ import {
 } from '@/components/ui/select'
 import StaleNotice from '@/components/cards/StaleNotice.vue'
 import UpdatingCue from '@/components/cards/UpdatingCue.vue'
+import DeckDiffView from '@/components/decks/DeckDiffView.vue'
 import { useDeckDiffQuery, useDecksQuery } from '@/composables/useDecks'
-import { useDetailModalLink } from '@/composables/useDetailModalLink'
-import type { DeckDiffSection } from '@/lib/api'
-import {
-  DECK_DIFF_CHANGE_CLASS,
-  DECK_DIFF_CHANGE_LABEL,
-  countsLabel,
-  deltaLabel,
-  foilLabel,
-  groupByChange,
-  summaryLabel,
-} from '@/lib/deckDiff'
+import { summaryLabel } from '@/lib/deckDiff'
 
 // **Compare with another deck** (issue #674): what changed between this deck and another of
 // the owner's — the question that follows "make a v2" the moment there is one.
@@ -41,13 +31,9 @@ import {
 //   "No comparison" item clears it. An id the list doesn't offer — a deck since deleted, or
 //   never this user's — is treated as no pick once the list has loaded, so the picker and the
 //   panel can't disagree about whether anything is being compared.
-// * **Two layouts of one response.** "By section" lists each section (matched by name) with
-//   its own added / removed / changed rows — a card moved between sections shows in both,
-//   which is what happened there. "Whole deck" is the section-agnostic fold over the deck
-//   proper, where such a move nets to nothing. The header summary always counts the latter.
-// * **Maybeboards** appear in the section view flagged, as the deck page shows them, and
-//   never in the whole-deck view or its summary — a card under consideration isn't a change
-//   to the deck (issue #570).
+// * **The body is `DeckDiffView`** (shared with the History panel's snapshot diff, issue #764):
+//   two layouts of one response, by section and whole deck. The header summary here always
+//   counts the whole-deck fold, which leaves maybeboards out (issue #570).
 const props = defineProps<{
   game: string
   deckId: number
@@ -116,31 +102,11 @@ const otherIdForQuery = computed(() => otherId.value ?? 0)
 const enabled = computed(() => otherId.value != null)
 const diffQuery = useDeckDiffQuery(game, deckId, otherIdForQuery, enabled)
 const diff = computed(() => (enabled.value ? diffQuery.data.value : undefined))
+// Held here, not in `DeckDiffView` (which unmounts while a new comparison loads), so picking
+// another deck keeps the "By section" / "Whole deck" choice.
+const layout = ref<'sections' | 'deck'>('sections')
 const pending = computed(() => enabled.value && diffQuery.isPending.value)
 const updating = computed(() => enabled.value && diffQuery.isFetching.value && !pending.value)
-
-const layout = ref<'sections' | 'deck'>('sections')
-
-/** The whole-deck fold, shaped like a single section so both layouts share one renderer. */
-const wholeDeck = computed<DeckDiffSection[]>(() =>
-  diff.value && diff.value.cards.length
-    ? [
-        {
-          name: 'Whole deck',
-          base_section_id: null,
-          other_section_id: null,
-          is_maybeboard: false,
-          entries: diff.value.cards,
-          unchanged: diff.value.summary.unchanged,
-        },
-      ]
-    : [],
-)
-const sections = computed<DeckDiffSection[]>(() =>
-  layout.value === 'deck' ? wholeDeck.value : (diff.value?.sections ?? []),
-)
-
-const { hrefFor, onActivate, warm } = useDetailModalLink()
 </script>
 
 <template>
@@ -200,80 +166,7 @@ const { hrefFor, onActivate, warm } = useDetailModalLink()
           v-if="diffQuery.isRefetchError.value"
           label="Couldn't refresh — showing the comparison as it last loaded."
         />
-        <div class="flex flex-wrap items-center gap-2">
-          <Button
-            size="sm"
-            :variant="layout === 'sections' ? 'secondary' : 'ghost'"
-            :aria-pressed="layout === 'sections'"
-            @click="layout = 'sections'"
-            >By section</Button
-          >
-          <Button
-            size="sm"
-            :variant="layout === 'deck' ? 'secondary' : 'ghost'"
-            :aria-pressed="layout === 'deck'"
-            @click="layout = 'deck'"
-            >Whole deck</Button
-          >
-          <span class="text-muted-foreground ml-auto text-xs tabular-nums">
-            {{ diff.base.total_cards }} → {{ diff.other.total_cards }} cards
-          </span>
-        </div>
-
-        <p v-if="!sections.length" class="text-muted-foreground text-sm">
-          <template v-if="layout === 'deck' && diff.sections.length">
-            The two decks play the same cards — only which section they're filed under differs.
-          </template>
-          <template v-else>These two decks hold the same cards in the same counts.</template>
-        </p>
-
-        <section v-for="section in sections" :key="section.name" class="space-y-2">
-          <div class="flex items-baseline justify-between gap-2 border-b pb-1">
-            <h3 class="flex items-center gap-2 text-sm font-medium">
-              {{ section.name }}
-              <span
-                v-if="section.is_maybeboard"
-                class="text-muted-foreground rounded-md border px-1.5 py-0.5 text-xs font-medium"
-                >Maybeboard</span
-              >
-            </h3>
-            <span v-if="section.unchanged > 0" class="text-muted-foreground text-xs tabular-nums"
-              >{{ section.unchanged }} unchanged</span
-            >
-          </div>
-          <div v-for="group in groupByChange(section.entries)" :key="group.change">
-            <h4 class="text-muted-foreground mb-1 text-xs font-medium uppercase tracking-wide">
-              {{ DECK_DIFF_CHANGE_LABEL[group.change] }}
-            </h4>
-            <ul class="divide-y">
-              <li
-                v-for="entry in group.entries"
-                :key="entry.name"
-                class="flex items-center gap-3 py-1 text-sm"
-              >
-                <!-- The delta chip carries the change's token; the row's text stays neutral,
-                  so a long list of removals doesn't read as one red block. -->
-                <span
-                  class="inline-flex w-10 shrink-0 justify-center rounded-md px-1.5 py-0.5 text-xs font-medium tabular-nums"
-                  :class="DECK_DIFF_CHANGE_CLASS[entry.change]"
-                  :title="DECK_DIFF_CHANGE_LABEL[entry.change]"
-                  >{{ deltaLabel(entry.delta) }}</span
-                >
-                <a
-                  :href="hrefFor('card', game, entry.card.id)"
-                  class="min-w-0 flex-1 truncate hover:underline"
-                  @click="onActivate($event, 'card', game, entry.card.id)"
-                  @pointerenter="warm('card')"
-                  @focusin="warm('card')"
-                  >{{ entry.name }}</a
-                >
-                <span class="text-muted-foreground shrink-0 text-xs tabular-nums">{{
-                  [countsLabel(entry), foilLabel(entry)].filter(Boolean).join(' · ')
-                }}</span>
-              </li>
-            </ul>
-          </div>
-        </section>
+        <DeckDiffView v-model:layout="layout" :game="game" :diff="diff" />
       </template>
     </CardContent>
   </Card>

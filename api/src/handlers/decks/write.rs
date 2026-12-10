@@ -181,8 +181,8 @@ pub(crate) async fn update_deck_meta(
 
 /// Delete deck
 ///
-/// `DELETE /api/decks/{game}/{deck_id}` -> delete the deck (its sections + cards cascade
-/// away). Idempotent-ish: a deck that isn't the caller's is a `404`.
+/// `DELETE /api/decks/{game}/{deck_id}` -> delete the deck (its sections, cards and snapshots
+/// cascade away). Idempotent-ish: a deck that isn't the caller's is a `404`.
 #[utoipa::path(
     delete,
     path = "/api/decks/{game}/{deck_id}",
@@ -193,7 +193,7 @@ pub(crate) async fn update_deck_meta(
         ("deck_id" = i32, Path, description = "Deck id"),
     ),
     responses(
-        (status = 204, description = "The deck (and its sections + cards) was deleted."),
+        (status = 204, description = "The deck (and its sections, cards and snapshots) was deleted."),
         (status = 401, description = "Missing or invalid API key."),
         (status = 403, description = "API key is read-only."),
         (status = 404, description = "Unknown game, or the deck is not the caller's."),
@@ -210,7 +210,7 @@ pub async fn delete_deck(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Delete a deck row; its sections and cards cascade away with it (the FKs'
+/// Delete a deck row; its sections, cards and snapshots cascade away with it (the FKs'
 /// `ON DELETE CASCADE`).
 ///
 /// The core behind [`delete_deck`], shared with the MCP `delete_deck` tool. The caller has

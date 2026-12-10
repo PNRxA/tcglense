@@ -142,6 +142,22 @@ pub(crate) async fn deck_detail(
         .all(&state.db)
         .await?;
 
+    Ok(shape_deck_detail(deck, handle, sections, rows))
+}
+
+/// Shape a deck's sections (in display order) and its card rows (ordered by card name, then
+/// row) into the wire [`DeckDetail`] — the pure half of [`deck_detail`], shared with the
+/// snapshot read (`decks::snapshots::view`), which hands it rows rebuilt from a snapshot so a
+/// snapshot renders through the deck page's exact summary split and card shaping.
+///
+/// A row whose card is `None` (its catalog row is gone) is skipped for the card list *and*
+/// the summary fold.
+pub(crate) fn shape_deck_detail(
+    deck: &deck::Model,
+    handle: Option<String>,
+    sections: Vec<DeckSectionResponse>,
+    rows: Vec<(deck_card::Model, Option<card::Model>)>,
+) -> DeckDetail {
     // Value/copy aggregates reuse the shared fold (the bulk slice is unused by the deck UI),
     // run twice over the same rows split on the maybeboard line (issue #570): `summary` is
     // the deck proper — what the header, the deck list's `card_count`, and every "how big /
@@ -173,7 +189,7 @@ pub(crate) async fn deck_detail(
         })
         .collect();
 
-    Ok(DeckDetail {
+    DeckDetail {
         id: deck.id,
         game: deck.game.clone(),
         name: deck.name.clone(),
@@ -188,5 +204,5 @@ pub(crate) async fn deck_detail(
         cards,
         created_at: deck.created_at,
         updated_at: deck.updated_at,
-    })
+    }
 }

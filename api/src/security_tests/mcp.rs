@@ -51,6 +51,9 @@ pub(super) const WRITE_TOOLS: &[&str] = &[
     "update_deck_section",
     "delete_deck_section",
     "reorder_deck_sections",
+    "snapshot_deck",
+    "restore_deck_snapshot",
+    "delete_deck_snapshot",
     "create_deck_folder",
     "rename_deck_folder",
     "delete_deck_folder",
@@ -511,6 +514,10 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
             "update_deck_section",
             "delete_deck_section",
             "reorder_deck_sections",
+            "list_deck_snapshots",
+            "snapshot_deck",
+            "restore_deck_snapshot",
+            "delete_deck_snapshot",
             "list_deck_folders",
             "create_deck_folder",
             "rename_deck_folder",
@@ -573,6 +580,8 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
                         | "change_deck_card_printings"
                         | "update_deck_section"
                         | "delete_deck_section"
+                        | "restore_deck_snapshot"
+                        | "delete_deck_snapshot"
                         | "rename_deck_folder"
                         | "delete_deck_folder"
                         | "set_sharing"
@@ -1555,6 +1564,7 @@ async fn read_only_credentials_can_read_but_never_write() {
                 json!({ "deck_id": deck_id, "kind": "tokens" }),
             ),
             ("list_deck_folders", json!({})),
+            ("list_deck_snapshots", json!({ "deck_id": deck_id })),
             (
                 "compare_decks",
                 json!({ "deck_id": deck_id, "other_deck_id": deck_id }),

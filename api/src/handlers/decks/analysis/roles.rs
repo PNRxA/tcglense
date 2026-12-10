@@ -106,7 +106,47 @@ pub(super) const ROLES: &[(DeckRole, &str, &str)] = &[
     ),
 ];
 
-fn matches_role(role: DeckRole, card: &CardFacts) -> bool {
+impl DeckRole {
+    /// The role's wire name — what `serde` writes (`card_draw`), and what the odds read's
+    /// `role:<name>` group and the MCP `conditions` take.
+    pub(crate) fn slug(self) -> &'static str {
+        match self {
+            Self::Ramp => "ramp",
+            Self::CardDraw => "card_draw",
+            Self::Removal => "removal",
+            Self::BoardWipe => "board_wipe",
+            Self::Counterspell => "counterspell",
+            Self::Tutor => "tutor",
+            Self::Recursion => "recursion",
+            Self::Protection => "protection",
+        }
+    }
+
+    /// The role a wire name names, if any.
+    pub(crate) fn from_slug(slug: &str) -> Option<Self> {
+        ROLES
+            .iter()
+            .map(|(role, _, _)| *role)
+            .find(|role| role.slug() == slug)
+    }
+
+    /// The role's human label (`"Card draw"`), as the roles read prints it.
+    pub(crate) fn label(self) -> &'static str {
+        ROLES
+            .iter()
+            .find(|(role, _, _)| *role == self)
+            .map_or("", |(_, label, _)| *label)
+    }
+
+    /// Every wire name, in the reported order — for a refusal that lists them.
+    pub(crate) fn slugs() -> Vec<&'static str> {
+        ROLES.iter().map(|(role, _, _)| role.slug()).collect()
+    }
+}
+
+/// Whether `card` fills `role` — the one reading every role count goes through (the roles
+/// read, the suggestions, and the odds read's role groups).
+pub(super) fn matches_role(role: DeckRole, card: &CardFacts) -> bool {
     match role {
         DeckRole::Ramp => is_ramp(card),
         DeckRole::CardDraw => is_card_draw(card),
@@ -269,6 +309,19 @@ mod tests {
             .iter()
             .find(|group| group.role == role)
             .expect("every role is always reported")
+    }
+
+    /// The wire names the odds read parses are exactly the ones `serde` writes.
+    #[test]
+    fn a_role_slug_round_trips_through_serde() {
+        for (role, _, _) in ROLES {
+            let json = serde_json::to_string(role).unwrap();
+            assert_eq!(json, format!("\"{}\"", role.slug()));
+            assert_eq!(DeckRole::from_slug(role.slug()), Some(*role));
+            assert!(!role.label().is_empty());
+        }
+        assert_eq!(DeckRole::from_slug("Ramp"), None);
+        assert_eq!(DeckRole::slugs().len(), ROLES.len());
     }
 
     #[test]

@@ -47,29 +47,36 @@ mod diff;
 mod export;
 mod facets;
 mod folders;
+mod from_opening;
 mod import;
 mod needed;
 mod read;
 mod sections;
+// `pub(crate)` so the MCP tools reach its cores at `handlers::decks::snapshots::*` (each takes a
+// deck the caller has already proved is theirs through `load_deck`).
+pub(crate) mod snapshots;
 mod to_collection;
 mod write;
 
 pub use analysis::{
-    deck_bracket, deck_combos, deck_goldfish, deck_legality, deck_mana, deck_pricing, deck_roles,
-    deck_stats, deck_suggestions, deck_tokens, list_deck_formats,
+    deck_bracket, deck_combos, deck_goldfish, deck_legality, deck_mana, deck_odds, deck_pricing,
+    deck_roles, deck_stats, deck_suggestions, deck_tokens, list_deck_formats,
 };
 pub use cards::{change_deck_card_printing, move_deck_card, set_deck_card};
 pub use containing::decks_containing_card;
 pub(crate) use containing::decks_containing_for;
 pub use copy::{copy_deck, copy_public_deck};
 // The diff DTOs are collected into the OpenAPI doc from the route's response body, like the
-// analysis DTOs; the fold itself stays module-private.
+// analysis DTOs. The fold itself (`diff_decks`) is crate-visible for the MCP `compare_decks`,
+// which folds a snapshot side (`snapshots::snapshot_deck_detail`) through it — never a second diff.
 pub use diff::diff_deck;
 pub(crate) use diff::{
-    DeckDiff, DeckDiffChange, DeckDiffEntry, DeckDiffSide, DeckDiffSummary, diff_decks_for,
+    DeckDiff, DeckDiffChange, DeckDiffEntry, DeckDiffSide, DeckDiffSummary, diff_decks,
 };
 // The whole-deck write seam, shared with the precon copy (`handlers::precons::copy`) — both
 // duplicate a source whose card ids are already internal, so both write through it.
+// Its section-and-card half (`copy::insert_sections_with_cards`) is shared with the snapshot
+// restore (`snapshots::restore`).
 pub(crate) use copy::{
     NewDeck, NewDeckCard, NewDeckSection, copy_deck_into_decks, insert_deck_with_cards,
 };
@@ -79,6 +86,10 @@ pub use export::export_deck;
 pub use facets::DeckCommanderResponse;
 pub(crate) use facets::{DeckFacets, deck_facets_by_deck};
 pub use folders::{create_folder, delete_folder, list_folders, update_folder};
+// Save a simulated sealed opening as a deck (issue #763): the REST route, its DTOs, and the
+// core the MCP `create_deck` tool's `from_opening` shares.
+pub use from_opening::deck_from_opening;
+pub(crate) use from_opening::{DeckOpeningSummary, POOL_SECTION, deck_from_opening_for};
 pub use import::{MAX_DECK_UPLOAD_BYTES, import_deck};
 // The import and export bodies, split out as the cores the MCP `import_deck` / `export_deck`
 // tools call (`crate::mcp::tools::transfer`).
@@ -90,6 +101,11 @@ pub use needed::{needed_buy_list, needed_cards};
 pub(crate) use needed::{needed_buy_list_for, needed_cards_for};
 pub use read::{get_deck, list_decks};
 pub use sections::{create_section, delete_section, reorder_sections, update_section};
+// Deck snapshots and restore (issue #764): the six routes.
+pub use snapshots::{
+    create_deck_snapshot, delete_snapshot, diff_snapshot, get_snapshot, list_snapshots,
+    restore_snapshot,
+};
 // The add-to-collection write + the seam the precon entry point (`handlers::precons::to_collection`)
 // shares: both hand catalog-joined rows to the import engine's `merge`, stated once there.
 pub use to_collection::{
@@ -102,7 +118,7 @@ pub use write::{create_deck, delete_deck, move_deck_to_folder, set_deck_visibili
 // `crate::openapi::ApiDoc` can name them at `crate::handlers::decks::__path_<fn>`.
 pub use analysis::{
     __path_deck_bracket, __path_deck_combos, __path_deck_goldfish, __path_deck_legality,
-    __path_deck_mana, __path_deck_pricing, __path_deck_roles, __path_deck_stats,
+    __path_deck_mana, __path_deck_odds, __path_deck_pricing, __path_deck_roles, __path_deck_stats,
     __path_deck_suggestions, __path_deck_tokens, __path_list_deck_formats,
 };
 pub use cards::{__path_change_deck_card_printing, __path_move_deck_card, __path_set_deck_card};
@@ -113,11 +129,16 @@ pub use export::__path_export_deck;
 pub use folders::{
     __path_create_folder, __path_delete_folder, __path_list_folders, __path_update_folder,
 };
+pub use from_opening::__path_deck_from_opening;
 pub use import::__path_import_deck;
 pub use needed::{__path_needed_buy_list, __path_needed_cards};
 pub use read::{__path_get_deck, __path_list_decks};
 pub use sections::{
     __path_create_section, __path_delete_section, __path_reorder_sections, __path_update_section,
+};
+pub use snapshots::{
+    __path_create_deck_snapshot, __path_delete_snapshot, __path_diff_snapshot, __path_get_snapshot,
+    __path_list_snapshots, __path_restore_snapshot,
 };
 pub use to_collection::{__path_add_deck_to_collection, __path_add_public_deck_to_collection};
 pub use write::{
@@ -139,10 +160,10 @@ pub(crate) use analysis::formats::{DeckFormat, deck_formats_for};
 // computation its owner sees.
 pub(crate) use analysis::{
     AnalysisEntry, CardFacts, DeckAnalysisInput, DeckAnalytics, DeckBracketEstimate, DeckCombos,
-    DeckLegality, DeckManaBase, DeckPricing, DeckRoles, DeckTokens, GoldfishHand, GoldfishParams,
-    StatsParams, analyse_bracket, analyse_combos, analyse_goldfish, analyse_legality, analyse_mana,
-    analyse_pricing, analyse_roles, analyse_stats, analyse_tokens, load_analysis,
-    load_analysis_with_cards,
+    DeckGroupOdds, DeckLegality, DeckManaBase, DeckPricing, DeckRoles, DeckTokens, GoldfishHand,
+    GoldfishParams, OddsParams, OddsRequest, StatsParams, analyse_bracket, analyse_combos,
+    analyse_goldfish, analyse_legality, analyse_mana, analyse_odds, analyse_pricing, analyse_roles,
+    analyse_stats, analyse_tokens, load_analysis, load_analysis_with_cards,
 };
 // The section-name -> zone rule. Re-exported because the precon analysis mirror synthesises
 // its own section names and must be able to prove they land in the zones they claim: the
@@ -170,6 +191,10 @@ pub(crate) use {
         bracket::{DeckBracketCard, DeckBracketCategory, DeckBracketSignal},
         combos::{DeckCombo, DeckComboMissing, DeckComboPiece},
         mana::{DeckManaColor, DeckManaDemandCard, DeckManaSource, DeckManaStatus},
+        odds::{
+            DeckOddsCondition, DeckOddsGroup, MAX_CONDITION_COUNT, MAX_GROUP_NAMES,
+            MAX_ODDS_CONDITIONS, MAX_ODDS_NAME_CHARS, validate_conditions,
+        },
         pricing::DeckPricingLine,
         roles::{DeckRole, DeckRoleCard, DeckRoleGroup},
         stats::{DeckComposition, DeckStatItem, MAX_CARDS_SEEN},
@@ -178,7 +203,7 @@ pub(crate) use {
     // The owner's-deck analysis reads (`load_deck` + load + analyse) it runs.
     analysis::{
         owned_deck_bracket, owned_deck_combos, owned_deck_goldfish, owned_deck_legality,
-        owned_deck_mana, owned_deck_pricing, owned_deck_roles, owned_deck_stats,
+        owned_deck_mana, owned_deck_odds, owned_deck_pricing, owned_deck_roles, owned_deck_stats,
         owned_deck_suggestions_body, owned_deck_tokens,
     },
     // A deck's cards (deltas, moves, printing swaps), its folder, its sections, the deck
