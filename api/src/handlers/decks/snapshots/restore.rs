@@ -34,13 +34,16 @@ use super::{
 };
 
 /// The automatic snapshot's label: what it is the undo of.
+///
+/// An automatic snapshot's own label is one of these, so quoting it would nest a level per
+/// undo (`Before restoring “Before restoring “…””`) — it is named by its date instead.
 fn undo_label(restored: &crate::entities::deck_snapshot::Model) -> String {
+    let at = restored.created_at.format("%Y-%m-%d %H:%M UTC");
+    let is_auto = restored.origin == DeckSnapshotOrigin::Auto.as_str();
     let what = match &restored.label {
-        Some(label) => format!("\u{201c}{label}\u{201d}"),
-        None => format!(
-            "the snapshot of {}",
-            restored.created_at.format("%Y-%m-%d %H:%M UTC")
-        ),
+        Some(label) if !is_auto => format!("\u{201c}{label}\u{201d}"),
+        _ if is_auto => format!("the automatic snapshot of {at}"),
+        _ => format!("the snapshot of {at}"),
     };
     format!("Before restoring {what}")
         .chars()
@@ -200,6 +203,38 @@ mod tests {
                 quantity: 1,
                 foil_quantity: 0,
             }]
+        );
+    }
+
+    #[test]
+    fn the_undo_label_never_nests() {
+        let snapshot = |label: Option<&str>, origin: DeckSnapshotOrigin| {
+            crate::entities::deck_snapshot::Model {
+                id: 1,
+                deck_id: 1,
+                label: label.map(str::to_owned),
+                origin: origin.as_str().to_owned(),
+                card_count: 0,
+                payload: String::new(),
+                created_at: chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap_or_default(),
+            }
+        };
+        assert_eq!(
+            undo_label(&snapshot(Some("v1"), DeckSnapshotOrigin::Manual)),
+            "Before restoring \u{201c}v1\u{201d}"
+        );
+        assert_eq!(
+            undo_label(&snapshot(None, DeckSnapshotOrigin::Manual)),
+            "Before restoring the snapshot of 2023-11-14 22:13 UTC"
+        );
+        // Undoing a restore restores an automatic snapshot, whose label is itself one of
+        // these: it is named by its date, never quoted.
+        assert_eq!(
+            undo_label(&snapshot(
+                Some("Before restoring \u{201c}v1\u{201d}"),
+                DeckSnapshotOrigin::Auto
+            )),
+            "Before restoring the automatic snapshot of 2023-11-14 22:13 UTC"
         );
     }
 }

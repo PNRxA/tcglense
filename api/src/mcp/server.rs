@@ -197,9 +197,9 @@ impl TcgLenseMcp {
 /// works on: the card catalog (cards, sets), the user's cards (on the collection or wish
 /// list, and their analytics), the user's sealed products, importing and exporting, the
 /// precon and product catalog, then decks — read and analyse, the deck itself, its cards and
-/// printings, its sections, its snapshots, folders, and into the collection — then the account, sharing and
-/// public profiles, the life counter (read, play a game, manage games and their players), and last
-/// price alerts. `is_write_tool`, the dispatch `match` and the tests' lists keep this order.
+/// printings, its sections, its snapshots, folders, and into the collection — then the account,
+/// sharing and public profiles, the life counter (read, play a game, manage games and their
+/// players), and last price alerts. `is_write_tool`, the dispatch `match` and the tests' lists keep this order.
 pub fn tool_list() -> Vec<Tool> {
     vec![
         // The card catalog.
