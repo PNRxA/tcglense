@@ -81,6 +81,19 @@ describe('useDeckContention', () => {
     expect(contentionFor('sol-c')).toBeNull()
     expect(contentionFor('bolt')).toBeNull()
   })
+
+  it('never marks a maybeboard row — the read leaves maybeboards out', () => {
+    captured.data = {
+      data: [entry()],
+      totals: { cards: 1, copies_short: 2 },
+      deck_count: 2,
+      folder: null,
+    }
+    const { contentionFor } = useDeckContention(ref('mtg'), ref(1))
+    // The same printing in the main deck is contended; parked in a maybeboard it is not.
+    expect(contentionFor('sol-a', false)?.shortBy).toBe(2)
+    expect(contentionFor('sol-a', true)).toBeNull()
+  })
 })
 
 describe('invalidateDeck', () => {

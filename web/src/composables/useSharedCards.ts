@@ -32,8 +32,10 @@ export function useSharedCardsQuery(
 const MARKER_STALE_MS = 5 * 60_000
 
 /** The owner's deck page's contended-copy markers: the all-decks read, fetched once and
- * shared across deck pages, matched to this deck's rows. `contentionFor(cardId)` is `null`
- * for a row no other deck is fighting over (and for every row until the read lands). */
+ * shared across deck pages, matched to this deck's rows. `contentionFor(cardId, maybeboard)`
+ * is `null` for a row no other deck is fighting over (and for every row until the read lands)
+ * — and always for a maybeboard row: the read leaves maybeboards out, so the same printing
+ * parked there is not part of the contention its main-deck row is. */
 export function useDeckContention(
   game: Ref<string>,
   deckId: Ref<number>,
@@ -43,7 +45,8 @@ export function useDeckContention(
   const query = useSharedCardsQuery(game, scope, { staleTime: MARKER_STALE_MS, enabled })
   const rows = computed(() => deckRowContention(query.data.value?.data ?? [], deckId.value))
 
-  function contentionFor(cardId: string): DeckRowContention | null {
+  function contentionFor(cardId: string, maybeboard = false): DeckRowContention | null {
+    if (maybeboard) return null
     return rows.value.get(cardId) ?? null
   }
 

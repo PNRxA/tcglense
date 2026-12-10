@@ -22,6 +22,13 @@ describe('PreconBuildableLine (issue #762)', () => {
     expect(wrapper.find('[style]').attributes('style')).toContain('width: 82%')
   })
 
+  it('draws an exact share at its own width, like the label (0.58 * 100 is 57.99…)', () => {
+    const row = makeBuildablePrecon('a', { share: 0.58 })
+    const wrapper = mount(PreconBuildableLine, { props: { row } })
+    expect(wrapper.text()).toContain('58% ·')
+    expect(wrapper.find('[style]').attributes('style')).toContain('width: 58%')
+  })
+
   it('marks a cost with an unpriced card behind it as a floor', () => {
     const row = makeBuildablePrecon('a', { missing_unpriced_cards: 1 })
     const wrapper = mount(PreconBuildableLine, { props: { row } })

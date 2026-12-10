@@ -9,6 +9,7 @@ import {
   preconNeedTitle,
   preconPriceTitle,
   preconWantLine,
+  sharePercent,
 } from '@/lib/buildablePrecons'
 import type { BuildablePrecon } from '@/lib/api'
 
@@ -50,6 +51,17 @@ describe('formatShare', () => {
     expect(formatShare(1)).toBe('100%')
     expect(formatShare(0.004)).toBe('<1%')
     expect(formatShare(0)).toBe('0%')
+  })
+
+  it('keeps an exact share whole despite floating point (0.58 * 100 is 57.99…)', () => {
+    expect(formatShare(0.29)).toBe('29%')
+    expect(formatShare(0.57)).toBe('57%')
+    expect(formatShare(0.58)).toBe('58%')
+    expect(formatShare(0.9999)).toBe('99%')
+    expect(sharePercent(0.58)).toBe(58)
+    expect(sharePercent(0.2899)).toBe(28)
+    expect(sharePercent(1.2)).toBe(100)
+    expect(sharePercent(-0.1)).toBe(0)
   })
 })
 

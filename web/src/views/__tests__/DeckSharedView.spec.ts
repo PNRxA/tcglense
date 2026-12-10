@@ -220,6 +220,55 @@ describe('DeckSharedView', () => {
     expect(chip('Elves').attributes('aria-pressed')).toBe('false')
   })
 
+  it('leaves a folder scope for a pick, and Back returns to the folder', async () => {
+    const { wrapper, router } = await mountAt('/decks/mtg/shared?folder=4')
+    const picker = wrapper.get('[data-test="scope"]')
+    await picker.setValue('decks')
+    await flushPromises()
+    // The folder is gone from the URL, the picker reads "Choose decks", the chips render and
+    // the read waits for a pick.
+    expect(router.currentRoute.value.query).toEqual({})
+    expect((picker.element as HTMLSelectElement).value).toBe('decks')
+    expect(state.enabled?.value).toBe(false)
+    expect(wrapper.text()).toContain('Pick two or more decks')
+    const chip = (name: string) => wrapper.findAll('button').find((b) => b.text() === name)
+    expect(chip('Goblins')).toBeDefined()
+
+    await chip('Goblins')!.trigger('click')
+    await flushPromises()
+    await chip('Elves')!.trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.query).toEqual({ decks: '1,2' })
+    expect(state.enabled?.value).toBe(true)
+
+    // The pick took over the entry that held the empty pick: Back is the folder again.
+    router.back()
+    await flushPromises()
+    expect(router.currentRoute.value.query).toEqual({ folder: '4' })
+    expect(state.scope?.value).toEqual({ kind: 'folder', id: 4 })
+    expect(state.enabled?.value).toBe(true)
+    expect(wrapper.find('[role="group"]').exists()).toBe(false)
+  })
+
+  it('ends an empty pick when history moves', async () => {
+    const { wrapper, router } = await mountAt()
+    await wrapper.get('[data-test="scope"]').setValue('decks')
+    const chip = (name: string) => wrapper.findAll('button').find((b) => b.text() === name)!
+    await chip('Goblins').trigger('click')
+    await flushPromises()
+    // Unticking the last deck keeps the pick open, waiting…
+    await chip('Goblins').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.query).toEqual({})
+    expect(state.enabled?.value).toBe(false)
+    // …but Back to the all-decks entry before the pick shows every deck again.
+    router.back()
+    await flushPromises()
+    expect(state.enabled?.value).toBe(true)
+    expect(wrapper.text()).not.toContain('Pick two or more decks')
+    expect((wrapper.get('[data-test="scope"]').element as HTMLSelectElement).value).toBe('all')
+  })
+
   it('words a foreign folder as not yours, not as an outage', async () => {
     state.response = null
     state.loadingError = true

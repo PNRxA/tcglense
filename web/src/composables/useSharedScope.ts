@@ -17,26 +17,45 @@ export const SCOPE_DECKS = 'decks'
 // One state lives outside the URL: "Choose decks" picked with nothing ticked yet. That is not
 // a scope the API can answer (an empty list is a 422, and every deck is a different question),
 // so the read waits (`awaitingPick`) rather than showing the all-decks answer under a picker
-// that says otherwise.
+// that says otherwise. It rides the all-decks URL: picked from a folder, it *pushes* that URL
+// (so the picker, the chips and the held read agree, and Back returns to the folder), and the
+// first tick then *replaces* that entry. Any other change of scope — a pick, a link,
+// Back/Forward — ends it; only this composable's own navigations into it keep it.
 export function useSharedScope(game: Ref<string>) {
   const route = useRoute()
   const router = useRouter()
 
   const scope = computed<SharedCardsScope>(() => parseSharedScope(route.query))
   const choosing = ref(false)
-  // A URL that names decks (a link, Back/Forward) is a pick in progress no longer.
-  watch(scope, (next) => {
-    if (next.kind !== 'all') choosing.value = false
-  })
+  // Set across a navigation this composable makes *into* the choosing state, so the watch
+  // below keeps it; every other scope change (a link, Back/Forward) ends the pick.
+  let keepChoosing = false
+  // Whether the current history entry was pushed only to hold the choosing state (picked
+  // from a folder): the first tick replaces it rather than stacking an all-decks entry.
+  let choosingEntry = false
+  // `sync`, so it runs inside the navigation it reacts to, before `keepChoosing` is cleared.
+  watch(
+    scope,
+    () => {
+      if (!keepChoosing) {
+        choosing.value = false
+        choosingEntry = false
+      }
+    },
+    { flush: 'sync' },
+  )
 
   const foldersQuery = useFoldersQuery(game)
   const folders = computed(() => foldersQuery.data.value?.data ?? [])
   const decksQuery = useDecksQuery(game)
   const decks = computed(() => decksQuery.data.value?.data ?? [])
 
-  function go(next: SharedCardsScope, replace: boolean) {
+  function go(next: SharedCardsScope, replace: boolean, choose = false) {
     const to = { query: sharedScopeQuery(next) }
-    void (replace ? router.replace(to) : router.push(to))
+    keepChoosing = choose
+    void (replace ? router.replace(to) : router.push(to)).finally(() => {
+      keepChoosing = false
+    })
   }
 
   /** The picker's string model: `all`, `folder:<id>` or `decks`. */
@@ -49,10 +68,18 @@ export function useSharedScope(game: Ref<string>) {
     },
     set: (value: string) => {
       if (value === SCOPE_DECKS) {
-        choosing.value = scope.value.kind !== 'decks'
+        if (scope.value.kind === 'decks') return
+        choosing.value = true
+        // From a folder: leave it, or the picker would still read "Folder: …" with no chips
+        // while the read waits for a pick.
+        if (scope.value.kind === 'folder') {
+          choosingEntry = true
+          go({ kind: 'all' }, false, true)
+        }
         return
       }
       choosing.value = false
+      choosingEntry = false
       const folder = /^folder:(\d+)$/.exec(value)
       go(folder ? { kind: 'folder', id: Number(folder[1]) } : { kind: 'all' }, false)
     },
@@ -69,11 +96,12 @@ export function useSharedScope(game: Ref<string>) {
     const ids = current.includes(id) ? current.filter((d) => d !== id) : [...current, id]
     if (ids.length === 0) {
       choosing.value = true
-      go({ kind: 'all' }, true)
+      go({ kind: 'all' }, true, true)
       return
     }
-    // The first tick starts a new scope (push); later ones refine it (replace).
-    go({ kind: 'decks', ids }, current.length > 0)
+    // The first tick starts a new scope (push) — unless the choosing state has its own entry,
+    // which it then takes over; later ticks refine it (replace).
+    go({ kind: 'decks', ids }, current.length > 0 || choosingEntry)
   }
 
   return {

@@ -639,9 +639,9 @@ function copyDeckList() {
                 </template>
                 <template #badges>
                   <DeckSharedMarker
-                    v-if="contentionFor(entry.card.id)"
+                    v-if="contentionFor(entry.card.id, section.is_maybeboard)"
                     :game="game"
-                    :contention="contentionFor(entry.card.id)!"
+                    :contention="contentionFor(entry.card.id, section.is_maybeboard)!"
                   />
                   <DeckOwnershipBadges
                     :owned="ownedInCollection(entry.card.id)"
@@ -669,9 +669,9 @@ function copyDeckList() {
                       list), each shown only when non-zero. -->
                     <template #ownership>
                       <DeckSharedMarker
-                        v-if="contentionFor(entry.card.id)"
+                        v-if="contentionFor(entry.card.id, section.is_maybeboard)"
                         :game="game"
-                        :contention="contentionFor(entry.card.id)!"
+                        :contention="contentionFor(entry.card.id, section.is_maybeboard)!"
                         overlay
                       />
                       <DeckOwnershipBadges

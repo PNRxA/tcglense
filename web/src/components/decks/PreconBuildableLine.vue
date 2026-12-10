@@ -3,7 +3,12 @@ import { computed } from 'vue'
 import { CircleCheck } from '@lucide/vue'
 import { useCurrency } from '@/composables/useCurrency'
 import type { BuildablePrecon } from '@/lib/api'
-import { buildableCostLine, buildableProgressLine, isComplete } from '@/lib/buildablePrecons'
+import {
+  buildableCostLine,
+  buildableProgressLine,
+  isComplete,
+  sharePercent,
+} from '@/lib/buildablePrecons'
 
 // How much of a precon the reader's collection already holds (issue #762), under its browse
 // tile while the browse is ranked by the collection: a thin meter for the percentage, the
@@ -17,7 +22,7 @@ const complete = computed(() => isComplete(props.row))
 const progress = computed(() => buildableProgressLine(props.row))
 const cost = computed(() => buildableCostLine(props.row, money.formatUsd))
 // The meter is the ranking's own share, floored like the label so the two agree.
-const width = computed(() => `${Math.floor(Math.min(1, Math.max(0, props.row.share)) * 100)}%`)
+const width = computed(() => `${sharePercent(props.row.share)}%`)
 </script>
 
 <template>

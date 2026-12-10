@@ -31,12 +31,21 @@ export function isComplete(row: Pick<BuildablePrecon, 'missing_count'>): boolean
   return row.missing_count === 0
 }
 
+/** `share` (0–1) as a whole percentage (0–100), **floored** so a deck one card short never
+ * reads 100. Floored on the server's own basis — `share` arrives rounded to four decimals — so
+ * an exact share keeps its point: `0.58 * 100` is `57.99…` in floating point, `5800 / 100` is
+ * 58. The label ({@link formatShare}) and the tile's meter both read it, so they agree. */
+export function sharePercent(share: number): number {
+  const clamped = Math.min(1, Math.max(0, share))
+  return Math.floor(Math.round(clamped * 10000) / 100)
+}
+
 /** `share` (0–1) as a whole percentage, **floored** so a deck one card short never reads
  * "100%", and a deck with a sliver held never reads "0%". */
 export function formatShare(share: number): string {
   if (share >= 1) return '100%'
   if (share <= 0) return '0%'
-  const pct = Math.floor(share * 100)
+  const pct = sharePercent(share)
   return pct === 0 ? '<1%' : `${pct}%`
 }
 

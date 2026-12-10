@@ -41,9 +41,9 @@ use std::time::Instant;
 
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QuerySelect};
 
+use crate::analytics_cache::BODY_TTL;
 use crate::entities::precon_deck_card::PreconBoard;
 use crate::entities::prelude::{Card, PreconDeck, PreconDeckCard};
-use crate::analytics_cache::BODY_TTL;
 use crate::entities::{card, precon_deck, precon_deck_card};
 use crate::error::AppError;
 use crate::handlers::shared::load_cheapest_by_oracle;
