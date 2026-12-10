@@ -8,8 +8,8 @@
 //!   `descendants_omitted`). A number-shaped query the rulebook does not hold answers a
 //!   per-query `error` — it never falls back to a word search, whose hits for `999.9` would
 //!   be rules that merely *mention* the digits, read as an answer to the number asked.
-//! - **Words** — the core's [`Rulebook::search`]: every word at a word start, headings and
-//!   glossary terms first.
+//! - **Words** — the core's [`Rulebook::search`]: every word at a word start, singular and
+//!   plural matching each other, headings and glossary terms first.
 //!
 //! **The per-call text bound.** One lookup can be ≈25 KB (rule `707`, Copying Objects), and
 //! a call carries up to [`MAX_QUERIES`] queries, so the results share one budget of
@@ -18,9 +18,11 @@
 //! and says so: `truncated: true` with `omitted`, the numbers (or glossary terms) cut, so
 //! the assistant can ask for them again; a result with no room at all is its query alone,
 //! `truncated`, to be asked again on its own. The top level's `truncated` flags any cut.
-//! The `omitted` lists are reserved inside the budget, so the answer stays under it but
-//! for those stubs (a query echo each) and the envelope — `MAX_OUTPUT_BYTES` in all,
-//! test-pinned.
+//! Everything is paid for inside the budget: the `omitted` lists and the `truncated` flags
+//! as a result is cut, and — reserved before each result is fitted — the stub every later
+//! query could still shrink to (its query echoed whole, up to ≈1.2 KB once a 200-character
+//! query of control characters is JSON-escaped). So `results` never exceeds the budget,
+//! and the whole answer is the budget plus the envelope — `MAX_OUTPUT_BYTES`, test-pinned.
 //!
 //! Read-only, public catalog data, the same answer for every caller (General rate class).
 //! The tool returns text to cite; it does not adjudicate, and the CR is not tournament
@@ -57,8 +59,9 @@ pub const DEFAULT_HIT_LIMIT: u8 = 5;
 pub const MAX_HIT_LIMIT: u8 = 20;
 /// The serialized JSON the call's `results` may spend, in query order (see the module doc).
 pub const RESULT_BUDGET_BYTES: usize = 48 * 1024;
-/// The whole answer's ceiling: the budget plus the per-query stubs (≤ ~260 bytes each) and
-/// the envelope (`effective_date`, `source`). What the tests pin the worst cases to.
+/// The whole answer's ceiling: the budget (which already pays for every stub, see the
+/// module doc) plus the envelope (`effective_date`, `source`, the array's commas, the
+/// top-level `truncated`). What the tests pin the worst cases to.
 #[cfg(test)]
 pub const MAX_OUTPUT_BYTES: usize = 52 * 1024;
 /// An ancestor that is a sentence rather than a heading (`704.5 The state-based actions
@@ -71,7 +74,8 @@ pub const MAX_ANCESTOR_CHARS: usize = 150;
 pub struct SearchRulesInput {
     /// What to look up (1–10). Each is either a rule number — "702.19b", "704", "7" (a
     /// section) — or words, e.g. ["702.19b", "layers", "state-based actions"]. Words match
-    /// the start of words in rule text and glossary terms, in any order, case-insensitively.
+    /// the start of words in rule text and glossary terms, in any order, case-insensitively,
+    /// singular and plural matching each other.
     #[schemars(length(min = 1, max = 10), inner(length(min = 1, max = 200)))]
     pub queries: Vec<String>,
     /// Most hits to return per word query (1–20, default 5). A rule number answers that
@@ -110,7 +114,7 @@ pub enum MatchedAs {
 }
 
 /// One query's answer.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct RuleQueryResult {
     pub query: String,
     pub matched_as: MatchedAs,
@@ -149,7 +153,7 @@ pub struct RuleQueryResult {
 }
 
 /// A numbered rule's text, to quote and cite.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct RuleText {
     pub number: String,
     pub kind: RuleKind,
@@ -169,14 +173,14 @@ pub struct RuleText {
 
 /// An ancestor, enough to cite a rule in context: a heading's title, or a sentence's
 /// opening ([`MAX_ANCESTOR_CHARS`]).
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct RuleCite {
     pub number: String,
     pub text: String,
 }
 
 /// One word-search hit: a numbered rule or a glossary term.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct RuleHitSummary {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub number: Option<String>,
@@ -196,7 +200,8 @@ pub struct RuleHitSummary {
     /// Subrules under the hit — look its number up for them.
     #[serde(skip_serializing_if = "is_zero")]
     pub child_count: u32,
-    /// The rule's page on the site; absent for a glossary term (it has no page).
+    /// The rule's page on the site; for a glossary term (it has no page), the rules page
+    /// searching for it, where it ranks first.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
 }
@@ -244,7 +249,11 @@ impl RuleText {
 impl RuleHitSummary {
     fn new(links: &Links, game: &str, hit: RuleHit) -> Self {
         Self {
-            url: hit.number.as_deref().map(|n| links.rule_page(game, n)),
+            url: match (hit.number.as_deref(), hit.term.as_deref()) {
+                (Some(number), _) => Some(links.rule_page(game, number)),
+                (None, Some(term)) => Some(links.rules_search_page(game, term)),
+                (None, None) => None,
+            },
             number: hit.number,
             term: hit.term,
             kind: hit.kind,
@@ -323,10 +332,12 @@ pub fn tool() -> Tool {
          for a section), which returns that rule with its parent rules and its subrules (a big \
          rule lists its subrules' numbers and headings — look one up for its text), or words, \
          which return up to `limit` matching rules and glossary terms: every word must start a \
-         word in the rule text or glossary term, in any order, and headings and glossary terms \
+         word in the rule text or glossary term, in any order, singular and plural matching \
+         each other (\"ability\" finds \"abilities\"), and headings and glossary terms \
          matching the words rank first (so \"state-based actions\" answers rule 704 first). \
-         Every rule carries its number and a link to its page, and the answer carries the \
-         rules' `effective_date` and source: when you answer a rules question from it, quote \
+         The rule asked for and every hit carry a link to its page (a glossary term's is the \
+         rules page searching for it); subrules listed under a rule carry their number only. \
+         The answer carries the rules' `effective_date` and source: when you answer a rules question from it, quote \
          or paraphrase the rule text and cite the rule numbers and that effective date. A \
          number that is not in the rules answers an `error` for that query — it is never \
          searched as words. One call returns at most about 50 KB of rule text: a result cut \
@@ -412,7 +423,8 @@ fn element_len<T: Serialize>(value: &T) -> usize {
 /// Fit `result` into `remaining` bytes. A result that fits is kept whole; otherwise it keeps
 /// its rule (a number query) and as many leading children or hits as fit beside the list of
 /// the rest's numbers (`omitted`); when not even that fits, it is a stub — its query alone,
-/// `truncated`, to be asked again on its own. Returns the result and the bytes it spends.
+/// `truncated`, to be asked again on its own. Returns the result and the bytes it spends:
+/// at most `remaining`, but for a stub, whose bytes [`answer_all`] reserves beforehand.
 fn fit(mut result: RuleQueryResult, remaining: usize) -> (RuleQueryResult, usize) {
     let whole = json_len(&result);
     if whole <= remaining {
@@ -457,6 +469,9 @@ fn keep_leading<T: Serialize>(
 ) -> Option<usize> {
     // Room for the `"children":[]` / first-element framing the empty result lacks.
     const FRAMING: usize = 16;
+    // A cut result says so: count its `"truncated":true` from the start (`fit` clears it
+    // again if nothing ends up omitted).
+    result.truncated = true;
     let mut used = json_len(result).saturating_add(FRAMING);
     if used > remaining {
         return None;
@@ -484,7 +499,18 @@ fn stub(result: RuleQueryResult) -> RuleQueryResult {
     }
 }
 
-/// Answer every query against `book`, sharing [`RESULT_BUDGET_BYTES`] in query order.
+/// The bytes `query`'s stub spends — what [`answer_all`] reserves for a query still to come.
+fn stub_len(query: &str) -> usize {
+    // A number query's stub and a words one's differ only in `matched_as`; take the longer.
+    json_len(&stub(RuleQueryResult::new(
+        query.to_string(),
+        MatchedAs::Number,
+    )))
+}
+
+/// Answer every query against `book`, sharing [`RESULT_BUDGET_BYTES`] in query order. Before
+/// each result is fitted, the stubs of the queries after it are set aside, so a later query
+/// that gets no room still has the bytes to say so and `results` stays within the budget.
 fn answer_all(
     book: &Rulebook,
     links: &Links,
@@ -492,10 +518,15 @@ fn answer_all(
     queries: Vec<String>,
     limit: usize,
 ) -> Result<SearchRulesOutput, ToolFailure> {
+    let stubs: Vec<usize> = queries.iter().map(|q| stub_len(q)).collect();
     let mut remaining = RESULT_BUDGET_BYTES;
     let mut results = Vec::with_capacity(queries.len());
-    for query in queries {
-        let (result, spent) = fit(answer(book, links, game, query, limit)?, remaining);
+    for (index, query) in queries.into_iter().enumerate() {
+        let reserved: usize = stubs[index + 1..].iter().sum();
+        let (result, spent) = fit(
+            answer(book, links, game, query, limit)?,
+            remaining.saturating_sub(reserved),
+        );
         remaining = remaining.saturating_sub(spent);
         results.push(result);
     }
@@ -637,26 +668,54 @@ mod tests {
     fn the_budget_bounds_the_worst_case_and_says_what_it_cut() {
         // The biggest answers in the file, as many times as a call allows, and a mix.
         let long_words = "layer ".repeat(32);
-        let worst: [Vec<&str>; 7] = [
-            vec!["707"; MAX_QUERIES],
-            vec!["702"; MAX_QUERIES],
-            vec!["701"; MAX_QUERIES],
-            vec!["creature"; MAX_QUERIES],
-            vec!["layers"; MAX_QUERIES],
-            vec![long_words.trim(); MAX_QUERIES],
-            vec![
+        // The longest stub echoes: a 200-character query JSON-escapes to ≈1.2 KB of control
+        // characters (`\u0001`, six bytes each) or 800 bytes of emoji, behind big answers.
+        let control = "\u{1}".repeat(MAX_QUERY_CHARS);
+        let emoji = "\u{1F600}".repeat(MAX_QUERY_CHARS);
+        let behind = |echo: &str| {
+            let mut queries = vec!["707"; 3];
+            queries.extend(vec![echo; MAX_QUERIES - 3]);
+            queries.iter().map(|q| q.to_string()).collect::<Vec<_>>()
+        };
+        let worst: [Vec<String>; 11] = [
+            vec!["707".into(); MAX_QUERIES],
+            vec!["702".into(); MAX_QUERIES],
+            vec!["701".into(); MAX_QUERIES],
+            vec!["creature".into(); MAX_QUERIES],
+            vec!["layers".into(); MAX_QUERIES],
+            vec![long_words.trim().into(); MAX_QUERIES],
+            [
                 "707", "702", "701", "layers", "creature", "613", "704", "7", "100", "601",
-            ],
+            ]
+            .map(String::from)
+            .to_vec(),
+            behind(&control),
+            behind(&emoji),
+            vec![control.clone(); MAX_QUERIES],
+            vec![emoji.clone(); MAX_QUERIES],
         ];
         for queries in worst {
+            let queries: Vec<&str> = queries.iter().map(String::as_str).collect();
             let out = ask(&queries, usize::from(MAX_HIT_LIMIT));
             let size = json_len(&out);
-            println!("{:?}…: {size} bytes", &queries[..2]);
+            let results: usize = out.results.iter().map(json_len).sum();
+            println!(
+                "{:?}…: {size} bytes ({results} in results)",
+                queries[0].chars().take(8).collect::<String>()
+            );
             assert!(size <= MAX_OUTPUT_BYTES, "{queries:?}: {size} bytes");
-            // The first answer is always whole (the largest is ≈23 KB).
+            // Every stub is paid for inside the budget.
+            assert!(
+                results <= RESULT_BUDGET_BYTES,
+                "{queries:?}: results {results} bytes"
+            );
+            if !out.truncated {
+                // An all-small call (every echo query matches nothing) is never cut.
+                continue;
+            }
+            // The first answer is always whole (the largest is ≈25 KB).
             assert!(!out.results[0].truncated, "{queries:?}");
-            // Something past the first is cut, and every cut says so.
-            assert!(out.truncated, "{queries:?} is over the budget");
+            // Every cut says so.
             for result in out.results.iter().filter(|r| r.truncated) {
                 let stub = result.rule.is_none() && result.hits.is_none();
                 assert!(stub || !result.omitted.is_empty(), "{queries:?}");
@@ -675,6 +734,35 @@ mod tests {
         assert!(kept > 0 && kept < 20, "{kept}");
         assert_eq!(kept + cut.omitted.len(), 20);
         assert_eq!(cut.total.map(|t| t > 20), Some(true));
+    }
+
+    /// A cut result is charged everything it serializes — its `truncated` flag included —
+    /// at budgets from its stub's size up to its whole size. Every `SWEEP_STRIDE`th byte,
+    /// not every byte (≈ 2 ms a fit in a debug build): an uncounted field of `n ≥ stride`
+    /// bytes overflows over a run of `n` consecutive budgets below each cut point, which a
+    /// stride that size still lands in (the 17-byte `,"truncated":true` did).
+    #[test]
+    fn a_cut_result_never_spends_past_its_budget() {
+        const SWEEP_STRIDE: usize = 8;
+        for (query, limit) in [("707", 5), ("creature", 20)] {
+            let full = answer(book(), &links(), "mtg", query.into(), limit).unwrap();
+            let whole = json_len(&full);
+            let floor = stub_len(query);
+            let mut cuts = 0;
+            for remaining in (floor..whole).step_by(SWEEP_STRIDE) {
+                let (cut, spent) = fit(full.clone(), remaining);
+                assert_eq!(spent, json_len(&cut));
+                let stub = cut.rule.is_none() && cut.hits.is_none();
+                if !stub {
+                    cuts += 1;
+                    assert!(
+                        spent <= remaining,
+                        "{query}: {spent} bytes spent of {remaining}"
+                    );
+                }
+            }
+            assert!(cuts > 0, "{query}: never cut, only stubbed");
+        }
     }
 
     #[test]

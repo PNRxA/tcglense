@@ -24,6 +24,13 @@ pub const SOURCE: RulesSource = RulesSource {
 /// it at boot.
 pub(super) static RULEBOOK: LazyLock<Rulebook> = LazyLock::new(|| Rulebook::build(TEXT, SOURCE));
 
+/// The effective date of the vendored file, ISO `YYYY-MM-DD` — the one deliberate pin every
+/// Rust test that names the date reads, so an update (`scripts/update-comprehensive-rules.sh`)
+/// is a conscious bump of this line, checked against the file's own "effective as of" line
+/// by `the_vendored_file_parses_whole`.
+#[cfg(test)]
+pub(crate) const VENDORED_EFFECTIVE_DATE: &str = "2026-11-06";
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
@@ -38,8 +45,14 @@ mod tests {
     #[test]
     fn the_vendored_file_parses_whole() {
         let parsed = parse::parse(TEXT);
-        assert_eq!(parsed.effective_date.as_deref(), Some("2026-11-06"));
-        assert_eq!(book().effective_date(), "2026-11-06");
+        // The date pin: bump `VENDORED_EFFECTIVE_DATE` with every update of the file.
+        assert_eq!(
+            parsed.effective_date.as_deref(),
+            Some(VENDORED_EFFECTIVE_DATE),
+            "the vendored file's effective date changed: bump VENDORED_EFFECTIVE_DATE in \
+             api/src/catalog/rules/mtg.rs to match it"
+        );
+        assert_eq!(book().effective_date(), VENDORED_EFFECTIVE_DATE);
 
         // Lower bounds, not exact counts: an update adds rules, it doesn't halve them.
         assert!(parsed.entries.len() > 3000, "{}", parsed.entries.len());
@@ -75,6 +88,167 @@ mod tests {
             // The credits never leak into the glossary.
             assert_ne!(term.term, "Credits");
         }
+    }
+
+    /// The date pin is a real ISO date, and it is the one the file states in words.
+    #[test]
+    fn the_date_pin_matches_the_files_own_line() {
+        let bytes = VENDORED_EFFECTIVE_DATE.as_bytes();
+        let iso = bytes.len() == 10
+            && bytes[4] == b'-'
+            && bytes[7] == b'-'
+            && bytes
+                .iter()
+                .enumerate()
+                .all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit());
+        assert!(
+            iso,
+            "VENDORED_EFFECTIVE_DATE {VENDORED_EFFECTIVE_DATE:?} is not YYYY-MM-DD"
+        );
+        let month: usize = VENDORED_EFFECTIVE_DATE[5..7].parse().unwrap();
+        let day: u32 = VENDORED_EFFECTIVE_DATE[8..].parse().unwrap();
+        let year = &VENDORED_EFFECTIVE_DATE[..4];
+        const MONTHS: [&str; 12] = [
+            "January",
+            "February",
+            "March",
+            "April",
+            "May",
+            "June",
+            "July",
+            "August",
+            "September",
+            "October",
+            "November",
+            "December",
+        ];
+        assert!((1..=12).contains(&month) && (1..=31).contains(&day));
+        let line = format!(
+            "These rules are effective as of {} {day}, {year}.",
+            MONTHS[month - 1]
+        );
+        assert!(
+            TEXT.lines().any(|l| l.trim() == line),
+            "the vendored file has no line {line:?}: bump VENDORED_EFFECTIVE_DATE in \
+             api/src/catalog/rules/mtg.rs to the file's own effective date"
+        );
+    }
+
+    /// Whole-file structure: the parser never fails, so these are what notice a new CR
+    /// whose shape it silently mis-reads (a line glued onto the entry above it, an entry
+    /// filed parentless, a glossary block dropped).
+    #[test]
+    fn the_vendored_file_has_the_structure_the_parser_assumes() {
+        let parsed = parse::parse(TEXT);
+
+        // (a) Every entry's parent exists, and precedes it.
+        let mut seen: HashSet<&str> = HashSet::new();
+        for entry in &parsed.entries {
+            if let Some(parent) = parse::parent_number(&entry.number) {
+                assert!(
+                    seen.contains(parent),
+                    "{}'s parent {parent} is missing or comes after it — look at the lines \
+                     around {} in the file: a parent the parser didn't recognise as a number \
+                     was glued onto the entry before it",
+                    entry.number,
+                    entry.number
+                );
+            } else {
+                assert_eq!(
+                    entry.kind,
+                    RuleKind::Section,
+                    "{} has no parent",
+                    entry.number
+                );
+            }
+            seen.insert(&entry.number);
+        }
+
+        // (b) The entries with an indented continuation paragraph are exactly the known ones.
+        // A new one means a line the grammar didn't place was joined on: read it in the file
+        // and add it here only if it really is a continuation.
+        let continued: HashSet<&str> = parsed
+            .entries
+            .iter()
+            .filter(|e| e.text.contains('\n') || e.examples.iter().any(|x| x.contains('\n')))
+            .map(|e| e.number.as_str())
+            .collect();
+        assert_eq!(
+            continued,
+            HashSet::from(["205.4c", "509.1b"]),
+            "the set of entries with a joined continuation line changed — check each new one \
+             in the vendored file"
+        );
+
+        // (c) No joined line is an example or a numbered rule the parser missed.
+        for entry in &parsed.entries {
+            for line in std::iter::once(&entry.text)
+                .chain(&entry.examples)
+                .flat_map(|t| t.split('\n'))
+            {
+                assert!(
+                    !line.starts_with("Example"),
+                    "{} holds an `Example` line the parser didn't split off: {line:?} (a new \
+                     example prefix spelling?)",
+                    entry.number
+                );
+                assert!(
+                    !looks_numbered(line),
+                    "{} holds a line that looks like a rule of its own: {line:?} (a new number \
+                     shape parse::parse_number doesn't accept?)",
+                    entry.number
+                );
+            }
+        }
+
+        // (d) Every blank-line-separated block between the body's `Glossary` and `Credits`
+        // lines became a glossary term.
+        let lines: Vec<&str> = TEXT.lines().map(str::trim).collect();
+        let toc_end = lines.iter().position(|l| *l == "Credits").expect("the TOC");
+        let glossary = toc_end
+            + lines[toc_end..]
+                .iter()
+                .position(|l| *l == "Glossary")
+                .expect("the body's Glossary line");
+        let credits = glossary
+            + lines[glossary..]
+                .iter()
+                .position(|l| *l == "Credits")
+                .expect("the body's Credits line");
+        let blocks = lines[glossary + 1..credits]
+            .split(|l| l.is_empty())
+            .filter(|block| !block.is_empty())
+            .count();
+        assert_eq!(
+            parsed.glossary.len(),
+            blocks,
+            "the glossary has {blocks} blocks but {} terms parsed — a block was dropped (a \
+             term with no definition line?) or split",
+            parsed.glossary.len()
+        );
+    }
+
+    /// A line opening like a rule number: three ASCII digits, optionally `.digits` and
+    /// letters, an optional dot, then whitespace or the end (`702.19b `, `100.1. `, `702.`).
+    fn looks_numbered(line: &str) -> bool {
+        let bytes = line.as_bytes();
+        if bytes.len() < 3 || !bytes[..3].iter().all(u8::is_ascii_digit) {
+            return false;
+        }
+        let mut at = 3;
+        if bytes.get(at) == Some(&b'.') && bytes.get(at + 1).is_some_and(u8::is_ascii_digit) {
+            at += 1;
+            while bytes.get(at).is_some_and(u8::is_ascii_digit) {
+                at += 1;
+            }
+            while bytes.get(at).is_some_and(u8::is_ascii_alphabetic) {
+                at += 1;
+            }
+        }
+        if bytes.get(at) == Some(&b'.') {
+            at += 1;
+        }
+        bytes.get(at).is_none_or(u8::is_ascii_whitespace)
     }
 
     #[test]
@@ -194,7 +368,7 @@ mod tests {
         assert_eq!(found.previous.as_deref(), Some("702.19a"));
         assert_eq!(found.next.as_deref(), Some("702.19c"));
         assert!(found.children.is_empty());
-        assert_eq!(found.effective_date, "2026-11-06");
+        assert_eq!(found.effective_date, VENDORED_EFFECTIVE_DATE);
         assert_eq!(found.source.publisher, "Wizards of the Coast");
     }
 
@@ -312,6 +486,27 @@ mod tests {
 
         let trample = hit_labels("trample", 3);
         assert_eq!(trample[0], "702.19", "{trample:?}");
+    }
+
+    /// A singular query finds the heading that says it in the `-ies` plural, among the
+    /// heading-tier hits — ahead of every body hit.
+    #[test]
+    fn a_singular_query_finds_its_plural_heading() {
+        for (query, number) in [("triggered ability", "603"), ("activated ability", "602")] {
+            let hits = book().search(query, 50).unwrap().hits;
+            let at = hits
+                .iter()
+                .position(|h| h.number.as_deref() == Some(number))
+                .unwrap_or_else(|| panic!("{query:?} misses {number}"));
+            println!("{query:?}: {number} at rank {}", at + 1);
+            // Everything ranked above it is a heading or a glossary term, never body text.
+            assert!(
+                hits[..at]
+                    .iter()
+                    .all(|h| h.heading || h.kind == RuleKind::Glossary),
+                "{query:?}: a body hit outranks {number}"
+            );
+        }
     }
 
     #[test]

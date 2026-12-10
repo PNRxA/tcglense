@@ -11,9 +11,11 @@
 #
 # Run from anywhere:  ./scripts/update-comprehensive-rules.sh
 #
-# Then: run `cargo test` in api/ (the parser tests pin what the file must still
-# contain; ts-rs regenerates nothing unless a DTO changed), review the diff, and
-# open a PR. See docs/operations.md ("Updating the Comprehensive Rules").
+# Then: bump VENDORED_EFFECTIVE_DATE in api/src/catalog/rules/mtg.rs to the new
+# date, run `cargo test` in api/ (the parser tests pin what the file must still
+# contain; ts-rs regenerates nothing unless a DTO changed), review the diff (the
+# .txt, that const, and any test naming a renumbered rule), and open a PR. See
+# docs/operations.md ("Updating the Comprehensive Rules").
 #
 # Prerequisites: curl on PATH.
 
@@ -65,4 +67,6 @@ fi
 
 cp "$tmp_dir/rules.txt" "$TARGET"
 bold "Comprehensive Rules: ${old_date:-none} -> $new_date"
-echo "Next: cd api && cargo test   (parser + ts-rs), review 'git diff --stat', then open a PR."
+echo "Next: bump VENDORED_EFFECTIVE_DATE in api/src/catalog/rules/mtg.rs to the new date (ISO YYYY-MM-DD),"
+echo "      cd api && cargo test   (parser + ts-rs), then review 'git diff --stat' — expect the .txt,"
+echo "      that const, and any test naming a renumbered rule — and open a PR."

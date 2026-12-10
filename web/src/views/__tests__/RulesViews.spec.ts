@@ -3,6 +3,7 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import { createPinia } from 'pinia'
+import { toValue } from 'vue'
 import type { KeywordEntry, RuleLookup, RulesResponse, RulesSource } from '@/lib/api'
 
 // The rules pages (issue #761) and the keyword page's rule link, mounted over a real query
@@ -26,6 +27,7 @@ vi.mock('@/lib/api', async (importOriginal) => ({
 vi.mock('@/lib/seo', () => ({ usePageMeta: vi.fn<() => void>() }))
 
 import { ApiError } from '@/lib/api'
+import { usePageMeta } from '@/lib/seo'
 import KeywordView from '@/views/KeywordView.vue'
 import RuleView from '@/views/RuleView.vue'
 import RulesView from '@/views/RulesView.vue'
@@ -207,6 +209,23 @@ describe('RulesView', () => {
     expect(items[1]!.find('details').text()).toContain('1 example')
     // The contents give way to the results.
     expect(wrapper.find('nav[aria-label="Rules contents"]').exists()).toBe(false)
+  })
+
+  it('keeps a game with no rules out of the index', async () => {
+    api.getRules.mockRejectedValue(new ApiError('no comprehensive rules', 404))
+    const wrapper = await mountAt('/rules/nope', RulesView)
+    expect(wrapper.text()).toContain('No Comprehensive Rules for this game yet.')
+    // The soft-404 signal (`robots: noindex, nofollow`) and no canonical to a missing page.
+    const meta = vi.mocked(usePageMeta).mock.lastCall![0]!
+    expect(toValue(meta.noindex)).toBe(true)
+    expect(toValue(meta.canonicalPath)).toBeUndefined()
+  })
+
+  it('indexes a game that has rules, canonical to the hub', async () => {
+    await mountAt('/rules/mtg?q=layers', RulesView)
+    const meta = vi.mocked(usePageMeta).mock.lastCall![0]!
+    expect(toValue(meta.noindex)).toBe(false)
+    expect(toValue(meta.canonicalPath)).toBe('/rules/mtg')
   })
 
   it('commits the search box into ?q= after the debounce', async () => {

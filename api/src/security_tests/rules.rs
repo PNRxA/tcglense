@@ -8,7 +8,10 @@ use super::harness::*;
 use crate::handlers::cache::PUBLIC_CATALOG_CACHE;
 
 fn assert_attributed(body: &Value) {
-    assert_eq!(body["effective_date"], "2026-11-06");
+    assert_eq!(
+        body["effective_date"],
+        crate::catalog::rules::mtg::VENDORED_EFFECTIVE_DATE
+    );
     assert_eq!(
         body["source"]["name"],
         "Magic: The Gathering Comprehensive Rules"

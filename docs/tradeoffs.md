@@ -400,7 +400,9 @@ it deliberately leaves out is listed at the end of this section.
   so the tool returns the Comprehensive Rules' own text with rule numbers and the effective
   date to cite — it never adjudicates, and says the CR is not tournament policy. It rides the
   rulebook's lookup and search cores unchanged; only the shape is projected (ancestors cut to
-  a heading or a sentence's opening; children carry no per-row link). Two choices to keep:
+  a heading or a sentence's opening; children carry no per-row link — the rule asked for and
+every hit do, a glossary term's being the rules page searching for it, since a term has no
+page of its own). Two choices to keep:
   - **A number-shaped query never falls back to words.** `999.9` searched as words would
     answer rules that merely mention the digits, and an assistant reads the first hit as the
     rule it asked for. A miss is that query's `error` naming the effective date, so the
@@ -411,7 +413,11 @@ it deliberately leaves out is listed at the end of this section.
     past what MCP clients take in one result (and the server sends it twice: structured and
     as text). The results share 48 KiB in query order; past it a result keeps its rule and
     its leading children or hits and **names** the rest (`omitted`), or is its query alone,
-    so nothing is dropped silently and the assistant can re-ask. Cuts fall between whole
+    so nothing is dropped silently and the assistant can re-ask. The bound is real for every
+    valid input: a cut result pays for its own `omitted` and `truncated`, and each result is
+    fitted with the stubs of the queries after it set aside (a stub echoes its query whole —
+    ≈ 1.2 KB for 200 JSON-escaped control characters), so `results` never passes 48 KiB.
+    Cuts fall between whole
     entries, never inside a rule's text — a half-quoted rule is worse than a missing one.
     Ten queries (not the name tools' twenty) because answers are text-heavy and share the
     budget; the default five hits because the heading or glossary term ranks first.
@@ -1738,8 +1744,14 @@ it deliberately leaves out is listed at the end of this section.
   name searches' plain substring.** The every-word rule (and its 32-word split, shared through
   `handlers::shared::search_words`) is kept, but over prose an unanchored substring floods:
   `layers` is inside every `players` (~1,500 lines), which document order would rank above the
-  layer rules. Matching at word starts, with `layers` also matching `layer`, puts the glossary's
-  `Layer` and `613.1`'s layers first. Headings and glossary terms outrank body text because a
+  layer rules. Matching at word starts, with singular and plural matching each other, puts the
+  glossary's `Layer` and `613.1`'s layers first. The fold runs both ways: a plural query also
+  tries its singular (`layers` → `layer`, `abilities` → `ability`), and a singular in
+  consonant + `y` also tries its `-ies` plural (`ability` → `abilities`, so `triggered
+  ability` finds `603. Handling Triggered Abilities`) — every other regular plural already
+  starts with its singular, so the word-start match covers that direction alone; a test pins
+  `ability`/`abilities`, `copy`/`copies` and friends to the same entry set over the vendored
+  file. Irregular plurals (`life`/`lives`) are not folded. Headings and glossary terms outrank body text because a
   question names a concept (`state-based actions` → `704`), and a query that is itself a rule
   number answers that rule first.
 - **The lookup inlines a whole subtree only while it is small.** A rule's descendants range

@@ -333,14 +333,22 @@ page links a new dated `.txt`, usually around a set release):
 1. `./scripts/update-comprehensive-rules.sh` — downloads it over
    `api/src/catalog/rules/mtg/comprehensive-rules.txt` and prints `old -> new` effective date.
    Never hand-edit the file: it stays byte-for-byte what Wizards publishes.
-2. `cd api && cargo test` — the parser tests in `catalog/rules/mtg.rs` pin what the file must
-   still contain (unique numbers, all nine sections, the glossary, the effective date, every
-   lookup under its byte cap) and `catalog/keywords` the keyword → rule link rate; ts-rs
-   regenerates nothing unless a DTO changed. Some tests name specific rules (`702.19`
-   Trample, `613` layers, `704` state-based actions); a renumbering that moves one is a test
-   to update, not a parser bug — check the CR's own change notes.
-3. Review the diff (`git diff --stat` — expect only the `.txt`), then open a PR. The new text
-   ships with the next release.
+2. Bump `VENDORED_EFFECTIVE_DATE` in `api/src/catalog/rules/mtg.rs` to the new effective
+   date (ISO `YYYY-MM-DD`) — the one deliberate date pin every Rust test reads; a test checks
+   it against the file's own "effective as of" line, so forgetting it fails loudly.
+3. `cd api && cargo test` — the parser tests in `catalog/rules/mtg.rs` pin what the file must
+   still contain (unique numbers, all nine sections, every parent before its children, the
+   known continuation paragraphs, no unsplit example or number line, one glossary term per
+   block, the effective date, every lookup under its byte cap) and `catalog/keywords` the
+   keyword → rule link rate; ts-rs regenerates nothing unless a DTO changed. A structural
+   failure names what to read in the file — the parser never errors, so these tests are what
+   notice a shape it would silently mis-read. Some tests name specific rules (`702.19`
+   Trample, `613` layers, `704` state-based actions, `603`/`602` for the plural fold); a
+   renumbering that moves one is a test to update, not a parser bug — check the CR's own
+   change notes.
+4. Review the diff (`git diff --stat` — expect the `.txt`, the `VENDORED_EFFECTIVE_DATE` line
+   in `catalog/rules/mtg.rs`, and any test naming a renumbered rule), then open a PR. The new
+   text ships with the next release.
 
 ## deploy/ inventory
 

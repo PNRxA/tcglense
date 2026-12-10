@@ -399,7 +399,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (`RESULT_BUDGET_BYTES`, 48 KiB of serialized results spent in query order; the whole answer
   ≤ `MAX_OUTPUT_BYTES`, 52 KiB, test-pinned on the worst cases) cuts whole children or hits
   from a result's end — never a rule's text — and names every cut (`truncated`, `omitted`; a
-  result with no room is its query alone), `list_releases` = the release
+  result with no room is its query alone; every later query's stub is reserved inside the
+  budget before a result is fitted, so `results` never passes it), `list_releases` = the release
   calendar's core (`handlers::catalog::release_calendar`, which `GET /releases` wraps — the
   window's defaults, 366-day cap and messages are decided there, never in the tool; the tool
   only projects the response to a compact shape),
@@ -2245,6 +2246,33 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   index-only rides `maintain_cards`' post-tick `VACUUM` (the ingest section's rule). SQLite has
   no `INCLUDE`: its copy is key-only plus a trailing `folded_onto_id` (its covering check needs
   the predicate's column), pinned by a planner canary.
+
+## Comprehensive Rules
+
+- **The vendored file is Wizards' text, byte-for-byte.**
+  `api/src/catalog/rules/mtg/comprehensive-rules.txt` keeps the publisher's BOM and CRLF
+  line endings — the sibling `.gitattributes` keeps it out of git's normalisation — and is
+  **never hand-edited**: it is replaced only by `scripts/update-comprehensive-rules.sh`, plus
+  the bump of `VENDORED_EFFECTIVE_DATE` in `catalog/rules/mtg.rs` (the one date pin every
+  Rust test reads, checked against the file's own "effective as of" line) and `cargo test`,
+  whose whole-file structural tests are what notice a shape the never-failing parser would
+  silently mis-read (`docs/operations.md` § Updating the Comprehensive Rules).
+- **One seam reads it: `catalog::rules`.** `Rulebook::lookup` / `search` / `contents` (and
+  `keyword_rule`) over the one parse — no second parser or matcher. The REST routes
+  (`handlers::catalog::rules`), the MCP `search_rules` tool and the keyword glossary's `rule`
+  link all ride it, so a change to the match or the ranking (word starts, the two-way plural
+  fold, the heading/term tiers) is made once, in `catalog/rules/search.rs`.
+- **Every rules surface carries `effective_date` and `source`** — REST `RulesResponse` and
+  `RuleLookup`, the SPA's rules pages, MCP `search_rules` — because the text is Wizards' and
+  a citation needs its date.
+- **Lookups stay bounded.** A rule inlines its whole subtree only while the descendants'
+  text is ≤ 32 KiB (`lookup::FULL_SUBTREE_MAX_BYTES`), otherwise — and for a section always —
+  its direct children; a test walks every number in the vendored file and pins each
+  serialized lookup under 64 KiB. MCP spends a per-call byte budget on top (§ MCP server).
+- **The same answer for every visitor:** static data in the public catalog cache group
+  (CDN/`ETag`), per-IP limited — nothing on these routes reads the caller.
+
+Rationale: [`tradeoffs.md` § Comprehensive Rules](./tradeoffs.md#comprehensive-rules-issue-761).
 
 ## Images, Secret Lair drops and catalog ingest
 

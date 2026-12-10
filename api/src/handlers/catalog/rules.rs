@@ -58,8 +58,8 @@ fn require_rulebook(game: &str) -> Result<&'static Rulebook, AppError> {
 /// `GET /api/games/{game}/rules?q=&limit=` -> the rules' table of contents (sections and
 /// their three-digit rules), the date they took effect and their source. With `q`, also
 /// the best `limit` entries — numbered rules and glossary terms — containing every word of
-/// `q` (at word starts, case-insensitively, a plural matching its singular, curly quotes
-/// matching straight ones), a rule number answering that rule first, headings and
+/// `q` (at word starts, case-insensitively, singular and plural matching each other —
+/// `layers`/`layer`, `ability`/`abilities` — curly quotes matching straight ones), a rule number answering that rule first, headings and
 /// glossary terms ranked before body text, plus the `total` that matched. Static data,
 /// the same for every visitor.
 #[utoipa::path(

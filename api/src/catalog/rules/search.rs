@@ -7,8 +7,12 @@
 //!
 //! - a word matches at the **start of a word** in the text, not anywhere inside one, or
 //!   `layers` would find every `players` (≈1,500 lines) before the layer rules; and
-//! - a plural also matches its singular (`layers` → `layer`, `abilities` → `ability`), so
-//!   the natural question finds the rule that says it in the singular.
+//! - singular and plural match each other: a plural also matches its singular (`layers`
+//!   → `layer`, `abilities` → `ability`), and a singular ending in a consonant + `y` also
+//!   matches its `-ies` plural (`ability` → `abilities`, `copy` → `copies`), so the natural
+//!   question finds the rule whichever number it says it in. Every other regular plural
+//!   (`layers`, `phases`, `costs`) already starts with its singular, so the word-start
+//!   match covers that direction on its own.
 //!
 //! Both sides are [`fold`]ed: lower-cased, curly quotes and apostrophes straightened and
 //! en/em dashes made `-`, so `can't` finds the CR's `can’t`. The served text keeps the
@@ -69,15 +73,6 @@ pub struct RuleSearch {
     pub hits: Vec<RuleHit>,
 }
 
-impl RuleSearch {
-    fn empty() -> Self {
-        RuleSearch {
-            total: 0,
-            hits: Vec::new(),
-        }
-    }
-}
-
 /// Ranking tiers, best first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Tier {
@@ -100,6 +95,20 @@ impl Rulebook {
     /// and the total that matched. A blank term answers nothing; past
     /// [`MAX_QUERY_CHARS`] characters or 32 words is a `Validation` error (`422`).
     pub fn search(&self, term: &str, limit: usize) -> Result<RuleSearch, AppError> {
+        let mut matched = self.matches(term)?;
+        // Tier first, then document order (every entry, then the glossary).
+        matched.sort_unstable();
+        let total = matched.len();
+        let hits = matched
+            .into_iter()
+            .take(limit.min(MAX_SEARCH_LIMIT))
+            .map(|(_, slot)| self.hit(slot))
+            .collect();
+        Ok(RuleSearch { total, hits })
+    }
+
+    /// Every entry and glossary term matching `term`, with its tier, unsorted.
+    fn matches(&self, term: &str) -> Result<Vec<(Tier, Slot)>, AppError> {
         let term = term.trim();
         if term.chars().count() > MAX_QUERY_CHARS {
             return Err(AppError::Validation(format!(
@@ -113,7 +122,7 @@ impl Rulebook {
             .collect();
         let number_hit = self.index_of(term);
         if words.is_empty() && number_hit.is_none() {
-            return Ok(RuleSearch::empty());
+            return Ok(Vec::new());
         }
         let query_phrase = phrase(&fold(term));
 
@@ -138,15 +147,7 @@ impl Rulebook {
                 matched.push((tier, Slot::Glossary(index)));
             }
         }
-        // Tier first, then document order (every entry, then the glossary).
-        matched.sort_unstable();
-        let total = matched.len();
-        let hits = matched
-            .into_iter()
-            .take(limit.min(MAX_SEARCH_LIMIT))
-            .map(|(_, slot)| self.hit(slot))
-            .collect();
-        Ok(RuleSearch { total, hits })
+        Ok(matched)
     }
 
     fn hit(&self, slot: Slot) -> RuleHit {
@@ -224,12 +225,14 @@ fn clean_word(word: &str) -> String {
         .to_string()
 }
 
-/// Every query word found at a word start in `haystack` (or, for a plural, its singular).
+/// Every query word found at a word start in `haystack` (or its singular, for a plural;
+/// or its `-ies` plural, for a singular in consonant + `y`).
 fn every_word(haystack: &str, words: &[String]) -> bool {
     !words.is_empty()
         && words.iter().all(|word| {
             word_start_match(haystack, word)
                 || singular(word).is_some_and(|stem| word_start_match(haystack, &stem))
+                || plural_ies(word).is_some_and(|plural| word_start_match(haystack, &plural))
         })
 }
 
@@ -262,6 +265,16 @@ fn singular(word: &str) -> Option<String> {
         return Some(word[..word.len() - 1].to_string());
     }
     None
+}
+
+/// The `-ies` plural of a singular ending in a consonant + `y`: `ability` → `abilities`,
+/// `copy` → `copies`, `library` → `libraries`; `play`, `any` and `ally's` are left alone.
+/// The one regular plural a singular is not a prefix of (`layer` already starts `layers`).
+fn plural_ies(word: &str) -> Option<String> {
+    let stem = word.strip_suffix('y')?;
+    let before = stem.chars().next_back()?;
+    (word.len() > 3 && before.is_ascii_alphabetic() && !"aeiou".contains(before))
+        .then(|| format!("{stem}ies"))
 }
 
 /// A folded title or query as comparable words: split on everything but letters, digits
@@ -302,5 +315,69 @@ mod tests {
         assert_eq!(singular("pass"), None);
         assert_eq!(singular("its"), None);
         assert_eq!(phrase("state-based actions"), "state based action");
+        assert_eq!(
+            phrase(&fold("Handling Triggered Abilities")),
+            "handling triggered ability"
+        );
+    }
+
+    #[test]
+    fn singulars_in_y_fold_to_their_ies_plurals() {
+        assert_eq!(plural_ies("ability").as_deref(), Some("abilities"));
+        assert_eq!(plural_ies("copy").as_deref(), Some("copies"));
+        assert_eq!(plural_ies("library").as_deref(), Some("libraries"));
+        assert_eq!(plural_ies("play"), None);
+        assert_eq!(plural_ies("any"), None);
+        assert_eq!(plural_ies("layer"), None);
+        let words = |q: &str| vec![q.to_string()];
+        assert!(every_word(
+            "handling triggered abilities",
+            &words("ability")
+        ));
+        assert!(every_word(
+            "handling triggered abilities",
+            &words("abilities")
+        ));
+        assert!(every_word("an ability", &words("abilities")));
+        assert!(!every_word("an ability", &words("abilitie")));
+    }
+
+    fn vendored() -> &'static Rulebook {
+        crate::catalog::rules::rulebook(crate::scryfall::GAME).expect("mtg has rules")
+    }
+
+    /// Every slot a query matches, in a stable order, tiers dropped.
+    fn matched_slots(term: &str) -> Vec<Slot> {
+        let mut slots: Vec<Slot> = vendored()
+            .matches(term)
+            .expect("a valid query")
+            .into_iter()
+            .map(|(_, slot)| slot)
+            .collect();
+        slots.sort_unstable();
+        slots
+    }
+
+    /// The fold is symmetric: the singular and the plural find the same entries.
+    #[test]
+    fn a_singular_and_its_plural_match_the_same_entries() {
+        for (singular, plural) in [
+            ("ability", "abilities"),
+            ("triggered ability", "triggered abilities"),
+            ("copy", "copies"),
+            ("library", "libraries"),
+            ("layer", "layers"),
+            ("phase", "phases"),
+            ("cost", "costs"),
+        ] {
+            let one = matched_slots(singular);
+            let many = matched_slots(plural);
+            println!("{singular:?}: {} · {plural:?}: {}", one.len(), many.len());
+            assert!(!one.is_empty(), "{singular:?} matches nothing");
+            assert!(
+                one == many,
+                "{singular:?} and {plural:?} match different entries"
+            );
+        }
     }
 }

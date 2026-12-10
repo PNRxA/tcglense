@@ -52,7 +52,10 @@ usePageMeta({
     `Browse and search the ${gameName.value} Comprehensive Rules — every section, rule and ` +
     'subrule plus the glossary, linked by number. Unofficial; the official document governs.',
   // A search is a view of this page, not a page of its own: every `?q=` collapses here.
-  canonicalPath: () => rulesPath(game.value),
+  canonicalPath: () => (missing.value ? undefined : rulesPath(game.value)),
+  // The SPA answers 200 for any game, so one with no rules says "don't index me" itself —
+  // the soft-404 signal the rule and keyword pages give.
+  noindex: () => missing.value,
 })
 </script>
 

@@ -106,7 +106,8 @@ async fn words_answer_the_relevant_headings_first() {
     );
     let glossary = &layers["hits"][0];
     assert_eq!(glossary["kind"], "glossary");
-    assert!(glossary.get("url").is_none(), "a glossary term has no page");
+    // A glossary term has no page of its own: its link is the rules page searching for it.
+    assert_eq!(glossary["url"], "https://sitemap.test/rules/mtg?q=Layer");
 
     let sba = &out["results"][1];
     let found = numbers(&sba["hits"]);
