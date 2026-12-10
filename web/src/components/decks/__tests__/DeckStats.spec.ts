@@ -140,7 +140,12 @@ const SECTIONS: DeckSection[] = [
 ]
 
 function mountPanel() {
-  return mount(DeckStats, { props: { game: 'mtg', deckId: 7, sections: SECTIONS } })
+  // The group-odds editor has its own query and its own spec; stubbed so this one stays
+  // about the single-card panel.
+  return mount(DeckStats, {
+    props: { game: 'mtg', deckId: 7, sections: SECTIONS },
+    global: { stubs: { DeckGroupOdds: true } },
+  })
 }
 
 /** The panel rests collapsed, so a case about the controls opens it the way a viewer does —
@@ -357,6 +362,7 @@ describe('DeckStats public mode', () => {
     captured.params = null
     const wrapper = mount(DeckStats, {
       props: { game: 'mtg', deckId: 7, sections: SECTIONS, handle: 'alice-0001' },
+      global: { stubs: { DeckGroupOdds: true } },
     })
     // The public hook was selected at mount, so the authed one never ran.
     expect(captured.params).toBeNull()

@@ -104,8 +104,8 @@ export type OAuthAccessDescriptions = {
  *   2. exports and imports — `export_holdings` / `export_deck` (text / CSV),
  *      `get_import_job`;
  *   3. decks — `list_decks` / `get_deck` (with legality), `list_deck_folders`,
- *      `get_deck_analysis` (stats, legality, mana, roles, bracket, tokens, combos, pricing,
- *      suggestions — which read the collection — goldfish; also on a precon or another
+ *      `get_deck_analysis` (stats, group odds, legality, mana, roles, bracket, tokens, combos,
+ *      pricing, suggestions — which read the collection — goldfish; also on a precon or another
  *      player's public deck), `compare_decks`, `get_needed_cards`, `get_buy_list` (from the
  *      needed cards or the wish list, with a TCGplayer link), `find_decks_with_card`;
  *   4. life counter — `list_life_games` / `get_life_game`, `get_deck_records`;

@@ -59,7 +59,7 @@ use crate::{
             MAX_DECK_UPLOAD_BYTES, add_deck_to_collection, add_public_deck_to_collection,
             change_deck_card_printing, copy_deck, copy_public_deck, create_deck, create_folder,
             create_section, deck_bracket, deck_combos, deck_goldfish, deck_legality, deck_mana,
-            deck_pricing, deck_roles, deck_stats, deck_suggestions, deck_tokens,
+            deck_odds, deck_pricing, deck_roles, deck_stats, deck_suggestions, deck_tokens,
             decks_containing_card, delete_deck, delete_folder, delete_section, diff_deck,
             export_deck, get_deck, import_deck, list_deck_formats, list_decks, list_folders,
             move_deck_card, move_deck_to_folder, needed_buy_list, needed_cards, reorder_sections,
@@ -81,18 +81,18 @@ use crate::{
         precons::{
             add_precon_to_collection, card_precons, copy_precon_deck, get_precon,
             list_precon_groups, list_precons, precon_bracket, precon_combos, precon_facets,
-            precon_goldfish, precon_legality, precon_mana, precon_roles, precon_stats,
+            precon_goldfish, precon_legality, precon_mana, precon_odds, precon_roles, precon_stats,
             precon_tokens,
         },
         search::universal_search,
         sharing::{
             get_collection_visibility, get_wishlist_visibility, public_deck, public_deck_bracket,
             public_deck_combos, public_deck_goldfish, public_deck_legality, public_deck_mana,
-            public_deck_pricing, public_deck_roles, public_deck_stats, public_deck_tokens,
-            public_decks, public_list, public_owned_counts, public_product_sets,
-            public_product_summary, public_products, public_profile, public_set_drops,
-            public_set_subtypes, public_sets, public_summary, public_wishlist_list,
-            public_wishlist_owned_counts, public_wishlist_product_sets,
+            public_deck_odds, public_deck_pricing, public_deck_roles, public_deck_stats,
+            public_deck_tokens, public_decks, public_list, public_owned_counts,
+            public_product_sets, public_product_summary, public_products, public_profile,
+            public_set_drops, public_set_subtypes, public_sets, public_summary,
+            public_wishlist_list, public_wishlist_owned_counts, public_wishlist_product_sets,
             public_wishlist_product_summary, public_wishlist_products, public_wishlist_set_drops,
             public_wishlist_set_subtypes, public_wishlist_sets, public_wishlist_summary,
             set_collection_visibility, set_wishlist_visibility,
@@ -504,6 +504,9 @@ pub fn build_router(state: AppState) -> Router {
         // and are `GET`s — the goldfish carries its whole state in the query string rather
         // than a table, so a hand is reproducible from a URL by a CLI as easily as by the SPA.
         .route("/api/decks/{game}/{deck_id}/stats", get(deck_stats))
+        // Group draw odds (issue #763): the stats read's question widened to several
+        // conditions on groups of cards, combined with AND — exact, bounded, a `GET` like it.
+        .route("/api/decks/{game}/{deck_id}/odds", get(deck_odds))
         .route("/api/decks/{game}/{deck_id}/legality", get(deck_legality))
         .route("/api/decks/{game}/{deck_id}/bracket", get(deck_bracket))
         .route("/api/decks/{game}/{deck_id}/tokens", get(deck_tokens))
@@ -803,6 +806,7 @@ pub fn build_router(state: AppState) -> Router {
         // precon and the deck you copy from it can never disagree. The goldfish sets its own
         // `no-store` when asked without a seed; the other three are CDN-cacheable.
         .route("/api/games/{game}/precons/{slug}/stats", get(precon_stats))
+        .route("/api/games/{game}/precons/{slug}/odds", get(precon_odds))
         .route(
             "/api/games/{game}/precons/{slug}/legality",
             get(precon_legality),
@@ -969,6 +973,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/u/{handle}/decks/{deck_id}/stats",
             get(public_deck_stats),
+        )
+        .route(
+            "/api/u/{handle}/decks/{deck_id}/odds",
+            get(public_deck_odds),
         )
         .route(
             "/api/u/{handle}/decks/{deck_id}/legality",

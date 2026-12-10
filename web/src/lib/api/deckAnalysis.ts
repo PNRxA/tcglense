@@ -4,6 +4,7 @@ import type {
   DeckBracketEstimate,
   DeckCombos,
   DeckFormat,
+  DeckGroupOdds,
   DeckLegality,
   DeckManaBase,
   DeckPricing,
@@ -44,6 +45,7 @@ export type {
   DeckDrawOdds,
   DeckFormat,
   DeckFormatGroup,
+  DeckGroupOdds,
   DeckIssueStatus,
   DeckLegality,
   DeckLegalityIssue,
@@ -52,6 +54,8 @@ export type {
   DeckManaDemandCard,
   DeckManaSource,
   DeckManaStatus,
+  DeckOddsConditionResult,
+  DeckOddsGroup,
   DeckPricing,
   DeckPricingLine,
   DeckRole,
@@ -78,6 +82,15 @@ export type {
 export interface DeckStatsParams {
   sections?: number[]
   card?: string
+}
+
+/** Query parameters of the group-odds read (issue #763). `conditions` is the encoded grammar
+ * (`lib/deckOdds.ts`'s `encodeConditions`); `sections` as for the stats read. `cards_seen` is
+ * left out on purpose by the panel — the curve answers every depth at once. */
+export interface DeckOddsParams {
+  conditions: string
+  sections?: number[]
+  cards_seen?: number
 }
 
 /** Query parameters of the goldfish read — the hand's entire state, which is why the same
@@ -112,6 +125,14 @@ function statsQuery(params: DeckStatsParams): string {
   return queryString({
     sections: params.sections?.join(','),
     card: params.card,
+  })
+}
+
+function oddsQuery(params: DeckOddsParams): string {
+  return queryString({
+    conditions: params.conditions,
+    sections: params.sections?.join(','),
+    cards_seen: params.cards_seen,
   })
 }
 
@@ -154,6 +175,28 @@ export function getPublicDeckStats(
   params: DeckStatsParams = {},
 ): Promise<DeckAnalytics> {
   return request<DeckAnalytics>(`${publicBase(handle, deckId)}/stats${statsQuery(params)}`)
+}
+
+// ----- Group odds -----
+
+/** The exact chance that every condition holds after N cards seen, with the curve and each
+ * group's resolved copy count. A role group makes the answer a floor (`is_floor`). */
+export function getDeckOdds(
+  token: string,
+  game: string,
+  deckId: number,
+  params: DeckOddsParams,
+): Promise<DeckGroupOdds> {
+  return request<DeckGroupOdds>(`${deckBase(game, deckId)}/odds${oddsQuery(params)}`, { token })
+}
+
+/** The same read for a deck its owner shared. */
+export function getPublicDeckOdds(
+  handle: string,
+  deckId: number,
+  params: DeckOddsParams,
+): Promise<DeckGroupOdds> {
+  return request<DeckGroupOdds>(`${publicBase(handle, deckId)}/odds${oddsQuery(params)}`)
 }
 
 // ----- Legality -----
@@ -323,6 +366,15 @@ export function getPreconStats(
   params: DeckStatsParams = {},
 ): Promise<DeckAnalytics> {
   return request<DeckAnalytics>(`${preconBase(game, slug)}/stats${statsQuery(params)}`)
+}
+
+/** Group draw odds for a published decklist. */
+export function getPreconOdds(
+  game: string,
+  slug: string,
+  params: DeckOddsParams,
+): Promise<DeckGroupOdds> {
+  return request<DeckGroupOdds>(`${preconBase(game, slug)}/odds${oddsQuery(params)}`)
 }
 
 /** A precon's legality verdict, or `null` when its deck *type* states no format (a Jumpstart

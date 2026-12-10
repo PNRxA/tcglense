@@ -419,7 +419,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `delete_deck_section` / `reorder_deck_sections` = `create_section_in` / `update_section_in`
   / `delete_section_in` / `reorder_sections_in`; `change_deck_card_printings` =
   `change_deck_card_printing_in`. `get_deck_analysis` = the analysis reads' `owned_deck_stats`
-  / `_mana` / `_roles` / `_bracket` / `_tokens` / `_combos` / `_pricing` / `_goldfish` and
+  / `_odds` / `_mana` / `_roles` / `_bracket` / `_tokens` / `_combos` / `_pricing` / `_goldfish` and
   `owned_deck_suggestions_body` (each runs `load_deck` itself). `add_deck_to_collection` =
   `decks::add_deck_cards_to_collection` (after `load_deck`) or
   `precons::add_precon_cards_to_collection` — both `add_rows_to_collection`, i.e.
@@ -628,24 +628,27 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   printing swapped in by one item can be swapped again by a later one. It never creates a
   section.
 - **`get_deck_analysis` keeps every caveat the REST reads carry.** One tool with a `kind`
-  (`stats | legality | mana | roles | bracket | tokens | combos | pricing | suggestions |
+  (`stats | odds | legality | mana | roles | bracket | tokens | combos | pricing | suggestions |
   goldfish`) and exactly one **source** (`tools/deck_analysis/source.rs`): one of the user's
   decks (`deck_id`), someone's public deck (`deck_id` + `handle`, resolved by
   `load_public_deck` and held to the call's `game`) or a precon (`precon`, a slug). Each
   source serves exactly the kinds its REST surface does — a public deck no `suggestions` (it
   reads the caller's collection), a precon neither `suggestions` nor `pricing` — refused with
   the reason and the source's kinds (`Source::supports`; a new kind goes into `ALL_KINDS` and
-  each source's REST surface together, or is excluded there). `card` / `cards_seen` (1–30)
-  belong to `stats`; `seed` (0–4294967295) / `mulligans` (0–6) / `bottom` (card ids, at most
+  each source's REST surface together, or is excluded there). `card` belongs to `stats`,
+  `cards_seen` (1–30) to `stats` and `odds`; `conditions` (1–4 structured conditions — the
+  REST grammar's as JSON, built into the core's own `DeckOddsCondition`s and checked by the
+  core's own `validate_conditions` before the charge) to `odds` alone, which requires it; `seed` (0–4294967295) / `mulligans` (0–6) / `bottom` (card ids, at most
   one per mulligan) / `draws` (0–100) / `opening` (0–40) to `goldfish`; `sections` (names,
   resolved like every deck tool's — a deck's only after the deck is proven readable, a
   precon's against its fixed `Command zone` / `Deck` / `Sideboard` — unknown = refused) to
-  both; `page` to `pricing` — every input the kind's REST read takes reaches its core, and an
+  `stats`, `odds` and `goldfish`; `page` to `pricing` — every input the kind's REST read takes reaches its core, and an
   input given with another kind refuses the call. The answer is
   `{ deck_id?, handle?, precon?, kind, <kind>: … }`, a compact projection (`tools/deck_analysis/`) of the REST
   DTO that drops presentation-only fields and full card payloads (cards become `CardLine`s)
   but never a caveat: a `null` stays `null` (unknown, never zero or `[]`), the bracket stays
-  a floor (2, 3 or 4) with a static note and is `null` off Commander, combos keep
+  a floor (2, 3 or 4) with a static note and is `null` off Commander, `odds` keeps `is_floor`
+  (per condition and overall) and its `caveats` (the role floor, the command zone), combos keep
   `available: false` ≠ "no combos", mana keeps its `caveats` and `unchecked_count`, pricing's
   `total_usd` is the deck's value, the goldfish echoes its seed, and every capped list keeps
   its exact count beside it with `truncated` (`MAX_LISTED_NAMES` 20, `MAX_LISTED_CARDS` 25,
@@ -1269,6 +1272,27 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   caller-controlled, so an oversized library is a `422`, never an allocation. For the same
   reason the command-zone check counts copies instead of expanding them; **nothing on these
   paths may go per-copy.**
+  **Group draw odds are exact and bounded** (`analysis/odds/`, issue #763): `/odds` answers
+  P(every condition holds) for up to **4** AND-combined conditions, each "at least `min` (at
+  most `max`) of a group" — card names, `lands` (the composition's own `type_words` land
+  test), a `DeckRole` (the roles read's own `matches_role`, never a second grammar) or a
+  section by name. One concern per file: `params.rs` is the query grammar
+  (`<min>[-<max>]:<group>` joined by `;`, names escaped with `\`) and **every bound**
+  (`MAX_ODDS_CONDITIONS` 4, `MAX_GROUP_NAMES` 20, `MAX_CONDITION_COUNT` 8, `cards_seen` 1–30 —
+  each a `422` before any deck loads; the MCP tool runs the same `validate_conditions` before
+  its charge and the core re-validates); `dp.rs` is the pure maths — the library partitioned
+  into disjoint classes by membership bitmask (overlapping groups), then a
+  multivariate-hypergeometric DP whose state is each condition's count **capped at its
+  threshold** (`min`, or `max + 1` so "exceeded" stays distinguishable), with scaled weights
+  so no binomial overflows, pinned against **brute-force enumeration**; nothing per-copy.
+  Raising a bound grows the state as the product of the caps — the worst case (four bounded
+  conditions, every overlap present) is ~10⁴ states, tens of milliseconds; re-measure before
+  raising one. The library is the stats read's (`default_library_section_ids` / `sections`),
+  and the answer says the command zone is not in it (`command_zone_copies`, the first
+  caveat). **A role group is a floor**: the grammar declines when unsure, so the true odds can
+  only be higher — `is_floor` + a caveat on the wire (as the bracket carries its floor), and a
+  role group takes **no `max`** (an upper bound would make the floor claim false; `422`).
+  Mirrored under `/api/u/{handle}` and the precon twin through the same `analyse_odds`.
   **Card roles are a grammar, not a list** (`analysis::roles`, issue #671): "ten ramp, ten
   draw, eight removal" is counted off each card's rules text through the **same clause grammar
   the bracket's signals read** — `analysis/signals/` (mod.rs the shared grammar, `bracket.rs`

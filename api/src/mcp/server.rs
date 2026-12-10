@@ -63,12 +63,12 @@ folder_id from list_deck_folders; a deck is filed in at most one folder, and del
 keeps its decks. create_deck with from_precon starts a deck from a precon. The section tools \
 create, rename, flag, move and delete a deck's sections by name; deleting one re-files its cards \
 into the deck's first remaining section. change_deck_card_printings swaps cards for another \
-printing of the same card. get_deck_analysis runs one `kind` per call (stats, legality, mana, \
-roles, bracket, tokens, combos, pricing, suggestions, goldfish) on one of the user's decks \
+printing of the same card. get_deck_analysis runs one `kind` per call (stats, odds, legality, \
+mana, roles, bracket, tokens, combos, pricing, suggestions, goldfish) on one of the user's decks \
 (deck_id), a precon (precon, a slug from search_precons, with no copy needed) or someone's \
 public deck (deck_id and handle) — suggestions only for the user's own decks, pricing not for a \
-precon: the bracket is a floor, not a verdict, and combos with `available: false` are unknown, \
-not none. add_deck_to_collection adds every card of a deck or precon to the collection: \
+precon: the bracket is a floor, not a verdict, odds with a role group are a floor too, and \
+combos with `available: false` are unknown, not none. add_deck_to_collection adds every card of a deck or precon to the collection: \
 additive, not idempotent. get_deck_analysis and add_deck_to_collection are rate limited (a \
 budget shared with the TCGLense app). TCGLense also tracks games with its life counter: to find \
 the game being played, call list_life_games with status \"active\" — player ids come from that \

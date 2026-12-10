@@ -20,11 +20,11 @@ use crate::entities::prelude::Deck;
 use crate::error::AppError;
 use crate::extract::{Path, Query};
 use crate::handlers::decks::{
-    DeckAnalytics, DeckBracketEstimate, DeckCombos, DeckDetail, DeckLegality, DeckManaBase,
-    DeckPricing, DeckResponse, DeckRoles, DeckTokens, GoldfishHand, GoldfishParams, StatsParams,
-    analyse_bracket, analyse_combos, analyse_goldfish, analyse_legality, analyse_mana,
-    analyse_pricing, analyse_roles, analyse_stats, analyse_tokens, deck_detail, deck_headers,
-    load_analysis, load_analysis_with_cards,
+    DeckAnalytics, DeckBracketEstimate, DeckCombos, DeckDetail, DeckGroupOdds, DeckLegality,
+    DeckManaBase, DeckPricing, DeckResponse, DeckRoles, DeckTokens, GoldfishHand, GoldfishParams,
+    OddsParams, OddsRequest, StatsParams, analyse_bracket, analyse_combos, analyse_goldfish,
+    analyse_legality, analyse_mana, analyse_odds, analyse_pricing, analyse_roles, analyse_stats,
+    analyse_tokens, deck_detail, deck_headers, load_analysis, load_analysis_with_cards,
 };
 use crate::handlers::shared::DataBody;
 use crate::state::AppState;
@@ -211,6 +211,46 @@ pub(crate) async fn public_deck_stats_for(
 ) -> Result<DeckAnalytics, AppError> {
     let input = load_analysis(state, deck.id).await?;
     analyse_stats(&input, params)
+}
+
+/// Public deck group draw odds
+///
+/// `GET /api/u/{handle}/decks/{deck_id}/odds` -> the group draw odds of a public deck (up to 4
+/// conditions combined with AND), identical to what its owner sees. A role group is a floor.
+/// `404` when the handle is unknown or the deck is private/absent.
+#[utoipa::path(
+    get,
+    path = "/api/u/{handle}/decks/{deck_id}/odds",
+    tag = "Public sharing",
+    params(
+        ("handle" = String, Path, description = "The owner's public handle, e.g. `alice-0001`"),
+        ("deck_id" = i32, Path, description = "The deck's id"),
+        OddsParams,
+    ),
+    responses(
+        (status = 200, description = "The joint probability, its curve, and each condition's group and odds.", body = DeckGroupOdds),
+        (status = 404, description = "Unknown handle, or the deck is private/absent."),
+        (status = 422, description = "A condition is malformed or out of bounds, `cards_seen` is outside 1–30, a section id is not a number, or a section group names no section of the deck."),
+    ),
+)]
+pub async fn public_deck_odds(
+    State(state): State<AppState>,
+    Path((handle, deck_id)): Path<(String, i32)>,
+    Query(params): Query<OddsParams>,
+) -> Result<Json<DeckGroupOdds>, AppError> {
+    let request = params.parse()?;
+    let (_, deck) = load_public_deck(&state, &handle, deck_id).await?;
+    Ok(Json(public_deck_odds_for(&state, &deck, &request).await?))
+}
+
+/// The core behind [`public_deck_odds`], for a deck [`load_public_deck`] already resolved.
+pub(crate) async fn public_deck_odds_for(
+    state: &AppState,
+    deck: &deck::Model,
+    request: &OddsRequest,
+) -> Result<DeckGroupOdds, AppError> {
+    let input = load_analysis(state, deck.id).await?;
+    analyse_odds(&input, request)
 }
 
 /// Public deck legality

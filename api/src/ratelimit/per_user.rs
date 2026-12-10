@@ -132,13 +132,15 @@ impl UserRoute {
             // with a catalog lookup per referenced token printing — as does the pricing
             // breakdown (issue #672), which loads every priced printing of every card in the
             // deck, and the suggestions read (issue #684), which scans the caller's whole
-            // collection. Cheap for a real deck, but the same "whole-holdings scan per
+            // collection. The group odds (issue #763) fold the library and run a bounded DP.
+            // Cheap for a real deck, but the same "whole-holdings scan per
             // request" shape as the collection analytics above, so the same tighter bucket
             // rather than the generous General one.
             if matches!(
                 tail.rsplit('/').next(),
                 Some(
                     "stats"
+                        | "odds"
                         | "legality"
                         | "bracket"
                         | "tokens"
@@ -595,6 +597,7 @@ mod tests {
             "/api/decks/mtg/needed/buy-list",
             // Deck analysis: each folds every card in the deck (issue #596).
             "/api/decks/mtg/7/stats",
+            "/api/decks/mtg/7/odds",
             "/api/decks/mtg/7/legality",
             "/api/decks/mtg/7/bracket",
             "/api/decks/mtg/7/tokens",

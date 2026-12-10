@@ -32,7 +32,11 @@ use rmcp::model::Tool;
 use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::handlers::decks::MAX_CARDS_SEEN;
+use crate::error::AppError;
+use crate::handlers::decks::{
+    DeckOddsCondition, DeckOddsGroup, DeckRole, MAX_CARDS_SEEN, MAX_CONDITION_COUNT,
+    MAX_GROUP_NAMES, MAX_ODDS_CONDITIONS, MAX_ODDS_NAME_CHARS, validate_conditions,
+};
 use crate::mcp::tools::decks::LegalitySummary;
 
 use super::deck_cards::MAX_CARD_ID_CHARS;
@@ -67,6 +71,8 @@ pub const MAX_PRICING_PAGE: u32 = 10_000;
 pub enum AnalysisKind {
     /// Composition (curve, colours, types, lands) and draw odds for one card.
     Stats,
+    /// The exact chance that several conditions on groups of cards all hold (`conditions`).
+    Odds,
     /// Coloured pips against sources, judged by Frank Karsten's tables.
     Mana,
     /// Ramp, draw, removal, wipes, counters, tutors, recursion, protection counts.
@@ -91,6 +97,7 @@ impl AnalysisKind {
     pub(super) fn as_str(self) -> &'static str {
         match self {
             Self::Stats => "stats",
+            Self::Odds => "odds",
             Self::Mana => "mana",
             Self::Roles => "roles",
             Self::Bracket => "bracket",
@@ -133,8 +140,8 @@ pub struct GetDeckAnalysisInput {
     #[serde(default)]
     #[schemars(with = "String")]
     pub card: Option<String>,
-    /// kind "stats" only: how many cards seen the headline odds assume (1–30, default 7;
-    /// also clamped to the library size).
+    /// kinds "stats" and "odds": how many cards seen the headline odds assume (1–30,
+    /// default 7; also clamped to the library size).
     #[schemars(range(min = 1, max = MAX_CARDS_SEEN))]
     #[serde(default)]
     #[schemars(with = "i64")]
@@ -168,7 +175,13 @@ pub struct GetDeckAnalysisInput {
     #[serde(default)]
     #[schemars(with = "i64")]
     pub opening: Option<i64>,
-    /// kinds "stats" and "goldfish": the names of the sections to shuffle as the library
+    /// kind "odds" only (and required there): 1–4 conditions, all of which must hold — each
+    /// "at least `min` (and at most `max`) of a group seen". See [`OddsConditionInput`].
+    #[schemars(length(min = 1, max = MAX_ODDS_CONDITIONS))]
+    #[serde(default)]
+    #[schemars(with = "Vec<OddsConditionInput>")]
+    pub conditions: Option<Vec<OddsConditionInput>>,
+    /// kinds "stats", "odds" and "goldfish": the names of the sections to shuffle as the library
     /// (default — omitted or empty — everything but maybeboards, the command zone and the
     /// sideboard). A precon's sections are "Command zone", "Deck" and "Sideboard". An
     /// unknown name is refused.
@@ -186,6 +199,57 @@ pub struct GetDeckAnalysisInput {
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
+}
+
+/// Which cards an odds condition counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars", inline)]
+#[serde(rename_all = "lowercase")]
+pub enum OddsGroupKind {
+    /// The cards named in `names` (exact card names, case-insensitive; any printing).
+    Cards,
+    /// Every land (by type line).
+    Lands,
+    /// The cards filling `role`, as the "roles" kind counts them — a floor.
+    Role,
+    /// Every card in the section named `section`.
+    Section,
+}
+
+/// One condition of kind "odds": at least `min` (and at most `max`) of the group's cards
+/// among the cards seen.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct OddsConditionInput {
+    /// Which cards count: "cards" (with `names`), "lands", "role" (with `role`) or "section"
+    /// (with `section`).
+    pub group: OddsGroupKind,
+    /// group "cards" only: 1–20 exact card names.
+    #[schemars(length(max = MAX_GROUP_NAMES))]
+    #[serde(default)]
+    #[schemars(with = "Vec<String>")]
+    pub names: Option<Vec<String>>,
+    /// group "role" only: one of ramp, card_draw, removal, board_wipe, counterspell, tutor,
+    /// recursion, protection.
+    #[serde(default)]
+    #[schemars(with = "String")]
+    pub role: Option<String>,
+    /// group "section" only: a section name, as get_deck lists them (a precon's are
+    /// "Command zone", "Deck" and "Sideboard").
+    #[schemars(length(max = MAX_ODDS_NAME_CHARS))]
+    #[serde(default)]
+    #[schemars(with = "String")]
+    pub section: Option<String>,
+    /// At least this many of the group seen (0–8, default 1).
+    #[schemars(range(min = 0, max = MAX_CONDITION_COUNT))]
+    #[serde(default)]
+    #[schemars(with = "i64")]
+    pub min: Option<i64>,
+    /// At most this many (min–8; omit for no upper bound). Not for a role group.
+    #[schemars(range(min = 0, max = MAX_CONDITION_COUNT))]
+    #[serde(default)]
+    #[schemars(with = "i64")]
+    pub max: Option<i64>,
 }
 
 /// The tool's answer: the source (`deck_id`, plus `handle` for a public deck, or `precon`),
@@ -208,6 +272,7 @@ pub struct GetDeckAnalysisOutput {
 #[serde(rename_all = "lowercase")]
 pub enum AnalysisResult {
     Stats(project::StatsOut),
+    Odds(project::GroupOddsOut),
     Mana(project::ManaOut),
     Roles(project::RolesOut),
     /// `null` unless the deck's format is Commander.
@@ -238,7 +303,16 @@ pub fn tool() -> Tool {
              default everything but maybeboards, the command zone and the sideboard; \
              `sections` (section names, as get_deck lists them; a precon's are \"Command \
              zone\", \"Deck\" and \"Sideboard\") picks other sections, and `library_sections` \
-             names the ones used. \"legality\": the verdict \
+             names the ones used. \"odds\": the exact chance (no simulation) that every one of \
+             1–4 `conditions` holds after `cards_seen` cards (1–30, default 7) from the same \
+             library (`sections` as for \"stats\"), with the curve up to 30 cards and each \
+             condition's own chance; a condition is at least `min` (0–8, default 1) and at most \
+             `max` of a group — `group` \"cards\" with `names`, \"lands\", \"role\" with \
+             `role` (as the \"roles\" kind counts it) or \"section\" with `section`. Each \
+             condition reports the `copies` its group matched (and a cards group its \
+             `unmatched_names`); a role group is a floor — the role grammar leaves out cards it \
+             is unsure of, so the true odds can only be higher (`is_floor`; a role group takes \
+             no `max`); the command zone is never in the library. \"legality\": the verdict \
              against the deck's format — `legal`, the offending cards by name with their \
              status and copies, deck-wide breaches (size, command zone, colour identity) and \
              `unknown_count` (cards with no legality data, not counted as issues); null when \
@@ -283,6 +357,8 @@ pub fn tool() -> Tool {
 #[derive(Debug, Default)]
 struct KindInputs {
     card: Option<String>,
+    /// The odds conditions, validated (empty for every other kind).
+    conditions: Vec<DeckOddsCondition>,
     cards_seen: Option<i64>,
     seed: Option<u32>,
     mulligans: Option<u32>,
@@ -333,6 +409,92 @@ fn trimmed_list(
     Ok(list)
 }
 
+/// One condition input as the core's condition. Which field goes with which group is
+/// checked here; every bound is the core's own [`validate_conditions`].
+fn odds_condition(at: usize, input: &OddsConditionInput) -> Result<DeckOddsCondition, ToolFailure> {
+    let stray = |field: &str| {
+        ToolFailure::new(format!(
+            "conditions[{at}]: `{field}` does not apply to group \"{}\"",
+            match input.group {
+                OddsGroupKind::Cards => "cards",
+                OddsGroupKind::Lands => "lands",
+                OddsGroupKind::Role => "role",
+                OddsGroupKind::Section => "section",
+            }
+        ))
+    };
+    let names = input.names.as_deref().filter(|names| !names.is_empty());
+    let role = trimmed(input.role.as_deref());
+    let section = trimmed(input.section.as_deref());
+    if names.is_some() && input.group != OddsGroupKind::Cards {
+        return Err(stray("names"));
+    }
+    if role.is_some() && input.group != OddsGroupKind::Role {
+        return Err(stray("role"));
+    }
+    if section.is_some() && input.group != OddsGroupKind::Section {
+        return Err(stray("section"));
+    }
+    let group = match input.group {
+        OddsGroupKind::Cards => DeckOddsGroup::Cards {
+            names: names
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|name| trimmed(Some(name)))
+                .map(str::to_string)
+                .collect(),
+        },
+        OddsGroupKind::Lands => DeckOddsGroup::Lands,
+        OddsGroupKind::Role => {
+            let role = role.ok_or_else(|| {
+                ToolFailure::new(format!("conditions[{at}]: group \"role\" needs `role`"))
+            })?;
+            DeckOddsGroup::Role {
+                role: DeckRole::from_slug(role).ok_or_else(|| {
+                    ToolFailure::new(format!(
+                        "conditions[{at}]: unknown role \"{role}\" — one of: {}",
+                        DeckRole::slugs().join(", ")
+                    ))
+                })?,
+            }
+        }
+        OddsGroupKind::Section => DeckOddsGroup::Section {
+            name: section
+                .ok_or_else(|| {
+                    ToolFailure::new(format!(
+                        "conditions[{at}]: group \"section\" needs `section`"
+                    ))
+                })?
+                .to_string(),
+        },
+    };
+    Ok(DeckOddsCondition {
+        group,
+        min: input.min.unwrap_or(1),
+        max: input.max,
+    })
+}
+
+/// The `conditions` input as the core's conditions, every bound checked — before the rate
+/// charge, so a malformed call spends nothing.
+fn odds_conditions(list: &[OddsConditionInput]) -> Result<Vec<DeckOddsCondition>, ToolFailure> {
+    if list.len() > MAX_ODDS_CONDITIONS {
+        return Err(ToolFailure::new(format!(
+            "conditions takes at most {MAX_ODDS_CONDITIONS} entries"
+        )));
+    }
+    let conditions = list
+        .iter()
+        .enumerate()
+        .map(|(index, input)| odds_condition(index, input))
+        .collect::<Result<Vec<_>, _>>()?;
+    validate_conditions(&conditions).map_err(|error| match error {
+        AppError::Validation(message) => ToolFailure::new(format!("conditions: {message}")),
+        other => ToolFailure::from(other),
+    })?;
+    Ok(conditions)
+}
+
 fn kind_inputs(input: &GetDeckAnalysisInput) -> Result<KindInputs, ToolFailure> {
     let kind = input.kind;
     let card = trimmed(input.card.as_deref());
@@ -348,7 +510,7 @@ fn kind_inputs(input: &GetDeckAnalysisInput) -> Result<KindInputs, ToolFailure> 
         MAX_LIBRARY_SECTIONS,
         MAX_SECTION_CHARS,
     )?;
-    let stats_only = card.is_some() || input.cards_seen.is_some();
+    let stats_only = card.is_some();
     let goldfish_only = input.seed.is_some()
         || input.mulligans.is_some()
         || !bottom.is_empty()
@@ -356,10 +518,36 @@ fn kind_inputs(input: &GetDeckAnalysisInput) -> Result<KindInputs, ToolFailure> 
         || input.opening.is_some();
     if stats_only && kind != AnalysisKind::Stats {
         return Err(ToolFailure::new(format!(
-            "`card` and `cards_seen` apply only to kind \"stats\", not \"{}\"",
+            "`card` applies only to kind \"stats\", not \"{}\"",
             kind.as_str()
         )));
     }
+    if input.cards_seen.is_some() && !matches!(kind, AnalysisKind::Stats | AnalysisKind::Odds) {
+        return Err(ToolFailure::new(format!(
+            "`cards_seen` applies only to kinds \"stats\" and \"odds\", not \"{}\"",
+            kind.as_str()
+        )));
+    }
+    let has_conditions = input
+        .conditions
+        .as_ref()
+        .is_some_and(|list| !list.is_empty());
+    if has_conditions && kind != AnalysisKind::Odds {
+        return Err(ToolFailure::new(format!(
+            "`conditions` applies only to kind \"odds\", not \"{}\"",
+            kind.as_str()
+        )));
+    }
+    let conditions = if kind == AnalysisKind::Odds {
+        if !has_conditions {
+            return Err(ToolFailure::new(
+                "kind \"odds\" needs `conditions`: 1–4 groups, e.g. [{\"group\": \"lands\",                  \"min\": 2}, {\"group\": \"role\", \"role\": \"ramp\"}]",
+            ));
+        }
+        odds_conditions(input.conditions.as_deref().unwrap_or_default())?
+    } else {
+        Vec::new()
+    };
     if goldfish_only && kind != AnalysisKind::Goldfish {
         return Err(ToolFailure::new(format!(
             "`seed`, `mulligans`, `bottom`, `draws` and `opening` apply only to kind \
@@ -367,9 +555,14 @@ fn kind_inputs(input: &GetDeckAnalysisInput) -> Result<KindInputs, ToolFailure> 
             kind.as_str()
         )));
     }
-    if !sections.is_empty() && !matches!(kind, AnalysisKind::Stats | AnalysisKind::Goldfish) {
+    if !sections.is_empty()
+        && !matches!(
+            kind,
+            AnalysisKind::Stats | AnalysisKind::Odds | AnalysisKind::Goldfish
+        )
+    {
         return Err(ToolFailure::new(format!(
-            "`sections` applies only to kinds \"stats\" and \"goldfish\", not \"{}\"",
+            "`sections` applies only to kinds \"stats\", \"odds\" and \"goldfish\", not \"{}\"",
             kind.as_str()
         )));
     }
@@ -414,6 +607,7 @@ fn kind_inputs(input: &GetDeckAnalysisInput) -> Result<KindInputs, ToolFailure> 
     }
     Ok(KindInputs {
         card: card.map(str::to_string),
+        conditions,
         cards_seen: input.cards_seen,
         seed,
         mulligans,
@@ -483,6 +677,7 @@ mod tests {
             draws: None,
             opening: None,
             sections: None,
+            conditions: None,
             page: None,
             game: None,
         }
@@ -531,13 +726,157 @@ mod tests {
         let mut mana = input(AnalysisKind::Mana);
         mana.sections = strings(&["Deck"]);
         let message = kind_inputs(&mana).unwrap_err().0;
-        assert!(message.contains("\"stats\" and \"goldfish\""), "{message}");
+        assert!(
+            message.contains("\"stats\", \"odds\" and \"goldfish\""),
+            "{message}"
+        );
         let mut many = input(AnalysisKind::Stats);
         many.sections = Some(vec!["s".to_string(); MAX_LIBRARY_SECTIONS + 1]);
         assert!(kind_inputs(&many).unwrap_err().0.contains("at most"));
         let mut long = input(AnalysisKind::Stats);
         long.sections = Some(vec!["x".repeat(MAX_SECTION_CHARS + 1)]);
         assert!(kind_inputs(&long).unwrap_err().0.contains("sections"));
+    }
+
+    fn condition(group: OddsGroupKind) -> OddsConditionInput {
+        OddsConditionInput {
+            group,
+            names: None,
+            role: None,
+            section: None,
+            min: None,
+            max: None,
+        }
+    }
+
+    #[test]
+    fn conditions_belong_to_odds_and_are_required_there() {
+        let mut odds = input(AnalysisKind::Odds);
+        let message = kind_inputs(&odds).unwrap_err().0;
+        assert!(message.contains("needs `conditions`"), "{message}");
+        odds.conditions = Some(Vec::new());
+        assert!(
+            kind_inputs(&odds).is_err(),
+            "an empty list is no conditions"
+        );
+
+        let lands = OddsConditionInput {
+            min: Some(2),
+            ..condition(OddsGroupKind::Lands)
+        };
+        let ramp = OddsConditionInput {
+            role: Some(" ramp ".into()),
+            ..condition(OddsGroupKind::Role)
+        };
+        odds.conditions = Some(vec![lands, ramp]);
+        odds.cards_seen = Some(9);
+        odds.sections = strings(&["Main"]);
+        let inputs = kind_inputs(&odds).expect("valid");
+        assert_eq!(inputs.conditions.len(), 2);
+        assert_eq!(inputs.conditions[0].min, 2);
+        assert_eq!(inputs.conditions[1].min, 1, "min defaults to 1");
+        assert_eq!(
+            inputs.conditions[1].group,
+            DeckOddsGroup::Role {
+                role: DeckRole::Ramp
+            }
+        );
+        assert_eq!(inputs.cards_seen, Some(9));
+
+        // Under every other kind, `conditions` is refused rather than ignored.
+        for kind in [
+            AnalysisKind::Stats,
+            AnalysisKind::Legality,
+            AnalysisKind::Mana,
+            AnalysisKind::Roles,
+            AnalysisKind::Bracket,
+            AnalysisKind::Tokens,
+            AnalysisKind::Combos,
+            AnalysisKind::Pricing,
+            AnalysisKind::Suggestions,
+            AnalysisKind::Goldfish,
+        ] {
+            let mut other = input(kind);
+            other.conditions = Some(vec![condition(OddsGroupKind::Lands)]);
+            let message = kind_inputs(&other).unwrap_err().0;
+            assert!(
+                message.contains("only to kind \"odds\""),
+                "{kind:?}: {message}"
+            );
+        }
+        // …and `card` stays stats-only.
+        let mut odds_card = input(AnalysisKind::Odds);
+        odds_card.conditions = Some(vec![condition(OddsGroupKind::Lands)]);
+        odds_card.card = Some("Bolt".into());
+        assert!(kind_inputs(&odds_card).unwrap_err().0.contains("`card`"));
+    }
+
+    #[test]
+    fn odds_conditions_are_checked_before_the_charge() {
+        let check = |conditions: Vec<OddsConditionInput>| {
+            let mut odds = input(AnalysisKind::Odds);
+            odds.conditions = Some(conditions);
+            kind_inputs(&odds).map(|_| ()).map_err(|e| e.0)
+        };
+        let too_many = (0..=MAX_ODDS_CONDITIONS)
+            .map(|_| condition(OddsGroupKind::Lands))
+            .collect();
+        assert!(check(too_many).unwrap_err().contains("at most 4"));
+        let stray = OddsConditionInput {
+            names: Some(vec!["Sol Ring".into()]),
+            ..condition(OddsGroupKind::Lands)
+        };
+        assert!(
+            check(vec![stray])
+                .unwrap_err()
+                .contains("`names` does not apply")
+        );
+        assert!(
+            check(vec![condition(OddsGroupKind::Role)])
+                .unwrap_err()
+                .contains("needs `role`")
+        );
+        let unknown = OddsConditionInput {
+            role: Some("mana".into()),
+            ..condition(OddsGroupKind::Role)
+        };
+        assert!(
+            check(vec![unknown])
+                .unwrap_err()
+                .contains("ramp, card_draw")
+        );
+        assert!(
+            check(vec![condition(OddsGroupKind::Section)])
+                .unwrap_err()
+                .contains("needs `section`")
+        );
+        assert!(
+            check(vec![condition(OddsGroupKind::Cards)])
+                .unwrap_err()
+                .contains("name at least one card")
+        );
+        let capped_role = OddsConditionInput {
+            role: Some("ramp".into()),
+            max: Some(2),
+            ..condition(OddsGroupKind::Role)
+        };
+        assert!(check(vec![capped_role]).unwrap_err().contains("no max"));
+        let too_high = OddsConditionInput {
+            min: Some(MAX_CONDITION_COUNT + 1),
+            ..condition(OddsGroupKind::Lands)
+        };
+        assert!(check(vec![too_high]).unwrap_err().contains("min"));
+        let inverted = OddsConditionInput {
+            min: Some(3),
+            max: Some(2),
+            ..condition(OddsGroupKind::Lands)
+        };
+        assert!(check(vec![inverted]).unwrap_err().contains("max"));
+        let names = OddsConditionInput {
+            names: Some(vec!["Card".to_string(); MAX_GROUP_NAMES + 1]),
+            ..condition(OddsGroupKind::Cards)
+        };
+        assert!(check(vec![names]).unwrap_err().contains("at most 20"));
     }
 
     #[test]
@@ -654,6 +993,10 @@ mod tests {
         let description = tool.description.as_deref().unwrap_or_default();
         for phrase in [
             "a floor",
+            "a role group is a floor",
+            "the true odds can only be higher",
+            "the command zone is never in the library",
+            "`conditions`",
             "not \"no combos\"",
             "user's collection",
             "random unless `seed`",

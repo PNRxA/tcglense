@@ -6,6 +6,7 @@ import {
   getPreconGoldfish,
   getPreconLegality,
   getPreconMana,
+  getPreconOdds,
   getPreconCombos,
   getPreconRoles,
   getPreconStats,
@@ -15,6 +16,7 @@ import {
   getDeckGoldfish,
   getDeckLegality,
   getDeckMana,
+  getDeckOdds,
   getDeckPricing,
   getDeckRoles,
   getDeckStats,
@@ -25,10 +27,12 @@ import {
   getPublicDeckGoldfish,
   getPublicDeckLegality,
   getPublicDeckMana,
+  getPublicDeckOdds,
   getPublicDeckPricing,
   getPublicDeckRoles,
   getPublicDeckStats,
   getPublicDeckTokens,
+  type DeckOddsParams,
   type DeckStatsParams,
   type GoldfishParams,
 } from '@/lib/api/deckAnalysis'
@@ -37,6 +41,7 @@ import type {
   DeckAnalytics,
   DeckBracketEstimate,
   DeckCombos,
+  DeckGroupOdds,
   DeckLegality,
   DeckManaBase,
   DeckPricing,
@@ -79,6 +84,23 @@ export function useDeckStatsQuery(
     placeholderData: keepPreviousData,
   }
   return useAuthedQuery<DeckAnalytics>(options)
+}
+
+/** A deck's group draw odds (issue #763) — the conditions ride the key, so editing one
+ * refetches; the curve answers every depth, so the slider never does. */
+export function useDeckOddsQuery(
+  game: Ref<string>,
+  deckId: Ref<number>,
+  params: Ref<DeckOddsParams>,
+  enabled?: Ref<boolean>,
+) {
+  const options = {
+    queryKey: ['deck-odds', game, deckId, params],
+    queryFn: (token: string) => getDeckOdds(token, game.value, deckId.value, params.value),
+    enabled,
+    placeholderData: keepPreviousData,
+  }
+  return useAuthedQuery<DeckGroupOdds>(options)
 }
 
 /** A deck's legality verdict (`data` is null for an untracked format). */
@@ -218,6 +240,22 @@ export function usePublicDeckStatsQuery(
   return useQuery<DeckAnalytics, ApiError>({
     queryKey: ['public-deck-stats', handle, deckId, params],
     queryFn: () => getPublicDeckStats(handle.value, deckId.value, params.value),
+    enabled,
+    retry: false,
+    placeholderData: keepPreviousData,
+  })
+}
+
+/** A public deck's group draw odds — the same answer its owner gets. */
+export function usePublicDeckOddsQuery(
+  handle: Ref<string>,
+  deckId: Ref<number>,
+  params: Ref<DeckOddsParams>,
+  enabled?: Ref<boolean>,
+) {
+  return useQuery<DeckGroupOdds, ApiError>({
+    queryKey: ['public-deck-odds', handle, deckId, params],
+    queryFn: () => getPublicDeckOdds(handle.value, deckId.value, params.value),
     enabled,
     retry: false,
     placeholderData: keepPreviousData,
@@ -367,6 +405,7 @@ export function invalidateDeckAnalysis(qc: QueryClient, game: string, deckId?: n
     deckId === undefined
       ? [
           ['deck-stats', game],
+          ['deck-odds', game],
           ['deck-legality', game],
           ['deck-bracket', game],
           ['deck-tokens', game],
@@ -379,6 +418,7 @@ export function invalidateDeckAnalysis(qc: QueryClient, game: string, deckId?: n
         ]
       : [
           ['deck-stats', game, deckId],
+          ['deck-odds', game, deckId],
           ['deck-legality', game, deckId],
           ['deck-bracket', game, deckId],
           ['deck-tokens', game, deckId],
@@ -410,6 +450,23 @@ export function usePreconStatsQuery(
   return useQuery<DeckAnalytics, ApiError>({
     queryKey: ['precon-stats', game, slug, params],
     queryFn: () => getPreconStats(game.value, slug.value, params.value),
+    enabled,
+    retry: false,
+    staleTime: PRICED_CATALOG_STALE_MS,
+    placeholderData: keepPreviousData,
+  })
+}
+
+/** A precon's group draw odds. */
+export function usePreconOddsQuery(
+  game: Ref<string>,
+  slug: Ref<string>,
+  params: Ref<DeckOddsParams>,
+  enabled?: Ref<boolean>,
+) {
+  return useQuery<DeckGroupOdds, ApiError>({
+    queryKey: ['precon-odds', game, slug, params],
+    queryFn: () => getPreconOdds(game.value, slug.value, params.value),
     enabled,
     retry: false,
     staleTime: PRICED_CATALOG_STALE_MS,
