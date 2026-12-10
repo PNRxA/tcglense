@@ -34,7 +34,7 @@ async fn sample_card_ids(app: &Router, n: usize) -> Vec<String> {
 }
 
 /// Create a deck for the token's user and return its full detail body.
-async fn create_deck(app: &TestApp, token: &str, name: &str) -> Value {
+pub(super) async fn create_deck(app: &TestApp, token: &str, name: &str) -> Value {
     let (status, _, body) = send(
         app,
         json_with_bearer("POST", "/api/decks/mtg", token, json!({ "name": name })),
@@ -809,7 +809,7 @@ async fn create_deck_with_format(
 }
 
 /// Add a named section to a deck and return its id.
-async fn add_section(app: &TestApp, token: &str, deck_id: i64, name: &str) -> i64 {
+pub(super) async fn add_section(app: &TestApp, token: &str, deck_id: i64, name: &str) -> i64 {
     let (status, _, body) = send(
         app,
         json_with_bearer(
@@ -1540,7 +1540,7 @@ async fn a_public_deck_is_not_readable_under_another_users_handle() {
 }
 
 /// Set the caller's absolute owned count for a card in the collection (issue #499 setup).
-async fn own_card(app: &TestApp, token: &str, card: &str, quantity: i64) {
+pub(super) async fn own_card(app: &TestApp, token: &str, card: &str, quantity: i64) {
     let (status, _, body) = send(
         app,
         json_with_bearer(
@@ -1555,7 +1555,7 @@ async fn own_card(app: &TestApp, token: &str, card: &str, quantity: i64) {
 }
 
 /// Put `quantity` copies of a card into a deck section.
-async fn add_deck_card(
+pub(super) async fn add_deck_card(
     app: &TestApp,
     token: &str,
     deck_id: i64,

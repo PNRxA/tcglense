@@ -119,6 +119,12 @@ impl UserRoute {
             if tail == "needed/buy-list" {
                 return Self::Analytics;
             }
+            // Held cards shared across decks (issue #762): the same whole-account demand scan
+            // against the whole collection, so the same tighter bucket. The plain `needed`
+            // list it sits beside stays General (it predates the class and keeps its budget).
+            if tail == "shared-cards" {
+                return Self::Analytics;
+            }
             // "Add to collection" (`{deck_id}/collection` and `precons/{slug}/collection`):
             // the deck's or precon's rows through the collection importer's own `merge` —
             // the foil-★ pair scan, a full read of the caller's holdings and one upsert per
@@ -593,6 +599,7 @@ mod tests {
             "/api/wishlist/mtg/cards/export",
             "/api/wishlist/mtg/buy-list",
             "/api/decks/mtg/needed/buy-list",
+            "/api/decks/mtg/shared-cards",
             // Deck analysis: each folds every card in the deck (issue #596).
             "/api/decks/mtg/7/stats",
             "/api/decks/mtg/7/legality",
@@ -622,6 +629,7 @@ mod tests {
             "/api/collection/mtg/import/jobs/1",
             "/api/decks/mtg",
             "/api/decks/mtg/1/export",
+            "/api/decks/mtg/needed",
             "/api/u/alice-0001/decks/7/copy",
             "/api/wishlist/mtg",
             "/api/wishlist/mtg/counts",

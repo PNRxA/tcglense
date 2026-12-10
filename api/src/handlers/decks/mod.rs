@@ -51,6 +51,7 @@ mod import;
 mod needed;
 mod read;
 mod sections;
+mod shared_cards;
 mod to_collection;
 mod write;
 
@@ -90,6 +91,9 @@ pub use needed::{needed_buy_list, needed_cards};
 pub(crate) use needed::{needed_buy_list_for, needed_cards_for};
 pub use read::{get_deck, list_decks};
 pub use sections::{create_section, delete_section, reorder_sections, update_section};
+pub use shared_cards::shared_cards;
+// The contention read's core + scope, shared with the MCP `get_shared_cards` tool.
+pub(crate) use shared_cards::{MAX_SHARED_DECK_IDS, SharedCard, SharedScope, shared_cards_for};
 // The add-to-collection write + the seam the precon entry point (`handlers::precons::to_collection`)
 // shares: both hand catalog-joined rows to the import engine's `merge`, stated once there.
 pub use to_collection::{
@@ -119,6 +123,7 @@ pub use read::{__path_get_deck, __path_list_decks};
 pub use sections::{
     __path_create_section, __path_delete_section, __path_reorder_sections, __path_update_section,
 };
+pub use shared_cards::__path_shared_cards;
 pub use to_collection::{__path_add_deck_to_collection, __path_add_public_deck_to_collection};
 pub use write::{
     __path_create_deck, __path_delete_deck, __path_move_deck_to_folder, __path_set_deck_visibility,
@@ -617,13 +622,31 @@ pub(crate) enum NeedMode {
     Printing,
 }
 
+/// How [`needed_cards`] folds several decks' demand for one card (issue #762) — a parameter
+/// on the one shopping-list fold beside [`NeedMode`], never a second fold. A deck's own
+/// demand is always the sum of its rows (several sections or printings in one deck add up).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum NeedDemand {
+    /// Add every deck's demand together: four decks wanting one Sol Ring want four (the
+    /// default — "build every deck at once").
+    #[default]
+    Sum,
+    /// Take the hungriest deck's demand: copies move between decks, so four decks wanting
+    /// one Sol Ring want one. Scoped to a deck, that deck is judged on its own.
+    Max,
+}
+
 /// Query for `GET /api/decks/{game}/needed`: the matching mode (defaults to
-/// [`NeedMode::Card`]) and, optionally, **one deck to scope the list to** (issue #675) —
-/// the shopping list for *this* deck rather than for every deck at once.
+/// [`NeedMode::Card`]), the demand mode (defaults to [`NeedDemand::Sum`]) and, optionally,
+/// **one deck to scope the list to** (issue #675) — the shopping list for *this* deck rather
+/// than for every deck at once.
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct NeededParams {
     #[serde(default)]
     pub mode: NeedMode,
+    #[serde(default)]
+    pub demand: NeedDemand,
     /// Scope the list to one of the caller's decks. Must be the caller's, for this game —
     /// anything else is a `404`, exactly as the deck-scoped routes answer.
     #[serde(default)]
@@ -665,16 +688,22 @@ pub struct NeededCardDeck {
 /// Ring are both told they still need one, rather than both claiming it. `owned` and
 /// `decks` keep their game-wide meaning: the collection's count, and every deck wanting
 /// the card (the scoped deck among them).
+///
+/// Under `demand=max` (issue #762, [`NeedDemand::Max`]) the decks are folded by the
+/// hungriest instead: unscoped, `required` is the largest one deck's demand and `needed` is
+/// `required − owned`; scoped, `required` is the deck's own demand and `needed` is
+/// `required − owned` — each deck judged on its own, since the copies move between decks.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct NeededCard {
     pub card: CardResponse,
     /// Copies still to acquire, always &gt; 0: `required - owned` game-wide, and scoped to a
     /// deck `min(required, every deck's demand - owned)` — that deck's share of the
-    /// cross-deck shortfall.
+    /// cross-deck shortfall. Under `demand=max`, `required - owned` both ways.
     pub needed: i64,
     /// Total copies (regular + foil) wanted, summed across sections — by every deck of the
-    /// caller's game-wide, by the scoped deck alone under `deck_id`.
+    /// caller's game-wide, by the scoped deck alone under `deck_id`. Under `demand=max`
+    /// unscoped, the hungriest single deck's demand.
     pub required: i64,
     /// Copies owned in the caller's collection — any printing of the card in `card` mode,
     /// this exact printing in `printing` mode.
@@ -684,8 +713,8 @@ pub struct NeededCard {
     /// What the `needed` copies cost **at the printings and finishes the decks hold**, 2-dp
     /// USD: the decks' own demand for this card is priced as they hold it (regular copies at
     /// `usd`, foil at `usd_foil`, over every contributing printing), and the shortfall is
-    /// charged at that per-copy price. `null` when no held finish of it is priced — never
-    /// `"0.00"`.
+    /// charged at that per-copy price — the same per-copy price under either `demand` mode.
+    /// `null` when no held finish of it is priced — never `"0.00"`.
     pub held_usd: Option<String>,
     /// What the `needed` copies cost at the card's **cheapest printing** anywhere in the
     /// catalog — the lower of that printing's regular and foil price (folded foil-★ variants

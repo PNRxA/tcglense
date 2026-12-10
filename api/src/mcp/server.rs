@@ -25,8 +25,8 @@ use super::tools::{
     adjust::{self, Direction},
     alerts, art_tags, buy_list, card_detail, card_printings, catalog_info, deck_analysis,
     deck_cards, deck_compare, deck_containing, deck_copy, deck_folders, deck_move, deck_needed,
-    deck_printings, deck_section_write, deck_to_collection, deck_write, decks, holdings,
-    holdings_analysis, holdings_list, keywords, life, oracle_tags, precons, printings,
+    deck_printings, deck_section_write, deck_shared, deck_to_collection, deck_write, decks,
+    holdings, holdings_analysis, holdings_list, keywords, life, oracle_tags, precons, printings,
     product_adjust, product_analysis, product_holdings, products, public_profile, releases, search,
     sets, sharing,
     transfer::{collection_import, deck_export, deck_import, holdings_export},
@@ -108,9 +108,13 @@ theirs; add_deck_to_collection takes a handle the same way. compare_decks says w
 between two of the user's decks (folded by card name: a printing swap is no difference). \
 get_needed_cards lists the cards the user's decks need beyond their collection, and get_buy_list \
 turns that or the wish list into a buy list with a TCGplayer Mass Entry link to give the user \
-(it shares the app's analytics rate limit). find_decks_with_card says which of the user's decks \
-hold a card (any printing). get_sharing reads what the user shares publicly (their collection, \
-wish list and decks; sharing needs a username) and set_sharing makes one of them public or \
+(it shares the app's analytics rate limit); both take demand \"max\" when the user moves cards \
+between decks rather than buying a copy for each. find_decks_with_card says which of the \
+user's decks hold a card (any printing), and get_shared_cards lists the cards the user owns \
+that several of their decks (all, chosen deck_ids or a folder) run in more copies than they \
+hold — what must move between decks (rate limited like get_buy_list). get_sharing reads what \
+the user shares publicly (their collection, wish list and decks; sharing needs a username) and \
+set_sharing makes one of them public or \
 private. get_public_profile reads another player's public profile by their handle (e.g. \
 alice-0001), and list_decks, get_deck and list_product_holdings take that `handle` to read their \
 public decks and sealed products — only what they made public. update_life_game edits a game's \
@@ -236,6 +240,7 @@ pub fn tool_list() -> Vec<Tool> {
         deck_needed::tool(),
         buy_list::tool(),
         deck_containing::tool(),
+        deck_shared::tool(),
         // A deck itself.
         deck_write::create_tool(),
         deck_write::update_tool(),
@@ -442,6 +447,7 @@ impl TcgLenseMcp {
             deck_needed::NAME => finish(deck_needed::run(&ctx, parse(arguments)?).await),
             buy_list::NAME => finish(buy_list::run(&ctx, parse(arguments)?).await),
             deck_containing::NAME => finish(deck_containing::run(&ctx, parse(arguments)?).await),
+            deck_shared::NAME => finish(deck_shared::run(&ctx, parse(arguments)?).await),
             // A deck itself.
             deck_write::CREATE_NAME => finish(deck_write::create(&ctx, parse(arguments)?).await),
             deck_write::UPDATE_NAME => finish(deck_write::update(&ctx, parse(arguments)?).await),
@@ -649,6 +655,7 @@ mod tests {
                 "get_needed_cards",
                 "get_buy_list",
                 "find_decks_with_card",
+                "get_shared_cards",
                 "create_deck",
                 "update_deck",
                 "delete_deck",

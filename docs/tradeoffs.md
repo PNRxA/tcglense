@@ -206,7 +206,7 @@ tell an assistant "add these cards to my collection" — or "start a deck from t
 swap in these cards", "import my Archidekt collection", "what does my deck still need, and
 give me a TCGplayer link", "tell me when this drops under $5" — and have it search, confirm
 with them, and write, or keep a game's life totals by voice through the life counter. Its
-seventy-six tools cover nearly everything the REST API does for the user's own library; what
+seventy-seven tools cover nearly everything the REST API does for the user's own library; what
 it deliberately leaves out is listed at the end of this section.
 
 - **In-process in the API binary, not a separate service.** Every tool is a thin wrapper
@@ -522,7 +522,7 @@ it deliberately leaves out is listed at the end of this section.
 - **The stricter classes are charged in the tool, not by classifying `/api/mcp`.** On REST
   the per-user class is picked from the path (`UserRoute::from_path`): the analysis reads
   are Analytics (30/min) and an add-to-collection is Import (10/min), because each does far
-  more work than a page read. `/api/mcp` is one path for seventy-six tools, so classifying it
+  more work than a page read. `/api/mcp` is one path for seventy-seven tools, so classifying it
   would put every search under the analysis or import quota, and peeking into the JSON-RPC
   body from the limiter would couple the middleware to the protocol. Instead the seven tools
   that do that work (`get_deck_analysis`, `get_holdings_analysis`' analytics kinds,
@@ -1660,6 +1660,33 @@ it deliberately leaves out is listed at the end of this section.
   handful of swappable rows is a handful of small writes, each independently correct, and the
   read-only-key rule needs stating exactly once (the pricing read takes `AuthUser`; the write it
   suggests takes `WritableUser`, so a read-only key can see the savings and not take them).
+- **`demand=max` is a mode on the shopping list, not a second list** (issue #762). "Four decks
+  want a Sol Ring, I own one" is two questions — "what must I buy to build every deck at once"
+  (`sum`, `needed 3`) and "what must I buy if I move cards between decks" (`max`, `needed 0`) —
+  and both are folds over the same demand, supply and matching mode, so the second is
+  `fold::shortfall`'s other arm rather than a fold that could drift from the first. Scoped to a
+  deck, `max` judges the deck **alone** (`its demand − owned`), not as its share of the
+  cross-deck shortfall the way `sum` does: under `max` the copies move to whichever deck is
+  being built, so another deck's claim on them is exactly what the mode says to ignore. The
+  **per-copy prices don't change with the mode** — `held_usd` is still the decks' own demand
+  valued as held (every deck's unscoped, the scoped deck's scoped), only the `needed` it
+  multiplies shrinks. Pricing the hungriest deck's own finish split instead was rejected: which
+  copies are the missing ones is no more knowable when they move, a tie between two hungriest
+  decks would need an arbitrary winner, and the same card's per-copy price would jump between
+  modes for no reason a reader could see.
+- **Shared cards are held cards two or more decks compete for — nothing else.** The contention
+  read (`…/shared-cards`) deliberately leaves out a card held zero times (a purchase — the needed
+  list's answer) and a card only one chosen deck runs in more copies than are held (a shortfall —
+  `demand=max`'s answer), so the three reads partition the question instead of overlapping, and
+  a deck row's "contended" marker always means another deck wants the same copies. It reuses the
+  needed fold's reads (`needed/scan.rs`) but not its supply rule: the scope **is** the demand
+  here (the decks going to game night), where the needed list's `deck_id` only filters what is
+  reported against every deck's demand. It is **Analytics**, while the plain `…/needed` list it
+  sits beside stays General: `needed` predates the class and keeps its budget (re-classing it
+  would start refusing an existing page's reads); the new route has no such history and does
+  the needed buy list's work, so it starts where that route already is. Each contending deck
+  carries its external `card_ids` because the wire has no oracle id to match on — a deck page
+  matches `(deck id, card id)` rather than re-deriving an identity client-side.
 
 ## Preconstructed decks (issue #363's catalog sibling)
 

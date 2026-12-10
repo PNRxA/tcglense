@@ -134,9 +134,9 @@ describe('resource-kind wording', () => {
       expect(read).toContain(covered)
     }
     // list_decks / get_deck / list_deck_folders / get_deck_analysis, compare_decks,
-    // get_needed_cards, get_buy_list, find_decks_with_card.
+    // get_needed_cards, get_buy_list, find_decks_with_card, get_shared_cards.
     expect(read).toContain('Your decks and deck folders, with their analysis, comparisons')
-    expect(read).toContain('the cards they still need and buy lists')
+    expect(read).toContain('the cards they still need or share between them, and buy lists')
     // export_holdings / export_deck and get_import_job.
     expect(read).toContain('Exports of your collection, wish list and decks')
     expect(read).toContain('the progress of your imports')

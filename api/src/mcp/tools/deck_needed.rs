@@ -3,8 +3,9 @@
 //! the one `needed_rows` fold the buy list shares), paged.
 //!
 //! The REST stances ride along unchanged: the demand is always every deck's, so a `deck_id`
-//! scope only decides which shortfalls are reported (that deck's share of the cross-deck
-//! shortfall — two decks sharing one owned card both still need one); maybeboards never
+//! scope only decides which shortfalls are reported (under `demand` "sum", that deck's share
+//! of the cross-deck shortfall — two decks sharing one owned card both still need one; under
+//! "max", the hungriest deck's lack unscoped and the deck on its own scoped); maybeboards never
 //! count; `held_usd` / `cheapest_usd` are `null` (never `"0.00"`) when unpriced, and a total
 //! is a floor while its unpriced count is non-zero. A `deck_id` that is not the user's is
 //! `"deck not found"` (the core's [`load_deck`] gate).
@@ -19,7 +20,9 @@ use rmcp::model::Tool;
 use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::handlers::decks::{NeedMode, NeededCard, NeededParams, NeededTotals, needed_cards_for};
+use crate::handlers::decks::{
+    NeedDemand, NeedMode, NeededCard, NeededParams, NeededTotals, needed_cards_for,
+};
 
 use super::super::dto::CardLine;
 use super::{
@@ -57,6 +60,27 @@ impl From<Matching> for NeedMode {
     }
 }
 
+/// How several decks' demand for one card is combined.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(rename_all = "lowercase")]
+pub enum DemandMode {
+    /// Every deck's copies added together (build every deck at once).
+    #[default]
+    Sum,
+    /// The hungriest deck's copies (cards move between decks).
+    Max,
+}
+
+impl From<DemandMode> for NeedDemand {
+    fn from(demand: DemandMode) -> Self {
+        match demand {
+            DemandMode::Sum => NeedDemand::Sum,
+            DemandMode::Max => NeedDemand::Max,
+        }
+    }
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct GetNeededCardsInput {
@@ -65,8 +89,14 @@ pub struct GetNeededCardsInput {
     #[serde(default)]
     #[schemars(with = "Matching")]
     pub mode: Option<Matching>,
-    /// Only what this one deck (a `deck_id` from list_decks) still needs — its share of the
-    /// shortfall across every deck. Omit for every deck.
+    /// "sum" (default): every deck's copies add up — build every deck at once. "max": the
+    /// user moves cards between decks, so only the hungriest deck's copies count (with
+    /// `deck_id`, that deck on its own: what it wants minus what is owned).
+    #[serde(default)]
+    #[schemars(with = "DemandMode")]
+    pub demand: Option<DemandMode>,
+    /// Only what this one deck (a `deck_id` from list_decks) still needs — with demand
+    /// "sum", its share of the shortfall across every deck. Omit for every deck.
     #[schemars(range(min = 1))]
     #[serde(default)]
     #[schemars(with = "i64")]
@@ -90,6 +120,7 @@ pub struct GetNeededCardsInput {
 #[derive(Debug, Serialize)]
 pub struct GetNeededCardsOutput {
     pub mode: Matching,
+    pub demand: DemandMode,
     /// The deck the list is scoped to, or `null` for every deck.
     pub deck: Option<ScopedDeck>,
     /// The whole list's size and cost, whatever page this is.
@@ -117,7 +148,8 @@ pub struct Needed {
     pub card: CardLine,
     /// Copies still to get (always > 0).
     pub needed: i64,
-    /// Copies the decks want (the scoped deck's alone with `deck_id`).
+    /// Copies the decks want (the scoped deck's alone with `deck_id`; with demand "max"
+    /// and no `deck_id`, the hungriest deck's).
     pub required: i64,
     /// Copies the collection holds (any printing in "card" mode).
     pub owned: i64,
@@ -146,7 +178,11 @@ pub fn tool() -> Tool {
          for one deck: that deck's share of the shortfall across every deck, so a copy two \
          decks share is never counted as owned by both. Maybeboards don't count. `mode` \
          \"card\" (default) lets any owned printing cover any printing a deck wants; \
-         \"printing\" counts only the exact printing. Each card gives `needed`, `required`, \
+         \"printing\" counts only the exact printing. `demand` \"sum\" (default) adds every \
+         deck's copies together; \"max\" is for a user who moves cards between decks: only \
+         the hungriest deck's copies count (`required` is that deck's), and with `deck_id` \
+         the deck is judged on its own (its copies minus those owned). Each card gives \
+         `needed`, `required`, \
          `owned`, the decks that want it, `held_usd` (the shortfall at the printings and \
          finishes the decks hold) and `cheapest_usd` (at the card's cheapest printing) — \
          `null` means unpriced, never free — and `totals` sums the whole list (a total is a \
@@ -174,8 +210,10 @@ pub async fn run(
     let (page, limit) = window(&input)?;
     let deck_id = input.deck_id.map(resolve_deck_id).transpose()?;
     let mode = input.mode.unwrap_or_default();
+    let demand = input.demand.unwrap_or_default();
     let params = NeededParams {
         mode: mode.into(),
+        demand: demand.into(),
         deck_id,
     };
     let list = needed_cards_for(ctx.state, ctx.principal.user.id, &game, &params).await?;
@@ -192,6 +230,7 @@ pub async fn run(
     let has_more = skip.saturating_add(cards.len()) < total;
     Ok(GetNeededCardsOutput {
         mode,
+        demand,
         deck: list.deck.map(|deck| ScopedDeck {
             url: ctx.links.deck_page(&game, deck.id),
             deck_id: deck.id,
@@ -234,6 +273,7 @@ mod tests {
     fn input(limit: Option<u8>, page: Option<u32>) -> GetNeededCardsInput {
         GetNeededCardsInput {
             mode: None,
+            demand: None,
             deck_id: None,
             limit,
             page,
@@ -259,5 +299,7 @@ mod tests {
     fn the_mode_maps_onto_the_rest_mode() {
         assert_eq!(NeedMode::from(Matching::default()), NeedMode::Card);
         assert_eq!(NeedMode::from(Matching::Printing), NeedMode::Printing);
+        assert_eq!(NeedDemand::from(DemandMode::default()), NeedDemand::Sum);
+        assert_eq!(NeedDemand::from(DemandMode::Max), NeedDemand::Max);
     }
 }

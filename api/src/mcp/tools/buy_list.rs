@@ -21,7 +21,7 @@ use crate::handlers::decks::{NeededParams, needed_buy_list_for};
 use crate::handlers::shared::{BuyList, ListParams};
 use crate::handlers::wishlist::wishlist_buy_list_for;
 
-use super::deck_needed::Matching;
+use super::deck_needed::{DemandMode, Matching};
 use super::holdings_list::{
     HeldFinish, HeldListOptions, HoldingSort, SortDirection, check_held_params,
 };
@@ -68,6 +68,11 @@ pub struct GetBuyListInput {
     #[serde(default)]
     #[schemars(with = "Matching")]
     pub mode: Option<Matching>,
+    /// Decks only: "sum" (default; every deck's copies add up) or "max" (cards move between
+    /// decks: only the hungriest deck's copies count — with `deck_id`, that deck on its own).
+    #[serde(default)]
+    #[schemars(with = "DemandMode")]
+    pub demand: Option<DemandMode>,
     /// Decks only: just this deck's share of the shortfall (a `deck_id` from list_decks).
     #[schemars(range(min = 1))]
     #[serde(default)]
@@ -201,7 +206,8 @@ pub fn tool() -> Tool {
              syntax, `set` with `include_related`, the wanted-copy filters `finish` / \
              `min_copies` / `max_copies`, and `sort` / `dir`; a list with no filter, set or \
              copy filter also lists its wanted sealed products), \"decks\" the cards their \
-             decks need beyond their collection (`mode` and `deck_id` as get_needed_cards; \
+             decks need beyond their collection (`mode`, `demand` and `deck_id` as \
+             get_needed_cards; \
              the copies are regular — pick the finish at the store). Each row is a printing \
              with the copies to buy and its TCGplayer product id (`tcgplayer_id`, `null` \
              when TCGplayer doesn't list it). `tcgplayer_mass_entry.url` opens TCGplayer's \
@@ -240,10 +246,10 @@ fn request(input: &GetBuyListInput) -> Result<(Request, u32, u16), ToolFailure> 
     };
     let request = match input.source {
         BuyListSource::Wishlist => {
-            if input.mode.is_some() || input.deck_id.is_some() {
+            if input.mode.is_some() || input.demand.is_some() || input.deck_id.is_some() {
                 return Err(ToolFailure::new(
-                    "mode and deck_id are for source \"decks\"; a wish list takes filter, set, \
-                     include_related, sort, dir, finish, min_copies and max_copies",
+                    "mode, demand and deck_id are for source \"decks\"; a wish list takes \
+                     filter, set, include_related, sort, dir, finish, min_copies and max_copies",
                 ));
             }
             if let Some(filter) = filter {
@@ -266,12 +272,13 @@ fn request(input: &GetBuyListInput) -> Result<(Request, u32, u16), ToolFailure> 
             if filter.is_some() || set.is_some() || options.is_given() {
                 return Err(ToolFailure::new(
                     "filter, set, include_related, sort, dir, finish, min_copies and \
-                     max_copies are for source \"wishlist\"; the decks' list takes mode and \
-                     deck_id",
+                     max_copies are for source \"wishlist\"; the decks' list takes mode, \
+                     demand and deck_id",
                 ));
             }
             Request::Decks(NeededParams {
                 mode: input.mode.unwrap_or_default().into(),
+                demand: input.demand.unwrap_or_default().into(),
                 deck_id: input.deck_id.map(resolve_deck_id).transpose()?,
             })
         }
@@ -461,6 +468,7 @@ mod tests {
         GetBuyListInput {
             source,
             mode: None,
+            demand: None,
             deck_id: None,
             filter: None,
             set: None,
@@ -592,8 +600,12 @@ mod tests {
         let mut decks = input(BuyListSource::Decks);
         decks.deck_id = Some(4);
         decks.mode = Some(Matching::Printing);
+        decks.demand = Some(DemandMode::Max);
         match request(&decks) {
-            Ok((Request::Decks(params), ..)) => assert_eq!(params.deck_id, Some(4)),
+            Ok((Request::Decks(params), ..)) => {
+                assert_eq!(params.deck_id, Some(4));
+                assert_eq!(params.demand, crate::handlers::decks::NeedDemand::Max);
+            }
             other => panic!("{other:?}"),
         }
 
@@ -601,6 +613,9 @@ mod tests {
         let mut wish_deck = input(BuyListSource::Wishlist);
         wish_deck.deck_id = Some(1);
         bad.push(wish_deck);
+        let mut wish_demand = input(BuyListSource::Wishlist);
+        wish_demand.demand = Some(DemandMode::Max);
+        bad.push(wish_demand);
         let mut decks_filter = input(BuyListSource::Decks);
         decks_filter.filter = Some("t:elf".to_string());
         bad.push(decks_filter);

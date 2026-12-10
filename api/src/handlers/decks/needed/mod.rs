@@ -17,6 +17,16 @@
 //! against the collection on its own would let two decks that share one owned Sol Ring both
 //! claim it — and the point of a per-deck list is to be the one you can buy from.
 //!
+//! **Two demand modes** (see [`NeedDemand`](super::NeedDemand), issue #762), a parameter on this one fold rather
+//! than a second fold. `sum` (the default, everything above) adds every deck's demand
+//! together: one Sol Ring held and four decks wanting it reads `required 4, owned 1,
+//! needed 3`. `max` is for a player who moves cards between decks: a deck's demand for a card
+//! is still the sum of its own rows (several sections or printings in one deck add up), but
+//! the decks are folded by their **maximum** — unscoped, the shortfall is what the hungriest
+//! deck lacks (`required` is that deck's demand); scoped, each deck is judged on its own
+//! (`max(0, this deck's demand − owned)`), because the copies move to it. The supply and
+//! the matching mode are unchanged. The rule is [`fold::shortfall`], pinned by unit tests.
+//!
 //! **Money is a citation of the catalog's prices, folded two ways.** `held_usd` prices the
 //! shortfall as the decks hold the card — regular copies at `usd`, foil at `usd_foil`, over
 //! every printing they run, charged per copy; `cheapest_usd` prices it at the card's
@@ -24,7 +34,13 @@
 //! (`handlers::shared::cheapest`, which excludes folded foil-★ variants). Both go through
 //! the valuation module's cents path, and both are `null` — never `"0.00"` — when nothing
 //! relevant is priced, with the totals counting how many entries that is, so a total is
-//! always known to be a floor when it is one.
+//! always known to be a floor when it is one. **Under `max` the per-copy prices don't
+//! change** — `held_usd` is still the decks' own demand valued as held (every deck's
+//! unscoped, the scoped deck's scoped) charged per missing copy, and `cheapest_usd` the
+//! cheapest printing's price — only the `needed` count they multiply does: which copies are
+//! the missing ones is no more knowable when they move between decks, and pricing the
+//! hungriest deck's own split instead would make the same card's per-copy price jump with
+//! the mode.
 //!
 //! **Two wires, one fold** (issue #292's follow-up): `GET …/needed` answers the priced
 //! `NeededCard` list, and `GET …/needed/buy-list` the same shortfall as `BuyList` rows —
@@ -38,15 +54,22 @@
 //! [`load_deck`] gate every deck route uses; catalog rows gone after a re-import are skipped,
 //! exactly as the deck detail read does, and so are maybeboard sections (issue #570) — a
 //! card a deck is only considering is not one you need to buy.
+//!
+//! Directory module, one concern per file: this file holds the routes, their cores and the
+//! fold's orchestration; [`scan`] the reads it shares with the contention read
+//! (`super::shared_cards`: the caller's decks, their deck-proper rows, the collection's
+//! supply, the identity key); [`fold`] the pure bookkeeping, the shortfall rule, the
+//! held-price average and the totals.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+mod fold;
+mod scan;
+
+use std::collections::{HashMap, HashSet};
 
 use axum::{Json, extract::State};
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QuerySelect};
 
 use crate::auth::extractor::AuthUser;
-use crate::entities::prelude::{Card, CollectionItem, Deck, DeckCard};
-use crate::entities::{card, collection_item, deck, deck_card};
+use crate::entities::card;
 use crate::error::AppError;
 use crate::extract::{Path, Query};
 use crate::handlers::shared::valuation::{cheapest_single_cents, format_cents, price_cents};
@@ -56,8 +79,10 @@ use crate::handlers::shared::{
 };
 use crate::state::AppState;
 
-use super::{
-    NeedMode, NeededCard, NeededCardDeck, NeededCards, NeededParams, NeededTotals, load_deck,
+use super::{NeedMode, NeededCard, NeededCardDeck, NeededCards, NeededParams, load_deck};
+use fold::{Demand, Group, PrintingDemand, fold_totals, held_cost_cents, shortfall};
+pub(crate) use scan::{
+    collection_supply, deck_proper_rows, identity_key, owned_decks, representative,
 };
 
 /// List cards needed across a game's decks, or for one deck
@@ -68,8 +93,9 @@ use super::{
 /// aggregates across any printing of a gameplay card; `mode=printing` reports the exact
 /// missing printing. `deck_id=` scopes the list to one of the caller's decks — its share of
 /// the shortfall across every deck, so a copy two decks share is never counted as owned by
-/// both. Each entry lists the decks that want the card. Returns
-/// `{ data: NeededCard[], deck, totals }`.
+/// both. `demand=max` (issue #762) folds the decks by the hungriest instead of the sum —
+/// for a player who moves cards between decks. Each entry lists the decks that want the
+/// card. Returns `{ data: NeededCard[], deck, totals }`.
 #[utoipa::path(
     get,
     path = "/api/decks/{game}/needed",
@@ -78,7 +104,8 @@ use super::{
     params(
         ("game" = String, Path, description = "Game id slug, e.g. `mtg`"),
         ("mode" = Option<String>, Query, description = "`card` (default) counts any printing of a gameplay card; `printing` reports the exact missing printing."),
-        ("deck_id" = Option<i32>, Query, description = "Scope the list to one of the caller's decks: what *it* still needs, as its share of the shortfall across every deck. A deck that isn't the caller's is a 404."),
+        ("deck_id" = Option<i32>, Query, description = "Scope the list to one of the caller's decks: what *it* still needs — under `demand=sum` its share of the shortfall across every deck. A deck that isn't the caller's is a 404."),
+        ("demand" = Option<String>, Query, description = "`sum` (default) adds every deck's demand together; `max` is for moving cards between decks — a deck's demand is the sum of its own rows, folded across decks by the maximum: unscoped, `needed` is what the hungriest deck lacks and `required` is that deck's demand; scoped to a `deck_id`, `required` is the deck's own demand and `needed` is `required − owned` (the deck judged on its own, since copies move). `held_usd`/`cheapest_usd` keep their per-copy price and charge the `max` shortfall."),
     ),
     responses(
         (status = 200, description = "Cards the caller's decks need beyond their collection, by name, with priced totals.", body = NeededCards),
@@ -127,7 +154,7 @@ pub(crate) async fn needed_cards_for(
 /// Deck shopping list as bulk-buy rows
 ///
 /// `GET /api/decks/{game}/needed/buy-list` -> the same shortfall `GET /api/decks/{game}/needed`
-/// reports — the same `mode` and `deck_id`, the same fold, the same maybeboard exclusion —
+/// reports — the same `mode`, `deck_id` and `demand`, the same fold, the same maybeboard exclusion —
 /// as the rows a store's bulk-entry page takes (issue #292's `BuyList`): each card's `needed`
 /// copies as its `quantity`, with the printing's TCGplayer product id. The `card` mode folds
 /// by gameplay identity, so a row names the printing the decks want most and carries the
@@ -142,7 +169,8 @@ pub(crate) async fn needed_cards_for(
     params(
         ("game" = String, Path, description = "Game id slug, e.g. `mtg`"),
         ("mode" = Option<String>, Query, description = "`card` (default: any printing you own covers any printing a deck wants) or `printing` (exact printing)"),
-        ("deck_id" = Option<i32>, Query, description = "Scope to one of the caller's decks — its share of the shortfall across every deck. A deck that isn't the caller's is a 404."),
+        ("deck_id" = Option<i32>, Query, description = "Scope to one of the caller's decks — under `demand=sum` its share of the shortfall across every deck. A deck that isn't the caller's is a 404."),
+        ("demand" = Option<String>, Query, description = "`sum` (default) adds every deck's demand together; `max` is for moving cards between decks — a deck's demand is the sum of its own rows, folded across decks by the maximum: unscoped, `needed` is what the hungriest deck lacks and `required` is that deck's demand; scoped to a `deck_id`, `required` is the deck's own demand and `needed` is `required − owned` (the deck judged on its own, since copies move). Each row's `quantity` is that mode's `needed`."),
     ),
     responses(
         (status = 200, description = "The shortfall as bulk-buy rows (at most 500); `products` is always empty.", body = BuyList),
@@ -226,15 +254,7 @@ pub(crate) async fn needed_rows(
     // The caller's decks for this game — id + name only (id scopes the card scan below;
     // name labels each result's affected decks). A deck card has no user_id, so its
     // demand is only ever reached through these owned deck ids.
-    let decks: Vec<(i32, String)> = Deck::find()
-        .select_only()
-        .column(deck::Column::Id)
-        .column(deck::Column::Name)
-        .filter(deck::Column::UserId.eq(user_id))
-        .filter(deck::Column::Game.eq(game))
-        .into_tuple()
-        .all(&state.db)
-        .await?;
+    let decks = owned_decks(state, user_id, game).await?;
     if decks.is_empty() {
         return Ok(NeededResult {
             deck: scope_ref,
@@ -244,49 +264,19 @@ pub(crate) async fn needed_rows(
     let deck_names: HashMap<i32, String> = decks.iter().cloned().collect();
     let deck_ids: Vec<i32> = decks.iter().map(|(id, _)| *id).collect();
 
-    // Every deck card joined to its catalog row (a card gone after a re-import LEFT-joins to
-    // None and is skipped, matching the deck detail read). Maybeboard sections are excluded
-    // (issue #570) — a shopping list should name what the decks actually run, not everything
-    // their owners are still considering. Always every deck, scoped or not: the supply is
+    // Every deck-proper card row joined to its catalog row (maybeboards excluded, issue
+    // #570 — a shopping list should name what the decks actually run, not everything their
+    // owners are still considering). Always every deck, scoped or not: the supply is
     // compared against the whole demand (see the module docs).
-    let deck_rows: Vec<(deck_card::Model, Option<card::Model>)> = DeckCard::find()
-        .find_also_related(Card)
-        .filter(deck_card::Column::DeckId.is_in(deck_ids.iter().copied()))
-        .filter(
-            deck_card::Column::SectionId
-                .not_in_subquery(super::maybeboard_section_ids(deck_ids.clone())),
-        )
-        .all(&state.db)
-        .await?;
+    let deck_rows = deck_proper_rows(state, &deck_ids).await?;
 
     // The caller's collection for the game, summed two ways so either mode has its supply:
     // per printing (internal card id) and per gameplay identity (oracle id, else name).
-    let owned_rows: Vec<(i32, Option<String>, String, i32, i32)> = CollectionItem::find()
-        .select_only()
-        .column(collection_item::Column::CardId)
-        .column(card::Column::OracleId)
-        .column(card::Column::Name)
-        .column(collection_item::Column::Quantity)
-        .column(collection_item::Column::FoilQuantity)
-        .inner_join(Card)
-        .filter(collection_item::Column::UserId.eq(user_id))
-        .filter(collection_item::Column::Game.eq(game))
-        .into_tuple()
-        .all(&state.db)
-        .await?;
-
-    let mut owned_by_printing: HashMap<i32, i64> = HashMap::new();
-    let mut owned_by_identity: HashMap<String, i64> = HashMap::new();
-    for (card_id, oracle_id, name, quantity, foil_quantity) in owned_rows {
-        let copies = i64::from(quantity) + i64::from(foil_quantity);
-        *owned_by_printing.entry(card_id).or_default() += copies;
-        *owned_by_identity
-            .entry(identity_key(oracle_id.as_deref(), &name))
-            .or_default() += copies;
-    }
+    let supply = collection_supply(state, user_id, game).await?;
 
     // Fold deck demand into groups keyed by the mode's grouping, tracking the total copies
-    // wanted (by every deck, and by the scoped one), which decks want them, and each
+    // wanted (by every deck, and by the scoped one), each deck's own demand (its keys are the
+    // wanting decks; its maximum is what `demand=max` reads), and each
     // contributing printing's demand by finish — the per-finish split is what prices the
     // shortfall as the decks hold it, and the copies pick the representative card the
     // `card` mode shows.
@@ -305,7 +295,7 @@ pub(crate) async fn needed_rows(
         };
         let group = groups.entry(key).or_default();
         group.required += demand.copies();
-        group.deck_ids.insert(entry.deck_id);
+        *group.per_deck.entry(entry.deck_id).or_default() += demand.copies();
         let printing = group
             .printings
             .entry(card.id)
@@ -332,13 +322,9 @@ pub(crate) async fn needed_rows(
     // Emit the shortfalls (demand beyond supply), sorted by card name.
     let mut rows: Vec<NeededRow> = Vec::new();
     for (key, group) in groups {
-        // Scoped, the entry describes what *this* deck wants; unscoped, what every deck does.
-        let required = if scope_id.is_some() {
-            group.scoped_required
-        } else {
-            group.required
-        };
-        if required <= 0 {
+        // Scoped, the entry's demand is what *this* deck wants; unscoped, every deck's.
+        let scoped = scope_id.map(|_| group.scoped_required);
+        if scoped.is_some_and(|wanted| wanted <= 0) {
             continue; // scoped: a card only the other decks want
         }
         let demand_of = |p: &PrintingDemand| if scope_id.is_some() { p.scoped } else { p.all };
@@ -347,31 +333,33 @@ pub(crate) async fn needed_rows(
         // (ties: lowest catalog id), so `card` mode shows a printing they actually
         // reference. In `printing` mode the group is a single printing, so this just
         // returns it.
-        let Some(rep_id) = group
-            .printings
-            .iter()
-            .max_by(|(a_id, a), (b_id, b)| {
-                demand_of(a)
-                    .copies()
-                    .cmp(&demand_of(b).copies())
-                    .then_with(|| b_id.cmp(a_id))
-            })
-            .map(|(id, _)| *id)
-        else {
+        let Some(rep_id) = representative(
+            group
+                .printings
+                .iter()
+                .map(|(id, p)| (id, demand_of(p).copies())),
+        ) else {
             continue; // unreachable: a demand group always has at least one printing
         };
         let owned = match params.mode {
-            NeedMode::Card => owned_by_identity.get(&key).copied().unwrap_or(0),
-            NeedMode::Printing => owned_by_printing.get(&rep_id).copied().unwrap_or(0),
+            NeedMode::Card => supply.by_identity.get(&key).copied().unwrap_or(0),
+            NeedMode::Printing => supply.by_printing.get(&rep_id).copied().unwrap_or(0),
         };
-        // This deck's share of the shortfall across every deck — the whole shortfall when
-        // there is no scope, since then `required` is every deck's demand.
-        let needed = required.min(group.required - owned);
-        if needed <= 0 {
+        // What is wanted and what is short, by the demand mode's rule (`fold::shortfall`).
+        let (required, needed) = shortfall(
+            params.demand,
+            group.required,
+            group.hungriest(),
+            scoped,
+            owned,
+        );
+        if required <= 0 || needed <= 0 {
             continue;
         }
 
-        // Priced as held: each contributing printing's demand at its own prices, per finish.
+        // Priced as held: each contributing printing's demand at its own prices, per finish —
+        // the same per-copy price under either demand mode (the module docs say why); only
+        // `needed` differs.
         let held_lines: Vec<(Option<i128>, i64)> = group
             .printings
             .values()
@@ -408,8 +396,8 @@ pub(crate) async fn needed_rows(
         let cheapest_cents = cheapest_unit.map(|unit| unit * i128::from(needed));
 
         let mut decks: Vec<NeededCardDeck> = group
-            .deck_ids
-            .iter()
+            .per_deck
+            .keys()
             .filter_map(|id| {
                 deck_names.get(id).map(|name| NeededCardDeck {
                     id: *id,
@@ -445,163 +433,4 @@ pub(crate) async fn needed_rows(
         deck: scope_ref,
         rows,
     })
-}
-
-/// Copies wanted of one printing, by finish.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Demand {
-    regular: i64,
-    foil: i64,
-}
-
-impl Demand {
-    fn copies(self) -> i64 {
-        self.regular + self.foil
-    }
-
-    fn add(&mut self, other: Demand) {
-        self.regular += other.regular;
-        self.foil += other.foil;
-    }
-}
-
-/// One printing a demand group draws on: its catalog row, and the copies wanted of it by
-/// every deck and by the scoped deck alone.
-struct PrintingDemand {
-    card: card::Model,
-    all: Demand,
-    scoped: Demand,
-}
-
-impl PrintingDemand {
-    fn new(card: card::Model) -> Self {
-        Self {
-            card,
-            all: Demand::default(),
-            scoped: Demand::default(),
-        }
-    }
-}
-
-/// One demand group — a gameplay identity in `card` mode, a printing in `printing` mode.
-#[derive(Default)]
-struct Group {
-    /// Copies wanted by every deck.
-    required: i64,
-    /// Copies wanted by the scoped deck (zero without a scope).
-    scoped_required: i64,
-    deck_ids: BTreeSet<i32>,
-    /// `card_id` -> that printing's demand + catalog row.
-    printings: HashMap<i32, PrintingDemand>,
-}
-
-/// What `needed` copies cost at the price the decks hold the card at, in cents. `lines` is
-/// each held `(finish price, copies wanted in that finish)` pair over every contributing
-/// printing; the priced pairs give a per-copy price — the decks' own demand valued as held,
-/// divided by the copies that valuation covers — and the shortfall is charged at it,
-/// rounded to the nearest cent. `None` when no held finish with copies is priced: which of
-/// the wanted copies are the missing ones is unknowable, so the honest price of the
-/// shortfall is the average the deck pays, not a guess at a finish, and it can only be
-/// stated when there is a priced copy to average.
-fn held_cost_cents(needed: i64, lines: &[(Option<i128>, i64)]) -> Option<i128> {
-    let mut priced_cents: i128 = 0;
-    let mut priced_copies: i128 = 0;
-    for &(price, copies) in lines {
-        if copies <= 0 {
-            continue;
-        }
-        if let Some(cents) = price {
-            priced_cents += cents * i128::from(copies);
-            priced_copies += i128::from(copies);
-        }
-    }
-    if priced_copies == 0 {
-        return None;
-    }
-    // `needed × (priced_cents / priced_copies)`, rounded half-up in integer arithmetic.
-    let numerator = i128::from(needed) * priced_cents * 2 + priced_copies;
-    Some(numerator / (priced_copies * 2))
-}
-
-/// The list's totals: sizes, and each money column summed over the entries that carry it
-/// (`null` when none does), with the count of entries that don't so a client can say when
-/// a total is a floor.
-fn fold_totals(data: &[NeededCard]) -> NeededTotals {
-    fn sum(prices: impl Iterator<Item = Option<i128>>) -> (Option<i128>, i64) {
-        let mut total: Option<i128> = None;
-        let mut unpriced = 0;
-        for price in prices {
-            match price {
-                Some(cents) => total = Some(total.unwrap_or(0) + cents),
-                None => unpriced += 1,
-            }
-        }
-        (total, unpriced)
-    }
-    let (held, held_unpriced) = sum(data.iter().map(|e| price_cents(e.held_usd.as_deref())));
-    let (cheapest, cheapest_unpriced) =
-        sum(data.iter().map(|e| price_cents(e.cheapest_usd.as_deref())));
-    NeededTotals {
-        cards: data.len() as i64,
-        copies: data.iter().map(|e| e.needed).sum(),
-        held_usd: held.map(format_cents),
-        held_unpriced_cards: held_unpriced,
-        cheapest_usd: cheapest.map(format_cents),
-        cheapest_unpriced_cards: cheapest_unpriced,
-    }
-}
-
-/// The gameplay identity of a card across printings: its `oracle_id`, or its name when the
-/// catalog has none — the same rule the deck printing-swap uses to decide two rows are the
-/// same card. Namespaced (`o:` / `n:`) so an oracle id can never collide with a name, and
-/// an empty id counts as none (the cheapest lookup skips those the same way), or every
-/// such card would fold into one `o:` group.
-pub(crate) fn identity_key(oracle_id: Option<&str>, name: &str) -> String {
-    match oracle_id.filter(|id| !id.is_empty()) {
-        Some(oracle) => format!("o:{oracle}"),
-        None => format!("n:{name}"),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn held_cost_charges_the_shortfall_at_the_decks_own_per_copy_price() {
-        // One printing, regular only: 3 needed at $1.50 = $4.50.
-        assert_eq!(
-            held_cost_cents(3, &[(Some(150), 4), (Some(500), 0)]),
-            Some(450)
-        );
-        // Held two ways — 2 regular at $1.00 and 2 foil at $5.00 — is $3.00 a copy, and
-        // three missing copies are charged at that: $9.00, never "the cheap ones are the
-        // ones you own" nor the dear ones.
-        assert_eq!(
-            held_cost_cents(3, &[(Some(100), 2), (Some(500), 2)]),
-            Some(900)
-        );
-        // Rounds to the nearest cent: 1 needed at (0.01×1 + 0.02×2)/3 = 1.666… cents -> 2.
-        assert_eq!(held_cost_cents(1, &[(Some(1), 1), (Some(2), 2)]), Some(2));
-    }
-
-    #[test]
-    fn held_cost_averages_only_over_priced_copies_and_is_none_when_none_are() {
-        // The unpriced foil copies don't drag the average down to a fraction of the regular
-        // price: 2 needed at the $2.00 the priced copies cost = $4.00.
-        assert_eq!(held_cost_cents(2, &[(Some(200), 1), (None, 3)]), Some(400));
-        // A finish with a price but no wanted copies is not "held", so it prices nothing.
-        assert_eq!(held_cost_cents(2, &[(Some(200), 0), (None, 3)]), None);
-        // Nothing priced: unpriced, never $0.00.
-        assert_eq!(held_cost_cents(2, &[(None, 1), (None, 1)]), None);
-        assert_eq!(held_cost_cents(2, &[]), None);
-    }
-
-    #[test]
-    fn identity_key_namespaces_oracle_and_name() {
-        assert_eq!(identity_key(Some("abc"), "Sol Ring"), "o:abc");
-        assert_eq!(identity_key(None, "Sol Ring"), "n:Sol Ring");
-        // An empty oracle id is no identity, not a shared one.
-        assert_eq!(identity_key(Some(""), "Sol Ring"), "n:Sol Ring");
-    }
 }

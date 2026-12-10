@@ -95,7 +95,7 @@ export type OAuthAccessDescriptions = {
  * informed consent, so it must cover everything the grant can do** (docs/invariants.md §
  * OAuth authorization server):
  *
- * - `mcp`: the MCP server's seventy-six tools (`api/src/mcp/server.rs` `tool_list()`), of
+ * - `mcp`: the MCP server's seventy-seven tools (`api/src/mcp/server.rs` `tool_list()`), of
  *   which `is_write_tool` flags thirty-eight. Read, by item:
  *   1. collection and wish list — `get_holdings` / `list_holdings` (counts, and paging the
  *      cards on either list), `get_holdings_analysis` (summary, per-set completion,
@@ -107,7 +107,8 @@ export type OAuthAccessDescriptions = {
  *      `get_deck_analysis` (stats, legality, mana, roles, bracket, tokens, combos, pricing,
  *      suggestions — which read the collection — goldfish; also on a precon or another
  *      player's public deck), `compare_decks`, `get_needed_cards`, `get_buy_list` (from the
- *      needed cards or the wish list, with a TCGplayer link), `find_decks_with_card`;
+ *      needed cards or the wish list, with a TCGplayer link), `find_decks_with_card`,
+ *      `get_shared_cards` (owned cards several decks run in more copies than are held);
  *   4. life counter — `list_life_games` / `get_life_game`, `get_deck_records`;
  *   5. account, sharing and alerts — `get_account` (the username, handle and display
  *      currency — never the email), `get_sharing` (what is public, the handle and profile
@@ -162,7 +163,7 @@ export const OAUTH_ACCESS_DESCRIPTIONS = {
         'Your collection and wish list (cards and sealed products), with their value, set ' +
           'completion, value history and price movers',
         'Your decks and deck folders, with their analysis, comparisons, the cards they still ' +
-          'need and buy lists',
+          'need or share between them, and buy lists',
         'Exports of your collection, wish list and decks, and the progress of your imports',
         'Your life-counter games and your decks’ win/loss records',
         'Your username and display currency, what you share publicly, and your price alerts',

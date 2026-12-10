@@ -99,7 +99,7 @@ handlers `api/src/handlers/oauth/`, wire shapes in
 - **The consent wording covers everything the grant can do.** The consent page's text for
   each resource kind (`web/src/lib/oauthConsent.ts` `OAUTH_ACCESS_DESCRIPTIONS`) is the
   user's informed consent, so it must describe every power the token gets: for `mcp`, what
-  the seventy-six MCP tools can read and write (read — the collection and wish list, cards and
+  the seventy-seven MCP tools can read and write (read — the collection and wish list, cards and
   sealed products both, with their analytics and value history, exports of them and of any
   deck, the status of an import, the user's decks, deck folders, deck analysis, comparisons,
   needed cards and buy lists, the user's username, handle and display currency (never the
@@ -273,7 +273,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   the extractor. `mcp/server.rs`'s dispatch refuses every write tool (`is_write_tool`) for a
   read-only credential (a `read` key or `read` grant) **before** its arguments are read,
   answering `isError: true` with a message that names the fix — nothing is written. Of the
-  seventy-six tools, thirty-eight read and thirty-eight write: `add_cards`, `remove_cards`,
+  seventy-seven tools, thirty-nine read and thirty-eight write: `add_cards`, `remove_cards`,
   `change_card_printings`, `add_products`, `remove_products`, `import_collection`, `import_deck`, `create_deck`,
   `update_deck`, `delete_deck`, `copy_deck`, `add_deck_cards`, `remove_deck_cards`,
   `move_deck_cards`, `change_deck_card_printings`, `create_deck_section`,
@@ -294,8 +294,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   recorded change), `update_life_game`, `delete_life_game`, `update_life_player`,
   `remove_life_player`, `update_price_alert` and `delete_price_alert`; `security_tests::mcp`
   pins the same lists over the wire). Every read that spends a stricter budget
-  (`get_deck_analysis`, `get_holdings_analysis`, `get_buy_list`, `export_holdings`) is still a
-  **read** tool.
+  (`get_deck_analysis`, `get_holdings_analysis`, `get_buy_list`, `get_shared_cards`,
+  `export_holdings`) is still a **read** tool.
 - **The user confirms every change — with one owner-approved carve-out.** The server
   `instructions` and **every** write tool's description but two require explicit confirmation
   before each write call, and each write tool's description **ends with** its kind's sentence:
@@ -490,8 +490,10 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `collection_csv_rows` + `build_collection_csv`; `import_deck` = `decks::import_deck_for`;
   `export_deck` = `deck_export_rows` + `render_deck_export` (after `load_deck`);
   `compare_decks` = `diff_decks_for`, `get_needed_cards` = `needed_cards_for`, `get_buy_list` =
-  `needed_buy_list_for` / `wishlist_buy_list_for`, `find_decks_with_card` =
-  `decks_containing_for`, `copy_deck` = `copy_deck_into_decks` (behind both REST copy routes,
+  `needed_buy_list_for` / `wishlist_buy_list_for` (both decks tools forward `demand` onto
+  `NeededParams`), `find_decks_with_card` = `decks_containing_for`, `get_shared_cards` =
+  `shared_cards_for` (its scope through the core's own `SharedScope::from_parts`, so both-filters
+  / empty / over-cap lists are refused by one rule), `copy_deck` = `copy_deck_into_decks` (behind both REST copy routes,
   writing through `insert_deck_with_cards`); `get_deck_analysis`' `legality` kind =
   `owned_deck_legality`, its precon source the `precon_<kind>_for` cores
   (`handlers/precons/analysis.rs`), its public source `public_deck_<kind>_for`
@@ -669,7 +671,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   — only `breakdown`, `value_history`, `value_change`, `movers`, the kinds whose routes are
   Analytics; `summary`, `sets`, `set_drops`, `set_subtypes` and `product_sets` are General as
   on REST), `get_buy_list` (`BUY_LIST` — both REST
-  buy lists are Analytics) and `export_holdings` (`HOLDINGS_EXPORT` — every page, as every REST
+  buy lists are Analytics), `get_shared_cards` (`SHARED_CARDS` — `…/shared-cards` is Analytics,
+  while the `get_needed_cards` list it sits beside is General, as on REST) and `export_holdings` (`HOLDINGS_EXPORT` — every page, as every REST
   export request is charged). `StricterClass::Import`: `add_deck_to_collection`
   (`COLLECTION_ADD`, every source), `import_collection` (`COLLECTION_IMPORT`, both sources — REST
   charges `/import`, `/import/csv` and `/import/text` alike) and `import_deck` (`DECK_IMPORT`).
@@ -846,7 +849,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (newest kept), 10 top holdings, 5 movers a list; exports `limit` 1–500 rows (default 200), `page` 1–10000;
   `import_collection` / `import_deck` `url` ≤ 500, `provider` ≤ 50, the 20-entry
   `unmatched_sample`; `compare_decks` 200 deck-wide lines + 200 section entries;
-  `get_needed_cards` `limit` 1–100 (default 50), 10 deck names per card; `get_buy_list`
+  `get_needed_cards` `limit` 1–100 (default 50), 10 deck names per card; `get_shared_cards`
+  `deck_ids` 1–200 (the core's `MAX_SHARED_DECK_IDS`), `limit` 1–100 (default 50), `page`
+  1–10000, 10 deck names per card (`deck_count` exact); `get_buy_list`
   `limit` 1–200 (default 100), `page` 1–100, over REST's 500-row list; `find_decks_with_card`
   100 decks; `get_sharing` 100 public decks; `get_public_profile` 25 decks;
   `list_price_alerts` `limit` 1–100 (default 25), `page` 1–1000; a 256 KiB request body (which
@@ -1407,9 +1412,34 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   class itself (`ratelimit::charge_user_class`, § MCP server) and calls the deck and precon
   routes' cores (`add_deck_cards_to_collection` — for a public deck after the public route's
   `load_public_deck` — and `add_precon_cards_to_collection`). The MCP `compare_decks`,
-  `get_needed_cards`, `get_buy_list` and `find_decks_with_card` are the diff, needed, buy-list
-  and containing routes' cores (`diff_decks_for`, `needed_cards_for`, `needed_buy_list_for`,
-  `decks_containing_for`), so they fold and skip maybeboards exactly as the deck page does.
+  `get_needed_cards`, `get_buy_list`, `find_decks_with_card` and `get_shared_cards` are the
+  diff, needed, buy-list, containing and shared-cards routes' cores (`diff_decks_for`,
+  `needed_cards_for`, `needed_buy_list_for`, `decks_containing_for`, `shared_cards_for`), so they
+  fold and skip maybeboards exactly as the deck page does.
+  **The shopping list's demand mode is a parameter on the one fold** (issue #762): `demand=sum`
+  (the default, issue #499's rule) or `max` ride `NeededParams` beside `NeedMode` into
+  `needed_rows` — never a second fold — and reach `…/needed`, `…/needed/buy-list` and both MCP
+  tools. A deck's demand for a group is always the sum of its own rows; `max` folds the decks by
+  the hungriest: unscoped `needed = hungriest − owned` (`required` = that deck's demand), scoped
+  `needed = this deck's demand − owned` — each deck judged alone because copies move, **not**
+  `sum`'s `min(scoped, cross-deck shortfall)` share, which stays unchanged for `sum`. The rule is
+  `needed/fold.rs`'s `shortfall`, unit-tested; the per-copy prices (`held_usd` averaged over the
+  same demand lines, `cheapest_usd` the identity's floor) don't change with the mode — only the
+  `needed` they multiply — and stay `null`, never `"0.00"`, when unpriced. **Cards shared across
+  decks** (`GET …/shared-cards`, `handlers/decks/shared_cards.rs`) is the contention read beside
+  it and reuses its pieces (`needed/scan.rs`: `owned_decks`, `deck_proper_rows`,
+  `collection_supply`, `identity_key`, `representative`), never a copy: a card is listed only
+  when it is **held at least once**, **two or more** of the chosen decks run it, and their
+  summed demand exceeds the copies held — an unheld card is a purchase and a one-deck excess a
+  shortfall, both the needed list's answers. Ownership folds by identity (oracle id, else
+  name) — any printing, finishes combined — maybeboards skipped and sideboards counted, all
+  three stated on the wire. The scope (every deck, a `deck_ids` list, or a folder — both is a
+  `422`) is proved before any card read: the ids through one owned-deck query whose short
+  answer is the deck routes' one `404 "deck not found"`, a folder through `folders::load_folder`
+  (`404 "folder not found"`). Each contending deck carries its external `card_ids`, the join key
+  a deck page uses to mark a contended row. The route is in the **Analytics** rate class
+  (`from_path`'s `shared-cards` tail, pinned in its classification test) — the plain `needed`
+  list stays General.
   Deck **import/export** (issue #389) lives in the sibling
   `deck_import/` pipeline: categories/boards become exact sections and a new deck is written
   whole, never through the `collection_items` reconcile engine. It reuses the lower provider
