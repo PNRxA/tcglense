@@ -1,6 +1,7 @@
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, ref, type Ref } from 'vue'
 import { mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import type { NeededCards } from '@/lib/api'
 
@@ -8,11 +9,18 @@ import type { NeededCards } from '@/lib/api'
 const state = vi.hoisted(() => ({
   response: null as NeededCards | null,
   askedDeckId: null as number | null,
+  demand: null as Ref<string> | null,
 }))
 
 vi.mock('@/composables/useDecks', () => ({
-  useNeededCardsQuery: (_game: Ref<string>, _mode: Ref<string>, deckId: Ref<number | null>) => {
+  useNeededCardsQuery: (
+    _game: Ref<string>,
+    _mode: Ref<string>,
+    deckId: Ref<number | null>,
+    demand: Ref<string>,
+  ) => {
     state.askedDeckId = deckId.value
+    state.demand = demand
     return { data: ref(state.response) }
   },
 }))
@@ -24,6 +32,7 @@ vi.mock('@/composables/useCurrency', () => ({
 }))
 
 import DeckToFinish from '../DeckToFinish.vue'
+import { useDeckViewStore } from '@/stores/deckView'
 
 const PassThrough = defineComponent({ template: '<div><slot /></div>' })
 
@@ -55,6 +64,20 @@ function response(over: Partial<NeededCards['totals']>): NeededCards {
 }
 
 describe('DeckToFinish', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    setActivePinia(createPinia())
+  })
+
+  it('counts the way the shopping list does — the persisted demand preference (issue #762)', () => {
+    state.response = response({ cards: 1, copies: 1 })
+    const wrapper = mountLine()
+    expect(state.demand?.value).toBe('sum')
+    useDeckViewStore().setNeedDemand('max')
+    expect(state.demand?.value).toBe('max')
+    wrapper.unmount()
+  })
+
   it('asks for this deck only and links to the list scoped to it', () => {
     state.response = response({ cards: 12, copies: 15, held_usd: '41.20', cheapest_usd: '28.10' })
     const wrapper = mountLine()

@@ -23,12 +23,12 @@ use super::dto::Links;
 use super::tools::{
     ToolContext, ToolFailure, account,
     adjust::{self, Direction},
-    alerts, art_tags, buy_list, card_detail, card_printings, catalog_info, deck_analysis,
-    deck_cards, deck_compare, deck_containing, deck_copy, deck_folders, deck_move, deck_needed,
-    deck_printings, deck_section_write, deck_snapshots, deck_to_collection, deck_write, decks,
-    holdings, holdings_analysis, holdings_list, keywords, life, oracle_tags, precons, printings,
-    product_adjust, product_analysis, product_holdings, products, public_profile, releases, search,
-    sets, sharing,
+    alerts, art_tags, buildable_precons, buy_list, card_detail, card_printings, catalog_info,
+    deck_analysis, deck_cards, deck_compare, deck_containing, deck_copy, deck_folders, deck_move,
+    deck_needed, deck_printings, deck_section_write, deck_shared, deck_snapshots,
+    deck_to_collection, deck_write, decks, holdings, holdings_analysis, holdings_list, keywords,
+    life, oracle_tags, precons, printings, product_adjust, product_analysis, product_holdings,
+    products, public_profile, releases, search, sets, sharing,
     transfer::{collection_import, deck_export, deck_import, holdings_export},
 };
 
@@ -57,7 +57,9 @@ search_products and get_product read sealed products (only a product's `contains
 guaranteed contents); get_product_holdings, list_product_holdings, add_products and \
 remove_products read and change the sealed copies the user holds, never the cards inside: adding \
 a product does not add its cards. search_precons and get_precon read published preconstructed \
-decklists. To work on decks use list_decks and get_deck: a deck is addressed by its deck_id, its \
+decklists; get_buildable_precons ranks them by how much of each the user's collection already \
+holds (what they can build; rate limited like get_buy_list), and get_needed_cards / get_buy_list \
+take a precon's slug as `precon` for what it is missing. To work on decks use list_decks and get_deck: a deck is addressed by its deck_id, its \
 sections by name (the deck's commander sits in the section named Commander), and a folder by its \
 folder_id from list_deck_folders; a deck is filed in at most one folder, and deleting a folder \
 keeps its decks. create_deck with from_precon starts a deck from a precon, and with \
@@ -119,9 +121,13 @@ theirs; add_deck_to_collection takes a handle the same way. compare_decks says w
 between two of the user's decks (folded by card name: a printing swap is no difference). \
 get_needed_cards lists the cards the user's decks need beyond their collection, and get_buy_list \
 turns that or the wish list into a buy list with a TCGplayer Mass Entry link to give the user \
-(it shares the app's analytics rate limit). find_decks_with_card says which of the user's decks \
-hold a card (any printing). get_sharing reads what the user shares publicly (their collection, \
-wish list and decks; sharing needs a username) and set_sharing makes one of them public or \
+(it shares the app's analytics rate limit); both take demand \"max\" when the user moves cards \
+between decks rather than buying a copy for each. find_decks_with_card says which of the \
+user's decks hold a card (any printing), and get_shared_cards lists the cards the user owns \
+that several of their decks (all, chosen deck_ids or a folder) run in more copies than they \
+hold — what must move between decks (rate limited like get_buy_list). get_sharing reads what \
+the user shares publicly (their collection, wish list and decks; sharing needs a username) and \
+set_sharing makes one of them public or \
 private. get_public_profile reads another player's public profile by their handle (e.g. \
 alice-0001), and list_decks, get_deck and list_product_holdings take that `handle` to read their \
 public decks and sealed products — only what they made public. update_life_game edits a game's \
@@ -239,6 +245,7 @@ pub fn tool_list() -> Vec<Tool> {
         // Precons and sealed products in the catalog.
         precons::search_tool(),
         precons::get_tool(),
+        buildable_precons::tool(),
         products::search_tool(),
         products::get_tool(),
         product_analysis::tool(),
@@ -250,6 +257,7 @@ pub fn tool_list() -> Vec<Tool> {
         deck_needed::tool(),
         buy_list::tool(),
         deck_containing::tool(),
+        deck_shared::tool(),
         // A deck itself.
         deck_write::create_tool(),
         deck_write::update_tool(),
@@ -453,6 +461,9 @@ impl TcgLenseMcp {
             // Precons and sealed products in the catalog.
             precons::SEARCH_NAME => finish(precons::search(&ctx, parse(arguments)?).await),
             precons::GET_NAME => finish(precons::get(&ctx, parse(arguments)?).await),
+            buildable_precons::NAME => {
+                finish(buildable_precons::run(&ctx, parse(arguments)?).await)
+            }
             products::SEARCH_NAME => finish(products::search(&ctx, parse(arguments)?).await),
             products::GET_NAME => finish(products::get(&ctx, parse(arguments)?).await),
             product_analysis::NAME => finish(product_analysis::run(&ctx, parse(arguments)?).await),
@@ -464,6 +475,7 @@ impl TcgLenseMcp {
             deck_needed::NAME => finish(deck_needed::run(&ctx, parse(arguments)?).await),
             buy_list::NAME => finish(buy_list::run(&ctx, parse(arguments)?).await),
             deck_containing::NAME => finish(deck_containing::run(&ctx, parse(arguments)?).await),
+            deck_shared::NAME => finish(deck_shared::run(&ctx, parse(arguments)?).await),
             // A deck itself.
             deck_write::CREATE_NAME => finish(deck_write::create(&ctx, parse(arguments)?).await),
             deck_write::UPDATE_NAME => finish(deck_write::update(&ctx, parse(arguments)?).await),
@@ -675,6 +687,7 @@ mod tests {
                 "export_deck",
                 "search_precons",
                 "get_precon",
+                "get_buildable_precons",
                 "search_products",
                 "get_product",
                 "get_product_analysis",
@@ -685,6 +698,7 @@ mod tests {
                 "get_needed_cards",
                 "get_buy_list",
                 "find_decks_with_card",
+                "get_shared_cards",
                 "create_deck",
                 "update_deck",
                 "delete_deck",

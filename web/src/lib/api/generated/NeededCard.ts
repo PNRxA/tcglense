@@ -15,17 +15,23 @@ import type { NeededCardDeck } from "./NeededCardDeck";
  * Ring are both told they still need one, rather than both claiming it. `owned` and
  * `decks` keep their game-wide meaning: the collection's count, and every deck wanting
  * the card (the scoped deck among them).
+ *
+ * Under `demand=max` (issue #762, [`NeedDemand::Max`]) the decks are folded by the
+ * hungriest instead: unscoped, `required` is the largest one deck's demand and `needed` is
+ * `required − owned`; scoped, `required` is the deck's own demand and `needed` is
+ * `required − owned` — each deck judged on its own, since the copies move between decks.
  */
 export type NeededCard = { card: Card, 
 /**
  * Copies still to acquire, always &gt; 0: `required - owned` game-wide, and scoped to a
  * deck `min(required, every deck's demand - owned)` — that deck's share of the
- * cross-deck shortfall.
+ * cross-deck shortfall. Under `demand=max`, `required - owned` both ways.
  */
 needed: number, 
 /**
  * Total copies (regular + foil) wanted, summed across sections — by every deck of the
- * caller's game-wide, by the scoped deck alone under `deck_id`.
+ * caller's game-wide, by the scoped deck alone under `deck_id`. Under `demand=max`
+ * unscoped, the hungriest single deck's demand.
  */
 required: number, 
 /**
@@ -41,8 +47,8 @@ decks: Array<NeededCardDeck>,
  * What the `needed` copies cost **at the printings and finishes the decks hold**, 2-dp
  * USD: the decks' own demand for this card is priced as they hold it (regular copies at
  * `usd`, foil at `usd_foil`, over every contributing printing), and the shortfall is
- * charged at that per-copy price. `null` when no held finish of it is priced — never
- * `"0.00"`.
+ * charged at that per-copy price — the same per-copy price under either `demand` mode.
+ * `null` when no held finish of it is priced — never `"0.00"`.
  */
 held_usd: string | null, 
 /**
