@@ -2,7 +2,7 @@
 //! `reorder_deck_sections`: the sections of one of the caller's decks, through the deck page's
 //! section cores ([`crate::handlers::decks::create_section_in`] — validation, the per-deck
 //! cap, exact-name uniqueness, appended last; [`crate::handlers::decks::update_section_in`];
-//! [`crate::handlers::decks::delete_section_in`] — the cards re-filed into the fallback
+//! [`crate::handlers::decks::delete_section_on`] — the cards re-filed into the fallback
 //! section, merging; [`crate::handlers::decks::reorder_sections_in`]).
 //!
 //! Sections are addressed by name ([`super::deck_sections`]: exact first, then the one

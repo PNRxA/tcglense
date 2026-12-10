@@ -1,7 +1,7 @@
 //! `list_deck_snapshots` / `snapshot_deck` / `restore_deck_snapshot` / `delete_deck_snapshot`:
 //! a deck's saved versions (issue #764), through the REST snapshot routes' own cores in
 //! `handlers::decks::snapshots` ([`list_deck_snapshots`], [`take_deck_snapshot`] — the label
-//! rule and the per-deck manual cap; [`restore_deck_snapshot`] — one transaction, the automatic
+//! rule and the per-deck manual cap; [`restore_deck_snapshot_on`] — one transaction, the automatic
 //! undo snapshot first; [`delete_deck_snapshot`]). "What changed since a snapshot" is
 //! `compare_decks` with a `snapshot_id`, not a tool of its own.
 //!
