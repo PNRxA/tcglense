@@ -71,8 +71,9 @@ pub(crate) fn require_same_card(
 /// within its game, the card itself included — the id set a "which containers hold this
 /// card" lookup filters membership rows by, so owning any printing counts (the same
 /// stance `/prints` and the needed-cards list take). A card with no `oracle_id` has no
-/// key to find siblings by (e.g. reversible cards, whose oracle id lives per-face), so
-/// it matches only itself, exactly as `/prints` answers it has no other printings.
+/// key to find siblings by, so it matches only itself, exactly as `/prints` answers it has
+/// no other printings. (A reversible printing has one — `scryfall::map` falls back to its
+/// first face's — so it and its card's other printings find each other.)
 pub(crate) async fn identity_printing_ids(
     state: &AppState,
     card: &card::Model,
