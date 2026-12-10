@@ -18,7 +18,8 @@
 //!
 //! The leaves run over a holdings-shaped LEFT JOIN of `cards` (with orphaned holdings, whose
 //! every `cards.*` is NULL) as well as over the catalog, plain and negated, because the
-//! collection and wish-list listings share the search compiler.
+//! collection and wish-list listings share the search compiler. The fixture also holds a
+//! `reversible_card` printing, pinned as a full member of its card's oracle group (issue #769).
 
 use std::collections::HashMap;
 
@@ -154,6 +155,21 @@ pub(crate) async fn seed(db: &DatabaseConnection) {
         .await
         .expect("insert card");
     }
+    // A `reversible_card` printing (issue #769): its own `X // X` name, no top-level type line,
+    // and the oracle id of the card on its faces — "Sol Ring"'s, as the mapper stores it.
+    card::Model {
+        name: "Sol Ring // Sol Ring".into(),
+        oracle_id: Some("o-Sol Ring".into()),
+        layout: Some("reversible_card".into()),
+        set_code: "sld".into(),
+        collector_number: "1512".into(),
+        ..crate::test_support::card_model(REVERSIBLE_ID)
+    }
+    .into_active_model()
+    .reset_all()
+    .insert(db)
+    .await
+    .expect("insert card");
     db.execute_unprepared("CREATE TABLE h (k INTEGER PRIMARY KEY, card_id INTEGER NOT NULL)")
         .await
         .unwrap();
@@ -569,12 +585,113 @@ async fn assert_card_leg_matches(db: &DatabaseConnection, dialect: Dialect) -> u
     checked
 }
 
+/// The seeded `reversible_card` printing's id (see [`seed`]).
+const REVERSIBLE_ID: i32 = 155;
+
+/// Ids (as the holdings keys read them) a raw `SELECT id FROM cards WHERE …` returns.
+async fn card_ids_where(db: &DatabaseConnection, filter: &str) -> Vec<i64> {
+    db.query_all(Statement::from_string(
+        db.get_database_backend(),
+        format!("SELECT id FROM cards WHERE {filter} ORDER BY id"),
+    ))
+    .await
+    .unwrap()
+    .iter()
+    .map(|row| {
+        row.try_get::<i64>("", "id")
+            .or_else(|_| row.try_get::<i32>("", "id").map(i64::from))
+            .unwrap()
+    })
+    .collect()
+}
+
+/// The decided behaviour for a reversible printing (issue #769), beyond the shapes agreeing:
+/// carrying its card's `oracle_id`, it is a full member of that card's group — `prints` /
+/// `sets` count it with its card (never the NULL-oracle fixed count of 1), and `unique:cards`
+/// folds it into the card's one row — while a row with no oracle id anywhere keeps the fixed
+/// count and its own `unique:` group.
+async fn assert_reversible_joins_its_group(db: &DatabaseConnection, dialect: Dialect) {
+    let group = card_ids_where(db, "game = 'mtg' AND oracle_id = 'o-Sol Ring'").await;
+    assert!(group.contains(&i64::from(REVERSIBLE_ID)));
+    let prints = group.len();
+    assert!(prints > 1, "the reversible printing has siblings");
+    let sets = db
+        .query_one(Statement::from_string(
+            db.get_database_backend(),
+            "SELECT COUNT(DISTINCT set_code) AS n FROM cards \
+             WHERE game = 'mtg' AND oracle_id = 'o-Sol Ring'",
+        ))
+        .await
+        .unwrap()
+        .map(|row| {
+            row.try_get::<i64>("", "n")
+                .or_else(|_| row.try_get::<i32>("", "n").map(i64::from))
+                .unwrap()
+        })
+        .unwrap();
+    let keeps = |q: String| async move {
+        holding_keys(db, dialect, parse(&q, dialect).unwrap())
+            .await
+            .contains(&i64::from(REVERSIBLE_ID))
+    };
+    assert!(keeps(format!("prints={prints}")).await);
+    assert!(keeps(format!("sets={sets}")).await);
+    assert!(!keeps("prints=1".to_string()).await);
+    // Every printing of the card answers the same count, the reversible one included.
+    let same = holding_keys(
+        db,
+        dialect,
+        parse(&format!("prints={prints}"), dialect).unwrap(),
+    )
+    .await;
+    assert!(group.iter().all(|id| same.contains(id)), "{same:?}");
+
+    // `unique:cards`: one row for the whole group, and every NULL-oracle catalog row its own.
+    let folded: Vec<i64> = ids(
+        db,
+        super::fold_unique_by(super::catalog_cards("mtg"), card::Column::OracleId, dialect),
+    )
+    .await
+    .into_iter()
+    .map(i64::from)
+    .collect();
+    let listed_group = card_ids_where(
+        db,
+        "game = 'mtg' AND oracle_id = 'o-Sol Ring' AND folded_onto_id IS NULL",
+    )
+    .await;
+    assert!(listed_group.contains(&i64::from(REVERSIBLE_ID)));
+    assert_eq!(
+        folded.iter().filter(|id| listed_group.contains(id)).count(),
+        1,
+        "the reversible printing folds into its card: {folded:?}"
+    );
+    if dialect == Dialect::Postgres {
+        // `MIN(id)` represents the group, so the older printing — not the reversible one.
+        assert!(folded.contains(&listed_group[0]));
+    }
+    let null_listed = card_ids_where(
+        db,
+        "game = 'mtg' AND oracle_id IS NULL AND folded_onto_id IS NULL",
+    )
+    .await;
+    assert!(
+        !null_listed.is_empty(),
+        "the fixture lists NULL-oracle cards"
+    );
+    assert!(
+        null_listed.iter().all(|id| folded.contains(id)),
+        "a NULL-oracle row is its own group"
+    );
+}
+
 /// Every comparison above, on one seeded database.
 pub(crate) async fn assert_rewrites_match(db: &DatabaseConnection, dialect: Dialect) {
     let leaves = assert_leaves_match(db, dialect).await;
     assert_eq!(leaves, 3 * 7 * 6 * 3 + 4 * 2 + 3 * 14 * 2);
     assert_eq!(assert_unique_folds_match(db, dialect).await, 9 * 3);
     assert_eq!(assert_card_leg_matches(db, dialect).await, 23 * 4);
+    assert_reversible_joins_its_group(db, dialect).await;
 }
 
 #[cfg(test)]

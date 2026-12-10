@@ -209,6 +209,7 @@ area**; rationale: `docs/tradeoffs.md`; wire shapes: `docs/api-contracts.md`.
 
 **[Cards: foil folds, etched, the shared DTO](./docs/invariants.md#cards-foil-folds-etched-prices-and-the-shared-card-dto)**
 - A foil-★ star folds onto its base only under `foil_variants::same_printed_card`, decided once per tick into `cards.folded_onto_id`; every grid builds from `catalog_cards`; by-id lookups are exempt; set counts subtract folds via `FoldedSetCounts`; a non-provider `cards` column is denied in **both** halves of `flush_cards`.
+- `cards.oracle_id` falls back to the first face's (`map_card`) — a `reversible_card` printing is a full member of its card's oracle group; name-keyed folds still see its `X // X` name.
 - Etched is a price, not a holding (held and valued as foil); USD only.
 - Per-printing detail goes on `CardDetailResponse`, never the shared `Card`.
 
