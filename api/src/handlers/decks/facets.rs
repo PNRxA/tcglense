@@ -25,7 +25,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 use serde::Serialize;
 
 use crate::entities::prelude::{Card, DeckCard, DeckSection};
@@ -107,8 +107,8 @@ pub(crate) struct DeckFacets {
 /// of rows rather than a hundred, and nothing here scales with a *count* a caller chose: the
 /// commanders that reach the wire are capped ([`MAX_LIST_COMMANDERS`]) and the colours are a
 /// five-element set however many cards fold into them.
-pub(crate) async fn deck_facets_by_deck(
-    db: &DatabaseConnection,
+pub(crate) async fn deck_facets_by_deck<C: sea_orm::ConnectionTrait>(
+    db: &C,
     decks: &[deck::Model],
 ) -> Result<HashMap<i32, DeckFacets>, AppError> {
     let mut facets: HashMap<i32, DeckFacets> = HashMap::new();

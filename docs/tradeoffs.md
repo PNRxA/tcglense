@@ -435,7 +435,10 @@ page of its own). Two choices to keep:
   missing section through `create_section_in`, a new deck through `create_deck_for` /
   `copy_precon_into_decks` (whose `insert_deck_with_cards` seam owns its own transaction).
   Threading one transaction through all of them would fork those cores for the tool, which
-  is exactly the drift the shared-core rule exists to prevent. So every check that needs no
+  is exactly the drift the shared-core rule exists to prevent. (Issue #774 widened the deck
+  cores to any connection — their `_on` forms — so a **preview** runs a call's steps on one
+  transaction it rolls back, below; a real call still commits step by step, and `create_deck`'s
+  cores still own their transactions.) So every check that needs no
   DB runs first, and a later failure leaves the created sections (or the new deck) in place
   and reports the error — an empty section or a deck without its extra `cards` is visible
   and harmless — and `create_deck`'s error names the deck and its `deck_id` and says to use
@@ -679,6 +682,62 @@ page of its own). Two choices to keep:
   `queued` with a `job_id` and the assistant polls. The job stays in process memory as on REST
   (gone 15 minutes after it finishes or on a restart) — no new persistence for a status the
   user reads once. Pasted content is imported inline, as REST's text/CSV upload is.
+- **`preview: true` runs the real core and rolls it back, rather than a second copy of the
+  arithmetic** (issue #774). What a write will do is not always obvious from its arguments — a
+  remove saturates, a section delete re-files cards into a fallback, a replace import deletes
+  what it lacks, a restore drops cards that no longer resolve — so the confirmation an assistant
+  shows should be the server's answer, not the model's guess. A dry-run that recomputed each
+  outcome would be a second implementation of every core's rules (saturation, merges, the
+  fallback, the ★ fold, the caps) that drifts the first time one changes; running the real core
+  on a transaction that is never committed gives the real answer by construction, and the only
+  new seam is "take any connection" (the cores' `_in` / `_on` forms — a pure widening, REST
+  unchanged). The costs, accepted: every read and write on the path must go through that
+  transaction (a pool read would miss its writes, or deadlock on SQLite's one connection),
+  side effects outside the transaction (analytics bumps, the assistant snapshot) are skipped by
+  hand, and an id the rolled-back insert drew must never reach the answer.
+  - *A savepoint per item, so a preview's per-item outcomes are the real call's.* The real
+    holdings cores, and the deck move and printing swap, open their own transaction per item (a
+    refused item rolls back alone, the rest apply); opened on the preview's transaction, each becomes a savepoint, so
+    the same item is refused for the same reason and a later item still sees an earlier one's
+    write (two removals of one card compose, A→B then B→C chains). One flat transaction would
+    let a refused item's partial write leak into the next item's answer.
+  - *The imports are plan-only.* `import_collection` and `add_deck_to_collection` are the
+    reconcile engine, whose plan is a pure function of the parsed rows and the current counts —
+    so the preview stops before `apply_plan` (`collection_import::Apply::Preview`) instead of
+    applying a 2,000-row plan only to undo it. Only the existing-★ fold, which the plan is
+    computed against, writes; it runs in a short transaction rolled back after the counts read.
+  - *A link import refuses `preview`.* A link import is a background job that fetches from the
+    provider (one import at a time across the server, against the provider's rate limits); a
+    preview would spend that fetch and a queue slot for an answer the user then has to wait
+    for, and the real import would fetch again — the data could even change in between. The
+    tool refuses it before the charge, the job or the fetch and says to paste the export
+    instead; `import_deck` with a link refuses for the same reason (one provider fetch spent
+    for nothing).
+  - *`create_deck` is left out.* It writes the deck (through `create_deck_for` /
+    `copy_precon_into_decks` / `deck_from_opening_for`, each committing on its own) before its
+    `cards`, by design (a deck tool call is not one transaction, above); previewing it needs that
+    whole sequence on one transaction, i.e. widening those cores and the `insert_deck_with_cards`
+    seam too, for a tool whose outcome is mostly its arguments. Out of the first set.
+  - *`change_card_printings` is previewable beyond the issue's list,* because it shares
+    `CARD_CONFIRMATION` with `add_cards` / `remove_cards` — one sentence cannot say "preview
+    first" for two of the three tools it closes.
+- **A preview holds its transaction for its length — measured, and small** (issue #774's open
+  question: "SQLite holds its write lock for the length of a previewed transaction"). On SQLite
+  the pool is **one** connection (sea-orm's default; `db.rs` sizes only the Postgres pool), so a
+  rollback preview holds the app's only connection — every other request's DB work queues
+  behind it — and, from its first write, SQLite's writer lock, for the whole preview, where the
+  real call commits item by item or step by step. Measured on a file-backed WAL database (debug build, the
+  `#[ignore]`d `measure_preview_lock_hold_on_file_backed_sqlite` in
+  `security_tests/mcp_preview_holdings.rs`, a separate connection looping `BEGIN IMMEDIATE`):
+  a 2,000-row `import_collection` preview took 83–149 ms wall and kept a writer waiting at most
+  ~8 ms (plan-only: the lock is held only for the ★-fold window), against 200–470 ms and a
+  104–431 ms writer wait for the real import; a 50-item `add_cards` / `remove_cards` preview held
+  the writer ~35–80 ms (behind the real call's per-item transactions a writer waited ~7 ms at
+  most);
+  `add_deck_to_collection`'s preview 31–58 ms wall. That is the same order as a real write and
+  bounded by the tools' caps (50 holdings items, 100 deck items, one deck's restore), so no
+  separate budget or timeout was added; on Postgres a preview holds one of the pool's
+  connections and the rows it wrote, as a real write's transaction does.
 - **Exports are bounded pages, not streams.** The REST card export is an uncapped streamed
   download, which an MCP result (one JSON body read by a model) cannot be. `export_holdings`
   and `export_deck` return a page of up to 500 rows with `next_page`, each page importable on
@@ -1753,19 +1812,57 @@ page of its own). Two choices to keep:
   between a snapshot and its restore (a catalog re-import); refusing the restore would make the
   snapshot useless for the one card that's gone, and inserting the dangling id would re-create
   an orphan row the deck page silently hides. So it is skipped and **reported** by name.
-- **Separate manual and automatic budgets (25 / 5), refuse-vs-prune.** A manual snapshot is
+- **Separate manual and automatic budgets (25 / 5 / 5), refuse-vs-prune.** A manual snapshot is
   something the owner chose to keep, so hitting its cap refuses with "delete one first" rather
   than silently dropping one they meant to keep. An automatic snapshot is the app's safety net
   for its own destructive action, so it must never be refused (a restore can't fail because the
   user has 25 manual snapshots) and never eat into the manual budget — it prunes the oldest
-  automatic ones instead (never the one being restored, so restoring an old undo point can't
+  of its own kind instead (never the one being restored, so restoring an old undo point can't
   delete it). The caps are generous for a human and keep the per-deck row count bounded.
-- **Automatic snapshots only before a restore, for now.** Taking one before every card edit
-  would turn five autos into "the last five clicks" — worthless as an undo point — and would put
-  a whole-deck read and a payload write on every `PUT …/cards/{id}`. A restore is the one write
-  that replaces the deck wholesale, so it is the one that gets an automatic undo point; others
-  (e.g. before a replace-import into an existing deck) can join through `take_snapshot_in` with
-  origin `auto` if they ever exist.
+- **Automatic snapshots before a restore and before an assistant's deck edit — not before every
+  edit.** Taking one before every card edit would turn five autos into "the last five clicks" —
+  worthless as an undo point — and would put a whole-deck read and a payload write on every
+  `PUT …/cards/{id}`. A restore is the one write that replaces the deck wholesale, so it gets an
+  undo point (`auto`); the other is an assistant editing over MCP (issue #774), below. Others
+  (e.g. before a replace-import into an existing deck) can join through `take_snapshot_in` if
+  they ever exist.
+- **An assistant's edits get a safety net of their own kind** (issue #774). An assistant can
+  make a dozen confirmed deck edits in a minute, and "put it back how it was before you
+  started" is the undo a user asks for — one snapshot *before the session of edits*, not one
+  per call. So an MCP deck-contents write takes an `assistant` snapshot
+  (`take_assistant_snapshot`) when the deck has none from the last half hour — at most one per
+  half hour, the earliest of a session undoing all of it — returned as `auto_snapshot` so the
+  assistant can say how to undo.
+  - *A fixed window from the last assistant snapshot, not a sliding "quiet since the last MCP
+    write".* The sliding rule needs to know when the deck was last edited by an assistant —
+    per-process state (wrong on a second instance, lost on restart) or a new column written on
+    every MCP edit. The newest `assistant` row's `created_at` is already in the table, checked
+    under the deck-row lock in the snapshot's own transaction, so every instance agrees, two
+    concurrent edits take one snapshot, and the rule is a pure function
+    (`assistant_snapshot_due`) the tests drive by back-dating a row. The cost: a session longer
+    than the 30-minute window takes a second snapshot mid-session — harmless, and the first one
+    is still there (five kept).
+  - *Its own kind and budget, not `auto`.* Sharing `auto`'s five would let a burst of assistant
+    edits prune a restore's undo point — exactly the snapshot the user needs after a bad
+    restore — and a restore prune an assistant's pre-session point. A third origin with its own
+    cap (`MAX_ASSISTANT_SNAPSHOTS`) keeps each net intact; the SPA labels both "Automatic", the
+    tooltip says which.
+  - *MCP only.* In the web app the user makes each edit with their own hands and sees it; the
+    assistant is the one actor who can change a deck in bulk on a misunderstanding. REST and the
+    SPA take none (and no per-`PUT` cost lands on them), nor do the MCP tools that make a new
+    deck (nothing to protect), touch only the header (a restore never brings it back) or are the
+    snapshot tools themselves (`restore_deck_snapshot` takes its own undo).
+  - *A failed capture skips the net; it never blocks the edit.* The capture's `validate` refuses
+    a deck the payload can't represent (in practice only one raced past the section cap); for a
+    manual snapshot that is a `422`, but refusing a user-confirmed edit because its *safety net*
+    couldn't be taken would make the net the failure. So it is skipped (rolled back, prune
+    included); a database error still fails the call, as any would.
+  - *Its own transaction, committed before the edit's.* The edit cores open and commit their
+    own transactions (and per item, for moves and swaps), so folding the snapshot into "the
+    edit's" transaction would mean widening every one of them; a snapshot of a state the edit
+    then fails to change is harmless (it equals the deck), whereas one rolled back with a failed
+    edit would be gone the one time it mattered. A preview takes none — nothing changes, and a
+    preview would otherwise spend the window.
 
 ## Preconstructed decks (issue #363's catalog sibling)
 

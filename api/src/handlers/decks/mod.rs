@@ -97,7 +97,7 @@ pub use import::{MAX_DECK_UPLOAD_BYTES, import_deck};
 pub(crate) use export::{
     DeckExportRows, ExportFormat as DeckExportFormat, deck_export_rows, render_deck_export,
 };
-pub(crate) use import::import_deck_for;
+pub(crate) use import::{finish_deck_import, plan_deck_import};
 pub use needed::{needed_buy_list, needed_cards};
 pub(crate) use needed::{needed_buy_list_for, needed_cards_for};
 // The needed fold with a precon as the demand, and the shapers its wires share — read by the
@@ -189,7 +189,7 @@ pub(crate) use analysis::rules::DeckRuleViolation;
 
 // The `deck_id`-parameterised detail core, reused by the public sharing handler
 // (`crate::handlers::sharing::decks`) so a public deck read shares the exact query/shaping.
-pub(crate) use read::deck_detail;
+pub(crate) use read::{deck_detail, deck_detail_on};
 
 // The in-process cores the MCP deck tools (`crate::mcp::tools`) share with the REST
 // handlers above: each handler is a thin wrapper over one of these, so a deck an assistant
@@ -221,12 +221,15 @@ pub(crate) use {
     // A deck's cards (deltas, moves, printing swaps), its folder, its sections, the deck
     // itself and its cards into the collection.
     cards::{
-        DeckCardDelta, adjust_deck_cards, change_deck_card_printing_in, move_deck_card_between,
+        DeckCardDelta, adjust_deck_cards, change_deck_card_printing_on, move_deck_card_between_on,
     },
     folders::{create_folder_for, delete_folder_for, list_folders_for, rename_folder_for},
     read::user_decks,
-    sections::{create_section_in, delete_section_in, reorder_sections_in, update_section_in},
-    to_collection::add_deck_cards_to_collection,
+    sections::{
+        create_section_in, create_section_on, delete_section_on, reorder_sections_in,
+        update_section_in,
+    },
+    to_collection::add_deck_cards_to_collection_with,
     write::{create_deck_for, delete_deck_row, set_deck_folder, update_deck_meta},
 };
 // The deck's sharing flag (the MCP `set_sharing` tool).
@@ -398,8 +401,8 @@ pub(crate) async fn deck_headers(
 /// [`deck_headers`] for a single deck — what the write endpoints return after they've
 /// changed one. Spelled out rather than `deck_headers(…).pop()` so there's no
 /// "can't happen" unwrap on a request path.
-pub(crate) async fn deck_header(
-    db: &sea_orm::DatabaseConnection,
+pub(crate) async fn deck_header<C: sea_orm::ConnectionTrait>(
+    db: &C,
     deck: &deck::Model,
 ) -> Result<DeckResponse, AppError> {
     let count = card_counts_by_deck(db, &[deck.id])
@@ -855,9 +858,19 @@ pub(crate) async fn load_section(
     deck_id: i32,
     section_id: i32,
 ) -> Result<deck_section::Model, AppError> {
+    load_section_on(&state.db, deck_id, section_id).await
+}
+
+/// [`load_section`] on any connection — a transaction's included, so a core running inside
+/// one (an MCP preview, `mcp::tools::preview`) reads the section through it.
+pub(crate) async fn load_section_on<C: sea_orm::ConnectionTrait>(
+    db: &C,
+    deck_id: i32,
+    section_id: i32,
+) -> Result<deck_section::Model, AppError> {
     DeckSection::find_by_id(section_id)
         .filter(deck_section::Column::DeckId.eq(deck_id))
-        .one(&state.db)
+        .one(db)
         .await?
         .ok_or_else(|| AppError::NotFound("section not found".to_string()))
 }
@@ -912,8 +925,8 @@ pub(crate) async fn touch_deck<C: sea_orm::ConnectionTrait>(
 /// **excludes maybeboard sections** (issue #570): the detail summary counts the deck
 /// proper, and a list card count that disagreed with the deck page's own header would
 /// read as a bug.
-pub(crate) async fn card_counts_by_deck(
-    db: &sea_orm::DatabaseConnection,
+pub(crate) async fn card_counts_by_deck<C: sea_orm::ConnectionTrait>(
+    db: &C,
     deck_ids: &[i32],
 ) -> Result<std::collections::HashMap<i32, i64>, AppError> {
     use crate::entities::deck_card;
@@ -957,8 +970,8 @@ pub(crate) async fn card_counts_by_deck(
 /// it) and **excludes maybeboard sections** while keeping the sideboard — `card_count`'s
 /// grain, issue #570's line. One query selecting five narrow columns; the row count is the
 /// listed decks' cards, the same scale the facet fold's union fallback already scans.
-pub(crate) async fn deck_values_by_deck(
-    db: &sea_orm::DatabaseConnection,
+pub(crate) async fn deck_values_by_deck<C: sea_orm::ConnectionTrait>(
+    db: &C,
     deck_ids: &[i32],
 ) -> Result<std::collections::HashMap<i32, String>, AppError> {
     use crate::entities::prelude::{Card, DeckCard};

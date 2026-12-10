@@ -1,7 +1,7 @@
 //! `list_deck_snapshots` / `snapshot_deck` / `restore_deck_snapshot` / `delete_deck_snapshot`:
 //! a deck's saved versions (issue #764), through the REST snapshot routes' own cores in
 //! `handlers::decks::snapshots` ([`list_deck_snapshots`], [`take_deck_snapshot`] — the label
-//! rule and the per-deck manual cap; [`restore_deck_snapshot`] — one transaction, the automatic
+//! rule and the per-deck manual cap; [`restore_deck_snapshot_on`] — one transaction, the automatic
 //! undo snapshot first; [`delete_deck_snapshot`]). "What changed since a snapshot" is
 //! `compare_decks` with a `snapshot_id`, not a tool of its own.
 //!
@@ -12,26 +12,34 @@
 //! route is the General per-user class (`ratelimit/per_user.rs`), so nothing is charged
 //! beyond `/api/mcp`'s own bucket.
 //!
+//! `restore_deck_snapshot` takes `preview: true` ([`super::preview`]): the real restore runs —
+//! the automatic undo snapshot and its pruning included — in a transaction that is then rolled
+//! back, so the answer shows what the deck would gain and lose (`restored_cards`, `skipped`,
+//! the deck's header after it) and no automatic snapshot is left behind, none pruned.
+//!
 //! [`load_deck`]: crate::handlers::decks::load_deck
 
 use rmcp::model::Tool;
 use rmcp::schemars::JsonSchema;
 use sea_orm::prelude::DateTimeUtc;
+use sea_orm::{ConnectionTrait, TransactionTrait};
 use serde::{Deserialize, Serialize};
 
 use crate::entities::deck;
 use crate::handlers::decks::load_deck;
 use crate::handlers::decks::snapshots::{
-    DeckSnapshotMissingCard, DeckSnapshotOrigin, DeckSnapshotSummary, MAX_AUTO_SNAPSHOTS,
-    MAX_MANUAL_SNAPSHOTS, MAX_SNAPSHOT_LABEL, delete_deck_snapshot, list_deck_snapshots,
-    load_snapshot, restore_deck_snapshot, take_deck_snapshot,
+    DeckSnapshotMissingCard, DeckSnapshotOrigin, DeckSnapshotSummary, MAX_ASSISTANT_SNAPSHOTS,
+    MAX_AUTO_SNAPSHOTS, MAX_MANUAL_SNAPSHOTS, MAX_SNAPSHOT_LABEL, delete_deck_snapshot,
+    list_deck_snapshots, load_snapshot, restore_deck_snapshot_on, take_deck_snapshot,
 };
 
 use super::decks::DeckSummary;
 use super::{
-    ToolContext, ToolFailure, check_len, input_schema, read_only, resolve_deck_id, resolve_game,
-    trimmed, write,
+    ToolContext, ToolFailure, check_len, input_schema, preview, read_only, resolve_deck_id,
+    resolve_game, trimmed, write,
 };
+
+pub mod autosnapshot;
 
 pub const LIST_NAME: &str = "list_deck_snapshots";
 pub const TAKE_NAME: &str = "snapshot_deck";
@@ -46,6 +54,15 @@ pub const SNAPSHOT_CONFIRMATION: &str = "Only call this after showing the user w
      and which snapshot (its label and date, or the new one's label) and what the call will \
      do, and getting their explicit confirmation — a snapshot shown as the first step of a \
      deck edit is confirmed together with that edit.";
+
+/// The sentence `restore_deck_snapshot`'s description ends with: preview first, then show the
+/// user which deck and snapshot and what the deck gains and loses, and get their explicit
+/// confirmation. `snapshot_deck` and `delete_deck_snapshot` keep [`SNAPSHOT_CONFIRMATION`].
+pub const RESTORE_CONFIRMATION: &str = "Before the real call, call it with `preview: true` \
+     (nothing is written) and show the user which deck and which snapshot (its label and \
+     date) and what the deck will gain and lose — with compare_decks for the cards, and the \
+     preview's `restored_cards` and `skipped` — then make the real call only after getting \
+     their explicit confirmation.";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
@@ -76,7 +93,26 @@ pub struct SnapshotDeckInput {
     pub game: Option<String>,
 }
 
-/// `restore_deck_snapshot` / `delete_deck_snapshot`: one snapshot of one deck.
+/// `restore_deck_snapshot`: one snapshot of one deck, and whether to preview.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct RestoreDeckSnapshotInput {
+    /// One of the user's decks (a `deck_id` from list_decks).
+    #[schemars(range(min = 1))]
+    pub deck_id: i64,
+    /// One of that deck's snapshots (a `snapshot_id` from list_deck_snapshots).
+    #[schemars(range(min = 1))]
+    pub snapshot_id: i64,
+    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    #[serde(default)]
+    #[schemars(with = "String")]
+    pub game: Option<String>,
+    /// true to preview: nothing is written, and the answer is what the call would return, marked `preview: true`. Default false.
+    #[serde(default)]
+    #[schemars(with = "bool")]
+    pub preview: Option<bool>,
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct DeckSnapshotInput {
@@ -118,7 +154,9 @@ pub struct SnapshotSummary {
     pub snapshot_id: i32,
     /// The label, or `null`. An automatic snapshot's says what it was taken before.
     pub label: Option<String>,
-    /// `manual` (taken by the user) or `auto` (taken by TCGLense before a restore).
+    /// `manual` (taken with snapshot_deck), `auto` (taken by TCGLense before a restore) or
+    /// `assistant` (taken by TCGLense before an assistant deck edit, at most one per half hour
+    /// per deck).
     pub origin: DeckSnapshotOrigin,
     /// Copies in the deck proper (maybeboards excluded) when the snapshot was taken.
     pub card_count: i64,
@@ -145,8 +183,11 @@ pub struct ListDeckSnapshotsOutput {
     /// The most manual snapshots a deck keeps: snapshot_deck is refused at this many until
     /// one is deleted.
     pub max_manual: u64,
-    /// The most automatic snapshots a deck keeps: each restore prunes the oldest beyond it.
+    /// The most `auto` snapshots a deck keeps: each restore prunes the oldest beyond it.
     pub max_auto: u64,
+    /// The most `assistant` snapshots a deck keeps: each new one prunes the oldest of them
+    /// beyond it (never an `auto` or `manual` one).
+    pub max_assistant: u64,
 }
 
 #[derive(Debug, Serialize)]
@@ -164,13 +205,17 @@ pub struct RestoreDeckSnapshotOutput {
     /// The snapshot that was restored.
     pub restored: SnapshotSummary,
     /// The automatic snapshot of the deck as it was just before this restore: restore it to
-    /// undo this one.
-    pub undo_snapshot: SnapshotSummary,
+    /// undo this one. Absent on a preview — none is taken (a real restore takes it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub undo_snapshot: Option<SnapshotSummary>,
     /// Copies (regular + foil, every section, maybeboards included) written back.
     pub restored_cards: i64,
     /// Cards the snapshot held that are no longer in the catalog, skipped (by name, with
     /// their section and counts).
     pub skipped: Vec<DeckSnapshotMissingCard>,
+    /// Present (true) only on a preview: nothing was written.
+    #[serde(skip_serializing_if = "preview::is_false")]
+    pub preview: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -186,10 +231,12 @@ pub fn list_tool() -> Tool {
         format!(
             "List the snapshots (saved versions) of one of the user's decks (`deck_id` from \
              list_decks), newest first: each one's `snapshot_id`, label, origin (`manual`, \
-             taken with snapshot_deck, or `auto`, taken by TCGLense before a restore), how \
-             many cards the deck proper held then, and when. A deck keeps at most \
-             {MAX_MANUAL_SNAPSHOTS} manual and {MAX_AUTO_SNAPSHOTS} automatic snapshots \
-             (`max_manual`, `max_auto`). To see what changed since one, call compare_decks with \
+             taken with snapshot_deck; `auto`, taken by TCGLense before a restore; or \
+             `assistant`, taken by TCGLense before an assistant deck edit, at most one per half \
+             hour), how many cards the deck proper held then, and when. A deck keeps at \
+             most {MAX_MANUAL_SNAPSHOTS} manual, {MAX_AUTO_SNAPSHOTS} auto and \
+             {MAX_ASSISTANT_SNAPSHOTS} assistant snapshots (`max_manual`, `max_auto`, \
+             `max_assistant`; the automatic kinds prune their own oldest). To see what changed since one, call compare_decks with \
              the deck as both decks and the snapshot as `snapshot_id`. A deck that is not the \
              user's is \"deck not found\"."
         ),
@@ -205,7 +252,9 @@ pub fn take_tool() -> Tool {
         format!(
             "Take a snapshot of one of the user's decks: save its sections and cards as they \
              are now, with an optional `label`, so restore_deck_snapshot can put them back \
-             later. Take one before a multi-step deck edit. The deck itself is not changed. A \
+             later. Take one before a multi-step deck edit, with a label (the automatic \
+             snapshot a deck edit takes has a fixed label, and at most one per half hour). \
+             The deck itself is not changed. A \
              deck keeps at most {MAX_MANUAL_SNAPSHOTS} snapshots taken this way; past that the \
              call is refused until one is deleted with delete_deck_snapshot. Returns the new \
              snapshot's `snapshot_id`. {SNAPSHOT_CONFIRMATION}"
@@ -225,14 +274,16 @@ pub fn restore_tool() -> Tool {
              replaced by the snapshot's: every card and section added since is removed. The \
              deck's name, format, description, folder and sharing are never changed. First \
              TCGLense takes an automatic snapshot of the deck as it is now, returned as \
-             `undo_snapshot`: restoring that `snapshot_id` undoes this restore (a deck keeps \
-             only its {MAX_AUTO_SNAPSHOTS} newest automatic snapshots). Cards no longer in the \
+             `undo_snapshot`: restoring that `snapshot_id` undoes this restore (its origin is \
+             `auto`; a deck keeps only its {MAX_AUTO_SNAPSHOTS} newest `auto` snapshots). Cards no longer in the \
              catalog are skipped and listed in `skipped`. Before calling, show what will \
              change: compare_decks with the deck as both decks and this snapshot as \
-             `other_snapshot_id` lists what the restore adds and removes. Another deck's \
-             snapshot is \"snapshot not found\". {SNAPSHOT_CONFIRMATION}"
+             `other_snapshot_id` lists what the restore adds and removes, and `preview: true` \
+             returns this call's answer (the deck after it, `restored_cards`, `skipped`; no \
+             `undo_snapshot`) with nothing written. Another deck's snapshot is \"snapshot not \
+             found\". {RESTORE_CONFIRMATION}"
         ),
-        input_schema::<DeckSnapshotInput>(),
+        input_schema::<RestoreDeckSnapshotInput>(),
     )
     .with_title("Restore deck snapshot")
     .with_annotations(write("Restore deck snapshot", true))
@@ -284,6 +335,7 @@ pub async fn list(
         snapshots: snapshots.into_iter().map(SnapshotSummary::from).collect(),
         max_manual: MAX_MANUAL_SNAPSHOTS,
         max_auto: MAX_AUTO_SNAPSHOTS,
+        max_assistant: MAX_ASSISTANT_SNAPSHOTS,
     })
 }
 
@@ -307,17 +359,41 @@ pub async fn take(
 
 pub async fn restore(
     ctx: &ToolContext<'_>,
-    input: DeckSnapshotInput,
+    input: RestoreDeckSnapshotInput,
 ) -> Result<RestoreDeckSnapshotOutput, ToolFailure> {
     let snapshot_id = resolve_snapshot_id("snapshot_id", input.snapshot_id)?;
     let deck = own_deck(ctx, input.game.as_deref(), input.deck_id).await?;
-    let outcome = restore_deck_snapshot(ctx.state, &deck, snapshot_id).await?;
+
+    // The deck is loaded and every argument validated: nothing has been written yet. A step
+    // that must precede the write (and be part of it) goes here.
+    if preview::requested(input.preview) {
+        let txn = preview::begin(ctx.state).await?;
+        let mut output = restore_on(ctx, &txn, &deck, snapshot_id).await?;
+        preview::discard(txn).await?;
+        // The undo snapshot was rolled back with the rest: its id is not a real one.
+        output.undo_snapshot = None;
+        output.preview = true;
+        Ok(output)
+    } else {
+        restore_on(ctx, &ctx.state.db, &deck, snapshot_id).await
+    }
+}
+
+/// The restore and the answer, on `db` (the pool, or a preview's transaction).
+async fn restore_on<C: ConnectionTrait + TransactionTrait>(
+    ctx: &ToolContext<'_>,
+    db: &C,
+    deck: &deck::Model,
+    snapshot_id: i32,
+) -> Result<RestoreDeckSnapshotOutput, ToolFailure> {
+    let outcome = restore_deck_snapshot_on(db, deck, snapshot_id).await?;
     Ok(RestoreDeckSnapshotOutput {
         deck: DeckSummary::new(ctx.links, outcome.deck),
         restored: outcome.restored.into(),
-        undo_snapshot: outcome.undo_snapshot.into(),
+        undo_snapshot: Some(outcome.undo_snapshot.into()),
         restored_cards: outcome.restored_cards,
         skipped: outcome.skipped,
+        preview: false,
     })
 }
 
@@ -355,6 +431,8 @@ mod tests {
 
     #[test]
     fn the_confirmation_covers_a_pre_edit_snapshot_without_a_carve_out() {
+        assert!(RESTORE_CONFIRMATION.contains("explicit confirmation"));
+        assert!(RESTORE_CONFIRMATION.contains("`preview: true`"));
         assert!(SNAPSHOT_CONFIRMATION.contains("explicit confirmation"));
         assert!(SNAPSHOT_CONFIRMATION.contains("confirmed together with that edit"));
     }

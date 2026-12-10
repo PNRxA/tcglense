@@ -12,23 +12,37 @@
 //!
 //! Both are write tools: `server.rs`'s dispatch refuses them for a read-only credential
 //! before `run` is reached.
+//!
+//! `preview: true` ([`super::preview`]) runs the very same path — the section creation and
+//! the one adjust call — inside one transaction it then rolls back, so the answer is what the
+//! call would return (the resulting counts after saturation, the sections it would create,
+//! every per-item error) with nothing written.
+
+use std::collections::HashMap;
 
 use rmcp::model::Tool;
 use rmcp::schemars::JsonSchema;
+use sea_orm::{ConnectionTrait, TransactionTrait};
 use serde::{Deserialize, Serialize};
 
 use crate::deck_import::categorize::preset_section;
-use crate::entities::deck;
+use crate::entities::{card, deck};
 use crate::handlers::decks::{DeckCardDelta, adjust_deck_cards, load_deck};
 use crate::handlers::shared::CardResponse;
 
 use super::super::dto::CardLine;
 use super::deck_sections::{DeckSections, FALLBACK_SECTION, holding_sections, sole_holder};
+use super::deck_snapshots::SnapshotSummary;
+use super::deck_snapshots::autosnapshot::{self, AUTO_SNAPSHOT_RULE};
 use super::decks::MAX_SECTION_CHARS;
 use super::{
-    DECK_CONFIRMATION, ToolContext, ToolFailure, cards_by_external_id, input_schema, item_id,
+    ToolContext, ToolFailure, cards_by_external_id, input_schema, item_id, preview,
     resolve_deck_id, resolve_game, trimmed, write,
 };
+
+mod answer;
+
+pub use answer::{DeckCardResult, DeckRef, deck_ref, deck_ref_on, unknown_card};
 
 pub const ADD_NAME: &str = "add_deck_cards";
 pub const REMOVE_NAME: &str = "remove_deck_cards";
@@ -38,6 +52,16 @@ pub const MAX_DECK_ITEMS: usize = 100;
 pub const MAX_ITEM_QUANTITY: u32 = 100;
 /// Longest `card_id`, in characters.
 pub const MAX_CARD_ID_CHARS: usize = 200;
+
+/// The sentence the deck **card** write tools' descriptions end with (`add_deck_cards`,
+/// `remove_deck_cards`, `move_deck_cards`, `change_deck_card_printings`): preview first, show
+/// the user the exact change, then get their explicit confirmation. `create_deck`,
+/// `update_deck` and `delete_deck` keep [`super::DECK_CONFIRMATION`].
+pub const DECK_CARDS_CONFIRMATION: &str = "Before the real call, call it with `preview: true` \
+     (nothing is written) and show the user exactly what will change — for each card: name, \
+     set, collector number, quantity, foil or not, section, and which deck, with the counts \
+     and sections the preview returned — then make the real call only after getting their \
+     explicit confirmation.";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
@@ -53,6 +77,10 @@ pub struct DeckCardsInput {
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
+    /// true to preview: nothing is written, and the answer is what the call would return, marked `preview: true`. Default false.
+    #[serde(default)]
+    #[schemars(with = "bool")]
+    pub preview: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -87,50 +115,12 @@ pub struct DeckCardsOutput {
     /// Sections this call created (always empty for a removal).
     pub created_sections: Vec<String>,
     pub items: Vec<DeckCardResult>,
-}
-
-/// The deck a card change applied to, after the change.
-#[derive(Debug, Serialize)]
-pub struct DeckRef {
-    pub deck_id: i32,
-    pub name: String,
-    /// Copies in the deck (maybeboard excluded) after the change.
-    pub card_count: i64,
-    /// An absolute link to the deck's page on the site.
-    pub url: String,
-}
-
-/// One item's outcome. `quantity` / `foil_quantity` are the card's resulting absolute
-/// counts **in `section`** (after this change); `section` and both counts are `null` when
-/// the item failed (`error`).
-#[derive(Debug, Serialize)]
-pub struct DeckCardResult {
-    pub card_id: String,
-    pub card: Option<CardLine>,
-    pub section: Option<String>,
-    pub quantity: Option<i32>,
-    pub foil_quantity: Option<i32>,
+    /// The snapshot taken before this edit ([`autosnapshot`]); absent when none was.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-}
-
-impl DeckCardResult {
-    /// A failed item: no section, no counts.
-    pub fn failed(card_id: String, card: Option<CardLine>, error: String) -> Self {
-        Self {
-            card_id,
-            card,
-            section: None,
-            quantity: None,
-            foil_quantity: None,
-            error: Some(error),
-        }
-    }
-}
-
-/// The per-item error for a card id the catalog does not hold.
-pub fn unknown_card(card_id: &str) -> String {
-    format!("unknown card_id '{card_id}'; use an id returned by search_cards")
+    pub auto_snapshot: Option<SnapshotSummary>,
+    /// Present (true) only on a preview: nothing was written.
+    #[serde(skip_serializing_if = "preview::is_false")]
+    pub preview: bool,
 }
 
 /// How the deck tools' descriptions name the special sections (shared by the card tools).
@@ -149,7 +139,9 @@ pub fn add_tool() -> Tool {
              \"Lands\", …, else \"Mainboard\"); a named section the deck does not have yet is \
              created (listed in `created_sections`). {SECTIONS_RULE} Returns each card's \
              resulting counts in its section; an unknown card_id is reported on its item and \
-             the other items still apply. {DECK_CONFIRMATION}"
+             the other items still apply. With `preview: true` nothing is written and the \
+             answer is exactly what the call would return. {AUTO_SNAPSHOT_RULE} \
+             {DECK_CARDS_CONFIRMATION}"
         ),
         input_schema::<DeckCardsInput>(),
     )
@@ -166,8 +158,9 @@ pub fn remove_tool() -> Tool {
              foil count when `foil` is true. With no `section` the one section holding that \
              printing is used (if it is in several, name one). A count never goes below zero \
              and a printing with no copies left leaves the section, so report the resulting \
-             counts this returns rather than assuming. Never creates a section. \
-             {SECTIONS_RULE} {DECK_CONFIRMATION}"
+             counts this returns rather than assuming — `preview: true` returns them with \
+             nothing written. Never creates a section. {SECTIONS_RULE} \
+             {AUTO_SNAPSHOT_RULE} {DECK_CARDS_CONFIRMATION}"
         ),
         input_schema::<DeckCardsInput>(),
     )
@@ -248,23 +241,56 @@ pub async fn run(
     let deck_id = resolve_deck_id(input.deck_id)?;
     let planned = plan(&input.items, direction, 1)?;
     let deck = load_deck(ctx.state, ctx.principal.user.id, &game, deck_id).await?;
-    let (created_sections, items) = apply(ctx, &game, &deck, planned, direction).await?;
+    let cards = lookup_cards(ctx, &game, &planned).await?;
+
+    // The deck is loaded and every argument validated: nothing has been written yet. A step
+    // that must precede the write (and be part of it) goes here.
+    if preview::requested(input.preview) {
+        let txn = preview::begin(ctx.state).await?;
+        let mut output = write_on(ctx, &txn, &deck, &cards, planned, direction).await?;
+        preview::discard(txn).await?;
+        output.preview = true;
+        Ok(output)
+    } else {
+        let auto_snapshot = autosnapshot::before_deck_edit(ctx, &deck).await?;
+        let output = write_on(ctx, &ctx.state.db, &deck, &cards, planned, direction).await?;
+        Ok(DeckCardsOutput {
+            auto_snapshot,
+            ..output
+        })
+    }
+}
+
+/// The write and the answer, on `db` (the pool, or a preview's transaction).
+async fn write_on<C: ConnectionTrait + TransactionTrait>(
+    ctx: &ToolContext<'_>,
+    db: &C,
+    deck: &deck::Model,
+    cards: &HashMap<String, card::Model>,
+    planned: Vec<Planned>,
+    direction: Direction,
+) -> Result<DeckCardsOutput, ToolFailure> {
+    let (created_sections, items) = apply_on(db, deck, cards, planned, direction).await?;
     Ok(DeckCardsOutput {
-        deck: deck_ref(ctx, &deck).await?,
+        deck: deck_ref_on(ctx, db, deck).await?,
         created_sections,
         items,
+        auto_snapshot: None,
+        preview: false,
     })
 }
 
-/// The deck a change applied to, with its card count after the change.
-pub async fn deck_ref(ctx: &ToolContext<'_>, deck: &deck::Model) -> Result<DeckRef, ToolFailure> {
-    let header = super::decks::DeckSummary::of(ctx, deck).await?;
-    Ok(DeckRef {
-        deck_id: header.deck_id,
-        name: header.name,
-        card_count: header.card_count,
-        url: header.url,
-    })
+/// Every planned item's card, in one catalog read (before any write or preview transaction).
+async fn lookup_cards(
+    ctx: &ToolContext<'_>,
+    game: &str,
+    planned: &[Planned],
+) -> Result<HashMap<String, card::Model>, ToolFailure> {
+    if planned.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let ids: Vec<String> = planned.iter().map(|p| p.card_id.clone()).collect();
+    cards_by_external_id(ctx.state, game, ids).await
 }
 
 /// One item on its way to the core: its slot in the output, and where it lands.
@@ -293,12 +319,23 @@ pub async fn apply(
     planned: Vec<Planned>,
     direction: Direction,
 ) -> Result<(Vec<String>, Vec<DeckCardResult>), ToolFailure> {
+    let cards = lookup_cards(ctx, game, &planned).await?;
+    apply_on(&ctx.state.db, deck, &cards, planned, direction).await
+}
+
+/// [`apply`] with the cards already looked up, every section read and write on `db` (the
+/// pool, or a preview's transaction).
+async fn apply_on<C: ConnectionTrait + TransactionTrait>(
+    db: &C,
+    deck: &deck::Model,
+    cards: &HashMap<String, card::Model>,
+    planned: Vec<Planned>,
+    direction: Direction,
+) -> Result<(Vec<String>, Vec<DeckCardResult>), ToolFailure> {
     if planned.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
-    let ids: Vec<String> = planned.iter().map(|p| p.card_id.clone()).collect();
-    let cards = cards_by_external_id(ctx.state, game, ids).await?;
-    let mut sections = DeckSections::load(ctx.state, deck).await?;
+    let mut sections = DeckSections::load_on(db, deck).await?;
     let holders = match direction {
         Direction::Add => Default::default(),
         Direction::Remove => {
@@ -307,7 +344,7 @@ pub async fn apply(
                 .filter(|p| p.section.is_none())
                 .filter_map(|p| cards.get(&p.card_id).map(|c| c.id))
                 .collect();
-            holding_sections(ctx.state, deck, unnamed).await?
+            holding_sections(db, deck, unnamed).await?
         }
     };
 
@@ -373,7 +410,7 @@ pub async fn apply(
 
     // Sections first (a cap failure stops the call before any card is written), then every
     // surviving item in one transaction.
-    let created = sections.create_missing(ctx.state, deck, &to_create).await?;
+    let created = sections.create_missing(db, deck, &to_create).await?;
     let mut deltas = Vec::with_capacity(resolved.len());
     for item in &mut resolved {
         let section_id = match &item.section_key {
@@ -397,7 +434,7 @@ pub async fn apply(
     let counts = if deltas.is_empty() {
         Vec::new()
     } else {
-        adjust_deck_cards(ctx.state, deck, &deltas).await?
+        adjust_deck_cards(db, deck, &deltas).await?
     };
 
     for (item, count) in resolved.into_iter().zip(counts) {

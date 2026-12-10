@@ -10,7 +10,9 @@
 use axum::{Json, extract::State};
 use chrono::Utc;
 use sea_orm::sea_query::OnConflict;
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set, TransactionTrait};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, Set, TransactionTrait,
+};
 
 use crate::auth::extractor::WritableUser;
 use crate::entities::collection_item::MAX_CARD_QUANTITY;
@@ -185,9 +187,22 @@ pub(crate) async fn change_deck_card_printing_in(
     current_card: &card::Model,
     replacement: &card::Model,
 ) -> Result<CollectionQuantities, AppError> {
+    change_deck_card_printing_on(&state.db, deck, section_id, current_card, replacement).await
+}
+
+/// [`change_deck_card_printing_in`] on any connection: its transaction opens on `db`, so on a
+/// transaction (an MCP preview, `mcp::tools::preview`) it is a savepoint — the swap keeps its
+/// own atomicity while the outer transaction decides whether anything is kept.
+pub(crate) async fn change_deck_card_printing_on<C: ConnectionTrait + TransactionTrait>(
+    db: &C,
+    deck: &deck::Model,
+    section_id: i32,
+    current_card: &card::Model,
+    replacement: &card::Model,
+) -> Result<CollectionQuantities, AppError> {
     require_same_card(current_card, replacement)?;
 
-    let txn = state.db.begin().await?;
+    let txn = db.begin().await?;
     let now = Utc::now();
     touch_deck(&txn, deck.id, now).await?;
     let source = DeckCard::find()
@@ -299,7 +314,19 @@ pub(crate) async fn move_deck_card_between(
     from_section_id: i32,
     to_section_id: i32,
 ) -> Result<CollectionQuantities, AppError> {
-    let txn = state.db.begin().await?;
+    move_deck_card_between_on(&state.db, deck, card_id, from_section_id, to_section_id).await
+}
+
+/// [`move_deck_card_between`] on any connection (a transaction's included — its own
+/// transaction is then a savepoint; see [`change_deck_card_printing_on`]).
+pub(crate) async fn move_deck_card_between_on<C: ConnectionTrait + TransactionTrait>(
+    db: &C,
+    deck: &deck::Model,
+    card_id: i32,
+    from_section_id: i32,
+    to_section_id: i32,
+) -> Result<CollectionQuantities, AppError> {
+    let txn = db.begin().await?;
     let now = Utc::now();
     touch_deck(&txn, deck.id, now).await?;
     let source = DeckCard::find()
@@ -397,12 +424,15 @@ pub(crate) struct DeckCardDelta {
 /// `remove_deck_cards` tools (quantities over MCP are always deltas). The caller has already
 /// proved the deck is theirs ([`load_deck`]), every section is this deck's, and every card
 /// exists.
-pub(crate) async fn adjust_deck_cards(
-    state: &AppState,
+///
+/// Runs on any connection: on a transaction (an MCP preview, `mcp::tools::preview`) its own
+/// transaction is a savepoint — see [`change_deck_card_printing_on`].
+pub(crate) async fn adjust_deck_cards<C: ConnectionTrait + TransactionTrait>(
+    db: &C,
     deck: &deck::Model,
     items: &[DeckCardDelta],
 ) -> Result<Vec<CollectionQuantities>, AppError> {
-    let txn = state.db.begin().await?;
+    let txn = db.begin().await?;
     let now = Utc::now();
     touch_deck(&txn, deck.id, now).await?;
 
@@ -563,11 +593,11 @@ mod tests {
         let (state, deck, sections, [a, _]) = fixture().await;
         let creatures = sections["Creatures"];
 
-        let out = adjust_deck_cards(&state, &deck, &[delta(a, creatures, 2, 0)])
+        let out = adjust_deck_cards(&state.db, &deck, &[delta(a, creatures, 2, 0)])
             .await
             .unwrap();
         assert_eq!(pairs(&out), vec![(2, 0)]);
-        let out = adjust_deck_cards(&state, &deck, &[delta(a, creatures, 1, 1)])
+        let out = adjust_deck_cards(&state.db, &deck, &[delta(a, creatures, 1, 1)])
             .await
             .unwrap();
         assert_eq!(pairs(&out), vec![(3, 1)]);
@@ -578,19 +608,19 @@ mod tests {
     async fn a_removal_saturates_at_zero_and_both_zero_deletes_the_row() {
         let (state, deck, sections, [a, _]) = fixture().await;
         let lands = sections["Lands"];
-        adjust_deck_cards(&state, &deck, &[delta(a, lands, 1, 2)])
+        adjust_deck_cards(&state.db, &deck, &[delta(a, lands, 1, 2)])
             .await
             .unwrap();
 
         // Removing three regular copies of one leaves none, without an error; foils kept.
-        let out = adjust_deck_cards(&state, &deck, &[delta(a, lands, -3, 0)])
+        let out = adjust_deck_cards(&state.db, &deck, &[delta(a, lands, -3, 0)])
             .await
             .unwrap();
         assert_eq!(pairs(&out), vec![(0, 2)]);
         assert_eq!(rows(&state, deck.id).await, vec![(a, lands, 0, 2)]);
 
         // Removing more foils than held empties the row: it is gone.
-        let out = adjust_deck_cards(&state, &deck, &[delta(a, lands, 0, -5)])
+        let out = adjust_deck_cards(&state.db, &deck, &[delta(a, lands, 0, -5)])
             .await
             .unwrap();
         assert_eq!(pairs(&out), vec![(0, 0)]);
@@ -603,12 +633,12 @@ mod tests {
         let creatures = sections["Creatures"];
         let lands = sections["Lands"];
         // The card is in the deck — but in another section, which this must not touch.
-        adjust_deck_cards(&state, &deck, &[delta(a, lands, 1, 0)])
+        adjust_deck_cards(&state.db, &deck, &[delta(a, lands, 1, 0)])
             .await
             .unwrap();
 
         let out = adjust_deck_cards(
-            &state,
+            &state.db,
             &deck,
             &[delta(a, creatures, -1, -1), delta(b, creatures, -2, 0)],
         )
@@ -624,7 +654,7 @@ mod tests {
         let creatures = sections["Creatures"];
 
         let out = adjust_deck_cards(
-            &state,
+            &state.db,
             &deck,
             &[
                 delta(a, creatures, 2, 0),
@@ -649,14 +679,18 @@ mod tests {
     async fn over_the_maximum_fails_and_rolls_back_the_whole_batch() {
         let (state, deck, sections, [a, b]) = fixture().await;
         let creatures = sections["Creatures"];
-        adjust_deck_cards(&state, &deck, &[delta(a, creatures, MAX_CARD_QUANTITY, 0)])
-            .await
-            .unwrap();
+        adjust_deck_cards(
+            &state.db,
+            &deck,
+            &[delta(a, creatures, MAX_CARD_QUANTITY, 0)],
+        )
+        .await
+        .unwrap();
         let before = rows(&state, deck.id).await;
 
         // The first item alone would apply; the second overflows, so neither may be written.
         let err = adjust_deck_cards(
-            &state,
+            &state.db,
             &deck,
             &[delta(b, creatures, 3, 0), delta(a, creatures, 1, 0)],
         )
@@ -674,11 +708,11 @@ mod tests {
         assert_eq!(rows(&state, deck.id).await, before);
 
         // An extreme delta can't overflow the arithmetic on its way to the same refusal.
-        let err = adjust_deck_cards(&state, &deck, &[delta(a, creatures, 0, i32::MAX)])
+        let err = adjust_deck_cards(&state.db, &deck, &[delta(a, creatures, 0, i32::MAX)])
             .await
             .unwrap_err();
         assert!(matches!(err, AppError::Validation(_)), "{err:?}");
-        let out = adjust_deck_cards(&state, &deck, &[delta(a, creatures, i32::MIN, 0)])
+        let out = adjust_deck_cards(&state.db, &deck, &[delta(a, creatures, i32::MIN, 0)])
             .await
             .unwrap();
         assert_eq!(pairs(&out), vec![(0, 0)]);
@@ -692,7 +726,7 @@ mod tests {
         active.updated_at = Set(stale);
         let deck = active.update(&state.db).await.unwrap();
 
-        adjust_deck_cards(&state, &deck, &[delta(a, sections["Creatures"], 1, 0)])
+        adjust_deck_cards(&state.db, &deck, &[delta(a, sections["Creatures"], 1, 0)])
             .await
             .unwrap();
         let after = Deck::find_by_id(deck.id)

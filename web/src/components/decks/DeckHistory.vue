@@ -139,8 +139,8 @@ const diffLayout = ref<'sections' | 'deck'>('sections')
               {{ takeError }}
             </p>
             <p v-else class="text-muted-foreground text-xs">
-              Up to {{ SNAPSHOT_MANUAL_MAX }} per deck. Automatic ones (taken before a restore)
-              don't count towards that.
+              Up to {{ SNAPSHOT_MANUAL_MAX }} per deck. Automatic ones (taken before a restore or an
+              AI assistant's edit) don't count towards that.
             </p>
           </form>
 

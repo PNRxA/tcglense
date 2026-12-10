@@ -9,7 +9,7 @@
 //! `build_collection_csv` (`GET /api/collection/{game}/export`),
 //! `collection_cards_export_statement` / `wishlist_cards_export_statement` +
 //! `card_export::holdings_export_page` (the `…/cards/export` drains, one bounded page at a
-//! time), `decks::import_deck_for` (`POST /api/decks/{game}/import`) and
+//! time), `decks::plan_deck_import` + `finish_deck_import` (`POST /api/decks/{game}/import`) and
 //! `decks::deck_export_rows` + `render_deck_export` (`GET …/{deck_id}/export`). So the import
 //! pipelines' rules — every collection import is one-off, a replace matching nothing is
 //! refused, Moxfield link import is off, the sniff order and the `text_list` grammar, the
@@ -34,19 +34,27 @@ use serde::Serialize;
 
 use super::{ToolFailure, check_range};
 
-/// The sentence `import_collection`'s description ends with: the user sees where the cards
-/// come from, how they are applied, and — for `replace` — that everything else is removed.
-pub const COLLECTION_IMPORT_CONFIRMATION: &str = "Only call this after showing the user the \
-     source (the link, or the pasted list and how many lines it has), the mode and what it \
-     does — and for replace, that every card in their collection that is not in the import \
-     will be removed from the collection — and getting their explicit confirmation.";
+/// The sentence `import_collection`'s description ends with: for pasted content the assistant
+/// previews the import first (`preview: true`) and shows its counts; for a link (which cannot
+/// be previewed) it shows the source and mode. Either way the user sees where the cards come
+/// from, how they are applied, and — for `replace` — that everything else is removed.
+pub const COLLECTION_IMPORT_CONFIRMATION: &str = "For pasted content, first call this with \
+     preview: true (nothing is imported) and show the user the counts it returns; for a link, \
+     which cannot be previewed, show the link. Either way show the user the source (the link, \
+     or the pasted list and how many lines it has), the mode and what it does — and for \
+     replace, that every card in their collection that is not in the import will be removed \
+     from the collection (the preview's removed_cards) — and only call it without preview \
+     after getting their explicit confirmation.";
 
-/// The sentence `import_deck`'s description ends with: the user sees the source and the
-/// deck that will be created.
-pub const DECK_IMPORT_CONFIRMATION: &str = "Only call this after showing the user the source \
-     (the link, or the pasted list) and the name the new deck will have (a link keeps the \
-     provider's deck name), and that calling it again creates a second deck, and getting \
-     their explicit confirmation.";
+/// The sentence `import_deck`'s description ends with: for pasted content, preview first;
+/// the user sees the source and the deck that will be created (a link cannot be previewed, so
+/// for one the source alone).
+pub const DECK_IMPORT_CONFIRMATION: &str = "For pasted content, call it first with `preview: \
+     true` (nothing is created) and show the user the source (the pasted list) and the deck \
+     the preview returned — its name, card count and the cards left out; for a link, which \
+     cannot be previewed, show the source (the link) and that the new deck keeps the \
+     provider's deck name. Say that calling it again creates a second deck, and make the real \
+     call only after getting their explicit confirmation.";
 
 /// Rows an export page holds when the call names no `limit`.
 pub const DEFAULT_EXPORT_LIMIT: u16 = 200;

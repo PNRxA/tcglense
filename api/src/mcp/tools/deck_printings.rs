@@ -10,27 +10,33 @@
 //! in by one item can be swapped again by a later one. Never creates a section.
 //!
 //! A write tool: `server.rs`'s dispatch refuses it for a read-only credential before `run`
-//! is reached.
+//! is reached. `preview: true` ([`super::preview`]) runs every item in one transaction it then
+//! rolls back (each swap a savepoint, so a refused item rolls back alone and a later item sees
+//! an earlier one's swap), with nothing written.
 
 use std::collections::HashMap;
 
 use rmcp::model::Tool;
 use rmcp::schemars::JsonSchema;
+use sea_orm::{ConnectionTrait, TransactionTrait};
 use serde::{Deserialize, Serialize};
 
-use crate::entities::card;
-use crate::handlers::decks::{change_deck_card_printing_in, load_deck};
+use crate::entities::{card, deck};
+use crate::handlers::decks::{change_deck_card_printing_on, load_deck};
 use crate::handlers::shared::CardResponse;
 
 use super::super::dto::CardLine;
 use super::deck_cards::{
-    DeckRef, MAX_CARD_ID_CHARS, MAX_DECK_ITEMS, SECTIONS_RULE, deck_ref, unknown_card,
+    DECK_CARDS_CONFIRMATION, DeckRef, MAX_CARD_ID_CHARS, MAX_DECK_ITEMS, SECTIONS_RULE,
+    deck_ref_on, unknown_card,
 };
 use super::deck_sections::{DeckSections, holding_sections, sole_holder};
+use super::deck_snapshots::SnapshotSummary;
+use super::deck_snapshots::autosnapshot::{self, AUTO_SNAPSHOT_RULE};
 use super::decks::MAX_SECTION_CHARS;
 use super::{
-    DECK_CONFIRMATION, ToolContext, ToolFailure, app_error_message, cards_by_external_id,
-    input_schema, item_id, resolve_deck_id, resolve_game, trimmed, write,
+    ToolContext, ToolFailure, app_error_message, cards_by_external_id, input_schema, item_id,
+    preview, resolve_deck_id, resolve_game, trimmed, write,
 };
 
 pub const NAME: &str = "change_deck_card_printings";
@@ -48,6 +54,10 @@ pub struct ChangePrintingsInput {
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
+    /// true to preview: nothing is written, and the answer is what the call would return, marked `preview: true`. Default false.
+    #[serde(default)]
+    #[schemars(with = "bool")]
+    pub preview: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -72,6 +82,12 @@ pub struct PrintingItem {
 pub struct ChangePrintingsOutput {
     pub deck: DeckRef,
     pub items: Vec<PrintingResult>,
+    /// The snapshot taken before this edit ([`autosnapshot`]); absent when none was.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_snapshot: Option<SnapshotSummary>,
+    /// Present (true) only on a preview: nothing was written.
+    #[serde(skip_serializing_if = "preview::is_false")]
+    pub preview: bool,
 }
 
 /// One swap's outcome. `quantity` / `foil_quantity` are the new printing's resulting absolute
@@ -106,7 +122,9 @@ pub fn tool() -> Tool {
              order, each on its own, so a failed item (an unknown id, a card not in the deck, \
              a different card) is reported on its item while the others still apply. Never \
              creates a section. {SECTIONS_RULE} Returns each item's old and new printing and \
-             the new printing's resulting counts in its section. {DECK_CONFIRMATION}"
+             the new printing's resulting counts in its section. With `preview: true` nothing \
+             is written and the answer is exactly what the call would return. \
+             {AUTO_SNAPSHOT_RULE} {DECK_CARDS_CONFIRMATION}"
         ),
         input_schema::<ChangePrintingsInput>(),
     )
@@ -157,17 +175,44 @@ pub async fn run(
     let deck_id = resolve_deck_id(input.deck_id)?;
     let planned = plan(&input)?;
     let deck = load_deck(ctx.state, ctx.principal.user.id, &game, deck_id).await?;
-
     let ids: Vec<String> = planned
         .iter()
         .flat_map(|p| [p.card_id.clone(), p.new_card_id.clone()])
         .collect();
     let cards = cards_by_external_id(ctx.state, &game, ids).await?;
-    let sections = DeckSections::load(ctx.state, &deck).await?;
+
+    // The deck is loaded and every argument validated: nothing has been written yet. A step
+    // that must precede the write (and be part of it) goes here.
+    if preview::requested(input.preview) {
+        let txn = preview::begin(ctx.state).await?;
+        let mut output = write_on(ctx, &txn, &deck, &cards, planned).await?;
+        preview::discard(txn).await?;
+        output.preview = true;
+        Ok(output)
+    } else {
+        let auto_snapshot = autosnapshot::before_deck_edit(ctx, &deck).await?;
+        let output = write_on(ctx, &ctx.state.db, &deck, &cards, planned).await?;
+        Ok(ChangePrintingsOutput {
+            auto_snapshot,
+            ..output
+        })
+    }
+}
+
+/// The swaps and the answer, every read and write on `db` (the pool, or a preview's
+/// transaction).
+async fn write_on<C: ConnectionTrait + TransactionTrait>(
+    ctx: &ToolContext<'_>,
+    db: &C,
+    deck: &deck::Model,
+    cards: &HashMap<String, card::Model>,
+    planned: Vec<Planned>,
+) -> Result<ChangePrintingsOutput, ToolFailure> {
+    let sections = DeckSections::load_on(db, deck).await?;
     // Both sides of every swap: a printing swapped in by one item can be the source of a
     // later one, so the holder map tracks it from the start.
     let card_ids: Vec<i32> = cards.values().map(|c| c.id).collect();
-    let mut holders = holding_sections(ctx.state, &deck, card_ids).await?;
+    let mut holders = holding_sections(db, deck, card_ids).await?;
 
     let line = |card: &card::Model| CardLine::from(CardResponse::from(card.clone()));
     let mut items = Vec::with_capacity(planned.len());
@@ -204,8 +249,7 @@ pub async fn run(
                     continue;
                 }
             };
-        match change_deck_card_printing_in(ctx.state, &deck, section.0, current, replacement).await
-        {
+        match change_deck_card_printing_on(db, deck, section.0, current, replacement).await {
             Ok(counts) => {
                 record_swap(&mut holders, current.id, replacement.id, section.0);
                 result.section = Some(section.1);
@@ -217,8 +261,10 @@ pub async fn run(
         items.push(result);
     }
     Ok(ChangePrintingsOutput {
-        deck: deck_ref(ctx, &deck).await?,
+        deck: deck_ref_on(ctx, db, deck).await?,
         items,
+        auto_snapshot: None,
+        preview: false,
     })
 }
 
@@ -276,6 +322,7 @@ mod tests {
                 })
                 .collect(),
             game: None,
+            preview: None,
         }
     }
 

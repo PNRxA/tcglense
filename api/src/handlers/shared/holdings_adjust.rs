@@ -24,8 +24,7 @@
 use chrono::Utc;
 use sea_orm::sea_query::{Expr, ExprTrait, OnConflict, Query, SimpleExpr};
 use sea_orm::{
-    ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, EntityTrait, QueryFilter,
-    TransactionTrait,
+    ColumnTrait, Condition, ConnectionTrait, EntityTrait, QueryFilter, TransactionTrait,
 };
 use serde::Deserialize;
 
@@ -36,7 +35,7 @@ use crate::error::AppError;
 use crate::state::AppState;
 
 use super::holdings::{CollectionQuantities, HoldingCounts};
-use super::lookup::{load_card, require_game};
+use super::lookup::{load_card_in, require_game};
 
 /// Body of `POST .../cards/{id}/adjust`: signed changes to the held counts (not absolute
 /// values). Each delta is optional and defaults to `0`; a removal saturates at zero, and
@@ -152,18 +151,8 @@ pub(crate) async fn adjust_card_holding(
     external_id: &str,
     delta: HoldingDelta,
 ) -> Result<CollectionQuantities, AppError> {
-    require_game(game)?;
-    let delta = delta.validate()?;
-    let card = load_card(state, game, external_id).await?;
-
-    let outcome = match surface {
-        HoldingsSurface::Collection => {
-            apply_delta::<collection_item::Entity>(&state.db, user_id, game, card.id, delta).await?
-        }
-        HoldingsSurface::Wishlist => {
-            apply_delta::<wishlist_item::Entity>(&state.db, user_id, game, card.id, delta).await?
-        }
-    };
+    let outcome =
+        adjust_card_holding_in(&state.db, surface, user_id, game, external_id, delta).await?;
 
     if outcome.wrote {
         // The holdings changed: orphan the surface's cached analytics bodies (#413/#680).
@@ -173,6 +162,34 @@ pub(crate) async fn adjust_card_holding(
             .await;
     }
     Ok(outcome.counts)
+}
+
+/// [`adjust_card_holding`]'s write on a caller's connection, **without** the side effect —
+/// the caller owes `bump_surface_holdings` when `wrote` (the wrapper above pays it).
+///
+/// On the pool this is the real write (its own transaction); on an open transaction — an MCP
+/// preview's (`mcp::tools::preview`) — that transaction is a savepoint, so a refused delta
+/// rolls back alone while a later call on the same transaction sees this one's write.
+pub(crate) async fn adjust_card_holding_in(
+    conn: &(impl ConnectionTrait + TransactionTrait),
+    surface: HoldingsSurface,
+    user_id: i32,
+    game: &str,
+    external_id: &str,
+    delta: HoldingDelta,
+) -> Result<AdjustOutcome, AppError> {
+    require_game(game)?;
+    let delta = delta.validate()?;
+    let card = load_card_in(conn, game, external_id).await?;
+
+    match surface {
+        HoldingsSurface::Collection => {
+            apply_delta::<collection_item::Entity>(conn, user_id, game, card.id, delta).await
+        }
+        HoldingsSurface::Wishlist => {
+            apply_delta::<wishlist_item::Entity>(conn, user_id, game, card.id, delta).await
+        }
+    }
 }
 
 /// What [`apply_delta`] / [`apply_delta_in`] left behind: the resulting counts, and whether a row was touched.
@@ -205,9 +222,10 @@ pub(crate) fn holding_key<E: CardHoldingTable>(
 /// Apply a validated `delta` to one internal card's holding row in a single transaction.
 ///
 /// The transaction wrapper around [`apply_delta_in`]: commits when it wrote, rolls back when
-/// it did not (an unheld removal) or failed (a result over the maximum).
+/// it did not (an unheld removal) or failed (a result over the maximum). On an open
+/// transaction (a preview) "the transaction" is a savepoint under it.
 pub(crate) async fn apply_delta<E: CardHoldingTable>(
-    db: &DatabaseConnection,
+    db: &(impl ConnectionTrait + TransactionTrait),
     user_id: i32,
     game: &str,
     card_id: i32,
@@ -357,6 +375,8 @@ pub(crate) async fn apply_delta_in<E: CardHoldingTable, C: ConnectionTrait>(
 
 #[cfg(test)]
 mod tests {
+    use sea_orm::DatabaseConnection;
+
     use super::*;
     use crate::entities::prelude::{CollectionItem, WishlistItem};
     use crate::test_support::{insert_card, insert_holding, insert_user, migrated_memory_db};

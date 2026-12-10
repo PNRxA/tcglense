@@ -8,7 +8,10 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
-use sea_orm::{ColumnTrait, Condition, DatabaseConnection, EntityTrait, QueryFilter, QuerySelect};
+use sea_orm::{
+    ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, EntityTrait, QueryFilter,
+    QuerySelect,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::analytics_cache::HoldingsSurface;
@@ -222,10 +225,20 @@ pub(crate) async fn load_product(
     game: &str,
     id: &str,
 ) -> Result<product::Model, AppError> {
+    load_product_in(&state.db, game, id).await
+}
+
+/// [`load_product`] on a caller's connection — an MCP preview's transaction
+/// (`mcp::tools::preview`), whose open transaction a pool read would wait on.
+pub(crate) async fn load_product_in(
+    conn: &impl ConnectionTrait,
+    game: &str,
+    id: &str,
+) -> Result<product::Model, AppError> {
     Product::find()
         .filter(product::Column::Game.eq(game))
         .filter(product::Column::ExternalId.eq(id))
-        .one(&state.db)
+        .one(conn)
         .await?
         .ok_or_else(|| AppError::NotFound(format!("product '{id}' not found")))
 }

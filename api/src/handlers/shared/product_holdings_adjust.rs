@@ -10,11 +10,14 @@
 //! delete at both zero — is the very statement the card adjust runs, on both backends.
 //!
 //! The `PUT`'s rules and side effects hold: the product is resolved by external id within
-//! the game exactly as the `PUT` resolves it ([`load_product`] — unknown = `404`),
+//! the game exactly as the `PUT` resolves it
+//! ([`load_product`](super::product_holdings::load_product) — unknown = `404`),
 //! `updated_at` moves on every write, and a write owes the surface's
 //! [`after_product_write`] (the side-effect seam the `PUT` goes through too).
 //!
 //! [`MAX_CARD_QUANTITY`]: crate::entities::collection_item::MAX_CARD_QUANTITY
+
+use sea_orm::{ConnectionTrait, TransactionTrait};
 
 use crate::analytics_cache::HoldingsSurface;
 use crate::entities::{collection_product_item, wishlist_product_item};
@@ -24,7 +27,7 @@ use crate::state::AppState;
 use super::holdings::HoldingCounts;
 use super::holdings_adjust::{AdjustOutcome, CardHoldingTable, HoldingDelta, apply_delta};
 use super::lookup::require_game;
-use super::product_holdings::{after_product_write, load_product};
+use super::product_holdings::{after_product_write, load_product_in};
 
 impl HoldingCounts for collection_product_item::Model {
     fn quantity(&self) -> i32 {
@@ -88,29 +91,42 @@ pub(crate) async fn adjust_product_holding(
     external_id: &str,
     delta: HoldingDelta,
 ) -> Result<AdjustOutcome, AppError> {
-    require_game(game)?;
-    let delta = delta.validate()?;
-    let product = load_product(state, game, external_id).await?;
-
-    let outcome = match surface {
-        HoldingsSurface::Collection => {
-            apply_delta::<collection_product_item::Entity>(
-                &state.db, user_id, game, product.id, delta,
-            )
-            .await?
-        }
-        HoldingsSurface::Wishlist => {
-            apply_delta::<wishlist_product_item::Entity>(
-                &state.db, user_id, game, product.id, delta,
-            )
-            .await?
-        }
-    };
-
+    let outcome =
+        adjust_product_holding_in(&state.db, surface, user_id, game, external_id, delta).await?;
     if outcome.wrote {
         after_product_write(state, surface, user_id, game).await;
     }
     Ok(outcome)
+}
+
+/// [`adjust_product_holding`]'s write on a caller's connection, **without** the side effect —
+/// a write (`wrote`) owes the surface's [`after_product_write`] (the wrapper above pays it).
+///
+/// On the pool this is the real write (its own transaction); on an open transaction — an MCP
+/// preview's (`mcp::tools::preview`) — that transaction is a savepoint, so a refused delta
+/// rolls back alone while a later call on the same transaction sees this one's write.
+pub(crate) async fn adjust_product_holding_in(
+    conn: &(impl ConnectionTrait + TransactionTrait),
+    surface: HoldingsSurface,
+    user_id: i32,
+    game: &str,
+    external_id: &str,
+    delta: HoldingDelta,
+) -> Result<AdjustOutcome, AppError> {
+    require_game(game)?;
+    let delta = delta.validate()?;
+    let product = load_product_in(conn, game, external_id).await?;
+
+    match surface {
+        HoldingsSurface::Collection => {
+            apply_delta::<collection_product_item::Entity>(conn, user_id, game, product.id, delta)
+                .await
+        }
+        HoldingsSurface::Wishlist => {
+            apply_delta::<wishlist_product_item::Entity>(conn, user_id, game, product.id, delta)
+                .await
+        }
+    }
 }
 
 #[cfg(test)]

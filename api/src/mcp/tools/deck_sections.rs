@@ -6,18 +6,18 @@
 //! ([`DeckSections::check_new_name`]).
 //!
 //! A missing target section is created through the REST create's core
-//! ([`crate::handlers::decks::create_section_in`] — its cap, uniqueness and append
+//! ([`crate::handlers::decks::create_section_on`] — its cap, uniqueness and append
 //! position), with its maybeboard flag seeded by
 //! [`crate::handlers::decks::is_maybeboard_section_name`]; removal never creates one.
 
 use std::collections::HashMap;
 
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
+use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder};
 
 use crate::entities::prelude::{DeckCard, DeckSection};
 use crate::entities::{deck, deck_card, deck_section};
 use crate::error::AppError;
-use crate::handlers::decks::{create_section_in, is_maybeboard_section_name};
+use crate::handlers::decks::{create_section_on, is_maybeboard_section_name};
 use crate::state::AppState;
 
 use super::ToolFailure;
@@ -34,11 +34,19 @@ pub struct DeckSections {
 impl DeckSections {
     /// Every section of `deck`, in display order (position, then id).
     pub async fn load(state: &AppState, deck: &deck::Model) -> Result<Self, ToolFailure> {
+        Self::load_on(&state.db, deck).await
+    }
+
+    /// [`Self::load`] on any connection (a preview's transaction, `super::preview`).
+    pub async fn load_on<C: ConnectionTrait>(
+        db: &C,
+        deck: &deck::Model,
+    ) -> Result<Self, ToolFailure> {
         let sections = DeckSection::find()
             .filter(deck_section::Column::DeckId.eq(deck.id))
             .order_by_asc(deck_section::Column::Position)
             .order_by_asc(deck_section::Column::Id)
-            .all(&state.db)
+            .all(db)
             .await
             .map_err(|e| ToolFailure::from(AppError::from(e)))?;
         Ok(Self { sections })
@@ -195,9 +203,9 @@ impl DeckSections {
     /// third case-variant would only deepen it; callers report it on the item first). A
     /// failure (the section cap, say) fails the whole call — the caller has written no card
     /// yet.
-    pub async fn create_missing(
+    pub async fn create_missing<C: ConnectionTrait>(
         &mut self,
-        state: &AppState,
+        db: &C,
         deck: &deck::Model,
         wanted: &[String],
     ) -> Result<Vec<String>, ToolFailure> {
@@ -207,7 +215,7 @@ impl DeckSections {
                 continue;
             }
             let section =
-                create_section_in(state, deck, name, is_maybeboard_section_name(name)).await?;
+                create_section_on(db, deck, name, is_maybeboard_section_name(name)).await?;
             created.push(section.name.clone());
             self.sections.push(section);
         }
@@ -249,8 +257,8 @@ pub fn find_by_name<'a, T>(
 }
 
 /// For each internal card id, the sections of `deck` holding a row of that exact printing.
-pub async fn holding_sections(
-    state: &AppState,
+pub async fn holding_sections<C: ConnectionTrait>(
+    db: &C,
     deck: &deck::Model,
     card_ids: Vec<i32>,
 ) -> Result<HashMap<i32, Vec<i32>>, ToolFailure> {
@@ -261,7 +269,7 @@ pub async fn holding_sections(
     let rows = DeckCard::find()
         .filter(deck_card::Column::DeckId.eq(deck.id))
         .filter(deck_card::Column::CardId.is_in(card_ids))
-        .all(&state.db)
+        .all(db)
         .await
         .map_err(|e| ToolFailure::from(AppError::from(e)))?;
     for row in rows {

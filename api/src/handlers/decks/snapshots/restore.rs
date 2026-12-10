@@ -14,7 +14,7 @@
 //! **skipped and reported** by name, rather than failing the restore whole.
 
 use chrono::Utc;
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, TransactionTrait};
+use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, TransactionTrait};
 
 use crate::entities::deck;
 use crate::entities::deck_card;
@@ -27,19 +27,21 @@ use super::super::copy::insert_sections_with_cards;
 use super::super::{NewDeckCard, NewDeckSection, deck_header, touch_deck};
 use super::capture::take_snapshot_in;
 use super::payload::SnapshotPayload;
-use super::view::resolve_cards;
+use super::view::resolve_cards_on;
 use super::{
     DeckSnapshotMissingCard, DeckSnapshotOrigin, DeckSnapshotRestore, DeckSnapshotSummary,
-    MAX_SNAPSHOT_LABEL, load_snapshot,
+    MAX_SNAPSHOT_LABEL, load_snapshot_on,
 };
 
 /// The automatic snapshot's label: what it is the undo of.
 ///
-/// An automatic snapshot's own label is one of these, so quoting it would nest a level per
-/// undo (`Before restoring “Before restoring “…””`) — it is named by its date instead.
+/// An automatic snapshot's own label is one of these (or, for an assistant snapshot, the app's
+/// fixed wording), so quoting it would nest a level per undo (`Before restoring “Before
+/// restoring “…””`) — any snapshot the app took is named by its date instead; only a manual
+/// one's label (the owner's words) is quoted.
 fn undo_label(restored: &crate::entities::deck_snapshot::Model) -> String {
     let at = restored.created_at.format("%Y-%m-%d %H:%M UTC");
-    let is_auto = restored.origin == DeckSnapshotOrigin::Auto.as_str();
+    let is_auto = DeckSnapshotOrigin::from_column(&restored.origin) != DeckSnapshotOrigin::Manual;
     let what = match &restored.label {
         Some(label) if !is_auto => format!("\u{201c}{label}\u{201d}"),
         _ if is_auto => format!("the automatic snapshot of {at}"),
@@ -107,15 +109,28 @@ pub(crate) async fn restore_deck_snapshot(
     deck: &deck::Model,
     snapshot_id: i32,
 ) -> Result<DeckSnapshotRestore, AppError> {
-    let snapshot = load_snapshot(state, deck.id, snapshot_id).await?;
+    restore_deck_snapshot_on(&state.db, deck, snapshot_id).await
+}
+
+/// [`restore_deck_snapshot`] on any connection, every read and write through `db`. On a
+/// transaction (an MCP preview, `mcp::tools::preview`) its own transaction is a savepoint:
+/// the undo snapshot, its pruning, the delete and the insert all run, and the caller's
+/// rollback takes every one of them back — no automatic snapshot is left and none is pruned.
+/// The returned `undo_snapshot` then names a row that no longer exists.
+pub(crate) async fn restore_deck_snapshot_on<C: ConnectionTrait + TransactionTrait>(
+    db: &C,
+    deck: &deck::Model,
+    snapshot_id: i32,
+) -> Result<DeckSnapshotRestore, AppError> {
+    let snapshot = load_snapshot_on(db, deck.id, snapshot_id).await?;
     // Decoded (validated) and resolved before the transaction opens: a payload that can't be
     // read refuses the restore with nothing written.
     let payload = SnapshotPayload::decode(&snapshot.payload)?;
-    let found = resolve_cards(state, &deck.game, payload.cards.iter().map(|c| c.card_id)).await?;
+    let found = resolve_cards_on(db, &deck.game, payload.cards.iter().map(|c| c.card_id)).await?;
     let plan = plan_restore(payload, |id| found.contains_key(&id));
 
     let now = Utc::now();
-    let txn = state.db.begin().await?;
+    let txn = db.begin().await?;
     // First statement, as on every deck-card write: it takes the deck row, so nothing else
     // writes this deck's cards between the undo capture and the replace.
     touch_deck(&txn, deck.id, now).await?;
@@ -141,11 +156,11 @@ pub(crate) async fn restore_deck_snapshot(
 
     // Re-read for the bumped `updated_at`; the header is built through the one seam.
     let updated = Deck::find_by_id(deck.id)
-        .one(&state.db)
+        .one(db)
         .await?
         .ok_or_else(|| AppError::NotFound("deck not found".to_string()))?;
     Ok(DeckSnapshotRestore {
-        deck: deck_header(&state.db, &updated).await?,
+        deck: deck_header(db, &updated).await?,
         restored: DeckSnapshotSummary::from(&snapshot),
         undo_snapshot: DeckSnapshotSummary::from(&undo),
         restored_cards: plan.restored_cards,
@@ -235,6 +250,15 @@ mod tests {
             undo_label(&snapshot(
                 Some("Before restoring \u{201c}v1\u{201d}"),
                 DeckSnapshotOrigin::Auto
+            )),
+            "Before restoring the automatic snapshot of 2023-11-14 22:13 UTC"
+        );
+        // So is the snapshot taken before an assistant's edit: its fixed label is the app's
+        // wording, not the owner's.
+        assert_eq!(
+            undo_label(&snapshot(
+                Some(super::super::ASSISTANT_SNAPSHOT_LABEL),
+                DeckSnapshotOrigin::Assistant
             )),
             "Before restoring the automatic snapshot of 2023-11-14 22:13 UTC"
         );

@@ -32,7 +32,10 @@ mod types;
 use std::collections::HashMap;
 
 use sea_orm::sea_query::Expr;
-use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QuerySelect};
+use sea_orm::{
+    ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait, QueryFilter, QuerySelect,
+    TransactionTrait,
+};
 
 use crate::entities::card;
 use crate::entities::prelude::Card;
@@ -167,6 +170,19 @@ pub async fn execute_file_import(
     mode: ReconcileMode,
     bytes: &[u8],
 ) -> Result<ImportSummary, ImportError> {
+    execute_file_import_in(db, user_id, game, mode, bytes, Apply::Write).await
+}
+
+/// [`execute_file_import`], or — with [`Apply::Preview`] — its summary with nothing written
+/// (the plan is never applied; see [`reconcile::reconcile_in`]).
+pub(crate) async fn execute_file_import_in(
+    db: &(impl ConnectionTrait + TransactionTrait),
+    user_id: i32,
+    game: &str,
+    mode: ReconcileMode,
+    bytes: &[u8],
+    apply: Apply,
+) -> Result<ImportSummary, ImportError> {
     let parsed = match csv_import::parse_csv(bytes)? {
         Some(parsed) => parsed,
         None => parse_text_list(bytes)?,
@@ -180,7 +196,11 @@ pub async fn execute_file_import(
     if holdings.is_empty() {
         return Err(ImportError::EmptyCollection);
     }
-    reconcile_holdings(db, user_id, game, provider, mode, holdings).await
+    Ok(
+        reconcile::reconcile_in(db, user_id, game, mode, holdings, apply)
+            .await?
+            .into_summary(provider),
+    )
 }
 
 /// Add holdings **on top of** the caller's collection — the `merge` reconcile, for a caller
@@ -197,13 +217,27 @@ pub async fn execute_file_import(
 /// An empty `holdings` is not refused here: the caller knows what "nothing to add" means for
 /// its source (an empty deck, a precon whose cards have all left the catalog) and words the
 /// `422` itself.
-pub async fn merge_holdings(
-    db: &DatabaseConnection,
+///
+/// With [`Apply::Preview`] it answers the outcome with nothing written (see
+/// [`reconcile::reconcile_in`]).
+pub(crate) async fn merge_holdings(
+    db: &(impl ConnectionTrait + TransactionTrait),
     user_id: i32,
     game: &str,
     holdings: Vec<FetchedHolding>,
+    apply: Apply,
 ) -> Result<ReconcileOutcome, ImportError> {
-    reconcile::reconcile(db, user_id, game, ReconcileMode::Merge, holdings).await
+    reconcile::reconcile_in(db, user_id, game, ReconcileMode::Merge, holdings, apply).await
+}
+
+/// Whether a reconcile writes its plan ([`Apply::Write`], every REST import and
+/// add-to-collection) or only answers what it would do ([`Apply::Preview`] — the MCP tools'
+/// `preview: true`, issue #774: the same engine, stopped before the plan is applied, its
+/// star fold rolled back; see [`reconcile::reconcile_in`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Apply {
+    Write,
+    Preview,
 }
 
 /// Read the content as a plain-text card list (one `1 Sol Ring (C21) 263 *F*` line per
@@ -284,7 +318,7 @@ const UNRECOGNISED_FORMAT: &str = "that doesn't look like a collection we can re
 /// fallback: a supplied-but-unmatched pair stays unmatched rather than silently importing
 /// a different art at a different price.
 pub(crate) async fn printing_rows_to_holdings(
-    db: &DatabaseConnection,
+    db: &impl ConnectionTrait,
     game: &str,
     rows: Vec<csv_import::PrintingRow>,
 ) -> Result<Vec<FetchedHolding>, ImportError> {

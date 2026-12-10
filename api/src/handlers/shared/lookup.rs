@@ -2,7 +2,7 @@
 //! set-group resolution) that both the catalog and collection handlers use to turn
 //! a `game`/`code`/`id` path segment into a validated entity (or a 404).
 
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter};
 
 use crate::catalog::{self, Game};
 use crate::entities::prelude::{Card, CardSet};
@@ -36,10 +36,20 @@ pub(crate) async fn load_card(
     game: &str,
     id: &str,
 ) -> Result<card::Model, AppError> {
+    load_card_in(&state.db, game, id).await
+}
+
+/// [`load_card`] on a caller's connection — an MCP preview's transaction
+/// (`mcp::tools::preview`), whose open transaction a pool read would wait on.
+pub(crate) async fn load_card_in(
+    conn: &impl ConnectionTrait,
+    game: &str,
+    id: &str,
+) -> Result<card::Model, AppError> {
     Card::find()
         .filter(card::Column::Game.eq(game))
         .filter(card::Column::ExternalId.eq(id))
-        .one(&state.db)
+        .one(conn)
         .await?
         .ok_or_else(|| AppError::NotFound(format!("card '{id}' not found")))
 }

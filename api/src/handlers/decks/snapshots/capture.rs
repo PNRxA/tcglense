@@ -4,10 +4,14 @@
 //! transaction (a manual snapshot opens its own; a restore runs it inside its rollback), locks
 //! the deck row first so the capture can't interleave with a card write (every deck-card write
 //! takes the same row through `touch_deck` as its first statement), applies the per-kind budget
-//! — a manual snapshot past [`MAX_MANUAL_SNAPSHOTS`] is refused, an automatic one prunes the
-//! oldest automatic ones down to [`MAX_AUTO_SNAPSHOTS`] — then reads the deck and writes the row.
-
-use chrono::Utc;
+//! — a manual snapshot past [`MAX_MANUAL_SNAPSHOTS`] is refused, an automatic one (`auto`,
+//! `assistant`) prunes the oldest of **its own kind** down to that kind's cap — then reads the
+//! deck and writes the row.
+//!
+//! [`take_assistant_snapshot`] is the MCP deck edit's safety net: lock the deck, then — under
+//! that lock, so two concurrent edits take one snapshot, not two — skip when the deck's newest
+//! assistant snapshot is younger than [`ASSISTANT_SNAPSHOT_QUIET`], else take one.
+use chrono::{DateTime, Utc};
 use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, PaginatorTrait, QueryFilter,
@@ -22,9 +26,22 @@ use crate::state::AppState;
 use super::super::validate_optional;
 use super::payload::{PAYLOAD_VERSION, SnapshotCard, SnapshotPayload, SnapshotSection};
 use super::{
-    DeckSnapshotOrigin, DeckSnapshotSummary, MAX_AUTO_SNAPSHOTS, MAX_MANUAL_SNAPSHOTS,
-    MAX_SNAPSHOT_LABEL, load_snapshot,
+    ASSISTANT_SNAPSHOT_LABEL, ASSISTANT_SNAPSHOT_QUIET, DeckSnapshotOrigin, DeckSnapshotSummary,
+    MAX_ASSISTANT_SNAPSHOTS, MAX_AUTO_SNAPSHOTS, MAX_MANUAL_SNAPSHOTS, MAX_SNAPSHOT_LABEL,
+    load_snapshot,
 };
+
+impl DeckSnapshotOrigin {
+    /// How many snapshots of this kind one deck keeps. Past it a `Manual` snapshot is refused;
+    /// the automatic kinds prune their own oldest instead.
+    pub(crate) fn budget(self) -> u64 {
+        match self {
+            Self::Manual => MAX_MANUAL_SNAPSHOTS,
+            Self::Auto => MAX_AUTO_SNAPSHOTS,
+            Self::Assistant => MAX_ASSISTANT_SNAPSHOTS,
+        }
+    }
+}
 
 /// Read deck `deck_id`'s sections (display order) and cards into a payload, with the deck
 /// proper's copy count.
@@ -99,10 +116,12 @@ pub(super) async fn capture_payload<C: ConnectionTrait>(
 
 /// Take a snapshot of deck `deck_id` on `db` (normally an open transaction), returning the new
 /// row. `label` must already be validated. A `Manual` snapshot past [`MAX_MANUAL_SNAPSHOTS`]
-/// is a `422` with nothing written, as is a capture that fails [`SnapshotPayload::validate`]; an `Auto` one first deletes the oldest automatic snapshots
-/// so that, with it, at most [`MAX_AUTO_SNAPSHOTS`] remain — never the one named by `keep`
-/// (the snapshot a restore is reading), so restoring an old automatic snapshot can't prune it
-/// out from under the owner.
+/// is a `422` with nothing written, as is a capture that fails [`SnapshotPayload::validate`];
+/// an automatic one (`Auto`, `Assistant`) first deletes the oldest snapshots **of its own
+/// kind** so that, with it, at most that kind's [`budget`](DeckSnapshotOrigin::budget)
+/// remain — never the one named by `keep` (the snapshot a restore is reading), so restoring an
+/// old automatic snapshot can't prune it out from under the owner. One kind never prunes
+/// another's.
 ///
 /// The caller has proved the deck is the user's.
 pub(crate) async fn take_snapshot_in<C: ConnectionTrait>(
@@ -112,16 +131,7 @@ pub(crate) async fn take_snapshot_in<C: ConnectionTrait>(
     origin: DeckSnapshotOrigin,
     keep: Option<i32>,
 ) -> Result<deck_snapshot::Model, AppError> {
-    // Lock the deck row (a no-op write) so the budget check and the capture see one state of
-    // the deck: concurrent card writes and snapshots of this deck serialise behind it.
-    Deck::update_many()
-        .col_expr(
-            deck::Column::UpdatedAt,
-            Expr::col(deck::Column::UpdatedAt).into(),
-        )
-        .filter(deck::Column::Id.eq(deck_id))
-        .exec(db)
-        .await?;
+    lock_deck(db, deck_id).await?;
 
     match origin {
         DeckSnapshotOrigin::Manual => {
@@ -136,7 +146,9 @@ pub(crate) async fn take_snapshot_in<C: ConnectionTrait>(
                 )));
             }
         }
-        DeckSnapshotOrigin::Auto => prune_auto(db, deck_id, keep).await?,
+        DeckSnapshotOrigin::Auto | DeckSnapshotOrigin::Assistant => {
+            prune_oldest(db, deck_id, origin, keep).await?
+        }
     }
 
     let (payload, card_count) = capture_payload(db, deck_id).await?;
@@ -160,25 +172,41 @@ pub(crate) async fn take_snapshot_in<C: ConnectionTrait>(
     Ok(row)
 }
 
-/// Delete the oldest automatic snapshots of `deck_id` (never `keep`) so one more fits under
-/// [`MAX_AUTO_SNAPSHOTS`].
-async fn prune_auto<C: ConnectionTrait>(
+/// Lock the deck row (a no-op write) so a budget check, the 30-minute-window check and the capture
+/// see one state of the deck: concurrent card writes and snapshots of this deck serialise
+/// behind it. Taking it twice in one transaction is harmless.
+async fn lock_deck<C: ConnectionTrait>(db: &C, deck_id: i32) -> Result<(), AppError> {
+    Deck::update_many()
+        .col_expr(
+            deck::Column::UpdatedAt,
+            Expr::col(deck::Column::UpdatedAt).into(),
+        )
+        .filter(deck::Column::Id.eq(deck_id))
+        .exec(db)
+        .await?;
+    Ok(())
+}
+
+/// Delete the oldest `origin` snapshots of `deck_id` (never `keep`) so one more fits under
+/// that kind's budget. Only rows of that kind are ever considered.
+async fn prune_oldest<C: ConnectionTrait>(
     db: &C,
     deck_id: i32,
+    origin: DeckSnapshotOrigin,
     keep: Option<i32>,
 ) -> Result<(), AppError> {
-    // Bounded: at most the auto budget (plus `keep`) rows ever exist.
-    let autos: Vec<i32> = DeckSnapshot::find()
+    // Bounded: at most the kind's budget (plus `keep`) rows ever exist.
+    let ids: Vec<i32> = DeckSnapshot::find()
         .select_only()
         .column(deck_snapshot::Column::Id)
         .filter(deck_snapshot::Column::DeckId.eq(deck_id))
-        .filter(deck_snapshot::Column::Origin.eq(DeckSnapshotOrigin::Auto.as_str()))
+        .filter(deck_snapshot::Column::Origin.eq(origin.as_str()))
         .order_by_asc(deck_snapshot::Column::CreatedAt)
         .order_by_asc(deck_snapshot::Column::Id)
         .into_tuple()
         .all(db)
         .await?;
-    let doomed = prune_plan(&autos, keep, MAX_AUTO_SNAPSHOTS as usize);
+    let doomed = prune_plan(&ids, keep, origin.budget() as usize);
     if !doomed.is_empty() {
         DeckSnapshot::delete_many()
             .filter(deck_snapshot::Column::Id.is_in(doomed))
@@ -188,7 +216,68 @@ async fn prune_auto<C: ConnectionTrait>(
     Ok(())
 }
 
-/// The pure pruning rule: given the existing automatic snapshot ids **oldest first**, the ids to
+/// The pure debounce rule: whether an assistant edit at `now` takes a snapshot, given when the
+/// deck's newest assistant snapshot was taken (if it has one) — only once that snapshot is at
+/// least [`ASSISTANT_SNAPSHOT_QUIET`] old, so at most one per 30 minutes per deck (a fixed
+/// window from the last snapshot, not from the last edit). A `newest` in the future (another instance's clock
+/// ahead of this one) reads as recent: the net is skipped rather than doubled.
+pub(super) fn assistant_snapshot_due(newest: Option<DateTime<Utc>>, now: DateTime<Utc>) -> bool {
+    newest.is_none_or(|at| now.signed_duration_since(at) >= ASSISTANT_SNAPSHOT_QUIET)
+}
+
+/// Take an **assistant** snapshot of `deck` before an MCP deck edit, unless the deck's newest
+/// assistant snapshot is younger than [`ASSISTANT_SNAPSHOT_QUIET`] (`Ok(None)`, nothing
+/// written). One transaction of its own, committed before the edit's: the deck row is locked
+/// first, and the window check runs under that lock, so concurrent edits take one
+/// snapshot between them.
+///
+/// The safety net never blocks the edit: a deck the payload can't represent (the capture's
+/// `validate` refuses it — a `422` for a manual snapshot) is `Ok(None)` with everything rolled
+/// back, the prune included. A database error still propagates.
+///
+/// The caller has proved the deck is the user's (`load_deck`).
+pub(crate) async fn take_assistant_snapshot(
+    state: &AppState,
+    deck: &deck::Model,
+) -> Result<Option<deck_snapshot::Model>, AppError> {
+    let txn = state.db.begin().await?;
+    lock_deck(&txn, deck.id).await?;
+    let newest: Option<DateTime<Utc>> = DeckSnapshot::find()
+        .select_only()
+        .column(deck_snapshot::Column::CreatedAt)
+        .filter(deck_snapshot::Column::DeckId.eq(deck.id))
+        .filter(deck_snapshot::Column::Origin.eq(DeckSnapshotOrigin::Assistant.as_str()))
+        .order_by_desc(deck_snapshot::Column::CreatedAt)
+        .into_tuple()
+        .one(&txn)
+        .await?;
+    if !assistant_snapshot_due(newest, Utc::now()) {
+        txn.rollback().await?;
+        return Ok(None);
+    }
+    let taken = take_snapshot_in(
+        &txn,
+        deck.id,
+        Some(ASSISTANT_SNAPSHOT_LABEL.to_string()),
+        DeckSnapshotOrigin::Assistant,
+        None,
+    )
+    .await;
+    match taken {
+        Ok(row) => {
+            txn.commit().await?;
+            Ok(Some(row))
+        }
+        // Only the capture's `validate` answers `Validation` for this kind (no cap refuses it).
+        Err(AppError::Validation(_)) => {
+            txn.rollback().await?;
+            Ok(None)
+        }
+        Err(other) => Err(other),
+    }
+}
+
+/// The pure pruning rule: given one kind's existing snapshot ids **oldest first**, the ids to
 /// delete so that one more fits under `cap` — the oldest first, skipping `keep`.
 pub(super) fn prune_plan(oldest_first: &[i32], keep: Option<i32>, cap: usize) -> Vec<i32> {
     let excess = (oldest_first.len() + 1).saturating_sub(cap);
@@ -349,5 +438,48 @@ mod tests {
     fn the_snapshot_being_restored_is_never_pruned() {
         assert_eq!(prune_plan(&[1, 2, 3, 4, 5], Some(1), 5), vec![2]);
         assert_eq!(prune_plan(&[1, 2, 3, 4, 5], Some(3), 5), vec![1]);
+    }
+
+    #[test]
+    fn each_automatic_kind_prunes_against_its_own_budget() {
+        assert_eq!(DeckSnapshotOrigin::Manual.budget(), MAX_MANUAL_SNAPSHOTS);
+        assert_eq!(DeckSnapshotOrigin::Auto.budget(), MAX_AUTO_SNAPSHOTS);
+        assert_eq!(
+            DeckSnapshotOrigin::Assistant.budget(),
+            MAX_ASSISTANT_SNAPSHOTS
+        );
+        // A full assistant budget makes room by dropping its own oldest; the plan only ever
+        // sees one kind's ids (`prune_oldest` filters by origin), so another kind's rows are
+        // never in it.
+        let cap = DeckSnapshotOrigin::Assistant.budget() as usize;
+        assert_eq!(prune_plan(&[11, 12, 13, 14, 15], None, cap), vec![11]);
+        assert!(prune_plan(&[11, 12, 13, 14], None, cap).is_empty());
+        assert!(ASSISTANT_SNAPSHOT_LABEL.chars().count() <= MAX_SNAPSHOT_LABEL);
+    }
+
+    #[test]
+    fn an_assistant_snapshot_is_due_only_after_a_quiet_window() {
+        let now = DateTime::from_timestamp(1_700_000_000, 0).unwrap_or_default();
+        // A deck with none takes one.
+        assert!(assistant_snapshot_due(None, now));
+        // Younger than the window: skipped.
+        assert!(!assistant_snapshot_due(Some(now), now));
+        let just_inside = now - ASSISTANT_SNAPSHOT_QUIET + chrono::TimeDelta::seconds(1);
+        assert!(!assistant_snapshot_due(Some(just_inside), now));
+        // Exactly the window, or older: due.
+        assert!(assistant_snapshot_due(
+            Some(now - ASSISTANT_SNAPSHOT_QUIET),
+            now
+        ));
+        assert!(assistant_snapshot_due(
+            Some(now - chrono::TimeDelta::hours(5)),
+            now
+        ));
+        // A timestamp ahead of this clock reads as recent, never as a reason to take another.
+        assert!(!assistant_snapshot_due(
+            Some(now + chrono::TimeDelta::minutes(5)),
+            now
+        ));
+        assert_eq!(ASSISTANT_SNAPSHOT_QUIET, chrono::TimeDelta::minutes(30));
     }
 }

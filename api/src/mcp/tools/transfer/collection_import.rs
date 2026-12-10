@@ -14,6 +14,14 @@
 //! charges the REST import routes' `Import` class ([`rate::COLLECTION_IMPORT`]) after the
 //! argument-shape checks, before any DB work. `get_import_job` is a read on General (the REST
 //! job poll's class).
+//!
+//! With `preview: true` ([`preview`]) pasted content runs the same pipeline stopped before
+//! its plan is applied (`collection::file_import_preview_for` — the existing-star fold the
+//! plan is computed against runs in a transaction of the engine's own, rolled back) and answers the import summary
+//! the real call would, marked `preview: true`, with nothing written and no analytics bump;
+//! it still charges the `Import` class. A link import runs in a background job, so it has no
+//! preview: `preview: true` with a `url` is refused with the shape checks, before any charge,
+//! job or provider fetch.
 
 use rmcp::model::Tool;
 use rmcp::schemars::JsonSchema;
@@ -21,12 +29,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::collection_import::{ImportSummary, ReconcileMode};
 use crate::handlers::collection::{
-    ImportJobResponse, ImportRequest, file_import_for, import_job_for, start_import_for,
+    ImportJobResponse, ImportRequest, file_import_for, file_import_preview_for, import_job_for,
+    start_import_for,
 };
 
 use super::super::{
-    ToolContext, ToolFailure, check_len, input_schema, rate, read_only, resolve_game, trimmed,
-    write_open_world,
+    ToolContext, ToolFailure, check_len, input_schema, preview, rate, read_only, resolve_game,
+    trimmed, write_open_world,
 };
 use super::{COLLECTION_IMPORT_CONFIRMATION, sample_truncated};
 
@@ -116,6 +125,10 @@ pub struct ImportCollectionInput {
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
+    /// true to preview: nothing is written, and the answer is what the call would return, marked `preview: true`. Default false.
+    #[serde(default)]
+    #[schemars(with = "bool")]
+    pub preview: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -196,6 +209,9 @@ pub struct ImportCollectionOutput {
     pub result: Option<ImportOutcome>,
     /// What to do next.
     pub note: &'static str,
+    /// Present (true) only on a preview: nothing was written.
+    #[serde(skip_serializing_if = "preview::is_false")]
+    pub preview: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -243,6 +259,14 @@ impl From<ImportJobResponse> for ImportJobOutput {
 
 const CONTENT_NOTE: &str = "The import is done: report the counts, and the unmatched cards \
      if any (they were skipped).";
+const PREVIEW_NOTE: &str = "A preview: nothing was imported. Show the user these counts — \
+     for replace, that removed_cards cards would be deleted from the collection — and the \
+     unmatched cards if any (they would be skipped); only with their explicit confirmation, \
+     call again without preview.";
+/// The refusal of `preview: true` beside a `url`.
+const NO_LINK_PREVIEW: &str = "preview is not available for a link import: it runs in the \
+     background. Show the user the link and the mode instead, or paste the collection's \
+     export as content to preview it.";
 const QUEUED_NOTE: &str = "The import runs in the background (imports queue one at a time and \
      a large collection takes minutes): call get_import_job with this job_id until its status \
      is complete or error, then report the result.";
@@ -271,8 +295,9 @@ pub fn import_tool() -> Tool {
              is skipped, never swapped for another printing. Pasted content is imported now \
              and the answer has the counts (matched, skipped with a sample of up to 20, \
              copies, removed); a link is queued in the background and answers a job_id for \
-             get_import_job. Never touches the wish list or decks. {} \
-             {COLLECTION_IMPORT_CONFIRMATION}",
+             get_import_job. `preview: true` (pasted content only — a link cannot be \
+             previewed) answers the same counts without importing anything. Never touches \
+             the wish list or decks. {} {COLLECTION_IMPORT_CONFIRMATION}",
             rate::COLLECTION_IMPORT.sentence()
         ),
         input_schema::<ImportCollectionInput>(),
@@ -341,6 +366,12 @@ pub async fn import(
     let source = source(&input)?;
     let mode = input.mode.unwrap_or_default();
     let user_id = ctx.principal.user.id;
+    let is_preview = preview::requested(input.preview);
+    // A link import is a background job: there is no plan to show before it runs. Refused
+    // with the shape checks — nothing charged, queued or fetched.
+    if is_preview && matches!(source, Source::Url { .. }) {
+        return Err(ToolFailure::new(NO_LINK_PREVIEW));
+    }
 
     // The `Import` charge — REST's by-path classification of every import route, restated:
     // after the shape checks, before the cores read or write anything.
@@ -348,22 +379,25 @@ pub async fn import(
 
     match source {
         Source::Content(content) => {
-            let summary = file_import_for(
-                ctx.state,
-                user_id,
-                &game,
-                Some(mode.as_str()),
-                content.as_bytes(),
-                EMPTY_CONTENT,
-            )
-            .await?;
+            let (mode_str, bytes) = (Some(mode.as_str()), content.as_bytes());
+            let summary = if is_preview {
+                file_import_preview_for(ctx.state, user_id, &game, mode_str, bytes, EMPTY_CONTENT)
+                    .await?
+            } else {
+                file_import_for(ctx.state, user_id, &game, mode_str, bytes, EMPTY_CONTENT).await?
+            };
             Ok(ImportCollectionOutput {
                 source: "content",
                 mode,
                 status: "complete",
                 job_id: None,
                 result: Some(summary.into()),
-                note: CONTENT_NOTE,
+                note: if is_preview {
+                    PREVIEW_NOTE
+                } else {
+                    CONTENT_NOTE
+                },
+                preview: is_preview,
             })
         }
         Source::Url { url, provider } => {
@@ -384,6 +418,7 @@ pub async fn import(
                 job_id: Some(job_id),
                 result: None,
                 note: QUEUED_NOTE,
+                preview: false,
             })
         }
     }
@@ -413,6 +448,7 @@ mod tests {
             provider: provider.map(str::to_string),
             mode: None,
             game: None,
+            preview: None,
         }
     }
 

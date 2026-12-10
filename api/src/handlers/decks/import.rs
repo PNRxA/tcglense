@@ -1,6 +1,7 @@
 //! Create a deck from an Archidekt/Moxfield link or uploaded deck export.
 
 use axum::{Json, extract::State};
+use sea_orm::{ConnectionTrait, TransactionTrait};
 
 use crate::auth::extractor::WritableUser;
 use crate::collection_import::{ProgressReporter, Provider, ProviderContext};
@@ -62,6 +63,19 @@ pub(crate) async fn import_deck_for(
     game: &str,
     payload: DeckImportRequest,
 ) -> Result<DeckImportResponse, AppError> {
+    let plan = plan_deck_import(state, user_id, game, payload).await?;
+    finish_deck_import(&state.db, user_id, game, plan).await
+}
+
+/// The read half of [`import_deck_for`]: every check, the parse or fetch, and the resolution
+/// ([`deck_import::plan_deck_from_rows`]) — nothing written. The MCP `import_deck` preview
+/// runs this on the pool, then [`finish_deck_import`] inside the transaction it rolls back.
+pub(crate) async fn plan_deck_import(
+    state: &AppState,
+    user_id: i32,
+    game: &str,
+    payload: DeckImportRequest,
+) -> Result<deck_import::PlannedDeckImport, AppError> {
     require_game(game)?;
     let provider = Provider::from_id(&payload.provider).ok_or_else(|| {
         AppError::Validation(format!(
@@ -142,14 +156,24 @@ pub(crate) async fn import_deck_for(
         }
     };
 
-    let created =
-        deck_import::create_deck_from_rows(&state.db, user_id, game, parsed, auto_categorize)
-            .await?;
+    Ok(deck_import::plan_deck_from_rows(&state.db, user_id, game, parsed, auto_categorize).await?)
+}
+
+/// The write half of [`import_deck_for`]: the planned deck inserted on `db` (its own
+/// transaction — a savepoint when `db` is one) and answered with its header, read through
+/// `db` too.
+pub(crate) async fn finish_deck_import<C: ConnectionTrait + TransactionTrait>(
+    db: &C,
+    user_id: i32,
+    game: &str,
+    plan: deck_import::PlannedDeckImport,
+) -> Result<DeckImportResponse, AppError> {
+    let created = deck_import::insert_planned_deck(db, user_id, game, plan).await?;
     // The header is re-derived rather than built from `created.card_count`: an import is
     // exactly the moment a deck gains a commander, and the list the SPA returns to must
     // agree with what it would have fetched.
     Ok(DeckImportResponse {
-        deck: deck_header(&state.db, &created.deck).await?,
+        deck: deck_header(db, &created.deck).await?,
         provider: created.provider.as_str().to_string(),
         total_rows: created.total_rows,
         matched_cards: created.matched_cards,

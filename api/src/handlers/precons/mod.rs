@@ -66,7 +66,7 @@ pub(crate) use read::{dress_tiles, filtered_precons};
 pub(crate) use copy::copy_precon_into_decks;
 pub(crate) use read::{precon_detail, precon_page, precons_shipped_in};
 // The add-to-collection core, shared with the MCP `add_deck_to_collection` tool.
-pub(crate) use to_collection::add_precon_cards_to_collection;
+pub(crate) use to_collection::add_precon_cards_to_collection_with;
 pub use to_collection::add_precon_to_collection;
 // The card -> precons core, shared with the MCP `get_card` tool.
 pub(crate) use read::card_precon_page;

@@ -124,11 +124,21 @@ pub(crate) async fn deck_detail(
     deck: &deck::Model,
     handle: Option<String>,
 ) -> Result<DeckDetail, AppError> {
+    deck_detail_on(&state.db, deck, handle).await
+}
+
+/// [`deck_detail`] on any connection — a transaction's included, so an MCP preview
+/// (`mcp::tools::preview`) reads the deck as its own uncommitted writes leave it.
+pub(crate) async fn deck_detail_on<C: sea_orm::ConnectionTrait>(
+    db: &C,
+    deck: &deck::Model,
+    handle: Option<String>,
+) -> Result<DeckDetail, AppError> {
     let sections: Vec<DeckSectionResponse> = DeckSection::find()
         .filter(deck_section::Column::DeckId.eq(deck.id))
         .order_by_asc(deck_section::Column::Position)
         .order_by_asc(deck_section::Column::Id)
-        .all(&state.db)
+        .all(db)
         .await?
         .into_iter()
         .map(DeckSectionResponse::from)
@@ -139,7 +149,7 @@ pub(crate) async fn deck_detail(
         .filter(deck_card::Column::DeckId.eq(deck.id))
         .order_by_asc(card::Column::Name)
         .order_by_asc(deck_card::Column::Id)
-        .all(&state.db)
+        .all(db)
         .await?;
 
     Ok(shape_deck_detail(deck, handle, sections, rows))

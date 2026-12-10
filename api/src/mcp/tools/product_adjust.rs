@@ -12,6 +12,11 @@
 //!
 //! Both are write tools: `server.rs`'s dispatch refuses them for a read-only credential
 //! before `run` is reached.
+//!
+//! With `preview: true` ([`super::preview`]) every item runs through the core's `_in` form
+//! ([`adjust_product_holding_in`]) on one transaction that is then rolled back — a later item
+//! sees an earlier one's change — and the side effects a write owes (`after_product_write`)
+//! are skipped.
 
 use std::collections::HashMap;
 
@@ -23,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use crate::entities::{prelude::Product, product};
 use crate::error::AppError;
 use crate::handlers::shared::{
-    HoldingDelta, adjust_product_holding, product_response, set_name_map,
+    HoldingDelta, adjust_product_holding, adjust_product_holding_in, product_response, set_name_map,
 };
 
 use super::adjust::{
@@ -33,7 +38,7 @@ use super::product_holdings::NOTE;
 use super::products::{MAX_ID_CHARS, ProductSummary};
 use super::{
     PRODUCT_CONFIRMATION, ToolContext, ToolFailure, app_error_message, input_schema, item_id,
-    resolve_game, write,
+    preview, resolve_game, write,
 };
 
 pub const ADD_NAME: &str = "add_products";
@@ -53,6 +58,10 @@ pub struct AdjustProductsInput {
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
+    /// true to preview: nothing is written, and the answer is what the call would return, marked `preview: true`. Default false.
+    #[serde(default)]
+    #[schemars(with = "bool")]
+    pub preview: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -78,6 +87,9 @@ pub struct AdjustProductsOutput {
     pub items: Vec<AdjustProductResult>,
     /// What the counts mean.
     pub note: &'static str,
+    /// Present (true) only on a preview: nothing was written.
+    #[serde(skip_serializing_if = "preview::is_false")]
+    pub preview: bool,
 }
 
 /// One item's outcome. `quantity` / `foil_quantity` are the product's resulting sealed-copy
@@ -109,7 +121,8 @@ pub fn add_tool() -> Tool {
              copies (a delta, never a total) of one product (its `id` from search_products), \
              to the foil count when `foil` is true. {NOT_ITS_CARDS} Returns each product's \
              resulting counts; an unknown product_id is reported on its item and the other \
-             items still apply. {PRODUCT_CONFIRMATION}"
+             items still apply. `preview: true` answers the same without writing anything. \
+             {PRODUCT_CONFIRMATION}"
         ),
         input_schema::<AdjustProductsInput>(),
     )
@@ -126,7 +139,8 @@ pub fn remove_tool() -> Tool {
              product, from the foil count when `foil` is true. A count never goes below zero \
              — removing more than are held leaves zero — and a product with no copies left \
              is removed from the list, so report the resulting counts this returns rather \
-             than assuming. {NOT_ITS_CARDS} {PRODUCT_CONFIRMATION}"
+             than assuming — `preview: true` returns them without writing anything. \
+             {NOT_ITS_CARDS} {PRODUCT_CONFIRMATION}"
         ),
         input_schema::<AdjustProductsInput>(),
     )
@@ -188,6 +202,7 @@ pub async fn run(
 ) -> Result<AdjustProductsOutput, ToolFailure> {
     let game = resolve_game(input.game.as_deref())?;
     let list = input.list.unwrap_or_default();
+    let is_preview = preview::requested(input.preview);
     let planned = plan(&input, direction)?;
 
     // One read for every item's product (the summaries, and an unknown id's per-item
@@ -197,6 +212,8 @@ pub async fn run(
     let names = set_name_map(ctx.state, &game).await?;
 
     let user_id = ctx.principal.user.id;
+    // A preview runs every item on one transaction, discarded below.
+    let txn = preview::begin_if(ctx.state, is_preview).await?;
     let mut items = Vec::with_capacity(planned.len());
     for Planned { product_id, delta } in planned {
         let Some(product) = products.get(&product_id) else {
@@ -213,16 +230,17 @@ pub async fn run(
         };
         let summary =
             ProductSummary::new(ctx.links, &game, product_response(product.clone(), &names));
-        match adjust_product_holding(
-            ctx.state,
-            list.surface(),
-            user_id,
-            &game,
-            &product_id,
-            delta,
-        )
-        .await
-        {
+        let surface = list.surface();
+        let result = match &txn {
+            // The core without its side effects: nothing is kept, so nothing is owed.
+            Some(txn) => {
+                adjust_product_holding_in(txn, surface, user_id, &game, &product_id, delta).await
+            }
+            None => {
+                adjust_product_holding(ctx.state, surface, user_id, &game, &product_id, delta).await
+            }
+        };
+        match result {
             Ok(outcome) => items.push(AdjustProductResult {
                 product_id,
                 product: Some(summary),
@@ -239,10 +257,12 @@ pub async fn run(
             }),
         }
     }
+    preview::discard_if(txn).await?;
     Ok(AdjustProductsOutput {
         list,
         items,
         note: NOTE,
+        preview: is_preview,
     })
 }
 
@@ -262,6 +282,7 @@ mod tests {
                 })
                 .collect(),
             game: None,
+            preview: None,
         }
     }
 

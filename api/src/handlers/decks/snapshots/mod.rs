@@ -5,8 +5,8 @@
 //!
 //! * [`payload`] — the versioned document stored in `deck_snapshots.payload`, and its
 //!   validation on the way back out;
-//! * [`capture`] — taking a snapshot (the per-deck caps, the auto prune) and the list/delete
-//!   bookkeeping;
+//! * [`capture`] — taking a snapshot (the per-deck caps, the automatic prunes, the assistant
+//!   snapshot's 30-minute window) and the list/delete bookkeeping;
 //! * [`view`] — a snapshot read *as a deck* (a [`DeckDetail`](super::DeckDetail) built from the
 //!   payload against the live catalog), which the read and the diff share;
 //! * [`restore`] — the rollback: one transaction, `touch_deck` first, an automatic snapshot of
@@ -37,8 +37,10 @@ mod restore;
 mod routes;
 mod view;
 
-pub(crate) use capture::{delete_deck_snapshot, list_deck_snapshots, take_deck_snapshot};
-pub(crate) use restore::restore_deck_snapshot;
+pub(crate) use capture::{
+    delete_deck_snapshot, list_deck_snapshots, take_assistant_snapshot, take_deck_snapshot,
+};
+pub(crate) use restore::{restore_deck_snapshot, restore_deck_snapshot_on};
 pub(crate) use view::{snapshot_deck_detail, snapshot_diff_for};
 
 pub use routes::{
@@ -59,19 +61,35 @@ pub(crate) const MAX_MANUAL_SNAPSHOTS: u64 = 25;
 /// The most automatic snapshots one deck keeps. Taking another prunes the oldest first, so an
 /// automatic snapshot is never refused — and never competes with the manual budget.
 pub(crate) const MAX_AUTO_SNAPSHOTS: u64 = 5;
+/// The most assistant snapshots one deck keeps — a budget of their own, pruned oldest-first
+/// and never refused, so a burst of an assistant's edits never prunes a restore's undo
+/// (`auto`) snapshot, and a restore never prunes one of these.
+pub(crate) const MAX_ASSISTANT_SNAPSHOTS: u64 = 5;
+/// The debounce of the assistant snapshot: an MCP deck edit takes one only when the deck's
+/// newest assistant snapshot is at least this old (or there is none) — a fixed window from
+/// that snapshot, so at most one per 30 minutes per deck (not "quiet since the last edit": a
+/// long session gets one per window, and its earliest undoes the whole session). Decided
+/// from `deck_snapshots.created_at` alone, so every app instance agrees without shared
+/// in-process state.
+pub(crate) const ASSISTANT_SNAPSHOT_QUIET: chrono::TimeDelta = chrono::TimeDelta::minutes(30);
+/// The fixed label of an assistant snapshot.
+pub(crate) const ASSISTANT_SNAPSHOT_LABEL: &str = "Before an assistant's edit";
 /// A snapshot label's length cap — the section/folder name grain.
 pub(crate) const MAX_SNAPSHOT_LABEL: usize = super::MAX_SECTION_NAME;
 
 // ---------- Wire types ----------
 
-/// Who took a snapshot: the owner (`manual`) or the app (`auto`, e.g. before a restore).
-/// Each has its own per-deck budget.
+/// Who took a snapshot: the owner (`manual`), the app before a restore (`auto`, the restore's
+/// undo), or the app before an assistant's (MCP) deck edit (`assistant`, at most one per 30
+/// minutes per deck). Each has its own per-deck budget; the last two are both "automatic" to the
+/// owner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub enum DeckSnapshotOrigin {
     Manual,
     Auto,
+    Assistant,
 }
 
 impl DeckSnapshotOrigin {
@@ -80,6 +98,7 @@ impl DeckSnapshotOrigin {
         match self {
             Self::Manual => "manual",
             Self::Auto => "auto",
+            Self::Assistant => "assistant",
         }
     }
 
@@ -88,6 +107,7 @@ impl DeckSnapshotOrigin {
     pub(crate) fn from_column(value: &str) -> Self {
         match value {
             "auto" => Self::Auto,
+            "assistant" => Self::Assistant,
             _ => Self::Manual,
         }
     }
@@ -198,9 +218,18 @@ pub(crate) async fn load_snapshot(
     deck_id: i32,
     snapshot_id: i32,
 ) -> Result<deck_snapshot::Model, AppError> {
+    load_snapshot_on(&state.db, deck_id, snapshot_id).await
+}
+
+/// [`load_snapshot`] on any connection (a transaction's included).
+pub(crate) async fn load_snapshot_on<C: sea_orm::ConnectionTrait>(
+    db: &C,
+    deck_id: i32,
+    snapshot_id: i32,
+) -> Result<deck_snapshot::Model, AppError> {
     DeckSnapshot::find_by_id(snapshot_id)
         .filter(deck_snapshot::Column::DeckId.eq(deck_id))
-        .one(&state.db)
+        .one(db)
         .await?
         .ok_or_else(|| AppError::NotFound("snapshot not found".to_string()))
 }

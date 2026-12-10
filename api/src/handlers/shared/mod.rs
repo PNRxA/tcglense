@@ -54,8 +54,10 @@ pub(crate) use holdings::{
     holding_subtype_page, narrow_export_statement, narrow_summary_rows, resolve_holdings_list,
     resolve_set_scope, summarize_holdings, validate_quantity,
 };
-pub(crate) use holdings_adjust::{AdjustQuantitiesRequest, HoldingDelta, adjust_card_holding};
-pub(crate) use holdings_move::move_card_holding;
+pub(crate) use holdings_adjust::{
+    AdjustQuantitiesRequest, HoldingDelta, adjust_card_holding, adjust_card_holding_in,
+};
+pub(crate) use holdings_move::{move_card_holding, move_card_holding_in};
 pub(crate) use lookup::{
     identity_printing_ids, load_card, load_group_set_codes, load_set, require_game,
     require_same_card,
@@ -68,7 +70,7 @@ pub(crate) use pricing::{PriceParams, PriceRange, cutoff_date, downsample_rows};
 pub(crate) use product_holdings::{
     ProductHoldingListParams, ProductResponse, load_product, product_response, set_name_map,
 };
-pub(crate) use product_holdings_adjust::adjust_product_holding;
+pub(crate) use product_holdings_adjust::{adjust_product_holding, adjust_product_holding_in};
 pub(crate) use search::{
     WordSets, every_word_in_name_or_set_with, every_word_matches, every_word_matches_with,
     leading_words_rank, search_condition, search_words, starts_with_rank, term_names_a_set,

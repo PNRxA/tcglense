@@ -52,10 +52,10 @@ priority, the stack, state-based actions, combat) from search_rules, by rule num
 text is the Comprehensive Rules as of the effective_date it returns, so cite the rule numbers and \
 that date; a card's own rulings come from get_card. For what is releasing soon or \
 recently (sets, precon decks, Secret Lair drops), call list_releases with a date window: its \
-dates are the catalog's own, and a drop's sale time is only the usual one. Always show the user \
-the exact cards you intend to change — name, set, collector number, quantity, foil or not, and \
-the image link — and get their explicit confirmation before every add_cards, remove_cards or \
-change_card_printings call. Quantities are deltas, never absolute counts; foil goes in `foil: \
+dates are the catalog's own, and a drop's sale time is only the usual one. Before every \
+add_cards, remove_cards or change_card_printings call, preview it and show the user the exact \
+cards it changes — name, set, collector number, quantity, foil or not, and the image link — with \
+the resulting counts, and get their explicit confirmation. Quantities are deltas, never absolute counts; foil goes in `foil: \
 true`; after a change, report the resulting counts the tool returned; get_holdings reads the \
 counts held now. change_card_printings moves held copies to another printing of the same card in \
 one call, instead of a remove_cards plus an add_cards. \
@@ -75,7 +75,10 @@ opening, not a real copy, and cards the user does not own. The section tools \
 create, rename, flag, move and delete a deck's sections by name; deleting one re-files its cards \
 into the deck's first remaining section. change_deck_card_printings swaps cards for another \
 printing of the same card. Before a multi-step deck edit, take a snapshot with snapshot_deck — \
-show it as the plan's first step, so the user's one confirmation covers both. \
+show it as the plan's first step, so the user's one confirmation covers both. Besides, a card or \
+section edit of a deck first saves an automatic snapshot, returned as auto_snapshot, unless an \
+edit saved one in the last half hour (restoring it undoes every edit since — in a long session \
+the earliest one undoes the whole session; a preview takes none). \
 restore_deck_snapshot undoes deck edits (\"undo that\"): it puts back a snapshot's sections and \
 cards, never the deck's name, format or description, after taking its own automatic snapshot \
 (undo_snapshot) — restoring that one undoes the restore. list_deck_snapshots lists a deck's \
@@ -145,7 +148,15 @@ never their life. list_price_alerts reads the user's price alerts (a card or sea
 USD threshold below or above which it notifies) and whether any notification channel is set up; \
 create_price_alert, update_price_alert and delete_price_alert change the alerts. Notification \
 channels (Discord, Telegram, email) cannot be read or changed here: when none is set up, tell \
-the user to set one up in the TCGLense app, or no alert reaches them. Before every call that \
+the user to set one up in the TCGLense app, or no alert reaches them. Preview first: \
+add_cards, remove_cards, change_card_printings, add_products, remove_products, \
+add_deck_to_collection, import_collection, import_deck, add_deck_cards, remove_deck_cards, \
+move_deck_cards, change_deck_card_printings, delete_deck_section and restore_deck_snapshot take \
+`preview: true` — call with it, show the user the result, and make the real call only after \
+their explicit confirmation. A preview writes nothing and returns what the real call would, \
+marked `preview: true`; it still needs a write-capable connection and counts against the same \
+rate limits. import_collection and import_deck preview pasted content only: a link import \
+cannot be previewed, so for one show the source and mode as below. Before every call that \
 changes anything (add_cards, remove_cards, change_card_printings, add_products, \
 remove_products, import_collection, import_deck, create_deck, update_deck, delete_deck, \
 copy_deck, add_deck_cards, \
@@ -709,8 +720,11 @@ fn require_principal(context: &RequestContext<RoleServer>) -> Result<McpPrincipa
 mod tests {
     use super::*;
     use crate::mcp::tools::alerts::ALERT_CONFIRMATION;
+    use crate::mcp::tools::deck_cards::DECK_CARDS_CONFIRMATION;
     use crate::mcp::tools::deck_copy::COPY_CONFIRMATION;
-    use crate::mcp::tools::deck_snapshots::SNAPSHOT_CONFIRMATION;
+    use crate::mcp::tools::deck_section_write::SECTION_DELETE_CONFIRMATION;
+    use crate::mcp::tools::deck_snapshots::autosnapshot::AUTO_SNAPSHOT_RULE;
+    use crate::mcp::tools::deck_snapshots::{RESTORE_CONFIRMATION, SNAPSHOT_CONFIRMATION};
     use crate::mcp::tools::life::{
         FINISH_CONFIRMATION, GAME_DELETE_CONFIRMATION, GAME_EDIT_CONFIRMATION, PLAYER_CONFIRMATION,
         PLAYER_REMOVE_CONFIRMATION, START_CONFIRMATION, STATED_CHANGE,
@@ -954,20 +968,17 @@ mod tests {
             "add_products" | "remove_products" => PRODUCT_CONFIRMATION,
             "import_collection" => COLLECTION_IMPORT_CONFIRMATION,
             "import_deck" => DECK_IMPORT_CONFIRMATION,
-            "create_deck"
-            | "update_deck"
-            | "delete_deck"
-            | "add_deck_cards"
+            "create_deck" | "update_deck" | "delete_deck" => DECK_CONFIRMATION,
+            "add_deck_cards"
             | "remove_deck_cards"
             | "move_deck_cards"
-            | "change_deck_card_printings" => DECK_CONFIRMATION,
-            "create_deck_section"
-            | "update_deck_section"
-            | "delete_deck_section"
-            | "reorder_deck_sections" => SECTION_CONFIRMATION,
-            "snapshot_deck" | "restore_deck_snapshot" | "delete_deck_snapshot" => {
-                SNAPSHOT_CONFIRMATION
+            | "change_deck_card_printings" => DECK_CARDS_CONFIRMATION,
+            "create_deck_section" | "update_deck_section" | "reorder_deck_sections" => {
+                SECTION_CONFIRMATION
             }
+            "delete_deck_section" => SECTION_DELETE_CONFIRMATION,
+            "snapshot_deck" | "delete_deck_snapshot" => SNAPSHOT_CONFIRMATION,
+            "restore_deck_snapshot" => RESTORE_CONFIRMATION,
             "create_deck_folder"
             | "rename_deck_folder"
             | "delete_deck_folder"
@@ -1043,7 +1054,10 @@ mod tests {
             CARD_CONFIRMATION,
             PRODUCT_CONFIRMATION,
             DECK_CONFIRMATION,
+            DECK_CARDS_CONFIRMATION,
             SECTION_CONFIRMATION,
+            SECTION_DELETE_CONFIRMATION,
+            RESTORE_CONFIRMATION,
             FOLDER_CONFIRMATION,
             COLLECTION_IMPORT_CONFIRMATION,
             DECK_IMPORT_CONFIRMATION,
@@ -1077,7 +1091,10 @@ mod tests {
         assert!(CARD_CONFIRMATION.contains("image link"));
         assert!(PRODUCT_CONFIRMATION.contains("which list"));
         assert!(DECK_CONFIRMATION.contains("section, and which deck"));
+        assert!(DECK_CARDS_CONFIRMATION.contains("section, and which deck"));
         assert!(SECTION_CONFIRMATION.contains("which deck and section"));
+        assert!(SECTION_DELETE_CONFIRMATION.contains("which deck and section"));
+        assert!(RESTORE_CONFIRMATION.contains("what the deck will gain and lose"));
         assert!(FOLDER_CONFIRMATION.contains("its new name or place"));
         assert!(COLLECTION_ADD_CONFIRMATION.contains("calling it again adds them again"));
         assert!(SHARING_CONFIRMATION.contains("visible to anyone on the internet"));
@@ -1098,6 +1115,58 @@ mod tests {
                 finish.contains(phrase),
                 "finish_life_game must say {phrase}"
             );
+        }
+    }
+
+    #[test]
+    fn the_instructions_name_every_previewable_tool_and_what_a_preview_is() {
+        // The previewable tools are read off the input schemas (a `preview` property), so a
+        // tool that gains one cannot be missed by the instructions' list.
+        let previewable: Vec<String> = tool_list()
+            .iter()
+            .filter(|tool| {
+                tool.input_schema
+                    .get("properties")
+                    .and_then(|p| p.as_object())
+                    .is_some_and(|p| p.contains_key("preview"))
+            })
+            .map(|tool| tool.name.to_string())
+            .collect();
+        // Only a write tool takes one.
+        for name in &previewable {
+            assert!(is_write_tool(name), "{name}");
+        }
+        let (_, list) = INSTRUCTIONS
+            .split_once("Preview first: ")
+            .expect("the preview sentence");
+        let (list, _) = list
+            .split_once(" take `preview: true`")
+            .expect("the list closes");
+        let mut listed: Vec<String> = list
+            .replace(" and ", ", ")
+            .split(", ")
+            .map(str::to_string)
+            .collect();
+        listed.sort();
+        let mut expected = previewable.clone();
+        expected.sort();
+        assert_eq!(listed, expected);
+        assert_eq!(expected.len(), 14, "{expected:?}");
+        for phrase in [
+            "call with it, show the user the result, and make the real call only after their \
+             explicit confirmation",
+            "A preview writes nothing and returns what the real call would, marked `preview: \
+             true`; it still needs a write-capable connection and counts against the same rate \
+             limits",
+            "import_collection and import_deck preview pasted content only: a link import \
+             cannot be previewed",
+            "add_cards, remove_cards or change_card_printings call, preview it",
+        ] {
+            assert!(INSTRUCTIONS.contains(phrase), "{phrase}");
+        }
+        // Every previewable tool's own description offers it too.
+        for name in &previewable {
+            assert!(description(name).contains("preview: true"), "{name}");
         }
     }
 
@@ -1128,14 +1197,40 @@ mod tests {
         assert!(description("delete_deck_snapshot").contains("cannot be undone"));
         assert!(description("snapshot_deck").contains("Take one before a multi-step deck edit"));
         // The instructions: snapshot first, restore undoes, the restore's own undo snapshot —
-        // and the pre-edit snapshot is confirmed with the edit, never exempt from confirming.
+        // and the pre-edit snapshot is confirmed with the edit, never exempt from confirming —
+        // plus the automatic snapshot before an edit, at most one per half hour.
         for phrase in [
             "Before a multi-step deck edit, take a snapshot with snapshot_deck",
             "so the user's one confirmation covers both",
+            "a card or section edit of a deck first saves an automatic snapshot, returned as \
+             auto_snapshot, unless an edit saved one in the last half hour",
+            "in a long session the earliest one undoes the whole session",
+            "a preview takes none",
             "restore_deck_snapshot undoes deck edits (\"undo that\")",
             "restoring that one undoes the restore",
         ] {
             assert!(INSTRUCTIONS.contains(phrase), "{phrase}");
+        }
+        // Exactly the tools that change an existing deck's cards or sections say they take
+        // that snapshot — before their closing confirmation sentence, which stays last.
+        for tool in tool_list() {
+            let name = tool.name.as_ref();
+            let takes_one = matches!(
+                name,
+                "add_deck_cards"
+                    | "remove_deck_cards"
+                    | "move_deck_cards"
+                    | "change_deck_card_printings"
+                    | "create_deck_section"
+                    | "update_deck_section"
+                    | "delete_deck_section"
+                    | "reorder_deck_sections"
+            );
+            assert_eq!(
+                description(name).contains(AUTO_SNAPSHOT_RULE),
+                takes_one,
+                "{name}"
+            );
         }
         // A sealed product is never its cards.
         for name in ["add_products", "remove_products"] {

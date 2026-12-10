@@ -1,34 +1,41 @@
 //! `add_deck_to_collection`: every card of one of the user's decks (the deck proper plus its
 //! sideboard — maybeboards skipped) or of a published precon (every board) into the user's
 //! card collection, through the REST "add to collection" cores
-//! ([`add_deck_cards_to_collection`] after [`load_deck`], [`add_precon_cards_to_collection`])
-//! — i.e. `collection_import::merge_holdings`: additive, **not** idempotent. With a `handle`,
+//! ([`add_deck_cards_to_collection_with`] after [`load_deck`],
+//! [`add_precon_cards_to_collection_with`]) — i.e. `collection_import::merge_holdings`: additive, **not** idempotent. With a `handle`,
 //! the deck is another user's **public** deck, resolved as the REST public route
 //! (`add_public_deck_to_collection`) resolves it — `load_public_deck`, an unknown handle and a
-//! private deck one "deck not found" — then the same [`add_deck_cards_to_collection`] core,
-//! into the caller's collection (the owner's is never touched).
+//! private deck one "deck not found" — then the same [`add_deck_cards_to_collection_with`]
+//! core, into the caller's collection (the owner's is never touched).
 //!
 //! A write tool: `server.rs`'s dispatch refuses it for a read-only credential before `run` is
 //! reached (so such a call spends no rate budget either). On REST the same work is the
 //! `Import` per-user class (classified by path in `ratelimit/per_user.rs`); `/api/mcp` is one
 //! General path, so `run` charges that class itself ([`rate::COLLECTION_ADD`]), against the
 //! very bucket the REST routes drain.
+//!
+//! With `preview: true` ([`super::preview`]) the same cores run with
+//! [`Apply::Preview`]: the import engine's `merge` stops before its plan is applied (the
+//! existing-star fold it plans against runs in a transaction of the engine's own, rolled
+//! back), and nothing is bumped — the answer is what the real call would add, marked `preview: true`. A preview
+//! still charges the `Import` class: it does the same reads and planning.
 
 use rmcp::model::Tool;
 use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::collection_import::Apply;
 use crate::handlers::decks::{
-    CollectionAddSummary, add_deck_cards_to_collection, deck_header, load_deck,
+    CollectionAddSummary, add_deck_cards_to_collection_with, deck_header, load_deck,
 };
-use crate::handlers::precons::{add_precon_cards_to_collection, load_precon};
+use crate::handlers::precons::{add_precon_cards_to_collection_with, load_precon};
 
 use super::deck_cards::{DeckRef, deck_ref};
 use super::deck_copy::load_public_source;
 use super::precons::MAX_SLUG_CHARS;
 use super::public_handle::{MAX_HANDLE_CHARS, public_handle};
 use super::{
-    COLLECTION_ADD_CONFIRMATION, ToolContext, ToolFailure, check_len, input_schema, rate,
+    COLLECTION_ADD_CONFIRMATION, ToolContext, ToolFailure, check_len, input_schema, preview, rate,
     resolve_deck_id, resolve_game, trimmed, write,
 };
 
@@ -59,6 +66,10 @@ pub struct AddDeckToCollectionInput {
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
+    /// true to preview: nothing is written, and the answer is what the call would return, marked `preview: true`. Default false.
+    #[serde(default)]
+    #[schemars(with = "bool")]
+    pub preview: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -67,6 +78,9 @@ pub struct AddDeckToCollectionOutput {
     pub source: Source,
     /// What went into the user's card collection, on top of what they already owned.
     pub added_to_collection: Added,
+    /// Present (true) only on a preview: nothing was written.
+    #[serde(skip_serializing_if = "preview::is_false")]
+    pub preview: bool,
 }
 
 /// The deck (as every deck tool names one) or precon whose cards were added.
@@ -133,7 +147,8 @@ pub fn tool() -> Tool {
              found\". Additive and \
              NOT idempotent: the counts go up by the deck's, so calling it twice adds \
              everything twice. It does not touch the wish list or the deck. {} Returns the \
-             source and how many distinct cards and regular / foil copies were added. \
+             source and how many distinct cards and regular / foil copies were added; \
+             `preview: true` answers the same without adding anything. \
              {COLLECTION_ADD_CONFIRMATION}",
             rate::COLLECTION_ADD.sentence()
         ),
@@ -187,6 +202,12 @@ pub async fn run(
     let game = resolve_game(input.game.as_deref())?;
     let target = target(&input)?;
     let user_id = ctx.principal.user.id;
+    let is_preview = preview::requested(input.preview);
+    let apply = if is_preview {
+        Apply::Preview
+    } else {
+        Apply::Write
+    };
 
     // The `Import` charge — REST's by-path classification, restated. It sits after the cheap
     // argument-shape checks above (a malformed call never reaches REST's handler either, and
@@ -202,7 +223,8 @@ pub async fn run(
             // after it would report an error for cards already added, and a retry would add
             // them twice. The deck itself is never changed, so the header is the same either way.
             let source = Source::Deck(deck_ref(ctx, &deck).await?);
-            let summary = add_deck_cards_to_collection(ctx.state, user_id, &deck).await?;
+            let summary =
+                add_deck_cards_to_collection_with(ctx.state, user_id, &deck, apply).await?;
             (source, summary)
         }
         Target::PublicDeck(deck_id, handle) => {
@@ -219,14 +241,16 @@ pub async fn run(
                 card_count: header.card_count,
             };
             // The caller's collection — the owner's is never touched.
-            let summary = add_deck_cards_to_collection(ctx.state, user_id, &deck).await?;
+            let summary =
+                add_deck_cards_to_collection_with(ctx.state, user_id, &deck, apply).await?;
             (source, summary)
         }
         Target::Precon(slug) => {
             // Read for the answer's name (the core loads it again; an unknown slug is its
             // own "preconstructed deck not found" either way).
             let precon = load_precon(ctx.state, &game, slug).await?;
-            let summary = add_precon_cards_to_collection(ctx.state, user_id, &game, slug).await?;
+            let summary =
+                add_precon_cards_to_collection_with(ctx.state, user_id, &game, slug, apply).await?;
             let source = Source::Precon {
                 url: ctx.links.precon_page(&game, &precon.slug),
                 slug: precon.slug,
@@ -238,6 +262,7 @@ pub async fn run(
     Ok(AddDeckToCollectionOutput {
         source,
         added_to_collection: summary.into(),
+        preview: is_preview,
     })
 }
 
@@ -251,6 +276,7 @@ mod tests {
             handle: None,
             precon: precon.map(str::to_string),
             game: None,
+            preview: None,
         }
     }
 

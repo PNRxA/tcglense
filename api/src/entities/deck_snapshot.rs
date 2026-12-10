@@ -18,7 +18,7 @@ pub struct Model {
     pub deck_id: i32,
     /// Optional owner-given label (trimmed; blank stored as null).
     pub label: Option<String>,
-    /// `"manual"` or `"auto"` — see `DeckSnapshotOrigin`.
+    /// `"manual"`, `"auto"` or `"assistant"` — see `DeckSnapshotOrigin`.
     pub origin: String,
     /// Copies in the deck proper (maybeboards excluded) when the snapshot was taken.
     pub card_count: i64,

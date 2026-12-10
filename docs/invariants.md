@@ -304,23 +304,35 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   **read** tool.
 - **The user confirms every change — with one owner-approved carve-out.** The server
   `instructions` and **every** write tool's description but two require explicit confirmation
-  before each write call, and each write tool's description **ends with** its kind's sentence:
-  `add_cards` / `remove_cards` / `change_card_printings` show the exact cards (name, set,
-  collector number, quantity, foil, image link — `tools::CARD_CONFIRMATION`; the printing
-  change shows both printings); the deck write tools show the exact change
-  (cards: name, set, collector number, quantity, foil or not, section, and which deck; no image
-  link required) through the shared `tools::DECK_CONFIRMATION` (`change_deck_card_printings`
-  included), and `delete_deck` also shows the deck's name and card count and says it cannot be
-  undone; the folder tools `FOLDER_CONFIRMATION` (which folder or deck, its new name or place),
-  the section tools `SECTION_CONFIRMATION` ("which deck and section", its new name, place or
-  flag), `add_products` / `remove_products` `PRODUCT_CONFIRMATION` (name, set, quantity, foil
-  or not, and "which list"), `add_deck_to_collection` `COLLECTION_ADD_CONFIRMATION` (which deck
-  or precon, how many cards, and that a second call adds them again); `import_collection`
-  `tools::transfer::COLLECTION_IMPORT_CONFIRMATION` (the source — the link, or the pasted list
-  and its line count — the mode and what it does, and for replace that every card not in the
-  import "will be removed from the collection"), `import_deck`
-  `tools::transfer::DECK_IMPORT_CONFIRMATION` (the source, the new deck's name, and that
-  calling it again "creates a second deck"); `copy_deck` `tools::deck_copy::COPY_CONFIRMATION`
+  before each write call, and each write tool's description **ends with** its kind's sentence.
+  The fourteen previewable tools' sentences (below) tell the assistant to call with
+  `preview: true` **first**, show the user what the preview returned, then make the real call
+  only after explicit confirmation: `add_cards` / `remove_cards` / `change_card_printings` show
+  the exact cards (name, set, collector number, quantity, foil, image link) and the preview's
+  resulting counts — `tools::CARD_CONFIRMATION`; the printing change shows both printings;
+  the four deck **card** tools (`add_deck_cards`, `remove_deck_cards`, `move_deck_cards`,
+  `change_deck_card_printings`) the exact change (name, set, collector number, quantity, foil
+  or not, section, and which deck; no image link required) with the preview's counts and
+  sections — `tools::deck_cards::DECK_CARDS_CONFIRMATION`; `create_deck` / `update_deck` /
+  `delete_deck` keep the preview-less `tools::DECK_CONFIRMATION` (the same fields), and
+  `delete_deck` also shows the deck's name and card count and says it cannot be undone; the
+  folder tools `FOLDER_CONFIRMATION` (which folder or deck, its new name or place),
+  `create_deck_section` / `update_deck_section` / `reorder_deck_sections`
+  `SECTION_CONFIRMATION` ("which deck and section", its new name, place or flag),
+  `delete_deck_section` `tools::deck_section_write::SECTION_DELETE_CONFIRMATION` (preview
+  first; "which deck and section" and where its cards go — the preview's `deleted.moved_to` and
+  `deleted.card_count`), `add_products` / `remove_products` `PRODUCT_CONFIRMATION` (preview
+  first; name, set, quantity, foil or not, "which list", and the preview's counts),
+  `add_deck_to_collection` `COLLECTION_ADD_CONFIRMATION` (preview first; which deck or precon,
+  how many cards and copies, and that a second call adds them again); `import_collection`
+  `tools::transfer::COLLECTION_IMPORT_CONFIRMATION` (for pasted content preview first and show
+  its counts; a link cannot be previewed, so show the link — either way the source, the pasted
+  list's line count, the mode and what it does, and for replace that every card not in the
+  import "will be removed from the collection", the preview's `removed_cards`), `import_deck`
+  `tools::transfer::DECK_IMPORT_CONFIRMATION` (for pasted content preview first and show the
+  deck it returned — name, card count, the cards left out; for a link the link and that the
+  deck keeps the provider's name — and that calling it again "creates a second deck");
+  `copy_deck` `tools::deck_copy::COPY_CONFIRMATION`
   (which deck, whose when it is another user's public deck, and what the copy will be called);
   `set_sharing` `tools::sharing::SHARING_CONFIRMATION` (which list or deck becomes "visible to
   anyone on the internet" or stops being visible, and "at which public URL");
@@ -334,11 +346,14 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (`GAME_DELETE_CONFIRMATION`), `add_life_player` / `update_life_player` /
   `reorder_life_players` which game, which player and what changes (`PLAYER_CONFIRMATION`),
   `remove_life_player` which player, that their recorded changes go with them and that it
-  cannot be undone (`PLAYER_REMOVE_CONFIRMATION`); `snapshot_deck` / `restore_deck_snapshot` /
-  `delete_deck_snapshot` which deck and which snapshot and what the call does
+  cannot be undone (`PLAYER_REMOVE_CONFIRMATION`); `snapshot_deck` / `delete_deck_snapshot`
+  which deck and which snapshot and what the call does
   (`tools::deck_snapshots::SNAPSHOT_CONFIRMATION`) — a snapshot taken as the first step of a
   deck edit is shown as part of that edit's plan and confirmed **with** it (one confirmation
-  for the plan, never none: this is not a carve-out, and the test keeps the exempt set at two); the price-alert writes
+  for the plan, never none: this is not a carve-out, and the test keeps the exempt set at two);
+  `restore_deck_snapshot` `tools::deck_snapshots::RESTORE_CONFIRMATION` (preview first; which
+  deck and which snapshot, and "what the deck will gain and lose" — `compare_decks` for the
+  cards, the preview's `restored_cards` and `skipped`); the price-alert writes
   `tools::alerts::ALERT_CONFIRMATION` (the card or sealed product, finish, direction and USD
   threshold, and for a change or deletion which existing alert — its `alert_id` and current
   settings). The carve-out is exactly **`change_life` and
@@ -353,14 +368,77 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   of the test's tool → sentence table (`closing_sentence_of`) gives (a new write tool with no
   row fails it); every sentence but `STATED_CHANGE` contains "explicit confirmation", and the
   tools whose description lacks it must be exactly the two in `STATED_CHANGE_TOOLS`. It also
-  pins what each sentence shows ("image link", "section, and which deck", "which deck and
-  section", "which list", "its new name or place", "calling it again adds them again",
+  pins what each sentence shows ("image link", "section, and which deck" — `DECK_CONFIRMATION`
+  and `DECK_CARDS_CONFIRMATION` both — "which deck and section" — `SECTION_CONFIRMATION` and
+  `SECTION_DELETE_CONFIRMATION` both — "what the deck will gain and lose", "which list", "its
+  new name or place", "calling it again adds them again",
   "visible to anyone on the internet", "at which public URL", "will be removed from the
   collection", "creates a second deck") and that the instructions keep "section, and which
   deck", "cannot be undone" and the import, copy, sharing and start/finish clauses. Never soften
   any of that wording — the replace-import and publishing warnings least of all — and never
   widen the carve-out to another tool: the life-counter management writes are structural edits,
   not a stated life change, and confirm first.
+- **A preview is the real call, rolled back — never a second copy of a core** (issue #774).
+  Fourteen write tools take an optional `preview` — `add_cards`, `remove_cards`,
+  `change_card_printings`, `add_products`, `remove_products`, `add_deck_to_collection`,
+  `import_collection`, `import_deck`, `add_deck_cards`, `remove_deck_cards`, `move_deck_cards`,
+  `change_deck_card_printings`, `delete_deck_section`, `restore_deck_snapshot` — and with
+  `preview: true` answer the real call's shape plus `preview: true` (the key is absent on a
+  real call, `preview::is_false`) with nothing written. One seam, `mcp/tools/preview.rs`: once
+  the arguments are checked and the deck loaded, the tool opens **one** transaction
+  (`preview::begin` / `begin_if`), hands it to the cores' any-connection forms
+  (`adjust_card_holding_in`, `move_card_holding_in`, `adjust_product_holding_in`,
+  `adjust_deck_cards`, `move_deck_card_between_on`, `change_deck_card_printing_on`,
+  `create_section_on` — a section an add/move would create is created inside it —
+  `delete_section_on`, `restore_deck_snapshot_on`, `finish_deck_import`, and `deck_detail_on` /
+  `deck_ref_on` for the answer), builds its answer from what they returned and `discard`s the
+  transaction. A core that opens its own transaction opens a **savepoint** under it, so each
+  item keeps a real call's atomicity — a refused item rolls back alone, a later item sees an
+  earlier one's write (two removals of one card compose, A→B then B→C chains) — and the
+  preview's per-item outcomes are the real call's. The side effects outside a real write's
+  transaction are skipped (`bump_surface_holdings`, `after_product_write`, `bump_holdings`),
+  and so is the assistant snapshot (below). **The collection imports are plan-only:**
+  `import_collection` (pasted content, `collection::file_import_preview_for`) and
+  `add_deck_to_collection` (`add_deck_cards_to_collection_with` /
+  `add_precon_cards_to_collection_with`) pass `collection_import::Apply::Preview` to
+  `reconcile::reconcile_in`, which never calls `apply_plan` (§ Collection import).
+  `import_deck` resolves on the pool (`decks::plan_deck_import`, reads only) and inserts in the
+  rolled-back transaction (`finish_deck_import`). **A link (`url`) source refuses `preview`** on
+  both imports, with the shape checks — before the rate charge, a job or a provider fetch.
+  `create_deck` is not previewable (its cores commit the deck before the cards). The couplings:
+  while the transaction is open **every** read and write goes through it, never `state.db` (a
+  pool read misses the transaction's own writes, and on the one-connection SQLite pool waits
+  forever for the connection it holds); an id a preview drew never reaches the answer
+  (`restore_deck_snapshot` omits `undo_snapshot`, `import_deck` answers `deck_id` / `url`
+  `null`); a preview is still a write call — refused for a read-only credential by the
+  dispatch before its arguments are read, and charging the real call's rate class (Import for
+  the three import-class tools). A new previewable tool keeps all of that, takes
+  `preview: Option<bool>`, says `preview: true` in its description and ends with a
+  preview-first confirmation sentence, and gets a case in `security_tests::mcp_preview_holdings`
+  / `mcp_preview_decks` (the preview answers what the real call then answers from the same
+  state; every table and `updated_at` untouched; no analytics version bumped; no snapshot left
+  or pruned; read-only refused; the same rate class). The instructions' `Preview first:` list
+  is pinned to the tools whose input schema has a `preview` property, at fourteen, and each of
+  their descriptions must say `preview: true`
+  (`server.rs` `the_instructions_name_every_previewable_tool_and_what_a_preview_is`).
+- **An assistant's deck edit is preceded by an automatic snapshot — one per 30-minute window,
+  through one seam** (issue #774). `mcp/tools/deck_snapshots/autosnapshot.rs`
+  `before_deck_edit` → `snapshots::take_assistant_snapshot` is called by **exactly** the eight
+  tools that change an existing deck's sections or cards — `add_deck_cards`,
+  `remove_deck_cards`, `move_deck_cards`, `change_deck_card_printings`, `create_deck_section`,
+  `update_deck_section`, `delete_deck_section`, `reorder_deck_sections` — once, after
+  `load_deck` and every argument check, on the real branch only, in its own transaction
+  committed **before** the edit's. It takes an `assistant` snapshot (§ Decks) unless the deck's
+  newest one is younger than `ASSISTANT_SNAPSHOT_QUIET` (30 minutes from that snapshot, not
+  from the last edit), and the tool returns it as
+  `auto_snapshot` (absent when none was taken). Never by a preview, by
+  `restore_deck_snapshot` (it takes its own undo), the snapshot tools, `update_deck` (a restore
+  never brings the header back), `delete_deck`, the tools that make a new deck (`create_deck`,
+  `copy_deck`, `import_deck`) or the folder tools — and never by REST or the web app. Each of
+  the eight descriptions carries `autosnapshot::AUTO_SNAPSHOT_RULE` before its closing
+  confirmation sentence (pinned by `server.rs`' tests, as is the instructions' "a preview takes
+  none"); `security_tests::mcp_deck_autosnapshot` pins one per window per tool, the
+  budgets, the undo, and none for a preview, the other deck tools, REST or a refused call.
 - **Tools call the in-process cores, never HTTP and never a copy.** `search_cards` without a
   `filter` = the universal search's card leg (`handlers::catalog::search_cards`), with each hit the query
   matched by name alone (every word in the card's name) swapped for the newest non-★
@@ -421,7 +499,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `handlers::shared::adjust_card_holding` — signed **deltas**, saturating at zero, never an
   absolute set (no tool may "set" a count); `change_card_printings` =
   `handlers::shared::move_card_holding` (one item per call of the core — see § Collection and
-  wish list; it moves copies, never sets a count). The catalog reads: `search_precons` /
+  wish list; it moves copies, never sets a count) — on a preview their side-effect-free
+  `adjust_card_holding_in` / `move_card_holding_in` on the preview's transaction (above). The catalog reads: `search_precons` /
   `get_precon` = the precon browse's `precon_page` (still the one `filtered_query`) and
   `precon_detail`; `search_products` / `get_product` = `product_page`, `load_product`,
   `product_components`, `product_card_section_list`, `product_cards_page` (the
@@ -434,26 +513,30 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `deck_detail` + `load_analysis` / `analyse_legality` (the `/legality` read's core),
   `create_deck` = `create_deck_for` (or, with `from_precon`, `copy_precon_into_decks`),
   `update_deck` = `update_deck_meta`, `delete_deck` = `delete_deck_row`, a missing section =
-  `create_section_in`, `add_deck_cards` / `remove_deck_cards` = `adjust_deck_cards`,
-  `move_deck_cards` = `move_deck_card_between`. The folder tools: `list_deck_folders` /
+  `create_section_on` (`create_section_in`'s body on any connection), `add_deck_cards` /
+  `remove_deck_cards` = `adjust_deck_cards`, `move_deck_cards` = `move_deck_card_between_on`
+  — a deck core's `_on` form is its body on any connection, the `_in` / pool form a one-line
+  wrapper, so a preview runs the same body on its transaction. The folder tools: `list_deck_folders` /
   `create_deck_folder` / `rename_deck_folder` / `delete_deck_folder` = `list_folders_for` /
   `create_folder_for` / `rename_folder_for` / `delete_folder_for`, `move_deck_to_folder` =
   `set_deck_folder` (after `load_deck`), `create_deck`'s `folder_id` = `create_deck_for`'s own
   folder argument. The section tools: `create_deck_section` / `update_deck_section` /
   `delete_deck_section` / `reorder_deck_sections` = `create_section_in` / `update_section_in`
-  / `delete_section_in` / `reorder_sections_in`; `change_deck_card_printings` =
-  `change_deck_card_printing_in`. `get_deck_analysis` = the analysis reads' `owned_deck_stats`
+  / `delete_section_on` / `reorder_sections_in`; `change_deck_card_printings` =
+  `change_deck_card_printing_on`. `get_deck_analysis` = the analysis reads' `owned_deck_stats`
   / `_odds` / `_mana` / `_roles` / `_bracket` / `_tokens` / `_combos` / `_pricing` / `_goldfish` and
   `owned_deck_suggestions_body` (each runs `load_deck` itself). `add_deck_to_collection` =
-  `decks::add_deck_cards_to_collection` (after `load_deck`) or
-  `precons::add_precon_cards_to_collection` — both `add_rows_to_collection`, i.e.
-  `collection_import::merge_holdings`. The sealed-product holdings: `get_product_holdings` =
+  `decks::add_deck_cards_to_collection_with` (after `load_deck`) or
+  `precons::add_precon_cards_to_collection_with` — the REST cores with a
+  `collection_import::Apply` (`Write`, or `Preview` for `preview: true`), both
+  `add_rows_to_collection`, i.e. `collection_import::merge_holdings`. The sealed-product holdings: `get_product_holdings` =
   `collection::owned_product_counts` / `wishlist::wanted_product_counts`,
   `list_product_holdings` = `owned_products_page` / `wanted_products_page` +
   `owned_product_summary` / `wanted_product_summary` (its `query` rides
   `ProductHoldingListParams.name`, a `#[serde(skip)]` field REST can never set, applied
   through `every_word_matches` in the one `product_filter` both repositories' `page` take),
-  `add_products` / `remove_products` = `handlers::shared::adjust_product_holding`. Each of
+  `add_products` / `remove_products` = `handlers::shared::adjust_product_holding` (a preview:
+  `adjust_product_holding_in`, without `after_product_write`). Each of
   those but three is the REST handler's own body split out as a `pub(crate)` core (a pure
   move: same statuses, OpenAPI and ts-rs types), so a rule added to the REST route is in the
   tool too; the three new cores are `adjust_deck_cards` (the delta twin of the absolute
@@ -505,13 +588,15 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `movers_body` (the `analytics_cache` bytes, never a recompute — decoded through private
   mirrors in `holdings_analysis/project.rs`, so a change to those DTOs' kept fields keeps them
   in step, like the suggestions mirror below); `import_collection` = `collection::file_import_for`
-  (pasted content, inline) or `start_import_for` (a link, a background job), `get_import_job` =
+  (pasted content, inline; a preview `file_import_preview_for`) or `start_import_for` (a link,
+  a background job), `get_import_job` =
   `import_job_for`; `export_holdings` (text / names) and `get_buy_list` (wish list) forward
   `list_holdings`' own order and held-copy inputs (`holdings_list::HeldListOptions` — one
   vocabulary onto the REST `ListParams`, checked by the listing's own `sort_spec` /
   `copy_filter` before the rate charge); `export_holdings` = `collection_cards_export_statement` /
   `wishlist_cards_export_statement` paged by `card_export::holdings_export_page`, or
-  `collection_csv_rows` + `build_collection_csv`; `import_deck` = `decks::import_deck_for`;
+  `collection_csv_rows` + `build_collection_csv`; `import_deck` = `import_deck_for`'s two halves, `decks::plan_deck_import`
+  then `finish_deck_import` (a preview runs the second in its transaction);
   `export_deck` = `deck_export_rows` + `render_deck_export` (after `load_deck`);
   `compare_decks` = `diff_decks_for`'s steps (both decks `load_deck`ed, base first) with each
   side read by `deck_detail` — or, with `snapshot_id` / `other_snapshot_id`, by
@@ -519,7 +604,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   deck: another deck's is "snapshot not found"; the tool has no public or precon side) — then the
   one `diff_decks` fold; `list_deck_snapshots` / `snapshot_deck` / `restore_deck_snapshot` /
   `delete_deck_snapshot` = `list_deck_snapshots` / `take_deck_snapshot` /
-  `restore_deck_snapshot` / `delete_deck_snapshot` (after `load_deck`; the caps and the undo
+  `restore_deck_snapshot_on` / `delete_deck_snapshot` (after `load_deck`; the caps and the undo
   snapshot are the cores'), `get_needed_cards` = `needed_cards_for`, `get_buy_list` =
   `needed_buy_list_for` / `wishlist_buy_list_for` (both decks tools forward `demand` onto
   `NeededParams`; with a `precon`, `get_needed_cards` = `collection::buildable_precon_detail_for`
@@ -569,7 +654,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   deck's sections has ignoring case (`DeckSections::check_new_name`), so MCP never makes
   such a pair. `add_deck_cards` / `move_deck_cards`
   (and `create_deck`'s `cards`) **create** a missing target section through
-  `create_section_in` (the REST create's cap, uniqueness and append position), with its
+  `create_section_on` (`create_section_in`'s body — the REST create's cap, uniqueness and append
+  position), with its
   maybeboard flag seeded by `decks::is_maybeboard_section_name` — the untyped-text rule
   § Decks describes — and report it in `created_sections` (`create_deck` has none: its
   `sections` lists the whole deck; deduped case-insensitively per call; a section-cap
@@ -610,7 +696,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   later failure leaves the created sections / the deck in place and the call reports the
   error (for `create_deck`, a message naming the deck and its `deck_id` that says to use
   `add_deck_cards` on it, not `create_deck` again — a retry would make a second deck). Everything that can be checked without the DB (every cap, every length) is checked
-  before the first write.
+  before the first write. Only a **preview** runs a call's steps in one transaction (the one
+  it rolls back, above); the real call still commits step by step.
 - **`create_deck` with `from_precon` is the precon copy.** It goes through
   `copy_precon_into_decks` — the REST precon copy's body, so the `insert_deck_with_cards`
   seam, the deck cap and § Preconstructed decks' board → section decision (`Commander` /
@@ -662,7 +749,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `folder_id` on `move_deck_to_folder` unfiles the deck. `DeckSummary` carries the deck's
   `folder_id` (`null` = none).
 - **A printing swap is per item, each its own transaction.** `change_deck_card_printings`
-  sends each item to `change_deck_card_printing_in` (the REST printing-change core:
+  sends each item to `change_deck_card_printing_on` (the REST printing-change core:
   `touch_deck` first, the same-card check — same `oracle_id`, or the same name when neither
   has one; `shared::lookup::require_same_card`, shared with the holdings move — before any write, regular and foil counts preserved, a row of the new printing
   already in the section merged into, counts summed). The call is not atomic: one item's
@@ -907,8 +994,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (newest kept), 10 top holdings, 5 movers a list; exports `limit` 1–500 rows (default 200), `page` 1–10000;
   `import_collection` / `import_deck` `url` ≤ 500, `provider` ≤ 50, the 20-entry
   `unmatched_sample`; `compare_decks` 200 deck-wide lines + 200 section entries (+ 200
-  `missing` names per snapshot side); the snapshot tools the REST caps (25 manual / 5 automatic
-  per deck, a 100-character label);
+  `missing` names per snapshot side); the snapshot tools the REST caps (25 manual / 5 `auto` / 5
+  `assistant` per deck, a 100-character label);
   `get_needed_cards` `limit` 1–100 (default 50), 10 deck names per card; `get_shared_cards`
   `deck_ids` 1–200 (the core's `MAX_SHARED_DECK_IDS`), `limit` 1–100 (default 50), `page`
   1–10000, 10 deck names per card (`deck_count` exact); `get_buildable_precons` `limit` 1–25
@@ -932,7 +1019,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (`upgrade_precon`, `tune_mana_base`, `review_deck`, `budget_deck`, `finish_deck`,
   `game_night`; the registry in `mod.rs`, the text in `workflows.rs`); `prompts/get` reads no
   user data and no database. Pinned in `mcp/prompts/tests.rs`: every prompt carries
-  `CONFIRM_EACH_CHANGE`; `LIFE_CARVE_OUT` appears exactly where `change_life` /
+  `CONFIRM_EACH_CHANGE` (which also says to call a tool that takes `preview: true` that way
+  first and show what it returns); `LIFE_CARVE_OUT` appears exactly where `change_life` /
   `undo_life_change` are named and names only those two; every prompt naming a deck card write
   carries `SNAPSHOT_FIRST`; one that asks for the `bracket` or `combos` analysis keeps its
   caveat (`BRACKET_CAVEAT`, `COMBOS_CAVEAT`); and every backticked tool name is in
@@ -1585,15 +1673,29 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (list, read, diff) are `AuthUser`, writes (take, restore, delete) `WritableUser`; nothing is mirrored
   under `/api/u/{handle}`, and no copy (owner duplicate, public copy, precon copy) carries one — the
   copy seam reads only sections and cards, so a new deck starts with none. `deck_id` cascades
-  (`ON DELETE CASCADE`), so deleting a deck removes its snapshots. **Budgets live in one place**
-  (`snapshots::MAX_MANUAL_SNAPSHOTS` 25 / `MAX_AUTO_SNAPSHOTS` 5): a 26th manual snapshot is a `422`,
-  an automatic one prunes the oldest automatic ones (never the snapshot being restored) and is never
-  refused; `take_snapshot_in` is the only writer and locks the deck row first. The read and the diff
+  (`ON DELETE CASCADE`), so deleting a deck removes its snapshots. **Three origins, each with its
+  own budget, in one place** (`snapshots::DeckSnapshotOrigin::budget` over `MAX_MANUAL_SNAPSHOTS`
+  25 / `MAX_AUTO_SNAPSHOTS` 5 / `MAX_ASSISTANT_SNAPSHOTS` 5): `manual` (the owner's) — a 26th is a
+  `422`; `auto` (a restore's undo) and `assistant` (before an MCP deck edit, issue #774) — never
+  refused, each pruning the oldest **of its own kind only** (never the snapshot being restored), so
+  a burst of assistant edits never prunes a restore's undo and a restore never prunes an assistant
+  snapshot; an unknown stored origin reads as `manual`, the kind never pruned. `take_snapshot_in`
+  is the only writer and locks the deck row first. The assistant snapshot
+  (`capture::take_assistant_snapshot`, called only by the MCP seam — § MCP server) is
+  **debounced from the DB alone**: in its own transaction, under the deck-row lock, it is skipped
+  when the deck's newest `assistant` snapshot is younger than `ASSISTANT_SNAPSHOT_QUIET` (30
+  minutes from that snapshot — a fixed window, not "quiet since the last edit"; a `created_at` in
+  the future reads as recent), so concurrent edits take one between them and every instance
+  agrees; its label is the fixed `ASSISTANT_SNAPSHOT_LABEL`; a capture that fails `validate` skips
+  the snapshot (rolled back, prune included) instead of blocking the edit — a database error
+  still fails it. The read and the diff
   build the snapshot as a `DeckDetail` (`view::snapshot_deck_detail` → `read::shape_deck_detail`, the
   deck read's own pure shaping; current header, synthetic negative section ids), and the diff is the
   existing `diff_decks` with the **snapshot as base** and the deck now as other — never a second
-  diff. **Restore** (`restore::restore_deck_snapshot`) is **one transaction, `touch_deck` first**:
-  an automatic snapshot of the current state (its undo, returned as `undo_snapshot`), then the
+  diff. **Restore** (`restore::restore_deck_snapshot`, the pool wrapper of
+  `restore_deck_snapshot_on`, which reads and writes only through the connection it is given — a
+  savepoint under an MCP preview's transaction) is **one transaction, `touch_deck` first**:
+  an `auto` snapshot of the current state (its undo, returned as `undo_snapshot`), then the
   deck's cards and sections deleted and the snapshot's written back through
   `copy::insert_sections_with_cards` — the section-and-card half of `insert_deck_with_cards`, so
   the insert is still stated once. It restores **cards and sections only, never the header** (id,
@@ -1606,7 +1708,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   duplicate rows) — before anything is written. It must accept every state a live deck can be in,
   and `take_snapshot_in` runs the same `validate` on each capture: what it refuses is a `422` at
   take time (so a restore's undo refuses up front), never a stored row that later reads as a 500.
-  Over MCP (§ MCP server) the four snapshot tools call these same cores after `load_deck`, and
+  Over MCP (§ MCP server) the four snapshot tools call these same cores after `load_deck`
+  (`restore_deck_snapshot` previews by running the whole restore — undo snapshot and prune
+  included — in a transaction it rolls back), and
   "what changed since" is `compare_decks` with a `snapshot_id` — the same `snapshot_deck_detail`
   + `diff_decks`, never a fifth snapshot tool or a second diff.
   **Adding a deck or a precon to the collection** (`POST /api/decks/{game}/{deck_id}/collection`,
@@ -1660,9 +1764,13 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `deck_import/` pipeline: categories/boards become exact sections and a new deck is written
   whole, never through the `collection_items` reconcile engine. It reuses the lower provider
   throttling, foil, and card-resolution seams; imports are capped at 2000 source rows and return
-  a lightweight deck header; Moxfield live URLs keep the collection import gate. The MCP
-  `import_deck` / `export_deck` call the same bodies (`import_deck_for`; `deck_export_rows` +
-  `render_deck_export`), the export paged by card rows.
+  a lightweight deck header; Moxfield live URLs keep the collection import gate. The import is two
+  halves — `plan_deck_import` (every check, the parse or fetch and the resolution,
+  `deck_import::plan_deck_from_rows`: reads only) then `finish_deck_import` (the deck, sections and
+  cards in one transaction on the connection it is given, `insert_planned_deck`, and the header
+  read through it); `import_deck_for` is the two in a row. The MCP `import_deck` / `export_deck`
+  call the same bodies (the two halves — a preview runs `finish_deck_import` in a transaction it
+  rolls back; `deck_export_rows` + `render_deck_export`), the export paged by card rows.
 
 ## Preconstructed decks
 
@@ -2335,6 +2443,19 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   to another art at another price. A Mythic Tools CSV must carry a `Finish` column (its export
   columns are user-selectable), same refusal Moxfield's `Foil` column gets — and ManaBox's
   `Foil` column too.
+- **A preview never applies the plan** (issue #774, the MCP `preview: true` of
+  `import_collection`'s pasted content and of `add_deck_to_collection` — § MCP server). Every
+  reconcile takes a `collection_import::Apply` (`execute_file_import_in`, `merge_holdings`,
+  `reconcile::reconcile_in`; the REST paths and `reconcile` pass `Write`): `Preview` runs every
+  step up to the plan — parse and sniff, the ★ remap, id resolution, aggregation, the
+  zero-match replace guard (still refused first) — and builds the summary from the plan alone,
+  **never calling `apply_plan`**. The one write among those steps, the existing-★ fold the plan
+  is computed against, runs with the current-counts read inside a short transaction of its own
+  that is rolled back right after that read, so the plan sees the folded state and nothing
+  sticks; it is the only transaction a preview opens. Nothing changed, so a preview bumps no
+  analytics (`file_import_preview_for`; `add_rows_to_collection` bumps only on `Write`). A new
+  write before the plan must run inside that rolled-back transaction on a preview, or the
+  preview writes.
 
 ## Search and indexes
 

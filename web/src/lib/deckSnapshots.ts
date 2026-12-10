@@ -34,6 +34,28 @@ export function snapshotTitle(snapshot: DeckSnapshotSummary): string {
   return label ? label : `Snapshot of ${snapshotAbsoluteTime(snapshot.created_at)}`
 }
 
+/** The marker of a snapshot TCGLense took itself — before a restore (`auto`, the restore's undo)
+ * or before an AI assistant's deck edit (`assistant`, at most one per half hour per deck;
+ * restoring one undoes every change since, the owner's own included) — or `null` for one the
+ * owner took. Both kinds read as "Automatic"; the title says which. */
+export function snapshotOriginChip(
+  snapshot: DeckSnapshotSummary,
+): { label: string; title: string } | null {
+  switch (snapshot.origin) {
+    case 'auto':
+      return { label: 'Automatic', title: 'Taken by TCGLense just before a restore' }
+    case 'assistant':
+      return {
+        label: 'Automatic',
+        title:
+          "Taken by TCGLense just before an AI assistant's edit — restoring it puts the deck " +
+          'back as it was then, undoing every change since',
+      }
+    default:
+      return null
+  }
+}
+
 /** `just now` / `5 minutes ago` / `3 hours ago` / `2 days ago`, then the absolute date past a
  * week. `now` is a parameter so the wording is pure (and testable); a clock skew that puts the
  * snapshot in the future reads as `just now`. */
