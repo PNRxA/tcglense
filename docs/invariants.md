@@ -94,12 +94,14 @@ handlers `api/src/handlers/oauth/`, wire shapes in
   variant, never `ApiKey`, so messages and future rules can tell them apart): `AuthUser`
   accepts it, `WritableUser` needs a `read write` grant (`read` = **403** naming the fix),
   `SessionUser` and `MaybeUser` refuse it (**403**) — so a token can never manage API keys,
-  approve a consent, list/revoke grants, touch alert channels or take a play seat. Any new
+  approve a consent, list/revoke grants, touch alert channels or take a play seat on REST (the
+  MCP play tools seat an *assistant seat* of the account's own, never by a REST route — § Tools:
+  the online table). Any new
   `match` on `AuthMethod` must decide the `OAuth` arm deliberately.
 - **The consent wording covers everything the grant can do.** The consent page's text for
   each resource kind (`web/src/lib/oauthConsent.ts` `OAUTH_ACCESS_DESCRIPTIONS`) is the
   user's informed consent, so it must describe every power the token gets: for `mcp`, what
-  the eighty-three MCP tools can read and write (read — the collection and wish list, cards and
+  the eighty-eight MCP tools can read and write (read — the collection and wish list, cards and
   sealed products both, with their analytics and value history and how much of each precon the
   collection already holds, exports of them and of any
   deck, the status of an import, the user's decks, deck folders, deck snapshots (saved
@@ -109,7 +111,8 @@ handlers `api/src/handlers/oauth/`, wire shapes in
   detail, sets, its keyword glossary, Comprehensive Rules and release calendar, the format / product-type /
   precon-type vocabularies and data freshness included), precons and sealed
   products with their price history and expected value, the life counter's tracked games and
-  per-deck win/loss records, and the user's price alerts with whether a notification channel
+  per-deck win/loss records, the online play tables the user seated their assistant at — only
+  what the assistant's own seat may see — and the user's price alerts with whether a notification channel
   is on — never the channel itself; write — collection / wish-list card and sealed-product
   counts, importing into the collection (replace mode included, which deletes every card the
   import lacks) and importing decks, adding every card of one of the user's decks, someone's
@@ -118,7 +121,8 @@ handlers `api/src/handlers/oauth/`, wire shapes in
   sections)** and deleting deck snapshots, creating, renaming and deleting deck folders and moving
   decks between them, **making the collection, wish list or a deck public or private**,
   starting, updating, finishing and deleting life-counter games and adding, editing, removing
-  and reordering their players, and creating, changing and deleting price alerts); for `api`, **every `AuthUser` route** (read — the
+  and reordering their players, **taking an assistant seat of its own at the user's online play
+  tables and playing it against them**, and creating, changing and deleting price alerts); for `api`, **every `AuthUser` route** (read — the
   account details including the email address, the collection / wish list / sealed
   products, decks, the life counter, catalog search) and **every `WritableUser` route**
   (write — including importing into or replacing the collection, creating and deleting
@@ -128,7 +132,8 @@ handlers `api/src/handlers/oauth/`, wire shapes in
   a short lead plus a compact list the card shows on a phone. The `mcp` entry also states what
   the grant can **never** do (`notGranted`: the email address, changing account settings
   (the username and display currency are read, never written) and the password,
-  API keys and connected apps, where alerts are sent, the online play table, photo scanning) —
+  API keys and connected apps, where alerts are sent, the user's own play seat or any seat's
+  hidden cards, photo scanning) —
   a new tool that reaches any of those must change that line too. The MCP grant's prompts
   (static text) and deck resources (the read `get_deck` / `list_decks` already perform) add
   no power, so they need no wording of their own — a prompt or resource that did would.
@@ -277,7 +282,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   the extractor. `mcp/server.rs`'s dispatch refuses every write tool (`is_write_tool`) for a
   read-only credential (a `read` key or `read` grant) **before** its arguments are read,
   answering `isError: true` with a message that names the fix — nothing is written. Of the
-  eighty-three tools, forty-two read and forty-one write: `add_cards`, `remove_cards`,
+  eighty-eight tools, forty-three read and forty-five write: `add_cards`, `remove_cards`,
   `change_card_printings`, `add_products`, `remove_products`, `import_collection`, `import_deck`, `create_deck`,
   `update_deck`, `delete_deck`, `copy_deck`, `add_deck_cards`, `remove_deck_cards`,
   `move_deck_cards`, `change_deck_card_printings`, `create_deck_section`,
@@ -285,10 +290,11 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `restore_deck_snapshot`, `delete_deck_snapshot`, `create_deck_folder`, `rename_deck_folder`, `delete_deck_folder`, `move_deck_to_folder`, `add_deck_to_collection`,
   `set_sharing`, `start_life_game`, `change_life`, `undo_life_change`, `finish_life_game`,
   `update_life_game`, `delete_life_game`, `add_life_player`, `update_life_player`,
-  `remove_life_player`, `reorder_life_players`, `create_price_alert`, `update_price_alert` and
+  `remove_life_player`, `reorder_life_players`, `join_play_room`, `load_play_deck`,
+  `play_action`, `leave_play_room`, `create_price_alert`, `update_price_alert` and
   `delete_price_alert`; a new write tool must be added to `is_write_tool` (a test pins every
   tool's `readOnlyHint` to that predicate, the write list and its count — a deliberate
-  tripwire at 41 — and which twenty-two writes are destructive, i.e. delete, overwrite or clear
+  tripwire at 45 — and which twenty-five writes are destructive, i.e. delete, overwrite or clear
   something stored: `remove_cards`, `change_card_printings` (it removes copies of one printing
   and can delete its row), `remove_products`, `import_collection` (replace mode
   deletes every card the import lacks), `update_deck`, `delete_deck`, `remove_deck_cards`,
@@ -297,13 +303,15 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `rename_deck_folder`, `delete_deck_folder`, `set_sharing` (it overwrites a stored flag, and
   a publish cannot be taken back from whoever saw it), `undo_life_change` (it removes a
   recorded change), `update_life_game`, `delete_life_game`, `update_life_player`,
-  `remove_life_player`, `update_price_alert` and `delete_price_alert`; `security_tests::mcp`
+  `remove_life_player`, `load_play_deck` (it replaces the seat's loaded deck), `play_action`
+  (a move — a concession above all — cannot be taken back), `leave_play_room`,
+  `update_price_alert` and `delete_price_alert`; `security_tests::mcp`
   pins the same lists over the wire). Every read that spends a stricter budget
   (`get_deck_analysis`, `get_holdings_analysis`, `get_buy_list`, `get_shared_cards`,
   `get_buildable_precons`, `get_needed_cards` with a `precon`, `export_holdings`) is still a
   **read** tool.
-- **The user confirms every change — with one owner-approved carve-out.** The server
-  `instructions` and **every** write tool's description but two require explicit confirmation
+- **The user confirms every change — with two owner-approved carve-outs.** The server
+  `instructions` and **every** write tool's description but six require explicit confirmation
   before each write call, and each write tool's description **ends with** its kind's sentence.
   The fourteen previewable tools' sentences (below) tell the assistant to call with
   `preview: true` **first**, show the user what the preview returned, then make the real call
@@ -356,18 +364,28 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   cards, the preview's `restored_cards` and `skipped`); the price-alert writes
   `tools::alerts::ALERT_CONFIRMATION` (the card or sealed product, finish, direction and USD
   threshold, and for a change or deletion which existing alert — its `alert_id` and current
-  settings). The carve-out is exactly **`change_life` and
+  settings). The first carve-out is exactly **`change_life` and
   `undo_life_change`**: no second confirmation, because the user's own statement of the change
   ("I'm at 34", "undo that") is the instruction — but their descriptions (ending with
   `tools::life::STATED_CHANGE`) and the instructions say to call them only for a change the
   user explicitly stated, never one the assistant inferred or guessed, to ask when the
-  player/counter/amount is ambiguous, and to report the resulting totals. A unit test reads the
+  player/counter/amount is ambiguous, and to report the resulting totals. The second is exactly
+  the play table's four writes — **`join_play_room`, `load_play_deck`, `play_action` and
+  `leave_play_room`** (`tools::play::PLAY_CARVE_OUT`, which each of their descriptions ends with
+  and the instructions restate): join a room, load a deck or leave only when the user has
+  explicitly asked the assistant to play in that room, naming its code (that request is the
+  instruction; the deck is the one they chose, or the assistant asks); once seated, moves at the
+  assistant's **own** seat in that room are the game the user asked for and need no per-move
+  confirmation — and it covers only that seat in that room, never another seat, another room or
+  any other tool. A unit test reads the
   write set off `is_write_tool`: the instructions must name every tool, their closing "before
   every call that changes anything (…)" list must name exactly the write tools outside the
-  carve-out (thirty-nine), and every write tool's description must end with the sentence its row
+  carve-outs (thirty-nine), and every write tool's description must end with the sentence its row
   of the test's tool → sentence table (`closing_sentence_of`) gives (a new write tool with no
-  row fails it); every sentence but `STATED_CHANGE` contains "explicit confirmation", and the
-  tools whose description lacks it must be exactly the two in `STATED_CHANGE_TOOLS`. It also
+  row fails it); every sentence but `STATED_CHANGE` and `PLAY_CARVE_OUT` contains "explicit
+  confirmation", and the tools whose description lacks it must be exactly the six in
+  `STATED_CHANGE_TOOLS` and `PLAY_TOOLS` (`the_play_carve_out_is_the_users_request_and_covers_only_the_assistants_seat`
+  pins the play sentence's scope and the instructions' how-to). It also
   pins what each sentence shows ("image link", "section, and which deck" — `DECK_CONFIRMATION`
   and `DECK_CARDS_CONFIRMATION` both — "which deck and section" — `SECTION_CONFIRMATION` and
   `SECTION_DELETE_CONFIRMATION` both — "what the deck will gain and lose", "which list", "its
@@ -376,8 +394,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   collection", "creates a second deck") and that the instructions keep "section, and which
   deck", "cannot be undone" and the import, copy, sharing and start/finish clauses. Never soften
   any of that wording — the replace-import and publishing warnings least of all — and never
-  widen the carve-out to another tool: the life-counter management writes are structural edits,
-  not a stated life change, and confirm first.
+  widen either carve-out to another tool: the life-counter management writes are structural
+  edits, not a stated life change, and confirm first; and the play carve-out is a game the user
+  started, never licence to act anywhere else.
 - **A preview is the real call, rolled back — never a second copy of a core** (issue #774).
   Fourteen write tools take an optional `preview` — `add_cards`, `remove_cards`,
   `change_card_printings`, `add_products`, `remove_products`, `add_deck_to_collection`,
@@ -712,8 +731,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   proves the folder is the caller's.
 - **`create_deck` with `from_opening` is the REST save of a simulated opening** (issue #763,
   `decks::deck_from_opening_for`, § Decks): exactly one source per call — `from_precon` and
-  `from_opening` together refuse the call, nothing written (no new tool: still eighty-three,
-  forty-one of them write tools). The seed is required in the schema; a non-blank
+  `from_opening` together refuse the call, nothing written (no new tool for it). The seed is required in the schema; a non-blank
   `format` / `description` or a `folder_id` beside it is refused whole (a pool is format-less,
   its description records the run, and it starts loose). It charges Import in-tool (above), and
   its description keeps `DECK_CONFIRMATION` while saying the pool is **one simulated opening,
@@ -920,6 +938,37 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   result or log (`security_tests::mcp_alerts` pins it). Three places decide whether a channel
   delivers — `notifications::deliver_to_user`, `handlers::alerts::test_alert_channels` and
   `delivery_status_for` — and they must stay in step.
+- **The play tools seat the assistant, never the user, and see only its seat.** Five tools
+  (`mcp/tools/play/`, one concern per file): `join_play_room`, `load_play_deck`,
+  `get_play_table` (the one read), `play_action` and `leave_play_room` — over the play
+  handlers' own cores (`assistant::join_as_assistant_for` / `assistant_seat_for`,
+  `seats::load_seat_deck_for` / `set_seat_ready_for` / `remove_seat_for`, and the registry's
+  `apply_for_caller` / `read_for` / `wait_for_change`), so every rule of § Tools: the online
+  table holds. **(1) The seat is the account's.** A tool resolves *room code → the caller's
+  assistant seat*; an unknown code, a room the caller is not at and a room where the caller has
+  no assistant seat are one "room not found" (no existence oracle), and no seat token ever
+  reaches the model. **(2) Hidden information.** `get_play_table` and `play_action` answer
+  `view::snapshot_for` with the **assistant seat** as viewer — never the user's seat although
+  the credential is the user's, never a `RoomState` — projected by `tools/play/view.rs`, which
+  reads only the view (a card the snapshot did not carry cannot be named); a peek
+  (`look_top` / `search_library`) is in the asking call's answer and goes to no socket.
+  `security_tests::mcp_play` checks the assistant's answer against the table in the clear (no
+  id or name from the user's hand or any library). **(3) One choke point.** A move is
+  `registry::apply_for_caller`, the body `apply_action` runs (`apply_and_fan_out`): one
+  version, a per-viewer patch to every socket. **(4) The input mirrors `Action`.**
+  `play_action`'s `action` is `PlayAction`, the engine enum's tags and fields with
+  assistant-facing docs, defaulted coordinates and `count`; the conversion is an exhaustive
+  `match`, `action::offered` is an exhaustive `match` over `Action` (checked at run time
+  too), and a test pins every offered tag through serde both ways — `set_active` / `end_game`
+  (the host's; an assistant seat never is) and `set_position` (a screen drag) are never
+  offered. **(5) No push, so a bounded wait.** `get_play_table`'s `wait_seconds` (≤ 20,
+  over is refused) with `since_version` waits on the room's change notifier, holding no
+  database connection and no lock; it rides the per-user General bucket like every call (a
+  waiting assistant costs ≤ 3 calls a minute). **(6) Presence** is lit by the assistant's
+  first read or move on a table that shows its seat absent — one `engine::set_connected`
+  (`mark_present_locked`), only for a write-capable credential — and never dimmed (MCP has no
+  disconnect); a lobby has no presence for it (the SPA shows a badge, no dot). The four writes
+  are the confirmation carve-out above; none takes `preview`.
 - **Errors.** A tool failure (validation, unknown card, a core's `AppError`) is a result with
   `isError: true` and the message (an `AppError::Internal` is logged and reported
   generically); JSON-RPC errors only for an unknown tool or arguments that do not
@@ -2115,6 +2164,30 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   Loading a deck, readying and leaving are lobby-only (**409** afterwards, `require_lobby`),
   the host may not remove their own seat, and `source: "deck"` additionally needs the session
   to be the seat's own account (a foreign deck is `load_deck`'s 404).
+- **An assistant seat is the one seat an account owns instead of a token — and it never
+  touches the account's own seat.** Playing against your AI assistant (`mcp/tools/play/`, §
+  MCP server) seats it at a chair of its own: `play_seats.assistant_user_id` names the account
+  whose MCP credential seated it, and its `user_id` stays **NULL**, so no `user_id` lookup — the
+  join's re-take-and-rotate (step 2 above), the room list, `viewer_seat`, the host check,
+  `registry::start`'s `is_host` — can ever resolve to it; the user's seat and token are never
+  rotated or re-taken by it. Its seat token is minted and discarded (the column is NOT NULL),
+  so no socket can `hello` as it and nothing presents it over REST: it is authorized only by
+  the account owning it, room code → that seat (`assistant::assistant_seat_for`). Only an
+  account that hosts the room or holds a seat in it may bring one (anyone else gets the
+  unknown code's not-found, so an assistant can't be dropped into a stranger's room by code),
+  at most one per account per room (`idx_play_seats_room_assistant`, re-checked in the
+  transaction, a lost race answering the winner's seat). Otherwise it is an ordinary chair: it
+  counts towards `max_players`, joining and loading a deck are lobby-only, `load_deck`'s
+  ownership check accepts the assistant seat's account (`resolve_own_deck`), the host can
+  remove it, and the engine treats it like any seat — never the host, so `Start` / `SetActive`
+  / `EndGame` stay with the human. The flag rides `SeatState.is_assistant` (`#[serde(default)]`
+  for older persisted tables), `SeatSnapshot` and `SeatView` (ts-rs), so both lobby and table
+  badge it. Its moves go through the same choke point as a socket's
+  (`registry::apply_for_caller` and `apply_action` share `apply_and_fan_out`), and its reads are
+  `view::snapshot_for` with **its** seat as viewer, a peek answered to the calling request.
+  Every write that fans out to the sockets also bumps the room's change notifier
+  (`Room::notify`), which is what the MCP read's bounded wait sleeps on — never a poll, never
+  holding a lock or a connection.
 - **The live table is in memory; the row is a debounced snapshot.** `registry::PlayRegistry`
   (`AppState.play`) holds one `Room` per live table behind a `tokio::sync::Mutex`; the socket
   loop mutates it directly, because a tap that fans out to four players must not cost a
@@ -2132,7 +2205,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   row** — the live sockets are the only source, so hydration zeroes every
   `SeatState.connections` and `registry::start` seeds them from the registry's live counts
   (as a 0/1 flag, since only the 0↔1 transitions are ever told to the engine). Outside those
-  two points `engine::set_connected` is the only writer of that field. Starting a game is the
+  two points `engine::set_connected` is the only writer of that field (an assistant seat,
+  which has no socket, is lit through it too — on its first MCP read or move,
+  `registry::mark_present_locked` — and never dimmed). Starting a game is the
   one synchronous write (`registry::start` persists `status = playing` before the snapshots go
   out) because every later REST read and every reconnect resolves against it — so the table is
   installed **only after** that write succeeds, and a `start` that finds a table already

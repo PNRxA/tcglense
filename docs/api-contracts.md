@@ -709,7 +709,11 @@ several decks run in more copies than are held, rate limited like `get_buy_list`
 `get_sharing` / `set_sharing` (sharing needs a username) and `get_public_profile`, with
 `list_decks`, `get_deck` and `list_product_holdings` taking the `handle` — only what a player
 made public; the life-counter management tools (`update_life_game`, `delete_life_game` and the
-four player tools, which never change life); and the price-alert tools, with the rule that
+four player tools, which never change life); how to play a game against the user at the online
+table (`join_play_room` takes the assistant's own seat, `load_play_deck`, then read →
+`play_action` → wait with `get_play_table`'s `since_version` + `wait_seconds`; the table
+enforces who may touch what, not Magic's rules, so play honestly, narrate with `chat`, never
+claim to see a hidden zone); and the price-alert tools, with the rule that
 notification channels (Discord, Telegram, email) cannot be read or changed here — when none is
 set up, the assistant tells the user to set one up in the app. **Preview first:** it names the
 fourteen tools that take `preview: true` (below) — call with it, show the user the result, and
@@ -719,8 +723,11 @@ against the same rate limits; `import_collection` and `import_deck` preview past
 (a link cannot be previewed, so the source and mode are shown instead) — the list is pinned to
 the tools whose input schema has a `preview` property. Before **every** call that
 changes anything — the closing sentence names the thirty-nine write tools that confirm first,
-every write tool but `change_life` / `undo_life_change` (a unit test holds that list to
-`is_write_tool`) — the assistant shows the user exactly what will change and gets explicit
+every write tool but `change_life` / `undo_life_change` and the four play-table writes (a unit
+test holds that list to `is_write_tool`) — the instructions then state both carve-outs: stated life
+changes, and the play tools (join, load, leave only on the user's explicit request naming the
+room; moves at the assistant's own seat in that room without per-move confirmation; never
+another seat, room or tool) — the assistant shows the user exactly what will change and gets explicit
 confirmation: for deck cards the name, set, collector number, quantity, foil, section and deck;
 for sealed products the name, set, quantity, foil and list; for `import_collection` the source,
 the mode, and for replace that every card not in the import is removed from the collection; for
@@ -838,16 +845,19 @@ analysed (`list_decks`, `get_deck`, `get_deck_analysis`, `compare_decks`, `get_n
 (`get_account`, `get_sharing`, `set_sharing`, `get_public_profile`), the life counter (`list_life_games`,
 `get_life_game`, `get_deck_records`, `start_life_game`, `change_life`, `undo_life_change`,
 `finish_life_game`, `update_life_game`, `delete_life_game`, `add_life_player`,
-`update_life_player`, `remove_life_player`, `reorder_life_players`), and last price alerts
-(`list_price_alerts`, `create_price_alert`, `update_price_alert`, `delete_price_alert`) —
-eighty-three tools, forty-two read and forty-one write. The twenty-two **destructive** writes
+`update_life_player`, `remove_life_player`, `reorder_life_players`), the online play table
+(`join_play_room`, `load_play_deck`, `get_play_table`, `play_action`, `leave_play_room`), and
+last price alerts (`list_price_alerts`, `create_price_alert`, `update_price_alert`,
+`delete_price_alert`) — eighty-eight tools, forty-three read and forty-five write. The
+twenty-five **destructive** writes
 are `remove_cards`, `change_card_printings` (it removes copies and can delete a row), `remove_products`, `import_collection` (replace mode deletes),
 `update_deck`, `delete_deck`, `remove_deck_cards`, `change_deck_card_printings`,
 `update_deck_section`, `delete_deck_section`, `restore_deck_snapshot` (it replaces the deck's
 cards and sections), `delete_deck_snapshot`, `rename_deck_folder`, `delete_deck_folder`,
 `set_sharing` (publishing cannot be taken back), `undo_life_change`, `update_life_game`,
-`delete_life_game`, `update_life_player`, `remove_life_player`, `update_price_alert` and
-`delete_price_alert`.
+`delete_life_game`, `update_life_player`, `remove_life_player`, `load_play_deck` (it replaces
+the seat's deck), `play_action` (a move, a concession above all, cannot be taken back),
+`leave_play_room`, `update_price_alert` and `delete_price_alert`.
 
 `CardSummary` (the card shape of the search, printings and collection tools):
 
@@ -1152,7 +1162,7 @@ import will be removed from the collection, the preview's `removed_cards`), `imp
 `DECK_IMPORT_CONFIRMATION` (for pasted content a preview first and the deck it returned — name,
 card count, the cards left out; for a link the source and that the deck keeps the provider's
 name — and that calling it again creates a second deck). The two imports are
-the only tools of the eighty-three marked `openWorldHint: true` (`tools::write_open_world`):
+the only tools of the eighty-eight marked `openWorldHint: true` (`tools::write_open_world`):
 with a `url` the server fetches the deck or collection from the third-party site the user
 names; every other tool reads and writes this server's own data only (pinned by the
 annotation tests in `mcp/server.rs` and `security_tests/mcp.rs`).
@@ -1258,6 +1268,11 @@ a layout or a rotation, and none of the management tools writes a seat's life.
 | `update_life_player` | not read-only, **destructive**, not idempotent | `game_id`, `player_id`, at least one of `name?` (1–60), `deck_id?`, `commander_card_id?`, `clear_link?: true` — at most one of the last three ("a player has a deck or a commander, not both") | `LifeGameDetail` after the edit. A **patch** over the REST seat `PUT`'s full replace: the tool reads the game (`get_session_for`), merges the edit onto the seat as it stands (absent name / link kept, a new link replaces the old one, `clear_link` unlinks) and always resends the seat's stored rotation, then calls `update_player_for`. Never writes life or starting life. A finished game is a conflict; a player not in the game is "player not found" |
 | `remove_life_player` | not read-only, **destructive**, not idempotent | `game_id`, `player_id` | `LifeGameDetail` after the removal (`remove_player_for`): the seat's own recorded changes cascade away with it, commander damage it dealt stays (`from_player_name: null`), the remaining seats are renumbered. The last seat is refused ("delete the game instead"); a finished game is a conflict |
 | `reorder_life_players` | not read-only, not destructive, not idempotent | `game_id`, `player_ids: int[]` (1–12, checked before any read) | `LifeGameDetail` in the new order (`reorder_players_for`): exactly the game's seats, each once (else the core's `422` — partial, repeated, or another game's seat). Life and history unchanged; a finished game is a conflict |
+| `join_play_room` | not read-only, not destructive, not idempotent | `room_code` (≤ 16 chars), `name?` (1–32, default "Assistant") | `{ joined, room: PlayLobby }` — `assistant::join_as_assistant_for`: the caller's **assistant seat** at that table (its own chair, `user_id` NULL, never the caller's seat, whose token is never rotated). The caller must host the room or hold a seat in it — anyone else, and an unknown code, is the same `room not found`. A repeat answers the existing seat (`joined: false`); a new one needs a lobby (`this game has already started`) and a free chair (`this table is full`). `PlayLobby = { room_code, label, format, status, starting_life, max_players, your_seat_id, seats: [{ seat_id, name, is_you?, is_host?, is_assistant?, ready, deck_name?, deck_card_count?, commanders? }], url }` |
+| `load_play_deck` | not read-only, destructive, not idempotent | `room_code`, exactly one of `deck_id` (the user's, from `list_decks`) / `precon` (slug), `ready?` (default true) | `{ room_code, seat }` — `seats::load_seat_deck_for` (the REST deck load's own body: command zone, skipped boards, 400-card cap, unresolved names → 422) then `set_seat_ready_for`. Lobby only (409 → `isError`) |
+| `get_play_table` | read-only | `room_code`, `since_version?`, `wait_seconds?: 0–20` (default 0; over is refused), `log_entries?: 0–50` (default 15) | `{ lobby: PlayLobby }` before the game starts, else `{ table: PlayTable }` — `view::snapshot_for` with the **assistant seat** as viewer: `{ version, status, format, your_seat_id, turn: { number, active_seat_id, yours, phase }, winner?, seats: [{ seat_id, name, is_you?, is_host?, is_assistant?, deck_name?, life, counters?, commander_damage?, out?, library_count, hand_count, hand, battlefield, command?, graveyard?, graveyard_count, exile?, exile_count }], log: [{ id, kind, seat_id?, text }], omitted? }`; a card is `{ id (the table's), name ("face-down card" when hidden), card_id?, mana_cost?, type_line?, stats?, text?, tapped?, face_down?, face?, revealed?, token?, commander?, counters?, attached_to?, controller? }`. Another seat's `hand` lists only what it revealed; no library is ever listed. Within 48 KiB: sheds rules text, then older log lines, then graveyard/exile contents (counts stay), naming each in `omitted`. With `wait_seconds` it returns once the version passes `since_version` (in a lobby: on any lobby change) or the time is up — no DB connection held. A write-capable call marks the seat present on its first read |
+| `play_action` | not read-only, destructive, not idempotent | `room_code`, `action: PlayAction` — the engine's `Action` tags and fields (`draw`, `shuffle`, `mulligan`, `move_card`, `move_library_card`, `reorder_top`, `tap`, `untap_all`, `toggle_face`, `set_face_down`, `counter`, `reveal`, `attach`, `take_control`, `create_token`, `clone_card`, `life`, `player_counter`, `commander_damage`, `pass_turn`, `set_phase`, `roll`, `flip_coin`, `chat`, `look_top`, `search_library`, `concede`); battlefield `x`/`y` default 0.5, `create_token.count` 1. Never `set_active` / `end_game` (host) or `set_position` | `{ table: PlayTable (5 log lines), peek?: { kind, cards } }` — `registry::apply_for_caller`: one version, a patch to every socket; the engine's refusal is `isError` with its code (`not_your_card`, `no_such_card`, `not_playing`, …); `peek` (look_top with text, search_library without) is answered only here |
+| `leave_play_room` | not read-only, destructive, not idempotent | `room_code` | `{ left, room_code }` — `seats::remove_seat_for` on the assistant seat; lobby only (in a game: concede) |
 
 `LifeGame` (the life tools' game shape — the REST `LifeSession` minus `game`, `layout`, seat
 `position`/`rotation`/`starting_life` and the `created_at`/`updated_at` stamps, plus an absolute
@@ -3170,9 +3185,11 @@ Two tables. `entities/play_room.rs` (`play_rooms` — `code` [the public identit
 stored upper-case], `game`, `host_user_id` [FK-less], `label`, `format`, `starting_life`,
 `max_players`, `status`, `state` [the whole `RoomState` as JSON, NULL while the room is a
 lobby], `created_at`/`updated_at`) and `entities/play_seat.rs` (`play_seats` — `room_id` [FK,
-`ON DELETE CASCADE`], `seat_index`, `user_id` [NULL for a guest], `display_name`,
-`token_hash`, `deck_source`/`deck_ref`/`deck_name`/`deck_json`, `ready`). Migration
-`m20240101_000086_create_play_tables.rs`.
+`ON DELETE CASCADE`], `seat_index`, `user_id` [NULL for a guest and for an assistant seat],
+`assistant_user_id` [set only on an **assistant seat** — the account whose MCP credential
+seated its AI assistant; FK-less; unique per `(room_id, assistant_user_id)`], `display_name`,
+`token_hash`, `deck_source`/`deck_ref`/`deck_name`/`deck_json`, `ready`). Migrations
+`m20240101_000086_create_play_tables.rs` and `m20240101_000093_add_play_seats_assistant.rs`.
 
 **The two opaque strings are not the same thing.** The **invite code** is six characters from
 `ABCDEFGHJKLMNPQRSTUVWXYZ23456789` (no `0`/`O`/`1`/`I`, so a code read aloud can't be mistyped
@@ -3200,12 +3217,15 @@ the room socket, so a lobby page never polls.
 
 `PlayRoomSummary = { id, code, game, label, format, starting_life, max_players, status,
 seats, viewer_seat, created_at, updated_at }` and `PlaySeatView = { id, seat_index,
-display_name, is_host, is_user, ready, connected, deck_source, deck_name, deck_card_count,
-commanders }` are **one shape for both transports** — the REST reads and the socket's `lobby`
+display_name, is_host, is_user, is_assistant, ready, connected, deck_source, deck_name,
+deck_card_count, commanders }` are **one shape for both transports** — the REST reads and the socket's `lobby`
 frame build them through the same `summary_from`, so a page that polled and a page that was
 pushed can't disagree. `viewer_seat` is the seat held by whoever the summary was built for
 (`null` for a stranger or a spectator) and is the only per-reader field; `connected` and
-`is_user` are the live socket count and "backed by an account"; `commanders` names what is
+`is_user` are the live socket count and "backed by an account"; `is_assistant` marks an
+**assistant seat** (the user's AI assistant, seated and played over MCP — never a socket, so
+its `connected` is `false` in a lobby; `is_user` is `false` and `is_host` never true for it;
+`PlaySeatSnapshot.is_assistant` carries the same flag on the table); `commanders` names what is
 going to the command zone. `PlayJoinResponse = { room, seat, seat_token }` — the token is shown
 **once**. `status` is `lobby` / `playing` / `finished` (`PlayRoomStatus`).
 

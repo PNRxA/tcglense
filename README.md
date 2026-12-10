@@ -74,7 +74,9 @@ lists included), export them, and read other players' public profiles — and, a
 confirm, add or remove cards and sealed products, import a collection or deck, add a deck or
 precon to your collection, create, copy, edit and delete your decks, their sections and deck
 folders, share your lists and decks publicly, and manage your price alerts; it can also keep
-a game's life totals on the life counter as you call them out. Setup:
+a game's life totals on the life counter as you call them out, or sit down at one of your
+online play tables and play a game of Magic against you from a seat of its own (it sees only
+what that seat may see). Setup:
 [`docs/operations.md`](./docs/operations.md#connecting-an-assistant-mcp).
 
 ## Documentation

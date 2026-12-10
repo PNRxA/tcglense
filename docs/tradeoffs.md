@@ -205,8 +205,9 @@ for two protected resources: the MCP endpoint and the REST API.
 tell an assistant "add these cards to my collection" — or "start a deck from this precon and
 swap in these cards", "import my Archidekt collection", "what does my deck still need, and
 give me a TCGplayer link", "tell me when this drops under $5" — and have it search, confirm
-with them, and write, or keep a game's life totals by voice through the life counter. Its
-eighty-three tools cover nearly everything the REST API does for the user's own library; what
+with them, and write, or keep a game's life totals by voice through the life counter — or sit
+down at the online table and play a game against it. Its
+eighty-eight tools cover nearly everything the REST API does for the user's own library; what
 it deliberately leaves out is listed at the end of this section.
 
 - **In-process in the API binary, not a separate service.** Every tool is a thin wrapper
@@ -551,7 +552,7 @@ page of its own). Two choices to keep:
 - **The stricter classes are charged in the tool, not by classifying `/api/mcp`.** On REST
   the per-user class is picked from the path (`UserRoute::from_path`): the analysis reads
   are Analytics (30/min) and an add-to-collection is Import (10/min), because each does far
-  more work than a page read. `/api/mcp` is one path for eighty-three tools, so classifying it
+  more work than a page read. `/api/mcp` is one path for eighty-eight tools, so classifying it
   would put every search under the analysis or import quota, and peeking into the JSON-RPC
   body from the limiter would couple the middleware to the protocol. Instead the tools
   that do that work (`get_deck_analysis`, `get_holdings_analysis`' analytics kinds,
@@ -770,8 +771,9 @@ page of its own). Two choices to keep:
   and display preferences — `set_sharing` says to choose a username in the app; the username,
   handle and display currency are **readable** through `get_account`, the email never); API keys and
   OAuth grants (an MCP credential must never mint or revoke credentials); the price-alert
-  **channels** and release heads-ups (above) and test notifications; the online table (a
-  realtime WebSocket surface, not a request/response tool); card scanning (an image upload);
+  **channels** and release heads-ups (above) and test notifications; the online table **as the
+  user** (their own seat, hosting, starting or closing a room — the assistant only ever plays a
+  seat of its own, below); card scanning (an image upload);
   absolute quantity sets (every count change is a delta — no tool "sets" a count); a deck
   diff against a public deck; and every MCP protocol feature beyond `tools`, `prompts` and the
   caller's own decks as `resources` (no other resources, no sampling, subscriptions,
@@ -811,6 +813,46 @@ page of its own). Two choices to keep:
   editing, removing and reordering players) confirm first as well: they are structural edits a
   user asks for once, not the mid-game stream the carve-out exists for, and two of them cannot
   be undone.
+- **Playing against the assistant: a seat of its own, owned by the account — not a seat
+  token in the model's context.** The table authorizes everything by seat token because a seat
+  may belong to nobody. Handing that token to the model was rejected: MCP is stateless JSON,
+  so the token would ride every call through the conversation (and its logs, and whatever the
+  client keeps), and a leaked token is a seat anyone can drive. Re-using the user's own seat
+  was rejected harder: the account lookup that re-takes a signed-in player's seat rotates its
+  token, so the assistant joining would knock the user's browser off their own chair — and the
+  user's seat sees the user's hand, which is exactly what the assistant must not. So an
+  *assistant seat* is a separate chair with `assistant_user_id` set and `user_id` NULL: every
+  existing account lookup is blind to it by construction, its token is minted and thrown away,
+  and a tool resolves *room code → the caller's assistant seat*. Who may bring one is the least
+  surprising rule — an account that hosts the room or already sits at it — so a code alone
+  never drops an assistant into a stranger's room, and "not yours" reads the same as "no such
+  room". One per account per room keeps "which seat is mine" a single answer.
+- **The play carve-out: the user's request to play is the instruction for every move.** A game
+  is dozens of moves a turn; "may I tap this land? (yes/no)" would make it unplayable, and the
+  user asked for an opponent, not a clerk. So the four play writes are a second carve-out, as
+  narrow as the first: joining, loading a deck and leaving happen only when the user explicitly
+  asked to play in that room (naming its code, and the deck they chose — or the assistant
+  asks), and after that, moves **at the assistant's own seat in that room** need no per-move
+  confirmation. It is safe for the same reasons the life carve-out is: the engine confines a
+  seat to its own cards, life and counters (it cannot touch the user's), nothing outside the
+  table moves (no collection, no deck, no record — a finished table feeds nothing), and every
+  move is in the log the user is watching live. `get_play_table` is the read; the writes keep
+  `isError` for a read-only credential like every write, and none takes `preview` — a game
+  move "previewed" is just a move. Host verbs stay with the human host in the SPA: starting
+  needs the host's socket, and `set_active` / `end_game` are never offered to an assistant.
+- **No push, so a bounded wait on the table — not polling, not a stream.** MCP's stateless
+  JSON transport cannot deliver the opponent's move, and a model polling a read every second
+  would burn the user's per-user budget (300/min shared with their app session) and their
+  tokens. SSE / a session stream was rejected for the reasons the endpoint is stateless at all
+  (the CDN, no session store). So `get_play_table` takes `since_version` + `wait_seconds` (≤ 20
+  s, a refusal above that, not a clamp): it sleeps on a `tokio::sync::watch` the registry
+  bumps wherever it already fans a change out to the sockets, holding no database connection
+  and no lock, and answers the moment the version moves. A waiting assistant then costs about
+  three calls a minute of General budget, and twenty seconds stays well inside every client's
+  request timeout. Presence follows from the same constraint: there is no disconnect to
+  observe, so an assistant seat is lit by its first read or move after the table is built or
+  rehydrated (through `engine::set_connected`, like any arrival) and never dimmed — honest
+  about "it has been here", silent about "it is still here", which the badge says instead.
 - **Existing grants pick up the life tools without re-consent; no new scope.** The repo
   owner's call: tracked games are low-stakes records the user dictates; a `read write`
   REST/API-audience grant already covers the whole life counter; and a separate `life` scope
@@ -3495,3 +3537,11 @@ worth knowing before changing anything:
   which is the same rendering an ad-hoc token typed in at the table gets, and is legible
   rather than empty. It is one bool on a `CardDef` instead of a per-card probe at render
   time, which is the only shape that works when the same card is drawn in four browsers.
+- **An AI opponent is a seat, not a mode.** Playing against your assistant (§ MCP server)
+  adds no engine rule and no special case at the table: the assistant holds an ordinary seat
+  (flagged `is_assistant` for the badge), its moves are `Action`s through the same choke point,
+  and its reads are the same per-viewer view a socket gets. The alternative — an "AI seat" the
+  server drives itself — would put a model inside the server and make the engine's hidden
+  information a prompt away from the opponent; keeping the assistant on the far side of the
+  same view every player gets is what keeps "it can't see your hand" a property of `view.rs`
+  rather than a promise.
