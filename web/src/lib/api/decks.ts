@@ -6,6 +6,7 @@ import type {
   CollectionAddSummary,
   CollectionQuantities,
   CreateDeckRequest,
+  CreateDeckSnapshotRequest,
   Deck,
   DeckDetail,
   DeckDiff,
@@ -13,6 +14,9 @@ import type {
   DeckImportRequest,
   DeckImportResponse,
   DeckSection,
+  DeckSnapshotDiff,
+  DeckSnapshotRestore,
+  DeckSnapshotSummary,
   DeckVisibility,
   NeededCards,
   SetDeckCardRequest,
@@ -34,6 +38,7 @@ export type {
   CardDeckRef,
   CollectionAddSummary,
   CreateDeckRequest,
+  CreateDeckSnapshotRequest,
   Deck,
   DeckCardEntry,
   DeckCommander,
@@ -49,6 +54,11 @@ export type {
   DeckImportRequest,
   DeckImportResponse,
   DeckSection,
+  DeckSnapshotDiff,
+  DeckSnapshotMissingCard,
+  DeckSnapshotOrigin,
+  DeckSnapshotRestore,
+  DeckSnapshotSummary,
   DeckVisibility,
   NeededCard,
   NeededCardDeck,
@@ -200,6 +210,80 @@ export function getDeckDiff(
   otherId: number,
 ): Promise<DeckDiff> {
   return request<DeckDiff>(`${deckBase(game, deckId)}/diff/${otherId}`, { token })
+}
+
+// ----- Snapshots (issue #764) -----
+//
+// A snapshot freezes a deck's sections and cards; it is private (every route is the owner's
+// deck first, a foreign one is 404). Up to 25 manual + 5 automatic per deck; a restore takes an
+// automatic one of the current state first, so it can itself be undone.
+
+const snapshotsBase = (game: string, deckId: number): string =>
+  `${deckBase(game, deckId)}/snapshots`
+
+/** The deck's snapshots, newest first, without their contents. */
+export function getDeckSnapshots(
+  token: string,
+  game: string,
+  deckId: number,
+): Promise<{ data: DeckSnapshotSummary[] }> {
+  return request<{ data: DeckSnapshotSummary[] }>(snapshotsBase(game, deckId), { token })
+}
+
+/** Take a manual snapshot with an optional label (trimmed, blank = none, ≤ 100 chars). `422`
+ * for an oversized label or when the deck already keeps 25 manual snapshots. */
+export function createDeckSnapshot(
+  token: string,
+  game: string,
+  deckId: number,
+  label: string | null,
+): Promise<DeckSnapshotSummary> {
+  const body: CreateDeckSnapshotRequest = { label }
+  return request<DeckSnapshotSummary>(snapshotsBase(game, deckId), {
+    method: 'POST',
+    body,
+    token,
+  })
+}
+
+/** What changed since a snapshot: the deck diff with the snapshot as `base` and the deck now
+ * as `other` (`added` = in the deck now, not in the snapshot), plus the snapshot's cards that
+ * no longer resolve. */
+export function getDeckSnapshotDiff(
+  token: string,
+  game: string,
+  deckId: number,
+  snapshotId: number,
+): Promise<DeckSnapshotDiff> {
+  return request<DeckSnapshotDiff>(`${snapshotsBase(game, deckId)}/${snapshotId}/diff`, { token })
+}
+
+/** Replace the deck's sections and cards with the snapshot's (name, format and description are
+ * kept), after an automatic snapshot of the current state — returned as `undo_snapshot`. */
+export function restoreDeckSnapshot(
+  token: string,
+  game: string,
+  deckId: number,
+  snapshotId: number,
+): Promise<DeckSnapshotRestore> {
+  return request<DeckSnapshotRestore>(`${snapshotsBase(game, deckId)}/${snapshotId}/restore`, {
+    method: 'POST',
+    body: {},
+    token,
+  })
+}
+
+/** Delete one snapshot (manual or automatic). The deck is untouched. */
+export function deleteDeckSnapshot(
+  token: string,
+  game: string,
+  deckId: number,
+  snapshotId: number,
+): Promise<void> {
+  return request<void>(`${snapshotsBase(game, deckId)}/${snapshotId}`, {
+    method: 'DELETE',
+    token,
+  })
 }
 
 // ----- Folders -----

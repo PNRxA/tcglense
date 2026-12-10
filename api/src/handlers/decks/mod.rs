@@ -66,10 +66,11 @@ pub use containing::decks_containing_card;
 pub(crate) use containing::decks_containing_for;
 pub use copy::{copy_deck, copy_public_deck};
 // The diff DTOs are collected into the OpenAPI doc from the route's response body, like the
-// analysis DTOs; the fold itself stays module-private.
+// analysis DTOs. The fold itself (`diff_decks`) is crate-visible for the MCP `compare_decks`,
+// which folds a snapshot side (`snapshots::snapshot_deck_detail`) through it — never a second diff.
 pub use diff::diff_deck;
 pub(crate) use diff::{
-    DeckDiff, DeckDiffChange, DeckDiffEntry, DeckDiffSide, DeckDiffSummary, diff_decks_for,
+    DeckDiff, DeckDiffChange, DeckDiffEntry, DeckDiffSide, DeckDiffSummary, diff_decks,
 };
 // The whole-deck write seam, shared with the precon copy (`handlers::precons::copy`) — both
 // duplicate a source whose card ids are already internal, so both write through it.

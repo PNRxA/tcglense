@@ -206,7 +206,7 @@ tell an assistant "add these cards to my collection" — or "start a deck from t
 swap in these cards", "import my Archidekt collection", "what does my deck still need, and
 give me a TCGplayer link", "tell me when this drops under $5" — and have it search, confirm
 with them, and write, or keep a game's life totals by voice through the life counter. Its
-seventy-six tools cover nearly everything the REST API does for the user's own library; what
+eighty tools cover nearly everything the REST API does for the user's own library; what
 it deliberately leaves out is listed at the end of this section.
 
 - **In-process in the API binary, not a separate service.** Every tool is a thin wrapper
@@ -522,7 +522,7 @@ it deliberately leaves out is listed at the end of this section.
 - **The stricter classes are charged in the tool, not by classifying `/api/mcp`.** On REST
   the per-user class is picked from the path (`UserRoute::from_path`): the analysis reads
   are Analytics (30/min) and an add-to-collection is Import (10/min), because each does far
-  more work than a page read. `/api/mcp` is one path for seventy-six tools, so classifying it
+  more work than a page read. `/api/mcp` is one path for eighty tools, so classifying it
   would put every search under the analysis or import quota, and peeking into the JSON-RPC
   body from the limiter would couple the middleware to the protocol. Instead the seven tools
   that do that work (`get_deck_analysis`, `get_holdings_analysis`' analytics kinds,

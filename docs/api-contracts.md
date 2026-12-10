@@ -678,7 +678,11 @@ background, polled with `get_import_job`), `import_deck`, and `export_holdings` 
 `export_deck` (importable text a page at a time — keep asking for `next_page` while
 `truncated`), the three named as rate limited too; `copy_deck` (own or, with a `handle`, a
 public deck into a new private deck; `add_deck_to_collection` takes a `handle` the same way),
-`compare_decks` (folded by card name), `get_needed_cards`, `get_buy_list` (a TCGplayer Mass
+`compare_decks` (folded by card name; either side optionally a snapshot), the deck snapshots
+(take one with `snapshot_deck` before a multi-step deck edit — shown as the plan's first step,
+so the user's one confirmation covers both; `restore_deck_snapshot` undoes edits and takes its
+own automatic undo snapshot first; `list_deck_snapshots`, `delete_deck_snapshot`),
+`get_needed_cards`, `get_buy_list` (a TCGplayer Mass
 Entry link to give the user; the app's analytics budget) and `find_decks_with_card`;
 `get_sharing` / `set_sharing` (sharing needs a username) and `get_public_profile`, with
 `list_decks`, `get_deck` and `list_product_holdings` taking the `handle` — only what a player
@@ -686,14 +690,15 @@ made public; the life-counter management tools (`update_life_game`, `delete_life
 four player tools, which never change life); and the price-alert tools, with the rule that
 notification channels (Discord, Telegram, email) cannot be read or changed here — when none is
 set up, the assistant tells the user to set one up in the app. Before **every** call that
-changes anything — the closing sentence names the thirty-six write tools that confirm first,
+changes anything — the closing sentence names the thirty-nine write tools that confirm first,
 every write tool but `change_life` / `undo_life_change` (a unit test holds that list to
 `is_write_tool`) — the assistant shows the user exactly what will change and gets explicit
 confirmation: for deck cards the name, set, collector number, quantity, foil, section and deck;
 for sealed products the name, set, quantity, foil and list; for `import_collection` the source,
 the mode, and for replace that every card not in the import is removed from the collection; for
 `import_deck` the source and the new deck's name; for a section or folder which one and its new
-name or place; for `add_deck_to_collection` which deck or precon, how many cards, and that
+name or place; for a snapshot which deck and which snapshot (its label and date), and for a
+restore what the deck gains and loses (`compare_decks`); for `add_deck_to_collection` which deck or precon, how many cards, and that
 calling it again adds them again; for `copy_deck` which deck is copied (and whose) and what the
 copy will be called; for `set_sharing` which list or deck becomes visible to anyone on the
 internet (or stops being visible) and at which public URL; before `start_life_game` the players,
@@ -727,7 +732,8 @@ analysed (`list_decks`, `get_deck`, `get_deck_analysis`, `compare_decks`, `get_n
 `get_buy_list`, `find_decks_with_card`), the deck itself (`create_deck`, `update_deck`,
 `delete_deck`, `copy_deck`), its cards and printings (`add_deck_cards`, `remove_deck_cards`,
 `move_deck_cards`, `change_deck_card_printings`), its sections (`create_deck_section`,
-`update_deck_section`, `delete_deck_section`, `reorder_deck_sections`), deck folders
+`update_deck_section`, `delete_deck_section`, `reorder_deck_sections`), its snapshots
+(`list_deck_snapshots`, `snapshot_deck`, `restore_deck_snapshot`, `delete_deck_snapshot`), deck folders
 (`list_deck_folders`, `create_deck_folder`, `rename_deck_folder`, `delete_deck_folder`,
 `move_deck_to_folder`), `add_deck_to_collection`, the account, sharing and public profiles
 (`get_account`, `get_sharing`, `set_sharing`, `get_public_profile`), the life counter (`list_life_games`,
@@ -735,10 +741,11 @@ analysed (`list_decks`, `get_deck`, `get_deck_analysis`, `compare_decks`, `get_n
 `finish_life_game`, `update_life_game`, `delete_life_game`, `add_life_player`,
 `update_life_player`, `remove_life_player`, `reorder_life_players`), and last price alerts
 (`list_price_alerts`, `create_price_alert`, `update_price_alert`, `delete_price_alert`) —
-seventy-six tools, thirty-eight read and thirty-eight write. The twenty **destructive** writes
+eighty tools, thirty-nine read and forty-one write. The twenty-two **destructive** writes
 are `remove_cards`, `change_card_printings` (it removes copies and can delete a row), `remove_products`, `import_collection` (replace mode deletes),
 `update_deck`, `delete_deck`, `remove_deck_cards`, `change_deck_card_printings`,
-`update_deck_section`, `delete_deck_section`, `rename_deck_folder`, `delete_deck_folder`,
+`update_deck_section`, `delete_deck_section`, `restore_deck_snapshot` (it replaces the deck's
+cards and sections), `delete_deck_snapshot`, `rename_deck_folder`, `delete_deck_folder`,
 `set_sharing` (publishing cannot be taken back), `undo_life_change`, `update_life_game`,
 `delete_life_game`, `update_life_player`, `remove_life_player`, `update_price_alert` and
 `delete_price_alert`.
@@ -895,12 +902,21 @@ updated, as stored; `deleted` only from `delete_deck_section`; `sections` every 
 the deck after the change, in order. Each folder write tool's description ends with
 `tools::FOLDER_CONFIRMATION`, each section write tool's with `tools::SECTION_CONFIRMATION`,
 `change_deck_card_printings`' with `tools::DECK_CONFIRMATION`, `add_products` /
-`remove_products`' with `tools::PRODUCT_CONFIRMATION`, and `add_deck_to_collection`'s with
-its own sentence (which deck or precon, how many cards, and that calling it again adds them
-again).
+`remove_products`' with `tools::PRODUCT_CONFIRMATION`, the three snapshot writes' with
+`tools::deck_snapshots::SNAPSHOT_CONFIRMATION` (which deck and which snapshot and what the call
+does; a snapshot shown as a deck edit's first step is confirmed with that edit), and
+`add_deck_to_collection`'s with its own sentence (which deck or precon, how many cards, and that
+calling it again adds them again). A snapshot is addressed by `snapshot_id`, an integer in
+`1..=2147483647` (else `isError` "snapshot_id must be a positive integer"); one that is not that
+deck's (even another of the caller's decks) or unknown is `isError` `"snapshot not found"`. The
+snapshot tools are the General class like their REST twins — nothing is charged in-tool.
 
 | Tool | Annotations | Input | Output |
 |------|-------------|-------|--------|
+| `list_deck_snapshots` | read-only | `deck_id` | `{ deck: { deck_id, name, url }, snapshots: SnapshotSummary[] (newest first), max_manual: 25, max_auto: 5 }`; `SnapshotSummary = { snapshot_id, label \| null, origin: "manual" \| "auto", card_count (deck proper then), created_at }` (`list_deck_snapshots`, after `load_deck`) |
+| `snapshot_deck` | not read-only, not destructive, not idempotent | `deck_id`, `label?` (≤ 100; blank = none) | `{ deck: { deck_id, name, url }, snapshot: SnapshotSummary }` (`take_deck_snapshot`; the 26th manual snapshot is the core's `422` message as `isError` — "a deck can keep at most 25 snapshots — delete one first"). The deck is not changed. Its description says to take one before a multi-step deck edit; `SNAPSHOT_CONFIRMATION` lets that snapshot be confirmed together with the edit it precedes |
+| `restore_deck_snapshot` | not read-only, **destructive**, not idempotent | `deck_id`, `snapshot_id` | `{ deck: DeckSummary, restored: SnapshotSummary, undo_snapshot: SnapshotSummary, restored_cards, skipped: DeckSnapshotMissingCard[] }` (`restore_deck_snapshot`: one transaction, an automatic snapshot of the current state first — restoring `undo_snapshot` undoes the restore — then the sections and cards replaced; the header — name, format, description, folder, sharing — never changes; cards no longer in the catalog are skipped by name) |
+| `delete_deck_snapshot` | not read-only, **destructive**, not idempotent | `deck_id`, `snapshot_id` | `{ deck: { deck_id, name, url }, deleted: SnapshotSummary }` (read before the delete, `delete_deck_snapshot`). The deck is not changed |
 | `list_deck_folders` | read-only | — | `{ folders: FolderSummary[] }`, alphabetical by name (`list_folders_for`) |
 | `create_deck_folder` | not read-only, not destructive, not idempotent | `name` (1–100, unique among the user's folders for the game) | the new `FolderSummary` at the top level (`create_folder_for`: a blank name or the per-game folder cap is the core's `422` message, a taken name its `409` message — each as `isError`) |
 | `rename_deck_folder` | not read-only, **destructive**, not idempotent | `folder_id`, `name` (1–100, unique) | the `FolderSummary` as stored (`rename_folder_for`; the folder is checked before the name). Its decks stay in it |
@@ -1021,7 +1037,7 @@ rows, so a long list is several calls, each with `next_page` until `truncated` i
 (the source, the mode and what it does — for replace that every card not in the import will
 be removed from the collection), `import_deck`'s with `DECK_IMPORT_CONFIRMATION` (the source,
 the new deck's name, and that calling it again creates a second deck). The two imports are
-the only tools of the seventy-six marked `openWorldHint: true` (`tools::write_open_world`):
+the only tools of the eighty marked `openWorldHint: true` (`tools::write_open_world`):
 with a `url` the server fetches the deck or collection from the third-party site the user
 names; every other tool reads and writes this server's own data only (pinned by the
 annotation tests in `mcp/server.rs` and `security_tests/mcp.rs`).
@@ -1043,7 +1059,7 @@ never count towards a need, and money is a decimal string or `null` (unpriced, n
 
 | Tool | Annotations | Input | Output |
 |------|-------------|-------|--------|
-| `compare_decks` | read-only | `deck_id` (the base), `other_deck_id` — both the caller's | `{ base, other: { deck_id, name, format, total_cards, url }, summary: { added, removed, changed, finish_changed, unchanged } (exact — REST's `DeckDiffSummary`), cards: DiffLine[] (≤ 200 — deck-wide over the deck proper, section-agnostic), cards_total, sections: [{ name, in_base, in_other, is_maybeboard, unchanged, entries: DiffLine[], entries_total }] (only the sections that differ, matched by name, maybeboards included and flagged; ≤ 200 entries across them), truncated }`; `DiffLine = { name, change: "added" \| "removed" \| "changed" \| "finish", base_quantity, other_quantity, delta, base_foil_quantity, other_foil_quantity, card_id, set_code, collector_number }` — the REST diff, **folded by card name** (a printing swap is no change; `finish` = the same copies split differently) |
+| `compare_decks` | read-only | `deck_id` (the base), `other_deck_id` — both the caller's (the same deck twice is fine); `snapshot_id?` / `other_snapshot_id?` (≥ 1) — that side as it was at one of **its own** snapshots (another deck's, or an unknown one, = `isError` "snapshot not found", after both decks pass `load_deck`). Same deck + `snapshot_id` = what changed since the snapshot (REST `…/snapshots/{id}/diff`); same deck + `other_snapshot_id` = what restoring it would change | `{ base, other: { deck_id, name, format, total_cards, url, snapshot?: SnapshotSummary, missing?: DeckSnapshotMissingCard[] (≤ 200, the snapshot's cards no longer in the catalog — not compared), missing_total? } (the three snapshot fields only on a snapshot side), summary: { added, removed, changed, finish_changed, unchanged } (exact — REST's `DeckDiffSummary`), cards: DiffLine[] (≤ 200 — deck-wide over the deck proper, section-agnostic), cards_total, sections: [{ name, in_base, in_other, is_maybeboard, unchanged, entries: DiffLine[], entries_total }] (only the sections that differ, matched by name, maybeboards included and flagged; ≤ 200 entries across them), truncated }`; `DiffLine = { name, change: "added" \| "removed" \| "changed" \| "finish", base_quantity, other_quantity, delta, base_foil_quantity, other_foil_quantity, card_id, set_code, collector_number }` — the REST diff, **folded by card name** (a printing swap is no change; `finish` = the same copies split differently) |
 | `get_needed_cards` | read-only | `mode?: "card" \| "printing"` (default `card` — any owned printing covers any wanted one), `deck_id?` (that deck's share of the cross-deck shortfall), `limit?: 1–100` (default 50), `page?: 1–10000` | `{ mode, deck: { deck_id, name, url } \| null, totals (REST's `NeededTotals`, the whole list), cards: [{ card: CardLine, needed, required, owned, decks: [{ deck_id, name }] (≤ 10), deck_count, held_usd, cheapest_usd }], page, total, has_more }` — by name; a total is a floor while its unpriced count is non-zero |
 | `get_buy_list` | read-only | `source: "wishlist" \| "decks"`; decks only `mode?`, `deck_id?`; wish list only `filter?` (≤ 1000, `MAX_SEARCH_SYNTAX_CHARS`), `set?` (≤ 20) and `list_holdings`' `include_related?`, `sort?`, `dir?`, `finish?`, `min_copies?`, `max_copies?` (REST's full `ListParams`; a copy filter makes the list "filtered", so no products) — a parameter for the other source is refused; `limit?: 1–200` (default 100), `page?: 1–100` | `{ source, cards: [{ card_id, name, set_code, collector_number, quantity, foil_quantity, tcgplayer_id }] (this page; `foil_quantity` always 0 for decks), products: [{ product_id, name, quantity, foil_quantity }] (an unfiltered wish list, page 1 only), total_cards (past the 500-row cap too), listed_cards (≤ 500), total_products, page, has_more, truncated (the REST 500-row cap cut the list), tcgplayer_mass_entry: { url, rows_sent, rows_left_off, rows_by_name } \| null }` — `wishlist_buy_list_for` / `needed_buy_list_for` (the one `needed_rows` fold). The Mass Entry link covers the whole ≤ 500-row list (cards, then products), rebuilt server-side exactly as `web/src/lib/bulkBuy.ts`' TCGplayer link (row format, `encodeURIComponent`, `\|\|` join, `productline=Magic`, the 7000-character `MASS_ENTRY_URL_BUDGET`, rows past it counted in `rows_left_off`); `null` when there is nothing to buy. Charges **Analytics** first ("… building a buy list … so nothing was read …") |
 | `find_decks_with_card` | read-only | `card_id` (≤ 200; unknown = "card 'X' not found") | `{ card: CardLine, decks: [{ deck: DeckSummary, quantity, maybeboard_quantity, printings: [{ card_id, set_code, collector_number, quantity }] }] (most recently updated first, ≤ 100), total, truncated }` — containment at gameplay identity (any printing); `quantity` counts the deck proper; each `deck` is the listings' summary (`DeckSummary::listed`: the description cut to 200 characters, as `list_decks` and `get_public_profile` cut it) |

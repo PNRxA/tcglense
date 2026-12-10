@@ -99,10 +99,10 @@ handlers `api/src/handlers/oauth/`, wire shapes in
 - **The consent wording covers everything the grant can do.** The consent page's text for
   each resource kind (`web/src/lib/oauthConsent.ts` `OAUTH_ACCESS_DESCRIPTIONS`) is the
   user's informed consent, so it must describe every power the token gets: for `mcp`, what
-  the seventy-six MCP tools can read and write (read — the collection and wish list, cards and
+  the eighty MCP tools can read and write (read — the collection and wish list, cards and
   sealed products both, with their analytics and value history, exports of them and of any
-  deck, the status of an import, the user's decks, deck folders, deck analysis, comparisons,
-  needed cards and buy lists, the user's username, handle and display currency (never the
+  deck, the status of an import, the user's decks, deck folders, deck snapshots (saved
+  versions), deck analysis, comparisons, needed cards and buy lists, the user's username, handle and display currency (never the
   email), what the user shares publicly, other players' **public**
   profiles, lists and decks by handle (and their analysis), the card catalog (full card
   detail, sets, its keyword glossary and release calendar, the format / product-type /
@@ -113,14 +113,15 @@ handlers `api/src/handlers/oauth/`, wire shapes in
   counts, importing into the collection (replace mode included, which deletes every card the
   import lacks) and importing decks, adding every card of one of the user's decks, someone's
   public deck or a precon to the collection, creating, copying, editing and deleting decks,
-  their cards, sections and printings, creating, renaming and deleting deck folders and moving
+  their cards, sections and printings, taking, **restoring (overwriting a deck's cards and
+  sections)** and deleting deck snapshots, creating, renaming and deleting deck folders and moving
   decks between them, **making the collection, wish list or a deck public or private**,
   starting, updating, finishing and deleting life-counter games and adding, editing, removing
   and reordering their players, and creating, changing and deleting price alerts); for `api`, **every `AuthUser` route** (read — the
   account details including the email address, the collection / wish list / sealed
   products, decks, the life counter, catalog search) and **every `WritableUser` route**
   (write — including importing into or replacing the collection, creating and deleting
-  decks, changing the username and display settings, and making the collection, wish list
+  decks, restoring and deleting deck snapshots, changing the username and display settings, and making the collection, wish list
   or decks public). So a new route on `AuthUser`/`WritableUser` (or a new MCP tool) means
   revisiting that wording and its unit spec (`lib/__tests__/oauthConsent.spec.ts`); keep it
   a short lead plus a compact list the card shows on a phone. The `mcp` entry also states what
@@ -273,22 +274,23 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   the extractor. `mcp/server.rs`'s dispatch refuses every write tool (`is_write_tool`) for a
   read-only credential (a `read` key or `read` grant) **before** its arguments are read,
   answering `isError: true` with a message that names the fix — nothing is written. Of the
-  seventy-six tools, thirty-eight read and thirty-eight write: `add_cards`, `remove_cards`,
+  eighty tools, thirty-nine read and forty-one write: `add_cards`, `remove_cards`,
   `change_card_printings`, `add_products`, `remove_products`, `import_collection`, `import_deck`, `create_deck`,
   `update_deck`, `delete_deck`, `copy_deck`, `add_deck_cards`, `remove_deck_cards`,
   `move_deck_cards`, `change_deck_card_printings`, `create_deck_section`,
-  `update_deck_section`, `delete_deck_section`, `reorder_deck_sections`, `create_deck_folder`,
-  `rename_deck_folder`, `delete_deck_folder`, `move_deck_to_folder`, `add_deck_to_collection`,
+  `update_deck_section`, `delete_deck_section`, `reorder_deck_sections`, `snapshot_deck`,
+  `restore_deck_snapshot`, `delete_deck_snapshot`, `create_deck_folder`, `rename_deck_folder`, `delete_deck_folder`, `move_deck_to_folder`, `add_deck_to_collection`,
   `set_sharing`, `start_life_game`, `change_life`, `undo_life_change`, `finish_life_game`,
   `update_life_game`, `delete_life_game`, `add_life_player`, `update_life_player`,
   `remove_life_player`, `reorder_life_players`, `create_price_alert`, `update_price_alert` and
   `delete_price_alert`; a new write tool must be added to `is_write_tool` (a test pins every
   tool's `readOnlyHint` to that predicate, the write list and its count — a deliberate
-  tripwire at 38 — and which twenty writes are destructive, i.e. delete, overwrite or clear
+  tripwire at 41 — and which twenty-two writes are destructive, i.e. delete, overwrite or clear
   something stored: `remove_cards`, `change_card_printings` (it removes copies of one printing
   and can delete its row), `remove_products`, `import_collection` (replace mode
   deletes every card the import lacks), `update_deck`, `delete_deck`, `remove_deck_cards`,
   `change_deck_card_printings`, `update_deck_section`, `delete_deck_section`,
+  `restore_deck_snapshot` (it replaces the deck's sections and cards), `delete_deck_snapshot`,
   `rename_deck_folder`, `delete_deck_folder`, `set_sharing` (it overwrites a stored flag, and
   a publish cannot be taken back from whoever saw it), `undo_life_change` (it removes a
   recorded change), `update_life_game`, `delete_life_game`, `update_life_player`,
@@ -328,7 +330,11 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (`GAME_DELETE_CONFIRMATION`), `add_life_player` / `update_life_player` /
   `reorder_life_players` which game, which player and what changes (`PLAYER_CONFIRMATION`),
   `remove_life_player` which player, that their recorded changes go with them and that it
-  cannot be undone (`PLAYER_REMOVE_CONFIRMATION`); the price-alert writes
+  cannot be undone (`PLAYER_REMOVE_CONFIRMATION`); `snapshot_deck` / `restore_deck_snapshot` /
+  `delete_deck_snapshot` which deck and which snapshot and what the call does
+  (`tools::deck_snapshots::SNAPSHOT_CONFIRMATION`) — a snapshot taken as the first step of a
+  deck edit is shown as part of that edit's plan and confirmed **with** it (one confirmation
+  for the plan, never none: this is not a carve-out, and the test keeps the exempt set at two); the price-alert writes
   `tools::alerts::ALERT_CONFIRMATION` (the card or sealed product, finish, direction and USD
   threshold, and for a change or deletion which existing alert — its `alert_id` and current
   settings). The carve-out is exactly **`change_life` and
@@ -339,7 +345,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   player/counter/amount is ambiguous, and to report the resulting totals. A unit test reads the
   write set off `is_write_tool`: the instructions must name every tool, their closing "before
   every call that changes anything (…)" list must name exactly the write tools outside the
-  carve-out (thirty-six), and every write tool's description must end with the sentence its row
+  carve-out (thirty-nine), and every write tool's description must end with the sentence its row
   of the test's tool → sentence table (`closing_sentence_of`) gives (a new write tool with no
   row fails it); every sentence but `STATED_CHANGE` contains "explicit confirmation", and the
   tools whose description lacks it must be exactly the two in `STATED_CHANGE_TOOLS`. It also
@@ -489,7 +495,14 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `wishlist_cards_export_statement` paged by `card_export::holdings_export_page`, or
   `collection_csv_rows` + `build_collection_csv`; `import_deck` = `decks::import_deck_for`;
   `export_deck` = `deck_export_rows` + `render_deck_export` (after `load_deck`);
-  `compare_decks` = `diff_decks_for`, `get_needed_cards` = `needed_cards_for`, `get_buy_list` =
+  `compare_decks` = `diff_decks_for`'s steps (both decks `load_deck`ed, base first) with each
+  side read by `deck_detail` — or, with `snapshot_id` / `other_snapshot_id`, by
+  `snapshots::load_snapshot` + `snapshot_deck_detail` (a snapshot only ever of that side's own
+  deck: another deck's is "snapshot not found"; the tool has no public or precon side) — then the
+  one `diff_decks` fold; `list_deck_snapshots` / `snapshot_deck` / `restore_deck_snapshot` /
+  `delete_deck_snapshot` = `list_deck_snapshots` / `take_deck_snapshot` /
+  `restore_deck_snapshot` / `delete_deck_snapshot` (after `load_deck`; the caps and the undo
+  snapshot are the cores'), `get_needed_cards` = `needed_cards_for`, `get_buy_list` =
   `needed_buy_list_for` / `wishlist_buy_list_for`, `find_decks_with_card` =
   `decks_containing_for`, `copy_deck` = `copy_deck_into_decks` (behind both REST copy routes,
   writing through `insert_deck_with_cards`); `get_deck_analysis`' `legality` kind =
@@ -845,7 +858,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   0–1000000 (REST's `MAX_BULK_THRESHOLD_CENTS`, refused rather than clamped), 60 history points
   (newest kept), 10 top holdings, 5 movers a list; exports `limit` 1–500 rows (default 200), `page` 1–10000;
   `import_collection` / `import_deck` `url` ≤ 500, `provider` ≤ 50, the 20-entry
-  `unmatched_sample`; `compare_decks` 200 deck-wide lines + 200 section entries;
+  `unmatched_sample`; `compare_decks` 200 deck-wide lines + 200 section entries (+ 200
+  `missing` names per snapshot side); the snapshot tools the REST caps (25 manual / 5 automatic
+  per deck, a 100-character label);
   `get_needed_cards` `limit` 1–100 (default 50), 10 deck names per card; `get_buy_list`
   `limit` 1–200 (default 100), `page` 1–100, over REST's 500-row list; `find_decks_with_card`
   100 decks; `get_sharing` 100 public decks; `get_public_profile` 25 decks;
@@ -1414,6 +1429,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   **skipped and reported** by name, never a failed restore. A stored payload is data:
   `SnapshotPayload::decode` refuses one past `MAX_SECTIONS_PER_DECK`, with duplicate section names
   or a count past `MAX_CARD_QUANTITY` (and merges duplicate rows) before anything is written.
+  Over MCP (§ MCP server) the four snapshot tools call these same cores after `load_deck`, and
+  "what changed since" is `compare_decks` with a `snapshot_id` — the same `snapshot_deck_detail`
+  + `diff_decks`, never a fifth snapshot tool or a second diff.
   **Adding a deck or a precon to the collection** (`POST /api/decks/{game}/{deck_id}/collection`,
   `POST /api/decks/{game}/precons/{slug}/collection`, and someone's public deck at
   `POST /api/u/{handle}/decks/{deck_id}/collection`) is the bridge *back* to the holdings
@@ -1433,7 +1451,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   routes' cores (`add_deck_cards_to_collection` — for a public deck after the public route's
   `load_public_deck` — and `add_precon_cards_to_collection`). The MCP `compare_decks`,
   `get_needed_cards`, `get_buy_list` and `find_decks_with_card` are the diff, needed, buy-list
-  and containing routes' cores (`diff_decks_for`, `needed_cards_for`, `needed_buy_list_for`,
+  and containing routes' cores (`diff_decks_for`'s steps and `diff_decks` — a snapshot side through
+  `snapshot_deck_detail` — `needed_cards_for`, `needed_buy_list_for`,
   `decks_containing_for`), so they fold and skip maybeboards exactly as the deck page does.
   Deck **import/export** (issue #389) lives in the sibling
   `deck_import/` pipeline: categories/boards become exact sections and a new deck is written

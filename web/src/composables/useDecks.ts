@@ -185,6 +185,9 @@ export function invalidateDeck(qc: QueryClient, game: string, deckId?: number) {
   // …and every diff for the game: a diff reads two decks, and the edited one may be the
   // *other* side of a comparison open on a different deck's page, so the whole family goes.
   qc.invalidateQueries({ queryKey: ['deck-diff', game] })
+  // …and every "what changed since this snapshot" (issue #764): its other side is the deck
+  // now, so any write to the deck moves it.
+  qc.invalidateQueries({ queryKey: ['deck-snapshot-diff', game] })
   // …and the server-side analysis (issue #596), whose keys are their own family and would
   // otherwise leave the page showing last edit's curve, verdict, and sample hand.
   invalidateDeckAnalysis(qc, game, deckId)
