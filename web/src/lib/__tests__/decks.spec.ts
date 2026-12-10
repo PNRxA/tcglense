@@ -4,6 +4,9 @@ import {
   ApiError,
   deckExportPath,
   exportDeckFile,
+  getNeededBuyList,
+  getNeededCards,
+  getSharedCards,
   importDeck,
   type DeckImportRequest,
 } from '../api'
@@ -60,5 +63,39 @@ describe('deck import/export API', () => {
 
     fetchMock.mockResolvedValueOnce({ ok: false, status: 404 } as Response)
     await expect(exportDeckFile('tok', 'mtg', 42, 'archidekt')).rejects.toBeInstanceOf(ApiError)
+  })
+})
+
+describe('needed + shared-cards reads (issue #762)', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  function stubFetch() {
+    const fetchMock = vi.fn<(url: string) => Promise<Response>>(
+      async () => ({ ok: true, status: 200, text: async () => '{}' }) as Response,
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    return () => fetchMock.mock.calls.map(([url]) => url)
+  }
+
+  it('asks the list and its buy list the same question, demand included', async () => {
+    const urls = stubFetch()
+    await getNeededCards('tok', 'mtg', 'card', 7, 'max')
+    await getNeededBuyList('tok', 'mtg', 'card', 7, 'max')
+    await getNeededCards('tok', 'mtg')
+    const [list, buy, plain] = urls()
+    expect(list).toContain('/api/decks/mtg/needed?mode=card&demand=max&deck_id=7')
+    expect(buy).toContain('/api/decks/mtg/needed/buy-list?mode=card&demand=max&deck_id=7')
+    expect(plain).toContain('/api/decks/mtg/needed?mode=card&demand=sum')
+  })
+
+  it('names the shared-cards scope as deck_ids, folder_id, or nothing', async () => {
+    const urls = stubFetch()
+    await getSharedCards('tok', 'mtg')
+    await getSharedCards('tok', 'mtg', { kind: 'decks', ids: [1, 2, 3] })
+    await getSharedCards('tok', 'mtg', { kind: 'folder', id: 4 })
+    const [all, decks, folder] = urls()
+    expect(all!.endsWith('/api/decks/mtg/shared-cards')).toBe(true)
+    expect(decks).toContain('/api/decks/mtg/shared-cards?deck_ids=1%2C2%2C3')
+    expect(folder).toContain('/api/decks/mtg/shared-cards?folder_id=4')
   })
 })

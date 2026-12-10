@@ -99,8 +99,9 @@ handlers `api/src/handlers/oauth/`, wire shapes in
 - **The consent wording covers everything the grant can do.** The consent page's text for
   each resource kind (`web/src/lib/oauthConsent.ts` `OAUTH_ACCESS_DESCRIPTIONS`) is the
   user's informed consent, so it must describe every power the token gets: for `mcp`, what
-  the eighty-one MCP tools can read and write (read — the collection and wish list, cards and
-  sealed products both, with their analytics and value history, exports of them and of any
+  the eighty-three MCP tools can read and write (read — the collection and wish list, cards and
+  sealed products both, with their analytics and value history and how much of each precon the
+  collection already holds, exports of them and of any
   deck, the status of an import, the user's decks, deck folders, deck snapshots (saved
   versions), deck analysis, comparisons, needed cards and buy lists, the user's username, handle and display currency (never the
   email), what the user shares publicly, other players' **public**
@@ -128,7 +129,9 @@ handlers `api/src/handlers/oauth/`, wire shapes in
   the grant can **never** do (`notGranted`: the email address, changing account settings
   (the username and display currency are read, never written) and the password,
   API keys and connected apps, where alerts are sent, the online play table, photo scanning) —
-  a new tool that reaches any of those must change that line too.
+  a new tool that reaches any of those must change that line too. The MCP grant's prompts
+  (static text) and deck resources (the read `get_deck` / `list_decks` already perform) add
+  no power, so they need no wording of their own — a prompt or resource that did would.
 - **Only hashes are stored.** Client ids, codes, access and refresh tokens are opaque
   256-bit values persisted as `secret::sha256_hex`; the plaintext leaves the server once
   (registration response / redirect / token response).
@@ -274,7 +277,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   the extractor. `mcp/server.rs`'s dispatch refuses every write tool (`is_write_tool`) for a
   read-only credential (a `read` key or `read` grant) **before** its arguments are read,
   answering `isError: true` with a message that names the fix — nothing is written. Of the
-  eighty-one tools, forty read and forty-one write: `add_cards`, `remove_cards`,
+  eighty-three tools, forty-two read and forty-one write: `add_cards`, `remove_cards`,
   `change_card_printings`, `add_products`, `remove_products`, `import_collection`, `import_deck`, `create_deck`,
   `update_deck`, `delete_deck`, `copy_deck`, `add_deck_cards`, `remove_deck_cards`,
   `move_deck_cards`, `change_deck_card_printings`, `create_deck_section`,
@@ -296,7 +299,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   recorded change), `update_life_game`, `delete_life_game`, `update_life_player`,
   `remove_life_player`, `update_price_alert` and `delete_price_alert`; `security_tests::mcp`
   pins the same lists over the wire). Every read that spends a stricter budget
-  (`get_deck_analysis`, `get_holdings_analysis`, `get_buy_list`, `export_holdings`) is still a
+  (`get_deck_analysis`, `get_holdings_analysis`, `get_buy_list`, `get_shared_cards`,
+  `get_buildable_precons`, `get_needed_cards` with a `precon`, `export_holdings`) is still a
   **read** tool.
 - **The user confirms every change — with one owner-approved carve-out.** The server
   `instructions` and **every** write tool's description but two require explicit confirmation
@@ -517,8 +521,13 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `delete_deck_snapshot` = `list_deck_snapshots` / `take_deck_snapshot` /
   `restore_deck_snapshot` / `delete_deck_snapshot` (after `load_deck`; the caps and the undo
   snapshot are the cores'), `get_needed_cards` = `needed_cards_for`, `get_buy_list` =
-  `needed_buy_list_for` / `wishlist_buy_list_for`, `find_decks_with_card` =
-  `decks_containing_for`, `copy_deck` = `copy_deck_into_decks` (behind both REST copy routes,
+  `needed_buy_list_for` / `wishlist_buy_list_for` (both decks tools forward `demand` onto
+  `NeededParams`; with a `precon`, `get_needed_cards` = `collection::buildable_precon_detail_for`
+  and `get_buy_list` = `buildable_precon_buy_list_for`, the needed fold with the precon as the
+  demand), `get_buildable_precons` = `collection::buildable_precons_body` (the REST ranking's
+  cached bytes, decoded — never a recompute), `find_decks_with_card` = `decks_containing_for`, `get_shared_cards` =
+  `shared_cards_for` (its scope through the core's own `SharedScope::from_parts`, so both-filters
+  / empty / over-cap lists are refused by one rule), `copy_deck` = `copy_deck_into_decks` (behind both REST copy routes,
   writing through `insert_deck_with_cards`); `get_deck_analysis`' `legality` kind =
   `owned_deck_legality`, its precon source the `precon_<kind>_for` cores
   (`handlers/precons/analysis.rs`), its public source `public_deck_<kind>_for`
@@ -616,7 +625,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   proves the folder is the caller's.
 - **`create_deck` with `from_opening` is the REST save of a simulated opening** (issue #763,
   `decks::deck_from_opening_for`, § Decks): exactly one source per call — `from_precon` and
-  `from_opening` together refuse the call, nothing written (no new tool: still eighty-one,
+  `from_opening` together refuse the call, nothing written (no new tool: still eighty-three,
   forty-one of them write tools). The seed is required in the schema; a non-blank
   `format` / `description` or a `folder_id` beside it is refused whole (a pool is format-less,
   its description records the run, and it starts loose). It charges Import in-tool (above), and
@@ -708,7 +717,10 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   — only `breakdown`, `value_history`, `value_change`, `movers`, the kinds whose routes are
   Analytics; `summary`, `sets`, `set_drops`, `set_subtypes` and `product_sets` are General as
   on REST), `get_buy_list` (`BUY_LIST` — both REST
-  buy lists are Analytics) and `export_holdings` (`HOLDINGS_EXPORT` — every page, as every REST
+  buy lists are Analytics; its `precon` source too), `get_shared_cards` (`SHARED_CARDS` —
+  `…/shared-cards` is Analytics, while the `get_needed_cards` list it sits beside is General, as
+  on REST), `get_buildable_precons` and `get_needed_cards` **with a `precon`** (`BUILDABLE` —
+  the `…/buildable/…` routes are Analytics; the same tool without `precon` stays General) and `export_holdings` (`HOLDINGS_EXPORT` — every page, as every REST
   export request is charged). `StricterClass::Import`: `add_deck_to_collection`
   (`COLLECTION_ADD`, every source), `import_collection` (`COLLECTION_IMPORT`, both sources — REST
   charges `/import`, `/import/csv` and `/import/text` alike), `import_deck` (`DECK_IMPORT`) and
@@ -826,7 +838,12 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   generically); JSON-RPC errors only for an unknown tool or arguments that do not
   deserialise (`-32602` — including an enum argument with an unknown value, such as
   `get_product`'s `section`, `search_precons`' `sort`, `get_deck_analysis`' `kind` or a
-  holdings tool's `list`, and a non-integer `deck_id` / `folder_id`). No `unwrap`/`expect`/`panic!` on these paths.
+  holdings tool's `list`, and a non-integer `deck_id` / `folder_id`), a bad prompt call
+  (`-32602`) and a resource that is not the caller's deck (`-32002`, see below). Prompts and
+  resources have no `isError` result, so a resource core's internal failure (`resources::list`
+  / `read`) is JSON-RPC `-32603` (an `AppError::Internal` logged and reported generically), as
+  is a failure to serialise the read's result; their handlers' "no principal" answer
+  (`require_principal`, `-32600`) is defensive and unreachable — auth runs before JSON-RPC. No `unwrap`/`expect`/`panic!` on these paths.
 - **Caps.** `search_cards` 1–20 queries of 1–200 characters and/or a `filter` of ≤ 1000
   characters (at least one of the two), `limit` 1–100 for one query or a filter alone (default
   25 for a listing — a filter with at most one query — else 5), 1–10 each with several
@@ -892,7 +909,11 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `unmatched_sample`; `compare_decks` 200 deck-wide lines + 200 section entries (+ 200
   `missing` names per snapshot side); the snapshot tools the REST caps (25 manual / 5 automatic
   per deck, a 100-character label);
-  `get_needed_cards` `limit` 1–100 (default 50), 10 deck names per card; `get_buy_list`
+  `get_needed_cards` `limit` 1–100 (default 50), 10 deck names per card; `get_shared_cards`
+  `deck_ids` 1–200 (the core's `MAX_SHARED_DECK_IDS`), `limit` 1–100 (default 50), `page`
+  1–10000, 10 deck names per card (`deck_count` exact); `get_buildable_precons` `limit` 1–25
+  (default 10), `page` 1–1000, `query` ≤ 200, `set` ≤ 20, `type` ≤ 100; a `precon` slug ≤ 200;
+  `get_buy_list`
   `limit` 1–200 (default 100), `page` 1–100, over REST's 500-row list; `find_decks_with_card`
   100 decks; `get_sharing` 100 public decks; `get_public_profile` 25 decks;
   `list_price_alerts` `limit` 1–100 (default 25), `page` 1–1000; a 256 KiB request body (which
@@ -902,7 +923,43 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   behind Cloudflare — no long-lived streams), notifications `202`, GET/DELETE `405`. Both
   protocol eras are served (legacy `initialize` 2024-11-05…2025-11-25, stateless
   2026-07-28 with per-request `_meta` + `server/discover`) — don't narrow
-  `supported_protocol_versions`.
+  `supported_protocol_versions`. The capabilities are `tools`, `prompts` and `resources`, the
+  last two **bare** (`server.rs` `get_info`: no `listChanged`, no `subscribe` — there is no
+  stream to notify on); `security_tests::mcp_prompts_resources::both_eras_advertise_prompts_and_resources_bare`
+  pins it. A prompt or resource handler takes the same request principal as a tool call
+  (`principal_of` / `require_principal`).
+- **Prompts are static text that never weakens a rule.** `mcp/prompts/` holds six
+  (`upgrade_precon`, `tune_mana_base`, `review_deck`, `budget_deck`, `finish_deck`,
+  `game_night`; the registry in `mod.rs`, the text in `workflows.rs`); `prompts/get` reads no
+  user data and no database. Pinned in `mcp/prompts/tests.rs`: every prompt carries
+  `CONFIRM_EACH_CHANGE`; `LIFE_CARVE_OUT` appears exactly where `change_life` /
+  `undo_life_change` are named and names only those two; every prompt naming a deck card write
+  carries `SNAPSHOT_FIRST`; one that asks for the `bracket` or `combos` analysis keeps its
+  caveat (`BRACKET_CAVEAT`, `COMBOS_CAVEAT`); and every backticked tool name is in
+  `server::tool_list()` — a renamed or removed tool fails `cargo test`, so update the prompt with
+  it. Arguments are **data**: `sanitize_argument` (every Unicode whitespace character but a
+  plain space → a space, so U+2028/U+2029/U+0085 cannot open a line; other control characters
+  and bidi controls dropped — `text::is_stripped_from_display`, the OAuth client-name
+  predicate; the Unicode tag block U+E0000–U+E007F dropped, prompt-only; trimmed), capped at `MAX_ARGUMENT_CHARS` (200, after
+  sanitising), rendered only as a quoted JSON string literal (`Args::quoted`). An unknown
+  prompt, an argument the prompt does not take, a non-string value, an over-long one or a
+  missing required one is `-32602` — never a panic, never silently dropped.
+- **Resources are the caller's own decks, read through the tool's core.** `mcp/resources.rs`:
+  `tcglense://deck/{deck_id}` (`DECK_URI_TEMPLATE`, the only template —
+  `resources/templates/list` lists nothing else); `resources/read` calls the `get_deck` tool's
+  core (`tools::decks::get` — `load_deck` first) and serialises its own output type as one
+  `application/json` text item, so the resource and the tool are one shape
+  (`security_tests::mcp_prompts_resources::resources_are_the_callers_decks_read_exactly_as_get_deck`
+  asserts equality with the tool's `structuredContent`); `resources/list` is `list_decks`' core,
+  its first page only (`MAX_DECKS_LISTED`, 100, most recently updated first, no cursor) —
+  never the catalog. Only the canonical URI parses (`parse_deck_uri`); a foreign, unknown or
+  malformed deck and any other URI are **one** `"resource not found"`
+  (`ErrorData::resource_not_found`, `-32002`; rmcp answers a 2026-07-28 peer `-32602`) with
+  nothing to tell them apart (`a_foreign_unknown_or_malformed_uri_is_one_resource_not_found`).
+  Read scope suffices and nothing writes; they ride the HTTP-layer limiters and charge no
+  Analytics/Import class; results carry `cacheScope: private`, `ttlMs: 0` (2026-07-28 era).
+  Card, precon and set reads stay tools — a new template or a non-deck resource is a new
+  surface (and possibly a consent change), not a convenience.
 - **Host and Origin validation stay on**, derived from `PUBLIC_SITE_URL` at router build
   (`mcp::allowed_hosts` / `allowed_origins`: the public host + loopback; the public origin +
   any loopback origin; an absent `Origin` passes, a present untrusted one is `403`). So the
@@ -923,8 +980,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   would then answer every unmatched path in the app with its 401). The limits: the per-user
   General bucket (300/min, shared with the user's session, keys and REST tokens) and
   `IpRoute::Mcp` (600/min per IP, a deliberately generous unauthenticated-flood backstop —
-  hosted assistants share egress); the seven tools above that do an Analytics or Import
-  route's work also charge that stricter class in the tool.
+  hosted assistants share egress); the tools above that do an Analytics or Import route's work
+  (`get_needed_cards` only with a `precon`) also charge that stricter class in the tool.
 - **An unmatched path is the router's own 404, whatever is enabled.** `Router::merge` keeps
   the fallback of the router merged **last**, so `build_router` merges an empty
   `unmatched` group (per-IP limited, `no-store`) after every flag-gated group; without it
@@ -968,7 +1025,10 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `UserRoute::from_path`'s analytics class (and, if the MCP `get_holdings_analysis` exposes it,
   read the cached body through a `*_body` core and charge `rate::HOLDINGS_ANALYSIS`), starting from the shared preamble in
   `collection/analytics_inputs.rs` (the holdings reduction + a kind's newest snapshot date,
-  so the three surfaces can never disagree about which capture is "the latest") — the SPA
+  so the three surfaces can never disagree about which capture is "the latest") — except "What
+  can I build" (below): its three reads start from `decks::collection_supply` (the needed
+  list's supply, not a holdings total), and only its ranking is cached — the detail and buy list
+  are bounded one-precon reads computed per request — the SPA
   invalidates its query key alongside
   `collection-value-history`/`collection-movers` in **both** `holdingQueries.ts` and
   `productHoldingQueries.ts` (a sealed write moves the same totals). **Public sharing exposes sealed products too:** the read-only
@@ -978,6 +1038,49 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   landing (`PublicCollectionView`) renders them through the shared `ProductHoldingSection`
   (public mode = a `handle` prop) and the read-only `PublicProductBrowseView` (a `readonly`
   `ProductGrid`, owner's counts as a static badge).
+- **"What can I build" is a collection analytics read over the precon catalog** (issue #762,
+  `handlers/collection/buildable/`): `GET /api/collection/{game}/buildable/precons` ranks the
+  game's precons by how much of each the caller's collection holds; `…/{slug}` and
+  `…/{slug}/buy-list` are one precon's missing cards. Its rules, all pinned by
+  `security_tests::buildable_precons`:
+  * **A separate authed read, never a field on the public precon payload** (§ Preconstructed
+    decks) — `AuthUser`, the private no-store group, `UserRoute::from_path`'s Analytics class
+    (`buildable/…`), the MCP tools charging `rate::BUILDABLE` / `BUY_LIST`. Only the caller's
+    collection is read; `slug` is the precon's wire identity (its id is re-minted each sync).
+  * **The needed list's rules, over the deck proper.** A precon's command zone + mainboard
+    (`catalog::DECK_PROPER_BOARDS` — what `card_count` and the tile price count; the sideboard
+    never) is folded **by identity** (`decks::identity_key`) over any printing, its single-finish
+    rows combined, against the **whole** collection (`decks::collection_supply`; the user's own
+    decks' demand is not subtracted). Counts are **copies**, owned capped per card
+    (`min(held, wanted)`). The missing list **is** the needed fold with the precon as the demand
+    (`decks::precon_shortfall_rows` → `group_demand` + `shortfall_rows`, the decks' list's own
+    halves — never a forked copy), shaped by the same `needed_cards_from` / `buy_list_from`; the
+    ranking row is folded by `fold::build_catalog` + `standing` and a test pins the detail's
+    `summary` equal to it and its `totals` equal to the row's missing figures. A change to either
+    side's identity, pricing or board rule must move both.
+  * **Basic lands are split out, not dropped**: every row reports all-card and non-basic counts,
+    and `share` is over the non-basic cards (over every card for a basics-only list). "Basic" is
+    the deck analysis's own test (`decks::is_basic_land_type_line`, which `card_copy_limit`'s
+    `is_basic_land` delegates to — one implementation) — never a second list of names.
+  * **Money**: missing copies at the cheapest printing (the needed list's `cheapest_usd` rule:
+    oracle-wide via `load_cheapest_by_oracle`, else the list's own printings); an unpriced
+    missing card is counted (`missing_unpriced_cards`), never $0, and the cost is `null` when
+    nothing missing is priced. `sort=cost` puts a floor after every known total.
+  * **Caching**: the ranking rides `analytics_cache` (Collection surface; the params and the
+    precon catalog's version — `MAX(precon_decks.id)`, which every wholesale rebuild moves — in
+    the key), over a per-process memo of the folded catalog side (`buildable::catalog`, in
+    `AppState::precon_catalog`) keyed on that version **and** the game's price epoch
+    (`AnalyticsCache::price_epoch`) and aged out after the analytics `BODY_TTL` (the backstop
+    for a failed or reset epoch bump, as for the cache's bodies); a degraded epoch read bypasses
+    the memo, never guesses. A fold reads its slugs in the row query (one snapshot, so a fold
+    racing a rebuild never comes back empty) and is not memoised if the version moved while it
+    ran. A
+    new writer of the precon tables that does not re-insert the `precon_decks` rows (so the max
+    id stays put), or of card prices / oracle ids / type lines outside a sync tick, must bump the
+    price epoch or the memo and the cached pages outlive it. The detail and buy
+    list are bounded (one precon) and computed per request. The SPA must invalidate the ranking
+    and detail query keys in **both** `holdingQueries.ts` and `productHoldingQueries.ts`, like
+    every collection analytics read.
 - **"Missing from a set" is one definition, collection only** (`handlers/collection/missing.rs`,
   no REST route yet — read by the MCP `get_holdings_analysis` kind `set_missing` and the
   `sets` kind's collection rows). A wish list is wants, so nothing is missing from it (the
@@ -1524,10 +1627,35 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   class itself (`ratelimit::charge_user_class`, § MCP server) and calls the deck and precon
   routes' cores (`add_deck_cards_to_collection` — for a public deck after the public route's
   `load_public_deck` — and `add_precon_cards_to_collection`). The MCP `compare_decks`,
-  `get_needed_cards`, `get_buy_list` and `find_decks_with_card` are the diff, needed, buy-list
-  and containing routes' cores (`diff_decks_for`'s steps and `diff_decks` — a snapshot side through
-  `snapshot_deck_detail` — `needed_cards_for`, `needed_buy_list_for`,
-  `decks_containing_for`), so they fold and skip maybeboards exactly as the deck page does.
+  `get_needed_cards`, `get_buy_list`, `find_decks_with_card` and `get_shared_cards` are the
+  diff, needed, buy-list, containing and shared-cards routes' cores (`diff_decks_for`'s steps and
+  `diff_decks` — a snapshot side through `snapshot_deck_detail` — `needed_cards_for`,
+  `needed_buy_list_for`, `decks_containing_for`, `shared_cards_for`), so they fold and skip
+  maybeboards exactly as the deck page does.
+  **The shopping list's demand mode is a parameter on the one fold** (issue #762): `demand=sum`
+  (the default, issue #499's rule) or `max` ride `NeededParams` beside `NeedMode` into
+  `needed_rows` — never a second fold — and reach `…/needed`, `…/needed/buy-list` and both MCP
+  tools. A deck's demand for a group is always the sum of its own rows; `max` folds the decks by
+  the hungriest: unscoped `needed = hungriest − owned` (`required` = that deck's demand), scoped
+  `needed = this deck's demand − owned` — each deck judged alone because copies move, **not**
+  `sum`'s `min(scoped, cross-deck shortfall)` share, which stays unchanged for `sum`. The rule is
+  `needed/fold.rs`'s `shortfall`, unit-tested; the per-copy prices (`held_usd` averaged over the
+  same demand lines, `cheapest_usd` the identity's floor) don't change with the mode — only the
+  `needed` they multiply — and stay `null`, never `"0.00"`, when unpriced. **Cards shared across
+  decks** (`GET …/shared-cards`, `handlers/decks/shared_cards.rs`) is the contention read beside
+  it and reuses its pieces (`needed/scan.rs`: `owned_decks`, `deck_proper_rows`,
+  `collection_supply`, `identity_key`, `representative`), never a copy: a card is listed only
+  when it is **held at least once**, **two or more** of the chosen decks run it, and their
+  summed demand exceeds the copies held — an unheld card is a purchase and a one-deck excess a
+  shortfall, both the needed list's answers. Ownership folds by identity (oracle id, else
+  name) — any printing, finishes combined — maybeboards skipped and sideboards counted, all
+  three stated on the wire. The scope (every deck, a `deck_ids` list, or a folder — both is a
+  `422`) is proved before any card read: the ids through one owned-deck query whose short
+  answer is the deck routes' one `404 "deck not found"`, a folder through `folders::load_folder`
+  (`404 "folder not found"`). Each contending deck carries its external `card_ids`, the join key
+  a deck page uses to mark a contended row. The route is in the **Analytics** rate class
+  (`from_path`'s `shared-cards` tail, pinned in its classification test) — the plain `needed`
+  list stays General.
   Deck **import/export** (issue #389) lives in the sibling
   `deck_import/` pipeline: categories/boards become exact sections and a new deck is written
   whole, never through the `collection_items` reconcile engine. It reuses the lower provider
@@ -1628,7 +1756,12 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   The reader's own holdings ride that page too (issue #707): the "you own N / want N" chips
   come from `composables/useDeckOwnership.ts`, the overlay the owner deck page reads, over the
   adapted entries — a second, authed request that is empty while signed out, never a per-user
-  field on the public, CDN-cached precon payload.
+  field on the public, CDN-cached precon payload. **The same holds for "what can I build"**
+  (issue #762): how much of each precon the caller's collection holds is the separate authed
+  collection read `GET /api/collection/{game}/buildable/precons` (+ `…/{slug}`, `…/{slug}/buy-list`;
+  § Collection and wish list), which reads the browse's own `filtered_query`
+  (`precons::filtered_precons`) and dresses its rows through the browse's `dress_tiles` — the
+  public routes are untouched (a test pins their tile keys and cache header, signed in or not).
 
 ## Price alerts and release heads-ups
 

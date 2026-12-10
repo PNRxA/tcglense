@@ -12,6 +12,7 @@ pub mod account;
 pub mod adjust;
 pub mod alerts;
 pub mod art_tags;
+pub mod buildable_precons;
 pub mod buy_list;
 pub mod card_detail;
 pub mod card_printings;
@@ -27,6 +28,7 @@ pub mod deck_needed;
 pub mod deck_printings;
 pub mod deck_section_write;
 pub mod deck_sections;
+pub mod deck_shared;
 pub mod deck_snapshots;
 pub mod deck_to_collection;
 pub mod deck_write;
@@ -133,7 +135,7 @@ pub const COLLECTION_ADD_CONFIRMATION: &str = "Only call this after showing the 
      deck or precon and how many cards will be added to their collection, and that calling \
      it again adds them again, and getting their explicit confirmation.";
 
-/// What every tool call runs with.
+/// What every tool call (and every resource read) runs with.
 pub struct ToolContext<'a> {
     pub state: &'a AppState,
     pub principal: &'a McpPrincipal,

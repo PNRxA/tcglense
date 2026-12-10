@@ -220,6 +220,14 @@ const router = createRouter({
       component: () => import('@/views/DeckNeededView.vue'),
       props: true,
     },
+    // Its other half (issue #762): the cards you own that your decks run in more copies than
+    // you hold. Static, so it too outranks `:id`; signed-out visitors get the in-view prompt.
+    {
+      path: '/decks/:game/shared',
+      name: 'deck-shared',
+      component: () => import('@/views/DeckSharedView.vue'),
+      props: true,
+    },
     // Preconstructed decks: the published decklists that shipped with a set, browsable
     // beside your own. Public catalog data (no `requiresAuth`) and indexable — signing in
     // only adds "Copy to my decks". Static `precons` outranks the dynamic `:id` below in

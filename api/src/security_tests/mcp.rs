@@ -19,10 +19,10 @@ use crate::entities::{
 
 const MCP: &str = "/api/mcp";
 const HOST: &str = "sitemap.test";
-const CHALLENGE: &str = "Bearer resource_metadata=\"https://sitemap.test/.well-known/oauth-protected-resource/api/mcp\", scope=\"read write\"";
-const LEGACY: &str = "2025-06-18";
+pub(super) const CHALLENGE: &str = "Bearer resource_metadata=\"https://sitemap.test/.well-known/oauth-protected-resource/api/mcp\", scope=\"read write\"";
+pub(super) const LEGACY: &str = "2025-06-18";
 const MODERN: &str = "2026-07-28";
-const API_RESOURCE: &str = "https://sitemap.test/api";
+pub(super) const API_RESOURCE: &str = "https://sitemap.test/api";
 pub(super) const WHITE_SENTINEL: &str = "dummy-dmb-0001";
 pub(super) const BLUE_DRAKE: &str = "dummy-dmb-0002";
 const RELIC_DMB: &str = "dummy-dmb-0080";
@@ -79,7 +79,11 @@ pub(super) const WRITE_TOOLS: &[&str] = &[
 
 /// An MCP POST as a client sends it: JSON body, the two-type `Accept`, the public `Host`,
 /// an optional bearer, and any extra headers.
-fn mcp_request(token: Option<&str>, body: &Value, extra: &[(&str, &str)]) -> Request<Body> {
+pub(super) fn mcp_request(
+    token: Option<&str>,
+    body: &Value,
+    extra: &[(&str, &str)],
+) -> Request<Body> {
     let mut builder = Request::builder()
         .method("POST")
         .uri(MCP)
@@ -114,7 +118,12 @@ fn modern_meta() -> Value {
 }
 
 /// A 2026-07-28 request: per-request `_meta` plus the matching standard headers.
-fn modern(token: &str, method: &str, mut params: Value, name: Option<&str>) -> Request<Body> {
+pub(super) fn modern(
+    token: &str,
+    method: &str,
+    mut params: Value,
+    name: Option<&str>,
+) -> Request<Body> {
     params["_meta"] = modern_meta();
     let mut headers = vec![("mcp-protocol-version", MODERN), ("mcp-method", method)];
     if let Some(name) = name {
@@ -228,11 +237,11 @@ async fn holdings(app: &TestApp, token: &str, ids: &[&str]) -> Value {
     structured(&result)["holdings"].clone()
 }
 
-async fn status_of(app: &TestApp, request: Request<Body>) -> StatusCode {
+pub(super) async fn status_of(app: &TestApp, request: Request<Body>) -> StatusCode {
     send(app, request).await.0
 }
 
-fn www_authenticate(headers: &HeaderMap) -> &str {
+pub(super) fn www_authenticate(headers: &HeaderMap) -> &str {
     headers
         .get("www-authenticate")
         .and_then(|v| v.to_str().ok())
@@ -408,6 +417,12 @@ async fn the_legacy_handshake_is_served_statelessly_as_json() {
         assert_eq!(result["protocolVersion"], version);
         assert_eq!(result["serverInfo"]["name"], "tcglense");
         assert!(result["capabilities"]["tools"].is_object(), "{result:?}");
+        // Prompts and resources too (`security_tests::mcp_prompts_resources` covers them).
+        assert!(result["capabilities"]["prompts"].is_object(), "{result:?}");
+        assert!(
+            result["capabilities"]["resources"].is_object(),
+            "{result:?}"
+        );
         assert!(
             result["instructions"]
                 .as_str()
@@ -492,6 +507,7 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
             "export_deck",
             "search_precons",
             "get_precon",
+            "get_buildable_precons",
             "search_products",
             "get_product",
             "get_product_analysis",
@@ -502,6 +518,7 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
             "get_needed_cards",
             "get_buy_list",
             "find_decks_with_card",
+            "get_shared_cards",
             "create_deck",
             "update_deck",
             "delete_deck",
@@ -724,6 +741,8 @@ async fn the_2026_07_28_era_discovers_lists_and_calls_statelessly() {
         );
     }
     assert!(result["capabilities"]["tools"].is_object());
+    assert!(result["capabilities"]["prompts"].is_object());
+    assert!(result["capabilities"]["resources"].is_object());
     assert!(result["instructions"].is_string());
 
     let (status, _, body) = send(&app, modern(&key, "tools/list", json!({}), None)).await;
@@ -1572,6 +1591,8 @@ async fn read_only_credentials_can_read_but_never_write() {
             ("get_needed_cards", json!({})),
             ("get_buy_list", json!({ "source": "wishlist" })),
             ("find_decks_with_card", json!({ "card_id": WHITE_SENTINEL })),
+            ("get_shared_cards", json!({})),
+            ("get_buildable_precons", json!({})),
             ("get_sharing", json!({})),
             ("list_life_games", json!({})),
             ("get_deck_records", json!({})),

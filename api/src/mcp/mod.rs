@@ -16,11 +16,16 @@
 //!   (an MCP-audience `tcgo_` OAuth access token or a `tcgl_` API key) becomes an
 //!   [`auth::McpPrincipal`] in the request extensions, and anything else is a real `401`
 //!   carrying the RFC 9728 `resource_metadata` challenge **before** any JSON-RPC runs;
-//! * [`server`] — the `rmcp` server handler: the server instructions, the tool list and the
-//!   one dispatch seam (where write scope is enforced for every write tool);
+//! * [`server`] — the `rmcp` server handler: the server instructions, the tool list, the
+//!   one dispatch seam (where write scope is enforced for every write tool) and the prompt
+//!   and resource handlers' wiring;
 //! * [`tools`] — one file per tool family, each calling the in-process cores the REST
 //!   handlers use (no HTTP loopback, no duplicated query logic);
-//! * [`dto`] — the compact wire shapes the tools answer with.
+//! * [`dto`] — the compact wire shapes the tools answer with;
+//! * [`prompts`] — six static, canned workflows over the tools (`prompts/list`,
+//!   `prompts/get`): text only, arguments as sanitised, quoted data;
+//! * [`resources`] — the caller's own decks as `tcglense://deck/{deck_id}` resources, read
+//!   through the `get_deck` tool's own core (no subscriptions, no list-changed).
 //!
 //! [`service`] builds the SDK service from config: stateless (no `Mcp-Session-Id`), plain
 //! JSON replies (no SSE — the production origin sits behind a CDN), a request-body cap, and
@@ -33,6 +38,8 @@
 
 pub mod auth;
 pub mod dto;
+pub mod prompts;
+pub mod resources;
 pub mod server;
 pub mod tools;
 

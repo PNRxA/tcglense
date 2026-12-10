@@ -418,6 +418,13 @@ them (tools and wire shapes: `docs/api-contracts.md` § *MCP server*).
 - **Claude Code with OAuth:** the same without the header —
   `claude mcp add --transport http tcglense {PUBLIC_SITE_URL}/api/mcp` — then authenticate
   from `/mcp` inside Claude Code.
+- **Prompts and deck resources.** Besides its tools the server offers six ready-made
+  workflows as *prompts* (upgrade a precon, tune a mana base, review, cheapen or finish a
+  deck, game night) and the user's own decks as *resources* (`tcglense://deck/{deck_id}`, the
+  same data as `get_deck`). Where a client supports them they appear as slash commands
+  under the server's name or in an attach / "add from" menu; client support varies (at the
+  time of writing Claude and Gemini CLI show them, ChatGPT does not), and everything they do
+  is also reachable by just asking — the tools are the same.
 - **Browser-based clients are not supported.** There is no CORS for `/api/mcp` or the OAuth
   endpoints beyond the app-wide Vite dev-origin allowance (`router::cors_layer`, which admits
   only `http://localhost:5173`, on every route), so an MCP client running in a web page on

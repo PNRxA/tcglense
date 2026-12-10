@@ -1,16 +1,18 @@
 //! The `rmcp` server handler: server identity + instructions, the tool list, and the one
 //! dispatch seam every `tools/call` goes through — which is where write scope is enforced
 //! for every write tool (`/api/mcp` is a single POST route, so scope cannot be the
-//! extractor the way it is on REST).
+//! extractor the way it is on REST). It also wires the prompts ([`super::prompts`]) and the
+//! deck resources ([`super::resources`]), both read-only, to the same request principal.
 
 use std::sync::Arc;
 
 use rmcp::{
     ErrorData, RoleServer, ServerHandler,
     model::{
-        CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
-        JsonObject, ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig,
-        Tool,
+        CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock,
+        GetPromptRequestParams, GetPromptResponse, Implementation, JsonObject, ListPromptsResult,
+        ListResourceTemplatesResult, ListResourcesResult, ListToolsResult, PaginatedRequestParams,
+        ReadResourceRequestParams, ReadResourceResponse, ServerCapabilities, ServerConfig, Tool,
     },
     service::RequestContext,
 };
@@ -23,14 +25,15 @@ use super::dto::Links;
 use super::tools::{
     ToolContext, ToolFailure, account,
     adjust::{self, Direction},
-    alerts, art_tags, buy_list, card_detail, card_printings, catalog_info, deck_analysis,
-    deck_cards, deck_compare, deck_containing, deck_copy, deck_folders, deck_move, deck_needed,
-    deck_printings, deck_section_write, deck_snapshots, deck_to_collection, deck_write, decks,
-    holdings, holdings_analysis, holdings_list, keywords, life, oracle_tags, precons, printings,
-    product_adjust, product_analysis, product_holdings, products, public_profile, releases, rules,
-    search, sets, sharing,
+    alerts, art_tags, buildable_precons, buy_list, card_detail, card_printings, catalog_info,
+    deck_analysis, deck_cards, deck_compare, deck_containing, deck_copy, deck_folders, deck_move,
+    deck_needed, deck_printings, deck_section_write, deck_shared, deck_snapshots,
+    deck_to_collection, deck_write, decks, holdings, holdings_analysis, holdings_list, keywords,
+    life, oracle_tags, precons, printings, product_adjust, product_analysis, product_holdings,
+    products, public_profile, releases, rules, search, sets, sharing,
     transfer::{collection_import, deck_export, deck_import, holdings_export},
 };
+use super::{prompts, resources};
 
 /// Shown to the assistant at connect (`initialize` / `server/discover`). It orients and
 /// states the rules; each tool's own description carries its detail. The closing sentence
@@ -60,7 +63,9 @@ search_products and get_product read sealed products (only a product's `contains
 guaranteed contents); get_product_holdings, list_product_holdings, add_products and \
 remove_products read and change the sealed copies the user holds, never the cards inside: adding \
 a product does not add its cards. search_precons and get_precon read published preconstructed \
-decklists. To work on decks use list_decks and get_deck: a deck is addressed by its deck_id, its \
+decklists; get_buildable_precons ranks them by how much of each the user's collection already \
+holds (what they can build; rate limited like get_buy_list), and get_needed_cards / get_buy_list \
+take a precon's slug as `precon` for what it is missing. To work on decks use list_decks and get_deck: a deck is addressed by its deck_id, its \
 sections by name (the deck's commander sits in the section named Commander), and a folder by its \
 folder_id from list_deck_folders; a deck is filed in at most one folder, and deleting a folder \
 keeps its decks. create_deck with from_precon starts a deck from a precon, and with \
@@ -75,7 +80,9 @@ restore_deck_snapshot undoes deck edits (\"undo that\"): it puts back a snapshot
 cards, never the deck's name, format or description, after taking its own automatic snapshot \
 (undo_snapshot) — restoring that one undoes the restore. list_deck_snapshots lists a deck's \
 snapshots, compare_decks with a snapshot_id says what changed since one, and \
-delete_deck_snapshot deletes one. get_deck_analysis runs one `kind` per call (stats, odds, \
+delete_deck_snapshot deletes one. The user's decks are also attachable resources \
+(tcglense://deck/{deck_id}) carrying the same data as get_deck, and this server's prompts are \
+canned workflows over these same tools. get_deck_analysis runs one `kind` per call (stats, odds, \
 legality, mana, roles, bracket, tokens, combos, pricing, suggestions, goldfish) on one of the \
 user's decks \
 (deck_id), a precon (precon, a slug from search_precons, with no copy needed) or someone's \
@@ -122,9 +129,13 @@ theirs; add_deck_to_collection takes a handle the same way. compare_decks says w
 between two of the user's decks (folded by card name: a printing swap is no difference). \
 get_needed_cards lists the cards the user's decks need beyond their collection, and get_buy_list \
 turns that or the wish list into a buy list with a TCGplayer Mass Entry link to give the user \
-(it shares the app's analytics rate limit). find_decks_with_card says which of the user's decks \
-hold a card (any printing). get_sharing reads what the user shares publicly (their collection, \
-wish list and decks; sharing needs a username) and set_sharing makes one of them public or \
+(it shares the app's analytics rate limit); both take demand \"max\" when the user moves cards \
+between decks rather than buying a copy for each. find_decks_with_card says which of the \
+user's decks hold a card (any printing), and get_shared_cards lists the cards the user owns \
+that several of their decks (all, chosen deck_ids or a folder) run in more copies than they \
+hold — what must move between decks (rate limited like get_buy_list). get_sharing reads what \
+the user shares publicly (their collection, wish list and decks; sharing needs a username) and \
+set_sharing makes one of them public or \
 private. get_public_profile reads another player's public profile by their handle (e.g. \
 alice-0001), and list_decks, get_deck and list_product_holdings take that `handle` to read their \
 public decks and sealed products — only what they made public. update_life_game edits a game's \
@@ -243,6 +254,7 @@ pub fn tool_list() -> Vec<Tool> {
         // Precons and sealed products in the catalog.
         precons::search_tool(),
         precons::get_tool(),
+        buildable_precons::tool(),
         products::search_tool(),
         products::get_tool(),
         product_analysis::tool(),
@@ -254,6 +266,7 @@ pub fn tool_list() -> Vec<Tool> {
         deck_needed::tool(),
         buy_list::tool(),
         deck_containing::tool(),
+        deck_shared::tool(),
         // A deck itself.
         deck_write::create_tool(),
         deck_write::update_tool(),
@@ -310,7 +323,7 @@ pub fn tool_list() -> Vec<Tool> {
 }
 
 /// Whether a tool writes — the one list the dispatch's scope check reads.
-fn is_write_tool(name: &str) -> bool {
+pub(crate) fn is_write_tool(name: &str) -> bool {
     matches!(
         name,
         adjust::ADD_NAME
@@ -385,6 +398,15 @@ fn finish<T: Serialize>(outcome: Result<T, ToolFailure>) -> Result<CallToolResul
 }
 
 impl TcgLenseMcp {
+    /// What a tool call or a resource read runs with.
+    fn context<'a>(&'a self, principal: &'a McpPrincipal) -> ToolContext<'a> {
+        ToolContext {
+            state: &self.state,
+            principal,
+            links: &self.links,
+        }
+    }
+
     async fn dispatch(
         &self,
         request: CallToolRequestParams,
@@ -403,11 +425,7 @@ impl TcgLenseMcp {
             return Ok(failure(read_only_message(principal.via)));
         }
 
-        let ctx = ToolContext {
-            state: &self.state,
-            principal,
-            links: &self.links,
-        };
+        let ctx = self.context(principal);
         let arguments = request.arguments;
         match name {
             // The card catalog.
@@ -458,6 +476,9 @@ impl TcgLenseMcp {
             // Precons and sealed products in the catalog.
             precons::SEARCH_NAME => finish(precons::search(&ctx, parse(arguments)?).await),
             precons::GET_NAME => finish(precons::get(&ctx, parse(arguments)?).await),
+            buildable_precons::NAME => {
+                finish(buildable_precons::run(&ctx, parse(arguments)?).await)
+            }
             products::SEARCH_NAME => finish(products::search(&ctx, parse(arguments)?).await),
             products::GET_NAME => finish(products::get(&ctx, parse(arguments)?).await),
             product_analysis::NAME => finish(product_analysis::run(&ctx, parse(arguments)?).await),
@@ -469,6 +490,7 @@ impl TcgLenseMcp {
             deck_needed::NAME => finish(deck_needed::run(&ctx, parse(arguments)?).await),
             buy_list::NAME => finish(buy_list::run(&ctx, parse(arguments)?).await),
             deck_containing::NAME => finish(deck_containing::run(&ctx, parse(arguments)?).await),
+            deck_shared::NAME => finish(deck_shared::run(&ctx, parse(arguments)?).await),
             // A deck itself.
             deck_write::CREATE_NAME => finish(deck_write::create(&ctx, parse(arguments)?).await),
             deck_write::UPDATE_NAME => finish(deck_write::update(&ctx, parse(arguments)?).await),
@@ -580,11 +602,19 @@ impl TcgLenseMcp {
 
 impl ServerHandler for TcgLenseMcp {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(
-                Implementation::new("tcglense", env!("CARGO_PKG_VERSION")).with_title("TCGLense"),
-            )
-            .with_instructions(INSTRUCTIONS)
+        // Prompts and resources bare: no `listChanged`, no `subscribe` — the endpoint is
+        // stateless JSON, with no stream to notify on.
+        ServerConfig::new(
+            ServerCapabilities::builder()
+                .enable_prompts()
+                .enable_resources()
+                .enable_tools()
+                .build(),
+        )
+        .with_server_info(
+            Implementation::new("tcglense", env!("CARGO_PKG_VERSION")).with_title("TCGLense"),
+        )
+        .with_instructions(INSTRUCTIONS)
     }
 
     async fn list_tools(
@@ -604,18 +634,75 @@ impl ServerHandler for TcgLenseMcp {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        // The auth middleware put the principal on the HTTP request; the SDK hands every
-        // call that request's parts.
-        let Some(principal) = context
-            .extensions
-            .get::<axum::http::request::Parts>()
-            .and_then(McpPrincipal::from_parts)
-            .cloned()
-        else {
+        let Some(principal) = principal_of(&context) else {
             return Ok(failure("not authenticated").into());
         };
         Ok(self.dispatch(request, &principal).await?.into())
     }
+
+    async fn list_prompts(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListPromptsResult, ErrorData> {
+        require_principal(&context)?;
+        Ok(prompts::list())
+    }
+
+    async fn get_prompt(
+        &self,
+        request: GetPromptRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<GetPromptResponse, ErrorData> {
+        // Text only — no user data and no database — but still the authenticated principal's.
+        require_principal(&context)?;
+        Ok(prompts::get(request)?.into())
+    }
+
+    async fn list_resources(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, ErrorData> {
+        let principal = require_principal(&context)?;
+        resources::list(&self.context(&principal)).await
+    }
+
+    async fn list_resource_templates(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListResourceTemplatesResult, ErrorData> {
+        require_principal(&context)?;
+        Ok(resources::templates())
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, ErrorData> {
+        let principal = require_principal(&context)?;
+        Ok(resources::read(&self.context(&principal), &request.uri)
+            .await?
+            .into())
+    }
+}
+
+/// The principal the auth middleware put on the HTTP request (the SDK hands every request
+/// handler that request's parts). `None` only if the middleware did not run.
+fn principal_of(context: &RequestContext<RoleServer>) -> Option<McpPrincipal> {
+    context
+        .extensions
+        .get::<axum::http::request::Parts>()
+        .and_then(McpPrincipal::from_parts)
+        .cloned()
+}
+
+/// [`principal_of`] for the prompt and resource handlers, whose failure is a JSON-RPC error
+/// (they have no `isError` result to carry one).
+fn require_principal(context: &RequestContext<RoleServer>) -> Result<McpPrincipal, ErrorData> {
+    principal_of(context).ok_or_else(|| ErrorData::invalid_request("not authenticated", None))
 }
 
 #[cfg(test)]
@@ -681,6 +768,7 @@ mod tests {
                 "export_deck",
                 "search_precons",
                 "get_precon",
+                "get_buildable_precons",
                 "search_products",
                 "get_product",
                 "get_product_analysis",
@@ -691,6 +779,7 @@ mod tests {
                 "get_needed_cards",
                 "get_buy_list",
                 "find_decks_with_card",
+                "get_shared_cards",
                 "create_deck",
                 "update_deck",
                 "delete_deck",
@@ -1111,6 +1200,16 @@ mod tests {
         // A seat's deck comes from the deck-listing tool — there is no second way to name one.
         assert!(INSTRUCTIONS.contains("a player's deck is its deck_id from list_decks"));
         assert!(description("start_life_game").contains("deck_id from list_decks"));
+    }
+
+    #[test]
+    fn the_instructions_point_at_the_deck_resources_and_the_prompts() {
+        assert!(INSTRUCTIONS.contains(
+            "The user's decks are also attachable resources (tcglense://deck/{deck_id}) \
+             carrying the same data as get_deck"
+        ));
+        assert!(INSTRUCTIONS.contains(crate::mcp::resources::DECK_URI_TEMPLATE));
+        assert!(INSTRUCTIONS.contains("prompts are canned workflows over these same tools"));
     }
 
     #[test]

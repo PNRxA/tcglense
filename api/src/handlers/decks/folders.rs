@@ -29,7 +29,7 @@ use super::{
 };
 
 /// Load a folder by id, proving it belongs to `user_id` for `game`. `404` otherwise.
-async fn load_folder(
+pub(super) async fn load_folder(
     state: &AppState,
     user_id: i32,
     game: &str,

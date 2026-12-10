@@ -56,6 +56,24 @@ pub const BUY_LIST: Budget = Budget {
     untouched: "nothing was read",
 };
 
+/// `get_shared_cards`: the REST contention read's (`decks/{game}/shared-cards`) Analytics
+/// class.
+pub const SHARED_CARDS: Budget = Budget {
+    class: StricterClass::Analytics,
+    work: "comparing decks for shared cards",
+    shared_with: "the analytics and buy lists in the TCGLense app",
+    untouched: "nothing was read",
+};
+
+/// `get_buildable_precons` and `get_needed_cards` with a `precon`: the REST "what can I build"
+/// reads' (`collection/{game}/buildable/…`) Analytics class.
+pub const BUILDABLE: Budget = Budget {
+    class: StricterClass::Analytics,
+    work: "comparing the collection with precons",
+    shared_with: "the collection analytics and buy lists in the TCGLense app",
+    untouched: "nothing was read",
+};
+
 /// `import_collection`: the REST collection import routes' (link, upload, paste) Import class.
 pub const COLLECTION_IMPORT: Budget = Budget {
     class: StricterClass::Import,

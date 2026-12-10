@@ -27,6 +27,7 @@ import DeckTokens from '@/components/decks/DeckTokens.vue'
 import DeckTextList from '@/components/decks/DeckTextList.vue'
 import DeckTileBadges from '@/components/decks/DeckTileBadges.vue'
 import DeckViewMenu from '@/components/decks/DeckViewMenu.vue'
+import PreconToFinish from '@/components/decks/PreconToFinish.vue'
 import { useCurrency } from '@/composables/useCurrency'
 import { useDeckCardDisplay } from '@/composables/useDeckCardDisplay'
 import { useDeckOwnership } from '@/composables/useDeckOwnership'
@@ -349,6 +350,17 @@ usePageMeta({
           </p>
         </div>
       </header>
+
+      <!-- What the signed-in reader's collection still lacks of this deck, and what it costs
+           (issue #762) — closed until asked, since it spends the per-user Analytics budget.
+           Keyed on the slug so moving to another precon starts it closed again. -->
+      <PreconToFinish
+        v-if="canCopy"
+        :key="slug"
+        :game="game"
+        :slug="slug"
+        :has-sideboard="precon.sideboard_count > 0"
+      />
 
       <!-- The same analyses a deck page shows, over the published list: the server computes
            them with the same core, so a precon and the deck you copy from it agree. Each

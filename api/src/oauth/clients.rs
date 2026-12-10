@@ -15,6 +15,7 @@ use crate::{
     auth::secret::{generate_secret, sha256_hex},
     entities::{oauth_client, oauth_grant, prelude::OauthClient},
     error::AppError,
+    text::is_stripped_from_display,
 };
 
 /// The label prefixing every issued client id.
@@ -39,27 +40,17 @@ pub struct RegisteredClient {
     pub model: oauth_client::Model,
 }
 
-/// Whether `c` is a Unicode bidirectional formatting control: the Arabic letter mark,
-/// the LRM/RLM marks, the embeddings/overrides (U+202A–U+202E) and the isolates
-/// (U+2066–U+2069). They are category Cf, so [`char::is_control`] (Cc only) misses them —
-/// and an unterminated override in a name rendered inline would visually reorder the text
-/// after it (the consent page's "name provided by the app, not verified" label).
-fn is_bidi_control(c: char) -> bool {
-    matches!(
-        c,
-        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
-    )
-}
-
 /// Sanitise a client-supplied display name: drop control characters (Cc) and bidi
-/// controls, trim, cap at [`MAX_CLIENT_NAME_CHARS`]; blank → `None`. It is rendered as
-/// text on the consent page, never as markup, but there is no reason to store a bell
+/// controls ([`is_stripped_from_display`] — an unterminated override in a name rendered
+/// inline would visually reorder the consent page's "name provided by the app, not
+/// verified" label), trim, cap at [`MAX_CLIENT_NAME_CHARS`]; blank → `None`. It is rendered
+/// as text on the consent page, never as markup, but there is no reason to store a bell
 /// character either. Other invisible format characters (e.g. U+200B) are kept: they can't
 /// reorder the surrounding text, and the name is labelled self-reported anyway.
 pub fn sanitize_client_name(raw: &str) -> Option<String> {
     let cleaned: String = raw
         .chars()
-        .filter(|&c| !c.is_control() && !is_bidi_control(c))
+        .filter(|&c| !is_stripped_from_display(c))
         .collect();
     let trimmed = cleaned.trim();
     (!trimmed.is_empty()).then(|| trimmed.chars().take(MAX_CLIENT_NAME_CHARS).collect())

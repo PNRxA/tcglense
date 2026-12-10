@@ -2,6 +2,11 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 
 import {
   adjustCollectionEntry,
+  buildablePreconPath,
+  buildablePreconsPath,
+  getBuildablePrecon,
+  getBuildablePreconBuyList,
+  listBuildablePrecons,
   collectionAdjustPath,
   ApiError,
   collectionEntryPath,
@@ -635,5 +640,46 @@ describe('importCollectionText', () => {
     expect(init.headers.Authorization).toBe('Bearer tok')
     // Sent as-is: the server sniffs the format, so the client must not reshape the paste.
     expect(init.body).toBe(list)
+  })
+})
+
+describe('what can I build (issue #762)', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('encodes the ranking with the public browse’s own filter encoder', () => {
+    expect(buildablePreconsPath('mtg')).toBe('/api/collection/mtg/buildable/precons')
+    expect(
+      buildablePreconsPath('mtg', {
+        page: 2,
+        pageSize: 24,
+        q: 'eldrazi',
+        set: 'cmm',
+        includeRelated: true,
+        type: 'Commander Deck',
+        sort: 'cost',
+      }),
+    ).toBe(
+      '/api/collection/mtg/buildable/precons?page=2&page_size=24&q=eldrazi&set=cmm' +
+        '&include_related=true&type=Commander+Deck&sort=cost',
+    )
+    // `include_related` means nothing without a set, so it stays off — as on the browse.
+    expect(buildablePreconsPath('mtg', { includeRelated: true })).toBe(
+      '/api/collection/mtg/buildable/precons',
+    )
+  })
+
+  it('addresses one precon by its slug, and its buy list beneath it', async () => {
+    expect(buildablePreconPath('mtg', 'a/b')).toBe('/api/collection/mtg/buildable/precons/a%2Fb')
+    const fetchMock = vi.fn<(url: string, init?: unknown) => Promise<Response>>(
+      async () => ({ ok: true, status: 200, text: async () => '{}' }) as Response,
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    await getBuildablePrecon('tok', 'mtg', 'eldrazi-unbound')
+    await getBuildablePreconBuyList('tok', 'mtg', 'eldrazi-unbound')
+    await listBuildablePrecons('tok', 'mtg', { sort: 'share' })
+    const urls = fetchMock.mock.calls.map(([url]) => url)
+    expect(urls[0]).toContain('/api/collection/mtg/buildable/precons/eldrazi-unbound')
+    expect(urls[1]).toContain('/api/collection/mtg/buildable/precons/eldrazi-unbound/buy-list')
+    expect(urls[2]).toContain('/api/collection/mtg/buildable/precons?sort=share')
   })
 })
