@@ -2,14 +2,16 @@
 //! row, projected compactly and bounded: `/rulings` ([`card_ruling_list`]), `/prices`
 //! ([`card_price_history`]), `/combos` ([`card_combo_list`], plus the deck analysis'
 //! "any combo data?" probe, [`combo_data_available`]), `/sealed` ([`card_sealed_refs`]),
-//! `/precons` ([`card_precon_page`]) and `/art-tags` ([`card_art_tag_list`]).
+//! `/precons` ([`card_precon_page`]), `/art-tags` ([`card_art_tag_list`]) and `/oracle-tags`
+//! ([`card_oracle_tag_list`]).
 
 use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::entities::card;
 use crate::handlers::catalog::{
-    card_art_tag_list, card_combo_list, card_price_history, card_ruling_list, card_sealed_refs,
+    card_art_tag_list, card_combo_list, card_oracle_tag_list, card_price_history, card_ruling_list,
+    card_sealed_refs,
 };
 use crate::handlers::precons::{CardPreconsParams, card_precon_page};
 use crate::handlers::shared::combos::combo_data_available;
@@ -53,6 +55,8 @@ pub enum CardSection {
     Precons,
     /// Tags describing what the artwork depicts.
     ArtTags,
+    /// Tags describing what the card does — its function or role.
+    OracleTags,
 }
 
 /// A price-history window (the REST route's `range`).
@@ -401,6 +405,32 @@ pub async fn art_tags(
         .await?
         .into_iter()
         .map(|tag| ArtTagOut {
+            slug: tag.slug,
+            label: tag.label,
+        })
+        .collect())
+}
+
+// ---------- oracle tags ----------
+
+pub type OracleTagsOut = Vec<OracleTagOut>;
+
+#[derive(Debug, Serialize)]
+pub struct OracleTagOut {
+    /// The value the otag:<slug> search filter takes.
+    pub slug: String,
+    pub label: String,
+}
+
+pub async fn oracle_tags(
+    ctx: &ToolContext<'_>,
+    game: &str,
+    card: &card::Model,
+) -> Result<OracleTagsOut, ToolFailure> {
+    Ok(card_oracle_tag_list(ctx.state, game, card)
+        .await?
+        .into_iter()
+        .map(|tag| OracleTagOut {
             slug: tag.slug,
             label: tag.label,
         })

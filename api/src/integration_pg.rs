@@ -1144,6 +1144,32 @@ async fn search_smoke_battery_on_pg() {
         "unknown tag matches nothing"
     );
 
+    // Tagger oracle tags (issue #760) — the same probe over `card_oracle_tags`, joined on
+    // `cards.oracle_id`. `ramp` tags the White Sentinel, the Green Phoenix and the relic's
+    // shared oracle id (both printings); `removal` is the seeded parent of `spot-removal`
+    // and `sweeper`, carrying both children's cards; an unknown tag matches nothing.
+    let (status, body) = get(&router, &cards("otag:ramp")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body["total"].as_u64(),
+        Some(4),
+        "oracle-keyed: every printing"
+    );
+    let (status, body) = get(&router, &cards("function:removal")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["total"].as_u64(), Some(2), "expanded parent matches");
+    let (status, body) = get(&router, &cards("-otag:ramp")).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, all) = get(&router, "/api/games/mtg/cards?page_size=1").await;
+    assert_eq!(
+        body["total"].as_u64(),
+        all["total"].as_u64().map(|n| n - 4),
+        "negation is total"
+    );
+    let (status, body) = get(&router, &cards("otag:no-such-tag")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["total"].as_u64(), Some(0), "unknown oracle tag");
+
     // Negation totality (F1): the leaf for a numeric-stat range compare is total (0/1,
     // never NULL) because the integer guard is re-ANDed outside the CASE, so `-pow>=5`
     // INCLUDES the NULL-power dummy cards rather than silently dropping them. Every
@@ -1370,7 +1396,7 @@ async fn filter_mode(
 #[tokio::test]
 #[ignore = "requires a live Postgres; set TCGLENSE_TEST_POSTGRES_URL, run with --ignored"]
 async fn mcp_search_cores_on_pg() {
-    use crate::handlers::catalog::search_art_tags;
+    use crate::handlers::catalog::{search_art_tags, search_oracle_tags};
 
     let Some(base) = test_pg_url() else {
         return;
@@ -1389,6 +1415,12 @@ async fn mcp_search_cores_on_pg() {
         .expect("lookup");
     let found: Vec<&str> = tags.iter().map(|t| t.slug.as_str()).collect();
     assert_eq!(found, ["stone", "gemstone", "carved-stone"]);
+    // Its oracle-tag twin: `re` prefixes `removal`, then the substring match.
+    let tags = search_oracle_tags(&state, "mtg", "re", 10)
+        .await
+        .expect("oracle lookup");
+    let found: Vec<&str> = tags.iter().map(|t| t.slug.as_str()).collect();
+    assert_eq!(found, ["removal", "spot-removal"]);
 
     // Filter mode: the `art:` leaf ($N-renumbered binds) ANDed, folded one per card by the
     // `unique:cards` default — the min-id IN-subquery rewrite on Postgres.

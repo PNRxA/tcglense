@@ -121,6 +121,7 @@ an OAuth access token issued for the resource `{origin}/api/mcp`.",
         crate::handlers::catalog::card_rulings,
         crate::handlers::catalog::card_combos,
         crate::handlers::catalog::card_art_tags,
+        crate::handlers::catalog::card_oracle_tags,
         crate::handlers::catalog::list_releases,
         // --- Sealed products ---
         crate::handlers::catalog::list_products,
@@ -172,10 +173,11 @@ an OAuth access token issued for the resource `{origin}/api/mcp`.",
         crate::handlers::api_keys::create_api_key,
         crate::handlers::api_keys::list_api_keys,
         crate::handlers::api_keys::revoke_api_key,
-        // --- Cards: set sub-types, name/art-tag autocomplete, import status, sealed membership, scanner ---
+        // --- Cards: set sub-types, name/art-/oracle-tag autocomplete, import status, sealed membership, scanner ---
         crate::handlers::catalog::list_set_subtypes,
         crate::handlers::catalog::card_names,
         crate::handlers::catalog::list_art_tags,
+        crate::handlers::catalog::list_oracle_tags,
         crate::handlers::catalog::list_keywords,
         // --- Search: one query across cards, sets, sealed products, precons and keywords ---
         crate::handlers::search::universal_search,

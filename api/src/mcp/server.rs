@@ -26,8 +26,9 @@ use super::tools::{
     alerts, art_tags, buy_list, card_detail, card_printings, catalog_info, deck_analysis,
     deck_cards, deck_compare, deck_containing, deck_copy, deck_folders, deck_move, deck_needed,
     deck_printings, deck_section_write, deck_to_collection, deck_write, decks, holdings,
-    holdings_analysis, holdings_list, keywords, life, precons, printings, product_adjust,
-    product_analysis, product_holdings, products, public_profile, releases, search, sets, sharing,
+    holdings_analysis, holdings_list, keywords, life, oracle_tags, precons, printings,
+    product_adjust, product_analysis, product_holdings, products, public_profile, releases, search,
+    sets, sharing,
     transfer::{collection_import, deck_export, deck_import, holdings_export},
 };
 
@@ -40,7 +41,9 @@ first result is the newest printing unless you named a set, so when the user wan
 printing put its set code (and collector number) in the query or use list_printings. When the \
 user describes a card by its artwork or other traits, call search_art_tags for the things \
 depicted, then search_cards with a filter such as art:<slug> set:<code> t:<type> (several art: \
-terms narrow). To explain a rules keyword (such as ward), call search_keywords with its name; \
+terms narrow). For cards that fill a role (ramp, removal, card draw — e.g. \"ramp in Golgari under \
+$2 that I own\"), call search_oracle_tags for the role, then filter search_cards (or list_holdings \
+for the user's own cards) with otag:<slug> plus other terms, e.g. otag:ramp id<=bg usd<2. To explain a rules keyword (such as ward), call search_keywords with its name; \
 for cards that have one, filter search_cards with kw:<name>. For what is releasing soon or \
 recently (sets, precon decks, Secret Lair drops), call list_releases with a date window: its \
 dates are the catalog's own, and a drop's sale time is only the usual one. Always show the user \
@@ -71,7 +74,8 @@ budget shared with the TCGLense app). TCGLense also tracks games with its life c
 the game being played, call list_life_games with status \"active\" — player ids come from that \
 game (get_life_game reads one in full, get_deck_records a deck's results); a player's deck is \
 its deck_id from list_decks. get_card reads one printing in full (rules text, legality, prices) \
-and, with `include`, its rulings, price history, combos, sealed products, precons and art tags. \
+and, with `include`, its rulings, price history, combos, sealed products, precons, art tags and \
+oracle tags. \
 list_sets and get_set browse sets; a set's cards come from search_cards with the filter \
 set:<code> unique:prints (without unique:prints a card's variants in the set collapse into one \
 row) and its collector numbers from set:<code> unique:prints (cn:1 or cn:2 …). search_cards, \
@@ -193,6 +197,7 @@ pub fn tool_list() -> Vec<Tool> {
         search::tool(),
         printings::tool(),
         art_tags::tool(),
+        oracle_tags::tool(),
         keywords::tool(),
         releases::tool(),
         card_detail::tool(),
@@ -383,6 +388,7 @@ impl TcgLenseMcp {
             search::NAME => finish(search::run(&ctx, parse(arguments)?).await),
             printings::NAME => finish(printings::run(&ctx, parse(arguments)?).await),
             art_tags::NAME => finish(art_tags::run(&ctx, parse(arguments)?).await),
+            oracle_tags::NAME => finish(oracle_tags::run(&ctx, parse(arguments)?).await),
             keywords::NAME => finish(keywords::run(&ctx, parse(arguments)?).await),
             releases::NAME => finish(releases::run(&ctx, parse(arguments)?).await),
             card_detail::NAME => finish(card_detail::run(&ctx, parse(arguments)?).await),
@@ -609,6 +615,7 @@ mod tests {
                 "search_cards",
                 "list_printings",
                 "search_art_tags",
+                "search_oracle_tags",
                 "search_keywords",
                 "list_releases",
                 "get_card",

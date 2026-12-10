@@ -4,34 +4,17 @@
 //!
 //! An assistant cannot guess Tagger's slugs, so this is the vocabulary step; the cards come
 //! from `search_cards` with the chosen slugs as `art:<slug>` in its `filter` (the listing's
-//! own grammar). Read-only, over the public catalog.
+//! own grammar). Read-only, over the public catalog. The caps, result shape and run are the
+//! engine it shares with `search_oracle_tags` ([`super::tag_lookup`]).
 
 use rmcp::model::Tool;
 use rmcp::schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
-use crate::handlers::catalog::{ArtTagEntry, search_art_tags};
-
-use super::super::dto::truncate_chars;
-
-use super::{
-    ToolContext, ToolFailure, app_error_message, check_range, input_schema, read_only,
-    resolve_game, trimmed_queries,
-};
+use super::tag_lookup::{self, TagLookupOutput, TagVocabulary};
+use super::{ToolContext, ToolFailure, input_schema, read_only};
 
 pub const NAME: &str = "search_art_tags";
-
-/// Most queries in one call.
-pub const MAX_QUERIES: usize = 20;
-/// Longest query, in characters (after trimming).
-pub const MAX_QUERY_CHARS: usize = 100;
-/// Tags per query when the call names no `limit`.
-pub const DEFAULT_TAG_LIMIT: u8 = 10;
-/// Most tags per query (the REST lookup allows 50; an assistant needs a shortlist).
-pub const MAX_TAG_LIMIT: u8 = 25;
-/// A tag description longer than this many characters is cut (with an ellipsis):
-/// assistants pay per token, and the first sentence carries the meaning.
-pub const MAX_DESCRIPTION_CHARS: usize = 200;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
@@ -51,49 +34,6 @@ pub struct SearchArtTagsInput {
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct SearchArtTagsOutput {
-    pub results: Vec<TagQueryResult>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct TagQueryResult {
-    pub query: String,
-    pub tags: Vec<TagSummary>,
-    /// Set when this one query could not run (the others still did).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-}
-
-/// One art tag, as `search_art_tags` reports it.
-#[derive(Debug, Serialize)]
-pub struct TagSummary {
-    /// The slug, used as `art:<slug>` in search_cards' `filter`.
-    pub slug: String,
-    pub label: String,
-    /// Distinct artworks carrying the tag (hierarchy-expanded).
-    pub count: i32,
-    /// The community description, cut to [`MAX_DESCRIPTION_CHARS`]; absent when none.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-}
-
-impl From<ArtTagEntry> for TagSummary {
-    fn from(entry: ArtTagEntry) -> Self {
-        Self {
-            slug: entry.slug,
-            label: entry.label,
-            count: entry.count,
-            description: entry
-                .description
-                .as_deref()
-                .map(str::trim)
-                .filter(|d| !d.is_empty())
-                .map(truncate_description),
-        }
-    }
 }
 
 pub fn tool() -> Tool {
@@ -117,92 +57,16 @@ pub fn tool() -> Tool {
     .with_annotations(read_only("Search art tags"))
 }
 
-/// Validate the input before any query runs: an out-of-range call is rejected whole.
-fn validate_search(input: &SearchArtTagsInput) -> Result<(Vec<String>, u64), ToolFailure> {
-    if input.queries.is_empty() || input.queries.len() > MAX_QUERIES {
-        return Err(ToolFailure::new(format!(
-            "queries must contain between 1 and {MAX_QUERIES} entries"
-        )));
-    }
-    let queries = trimmed_queries(&input.queries, MAX_QUERY_CHARS)?;
-    let limit = check_range(
-        "limit",
-        input.limit.unwrap_or(DEFAULT_TAG_LIMIT),
-        MAX_TAG_LIMIT,
-    )?;
-    Ok((queries, u64::from(limit)))
-}
-
 pub async fn run(
     ctx: &ToolContext<'_>,
     input: SearchArtTagsInput,
-) -> Result<SearchArtTagsOutput, ToolFailure> {
-    let game = resolve_game(input.game.as_deref())?;
-    let (queries, limit) = validate_search(&input)?;
-    // Sequential on purpose, like search_cards: each query is one bounded read of a small
-    // table, and 20 of them should not take 20 pool connections at once.
-    let mut results = Vec::with_capacity(queries.len());
-    for query in queries {
-        let result = match search_art_tags(ctx.state, &game, &query, limit).await {
-            Ok(tags) => TagQueryResult {
-                tags: tags.into_iter().map(TagSummary::from).collect(),
-                query,
-                error: None,
-            },
-            Err(error) => TagQueryResult {
-                query,
-                tags: Vec::new(),
-                error: Some(app_error_message(&error)),
-            },
-        };
-        results.push(result);
-    }
-    Ok(SearchArtTagsOutput { results })
-}
-
-/// Cut `description` to at most [`MAX_DESCRIPTION_CHARS`] characters, ending in an
-/// ellipsis when it was cut (the shared [`truncate_chars`] rule).
-fn truncate_description(description: &str) -> String {
-    truncate_chars(description, MAX_DESCRIPTION_CHARS)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn search_caps_refuse_the_whole_call() {
-        let input = |queries: Vec<String>, limit| SearchArtTagsInput {
-            queries,
-            limit,
-            game: None,
-        };
-        assert!(validate_search(&input(vec![], None)).is_err());
-        assert!(validate_search(&input((0..21).map(|i| i.to_string()).collect(), None)).is_err());
-        assert!(validate_search(&input(vec!["a".repeat(101)], None)).is_err());
-        assert!(validate_search(&input(vec![" ".into()], None)).is_err());
-        assert!(validate_search(&input(vec!["x".into()], Some(26))).is_err());
-        let (queries, limit) =
-            validate_search(&input(vec!["  squirrel ".into()], None)).expect("valid");
-        assert_eq!(queries, ["squirrel"]);
-        assert_eq!(limit, u64::from(DEFAULT_TAG_LIMIT));
-    }
-
-    #[test]
-    fn long_descriptions_are_cut_on_a_char_boundary() {
-        assert_eq!(truncate_description("short"), "short");
-        let exact = "é".repeat(MAX_DESCRIPTION_CHARS);
-        assert_eq!(truncate_description(&exact), exact);
-        let cut = truncate_description(&"é".repeat(MAX_DESCRIPTION_CHARS + 50));
-        assert_eq!(cut.chars().count(), MAX_DESCRIPTION_CHARS);
-        assert!(cut.ends_with('…'));
-
-        let summary = TagSummary::from(ArtTagEntry {
-            slug: "s".into(),
-            label: "S".into(),
-            count: 1,
-            description: Some("  ".into()),
-        });
-        assert_eq!(summary.description, None);
-    }
+) -> Result<TagLookupOutput, ToolFailure> {
+    tag_lookup::run(
+        ctx,
+        TagVocabulary::Art,
+        input.game.as_deref(),
+        &input.queries,
+        input.limit,
+    )
+    .await
 }

@@ -7,7 +7,7 @@ use sea_orm::entity::prelude::*;
 /// bulk data (issue #140). This is the tag *metadata* table (the search itself hits the
 /// `card_art_tags` mapping): it powers the art-tag autocomplete in the advanced-search
 /// panel. Generic across games via the `game` discriminator; refreshed wholesale by
-/// `scryfall::art_tags::refresh` alongside the mapping table.
+/// `scryfall::tags::refresh::<ArtTags>` alongside the mapping table.
 ///
 /// `Eq` is derivable — every column is an integer or string.
 #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]

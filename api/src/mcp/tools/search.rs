@@ -83,10 +83,12 @@ pub const MAX_QUERIES: usize = 20;
 pub const MAX_QUERY_CHARS: usize = 200;
 /// Longest `filter`, in characters (after trimming) — the shared search-grammar cap.
 pub const MAX_FILTER_CHARS: usize = MAX_SEARCH_SYNTAX_CHARS;
-/// The `note` on a filter-mode result with no cards: an unknown art tag or set code matches
-/// nothing (as on Scryfall), so an empty answer may mean a misspelt one rather than no card.
-pub const NO_MATCH_NOTE: &str = "No cards matched. An unknown art tag or set code matches \
-     nothing — check art tags with search_art_tags.";
+/// The `note` on a filter-mode result with no cards: an unknown art tag, oracle tag or set
+/// code matches nothing (as on Scryfall), so an empty answer may mean a misspelt one rather
+/// than no card.
+pub const NO_MATCH_NOTE: &str = "No cards matched. An unknown art tag, oracle tag or set code \
+     matches nothing — check art tags with search_art_tags and oracle tags with \
+     search_oracle_tags.";
 /// Matches per query when a lookup (no filter, or several queries) names no `limit`.
 pub const DEFAULT_LIMIT: u8 = 5;
 /// Matches per page when a listing (a filter with at most one query) names no `limit`.
@@ -110,8 +112,9 @@ pub struct SearchCardsInput {
     pub queries: Vec<String>,
     /// Optional search syntax every result must match, e.g. `art:squirrel art:sword`,
     /// `set:tla`, `t:fish`, `c:blue`, `r:mythic`, `year>=2020`, `a:"rebecca guay"`,
-    /// `o:flying`, `kw:flying`. Art-tag slugs come from search_art_tags; `set:` takes a set
-    /// code; `kw:` takes a keyword name (search_keywords explains one). One row per card
+    /// `o:flying`, `kw:flying`, `otag:ramp`. Art-tag slugs come from search_art_tags and
+    /// `otag:` (role) slugs from search_oracle_tags; `set:` takes a set code; `kw:` takes a
+    /// keyword name (search_keywords explains one). One row per card
     /// name unless `unique:prints`: a whole set is `set:<code> unique:prints` (add
     /// `order:number` for collector order), set + numbers `set:<code> unique:prints (cn:1 or
     /// cn:2)`.
@@ -179,7 +182,8 @@ pub fn tool() -> Tool {
          put a set code (and optionally a collector number) in the query to get that set's \
          printing. With `filter` (search syntax: `art:<slug>` from search_art_tags — several \
          `art:` terms must all be depicted — `set:<code>`, `t:`, `c:`, `r:`, `year>=`, `a:`, \
-         `o:`, `kw:<keyword>` …): query words must all be in the name (put set codes and collector numbers \
+         `o:`, `kw:<keyword>`, `otag:<slug>` for a role such as ramp, from \
+         search_oracle_tags …): query words must all be in the name (put set codes and collector numbers \
          in the filter as `set:`/`cn:`), `queries` may be omitted, and each card appears \
          once, as a printing that matches the filter, most popular first; add `unique:prints` \
          to list every matching printing (e.g. every Sol Ring printing with that art) or \
@@ -191,7 +195,7 @@ pub fn tool() -> Tool {
          `set:<code> unique:prints (cn:1 or cn:12 or …)`. To list a whole result set, give the \
          filter with at most one query (`limit` default 25, up to 100) and page with `page` \
          until `has_more` is false; several queries return at most 10 each (default 5) and \
-         cannot page. An unknown art tag or set code matches nothing. Use the returned `id` \
+         cannot page. An unknown art tag, oracle tag or set code matches nothing. Use the returned `id` \
          as `card_id` in the other tools. To see every printing of a card, call \
          list_printings. {COMPACT_HINT} A compact card without an image is marked \
          `no_image: true`."

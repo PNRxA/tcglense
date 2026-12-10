@@ -513,6 +513,15 @@ mod tests {
     fn dataset_kind_slug_is_strict() {
         assert!(is_safe_dataset_kind("default_cards"));
         assert!(is_safe_dataset_kind("oracle_cards"));
+        // Every bulk dataset the sync tick pulls through the mirror is admitted.
+        for kind in [
+            crate::scryfall::DATASET,
+            crate::scryfall::DATASET_RULINGS,
+            crate::scryfall::DATASET_ART_TAGS,
+            crate::scryfall::DATASET_ORACLE_TAGS,
+        ] {
+            assert!(is_safe_dataset_kind(kind), "{kind}");
+        }
         assert!(!is_safe_dataset_kind(""));
         assert!(!is_safe_dataset_kind("Default")); // uppercase
         assert!(!is_safe_dataset_kind("../etc")); // traversal chars

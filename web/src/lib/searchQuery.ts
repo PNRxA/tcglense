@@ -168,7 +168,7 @@ export function setFlag(
 
 /**
  * Every non-negated `key:value` value for `keys`, in query order, deduplicated
- * case-insensitively — for multi-valued keys whose UI lists each value (art tags).
+ * case-insensitively — for multi-valued keys whose UI lists each value (Tagger tags).
  * Values come back verbatim (quotes and casing intact) so [`setFlag`] can round-trip
  * them for removal.
  */

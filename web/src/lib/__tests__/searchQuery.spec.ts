@@ -198,6 +198,13 @@ describe('readFlagValues', () => {
     expect(
       readFlagValues('art:squirrel bolt atag:dinosaur arttag:moon', ['art', 'arttag', 'atag']),
     ).toEqual(['squirrel', 'dinosaur', 'moon'])
+    expect(
+      readFlagValues('otag:ramp bolt function:removal oracletag:draw o:ramp', [
+        'otag',
+        'function',
+        'oracletag',
+      ]),
+    ).toEqual(['ramp', 'removal', 'draw'])
   })
 
   it('returns values verbatim (quotes intact) but dedupes case-insensitively', () => {

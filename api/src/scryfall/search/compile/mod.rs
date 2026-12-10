@@ -6,7 +6,7 @@
 //! its filter family: [`text`] (name/type/oracle), [`color`] (colours & colour
 //! identity), [`mana`] (mana cost), [`numeric`] (mana value, power/toughness/
 //! loyalty, prices, collector number), [`date`], [`rarity`], [`sets`],
-//! [`enums`] (language/layout/game/oracle id), [`tags`] (Tagger art tags), and
+//! [`enums`] (language/layout/game/oracle id), [`tags`] (Tagger art + oracle tags), and
 //! [`predicates`] (`is:`/`not:`). Shared low-level helpers live in [`common`].
 
 mod color;
@@ -37,7 +37,7 @@ use numeric::{cmc, collector_number, price, pt, ptl};
 use predicates::is_predicate;
 use rarity::rarity;
 use sets::{prints_filter, set, set_type, sets_filter};
-use tags::art_tag;
+use tags::{art_tag, oracle_tag};
 use text::{exact, text_field, text_pattern};
 
 pub(crate) use common::{array_member_expr, cust_vals, escape_like};
@@ -133,12 +133,15 @@ fn compile_filter(
         "sets" | "papersets" => sets_filter(dialect, op, value),
         // Tagger art tags (issue #140), from the ingest-populated `card_art_tags`.
         "art" | "arttag" | "atag" => art_tag(dialect, op, value),
-        // Recognised Scryfall filters we can't back yet: dataset-derived — Tagger
-        // oracle tags (#140) and cube (#141) — plus block/in/devotion/cheapest, and
-        // the order:/direction:/unique: directives (handled before compile).
-        "block" | "b" | "in" | "cube" | "function" | "oracletag" | "otag" | "order"
-        | "direction" | "unique" | "display" | "prefer" | "devotion" | "cheapest" | "new"
-        | "old" => Err(SearchError::UnsupportedKey(key.to_string())),
+        // Tagger oracle (function) tags (issue #760), from `card_oracle_tags`.
+        "otag" | "oracletag" | "function" => oracle_tag(dialect, op, value),
+        // Recognised Scryfall filters we can't back yet: dataset-derived — cube (#141)
+        // — plus block/in/devotion/cheapest, and the order:/direction:/unique:
+        // directives (handled before compile).
+        "block" | "b" | "in" | "cube" | "order" | "direction" | "unique" | "display" | "prefer"
+        | "devotion" | "cheapest" | "new" | "old" => {
+            Err(SearchError::UnsupportedKey(key.to_string()))
+        }
         _ => Err(SearchError::UnknownKey(key.to_string())),
     }
 }

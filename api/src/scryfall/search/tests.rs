@@ -505,15 +505,14 @@ fn err(input: &str) -> SearchError {
 #[test]
 fn error_cases() {
     assert!(matches!(err("foo:bar"), SearchError::UnknownKey(_)));
-    // Deferred filters (Tagger tags #140, cube #141, Phase-5 aggregates) still 422.
+    // Deferred filters (cube #141, Phase-5 aggregates) still 422.
     assert!(matches!(
         err("cube:vintage"),
         SearchError::UnsupportedKey(_)
     ));
-    assert!(matches!(
-        err("otag:removal"),
-        SearchError::UnsupportedKey(_)
-    ));
+    // Oracle tags (#760) are supported now — an empty tag name is still an error, just
+    // not an "unsupported filter" one.
+    assert!(!matches!(err("otag:\"\""), SearchError::UnsupportedKey(_)));
     assert!(matches!(err("block:rtr"), SearchError::UnsupportedKey(_)));
     assert!(matches!(
         err("set>dom"),
@@ -753,8 +752,45 @@ fn art_tag_filter_compiles_to_exists_probe() {
 }
 
 #[test]
+fn oracle_tag_filter_compiles_to_exists_probe() {
+    // `otag:` (and aliases) probe the ingest-expanded oracle-tag mapping with the same
+    // correlated, game-scoped EXISTS as `art:`, joined on the gameplay identity.
+    let s = sql("otag:ramp");
+    assert!(s.contains("EXISTS"), "{s}");
+    assert!(s.contains("card_oracle_tags"), "{s}");
+    assert!(s.contains("'ramp'"), "{s}");
+    assert!(
+        s.contains("card_oracle_tags.oracle_id = cards.oracle_id"),
+        "{s}"
+    );
+    assert!(s.contains("'mtg'"), "{s}");
+    assert!(!s.contains("card_art_tags"), "{s}");
+    assert!(sql("oracletag:ramp").contains("card_oracle_tags"));
+    assert!(sql("function:ramp").contains("card_oracle_tags"));
+    // Same slug normalisation as `art:`: a quoted label reads as its hyphenated slug.
+    assert!(
+        sql("otag:\"Spot Removal\"").contains("'spot-removal'"),
+        "{}",
+        sql("otag:\"Spot Removal\"")
+    );
+    // `!=` and `-` negate to NOT EXISTS (the leaf is total).
+    assert!(sql("otag!=ramp").contains("NOT EXISTS"));
+    assert!(sql("-function:ramp").contains("NOT"));
+    // Combines with other leaves like any filter.
+    let combined = sql("otag:ramp id<=bg usd<2");
+    assert!(combined.contains("card_oracle_tags"), "{combined}");
+    assert!(combined.contains("price_usd"), "{combined}");
+    assert!(pg_sql("function:ramp").contains("card_oracle_tags"));
+    // Relational operators are meaningless for tags.
+    assert!(matches!(
+        err("otag>ramp"),
+        SearchError::UnsupportedOperator { .. }
+    ));
+}
+
+#[test]
 fn deferred_filters_still_422() {
-    for q in ["cube:vintage", "otag:removal", "devotion:2"] {
+    for q in ["cube:vintage", "devotion:2"] {
         assert!(
             matches!(
                 parse(q, Dialect::Sqlite),

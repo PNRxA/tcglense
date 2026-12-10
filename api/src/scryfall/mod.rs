@@ -4,9 +4,6 @@
 //! its own provider module; the generic catalog layer (`crate::catalog`) decides
 //! which provider to invoke per game.
 
-/// Tagger art tags (issue #140): Scryfall's `art_tags` bulk import into `art_tags` +
-/// `card_art_tags`, keyed by `illustration_id` — the data behind the `art:` search filter.
-pub mod art_tags;
 pub mod client;
 pub mod drops;
 mod dummy;
@@ -31,6 +28,10 @@ pub mod sld_sync;
 /// every other instance).
 pub mod sld_tasks;
 pub mod subtypes;
+/// Tagger tags: Scryfall's `art_tags` (issue #140, keyed by `illustration_id`, behind
+/// `art:`) and `oracle_tags` (issue #760, keyed by `oracle_id`, behind `otag:`) bulk
+/// imports, one engine parameterised by [`tags::TagKind`].
+pub mod tags;
 
 pub use dummy::seed;
 /// The Scryfall foil-variant collector-number suffix, so the listing fold and the holdings
@@ -73,6 +74,10 @@ pub const DATASET_RULINGS: &str = "rulings";
 /// its own `ingest_state` `(mtg, art_tags)` row, so it version-gates independently of
 /// the card import.
 pub const DATASET_ART_TAGS: &str = "art_tags";
+/// Bulk dataset of Tagger oracle (function) tags (issue #760), keyed by `oracle_id`.
+/// Tracked in its own `ingest_state` `(mtg, oracle_tags)` row, so it version-gates
+/// independently of the card import and of the art tags.
+pub const DATASET_ORACLE_TAGS: &str = "oracle_tags";
 
 /// Upstream bulk-data catalog. `pub` so the dataset-source seam ([`crate::datasets`])
 /// and the mirror handler ([`crate::handlers::mirror`]) can resolve/re-serve it.

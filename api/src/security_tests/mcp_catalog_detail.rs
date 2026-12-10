@@ -121,6 +121,7 @@ async fn get_card_projects_the_card_pages_detail() {
         "products",
         "precons",
         "art_tags",
+        "oracle_tags",
     ] {
         assert!(out.get(section).is_none(), "{section}");
     }
@@ -325,7 +326,10 @@ async fn without_combo_data_a_cards_combos_are_unknown_not_none() {
             &app,
             &key,
             "get_card",
-            json!({ "card_id": "bare-card", "include": ["combos", "rulings", "art_tags"] }),
+            json!({
+                "card_id": "bare-card",
+                "include": ["combos", "rulings", "art_tags", "oracle_tags"],
+            }),
         )
         .await,
     );
@@ -333,6 +337,7 @@ async fn without_combo_data_a_cards_combos_are_unknown_not_none() {
     assert_eq!(out["combos"]["total"], 0);
     assert_eq!(len(&out["rulings"]), 0);
     assert_eq!(len(&out["art_tags"]), 0);
+    assert_eq!(len(&out["oracle_tags"]), 0);
 }
 
 #[tokio::test]

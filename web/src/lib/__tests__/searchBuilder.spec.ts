@@ -2,13 +2,13 @@ import { describe, it, expect } from 'vitest'
 
 import {
   activeFilterCount,
-  addArtTag,
-  artTagSlug,
+  addTag,
+  tagSlug,
   CARD_FLAG_OPTIONS,
   clearBuilderFilters,
-  getArtTagValues,
-  removeArtTag,
-  toggleArtTag,
+  getTagValues,
+  removeTag,
+  toggleTag,
   COLOR_MODES,
   COLOR_PIPS,
   FORMAT_OPTIONS,
@@ -341,48 +341,98 @@ describe('card flags (is: toggles)', () => {
   })
 })
 
-describe('art tags (art: chips)', () => {
+describe('tag slugs', () => {
   it('normalises typed input to Tagger slug shape', () => {
-    expect(artTagSlug('Rashida Scalebane')).toBe('rashida-scalebane')
-    expect(artTagSlug('"White  Border"')).toBe('white-border')
-    expect(artTagSlug('  ')).toBe('')
-    expect(artTagSlug('squirrel')).toBe('squirrel')
+    expect(tagSlug('Rashida Scalebane')).toBe('rashida-scalebane')
+    expect(tagSlug('"White  Border"')).toBe('white-border')
+    expect(tagSlug('  ')).toBe('')
+    expect(tagSlug('squirrel')).toBe('squirrel')
   })
+})
 
+describe('art tags (art: chips)', () => {
   it('lists each art token under any alias, verbatim', () => {
-    expect(getArtTagValues('art:squirrel atag:"night sky" bolt')).toEqual([
+    expect(getTagValues('art:squirrel atag:"night sky" arttag:moon bolt', 'art')).toEqual([
       'squirrel',
       '"night sky"',
+      'moon',
     ])
   })
 
   it('adds tags as their own tokens without touching other filters', () => {
-    let query = addArtTag('bolt c:r', 'squirrel')
+    let query = addTag('bolt c:r', 'art', 'squirrel')
     expect(query).toBe('bolt c:r art:squirrel')
-    query = addArtTag(query, 'Night Sky')
+    query = addTag(query, 'art', 'Night Sky')
     expect(query).toBe('bolt c:r art:squirrel art:night-sky')
   })
 
   it('does not duplicate a tag already present under another alias or quoting', () => {
-    expect(addArtTag('atag:squirrel', 'squirrel')).toBe('atag:squirrel')
-    expect(addArtTag('art:"night sky"', 'night-sky')).toBe('art:"night sky"')
-    expect(addArtTag('art:squirrel', '')).toBe('art:squirrel')
+    expect(addTag('atag:squirrel', 'art', 'squirrel')).toBe('atag:squirrel')
+    expect(addTag('art:"night sky"', 'art', 'night-sky')).toBe('art:"night sky"')
+    expect(addTag('art:squirrel', 'art', '')).toBe('art:squirrel')
   })
 
   it('removes only the given tag, by verbatim value', () => {
-    expect(removeArtTag('art:squirrel art:moon', 'squirrel')).toBe('art:moon')
-    expect(removeArtTag('atag:"night sky" art:moon', '"night sky"')).toBe('art:moon')
+    expect(removeTag('art:squirrel art:moon', 'art', 'squirrel')).toBe('art:moon')
+    expect(removeTag('atag:"night sky" art:moon', 'art', '"night sky"')).toBe('art:moon')
   })
 
   it('toggles a tag on and off regardless of alias/quoting', () => {
-    expect(toggleArtTag('bolt', 'squirrel')).toBe('bolt art:squirrel')
-    expect(toggleArtTag('atag:"night sky"', 'night-sky')).toBe('')
-    expect(toggleArtTag('art:moon', 'squirrel')).toBe('art:moon art:squirrel')
+    expect(toggleTag('bolt', 'art', 'squirrel')).toBe('bolt art:squirrel')
+    expect(toggleTag('atag:"night sky"', 'art', 'night-sky')).toBe('')
+    expect(toggleTag('art:moon', 'art', 'squirrel')).toBe('art:moon art:squirrel')
   })
 
   it('leaves a negated tag alone', () => {
-    expect(addArtTag('-art:squirrel', 'squirrel')).toBe('-art:squirrel art:squirrel')
-    expect(removeArtTag('-art:squirrel', 'squirrel')).toBe('-art:squirrel')
+    expect(addTag('-art:squirrel', 'art', 'squirrel')).toBe('-art:squirrel art:squirrel')
+    expect(removeTag('-art:squirrel', 'art', 'squirrel')).toBe('-art:squirrel')
+  })
+})
+
+describe('function tags (otag: chips)', () => {
+  it('lists each function token under any alias, verbatim', () => {
+    expect(getTagValues('otag:ramp function:"card draw" oracletag:removal bolt', 'oracle')).toEqual(
+      ['ramp', '"card draw"', 'removal'],
+    )
+  })
+
+  it('writes the canonical `otag:` key, several tags narrowing', () => {
+    let query = addTag('id<=bg usd<2', 'oracle', 'ramp')
+    expect(query).toBe('id<=bg usd<2 otag:ramp')
+    query = addTag(query, 'oracle', 'Mana Rock')
+    expect(query).toBe('id<=bg usd<2 otag:ramp otag:mana-rock')
+  })
+
+  it('does not duplicate a tag already present under another alias or quoting', () => {
+    expect(addTag('function:ramp', 'oracle', 'ramp')).toBe('function:ramp')
+    expect(addTag('otag:"card draw"', 'oracle', 'card-draw')).toBe('otag:"card draw"')
+    expect(addTag('otag:ramp', 'oracle', '')).toBe('otag:ramp')
+  })
+
+  it('removes only the given tag, by verbatim value', () => {
+    expect(removeTag('otag:ramp otag:removal', 'oracle', 'ramp')).toBe('otag:removal')
+    expect(removeTag('oracletag:"card draw" otag:ramp', 'oracle', '"card draw"')).toBe('otag:ramp')
+  })
+
+  it('toggles a tag on and off regardless of alias/quoting', () => {
+    expect(toggleTag('bolt', 'oracle', 'ramp')).toBe('bolt otag:ramp')
+    expect(toggleTag('function:"card draw"', 'oracle', 'card-draw')).toBe('')
+    expect(toggleTag('otag:removal', 'oracle', 'ramp')).toBe('otag:removal otag:ramp')
+  })
+
+  it('leaves a negated tag alone', () => {
+    expect(addTag('-otag:ramp', 'oracle', 'ramp')).toBe('-otag:ramp otag:ramp')
+    expect(removeTag('-otag:ramp', 'oracle', 'ramp')).toBe('-otag:ramp')
+  })
+
+  it('keeps the two vocabularies apart', () => {
+    // The same slug in the other vocabulary is a different filter: neither reads,
+    // de-duplicates against, nor removes the other's tokens.
+    expect(getTagValues('art:ramp otag:squirrel', 'oracle')).toEqual(['squirrel'])
+    expect(addTag('art:ramp', 'oracle', 'ramp')).toBe('art:ramp otag:ramp')
+    expect(removeTag('art:ramp otag:ramp', 'art', 'ramp')).toBe('otag:ramp')
+    // `o:`/`oracle:` (rules text) is a different key from `otag:`/`oracletag:`.
+    expect(getTagValues('o:ramp oracle:draw', 'oracle')).toEqual([])
   })
 })
 
@@ -408,6 +458,11 @@ describe('activeFilterCount', () => {
 
   it('counts the art-tag group once even with several tags set', () => {
     expect(activeFilterCount('art:squirrel atag:moon')).toBe(1)
+  })
+
+  it('counts the function-tag group once, apart from the art-tag group', () => {
+    expect(activeFilterCount('otag:ramp function:removal')).toBe(1)
+    expect(activeFilterCount('otag:ramp art:squirrel')).toBe(2)
   })
 
   it('counts a colourless selection as an active colour filter', () => {
@@ -443,6 +498,10 @@ describe('clearBuilderFilters', () => {
 
   it('clears art tags under every alias', () => {
     expect(clearBuilderFilters('bolt art:squirrel atag:moon arttag:sun')).toBe('bolt')
+  })
+
+  it('clears function tags under every alias', () => {
+    expect(clearBuilderFilters('bolt otag:ramp function:removal oracletag:draw')).toBe('bolt')
   })
 
   it('leaves a query with no builder filters unchanged', () => {
