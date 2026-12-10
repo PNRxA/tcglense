@@ -2015,7 +2015,10 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   matched, `-otag:` always did), the cheapest-printing floor and every identity fold. With it a
   reversible printing is a **full member of its card's oracle group** — counted by
   `prints:`/`sets:`, folded by `unique:cards`, owned-as-the-card by the needed-cards list,
-  suggestions and the "in your decks"/precon lookups, a valid printing swap target. Today both
+  suggestions and the "in your decks"/precon lookups, a valid printing swap target (and deck
+  pricing's `cheapest`) — its `type_line`, `mana_cost` and `cmc` stay NULL top-level, so deck
+  analysis's `CardFacts::from` reads them off the first stored face (`cmc` via the mana
+  module's cost reader). Today both
   faces always share one id, so the first face is exact; a reversible pairing two different
   cards would join the **first** face's card (decided, like its art). Name-keyed folds are
   untouched: "Sol Ring // Sol Ring" is still its own row in the universal search's card leg,

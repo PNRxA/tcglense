@@ -501,11 +501,11 @@ fn indexed_name_like(dialect: Dialect, pattern: String) -> SimpleExpr {
 /// Folds by **name** rather than the listing's `oracle_id`: a name is what the visitor typed
 /// and what a row shows, and — unlike an `oracle_id`, which a row can lack — it is never
 /// NULL, so one card is always one row. (A reversible printing's "Sol Ring // Sol Ring" is
-/// therefore its own row here, beside "Sol Ring", though both share an `oracle_id`.) Which printing represents the name is
-/// the fold's pick (`MIN(id)` on Postgres, SQLite's group representative) **among the rows
-/// the filter kept** — which is what makes a set word pick that set's printing; the row's
-/// own page lists the rest. `limit` is applied as given — a caller that wants a `has_more`
-/// asks for one extra row.
+/// therefore its own row here, beside "Sol Ring", though both share an `oracle_id`.) Which
+/// printing represents the name is the fold's pick (`MIN(id)` on Postgres, SQLite's group
+/// representative) **among the rows the filter kept** — which is what makes a set word
+/// pick that set's printing; the row's own page lists the rest. `limit` is applied as
+/// given — a caller that wants a `has_more` asks for one extra row.
 pub(crate) fn card_name_search_query(
     game: &str,
     term: &str,
