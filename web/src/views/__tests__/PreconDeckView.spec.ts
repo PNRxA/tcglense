@@ -128,6 +128,12 @@ const CardTileStub = defineComponent({
   template: '<div class="tile"><slot /><slot name="badge" /></div>',
 })
 
+// The "to finish" panel (issue #762) has its own spec; the stub only records it was drawn.
+const PreconToFinishStub = defineComponent({
+  props: ['game', 'slug', 'hasSideboard'],
+  template: '<div data-testid="precon-to-finish">{{ slug }}</div>',
+})
+
 function mountView(mode: 'grid' | 'list' = 'grid') {
   const pinia = createPinia()
   const router = createRouter({
@@ -147,6 +153,7 @@ function mountView(mode: 'grid' | 'list' = 'grid') {
         DeckOverview: PassThrough,
         DeckCombos: PassThrough,
         DeckTokens: PassThrough,
+        PreconToFinish: PreconToFinishStub,
       },
     },
   })
@@ -220,6 +227,23 @@ describe('PreconDeckView ownership chips (issue #707)', () => {
     await wrapper.vm.$nextTick()
 
     expect(ownershipChips(wrapper)).toEqual([])
+    wrapper.unmount()
+  })
+})
+
+describe('PreconDeckView "to finish" panel (issue #762)', () => {
+  it('offers the panel to a signed-in reader', async () => {
+    const wrapper = mountView('grid')
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('[data-testid="precon-to-finish"]').text()).toBe('eldrazi-unbound')
+    wrapper.unmount()
+  })
+
+  it('draws nothing of it for an anonymous visitor — no collection to compare', async () => {
+    authState.isAuthenticated = false
+    const wrapper = mountView('grid')
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('[data-testid="precon-to-finish"]').exists()).toBe(false)
     wrapper.unmount()
   })
 })

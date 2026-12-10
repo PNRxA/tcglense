@@ -3,18 +3,17 @@ import { computed, ref } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { ArrowLeft, ArrowLeftRight, Heart, Layers, ShoppingCart } from '@lucide/vue'
 import { Button, buttonVariants } from '@/components/ui/button'
-import CardTile from '@/components/cards/CardTile.vue'
 import LoadingRow from '@/components/cards/LoadingRow.vue'
 import StaleNotice from '@/components/cards/StaleNotice.vue'
-import DeckNameChips from '@/components/decks/DeckNameChips.vue'
+import NeededCardGrid from '@/components/decks/NeededCardGrid.vue'
 import SegmentedToggle from '@/components/shared/SegmentedToggle.vue'
 import { useGamesQuery } from '@/composables/useCatalog'
 import { useCurrency } from '@/composables/useCurrency'
 import { useNeededCardsQuery } from '@/composables/useDecks'
 import { useNeededWishlist } from '@/composables/useNeededWishlist'
 import BuyListDialog, { type BuyListSource } from '@/components/wishlist/BuyListDialog.vue'
-import { type NeedMode, getNeededBuyList } from '@/lib/api'
-import { neededCostLine, neededEntryPrice } from '@/lib/neededCost'
+import { type NeedMode, type NeededCard, getNeededBuyList } from '@/lib/api'
+import { neededCostLine } from '@/lib/neededCost'
 import { NEED_DEMAND_OPTIONS, neededTitle, neededWantLine } from '@/lib/neededDemand'
 import { useAuthStore } from '@/stores/auth'
 import { useDeckViewStore } from '@/stores/deckView'
@@ -108,6 +107,9 @@ const buySource = computed<BuyListSource>(() => ({
   load: (token: string) =>
     getNeededBuyList(token, game.value, mode.value, deckId.value, demand.value),
 }))
+
+const priceTitle = (entry: NeededCard) =>
+  `The ${entry.needed} missing ${entry.needed === 1 ? 'copy' : 'copies'} at the printing your decks run, then at the cheapest printing`
 
 const addLabel = computed(() => {
   if (adding.value) return 'Adding…'
@@ -252,37 +254,16 @@ const addLabel = computed(() => {
             <BuyListDialog :game="game" :source="buySource" cards-only />
           </div>
         </div>
-        <div class="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
-          <div v-for="entry in needed" :key="entry.card.id">
-            <CardTile :game="game" :card="entry.card">
-              <template #badge>
-                <span
-                  class="bg-primary text-primary-foreground absolute top-1.5 right-1.5 z-20 inline-flex cursor-default items-center gap-0.5 rounded-md px-1.5 py-0.5 text-xs font-medium shadow select-none"
-                  :title="neededTitle(entry, scoped, demand)"
-                >
-                  need {{ entry.needed }}
-                </span>
-              </template>
-            </CardTile>
-            <!-- Scoped, `required` is this deck's and `owned` is the collection's, and the
-              shortfall is this deck's share of what every deck wants — so "wants 1 · own 1"
-              can honestly sit under "need 1" when another deck runs the same copy. -->
-            <p class="text-muted-foreground mt-1 text-xs tabular-nums">
-              {{ neededWantLine(entry, scoped, demand) }}
-            </p>
-            <!-- What the missing copies cost as held, then at the cheapest printing when
-              that's less; an unpriced card says nothing rather than $0. -->
-            <p
-              v-if="neededEntryPrice(entry, money.formatUsd)"
-              class="text-muted-foreground mt-0.5 text-xs tabular-nums"
-              :title="`The ${entry.needed} missing ${entry.needed === 1 ? 'copy' : 'copies'} at the printing your decks run, then at the cheapest printing`"
-            >
-              {{ neededEntryPrice(entry, money.formatUsd) }}
-            </p>
-            <!-- Which decks want this card (issue #499). -->
-            <DeckNameChips :game="game" :decks="entry.decks" />
-          </div>
-        </div>
+        <!-- Scoped, `required` is this deck's and `owned` is the collection's, and the
+          shortfall is this deck's share of what every deck wants — so "wants 1 · own 1" can
+          honestly sit under "need 1" when another deck runs the same copy. -->
+        <NeededCardGrid
+          :game="game"
+          :entries="needed"
+          :want-line="(entry) => neededWantLine(entry, scoped, demand)"
+          :need-title="(entry) => neededTitle(entry, scoped, demand)"
+          :price-title="priceTitle"
+        />
       </template>
     </template>
   </div>

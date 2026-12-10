@@ -76,6 +76,14 @@ describe('holding invalidation', () => {
     expect(invalidatedKeys('collection')).toContainEqual(['deck-shared', 'mtg'])
     expect(invalidatedKeys('wishlist')).not.toContainEqual(['deck-shared', 'mtg'])
   })
+
+  it('refreshes "what can I build" on a collection write only (issue #762)', () => {
+    // The precon ranking and a precon's missing list are collection analytics reads: the
+    // whole family (`['collection-buildable', game, …]`) goes. Imports and adding a deck or
+    // precon to the collection invalidate through this same helper.
+    expect(invalidatedKeys('collection')).toContainEqual(['collection-buildable', 'mtg'])
+    expect(invalidatedKeys('wishlist')).not.toContainEqual(['collection-buildable', 'mtg'])
+  })
 })
 
 describe('collection summary across a bulk-threshold change', () => {

@@ -55,7 +55,7 @@ const value = computed(() => money.formatUsd(props.precon.price_usd))
 <template>
   <RouterLink
     :to="`/decks/${game}/precons/${precon.slug}`"
-    class="bg-card hover:border-primary/50 group flex gap-3 rounded-lg border p-3 transition"
+    class="bg-card hover:border-primary/50 group flex min-w-0 gap-3 rounded-lg border p-3 transition"
   >
     <div class="w-20 shrink-0 sm:w-24">
       <CardImage
@@ -97,6 +97,10 @@ const value = computed(() => money.formatUsd(props.precon.price_usd))
         <span v-if="year"> · {{ year }}</span>
       </p>
       <p v-if="value" class="mt-0.5 text-sm font-medium tabular-nums">{{ value }}</p>
+      <!-- A per-reader line under the public facts — the browse's "what can I build" ranking
+        (issue #762) puts how much of the deck the reader holds here. The tile itself never
+        reads anything per-user. -->
+      <slot />
     </div>
   </RouterLink>
 </template>
