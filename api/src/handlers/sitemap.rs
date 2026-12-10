@@ -219,6 +219,24 @@ fn pages_body(base: &str) -> String {
             );
         }
     }
+    // The Comprehensive Rules (issue #761): the hub, each game with a rulebook, and its
+    // nine sections — section level only, never one URL per rule or subrule (thousands of
+    // thin pages; a section's page links its rules). Static like the glossary above (the
+    // vendored, in-memory `catalog::rules`), so no query; section numbers are digits.
+    push_url(&mut body, &format!("{base}/rules"), None);
+    for game in catalog::GAMES {
+        let Some(book) = catalog::rules::rulebook(game.id) else {
+            continue;
+        };
+        push_url(&mut body, &format!("{base}/rules/{}", game.id), None);
+        for section in book.contents() {
+            push_url(
+                &mut body,
+                &format!("{base}/rules/{}/{}", game.id, section.number),
+                None,
+            );
+        }
+    }
     // The Tools section: the hub and each game's index. Both are public and indexable (the tools
     // themselves are per-user, so they stop here), and like the entries above they come from a
     // static registry rather than a query.
@@ -690,6 +708,33 @@ mod tests {
             }
         }
         assert!(body.contains("<loc>https://x.test/keywords/mtg/vigilance</loc>"));
+    }
+
+    #[test]
+    fn pages_body_covers_the_rules_at_section_level_only() {
+        let body = pages_body("https://x.test");
+        assert!(body.contains("<loc>https://x.test/rules</loc>"));
+        assert!(body.contains("<loc>https://x.test/rules/mtg</loc>"));
+        // The nine sections, and nothing deeper: no rule, subrule or glossary page.
+        for section in 1..=9 {
+            assert!(
+                body.contains(&format!("<loc>https://x.test/rules/mtg/{section}</loc>")),
+                "missing section {section}"
+            );
+        }
+        let rule_urls = body.matches("<loc>https://x.test/rules/mtg/").count();
+        assert_eq!(rule_urls, 9, "section level only");
+        assert!(!body.contains("/rules/mtg/702"));
+        // A game without a vendored rulebook contributes nothing.
+        for game in catalog::GAMES {
+            if catalog::rules::rulebook(game.id).is_none() {
+                assert!(
+                    !body.contains(&format!("/rules/{}<", game.id)),
+                    "{}",
+                    game.id
+                );
+            }
+        }
     }
 
     #[test]

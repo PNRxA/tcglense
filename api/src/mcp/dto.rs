@@ -238,6 +238,17 @@ impl Links {
         )
     }
 
+    /// A Comprehensive Rules entry's page: `/rules/{game}/{number}` (`702.19b`; a section or
+    /// a three-digit rule is the same route).
+    pub fn rule_page(&self, game: &str, number: &str) -> String {
+        format!(
+            "{}/rules/{}/{}",
+            self.base,
+            encode_segment(game),
+            encode_segment(number)
+        )
+    }
+
     /// The SPA's sealed-product page: `/sealed/{game}/{id}` (`web/src/router/index.ts`) —
     /// our page, never the provider link a `ProductResponse` carries.
     pub fn product_page(&self, game: &str, id: &str) -> String {
@@ -390,6 +401,10 @@ mod tests {
         assert_eq!(
             links.keyword_page("mtg", "first-strike"),
             "https://cards.example/keywords/mtg/first-strike"
+        );
+        assert_eq!(
+            links.rule_page("mtg", "702.19b"),
+            "https://cards.example/rules/mtg/702.19b"
         );
         assert_eq!(links.alerts_page(), "https://cards.example/alerts");
     }

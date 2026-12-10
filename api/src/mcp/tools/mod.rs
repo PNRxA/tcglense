@@ -46,6 +46,7 @@ pub mod public_handle;
 pub mod public_profile;
 pub mod rate;
 pub mod releases;
+pub mod rules;
 pub mod search;
 pub mod sets;
 pub mod sharing;

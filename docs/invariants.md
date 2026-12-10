@@ -99,13 +99,13 @@ handlers `api/src/handlers/oauth/`, wire shapes in
 - **The consent wording covers everything the grant can do.** The consent page's text for
   each resource kind (`web/src/lib/oauthConsent.ts` `OAUTH_ACCESS_DESCRIPTIONS`) is the
   user's informed consent, so it must describe every power the token gets: for `mcp`, what
-  the seventy-six MCP tools can read and write (read — the collection and wish list, cards and
+  the seventy-seven MCP tools can read and write (read — the collection and wish list, cards and
   sealed products both, with their analytics and value history, exports of them and of any
   deck, the status of an import, the user's decks, deck folders, deck analysis, comparisons,
   needed cards and buy lists, the user's username, handle and display currency (never the
   email), what the user shares publicly, other players' **public**
   profiles, lists and decks by handle (and their analysis), the card catalog (full card
-  detail, sets, its keyword glossary and release calendar, the format / product-type /
+  detail, sets, its keyword glossary, Comprehensive Rules and release calendar, the format / product-type /
   precon-type vocabularies and data freshness included), precons and sealed
   products with their price history and expected value, the life counter's tracked games and
   per-deck win/loss records, and the user's price alerts with whether a notification channel
@@ -273,7 +273,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   the extractor. `mcp/server.rs`'s dispatch refuses every write tool (`is_write_tool`) for a
   read-only credential (a `read` key or `read` grant) **before** its arguments are read,
   answering `isError: true` with a message that names the fix — nothing is written. Of the
-  seventy-six tools, thirty-eight read and thirty-eight write: `add_cards`, `remove_cards`,
+  seventy-seven tools, thirty-nine read and thirty-eight write: `add_cards`, `remove_cards`,
   `change_card_printings`, `add_products`, `remove_products`, `import_collection`, `import_deck`, `create_deck`,
   `update_deck`, `delete_deck`, `copy_deck`, `add_deck_cards`, `remove_deck_cards`,
   `move_deck_cards`, `change_deck_card_printings`, `create_deck_section`,
@@ -386,7 +386,20 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   kind-generic `catalog/tags.rs`), through one tool engine (`tools::tag_lookup`,
   `TagVocabulary`) — never a second matcher,
   `search_keywords` = the glossary's own name search (`catalog::keywords::search`, the
-  universal search's keyword leg — no second matcher), `list_releases` = the release
+  universal search's keyword leg — no second matcher; each entry's `rule` / `rule_url` is
+  `KeywordEntry::rule`), `search_rules` = the rulebook's own cores (`catalog::rules`:
+  `Rulebook::lookup` for a query shaped like a rule number — via `lookup::normalize_number`,
+  `rule ` / `CR ` prefix tolerated — and `Rulebook::search` for words; no second parser or
+  matcher; the lookup's own 32 KB children bound kept). A number-shaped query the rulebook
+  lacks is a per-query `error`, **never** a fallback word search (its hits would be rules
+  that merely mention the digits, read as the rule asked for). Every answer carries the
+  rulebook's `effective_date` and `source`, which the description and `INSTRUCTIONS` tell the
+  assistant to cite with the rule numbers; the description also says the CR is not
+  tournament policy (no MTR/IPG) and the tool does not adjudicate. Its per-call text bound
+  (`RESULT_BUDGET_BYTES`, 48 KiB of serialized results spent in query order; the whole answer
+  ≤ `MAX_OUTPUT_BYTES`, 52 KiB, test-pinned on the worst cases) cuts whole children or hits
+  from a result's end — never a rule's text — and names every cut (`truncated`, `omitted`; a
+  result with no room is its query alone), `list_releases` = the release
   calendar's core (`handlers::catalog::release_calendar`, which `GET /releases` wraps — the
   window's defaults, 366-day cap and messages are decided there, never in the tool; the tool
   only projects the response to a compact shape),
@@ -795,7 +808,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   depth-64 bounds, which still apply), while plain name/substring inputs stay at 200;
   `list_printings` 60 printings a page (the requested one first), `page` 1–1000, `total` exact; `search_art_tags` / `search_oracle_tags` 1–20 queries of 1–100 characters, `limit` 1–25
   (descriptions cut to 200 characters); `search_keywords` 1–20 queries of 1–100 characters,
-  `limit` 1–25 (default 3); `list_releases` the core's window (≤ 366 days), at most 100 sets
+  `limit` 1–25 (default 3); `search_rules` 1–10 queries of 1–200 characters (≤ 32 words,
+  the core search's caps), `limit` 1–20 hits per word query (default 5), the per-call text
+  bound above; `list_releases` the core's window (≤ 366 days), at most 100 sets
   and 100 drops (the rest counted in `sets_omitted` / `secret_lair_drops_omitted`, with
   `sets_next_from` / `secret_lair_drops_next_from` = the first left-out entry's date, where a
   continuation call's `from` starts — a cut can split one day, so never the day after), at most

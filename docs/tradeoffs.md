@@ -206,7 +206,7 @@ tell an assistant "add these cards to my collection" — or "start a deck from t
 swap in these cards", "import my Archidekt collection", "what does my deck still need, and
 give me a TCGplayer link", "tell me when this drops under $5" — and have it search, confirm
 with them, and write, or keep a game's life totals by voice through the life counter. Its
-seventy-six tools cover nearly everything the REST API does for the user's own library; what
+seventy-seven tools cover nearly everything the REST API does for the user's own library; what
 it deliberately leaves out is listed at the end of this section.
 
 - **In-process in the API binary, not a separate service.** Every tool is a thin wrapper
@@ -395,6 +395,26 @@ it deliberately leaves out is listed at the end of this section.
     `first_released_at` on the drop DTO with `#[serde(skip)]`: the JSON, the OpenAPI schema
     and the ts-rs type are unchanged (verified identical), and no second query or core is
     needed.
+- **`search_rules`: the rule text to cite, bounded per call** (issue #761). Rules questions
+  (layers, priority, state-based actions) are what an assistant most confidently gets wrong,
+  so the tool returns the Comprehensive Rules' own text with rule numbers and the effective
+  date to cite — it never adjudicates, and says the CR is not tournament policy. It rides the
+  rulebook's lookup and search cores unchanged; only the shape is projected (ancestors cut to
+  a heading or a sentence's opening; children carry no per-row link). Two choices to keep:
+  - **A number-shaped query never falls back to words.** `999.9` searched as words would
+    answer rules that merely mention the digits, and an assistant reads the first hit as the
+    rule it asked for. A miss is that query's `error` naming the effective date, so the
+    assistant checks the number or rephrases — a typo cannot become a confident wrong
+    citation.
+  - **One byte budget per call, not only per-query caps.** A single lookup can be ≈ 23 KB
+    (rule `707`) and a call carries ten queries, so per-query caps alone allow ≈ 230 KB —
+    past what MCP clients take in one result (and the server sends it twice: structured and
+    as text). The results share 48 KiB in query order; past it a result keeps its rule and
+    its leading children or hits and **names** the rest (`omitted`), or is its query alone,
+    so nothing is dropped silently and the assistant can re-ask. Cuts fall between whole
+    entries, never inside a rule's text — a half-quoted rule is worse than a missing one.
+    Ten queries (not the name tools' twenty) because answers are text-heavy and share the
+    budget; the default five hits because the heading or glossary term ranks first.
 - **Deck card edits are deltas too, through a new core with no REST twin yet.** The deck
   page's REST write is an absolute `PUT …/cards/{id}` (the add-cards box knows the row's
   current counts because it renders them); an assistant usually has not read the row, so an
@@ -522,7 +542,7 @@ it deliberately leaves out is listed at the end of this section.
 - **The stricter classes are charged in the tool, not by classifying `/api/mcp`.** On REST
   the per-user class is picked from the path (`UserRoute::from_path`): the analysis reads
   are Analytics (30/min) and an add-to-collection is Import (10/min), because each does far
-  more work than a page read. `/api/mcp` is one path for seventy-six tools, so classifying it
+  more work than a page read. `/api/mcp` is one path for seventy-seven tools, so classifying it
   would put every search under the analysis or import quota, and peeking into the JSON-RPC
   body from the limiter would couple the middleware to the protocol. Instead the seven tools
   that do that work (`get_deck_analysis`, `get_holdings_analysis`' analytics kinds,

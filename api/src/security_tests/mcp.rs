@@ -466,6 +466,7 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
             "search_art_tags",
             "search_oracle_tags",
             "search_keywords",
+            "search_rules",
             "list_releases",
             "get_card",
             "list_sets",
@@ -627,6 +628,12 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
     let keywords = by_name("search_keywords");
     assert_eq!(keywords["properties"]["queries"]["maxItems"], 20);
     assert_eq!(keywords["properties"]["limit"]["maximum"], 25);
+    let rules = by_name("search_rules");
+    assert_eq!(rules["properties"]["queries"]["maxItems"], 10);
+    assert_eq!(rules["properties"]["queries"]["minItems"], 1);
+    assert_eq!(rules["properties"]["queries"]["items"]["maxLength"], 200);
+    assert_eq!(rules["properties"]["limit"]["maximum"], 20);
+    assert_eq!(rules["required"], json!(["queries"]));
     // The two tag lookups share one engine, so one set of caps.
     for lookup in ["search_art_tags", "search_oracle_tags"] {
         let schema = by_name(lookup);
@@ -1524,6 +1531,7 @@ async fn read_only_credentials_can_read_but_never_write() {
         let reads = [
             ("list_printings", json!({ "card_id": WHITE_SENTINEL })),
             ("search_keywords", json!({ "queries": ["flying"] })),
+            ("search_rules", json!({ "queries": ["702.19b", "layers"] })),
             (
                 "list_releases",
                 json!({ "from": "2024-06-01", "to": "2024-06-30" }),

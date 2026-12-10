@@ -95,7 +95,7 @@ export type OAuthAccessDescriptions = {
  * informed consent, so it must cover everything the grant can do** (docs/invariants.md §
  * OAuth authorization server):
  *
- * - `mcp`: the MCP server's seventy-six tools (`api/src/mcp/server.rs` `tool_list()`), of
+ * - `mcp`: the MCP server's seventy-seven tools (`api/src/mcp/server.rs` `tool_list()`), of
  *   which `is_write_tool` flags thirty-eight. Read, by item:
  *   1. collection and wish list — `get_holdings` / `list_holdings` (counts, and paging the
  *      cards on either list), `get_holdings_analysis` (summary, per-set completion,
@@ -119,7 +119,8 @@ export type OAuthAccessDescriptions = {
  *   7. the public catalog — `search_cards` / `list_printings` / `get_card` (rules text,
  *      legality, prices, rulings, price history, combos, containing products / precons, art
  *      and function (oracle) tags) / `search_art_tags` / `search_oracle_tags` /
- *      `search_keywords`, `list_sets` / `get_set`,
+ *      `search_keywords` / `search_rules` (the Comprehensive Rules text), `list_sets` /
+ *      `get_set`,
  *      `search_products` / `get_product` / `get_product_analysis` (price history, expected
  *      value, a simulated opening, containing products), `search_precons` / `get_precon`,
  *      `list_releases`, `get_catalog_info` (formats, product / precon types, data freshness).
