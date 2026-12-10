@@ -19,7 +19,9 @@ import UpdatingOverlay from '@/components/cards/UpdatingOverlay.vue'
 import LoadingRow from '@/components/cards/LoadingRow.vue'
 import PageBreadcrumbs from '@/components/PageBreadcrumbs.vue'
 import DropSection from '@/components/cards/DropSection.vue'
+import PreconBuildableLine from '@/components/decks/PreconBuildableLine.vue'
 import PreconTile from '@/components/decks/PreconTile.vue'
+import { useBuildablePreconsQuery } from '@/composables/useBuildablePrecons'
 import { useCardSearch } from '@/composables/useCardSearch'
 import { useGameName } from '@/composables/useCatalog'
 import { useClampPage } from '@/composables/useClampPage'
@@ -30,8 +32,10 @@ import {
   usePreconGroupsQuery,
   usePreconsQuery,
 } from '@/composables/usePrecons'
-import type { PreconGrouping } from '@/lib/api'
+import type { BuildableSort, PreconGrouping } from '@/lib/api'
+import { BUILDABLE_RULES_NOTE, BUILDABLE_SORTS, isBuildableSort } from '@/lib/buildablePrecons'
 import { usePageMeta } from '@/lib/seo'
+import { useAuthStore } from '@/stores/auth'
 
 // The precon *browse*, serving two routes the way `SealedBrowseView` serves its two:
 //
@@ -93,8 +97,23 @@ const singleSet = computed(() => scoped.value && !includeRelated.value)
 // sorts are the API's own vocabulary — newest first (the default: a precon browser is
 // mostly "what came out recently"), by name, or by price (most valuable first; the server
 // parks unpriced decks last).
-const SORT_OPTIONS = ['released', 'name', 'price']
-const { page, searchInput, query, sort } = useCardSearch('released', SORT_OPTIONS)
+//
+// A signed-in reader gets two more (issue #762): "closest to complete" and "cheapest to
+// finish", which rank the same filtered decks against their collection. Those swap the grid's
+// source for the authed ranking read — the public read and its CDN-cached payload stay exactly
+// as they are, never carrying a per-user field. The choice is the same `?sort=`, so it survives
+// a reload; a signed-out visitor landing on such a URL reads the default sort instead (the
+// options are offered while the session is still restoring, so a signed-in reload doesn't
+// flash the public grid first).
+const PUBLIC_SORTS = ['released', 'name', 'price']
+const auth = useAuthStore()
+const rankingOffered = computed(() => !auth.sessionResolved || auth.isAuthenticated)
+const sortOptions = computed(() =>
+  rankingOffered.value ? [...PUBLIC_SORTS, ...BUILDABLE_SORTS.map((s) => s.value)] : PUBLIC_SORTS,
+)
+const { page, searchInput, query, sort } = useCardSearch('released', sortOptions)
+const ranked = computed(() => isBuildableSort(sort.value))
+const rankSort = computed<BuildableSort>(() => (isBuildableSort(sort.value) ? sort.value : 'share'))
 
 // How the decks are laid out, as a URL mode (`?view=`) so it's shareable and survives a
 // reload — the card set view's own treatment of by-drop.
@@ -140,7 +159,9 @@ const view = computed<PreconView>(() => {
     DEFAULT_VIEW.value
   )
 })
-const grouped = computed(() => view.value !== 'all')
+// A ranking is one order across every deck, so it is always the flat grid (the grouping menu
+// hides while it's on; the `?view=` you had comes back when you pick a public sort again).
+const grouped = computed(() => !ranked.value && view.value !== 'all')
 const grouping = computed<PreconGrouping>(() => (view.value === 'sets' ? 'set' : 'type'))
 const viewModel = computed({
   get: () => view.value,
@@ -186,16 +207,24 @@ const listOptions = {
 // firing a second request for every load and every filter change.
 const preconsQuery = usePreconsQuery(game, {
   ...listOptions,
-  enabled: computed(() => !grouped.value),
+  enabled: computed(() => !grouped.value && !ranked.value),
 })
 const groupsQuery = usePreconGroupsQuery(game, { ...listOptions, enabled: grouped }, grouping)
-const activeQuery = computed(() => (grouped.value ? groupsQuery : preconsQuery))
+// The ranking: the same filters and paging, the reader's collection behind the order.
+const rankedQuery = useBuildablePreconsQuery(game, {
+  ...listOptions,
+  sort: rankSort,
+  pageSize: PRECON_PAGE_SIZE,
+  enabled: ranked,
+})
+const activeQuery = computed(() =>
+  ranked.value ? rankedQuery : grouped.value ? groupsQuery : preconsQuery,
+)
 
 const precons = computed(() => preconsQuery.data.value?.data ?? [])
 const groups = computed(() => groupsQuery.data.value?.data ?? [])
-const total = computed(() =>
-  grouped.value ? (groupsQuery.data.value?.total ?? 0) : (preconsQuery.data.value?.total ?? 0),
-)
+const rankedRows = computed(() => rankedQuery.data.value?.data ?? [])
+const total = computed(() => activeQuery.value.data.value?.total ?? 0)
 // The count line names what a page actually holds: groups in a grouped view (in the noun that
 // grouping counts), decks in the flat one.
 const totalLabel = computed(() => {
@@ -309,6 +338,13 @@ usePageMeta({
             <SelectItem value="released">Newest first</SelectItem>
             <SelectItem value="name">Name (A–Z)</SelectItem>
             <SelectItem value="price">Price (high → low)</SelectItem>
+            <SelectItem
+              v-for="s in rankingOffered ? BUILDABLE_SORTS : []"
+              :key="s.value"
+              :value="s.value"
+            >
+              {{ s.label }}
+            </SelectItem>
           </SelectContent>
         </Select>
       </div>
@@ -326,6 +362,7 @@ usePageMeta({
       <!-- How the decks are laid out. A menu rather than the by-drop view's two-button
            toggle, because there are three answers here (and two on a set page). -->
       <RadioSelectMenu
+        v-if="!ranked"
         v-model="viewModel"
         :options="viewOptions"
         label="Grouping"
@@ -335,9 +372,15 @@ usePageMeta({
       />
     </div>
 
+    <!-- What the ranking counts, stated where it's in force. -->
+    <p v-if="ranked" class="text-muted-foreground -mt-3 mb-6 text-xs">{{ BUILDABLE_RULES_NOTE }}</p>
+
     <LoadingRow v-if="activeQuery.isPending.value" label="Loading preconstructed decks…" />
     <p v-else-if="activeQuery.isError.value" class="text-destructive py-12">
-      Couldn't load preconstructed decks. Please retry.
+      <template v-if="ranked"
+        >Couldn't rank the decks against your collection. Please retry.</template
+      >
+      <template v-else>Couldn't load preconstructed decks. Please retry.</template>
     </p>
     <p v-else-if="!total" class="text-muted-foreground py-12">No preconstructed decks found.</p>
 
@@ -384,6 +427,18 @@ usePageMeta({
               />
             </div>
           </DropSection>
+        </div>
+
+        <!-- Ranked: the same tile, with how much of it the reader holds beneath the facts. -->
+        <div v-else-if="ranked" class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <PreconTile
+            v-for="row in rankedRows"
+            :key="row.precon.slug"
+            :precon="row.precon"
+            :game="game"
+          >
+            <PreconBuildableLine :row="row" />
+          </PreconTile>
         </div>
 
         <div v-else class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">

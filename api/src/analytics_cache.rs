@@ -71,8 +71,10 @@ use tokio::sync::watch;
 
 /// TTL for cached response bodies. A backstop only — correctness comes from the
 /// version keys — bounding both Redis storage and the staleness of any entry
-/// whose invalidation path is missed by a future mutation seam.
-const BODY_TTL: Duration = Duration::from_secs(3600);
+/// whose invalidation path is missed by a future mutation seam. Also the age bound of
+/// the precon ranking's catalog memo (`handlers::collection::buildable::catalog`), which
+/// keys on this cache's price epoch and so needs the same backstop.
+pub(crate) const BODY_TTL: Duration = Duration::from_secs(3600);
 
 /// TTL for the version counters. Must far exceed [`BODY_TTL`]: an expired counter
 /// re-reads as 0, which is only safe because any body cached under the old count
@@ -211,6 +213,33 @@ impl AnalyticsCache {
         Some(format!(
             "an:body:{surface_tag}{user_id}:{game}:{endpoint}:{params}:{holdings}:{prices}:{day}"
         ))
+    }
+
+    /// The game's price epoch alone, or `None` when the backend is degraded (never default a
+    /// failed read). For a **process-local** memo of catalog-side data that, like these
+    /// bodies, can only change when a background pass bumps the epoch — the collection's
+    /// precon ranking keys its folded decklists on it (`handlers::collection::buildable`).
+    pub async fn price_epoch(&self, game: &str) -> Option<i64> {
+        match &self.backend {
+            Backend::Redis(conn) => {
+                let mut conn = conn.clone();
+                let result: Result<Option<i64>, _> = redis::cmd("GET")
+                    .arg(Self::prices_key(game))
+                    .query_async(&mut conn)
+                    .await;
+                match result {
+                    Ok(epoch) => Some(epoch.unwrap_or(0)),
+                    Err(err) => {
+                        tracing::debug!(error = %err, "analytics cache epoch read failed; bypassing");
+                        None
+                    }
+                }
+            }
+            Backend::Memory(memory) => {
+                let versions = memory.versions.lock().expect("analytics versions mutex");
+                Some(versions.get(&Self::prices_key(game)).copied().unwrap_or(0))
+            }
+        }
     }
 
     /// Both version counters for `(surface, user, game)`, or `None` when the backend is
@@ -510,6 +539,17 @@ mod tests {
             .await
             .expect("key");
         assert_ne!(full, windowed);
+    }
+
+    #[tokio::test]
+    async fn the_price_epoch_reads_alone_and_moves_only_on_a_price_bump() {
+        let cache = memory_cache();
+        assert_eq!(cache.price_epoch("mtg").await, Some(0));
+        cache.bump_holdings(7, "mtg").await;
+        assert_eq!(cache.price_epoch("mtg").await, Some(0));
+        cache.bump_prices("mtg").await;
+        assert_eq!(cache.price_epoch("mtg").await, Some(1));
+        assert_eq!(cache.price_epoch("other").await, Some(0));
     }
 
     #[tokio::test]

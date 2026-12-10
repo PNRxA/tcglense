@@ -3,7 +3,11 @@ import type { HoldingFinish } from '@/lib/holdingsFilter'
 import { makeHoldingApi } from './holdings'
 import { makeProductHoldingApi } from './product-holdings'
 import type { PriceRange } from './catalog'
+import { type PreconListParams, preconQuery } from './precons'
 import type {
+  BuildablePrecon,
+  BuildablePreconDetail,
+  BuyList,
   CollectionDropGroup,
   CollectionEntry,
   CollectionMovers,
@@ -333,4 +337,67 @@ export function exportCollectionCsv(
   format: CollectionExportFormat,
 ): Promise<Blob> {
   return requestBlob(collectionExportPath(game, format), token)
+}
+
+// ---------- What can I build (issue #762) ----------
+//
+// The game's precons measured against the caller's whole collection: a separate, authed,
+// no-store read — never a field on the public precon payload, which stays anonymous and
+// CDN-cached. Every count is copies of the deck proper (command zone + mainboard, never the
+// sideboard), owned by card (any printing, regular and foil together); `share` leaves basic
+// lands out. The ranking takes the public browse's own filters through its own encoder
+// (`preconQuery`), so the two can't hold different decks for the same filter. All three
+// reads are in the per-user Analytics rate class.
+
+export type { BuildablePrecon, BuildablePreconDetail } from './generated'
+
+/** How the ranking orders: `share` (closest to complete, the default) or `cost` (cheapest to
+ * finish — complete decks first, then known costs cheapest first, then floors). */
+export type BuildableSort = 'share' | 'cost'
+
+/** The browse's filters and paging, with the ranking's own sort in place of the browse's. */
+export interface BuildablePreconsParams extends Omit<PreconListParams, 'sort' | 'group'> {
+  sort?: BuildableSort
+}
+
+const buildableBase = (game: string): string =>
+  `/api/collection/${encodeURIComponent(game)}/buildable/precons`
+
+/** Relative path of a page of the ranking. */
+export function buildablePreconsPath(game: string, params: BuildablePreconsParams = {}): string {
+  return `${buildableBase(game)}${preconQuery(params)}`
+}
+
+/** Relative path of one precon's missing cards (`/buy-list` appended for its buy list). */
+export function buildablePreconPath(game: string, slug: string): string {
+  return `${buildableBase(game)}/${encodeURIComponent(slug)}`
+}
+
+/** A page of the game's precons ranked against the caller's collection. */
+export function listBuildablePrecons(
+  token: string,
+  game: string,
+  params?: BuildablePreconsParams,
+): Promise<Page<BuildablePrecon>> {
+  return request<Page<BuildablePrecon>>(buildablePreconsPath(game, params), { token })
+}
+
+/** One precon's ranking row and its missing cards as the needed list's rows. 404 for an
+ * unknown slug. */
+export function getBuildablePrecon(
+  token: string,
+  game: string,
+  slug: string,
+): Promise<BuildablePreconDetail> {
+  return request<BuildablePreconDetail>(buildablePreconPath(game, slug), { token })
+}
+
+/** One precon's missing cards as the shared bulk-buy list (500-row cap) — the same shape the
+ * needed list's buy list returns, so the buy dialog takes it as a source unchanged. */
+export function getBuildablePreconBuyList(
+  token: string,
+  game: string,
+  slug: string,
+): Promise<BuyList> {
+  return request<BuyList>(`${buildablePreconPath(game, slug)}/buy-list`, { token })
 }

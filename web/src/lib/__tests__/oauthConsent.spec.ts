@@ -125,18 +125,20 @@ describe('resource-kind wording', () => {
     const read = levelText(mcp.read)
     const write = levelText(mcp.write)
     // get_holdings / list_holdings / get_holdings_analysis (summary, sets, breakdown, value
-    // history / change / movers) and the sealed get_product_holdings / list_product_holdings.
+    // history / change / movers), the sealed get_product_holdings / list_product_holdings, and
+    // get_buildable_precons (with get_needed_cards / get_buy_list's `precon`).
     for (const covered of [
       'Your collection and wish list (cards and sealed products)',
       'set completion',
       'value history and price movers',
+      'how much of each preconstructed deck you already own',
     ]) {
       expect(read).toContain(covered)
     }
     // list_decks / get_deck / list_deck_folders / get_deck_analysis, compare_decks,
-    // get_needed_cards, get_buy_list, find_decks_with_card.
+    // get_needed_cards, get_buy_list, find_decks_with_card, get_shared_cards.
     expect(read).toContain('Your decks and deck folders, with their analysis, comparisons')
-    expect(read).toContain('the cards they still need and buy lists')
+    expect(read).toContain('the cards they still need or share between them, and buy lists')
     // list_deck_snapshots (and compare_decks against a snapshot).
     expect(read).toContain('saved versions')
     // export_holdings / export_deck and get_import_job.

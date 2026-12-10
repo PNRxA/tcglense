@@ -16,7 +16,8 @@
 //! owned-count reads), [`sets`] (per-set landing + by-drop), [`write`] (the owned-count
 //! upsert and its additive `adjust` twin), [`import`] (one-off external import), [`missing`]
 //! (what a set lacks, for MCP — no REST route yet), and the analytics quartet
-//! [`value_history`] / [`value_change`] / [`price_movements`] / [`breakdown`] — with the
+//! [`value_history`] / [`value_change`] / [`price_movements`] / [`breakdown`], and
+//! [`buildable`] (precons ranked by how much of each the collection holds, issue #762) — with the
 //! import-specific DTOs kept here. The entity-agnostic wire DTOs, params, and helpers
 //! live in [`crate::handlers::shared::holdings`], shared with the wish list (its
 //! same-shaped "want" twin), and are re-exported below so the submodules and their
@@ -34,6 +35,7 @@ use crate::state::AppState;
 
 mod analytics_inputs;
 mod breakdown;
+mod buildable;
 mod export;
 mod import;
 mod missing;
@@ -49,6 +51,7 @@ mod write;
 mod tests;
 
 pub use breakdown::collection_breakdown;
+pub use buildable::{buildable_precon, buildable_precon_buy_list, buildable_precons};
 pub use export::{export_collection, export_collection_cards};
 pub use import::{
     get_import_job, import_collection, import_collection_csv, import_collection_text,
@@ -92,11 +95,22 @@ pub(crate) use breakdown::breakdown_body;
 pub(crate) use price_movements::{MoversParams, movers_body};
 pub(crate) use value_change::{ValueChangeParams, value_change_body};
 pub(crate) use value_history::value_history_body;
+// "What can I build" (issue #762): the precon ranking's cached body and the one-precon
+// missing-card cores, read by the MCP `get_buildable_precons` tool and the `precon` argument
+// of `get_needed_cards` / `get_buy_list`; the catalog-side memo is held in `AppState`.
+pub use buildable::PreconCatalogCache;
+pub(crate) use buildable::{
+    BuildablePrecon, BuildablePreconsParams, BuildableSort, buildable_precon_buy_list_for,
+    buildable_precon_detail_for, buildable_precons_body,
+};
 
 // The `#[utoipa::path]`-generated route metadata structs, re-exported so
 // `crate::openapi::ApiDoc` can name them at `crate::handlers::collection::__path_<fn>`
 // (see the note in `crate::handlers::catalog`).
 pub use breakdown::__path_collection_breakdown;
+pub use buildable::{
+    __path_buildable_precon, __path_buildable_precon_buy_list, __path_buildable_precons,
+};
 pub use export::{__path_export_collection, __path_export_collection_cards};
 pub use import::{
     __path_get_import_job, __path_import_collection, __path_import_collection_csv,

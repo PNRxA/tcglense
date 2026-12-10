@@ -1,6 +1,7 @@
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, type Ref } from 'vue'
 import { mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import type { NeededCard, NeededCards } from '@/lib/api'
 
@@ -9,6 +10,7 @@ import type { NeededCard, NeededCards } from '@/lib/api'
 const captured = vi.hoisted(() => ({
   mode: null as Ref<string> | null,
   deckId: null as Ref<number | null> | null,
+  demand: null as Ref<string> | null,
   response: null as NeededCards | null,
   toAdd: 0,
   addAll: vi.fn<() => Promise<{ added: number; failed: number }>>(),
@@ -22,9 +24,15 @@ vi.mock('@/composables/useCatalog', async () => {
 vi.mock('@/composables/useDecks', async () => {
   const { ref: vueRef } = await import('vue')
   return {
-    useNeededCardsQuery: (_game: unknown, mode: Ref<string>, deckId: Ref<number | null>) => {
+    useNeededCardsQuery: (
+      _game: unknown,
+      mode: Ref<string>,
+      deckId: Ref<number | null>,
+      demand: Ref<string>,
+    ) => {
       captured.mode = mode
       captured.deckId = deckId
+      captured.demand = demand
       return {
         data: vueRef(captured.response),
         error: vueRef(null),
@@ -125,6 +133,11 @@ async function mountView(path = '/decks/mtg/needed') {
 }
 
 describe('DeckNeededView', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    setActivePinia(createPinia())
+  })
+
   it('renders each shortfall with counts, prices, and the decks that want it', async () => {
     captured.response = response()
     captured.toAdd = 1
@@ -153,7 +166,7 @@ describe('DeckNeededView', () => {
     expect(buyAll.exists()).toBe(true)
     expect(buyAll.props('game')).toBe('mtg')
     expect(buyAll.props('cardsOnly')).toBe(true)
-    expect(buyAll.props('source').key).toEqual(['deck-needed', 'mtg', 'card', null])
+    expect(buyAll.props('source').key).toEqual(['deck-needed', 'mtg', 'card', null, 'sum'])
     wrapper.unmount()
   })
 
@@ -170,6 +183,27 @@ describe('DeckNeededView', () => {
     await printingButton.trigger('click')
     expect(captured.mode?.value).toBe('printing')
     expect(printingButton.attributes('aria-pressed')).toBe('true')
+    wrapper.unmount()
+  })
+
+  it('toggles the demand mode, persisted, and keys the buy list on it (issue #762)', async () => {
+    captured.response = response()
+    const wrapper = await mountView()
+    expect(captured.demand?.value).toBe('sum')
+    expect(wrapper.text()).toContain('want 2 · own 1')
+    const moveButton = wrapper.findAll('button').find((b) => b.text().trim() === 'I move cards')
+    if (!moveButton) throw new Error('missing I move cards toggle')
+    await moveButton.trigger('click')
+    expect(captured.demand?.value).toBe('max')
+    expect(moveButton.attributes('aria-pressed')).toBe('true')
+    expect(localStorage.getItem('tcglense_deck_need_demand')).toBe('max')
+    // The list and the cart can't disagree: the buy list is asked under the same demand.
+    const buyAll = wrapper.findComponent({ name: 'BuyListDialog' })
+    expect(buyAll.props('source').key).toEqual(['deck-needed', 'mtg', 'card', null, 'max'])
+    expect(wrapper.text()).toContain('biggest deck wants 2 · own 1')
+    // …and the shared-cards page is one click away.
+    const hrefs = wrapper.findAll('a').map((a) => a.attributes('href'))
+    expect(hrefs).toContain('/decks/mtg/shared')
     wrapper.unmount()
   })
 

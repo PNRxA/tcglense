@@ -57,8 +57,10 @@ export interface PreconListParams {
   group?: PreconGrouping
 }
 
-/** Encode the precon-list query params, skipping falsy values, in a fixed order. */
-function preconQuery(params: PreconListParams = {}): string {
+/** Encode the precon-list query params, skipping falsy values, in a fixed order. Exported for
+ * the collection's "what can I build" ranking (issue #762), which takes the browse's own
+ * filters — one encoder, so the two reads can't drift apart on what a filter means. */
+export function preconQuery(params: PreconListParams = {}): string {
   const search = new URLSearchParams()
   if (params.page) search.set('page', String(params.page))
   if (params.pageSize) search.set('page_size', String(params.pageSize))

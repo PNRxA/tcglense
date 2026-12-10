@@ -8,6 +8,7 @@ import type {
   ProductHoldingSet,
   ProductHoldingSummary,
 } from '@/lib/api'
+import { BUILDABLE_KEY } from '@/composables/useBuildablePrecons'
 import { useBatchCounts, type SetHoldingVars } from '@/composables/holdingQueries'
 import {
   deferHoldingRefetch,
@@ -128,6 +129,9 @@ export function makeProductHoldingQueries(cfg: ProductHoldingQueriesConfig) {
       qc.invalidateQueries({ queryKey: ['collection-value-history', game] })
       qc.invalidateQueries({ queryKey: ['collection-value-change', game] })
       qc.invalidateQueries({ queryKey: ['collection-movers', game] })
+      // "What can I build" (issue #762) rides the same Collection analytics cache server-side,
+      // whose key a sealed write moves too — keep the client in step with it.
+      qc.invalidateQueries({ queryKey: [BUILDABLE_KEY, game] })
     }
   }
 

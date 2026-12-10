@@ -44,7 +44,8 @@ use crate::{
         },
         cli_auth::{cli_authorize, cli_token},
         collection::{
-            MAX_CSV_UPLOAD_BYTES, adjust_collection_entry, collection_breakdown, collection_movers,
+            MAX_CSV_UPLOAD_BYTES, adjust_collection_entry, buildable_precon,
+            buildable_precon_buy_list, buildable_precons, collection_breakdown, collection_movers,
             collection_product_counts, collection_product_summary, collection_set_drops,
             collection_set_subtypes, collection_sets, collection_summary, collection_value_change,
             collection_value_history, export_collection, export_collection_cards,
@@ -65,7 +66,7 @@ use crate::{
             export_deck, get_deck, get_snapshot, import_deck, list_deck_formats, list_decks,
             list_folders, list_snapshots, move_deck_card, move_deck_to_folder, needed_buy_list,
             needed_cards, reorder_sections, restore_snapshot, set_deck_card, set_deck_visibility,
-            update_deck, update_folder, update_section,
+            shared_cards, update_deck, update_folder, update_section,
         },
         health::{health, maintenance, maintenance_ready, ready},
         mirror::{
@@ -268,6 +269,21 @@ pub fn build_router(state: AppState) -> Router {
             "/api/collection/{game}/breakdown",
             get(collection_breakdown),
         )
+        // "What can I build" (issue #762): the game's precons ranked by how much of each the
+        // collection holds, and one precon's missing cards (+ as a buy list). Separate authed
+        // reads — the public precon payload never carries a per-user field. Analytics class.
+        .route(
+            "/api/collection/{game}/buildable/precons",
+            get(buildable_precons),
+        )
+        .route(
+            "/api/collection/{game}/buildable/precons/{slug}",
+            get(buildable_precon),
+        )
+        .route(
+            "/api/collection/{game}/buildable/precons/{slug}/buy-list",
+            get(buildable_precon_buy_list),
+        )
         // The sets a user owns cards in — the collection's per-set landing (mirrors the
         // catalog's game -> sets view), each dressed with catalog metadata + owned counts.
         .route("/api/collection/{game}/sets", get(collection_sets))
@@ -467,6 +483,9 @@ pub fn build_router(state: AppState) -> Router {
         // The same shortfall as bulk-buy rows (issue #292's deck half); a read, so any
         // `tcgl_` key may call it.
         .route("/api/decks/{game}/needed/buy-list", get(needed_buy_list))
+        // Held cards the caller's decks contend for (issue #762) — read-only, per-user
+        // Analytics class. Static `shared-cards` wins over `{deck_id}`, like `needed`.
+        .route("/api/decks/{game}/shared-cards", get(shared_cards))
         // The caller's decks containing a card (any printing) — the card page's "in your
         // decks" panel. Static `containing` wins over `{deck_id}`, like `needed` above.
         .route(

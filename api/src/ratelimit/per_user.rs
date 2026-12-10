@@ -83,6 +83,13 @@ impl UserRoute {
             ) {
                 return Self::Analytics;
             }
+            // "What can I build" (issue #762): every precon's decklist against the whole
+            // collection (the ranking), or one precon's shortfall priced through the needed
+            // fold (the detail and its buy list) — the collection analytics' shape, so their
+            // bucket.
+            if tail.starts_with("buildable/") {
+                return Self::Analytics;
+            }
         }
 
         // Adding someone's public deck to the caller's collection is the owner-deck write
@@ -120,6 +127,12 @@ impl UserRoute {
             // deck twin, so the same tighter bucket it has — a whole-account demand scan
             // against the whole collection on every call.
             if tail == "needed/buy-list" {
+                return Self::Analytics;
+            }
+            // Held cards shared across decks (issue #762): the same whole-account demand scan
+            // against the whole collection, so the same tighter bucket. The plain `needed`
+            // list it sits beside stays General (it predates the class and keeps its budget).
+            if tail == "shared-cards" {
                 return Self::Analytics;
             }
             // "Add to collection" (`{deck_id}/collection` and `precons/{slug}/collection`):
@@ -603,6 +616,12 @@ mod tests {
             "/api/wishlist/mtg/cards/export",
             "/api/wishlist/mtg/buy-list",
             "/api/decks/mtg/needed/buy-list",
+            "/api/decks/mtg/shared-cards",
+            // "What can I build" (issue #762): the precon ranking, a precon's missing cards
+            // and their buy list.
+            "/api/collection/mtg/buildable/precons",
+            "/api/collection/mtg/buildable/precons/turtle-power-tmc",
+            "/api/collection/mtg/buildable/precons/turtle-power-tmc/buy-list",
             // Deck analysis: each folds every card in the deck (issue #596).
             "/api/decks/mtg/7/stats",
             "/api/decks/mtg/7/odds",
@@ -633,6 +652,7 @@ mod tests {
             "/api/collection/mtg/import/jobs/1",
             "/api/decks/mtg",
             "/api/decks/mtg/1/export",
+            "/api/decks/mtg/needed",
             "/api/u/alice-0001/decks/7/copy",
             "/api/wishlist/mtg",
             "/api/wishlist/mtg/counts",

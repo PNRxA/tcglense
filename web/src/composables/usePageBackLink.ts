@@ -37,6 +37,7 @@ const PAGE_LABELS: Record<string, string> = {
   'game-decks': 'Decks',
   deck: 'Deck',
   'deck-needed': 'Cards needed',
+  'deck-shared': 'Shared between decks',
   'public-deck': 'Deck',
   precons: 'Preconstructed decks',
   'precons-all': 'Preconstructed decks',
