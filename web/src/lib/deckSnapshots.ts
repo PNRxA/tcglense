@@ -35,8 +35,9 @@ export function snapshotTitle(snapshot: DeckSnapshotSummary): string {
 }
 
 /** The marker of a snapshot TCGLense took itself — before a restore (`auto`, the restore's undo)
- * or before an AI assistant's deck edit (`assistant`, the first one after a quiet half hour) —
- * or `null` for one the owner took. Both kinds read as "Automatic"; the title says which. */
+ * or before an AI assistant's deck edit (`assistant`, at most one per half hour per deck;
+ * restoring one undoes every change since, the owner's own included) — or `null` for one the
+ * owner took. Both kinds read as "Automatic"; the title says which. */
 export function snapshotOriginChip(
   snapshot: DeckSnapshotSummary,
 ): { label: string; title: string } | null {
@@ -47,7 +48,8 @@ export function snapshotOriginChip(
       return {
         label: 'Automatic',
         title:
-          "Taken by TCGLense just before an AI assistant's edit — restore it to undo that edit",
+          "Taken by TCGLense just before an AI assistant's edit — restoring it puts the deck " +
+          'back as it was then, undoing every change since',
       }
     default:
       return null

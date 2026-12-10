@@ -421,7 +421,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   is pinned to the tools whose input schema has a `preview` property, at fourteen, and each of
   their descriptions must say `preview: true`
   (`server.rs` `the_instructions_name_every_previewable_tool_and_what_a_preview_is`).
-- **An assistant's deck edit is preceded by an automatic snapshot — one per quiet window,
+- **An assistant's deck edit is preceded by an automatic snapshot — one per 30-minute window,
   through one seam** (issue #774). `mcp/tools/deck_snapshots/autosnapshot.rs`
   `before_deck_edit` → `snapshots::take_assistant_snapshot` is called by **exactly** the eight
   tools that change an existing deck's sections or cards — `add_deck_cards`,
@@ -429,14 +429,15 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `update_deck_section`, `delete_deck_section`, `reorder_deck_sections` — once, after
   `load_deck` and every argument check, on the real branch only, in its own transaction
   committed **before** the edit's. It takes an `assistant` snapshot (§ Decks) unless the deck's
-  newest one is younger than `ASSISTANT_SNAPSHOT_QUIET`, and the tool returns it as
+  newest one is younger than `ASSISTANT_SNAPSHOT_QUIET` (30 minutes from that snapshot, not
+  from the last edit), and the tool returns it as
   `auto_snapshot` (absent when none was taken). Never by a preview, by
   `restore_deck_snapshot` (it takes its own undo), the snapshot tools, `update_deck` (a restore
   never brings the header back), `delete_deck`, the tools that make a new deck (`create_deck`,
   `copy_deck`, `import_deck`) or the folder tools — and never by REST or the web app. Each of
   the eight descriptions carries `autosnapshot::AUTO_SNAPSHOT_RULE` before its closing
   confirmation sentence (pinned by `server.rs`' tests, as is the instructions' "a preview takes
-  none"); `security_tests::mcp_deck_autosnapshot` pins one per quiet window per tool, the
+  none"); `security_tests::mcp_deck_autosnapshot` pins one per window per tool, the
   budgets, the undo, and none for a preview, the other deck tools, REST or a refused call.
 - **Tools call the in-process cores, never HTTP and never a copy.** `search_cards` without a
   `filter` = the universal search's card leg (`handlers::catalog::search_cards`), with each hit the query

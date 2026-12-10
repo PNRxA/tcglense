@@ -21,6 +21,11 @@
 //! single-connection pool (the test harness's `sqlite::memory:`) it would wait forever for
 //! the connection the transaction holds.
 //!
+//! The one transaction also means a preview holds **every** item's row locks until it ends,
+//! not one item's at a time as a real call does. On Postgres a multi-item preview racing the
+//! same user's conflicting real write can therefore be picked as a deadlock victim and fail —
+//! nothing is written either way, the same trade-off a multi-row import already makes.
+//!
 //! A preview is still a write tool's call: the write-scope check in `server.rs`'s dispatch
 //! precedes argument parsing, so a read-only credential is refused, and the tool charges the
 //! same rate class as the real call (it does the same work).

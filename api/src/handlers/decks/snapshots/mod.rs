@@ -6,7 +6,7 @@
 //! * [`payload`] — the versioned document stored in `deck_snapshots.payload`, and its
 //!   validation on the way back out;
 //! * [`capture`] — taking a snapshot (the per-deck caps, the automatic prunes, the assistant
-//!   snapshot's quiet window) and the list/delete bookkeeping;
+//!   snapshot's 30-minute window) and the list/delete bookkeeping;
 //! * [`view`] — a snapshot read *as a deck* (a [`DeckDetail`](super::DeckDetail) built from the
 //!   payload against the live catalog), which the read and the diff share;
 //! * [`restore`] — the rollback: one transaction, `touch_deck` first, an automatic snapshot of
@@ -66,9 +66,11 @@ pub(crate) const MAX_AUTO_SNAPSHOTS: u64 = 5;
 /// (`auto`) snapshot, and a restore never prunes one of these.
 pub(crate) const MAX_ASSISTANT_SNAPSHOTS: u64 = 5;
 /// The debounce of the assistant snapshot: an MCP deck edit takes one only when the deck's
-/// newest assistant snapshot is at least this old (or there is none) — "the first edit after
-/// a quiet period". Decided from `deck_snapshots.created_at` alone, so every app instance
-/// agrees without shared in-process state.
+/// newest assistant snapshot is at least this old (or there is none) — a fixed window from
+/// that snapshot, so at most one per 30 minutes per deck (not "quiet since the last edit": a
+/// long session gets one per window, and its earliest undoes the whole session). Decided
+/// from `deck_snapshots.created_at` alone, so every app instance agrees without shared
+/// in-process state.
 pub(crate) const ASSISTANT_SNAPSHOT_QUIET: chrono::TimeDelta = chrono::TimeDelta::minutes(30);
 /// The fixed label of an assistant snapshot.
 pub(crate) const ASSISTANT_SNAPSHOT_LABEL: &str = "Before an assistant's edit";
@@ -78,8 +80,8 @@ pub(crate) const MAX_SNAPSHOT_LABEL: usize = super::MAX_SECTION_NAME;
 // ---------- Wire types ----------
 
 /// Who took a snapshot: the owner (`manual`), the app before a restore (`auto`, the restore's
-/// undo), or the app before an assistant's (MCP) deck edit (`assistant`, the first edit after
-/// a quiet period). Each has its own per-deck budget; the last two are both "automatic" to the
+/// undo), or the app before an assistant's (MCP) deck edit (`assistant`, at most one per 30
+/// minutes per deck). Each has its own per-deck budget; the last two are both "automatic" to the
 /// owner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]

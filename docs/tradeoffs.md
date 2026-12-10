@@ -1829,9 +1829,10 @@ page of its own). Two choices to keep:
 - **An assistant's edits get a safety net of their own kind** (issue #774). An assistant can
   make a dozen confirmed deck edits in a minute, and "put it back how it was before you
   started" is the undo a user asks for — one snapshot *before the session of edits*, not one
-  per call. So the first MCP deck-contents write after a quiet period takes an `assistant`
-  snapshot (`take_assistant_snapshot`), returned as `auto_snapshot` so the assistant can say how
-  to undo.
+  per call. So an MCP deck-contents write takes an `assistant` snapshot
+  (`take_assistant_snapshot`) when the deck has none from the last half hour — at most one per
+  half hour, the earliest of a session undoing all of it — returned as `auto_snapshot` so the
+  assistant can say how to undo.
   - *A fixed window from the last assistant snapshot, not a sliding "quiet since the last MCP
     write".* The sliding rule needs to know when the deck was last edited by an assistant —
     per-process state (wrong on a second instance, lost on restart) or a new column written on

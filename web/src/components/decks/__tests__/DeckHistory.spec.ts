@@ -174,6 +174,7 @@ describe('DeckHistory', () => {
     expect(chips).toHaveLength(2)
     expect(chips[0]!.text()).toBe('Automatic')
     expect(chips[0]!.attributes('title')).toContain("AI assistant's edit")
+    expect(chips[0]!.attributes('title')).toContain('undoing every change since')
     expect(chips[1]!.attributes('title')).toContain('before a restore')
   })
 

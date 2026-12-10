@@ -693,9 +693,11 @@ background, polled with `get_import_job`), `import_deck`, and `export_holdings` 
 public deck into a new private deck; `add_deck_to_collection` takes a `handle` the same way),
 `compare_decks` (folded by card name; either side optionally a snapshot), the deck snapshots
 (take one with `snapshot_deck` before a multi-step deck edit — shown as the plan's first step,
-so the user's one confirmation covers both; besides, the first card or section edit of a deck
-after a quiet half hour saves an automatic snapshot first, returned as `auto_snapshot` —
-restoring it undoes the edits since, and a preview takes none; `restore_deck_snapshot` undoes
+so the user's one confirmation covers both; besides, a card or section edit of a deck first
+saves an automatic snapshot, returned as `auto_snapshot`, unless an edit saved one in the last
+half hour — at most one per half hour, a fixed window from that snapshot; restoring it undoes
+every edit since, so in a long session the earliest one undoes the whole session, and a
+preview takes none; `restore_deck_snapshot` undoes
 edits and takes its own automatic undo snapshot first; `list_deck_snapshots`,
 `delete_deck_snapshot`), that
 the user's decks are also attachable resources (`tcglense://deck/{deck_id}`) carrying the same

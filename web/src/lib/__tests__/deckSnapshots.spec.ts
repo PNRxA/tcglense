@@ -47,6 +47,8 @@ describe('snapshotOriginChip', () => {
     const assistant = snapshotOriginChip(summary({ origin: 'assistant' }))
     expect(assistant?.label).toBe('Automatic')
     expect(assistant?.title).toContain("before an AI assistant's edit")
+    // A restore undoes everything since — the owner's own later edits too, not just that one.
+    expect(assistant?.title).toContain('undoing every change since')
   })
 })
 

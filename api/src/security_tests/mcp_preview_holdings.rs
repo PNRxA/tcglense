@@ -97,17 +97,19 @@ async fn snapshot(app: &TestApp, user: i32) -> Vec<String> {
 }
 
 /// Both surfaces' analytics body keys: each changes exactly when its holdings version is
-/// bumped (the in-memory cache never degrades).
+/// bumped (the in-memory cache never degrades). The key's last segment is today's UTC date,
+/// stripped so a run crossing midnight doesn't read as a bump.
 async fn versions(app: &TestApp, user: i32) -> (String, String) {
     let mut keys = Vec::new();
     for surface in [HoldingsSurface::Collection, HoldingsSurface::Wishlist] {
-        keys.push(
-            app.state
-                .analytics_cache
-                .surface_body_key(surface, user, "mtg", "value-history", "")
-                .await
-                .expect("in-memory analytics cache"),
-        );
+        let key = app
+            .state
+            .analytics_cache
+            .surface_body_key(surface, user, "mtg", "value-history", "")
+            .await
+            .expect("in-memory analytics cache");
+        let (versioned, _day) = key.rsplit_once(':').expect("a dated body key");
+        keys.push(versioned.to_owned());
     }
     (keys[0].clone(), keys[1].clone())
 }
@@ -220,6 +222,7 @@ async fn card_adjust_previews_answer_the_real_call_and_write_nothing() {
     );
 
     // Additions accumulate within the call, on either finish, on the wish list too.
+    let before_wishlist_add = versions(&app, user).await;
     let added = preview_then_apply(
         &app,
         user,
@@ -233,6 +236,13 @@ async fn card_adjust_previews_answer_the_real_call_and_write_nothing() {
     )
     .await;
     assert_eq!(added["list"], "wishlist");
+    // The real wish-list card write bumps that surface's version — so the helper's "a preview
+    // bumps nothing" check is one that can fail.
+    assert_ne!(
+        versions(&app, user).await.1,
+        before_wishlist_add.1,
+        "a real wish-list card write bumps its analytics version"
+    );
     assert_eq!(
         counts(&added),
         vec![
@@ -242,6 +252,7 @@ async fn card_adjust_previews_answer_the_real_call_and_write_nothing() {
         ]
     );
     // An add then a removal within one call: the removal sees the add.
+    let before_collection_add = versions(&app, user).await;
     let again = preview_then_apply(
         &app,
         user,
@@ -251,6 +262,11 @@ async fn card_adjust_previews_answer_the_real_call_and_write_nothing() {
     )
     .await;
     assert_eq!(counts(&again), vec![(json!(2), json!(0))]);
+    assert_ne!(
+        versions(&app, user).await.0,
+        before_collection_add.0,
+        "a real collection card write bumps its analytics version"
+    );
     let gone = preview_then_apply(
         &app,
         user,

@@ -172,7 +172,7 @@ pub(crate) async fn take_snapshot_in<C: ConnectionTrait>(
     Ok(row)
 }
 
-/// Lock the deck row (a no-op write) so a budget check, a quiet-window check and the capture
+/// Lock the deck row (a no-op write) so a budget check, the 30-minute-window check and the capture
 /// see one state of the deck: concurrent card writes and snapshots of this deck serialise
 /// behind it. Taking it twice in one transaction is harmless.
 async fn lock_deck<C: ConnectionTrait>(db: &C, deck_id: i32) -> Result<(), AppError> {
@@ -217,8 +217,9 @@ async fn prune_oldest<C: ConnectionTrait>(
 }
 
 /// The pure debounce rule: whether an assistant edit at `now` takes a snapshot, given when the
-/// deck's newest assistant snapshot was taken (if it has one) — only once the deck has been
-/// quiet for [`ASSISTANT_SNAPSHOT_QUIET`]. A `newest` in the future (another instance's clock
+/// deck's newest assistant snapshot was taken (if it has one) — only once that snapshot is at
+/// least [`ASSISTANT_SNAPSHOT_QUIET`] old, so at most one per 30 minutes per deck (a fixed
+/// window from the last snapshot, not from the last edit). A `newest` in the future (another instance's clock
 /// ahead of this one) reads as recent: the net is skipped rather than doubled.
 pub(super) fn assistant_snapshot_due(newest: Option<DateTime<Utc>>, now: DateTime<Utc>) -> bool {
     newest.is_none_or(|at| now.signed_duration_since(at) >= ASSISTANT_SNAPSHOT_QUIET)
@@ -227,7 +228,7 @@ pub(super) fn assistant_snapshot_due(newest: Option<DateTime<Utc>>, now: DateTim
 /// Take an **assistant** snapshot of `deck` before an MCP deck edit, unless the deck's newest
 /// assistant snapshot is younger than [`ASSISTANT_SNAPSHOT_QUIET`] (`Ok(None)`, nothing
 /// written). One transaction of its own, committed before the edit's: the deck row is locked
-/// first, and the quiet-window check runs under that lock, so concurrent edits take one
+/// first, and the window check runs under that lock, so concurrent edits take one
 /// snapshot between them.
 ///
 /// The safety net never blocks the edit: a deck the payload can't represent (the capture's

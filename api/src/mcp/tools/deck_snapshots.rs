@@ -155,8 +155,8 @@ pub struct SnapshotSummary {
     /// The label, or `null`. An automatic snapshot's says what it was taken before.
     pub label: Option<String>,
     /// `manual` (taken with snapshot_deck), `auto` (taken by TCGLense before a restore) or
-    /// `assistant` (taken by TCGLense before the first assistant deck edit after a quiet
-    /// period).
+    /// `assistant` (taken by TCGLense before an assistant deck edit, at most one per half hour
+    /// per deck).
     pub origin: DeckSnapshotOrigin,
     /// Copies in the deck proper (maybeboards excluded) when the snapshot was taken.
     pub card_count: i64,
@@ -232,8 +232,8 @@ pub fn list_tool() -> Tool {
             "List the snapshots (saved versions) of one of the user's decks (`deck_id` from \
              list_decks), newest first: each one's `snapshot_id`, label, origin (`manual`, \
              taken with snapshot_deck; `auto`, taken by TCGLense before a restore; or \
-             `assistant`, taken by TCGLense before the first assistant deck edit after a quiet \
-             half hour), how many cards the deck proper held then, and when. A deck keeps at \
+             `assistant`, taken by TCGLense before an assistant deck edit, at most one per half \
+             hour), how many cards the deck proper held then, and when. A deck keeps at \
              most {MAX_MANUAL_SNAPSHOTS} manual, {MAX_AUTO_SNAPSHOTS} auto and \
              {MAX_ASSISTANT_SNAPSHOTS} assistant snapshots (`max_manual`, `max_auto`, \
              `max_assistant`; the automatic kinds prune their own oldest). To see what changed since one, call compare_decks with \
@@ -253,7 +253,7 @@ pub fn take_tool() -> Tool {
             "Take a snapshot of one of the user's decks: save its sections and cards as they \
              are now, with an optional `label`, so restore_deck_snapshot can put them back \
              later. Take one before a multi-step deck edit, with a label (the automatic \
-             snapshot a deck edit takes has a fixed label, and only after a quiet half hour). \
+             snapshot a deck edit takes has a fixed label, and at most one per half hour). \
              The deck itself is not changed. A \
              deck keeps at most {MAX_MANUAL_SNAPSHOTS} snapshots taken this way; past that the \
              call is refused until one is deleted with delete_deck_snapshot. Returns the new \

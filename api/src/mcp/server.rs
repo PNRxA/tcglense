@@ -75,9 +75,10 @@ opening, not a real copy, and cards the user does not own. The section tools \
 create, rename, flag, move and delete a deck's sections by name; deleting one re-files its cards \
 into the deck's first remaining section. change_deck_card_printings swaps cards for another \
 printing of the same card. Before a multi-step deck edit, take a snapshot with snapshot_deck — \
-show it as the plan's first step, so the user's one confirmation covers both. Besides, the first \
-card or section edit of a deck after a quiet half hour saves an automatic snapshot first, \
-returned as auto_snapshot (restoring it undoes the edits since; a preview takes none). \
+show it as the plan's first step, so the user's one confirmation covers both. Besides, a card or \
+section edit of a deck first saves an automatic snapshot, returned as auto_snapshot, unless an \
+edit saved one in the last half hour (restoring it undoes every edit since — in a long session \
+the earliest one undoes the whole session; a preview takes none). \
 restore_deck_snapshot undoes deck edits (\"undo that\"): it puts back a snapshot's sections and \
 cards, never the deck's name, format or description, after taking its own automatic snapshot \
 (undo_snapshot) — restoring that one undoes the restore. list_deck_snapshots lists a deck's \
@@ -1197,12 +1198,13 @@ mod tests {
         assert!(description("snapshot_deck").contains("Take one before a multi-step deck edit"));
         // The instructions: snapshot first, restore undoes, the restore's own undo snapshot —
         // and the pre-edit snapshot is confirmed with the edit, never exempt from confirming —
-        // plus the automatic snapshot before the first edit after a quiet half hour.
+        // plus the automatic snapshot before an edit, at most one per half hour.
         for phrase in [
             "Before a multi-step deck edit, take a snapshot with snapshot_deck",
             "so the user's one confirmation covers both",
-            "the first card or section edit of a deck after a quiet half hour saves an automatic \
-             snapshot first, returned as auto_snapshot",
+            "a card or section edit of a deck first saves an automatic snapshot, returned as \
+             auto_snapshot, unless an edit saved one in the last half hour",
+            "in a long session the earliest one undoes the whole session",
             "a preview takes none",
             "restore_deck_snapshot undoes deck edits (\"undo that\")",
             "restoring that one undoes the restore",
