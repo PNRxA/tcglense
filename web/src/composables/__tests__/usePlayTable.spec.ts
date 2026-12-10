@@ -19,6 +19,7 @@ function seat(overrides: Partial<PlaySeatSnapshot> & { id: number }): PlaySeatSn
     seat_index: 0,
     name: 'Ana',
     is_host: true,
+    is_assistant: false,
     deck_name: null,
     life: 40,
     counters: {},

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Check, Crown, UserRound, X } from '@lucide/vue'
+import { Bot, Check, Crown, UserRound, X } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import type { PlaySeatView } from '@/lib/api'
 
@@ -31,10 +31,13 @@ const deckLine = computed(() => {
   <li class="bg-card flex items-center gap-3 rounded-xl border p-3">
     <div class="bg-muted relative grid size-9 shrink-0 place-items-center rounded-lg">
       <Crown v-if="seat.is_host" class="size-5" aria-hidden="true" />
+      <Bot v-else-if="seat.is_assistant" class="size-5" aria-hidden="true" />
       <UserRound v-else class="size-5" aria-hidden="true" />
       <!-- A live socket, not a promise to show up: the lobby is where you find out someone's
-           tab has died before you start the game rather than after. -->
+           tab has died before you start the game rather than after. An assistant seat plays
+           over MCP and never holds a socket, so it has no dot to light. -->
       <span
+        v-if="!seat.is_assistant"
         class="ring-card absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2"
         :class="seat.connected ? 'bg-success' : 'bg-muted-foreground/40'"
         :title="seat.connected ? 'Connected' : 'Not connected'"
@@ -47,7 +50,12 @@ const deckLine = computed(() => {
         <span class="truncate">{{ seat.display_name }}</span>
         <span v-if="isMe" class="text-muted-foreground font-normal">(you)</span>
         <span v-if="seat.is_host" class="text-muted-foreground font-normal">· host</span>
-        <span v-if="!seat.is_user" class="text-muted-foreground font-normal">· guest</span>
+        <span
+          v-if="seat.is_assistant"
+          class="bg-info/15 text-info rounded-full px-1.5 py-0.5 text-xs font-medium"
+          >AI assistant</span
+        >
+        <span v-else-if="!seat.is_user" class="text-muted-foreground font-normal">· guest</span>
       </p>
       <p v-if="deckLine" class="text-muted-foreground mt-0.5 truncate text-sm">{{ deckLine }}</p>
       <p v-else class="text-muted-foreground/80 mt-0.5 text-sm italic">No deck loaded yet</p>

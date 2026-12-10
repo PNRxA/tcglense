@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { LogOut, Play, Trash2 } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
+import PlayAssistantHint from '@/components/play/PlayAssistantHint.vue'
 import PlayDeckPicker from '@/components/play/PlayDeckPicker.vue'
 import PlayInviteLink from '@/components/play/PlayInviteLink.vue'
 import PlayLobbySeat from '@/components/play/PlayLobbySeat.vue'
@@ -46,6 +47,11 @@ const blocker = computed<string | null>(() => {
 })
 
 const canStart = computed(() => blocker.value === null)
+
+/** Offer the assistant hint to a seated player until an assistant has a seat here. */
+const showAssistantHint = computed(
+  () => props.mySeat !== null && !seats.value.some((seat) => seat.is_assistant),
+)
 
 const startingLifeLine = computed(() => {
   const fallback = PLAY_DEFAULT_LIFE[props.room.format as PlayFormat]
@@ -113,6 +119,7 @@ const confirmingClose = ref(false)
 
     <aside class="space-y-4">
       <PlayInviteLink :game="game" :code="code" />
+      <PlayAssistantHint v-if="showAssistantHint" :code="code" />
 
       <div v-if="mySeat" class="bg-card space-y-3 rounded-xl border p-4">
         <Button

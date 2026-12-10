@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { EyeOff, Hand, Layers, WifiOff } from '@lucide/vue'
+import { Bot, EyeOff, Hand, Layers, WifiOff } from '@lucide/vue'
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
 import PlayCard from '@/components/play/table/PlayCard.vue'
 import PlayOpponentBoard from '@/components/play/table/PlayOpponentBoard.vue'
@@ -79,6 +79,11 @@ const openSeat = computed(() =>
             aria-hidden="true"
           />
           <span class="min-w-0 flex-1 truncate text-[0.7rem] leading-tight">{{ seat.name }}</span>
+          <Bot
+            v-if="seat.is_assistant"
+            class="text-info size-3 shrink-0"
+            aria-label="AI assistant"
+          />
           <WifiOff
             v-if="!seat.connected"
             class="text-muted-foreground size-3 shrink-0"

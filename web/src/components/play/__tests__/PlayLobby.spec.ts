@@ -33,6 +33,12 @@ vi.mock('@/composables/usePrecons', async () => {
   return { usePreconsQuery: () => ({ data: ref({ data: [] }), isPending: ref(false) }) }
 })
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ isAuthenticated: true }) }))
+// Whether the deployment serves MCP (the assistant hint's gate), flipped per test.
+const mcp = vi.hoisted(() => ({ enabled: false }))
+vi.mock('@/composables/usePublicConfig', async () => {
+  const { computed } = await import('vue')
+  return { useMcpEnabled: () => computed(() => mcp.enabled) }
+})
 
 function seat(id: number, over: Partial<PlaySeatView> = {}): PlaySeatView {
   return {
@@ -41,6 +47,7 @@ function seat(id: number, over: Partial<PlaySeatView> = {}): PlaySeatView {
     display_name: `Player ${id}`,
     is_host: id === 1,
     is_user: true,
+    is_assistant: false,
     ready: false,
     connected: true,
     deck_source: 'deck',
@@ -160,5 +167,32 @@ describe('PlayLobby seats', () => {
 
     await remove[0]?.trigger('click')
     expect(wrapper.emitted('remove')).toEqual([[2]])
+  })
+})
+
+describe('PlayLobby and the AI assistant', () => {
+  it('badges an assistant seat and gives it no connection dot', () => {
+    mcp.enabled = false
+    const assistant = seat(2, { is_host: false, is_user: false, is_assistant: true })
+    const wrapper = mountLobby([seat(1), assistant])
+    const rows = wrapper.findAll('li')
+    expect(rows[1]?.text()).toContain('AI assistant')
+    expect(rows[1]?.text()).not.toContain('guest')
+    expect(rows[1]?.find('[aria-label="Not connected"]').exists()).toBe(false)
+    expect(rows[0]?.find('[aria-label="Connected"]').exists()).toBe(true)
+  })
+
+  it('tells a seated player how to invite their assistant, only where MCP is served', () => {
+    mcp.enabled = true
+    const wrapper = mountLobby([seat(1)])
+    expect(wrapper.text()).toContain('Play against your AI assistant')
+    expect(wrapper.text()).toContain('ABC234')
+
+    // Not once an assistant is seated, not to a spectator, not without MCP.
+    const seated = mountLobby([seat(1), seat(2, { is_user: false, is_assistant: true })])
+    expect(seated.text()).not.toContain('Play against your AI assistant')
+    expect(mountLobby([seat(1)], null).text()).not.toContain('Play against your AI assistant')
+    mcp.enabled = false
+    expect(mountLobby([seat(1)]).text()).not.toContain('Play against your AI assistant')
   })
 })

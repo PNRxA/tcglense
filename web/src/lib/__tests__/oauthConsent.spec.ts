@@ -183,6 +183,10 @@ describe('resource-kind wording', () => {
     expect(write).toContain('Record, edit and delete life-counter games and their players')
     // create_price_alert / update_price_alert / delete_price_alert.
     expect(write).toContain('Create, change and delete price alerts')
+    // join_play_room / load_play_deck / play_action / leave_play_room: a seat of its own.
+    expect(write).toContain('take a seat of its own at your online play tables')
+    // get_play_table: the assistant seat's view only.
+    expect(read).toContain('online play tables you seat it at — only what its own seat may see')
 
     // What no tool can do is said plainly, once, for either level.
     for (const absent of [
@@ -190,7 +194,8 @@ describe('resource-kind wording', () => {
       'account settings or password',
       'API keys or connected apps',
       'where your alerts are sent',
-      'online play table',
+      'play your own seat at a play table',
+      'hidden cards',
       'photo scanning',
     ]) {
       expect(mcp.notGranted).toContain(absent)

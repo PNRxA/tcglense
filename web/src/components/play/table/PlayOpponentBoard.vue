@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Crown, WifiOff } from '@lucide/vue'
+import { Bot, Crown, WifiOff } from '@lucide/vue'
 import PlayBattlefield from '@/components/play/table/PlayBattlefield.vue'
 import PlayCard from '@/components/play/table/PlayCard.vue'
 import PlayCardMenu from '@/components/play/table/PlayCardMenu.vue'
@@ -77,6 +77,7 @@ function sourceName(seatId: number): string {
         class="text-muted-foreground size-3.5 shrink-0"
         aria-label="Disconnected"
       />
+      <Bot v-if="seat.is_assistant" class="text-info size-3.5 shrink-0" aria-label="AI assistant" />
       <Crown
         v-if="seat.is_host"
         class="text-muted-foreground size-3.5 shrink-0"

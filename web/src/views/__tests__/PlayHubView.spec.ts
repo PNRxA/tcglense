@@ -174,6 +174,7 @@ describe('PlayHubView signed in', () => {
       seat_index: 0,
       display_name: 'ada',
       is_host: true,
+      is_assistant: false,
       is_user: true,
       ready: false,
       connected: false,

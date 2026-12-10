@@ -95,8 +95,8 @@ export type OAuthAccessDescriptions = {
  * informed consent, so it must cover everything the grant can do** (docs/invariants.md §
  * OAuth authorization server):
  *
- * - `mcp`: the MCP server's eighty-three tools (`api/src/mcp/server.rs` `tool_list()`), of
- *   which `is_write_tool` flags forty-one. Read, by item:
+ * - `mcp`: the MCP server's eighty-eight tools (`api/src/mcp/server.rs` `tool_list()`), of
+ *   which `is_write_tool` flags forty-five. Read, by item:
  *   1. collection and wish list — `get_holdings` / `list_holdings` (counts, and paging the
  *      cards on either list), `get_holdings_analysis` (summary, per-set completion,
  *      breakdown; the collection's value history, value change and movers),
@@ -112,7 +112,9 @@ export type OAuthAccessDescriptions = {
  *      `list_deck_snapshots`, `get_needed_cards`, `get_buy_list` (from the needed cards, a
  *      precon's missing cards or the wish list, with a TCGplayer link), `find_decks_with_card`,
  *      `get_shared_cards` (owned cards several decks run in more copies than are held);
- *   4. life counter — `list_life_games` / `get_life_game`, `get_deck_records`;
+ *   4. life counter and play table — `list_life_games` / `get_life_game`, `get_deck_records`,
+ *      `get_play_table` (a table the user seated their assistant at, as the assistant's own
+ *      seat sees it — never the user's hand or any library);
  *   5. account, sharing and alerts — `get_account` (the username, handle and display
  *      currency — never the email), `get_sharing` (what is public, the handle and profile
  *      link), `list_price_alerts` (the alerts, and only *whether* a delivery channel is on —
@@ -147,11 +149,15 @@ export type OAuthAccessDescriptions = {
  *   5. `start_life_game` / `change_life` / `undo_life_change` / `finish_life_game` (the
  *      result feeds the deck records), `update_life_game` / `delete_life_game` (deleting
  *      also drops a finished game from those records), `add_` / `update_` / `remove_` /
- *      `reorder_life_players`;
+ *      `reorder_life_players`; and the play table — `join_play_room` (an assistant seat of
+ *      its own at a table the user hosts or sits at, never the user's seat) / `load_play_deck`
+ *      (one of the user's decks or a precon) / `play_action` (moves at that seat only) /
+ *      `leave_play_room`;
  *   6. `create_price_alert` / `update_price_alert` / `delete_price_alert`.
  *   `notGranted` names the rest: no tool reads the email or changes account settings (the
  *   username and display currency are read, never written), and none touches API keys,
- *   connected apps, alert delivery channels, the online play table or photo scanning.
+ *   connected apps, alert delivery channels, the user's own play seat (or any seat's hidden
+ *   cards) or photo scanning.
  *   The grant also serves the server's prompts (`api/src/mcp/prompts/` — static text that
  *   reads nothing) and the user's decks as resources (`api/src/mcp/resources.rs` — the same
  *   read as `get_deck` / `list_decks`), so neither needs wording of its own.
@@ -179,7 +185,8 @@ export const OAUTH_ACCESS_DESCRIPTIONS = {
         'Your decks and deck folders, with their analysis, comparisons, saved versions, the ' +
           'cards they still need or share between them, and buy lists',
         'Exports of your collection, wish list and decks, and the progress of your imports',
-        'Your life-counter games and your decks’ win/loss records',
+        'Your life-counter games and your decks’ win/loss records, and the online play tables ' +
+          'you seat it at — only what its own seat may see',
         'Your username and display currency, what you share publicly, and your price alerts',
         'Other players’ public profiles, collections, wish lists, sealed products and decks',
         'The card catalog: cards, prices, rulings, sets, sealed products, preconstructed ' +
@@ -198,14 +205,16 @@ export const OAUTH_ACCESS_DESCRIPTIONS = {
           'deck’s cards',
         'Make your collection, wish list or decks public — visible to anyone on the internet ' +
           '— or private again',
-        'Record, edit and delete life-counter games and their players',
+        'Record, edit and delete life-counter games and their players, and take a seat of its ' +
+          'own at your online play tables to play against you',
         'Create, change and delete price alerts',
       ],
     },
     notGranted:
       'It can never see your email address, change your account settings or password, ' +
       'manage API keys or connected apps, see or change where your alerts are sent ' +
-      '(Discord, Telegram, email), or use the online play table or photo scanning.',
+      '(Discord, Telegram, email), play your own seat at a play table or see any player’s ' +
+      'hidden cards, or use photo scanning.',
   },
   api: {
     read: {
