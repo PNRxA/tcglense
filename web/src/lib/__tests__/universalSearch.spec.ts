@@ -113,6 +113,7 @@ function keyword(overrides: Partial<KeywordEntry> = {}): KeywordEntry {
     text: 'You may cast this spell any time you could cast an instant.',
     parameterized: false,
     match_mode: 'anywhere',
+    rule: null,
     ...overrides,
   }
 }

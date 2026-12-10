@@ -20,6 +20,7 @@ function keyword(
     text: `${name} does a thing. And then another thing.`,
     parameterized: false,
     match_mode: matchMode,
+    rule: null,
     ...over,
   } as KeywordEntry
 }

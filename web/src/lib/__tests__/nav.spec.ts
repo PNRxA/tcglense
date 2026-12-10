@@ -159,6 +159,7 @@ describe('the consolidation', () => {
       'precons',
       'releases',
       'keywords',
+      'rules',
     ])
     expect(browse.groups[1]?.items.map((item) => item.id)).toEqual([
       'collection',

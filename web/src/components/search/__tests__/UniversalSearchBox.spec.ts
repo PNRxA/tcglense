@@ -135,6 +135,7 @@ const FULL = results({
         text: 'Choose a creature…',
         parameterized: true,
         match_mode: 'anywhere',
+        rule: null,
       },
     ],
     has_more: false,

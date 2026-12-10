@@ -13,6 +13,7 @@ const FLYING: KeywordEntry = {
   text: "This creature can't be blocked except by creatures with flying or reach.",
   parameterized: false,
   match_mode: 'anywhere',
+  rule: null,
 }
 
 const HASTE: KeywordEntry = {
@@ -22,6 +23,7 @@ const HASTE: KeywordEntry = {
   text: 'This creature can attack and {T} as soon as it comes under your control.',
   parameterized: false,
   match_mode: 'anywhere',
+  rule: null,
 }
 
 const UNEARTH: KeywordEntry = {
@@ -31,6 +33,7 @@ const UNEARTH: KeywordEntry = {
   text: 'Return this card from your graveyard to the battlefield.',
   parameterized: true,
   match_mode: 'anywhere',
+  rule: null,
 }
 
 const WARD: KeywordEntry = {
@@ -40,6 +43,7 @@ const WARD: KeywordEntry = {
   text: 'Whenever this permanent becomes the target of a spell or ability an opponent controls, counter it unless that player pays the ward cost.',
   parameterized: true,
   match_mode: 'anywhere',
+  rule: null,
 }
 
 const VIGILANCE: KeywordEntry = {
@@ -49,6 +53,7 @@ const VIGILANCE: KeywordEntry = {
   text: "Attacking doesn't cause this creature to tap.",
   parameterized: false,
   match_mode: 'anywhere',
+  rule: null,
 }
 
 function router() {

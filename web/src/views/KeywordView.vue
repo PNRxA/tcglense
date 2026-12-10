@@ -2,7 +2,7 @@
 import { computed, toRef, watchEffect } from 'vue'
 import { useRouter } from 'vue-router'
 import { useQuery } from '@tanstack/vue-query'
-import { ArrowLeft, ArrowRight, SearchX } from '@lucide/vue'
+import { ArrowLeft, ArrowRight, Scale, SearchX } from '@lucide/vue'
 import CardGrid from '@/components/cards/CardGrid.vue'
 import CardGridSkeleton from '@/components/cards/CardGridSkeleton.vue'
 import LoadingRow from '@/components/cards/LoadingRow.vue'
@@ -15,6 +15,7 @@ import { useKeywordEntry } from '@/composables/useKeywords'
 import { previewCards } from '@/lib/api'
 import { KIND_BLURBS, KIND_LABELS, glossaryPath, keywordPath } from '@/lib/keywords'
 import { PRICED_CATALOG_STALE_MS } from '@/lib/queryClient'
+import { rulePath } from '@/lib/rules'
 import { usePageMeta } from '@/lib/seo'
 import {
   breadcrumbList,
@@ -124,6 +125,21 @@ usePageMeta({
         </p>
         <p v-if="entry.parameterized" class="text-muted-foreground mt-3 text-xs">
           Always printed with a value after it — a cost, a number, or a quality.
+        </p>
+        <!-- The rule that defines it, when the API matched one (`KeywordEntry.rule`) — the
+          full text, examples and subrules live on the rules page. -->
+        <p
+          v-if="entry.rule"
+          class="text-muted-foreground mt-4 flex flex-wrap items-center gap-x-1.5 text-sm"
+        >
+          <RouterLink
+            :to="rulePath(game, entry.rule)"
+            class="text-primary inline-flex items-center gap-1.5 font-medium underline-offset-2 hover:underline"
+          >
+            <Scale class="size-4" aria-hidden="true" />
+            Rule {{ entry.rule }}
+          </RouterLink>
+          in the Comprehensive Rules
         </p>
       </div>
 

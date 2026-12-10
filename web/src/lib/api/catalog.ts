@@ -13,7 +13,9 @@ import type {
   OracleTagEntry,
   Page,
   PricePoint,
+  RuleLookup,
   Ruling,
+  RulesResponse,
   SearchGroup,
   SubtypeGroup,
 } from './generated'
@@ -44,7 +46,16 @@ export type {
   OracleTagEntry,
   Page,
   PricePoint,
+  RuleEntry,
+  RuleHeading,
+  RuleHit,
+  RuleKind,
+  RuleLookup,
+  RuleRef,
   Ruling,
+  RulesResponse,
+  RulesSection,
+  RulesSource,
   SubtypeGroup,
 } from './generated'
 
@@ -310,6 +321,36 @@ export function getTags(
  * `/keywords` pages. */
 export function getKeywords(game: string): Promise<{ data: KeywordEntry[] }> {
   return request<{ data: KeywordEntry[] }>(`/api/games/${encodeURIComponent(game)}/keywords`)
+}
+
+/** A game's Comprehensive Rules: always the table of contents (sections → three-digit
+ * rules), the effective date and the attribution; with `q`, the ranked hits too (`limit`
+ * defaults to 10 server-side, max 50). Static per deploy — the text is vendored. A blank
+ * `q` is left off, so the contents-only call has one URL (one cache entry). */
+export function getRules(
+  game: string,
+  params: { q?: string; limit?: number } = {},
+  signal?: AbortSignal,
+): Promise<RulesResponse> {
+  const search = new URLSearchParams()
+  const q = params.q?.trim()
+  if (q) search.set('q', q)
+  if (q && params.limit) search.set('limit', String(params.limit))
+  const qs = search.toString()
+  return request<RulesResponse>(
+    `/api/games/${encodeURIComponent(game)}/rules${qs ? `?${qs}` : ''}`,
+    { signal },
+  )
+}
+
+/** One Comprehensive Rules entry by number (`7`, `702`, `702.19`, `702.19b`): the entry, its
+ * ancestors, previous/next in document order and its children. 404 for a number the rules
+ * don't have. */
+export function getRule(game: string, number: string, signal?: AbortSignal): Promise<RuleLookup> {
+  return request<RuleLookup>(
+    `/api/games/${encodeURIComponent(game)}/rules/${encodeURIComponent(number)}`,
+    { signal },
+  )
 }
 
 /** Page size for exact-name printing discovery. The picker loads further pages on
