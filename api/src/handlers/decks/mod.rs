@@ -53,6 +53,9 @@ mod needed;
 mod read;
 mod sections;
 mod shared_cards;
+// `pub(crate)` so the MCP tools reach its cores at `handlers::decks::snapshots::*` (each takes a
+// deck the caller has already proved is theirs through `load_deck`).
+pub(crate) mod snapshots;
 mod to_collection;
 mod write;
 
@@ -65,13 +68,16 @@ pub use containing::decks_containing_card;
 pub(crate) use containing::decks_containing_for;
 pub use copy::{copy_deck, copy_public_deck};
 // The diff DTOs are collected into the OpenAPI doc from the route's response body, like the
-// analysis DTOs; the fold itself stays module-private.
+// analysis DTOs. The fold itself (`diff_decks`) is crate-visible for the MCP `compare_decks`,
+// which folds a snapshot side (`snapshots::snapshot_deck_detail`) through it — never a second diff.
 pub use diff::diff_deck;
 pub(crate) use diff::{
-    DeckDiff, DeckDiffChange, DeckDiffEntry, DeckDiffSide, DeckDiffSummary, diff_decks_for,
+    DeckDiff, DeckDiffChange, DeckDiffEntry, DeckDiffSide, DeckDiffSummary, diff_decks,
 };
 // The whole-deck write seam, shared with the precon copy (`handlers::precons::copy`) — both
 // duplicate a source whose card ids are already internal, so both write through it.
+// Its section-and-card half (`copy::insert_sections_with_cards`) is shared with the snapshot
+// restore (`snapshots::restore`).
 pub(crate) use copy::{
     NewDeck, NewDeckCard, NewDeckSection, copy_deck_into_decks, insert_deck_with_cards,
 };
@@ -105,6 +111,11 @@ pub use sections::{create_section, delete_section, reorder_sections, update_sect
 pub use shared_cards::shared_cards;
 // The contention read's core + scope, shared with the MCP `get_shared_cards` tool.
 pub(crate) use shared_cards::{MAX_SHARED_DECK_IDS, SharedCard, SharedScope, shared_cards_for};
+// Deck snapshots and restore (issue #764): the six routes.
+pub use snapshots::{
+    create_deck_snapshot, delete_snapshot, diff_snapshot, get_snapshot, list_snapshots,
+    restore_snapshot,
+};
 // The add-to-collection write + the seam the precon entry point (`handlers::precons::to_collection`)
 // shares: both hand catalog-joined rows to the import engine's `merge`, stated once there.
 pub use to_collection::{
@@ -136,6 +147,10 @@ pub use sections::{
     __path_create_section, __path_delete_section, __path_reorder_sections, __path_update_section,
 };
 pub use shared_cards::__path_shared_cards;
+pub use snapshots::{
+    __path_create_deck_snapshot, __path_delete_snapshot, __path_diff_snapshot, __path_get_snapshot,
+    __path_list_snapshots, __path_restore_snapshot,
+};
 pub use to_collection::{__path_add_deck_to_collection, __path_add_public_deck_to_collection};
 pub use write::{
     __path_create_deck, __path_delete_deck, __path_move_deck_to_folder, __path_set_deck_visibility,

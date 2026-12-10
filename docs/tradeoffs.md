@@ -206,7 +206,7 @@ tell an assistant "add these cards to my collection" — or "start a deck from t
 swap in these cards", "import my Archidekt collection", "what does my deck still need, and
 give me a TCGplayer link", "tell me when this drops under $5" — and have it search, confirm
 with them, and write, or keep a game's life totals by voice through the life counter. Its
-seventy-eight tools cover nearly everything the REST API does for the user's own library; what
+eighty-two tools cover nearly everything the REST API does for the user's own library; what
 it deliberately leaves out is listed at the end of this section.
 
 - **In-process in the API binary, not a separate service.** Every tool is a thin wrapper
@@ -522,7 +522,7 @@ it deliberately leaves out is listed at the end of this section.
 - **The stricter classes are charged in the tool, not by classifying `/api/mcp`.** On REST
   the per-user class is picked from the path (`UserRoute::from_path`): the analysis reads
   are Analytics (30/min) and an add-to-collection is Import (10/min), because each does far
-  more work than a page read. `/api/mcp` is one path for seventy-eight tools, so classifying it
+  more work than a page read. `/api/mcp` is one path for eighty-two tools, so classifying it
   would put every search under the analysis or import quota, and peeking into the JSON-RPC
   body from the limiter would couple the middleware to the protocol. Instead the tools
   that do that work (`get_deck_analysis`, `get_holdings_analysis`' analytics kinds,
@@ -1688,6 +1688,42 @@ it deliberately leaves out is listed at the end of this section.
   the needed buy list's work, so it starts where that route already is. Each contending deck
   carries its external `card_ids` because the wire has no oracle id to match on — a deck page
   matches `(deck id, card id)` rather than re-deriving an identity client-side.
+- **A deck snapshot is one serialized JSON text column, not two child tables** (issue #764).
+  A snapshot is immutable and only ever read whole — the read, the diff and the restore all
+  want every section and every card at once, and nothing ever queries *inside* one (no "which
+  snapshots hold Sol Ring"). Mirroring `deck_sections`/`deck_cards` as `snapshot_sections`/
+  `snapshot_cards` would buy indexes nothing uses, a second set of FKs and cascades to keep in
+  step, and a migration every time a deck column is added; the document instead carries a
+  version (`v`) so a later shape can still read today's rows. It is plain `text`, not a JSON
+  column type, so it means the same thing on SQLite and Postgres. The price is that a stored
+  payload is data the server must not trust blindly, so `SnapshotPayload::decode` validates it
+  (section count and names, counts, duplicate rows) before a restore builds from it. Each card
+  also carries its **name**: a snapshot can outlive a card row, and "1 card couldn't be
+  restored" is useless without saying which.
+- **Restore brings back cards and sections, never the deck header.** A snapshot answers "what
+  was in this deck", and the header is not what a user rolls back: undoing last week's card
+  changes should not also undo this morning's rename, a format the deck has since been moved
+  to, its sharing (re-publishing or un-publishing a deck as a side effect of an undo would be a
+  privacy surprise) or its folder. Keeping the deck row — and its id — also keeps everything
+  keyed on it (life-counter records, the public URL, folder placement). The snapshot read shows
+  the current header for the same reason.
+- **Restore skips what no longer resolves rather than failing whole.** A card row can vanish
+  between a snapshot and its restore (a catalog re-import); refusing the restore would make the
+  snapshot useless for the one card that's gone, and inserting the dangling id would re-create
+  an orphan row the deck page silently hides. So it is skipped and **reported** by name.
+- **Separate manual and automatic budgets (25 / 5), refuse-vs-prune.** A manual snapshot is
+  something the owner chose to keep, so hitting its cap refuses with "delete one first" rather
+  than silently dropping one they meant to keep. An automatic snapshot is the app's safety net
+  for its own destructive action, so it must never be refused (a restore can't fail because the
+  user has 25 manual snapshots) and never eat into the manual budget — it prunes the oldest
+  automatic ones instead (never the one being restored, so restoring an old undo point can't
+  delete it). The caps are generous for a human and keep the per-deck row count bounded.
+- **Automatic snapshots only before a restore, for now.** Taking one before every card edit
+  would turn five autos into "the last five clicks" — worthless as an undo point — and would put
+  a whole-deck read and a payload write on every `PUT …/cards/{id}`. A restore is the one write
+  that replaces the deck wholesale, so it is the one that gets an automatic undo point; others
+  (e.g. before a replace-import into an existing deck) can join through `take_snapshot_in` with
+  origin `auto` if they ever exist.
 
 ## Preconstructed decks (issue #363's catalog sibling)
 

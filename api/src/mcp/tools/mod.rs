@@ -29,6 +29,7 @@ pub mod deck_printings;
 pub mod deck_section_write;
 pub mod deck_sections;
 pub mod deck_shared;
+pub mod deck_snapshots;
 pub mod deck_to_collection;
 pub mod deck_write;
 pub mod decks;

@@ -10,6 +10,7 @@ import {
   CopyPlus,
   FileDown,
   Globe,
+  History,
   Layers,
   Lock,
   MoreVertical,
@@ -60,6 +61,7 @@ import DeckRoles from '@/components/decks/DeckRoles.vue'
 import DeckSectionNav from '@/components/decks/DeckSectionNav.vue'
 import DeckSharedMarker from '@/components/decks/DeckSharedMarker.vue'
 import DeckGoldfish from '@/components/decks/DeckGoldfish.vue'
+import DeckHistory from '@/components/decks/DeckHistory.vue'
 import DeckStats from '@/components/decks/DeckStats.vue'
 import DeckSuggestions from '@/components/decks/DeckSuggestions.vue'
 import DeckTextList from '@/components/decks/DeckTextList.vue'
@@ -170,6 +172,9 @@ const legality = computed(() => legalityQuery.data.value?.data ?? null)
 // Copies another deck wants too (issue #762): the all-decks shared-cards read, fetched once
 // and shared across deck pages, marks each contended row "Shared".
 const { contentionFor } = useDeckContention(game, deckId)
+
+// The History panel (issue #764) — snapshots of this deck — opens from the settings menu.
+const historyOpen = ref(false)
 
 // The whole deck as a paste-ready text list, for the text view's copy button.
 const copiedList = ref(false)
@@ -345,6 +350,10 @@ function copyDeckList() {
                 additive collection write above. -->
               <DropdownMenuItem :disabled="duplicating" @click="duplicateDeck"
                 ><CopyPlus class="size-4" /> Duplicate deck</DropdownMenuItem
+              >
+              <!-- Snapshots and restore (issue #764): private, so only on this owner's page. -->
+              <DropdownMenuItem @click="historyOpen = true"
+                ><History class="size-4" /> History &amp; snapshots</DropdownMenuItem
               >
               <DropdownMenuSeparator />
               <DropdownMenuLabel>Move to folder</DropdownMenuLabel>
@@ -707,6 +716,8 @@ function copyDeckList() {
         Last on the page because it's the packing list, not the deck — and hidden entirely
         for an empty deck, which makes nothing. -->
       <DeckTokens v-if="deck.summary.total_cards > 0" :game="game" :deck-id="deck.id" />
+
+      <DeckHistory :key="deck.id" v-model:open="historyOpen" :game="game" :deck-id="deck.id" />
 
       <!-- Rename deck dialog -->
       <Dialog v-model:open="renameOpen">

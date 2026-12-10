@@ -251,6 +251,13 @@ an OAuth access token issued for the resource `{origin}/api/mcp`.",
         crate::handlers::decks::copy_public_deck,
         crate::handlers::decks::copy_deck,
         crate::handlers::decks::diff_deck,
+        // Deck snapshots and restore (issue #764).
+        crate::handlers::decks::list_snapshots,
+        crate::handlers::decks::create_deck_snapshot,
+        crate::handlers::decks::get_snapshot,
+        crate::handlers::decks::diff_snapshot,
+        crate::handlers::decks::restore_snapshot,
+        crate::handlers::decks::delete_snapshot,
         crate::handlers::decks::add_deck_to_collection,
         crate::handlers::decks::add_public_deck_to_collection,
         // Deck analysis (issue #596): composition + draw odds, the legality verdict, a

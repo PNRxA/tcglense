@@ -23,9 +23,10 @@
 
 use axum::{Json, extract::State};
 use chrono::Utc;
+use sea_orm::prelude::DateTimeUtc;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, Set,
-    TransactionTrait,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, PaginatorTrait, QueryFilter,
+    QueryOrder, Set, TransactionTrait,
 };
 use std::collections::HashMap;
 
@@ -296,12 +297,33 @@ pub(crate) async fn insert_deck_with_cards(
     .insert(&txn)
     .await?;
 
-    // 2. The sections, one at a time (each insert hands back the id its cards need), then
-    // 3. that section's cards, in bounded chunks.
+    // 2. + 3. The sections, then their cards — the half a restore shares.
+    insert_sections_with_cards(&txn, new_deck.id, sections, now).await?;
+
+    txn.commit().await?;
+    Ok(new_deck)
+}
+
+/// Write `sections` (in the given order, positions `0..n`) and each one's cards under the
+/// deck `deck_id`, on the caller's connection — normally the caller's open transaction.
+///
+/// The section-and-card half of [`insert_deck_with_cards`], split out so a snapshot restore
+/// (`decks::snapshots::restore`) rebuilds a deck's contents through the **same** insert every
+/// clone uses rather than a second copy of it. Sections go in one at a time (each insert hands
+/// back the id its cards need), then the cards in bounded [`COPY_INSERT_CHUNK`]s. An empty
+/// section is still created. Nothing here validates anything: the caller has proved the deck
+/// is the user's, and hands rows that already satisfy the `(deck_id, card_id, section_id)`
+/// unique index and the section-name uniqueness.
+pub(crate) async fn insert_sections_with_cards<C: ConnectionTrait>(
+    db: &C,
+    deck_id: i32,
+    sections: Vec<NewDeckSection>,
+    now: DateTimeUtc,
+) -> Result<(), AppError> {
     let mut new_cards: Vec<deck_card::ActiveModel> = Vec::new();
     for (position, section) in sections.into_iter().enumerate() {
         let inserted = deck_section::ActiveModel {
-            deck_id: Set(new_deck.id),
+            deck_id: Set(deck_id),
             name: Set(section.name),
             position: Set(position as i32),
             is_maybeboard: Set(section.is_maybeboard),
@@ -309,14 +331,14 @@ pub(crate) async fn insert_deck_with_cards(
             updated_at: Set(now),
             ..Default::default()
         }
-        .insert(&txn)
+        .insert(db)
         .await?;
         new_cards.extend(
             section
                 .cards
                 .into_iter()
                 .map(|card| deck_card::ActiveModel {
-                    deck_id: Set(new_deck.id),
+                    deck_id: Set(deck_id),
                     section_id: Set(inserted.id),
                     card_id: Set(card.card_id),
                     quantity: Set(card.quantity),
@@ -329,10 +351,8 @@ pub(crate) async fn insert_deck_with_cards(
     }
     for chunk in new_cards.chunks(COPY_INSERT_CHUNK) {
         DeckCard::insert_many(chunk.iter().cloned())
-            .exec(&txn)
+            .exec(db)
             .await?;
     }
-
-    txn.commit().await?;
-    Ok(new_deck)
+    Ok(())
 }

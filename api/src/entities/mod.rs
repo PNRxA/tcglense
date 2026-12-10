@@ -20,6 +20,7 @@ pub mod deck;
 pub mod deck_card;
 pub mod deck_folder;
 pub mod deck_section;
+pub mod deck_snapshot;
 pub mod email_token;
 pub mod ingest_state;
 pub mod life_event;

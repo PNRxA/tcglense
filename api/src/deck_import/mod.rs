@@ -386,7 +386,10 @@ fn clean_section(value: &str) -> String {
     if value.is_empty() {
         return "Mainboard".to_string();
     }
-    truncate(value, MAX_SECTION_NAME)
+    // Trimmed again after the cut: a name cut at a space must not keep it, or it would be a
+    // different section from the same name without one (the unique index compares names as
+    // stored) — and the section paths' own `validate_name` never stores an edge space.
+    truncate(value, MAX_SECTION_NAME).trim_end().to_string()
 }
 
 fn truncate(value: &str, max: usize) -> String {
@@ -403,6 +406,14 @@ mod tests {
     use crate::entities::prelude::DeckSection;
     use crate::test_support::{insert_card, insert_user, migrated_memory_db};
     use sea_orm::sea_query::Expr;
+
+    #[test]
+    fn a_section_name_cut_at_a_space_loses_it() {
+        let cut = format!("{} tail", "x".repeat(MAX_SECTION_NAME - 1));
+        assert_eq!(clean_section(&cut), "x".repeat(MAX_SECTION_NAME - 1));
+        assert_eq!(clean_section("  Lands  "), "Lands");
+        assert_eq!(clean_section("   "), "Mainboard");
+    }
 
     #[tokio::test]
     async fn creates_sections_and_aggregated_cards_atomically() {
