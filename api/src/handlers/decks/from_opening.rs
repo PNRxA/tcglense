@@ -119,8 +119,9 @@ pub struct DeckFromOpeningResponse {
 /// and save it as a new private deck of the caller's: the pool in a `Pool` maybeboard
 /// section beside an empty `Mainboard`. The cards are **not** added to the collection. `404`
 /// for an unknown game or product; `422` without a `seed`, for a product with no booster
-/// data, past the opening bounds (36 packs / 1,200 cards, refused before drawing), or at the
-/// per-game deck cap.
+/// data or past the opening bounds (36 packs / 1,200 cards) — both refused before drawing —
+/// or, after the draw but before anything is written, for an opening that dealt nothing the
+/// catalog holds or at the per-game deck cap.
 #[utoipa::path(
     post,
     path = "/api/decks/{game}/from-opening",
@@ -171,8 +172,8 @@ pub async fn deck_from_opening(
 /// Save the seeded opening of `copies` of `product_id` as a deck of `user_id`'s, returning
 /// the new deck row and the opening's summary. `name` is held to the deck-name rule before
 /// anything is read; `None` is `"<product> pool"`. `404` for an unknown product; `422` for
-/// no booster data, the opening bounds (before drawing), an opening that dealt nothing the
-/// catalog holds, or the deck cap.
+/// no booster data or the opening bounds (before drawing), or — after the draw, before any
+/// write — an opening that dealt nothing the catalog holds, or the deck cap.
 ///
 /// The core behind [`deck_from_opening`], shared with the MCP `create_deck` tool's
 /// `from_opening`. The caller has validated `game` and charged the Import class (the REST

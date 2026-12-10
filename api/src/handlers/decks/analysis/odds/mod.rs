@@ -18,7 +18,8 @@
 //! * The **library** is the stats read's: [`default_library_section_ids`] (derived from
 //!   `rules::deck_zone`, never a second list of names) or the `sections` override. The
 //!   command zone is not in it by default — a commander is cast, not drawn — and the answer
-//!   says so, with how many copies sit there.
+//!   says so, with how many copies sit there; an override that names a command-zone section
+//!   puts it in the library (as the stats read allows), and the caveat says that instead.
 //! * A **role group is a floor**: the role grammar declines when unsure, so a card it left
 //!   out could only have made a condition easier to meet — the true odds can only be higher.
 //!   The answer carries `is_floor` and the caveat, the way the bracket carries its floor; and
@@ -48,11 +49,28 @@ pub use params::{DeckOddsGroup, OddsParams};
 
 use dp::{Bounds, joint_curve};
 
-/// The library caveat, on every answer: where the odds are drawn from.
+/// The library caveat, on every answer: where the odds are drawn from — completed by
+/// [`COMMAND_ZONE_OUT_NOTE`] or [`COMMAND_ZONE_IN_NOTE`] (see [`library_note`]).
 pub(crate) const LIBRARY_NOTE: &str = "Drawn from the library only — the sections shuffled \
-     into it (by default everything but maybeboards, the command zone and the sideboard). The \
-     command zone is not in the library: a commander is cast, not drawn, so it counts towards \
-     no group.";
+     into it (by default everything but maybeboards, the command zone and the sideboard).";
+
+/// The library caveat's tail when no command-zone section is in the library (the default).
+pub(crate) const COMMAND_ZONE_OUT_NOTE: &str = "The command zone is not in the library: a \
+     commander is cast, not drawn, so it counts towards no group.";
+
+/// The library caveat's tail when the `sections` override named a command-zone section.
+pub(crate) const COMMAND_ZONE_IN_NOTE: &str = "The `sections` override put the command zone in \
+     the library, so its cards count as drawn.";
+
+/// The library caveat for this request: whether a command-zone section is actually in it.
+fn library_note(command_zone_in_library: bool) -> String {
+    let tail = if command_zone_in_library {
+        COMMAND_ZONE_IN_NOTE
+    } else {
+        COMMAND_ZONE_OUT_NOTE
+    };
+    format!("{LIBRARY_NOTE} {tail}")
+}
 
 /// The role caveat, on an answer with a role group.
 pub(crate) const ROLE_FLOOR_NOTE: &str = "A role group is a floor: the role grammar leaves out \
@@ -303,8 +321,13 @@ pub(crate) fn analyse_odds(
         .map(AnalysisEntry::copies)
         .fold(0i64, i64::saturating_add);
 
+    let command_zone_in_library = input
+        .sections
+        .iter()
+        .any(|s| deck_zone(&s.name) == DeckZone::Command && library_section_ids.contains(&s.id));
+
     let is_floor = conditions.iter().any(|c| c.is_floor);
-    let mut caveats = vec![LIBRARY_NOTE.to_string()];
+    let mut caveats = vec![library_note(command_zone_in_library)];
     if is_floor {
         caveats.push(ROLE_FLOOR_NOTE.to_string());
     }
@@ -407,7 +430,13 @@ mod tests {
         assert_eq!(odds.cards_seen, 7);
         assert_eq!(odds.curve.len(), 30);
         assert_eq!(odds.probability, odds.curve[6]);
-        assert!(odds.caveats.iter().any(|c| c.contains("command zone")));
+        assert!(odds.caveats[0].contains(COMMAND_ZONE_OUT_NOTE));
+        assert!(
+            !odds
+                .caveats
+                .iter()
+                .any(|c| c.contains(COMMAND_ZONE_IN_NOTE))
+        );
         assert!(odds.caveats.iter().any(|c| c.contains("floor")));
         // AND is no more likely than either condition alone.
         for condition in &odds.conditions {
@@ -470,6 +499,15 @@ mod tests {
         assert_eq!(odds.library_size, 41);
         assert_eq!(odds.command_zone_copies, 0);
         assert_eq!(odds.conditions[0].copies, 1);
+        // The caveat follows the library actually used, never the default's wording.
+        assert!(odds.caveats[0].starts_with(LIBRARY_NOTE));
+        assert!(odds.caveats[0].contains(COMMAND_ZONE_IN_NOTE));
+        assert!(
+            !odds
+                .caveats
+                .iter()
+                .any(|c| c.contains(COMMAND_ZONE_OUT_NOTE))
+        );
         ask.sections = Some("1,x".into());
         assert!(analyse_odds(&sample(), &ask).is_err());
     }

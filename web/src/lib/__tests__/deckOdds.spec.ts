@@ -5,6 +5,7 @@ import {
   ROLE_OPTIONS,
   encodeConditions,
   escapeOddsName,
+  incompleteReason,
   isComplete,
   newCondition,
   percentLabel,
@@ -59,6 +60,36 @@ describe('isComplete', () => {
     expect(isComplete(draft({ kind: 'role', max: 2 }))).toBe(false)
     expect(isComplete(draft({ kind: 'role' }))).toBe(true)
     expect(isComplete(draft({ kind: 'section', section: '  ' }))).toBe(false)
+  })
+})
+
+describe('incompleteReason', () => {
+  it('is null for a complete draft', () => {
+    expect(incompleteReason(draft({}))).toBeNull()
+    expect(incompleteReason(draft({ kind: 'cards', names: ['Sol Ring'], min: 1, max: 2 }))).toBe(
+      null,
+    )
+  })
+
+  it('names a count problem before what the kind still needs', () => {
+    // "At least" raised past "At most" on a row whose card is already picked.
+    expect(incompleteReason(draft({ kind: 'cards', names: ['Sol Ring'], min: 3, max: 2 }))).toBe(
+      'Give an "at most" from 3 to 8.',
+    )
+    expect(incompleteReason(draft({ kind: 'section', section: '', min: 3, max: 2 }))).toBe(
+      'Give an "at most" from 3 to 8.',
+    )
+    expect(incompleteReason(draft({ min: MAX_CONDITION_COUNT + 1 }))).toBe(
+      'Give an "at least" from 0 to 8.',
+    )
+    expect(incompleteReason(draft({ min: 0 }))).toBe('Give at least 1, or an upper bound.')
+    expect(incompleteReason(draft({ kind: 'role', min: 0 }))).toBe('Give at least 1.')
+    expect(incompleteReason(draft({ kind: 'role', max: 2 }))).toBe('A role takes no upper bound.')
+  })
+
+  it('then names what the kind still needs', () => {
+    expect(incompleteReason(draft({ kind: 'cards', names: [] }))).toBe('Add a card to count.')
+    expect(incompleteReason(draft({ kind: 'section', section: ' ' }))).toBe('Choose a section.')
   })
 })
 

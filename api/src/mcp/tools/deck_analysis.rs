@@ -312,7 +312,8 @@ pub fn tool() -> Tool {
              condition reports the `copies` its group matched (and a cards group its \
              `unmatched_names`); a role group is a floor — the role grammar leaves out cards it \
              is unsure of, so the true odds can only be higher (`is_floor`; a role group takes \
-             no `max`); the command zone is never in the library. \"legality\": the verdict \
+             no `max`); the command zone is not in the library unless `sections` names it. \
+             \"legality\": the verdict \
              against the deck's format — `legal`, the offending cards by name with their \
              status and copies, deck-wide breaches (size, command zone, colour identity) and \
              `unknown_count` (cards with no legality data, not counted as issues); null when \
@@ -995,7 +996,7 @@ mod tests {
             "a floor",
             "a role group is a floor",
             "the true odds can only be higher",
-            "the command zone is never in the library",
+            "the command zone is not in the library unless `sections` names it",
             "`conditions`",
             "not \"no combos\"",
             "user's collection",

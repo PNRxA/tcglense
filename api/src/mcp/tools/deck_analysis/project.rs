@@ -206,7 +206,8 @@ pub struct GroupOddsOut {
     pub library_size: i64,
     /// The sections that formed the library, by name, in display order.
     pub library_sections: Vec<String>,
-    /// Copies in the command zone, outside the library: never drawn, in no group.
+    /// Copies in command-zone sections outside the library (by default the whole command
+    /// zone; `sections` can name it into the library): never drawn, in no group.
     pub command_zone_copies: i64,
     /// Each condition, in the order asked.
     pub conditions: Vec<OddsConditionOut>,

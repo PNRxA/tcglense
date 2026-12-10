@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, toRef } from 'vue'
+import { computed, ref, toRef, watch } from 'vue'
 import { Plus, X } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -24,6 +24,7 @@ import {
   MAX_ODDS_CONDITIONS,
   ROLE_OPTIONS,
   encodeConditions,
+  incompleteReason,
   isComplete,
   newCondition,
   percentLabel,
@@ -54,6 +55,18 @@ const props = defineProps<{
 }>()
 
 const conditions = ref<OddsConditionDraft[]>([])
+// A section renamed or deleted under a draft would be sent by its old name and 422 the
+// whole panel; drop the stale name so the row reads "Choose a section." and isn't sent.
+watch(
+  () => props.sections.map((section) => section.name),
+  (names) => {
+    for (const condition of conditions.value) {
+      if (condition.kind === 'section' && condition.section && !names.includes(condition.section)) {
+        condition.section = ''
+      }
+    }
+  },
+)
 const encoded = computed(() => encodeConditions(conditions.value))
 const params = computed<DeckOddsParams>(() => ({
   conditions: encoded.value,
@@ -79,8 +92,12 @@ const seenIndex = computed(() =>
 )
 const jointLabel = computed(() => percentLabel(odds.value?.curve[seenIndex.value - 1] ?? 0))
 
-/** Each draft's answer, matched by position among the complete drafts the request sent. */
+/** Each draft's answer, matched by position among the complete drafts the request sent.
+ * Placeholder data (`keepPreviousData`, mid-refetch) answered the *previous* request, whose
+ * rows sat in other positions — remove the first row and its answer would land on the next
+ * — so no per-row result is read off it until the current request's answer lands. */
 function resultFor(condition: OddsConditionDraft) {
+  if (oddsQuery.isPlaceholderData.value) return undefined
   const index = conditions.value.filter(isComplete).findIndex((c) => c.id === condition.id)
   return index < 0 ? undefined : odds.value?.conditions[index]
 }
@@ -100,6 +117,11 @@ function addName(condition: OddsConditionDraft, name: string) {
   if (name && !condition.names.includes(name) && condition.names.length < MAX_GROUP_NAMES) {
     condition.names.push(name)
   }
+}
+function setMin(condition: OddsConditionDraft, raw: string | number) {
+  condition.min = clampCount(raw, 0)
+  // Keep an upper bound valid rather than leave the row silently incomplete.
+  if (condition.max !== null && condition.max < condition.min) condition.max = condition.min
 }
 function clampCount(raw: string | number, floor: number): number {
   const value = Math.trunc(Number(raw))
@@ -212,7 +234,7 @@ function setMax(condition: OddsConditionDraft, raw: string | number) {
               min="0"
               :max="MAX_CONDITION_COUNT"
               :model-value="condition.min"
-              @update:model-value="condition.min = clampCount($event ?? '', 0)"
+              @update:model-value="setMin(condition, $event ?? '')"
             />
           </label>
           <label class="space-y-1 text-xs font-medium">
@@ -259,13 +281,7 @@ function setMax(condition: OddsConditionDraft, raw: string | number) {
         </ul>
 
         <p v-if="!isComplete(condition)" class="text-muted-foreground text-xs">
-          {{
-            condition.kind === 'cards'
-              ? 'Add a card to count.'
-              : condition.kind === 'section'
-                ? 'Choose a section.'
-                : 'Give at least 1, or an upper bound.'
-          }}
+          {{ incompleteReason(condition) }}
         </p>
         <p v-else-if="resultFor(condition)" class="text-muted-foreground text-xs">
           Matches

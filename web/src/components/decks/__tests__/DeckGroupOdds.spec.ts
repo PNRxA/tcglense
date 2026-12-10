@@ -1,7 +1,8 @@
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Ref } from 'vue'
 import { mount } from '@vue/test-utils'
 import DeckGroupOdds from '@/components/decks/DeckGroupOdds.vue'
+import type { OddsConditionDraft as OddsDraft } from '@/lib/deckOdds'
 import type { DeckGroupOdds as Odds, DeckOddsParams, DeckSection } from '@/lib/api'
 
 // The editor sends only complete conditions, reads the joint odds off the curve at the
@@ -12,6 +13,9 @@ const captured = vi.hoisted(() => ({
   params: null as Ref<DeckOddsParams> | null,
   enabled: null as Ref<boolean> | null,
   mode: '' as string,
+  // Set to an earlier request's params to model `keepPreviousData` mid-refetch: the panel
+  // is handed the previous answer, flagged as placeholder data.
+  placeholderFrom: null as DeckOddsParams | null,
 }))
 
 function answer(params: DeckOddsParams): Odds | undefined {
@@ -49,8 +53,9 @@ vi.mock('@/composables/useDeckAnalysis', async () => {
       captured.enabled = enabled
       captured.mode = mode
       return {
-        data: computed(() => answer(params.value)),
-        isFetching: computed(() => false),
+        data: computed(() => answer(captured.placeholderFrom ?? params.value)),
+        isPlaceholderData: computed(() => (params.value, captured.placeholderFrom !== null)),
+        isFetching: computed(() => (params.value, captured.placeholderFrom !== null)),
         isError: computed(() => false),
       }
     }
@@ -80,6 +85,10 @@ function mountPanel(props: Record<string, unknown> = {}) {
 function addButton(wrapper: ReturnType<typeof mountPanel>) {
   return wrapper.findAll('button').find((b) => b.text().includes('Add a condition'))!
 }
+
+beforeEach(() => {
+  captured.placeholderFrom = null
+})
 
 describe('DeckGroupOdds', () => {
   it('asks nothing until a condition exists', () => {
@@ -121,5 +130,50 @@ describe('DeckGroupOdds', () => {
     expect(captured.mode).toBe('public')
     mountPanel({ deckId: undefined, preconSlug: 'some-precon' })
     expect(captured.mode).toBe('precon')
+  })
+
+  it('shows no per-row result off placeholder data, whose rows sat elsewhere', async () => {
+    const wrapper = mountPanel()
+    await addButton(wrapper).trigger('click')
+    await addButton(wrapper).trigger('click')
+    expect(wrapper.text().match(/Matches 24 cards/g)).toHaveLength(2)
+
+    // Removing the first row refetches; until the answer lands the previous (two-row)
+    // response is the placeholder, and row one of it is not the remaining row's answer.
+    captured.placeholderFrom = { ...captured.params!.value }
+    await wrapper.find('button[aria-label="Remove condition 1"]').trigger('click')
+    expect(wrapper.text()).not.toContain('Matches')
+    // The joint figure stays up, dimmed, as the refetch cue.
+    expect(wrapper.text()).toContain('all conditions')
+  })
+
+  it('keeps "At most" valid when "At least" is raised past it', async () => {
+    const wrapper = mountPanel()
+    await addButton(wrapper).trigger('click')
+    const [atLeast, atMost] = wrapper.findAll('input[type="number"]')
+    await atMost!.setValue('2')
+    expect(captured.params?.value.conditions).toBe('1-2:lands')
+    await atLeast!.setValue('4')
+    expect(captured.params?.value.conditions).toBe('4-4:lands')
+    expect(wrapper.text()).not.toContain('Choose a section.')
+  })
+
+  it('drops a section that no longer exists from its draft', async () => {
+    const wrapper = mountPanel({
+      sections: [...SECTIONS, { id: 2, name: 'Ramp', position: 1, is_maybeboard: false }],
+    })
+    await addButton(wrapper).trigger('click')
+    // Set the draft to a section by reaching into the row's state the Select writes.
+    const vm = wrapper.vm as unknown as { $: { setupState: { conditions: OddsDraft[] } } }
+    const draft = vm.$.setupState.conditions[0]!
+    draft.kind = 'section'
+    draft.section = 'Ramp'
+    await wrapper.vm.$nextTick()
+    expect(captured.params?.value.conditions).toBe('1:section:Ramp')
+
+    await wrapper.setProps({ sections: SECTIONS })
+    expect(draft.section).toBe('')
+    expect(captured.enabled?.value).toBe(false)
+    expect(wrapper.text()).toContain('Choose a section.')
   })
 })

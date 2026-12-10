@@ -97,6 +97,26 @@ export function isComplete(condition: OddsConditionDraft): boolean {
   }
 }
 
+/** Why a draft isn't complete, for the row's hint — the counts first (they can make any
+ * kind incomplete), then what the kind still needs; `null` for a complete draft. */
+export function incompleteReason(condition: OddsConditionDraft): string | null {
+  if (isComplete(condition)) return null
+  const { min, max } = condition
+  if (!Number.isInteger(min) || min < 0 || min > MAX_CONDITION_COUNT) {
+    return `Give an "at least" from 0 to ${MAX_CONDITION_COUNT}.`
+  }
+  if (max !== null && (!Number.isInteger(max) || max < min || max > MAX_CONDITION_COUNT)) {
+    return `Give an "at most" from ${min} to ${MAX_CONDITION_COUNT}.`
+  }
+  if (condition.kind === 'role' && max !== null) return 'A role takes no upper bound.'
+  if (max === null && min === 0) {
+    return condition.kind === 'role' ? 'Give at least 1.' : 'Give at least 1, or an upper bound.'
+  }
+  if (condition.kind === 'cards' && condition.names.length === 0) return 'Add a card to count.'
+  if (condition.kind === 'cards') return `Count at most ${MAX_GROUP_NAMES} cards.`
+  return 'Choose a section.'
+}
+
 function encodeGroup(condition: OddsConditionDraft): string {
   switch (condition.kind) {
     case 'cards':

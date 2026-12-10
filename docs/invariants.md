@@ -1308,8 +1308,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   Raising a bound grows the state as the product of the caps — the worst case (four bounded
   conditions, every overlap present) is ~10⁴ states, tens of milliseconds; re-measure before
   raising one. The library is the stats read's (`default_library_section_ids` / `sections`),
-  and the answer says the command zone is not in it (`command_zone_copies`, the first
-  caveat). **A role group is a floor**: the grammar declines when unsure, so the true odds can
+  and the answer says whether the command zone is in it (`command_zone_copies`, the first
+  caveat): out by default, in only when the `sections` override names it. **A role group is a floor**: the grammar declines when unsure, so the true odds can
   only be higher — `is_floor` + a caveat on the wire (as the bracket carries its floor), and a
   role group takes **no `max`** (an upper bound would make the floor claim false; `422`).
   Mirrored under `/api/u/{handle}` and the precon twin through the same `analyse_odds`.
