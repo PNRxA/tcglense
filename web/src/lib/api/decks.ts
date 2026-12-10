@@ -16,6 +16,7 @@ import type {
   DeckVisibility,
   NeededCards,
   SetDeckCardRequest,
+  SharedCards,
   UpdateDeckRequest,
 } from './generated'
 
@@ -55,12 +56,30 @@ export type {
   NeededCards,
   NeededTotals,
   SetDeckCardRequest,
+  SharedCard,
+  SharedCardDeck,
+  SharedCards,
+  SharedCardsFolder,
+  SharedCardsTotals,
   UpdateDeckRequest,
 } from './generated'
 
 /** How the deck "cards needed" list matches wanted cards against the collection: by
  * gameplay card across any printing (`card`, the default) or by exact printing. */
 export type NeedMode = 'card' | 'printing'
+
+/** How the needed list adds up several decks' demand for one card (issue #762): `sum` (the
+ * default) wants enough copies to build every deck at once; `max` is for a player who moves
+ * cards between decks — only the hungriest deck's demand counts (scoped to one deck, that
+ * deck is judged on its own). */
+export type NeedDemand = 'sum' | 'max'
+
+/** Which of the caller's decks the shared-cards read compares (issue #762): every deck of
+ * the game, a hand-picked list, or the decks filed in one folder. */
+export type SharedCardsScope =
+  | { kind: 'all' }
+  | { kind: 'decks'; ids: number[] }
+  | { kind: 'folder'; id: number }
 
 const base = (game: string): string => `/api/decks/${encodeURIComponent(game)}`
 const deckBase = (game: string, deckId: number): string => `${base(game)}/${deckId}`
@@ -87,10 +106,19 @@ export function getNeededCards(
   game: string,
   mode: NeedMode = 'card',
   deckId?: number | null,
+  demand: NeedDemand = 'sum',
 ): Promise<NeededCards> {
-  const params = new URLSearchParams({ mode })
+  return request<NeededCards>(`${base(game)}/needed?${neededParams(mode, deckId, demand)}`, {
+    token,
+  })
+}
+
+/** The needed list's query string, shared by the list and its buy list so the two can never
+ * be asked different questions. */
+function neededParams(mode: NeedMode, deckId: number | null | undefined, demand: NeedDemand) {
+  const params = new URLSearchParams({ mode, demand })
   if (deckId != null) params.set('deck_id', String(deckId))
-  return request<NeededCards>(`${base(game)}/needed?${params}`, { token })
+  return params
 }
 
 /** The same shortfall as `getNeededCards`, as bulk-buy rows (issue #292's deck half): each
@@ -102,10 +130,27 @@ export function getNeededBuyList(
   game: string,
   mode: NeedMode = 'card',
   deckId?: number | null,
+  demand: NeedDemand = 'sum',
 ): Promise<BuyList> {
-  const params = new URLSearchParams({ mode })
-  if (deckId != null) params.set('deck_id', String(deckId))
+  const params = neededParams(mode, deckId, demand)
   return request<BuyList>(`${base(game)}/needed/buy-list?${params}`, { token })
+}
+
+/** The cards the caller holds that two or more of the chosen decks run in more copies
+ * between them than the collection holds (issue #762) — "can I bring these decks to game
+ * night without proxies?". Ownership is by card (any printing, regular and foil together);
+ * maybeboards are skipped, sideboards count. A deck or folder that isn't the caller's is a
+ * 404. */
+export function getSharedCards(
+  token: string,
+  game: string,
+  scope: SharedCardsScope = { kind: 'all' },
+): Promise<SharedCards> {
+  const params = new URLSearchParams()
+  if (scope.kind === 'decks') params.set('deck_ids', scope.ids.join(','))
+  if (scope.kind === 'folder') params.set('folder_id', String(scope.id))
+  const qs = params.toString() ? `?${params}` : ''
+  return request<SharedCards>(`${base(game)}/shared-cards${qs}`, { token })
 }
 
 /** The caller's decks containing a card — **any printing** of it (gameplay identity) —

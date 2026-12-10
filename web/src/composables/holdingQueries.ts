@@ -98,8 +98,8 @@ export interface HoldingQueriesConfig {
   /** Collection only: thread the bulk-threshold preference into summary/sets keys+calls. */
   withBulkThreshold: boolean
   /** Collection only: also invalidate every read *derived from* the collection on a write —
-   * the value history, the movers, and the decks' "from your collection" suggestions
-   * (issue #684), which a card owned or sold changes. */
+   * the value history, the movers, the decks' "from your collection" suggestions (issue
+   * #684) and the decks' shared-cards read (issue #762), which a card owned or sold changes. */
   invalidateCollectionAnalytics: boolean
   /** Wish list only: freeze the browse view's tile order until the next navigation, so a
    * per-card count edit never resorts the recency-sorted (`updated:desc`) tiles out from under
@@ -268,6 +268,9 @@ export function makeHoldingQueries(cfg: HoldingQueriesConfig) {
       qc.invalidateQueries({ queryKey: ['collection-value-change', game] })
       qc.invalidateQueries({ queryKey: ['collection-movers', game] })
       qc.invalidateQueries({ queryKey: ['deck-suggestions', game] })
+      // …and the decks' shared-cards read (issue #762), which compares the decks' demand
+      // with the copies held: one more copy bought can settle a contention.
+      qc.invalidateQueries({ queryKey: ['deck-shared', game] })
     }
     // The per-card entry and the batch counts repaint tiles IN PLACE (order-independent), so
     // they're never frozen — they're what keeps an open control's own numbers honest.

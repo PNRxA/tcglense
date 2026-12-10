@@ -58,6 +58,7 @@ import DeckOwnershipBadges from '@/components/decks/DeckOwnershipBadges.vue'
 import DeckPricing from '@/components/decks/DeckPricing.vue'
 import DeckRoles from '@/components/decks/DeckRoles.vue'
 import DeckSectionNav from '@/components/decks/DeckSectionNav.vue'
+import DeckSharedMarker from '@/components/decks/DeckSharedMarker.vue'
 import DeckGoldfish from '@/components/decks/DeckGoldfish.vue'
 import DeckStats from '@/components/decks/DeckStats.vue'
 import DeckSuggestions from '@/components/decks/DeckSuggestions.vue'
@@ -71,6 +72,7 @@ import SetUsernameDialog from '@/components/collection/SetUsernameDialog.vue'
 import { useCurrency } from '@/composables/useCurrency'
 import { useDeckEditor } from '@/composables/useDeckEditor'
 import { useDeckLegalityQuery } from '@/composables/useDeckAnalysis'
+import { useDeckContention } from '@/composables/useSharedCards'
 import { DECK_CARD_SIZE_GRID_CLASS } from '@/lib/cardSize'
 import { deckListText } from '@/lib/deckText'
 import { deckSectionTargetId } from '@/lib/deckSectionNav'
@@ -164,6 +166,10 @@ usePageMeta({ title: computed(() => deck.value?.name ?? 'Deck'), noindex: true }
 // invalidate it (see `invalidateDeckAnalysis`), so the banner tracks edits.
 const legalityQuery = useDeckLegalityQuery(game, deckId)
 const legality = computed(() => legalityQuery.data.value?.data ?? null)
+
+// Copies another deck wants too (issue #762): the all-decks shared-cards read, fetched once
+// and shared across deck pages, marks each contended row "Shared".
+const { contentionFor } = useDeckContention(game, deckId)
 
 // The whole deck as a paste-ready text list, for the text view's copy button.
 const copiedList = ref(false)
@@ -632,6 +638,11 @@ function copyDeckList() {
                   />
                 </template>
                 <template #badges>
+                  <DeckSharedMarker
+                    v-if="contentionFor(entry.card.id)"
+                    :game="game"
+                    :contention="contentionFor(entry.card.id)!"
+                  />
                   <DeckOwnershipBadges
                     :owned="ownedInCollection(entry.card.id)"
                     :wanted="wantedInWishlist(entry.card.id)"
@@ -657,6 +668,12 @@ function copyDeckList() {
                       qualify: how many of this card you own (collection) and want (wish
                       list), each shown only when non-zero. -->
                     <template #ownership>
+                      <DeckSharedMarker
+                        v-if="contentionFor(entry.card.id)"
+                        :game="game"
+                        :contention="contentionFor(entry.card.id)!"
+                        overlay
+                      />
                       <DeckOwnershipBadges
                         :owned="ownedInCollection(entry.card.id)"
                         :wanted="wantedInWishlist(entry.card.id)"

@@ -29,6 +29,7 @@ import {
   updateDeck,
   updateFolder,
   updateSection,
+  type NeedDemand,
   type NeedMode,
 } from '@/lib/api/decks'
 import type {
@@ -80,18 +81,21 @@ export function useDecksQuery(game: Ref<string>, enabled?: MaybeRefOrGetter<bool
 
 /** Cards the caller's decks collectively need beyond their collection (issue #499), or —
  * with a `deckId` — what one deck still needs to be finished and what that costs (issue
- * #675). `mode` and `deckId` are refs inside the key, so flipping between "any printing"
- * and "exact printing", or between one deck and all of them, refetches; the family still
- * shares the `['deck-needed', game]` prefix every invalidation targets. */
+ * #675). `mode`, `deckId` and `demand` (issue #762: every deck at once, or only the hungriest
+ * deck for a player who moves cards) are refs inside the key, so flipping any of them
+ * refetches; the family still shares the `['deck-needed', game]` prefix every invalidation
+ * targets. */
 export function useNeededCardsQuery(
   game: Ref<string>,
   mode: Ref<NeedMode>,
   deckId: Ref<number | null> = ref(null),
+  demand: Ref<NeedDemand> = ref('sum'),
   enabled?: MaybeRefOrGetter<boolean>,
 ) {
   const options = {
-    queryKey: ['deck-needed', game, mode, deckId],
-    queryFn: (token: string) => getNeededCards(token, game.value, mode.value, deckId.value),
+    queryKey: ['deck-needed', game, mode, deckId, demand],
+    queryFn: (token: string) =>
+      getNeededCards(token, game.value, mode.value, deckId.value, demand.value),
     enabled,
     // Derived from both deck contents AND collection supply. Deck edits invalidate it
     // (via invalidateDeck); collection edits happen on other pages, so revalidate on every
@@ -180,6 +184,9 @@ export function invalidateDeck(qc: QueryClient, game: string, deckId?: number) {
   qc.invalidateQueries({ queryKey: ['decks', game] })
   // A deck's card list feeds the "cards needed" shopping list, so refresh it too.
   qc.invalidateQueries({ queryKey: ['deck-needed', game] })
+  // …and the shared-cards read (issue #762) and the deck page's contended-copy markers it
+  // feeds: which decks fight over a held card is the decks' demand against the collection.
+  qc.invalidateQueries({ queryKey: ['deck-shared', game] })
   // …and the card pages' "in your decks" panels, which read the same containment.
   qc.invalidateQueries({ queryKey: ['deck-containing', game] })
   // …and every diff for the game: a diff reads two decks, and the edited one may be the
@@ -471,8 +478,11 @@ export function useUpdateFolderMutation() {
   const options = {
     mutationFn: (token: string, vars: FolderUpdateVars) =>
       updateFolder(token, vars.game, vars.folderId, vars.name),
-    onSettled: (_d: DeckFolder | undefined, _e: ApiError | null, vars: FolderUpdateVars) =>
-      qc.invalidateQueries({ queryKey: ['deck-folders', vars.game] }),
+    onSettled: (_d: DeckFolder | undefined, _e: ApiError | null, vars: FolderUpdateVars) => {
+      qc.invalidateQueries({ queryKey: ['deck-folders', vars.game] })
+      // A folder-scoped shared-cards read names its folder.
+      qc.invalidateQueries({ queryKey: ['deck-shared', vars.game] })
+    },
   }
   return useAuthedMutation<DeckFolder, FolderUpdateVars>(options)
 }
@@ -483,9 +493,11 @@ export function useDeleteFolderMutation() {
     mutationFn: (token: string, vars: FolderIdVars) =>
       deleteFolder(token, vars.game, vars.folderId),
     onSettled: (_d: void | undefined, _e: ApiError | null, vars: FolderIdVars) => {
-      // Deleting a folder ungroups its decks, so the deck list changes too.
+      // Deleting a folder ungroups its decks, so the deck list changes too — and so does a
+      // shared-cards read scoped to that folder.
       qc.invalidateQueries({ queryKey: ['deck-folders', vars.game] })
       qc.invalidateQueries({ queryKey: ['decks', vars.game] })
+      qc.invalidateQueries({ queryKey: ['deck-shared', vars.game] })
     },
   }
   return useAuthedMutation<void, FolderIdVars>(options)

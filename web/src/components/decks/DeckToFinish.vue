@@ -6,6 +6,7 @@ import { useCurrency } from '@/composables/useCurrency'
 import { useNeededCardsQuery } from '@/composables/useDecks'
 import { neededCostLine } from '@/lib/neededCost'
 import type { NeedMode } from '@/lib/api'
+import { useDeckViewStore } from '@/stores/deckView'
 
 // "To finish: 12 cards · ~$41" under a deck's name (issue #675) — what the owner still has
 // to buy for *this* deck, priced, linking to the shopping list pre-filtered to it.
@@ -13,7 +14,9 @@ import type { NeedMode } from '@/lib/api'
 // It asks the API for this deck only (`?deck_id=`): the number is the deck's share of the
 // shortfall across every deck, so a copy two decks share is not claimed as owned by both.
 // Matched by card (any printing you own counts), the default the shopping list opens on, so
-// the count here and the count there agree.
+// the count here and the count there agree. The demand mode (issue #762 — every deck at
+// once, or only this deck for a player who moves cards between decks) is the persisted
+// preference the shopping list's toggle writes, for the same reason.
 //
 // Two honest silences: nothing renders until the answer lands (a header line that flickers
 // from "fully owned" to "12 cards" is worse than one that appears), and a deck with nothing
@@ -24,7 +27,9 @@ const props = defineProps<{ game: string; deckId: number }>()
 
 const money = useCurrency()
 const mode = ref<NeedMode>('card')
-const { data } = useNeededCardsQuery(toRef(props, 'game'), mode, toRef(props, 'deckId'))
+const deckView = useDeckViewStore()
+const demand = computed(() => deckView.needDemand)
+const { data } = useNeededCardsQuery(toRef(props, 'game'), mode, toRef(props, 'deckId'), demand)
 
 const totals = computed(() => data.value?.totals ?? null)
 const line = computed(() => (totals.value ? neededCostLine(totals.value, money.formatUsd) : ''))

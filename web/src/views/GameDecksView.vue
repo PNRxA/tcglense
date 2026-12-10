@@ -1,7 +1,15 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
-import { Boxes, FolderPlus, Layers, Plus, ShoppingCart, TriangleAlert } from '@lucide/vue'
+import {
+  ArrowLeftRight,
+  Boxes,
+  FolderPlus,
+  Layers,
+  Plus,
+  ShoppingCart,
+  TriangleAlert,
+} from '@lucide/vue'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
@@ -302,6 +310,14 @@ function removeFolder(folderId: number, name: string) {
             :to="`/decks/${game}/needed`"
           >
             <ShoppingCart class="size-4" /> Cards needed
+          </RouterLink>
+          <!-- Cards you own that two or more decks run in more copies than you hold (#762). -->
+          <RouterLink
+            v-if="decks.length > 1"
+            :class="buttonVariants({ variant: 'outline' })"
+            :to="`/decks/${game}/shared`"
+          >
+            <ArrowLeftRight class="size-4" /> Shared cards
           </RouterLink>
           <!-- The published decklists, beside your own (they're catalog data, not yours). -->
           <RouterLink

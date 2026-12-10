@@ -69,6 +69,13 @@ describe('holding invalidation', () => {
     expect(invalidatedKeys('wishlist')).not.toContainEqual(['collection-value-history', 'mtg'])
     expect(invalidatedKeys('wishlist')).not.toContainEqual(['collection-value-change', 'mtg'])
   })
+
+  it("refreshes the decks' shared-cards read on a collection write only (issue #762)", () => {
+    // Which decks fight over a held card is their demand against the collection: one more
+    // copy bought can settle it. The wish list holds no copies, so it never touches it.
+    expect(invalidatedKeys('collection')).toContainEqual(['deck-shared', 'mtg'])
+    expect(invalidatedKeys('wishlist')).not.toContainEqual(['deck-shared', 'mtg'])
+  })
 })
 
 describe('collection summary across a bulk-threshold change', () => {
