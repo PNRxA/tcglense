@@ -46,8 +46,8 @@ mod fold;
 
 use std::collections::{HashMap, HashSet};
 
-use axum::extract::State;
 use axum::Json;
+use axum::extract::State;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use serde::{Deserialize, Serialize};
 
@@ -366,15 +366,16 @@ async fn rank_page(
 
     // Only the precons the browse's own filters match; one with no catalog card left (no
     // lines) has nothing to build and is left out.
-    let mut ranked: Vec<(precon_deck::Model, Standing)> = filtered_precons(state, game, &params.filter())
-        .await?
-        .into_iter()
-        .filter_map(|row| {
-            let lines = catalog.precons.get(&row.slug)?;
-            let standing = standing(lines, &catalog.identities, &held);
-            (standing.total > 0).then_some((row, standing))
-        })
-        .collect();
+    let mut ranked: Vec<(precon_deck::Model, Standing)> =
+        filtered_precons(state, game, &params.filter())
+            .await?
+            .into_iter()
+            .filter_map(|row| {
+                let lines = catalog.precons.get(&row.slug)?;
+                let standing = standing(lines, &catalog.identities, &held);
+                (standing.total > 0).then_some((row, standing))
+            })
+            .collect();
     ranked.sort_by(|(a, sa), (b, sb)| {
         order(
             &RankKey {
@@ -392,7 +393,8 @@ async fn rank_page(
     });
 
     let total = ranked.len() as u64;
-    let start = usize::try_from(page.saturating_sub(1).saturating_mul(page_size)).unwrap_or(usize::MAX);
+    let start =
+        usize::try_from(page.saturating_sub(1).saturating_mul(page_size)).unwrap_or(usize::MAX);
     let (rows, standings): (Vec<precon_deck::Model>, Vec<Standing>) = ranked
         .into_iter()
         .skip(start)

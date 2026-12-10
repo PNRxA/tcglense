@@ -8,7 +8,13 @@
 //! the app prefills, TCGplayer's Mass Entry, with that file's row format and URL budget
 //! ([`mass_entry`]), so the user gets something they can click.
 //!
-//! A read, but both REST lists are the Analytics per-user class (`ratelimit/per_user.rs`), so
+//! Source `precon` (issue #762) is one preconstructed deck's missing cards
+//! (`GET /api/collection/{game}/buildable/precons/{slug}/buy-list`, through
+//! [`buildable_precon_buy_list_for`] — the needed fold with the precon as the demand, the
+//! same shortfall `get_needed_cards` lists with `precon`); it takes the precon's slug as
+//! `precon` and none of the other sources' arguments.
+//!
+//! A read, but every REST list is the Analytics per-user class (`ratelimit/per_user.rs`), so
 //! the tool charges that class itself ([`rate::BUY_LIST`]) after the argument checks and
 //! before any DB work. Bounded: the REST cap (500 card rows, `truncated` beyond it) and pages
 //! of at most [`MAX_LIMIT`] rows over that list.
@@ -17,6 +23,7 @@ use rmcp::model::Tool;
 use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::handlers::collection::buildable_precon_buy_list_for;
 use crate::handlers::decks::{NeededParams, needed_buy_list_for};
 use crate::handlers::shared::{BuyList, ListParams};
 use crate::handlers::wishlist::wishlist_buy_list_for;
@@ -25,7 +32,7 @@ use super::deck_needed::{DemandMode, Matching};
 use super::holdings_list::{
     HeldFinish, HeldListOptions, HoldingSort, SortDirection, check_held_params,
 };
-use super::precons::MAX_SET_CHARS;
+use super::precons::{MAX_SET_CHARS, MAX_SLUG_CHARS};
 use super::search::MAX_FILTER_CHARS;
 use super::{
     ToolContext, ToolFailure, check_len, check_range, input_schema, rate, read_only,
@@ -55,14 +62,23 @@ pub enum BuyListSource {
     Wishlist,
     /// What the user's decks need beyond the collection.
     Decks,
+    /// What one preconstructed deck (`precon`) is missing from the collection.
+    Precon,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct GetBuyListInput {
     /// "wishlist" (the wanted cards, and — for an unfiltered list — the wanted sealed
-    /// products) or "decks" (the cards the user's decks need beyond the collection).
+    /// products), "decks" (the cards the user's decks need beyond the collection) or
+    /// "precon" (the cards the `precon` is missing from the collection).
     pub source: BuyListSource,
+    /// Precon only (and required there): the precon's `slug`, from search_precons or
+    /// get_buildable_precons.
+    #[schemars(length(min = 1, max = 200))]
+    #[serde(default)]
+    #[schemars(with = "String")]
+    pub precon: Option<String>,
     /// Decks only: "card" (default; any owned printing covers any printing a deck wants) or
     /// "printing" (the exact printing).
     #[serde(default)]
@@ -208,7 +224,9 @@ pub fn tool() -> Tool {
              copy filter also lists its wanted sealed products), \"decks\" the cards their \
              decks need beyond their collection (`mode`, `demand` and `deck_id` as \
              get_needed_cards; \
-             the copies are regular — pick the finish at the store). Each row is a printing \
+             the copies are regular — pick the finish at the store), \"precon\" the cards \
+             the preconstructed deck `precon` (a `slug`) is missing from the whole \
+             collection (as get_needed_cards with `precon`; copies regular). Each row is a printing \
              with the copies to buy and its TCGplayer product id (`tcgplayer_id`, `null` \
              when TCGplayer doesn't list it). `tcgplayer_mass_entry.url` opens TCGplayer's \
              Mass Entry with the whole list filled in — give the user that link; rows \
@@ -229,6 +247,8 @@ pub fn tool() -> Tool {
 enum Request {
     Wishlist(ListParams),
     Decks(NeededParams),
+    /// A precon's slug, trimmed and bounded.
+    Precon(String),
 }
 
 fn request(input: &GetBuyListInput) -> Result<(Request, u32, u16), ToolFailure> {
@@ -244,6 +264,9 @@ fn request(input: &GetBuyListInput) -> Result<(Request, u32, u16), ToolFailure> 
         min_copies: input.min_copies,
         max_copies: input.max_copies,
     };
+    if input.precon.is_some() && input.source != BuyListSource::Precon {
+        return Err(ToolFailure::new("precon is for source \"precon\""));
+    }
     let request = match input.source {
         BuyListSource::Wishlist => {
             if input.mode.is_some() || input.demand.is_some() || input.deck_id.is_some() {
@@ -282,6 +305,24 @@ fn request(input: &GetBuyListInput) -> Result<(Request, u32, u16), ToolFailure> 
                 deck_id: input.deck_id.map(resolve_deck_id).transpose()?,
             })
         }
+        BuyListSource::Precon => {
+            if input.mode.is_some()
+                || input.demand.is_some()
+                || input.deck_id.is_some()
+                || filter.is_some()
+                || set.is_some()
+                || options.is_given()
+            {
+                return Err(ToolFailure::new(
+                    "source \"precon\" takes only precon: its missing cards are matched by card \
+                     against the whole collection",
+                ));
+            }
+            let slug = trimmed(input.precon.as_deref())
+                .ok_or_else(|| ToolFailure::new("source \"precon\" needs precon (a slug)"))?;
+            check_len("precon", slug, MAX_SLUG_CHARS)?;
+            Request::Precon(slug.to_string())
+        }
     };
     Ok((request, page, limit))
 }
@@ -301,6 +342,9 @@ pub async fn run(
             wishlist_buy_list_for(ctx.state, user_id, &game, &params).await?
         }
         Request::Decks(params) => needed_buy_list_for(ctx.state, user_id, &game, &params).await?,
+        Request::Precon(slug) => {
+            buildable_precon_buy_list_for(ctx.state, user_id, &game, &slug).await?
+        }
     };
     Ok(project(&game, input.source, list, page, limit))
 }
@@ -467,6 +511,7 @@ mod tests {
     fn input(source: BuyListSource) -> GetBuyListInput {
         GetBuyListInput {
             source,
+            precon: None,
             mode: None,
             demand: None,
             deck_id: None,
@@ -513,6 +558,16 @@ mod tests {
         let mut decks = input(BuyListSource::Decks);
         decks.sort = Some(HoldingSort::Price);
         assert!(request(&decks).is_err());
+    }
+
+    #[test]
+    fn a_precon_source_takes_its_slug() {
+        let mut call = input(BuyListSource::Precon);
+        call.precon = Some(" turtle-power-tmc ".to_string());
+        assert!(matches!(
+            request(&call),
+            Ok((Request::Precon(slug), 1, DEFAULT_LIMIT)) if slug == "turtle-power-tmc"
+        ));
     }
 
     #[test]
@@ -625,6 +680,26 @@ mod tests {
         let mut zero = input(BuyListSource::Decks);
         zero.deck_id = Some(0);
         bad.push(zero);
+        // A precon is its own source and takes nothing else; no other source takes one.
+        let mut decks_precon = input(BuyListSource::Decks);
+        decks_precon.precon = Some("turtle-power-tmc".to_string());
+        bad.push(decks_precon);
+        bad.push(input(BuyListSource::Precon));
+        let mut blank = input(BuyListSource::Precon);
+        blank.precon = Some("  ".to_string());
+        bad.push(blank);
+        for extra in [
+            |c: &mut GetBuyListInput| c.deck_id = Some(1),
+            |c: &mut GetBuyListInput| c.demand = Some(DemandMode::Max),
+            |c: &mut GetBuyListInput| c.mode = Some(Matching::Card),
+            |c: &mut GetBuyListInput| c.set = Some("dsk".to_string()),
+            |c: &mut GetBuyListInput| c.sort = Some(HoldingSort::Name),
+        ] {
+            let mut call = input(BuyListSource::Precon);
+            call.precon = Some("turtle-power-tmc".to_string());
+            extra(&mut call);
+            bad.push(call);
+        }
         for (limit, page) in [
             (Some(0), None),
             (Some(201), None),

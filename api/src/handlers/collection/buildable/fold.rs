@@ -136,7 +136,10 @@ pub(super) fn build_catalog(
 /// like `catalog.identities`. `by_identity` is the needed fold's own supply
 /// (`decks::collection_supply`), keyed by the same `identity_key`; held identities no precon
 /// runs are simply not looked at.
-pub(super) fn held_by_identity(catalog: &PreconCatalog, by_identity: &HashMap<String, i64>) -> Vec<i64> {
+pub(super) fn held_by_identity(
+    catalog: &PreconCatalog,
+    by_identity: &HashMap<String, i64>,
+) -> Vec<i64> {
     let mut held = vec![0; catalog.identities.len()];
     for (key, copies) in by_identity {
         if let Some(&index) = catalog.index.get(key) {
@@ -264,7 +267,11 @@ pub(super) fn order(a: &RankKey<'_>, b: &RankKey<'_>, sort: BuildableSort) -> Or
             };
             tier(sa)
                 .cmp(&tier(sb))
-                .then_with(|| sa.missing_cents.unwrap_or(0).cmp(&sb.missing_cents.unwrap_or(0)))
+                .then_with(|| {
+                    sa.missing_cents
+                        .unwrap_or(0)
+                        .cmp(&sb.missing_cents.unwrap_or(0))
+                })
                 .then_with(|| sa.missing_unpriced.cmp(&sb.missing_unpriced))
                 .then_with(|| by_share(sa, sb))
         }
@@ -306,14 +313,62 @@ mod tests {
     /// printings), one Odd Card with no oracle id and no price. Precon 2: Sol Ring ×1.
     fn catalog() -> PreconCatalog {
         let rows = vec![
-            row(1, 1, Some("sol"), "Sol Ring", "Artifact", Some("1.50"), None),
-            row(1, 1, Some("sol"), "Sol Ring", "Artifact", None, Some("4.00")),
-            row(1, 6, Some("forest"), "Forest", "Basic Land — Forest", Some("0.10"), None),
-            row(1, 4, Some("forest"), "Forest", "Basic Land — Forest", Some("0.20"), None),
+            row(
+                1,
+                1,
+                Some("sol"),
+                "Sol Ring",
+                "Artifact",
+                Some("1.50"),
+                None,
+            ),
+            row(
+                1,
+                1,
+                Some("sol"),
+                "Sol Ring",
+                "Artifact",
+                None,
+                Some("4.00"),
+            ),
+            row(
+                1,
+                6,
+                Some("forest"),
+                "Forest",
+                "Basic Land — Forest",
+                Some("0.10"),
+                None,
+            ),
+            row(
+                1,
+                4,
+                Some("forest"),
+                "Forest",
+                "Basic Land — Forest",
+                Some("0.20"),
+                None,
+            ),
             row(1, 1, None, "Odd Card", "Creature — Elf", None, None),
-            row(2, 1, Some("sol"), "Sol Ring", "Artifact", Some("2.00"), None),
+            row(
+                2,
+                1,
+                Some("sol"),
+                "Sol Ring",
+                "Artifact",
+                Some("2.00"),
+                None,
+            ),
             // An unnamed precon's rows are skipped.
-            row(9, 4, Some("sol"), "Sol Ring", "Artifact", Some("2.00"), None),
+            row(
+                9,
+                4,
+                Some("sol"),
+                "Sol Ring",
+                "Artifact",
+                Some("2.00"),
+                None,
+            ),
         ];
         let cheapest = HashMap::from([("sol".to_string(), 99_i128)]);
         build_catalog(rows, &slugs(), &cheapest)
@@ -339,9 +394,18 @@ mod tests {
             alpha.iter().find(|l| l.identity == index).cloned()
         };
         // The regular and the foil Sol Ring rows are one line of 2, the cheaper finish local.
-        assert_eq!(line("o:sol").map(|l| (l.wanted, l.local_cheapest_cents)), Some((2, Some(150))));
-        assert_eq!(line("o:forest").map(|l| (l.wanted, l.local_cheapest_cents)), Some((10, Some(10))));
-        assert_eq!(line("n:Odd Card").map(|l| (l.wanted, l.local_cheapest_cents)), Some((1, None)));
+        assert_eq!(
+            line("o:sol").map(|l| (l.wanted, l.local_cheapest_cents)),
+            Some((2, Some(150)))
+        );
+        assert_eq!(
+            line("o:forest").map(|l| (l.wanted, l.local_cheapest_cents)),
+            Some((10, Some(10)))
+        );
+        assert_eq!(
+            line("n:Odd Card").map(|l| (l.wanted, l.local_cheapest_cents)),
+            Some((1, None))
+        );
         let forest = &catalog.identities[catalog.index["o:forest"] as usize];
         assert!(forest.basic);
         assert_eq!(forest.cheapest_cents, None, "absent from the oracle lookup");
@@ -354,10 +418,16 @@ mod tests {
     fn owned_is_capped_per_identity_and_basics_are_split_out() {
         let catalog = catalog();
         // 3 Forests and 5 Sol Rings held: the Sol Rings cover 2, never the Forests' gap.
-        let held = held(&catalog, &[("o:forest", 3), ("o:sol", 5), ("o:elsewhere", 9)]);
+        let held = held(
+            &catalog,
+            &[("o:forest", 3), ("o:sol", 5), ("o:elsewhere", 9)],
+        );
         let s = standing(&catalog.precons["alpha"], &catalog.identities, &held);
         assert_eq!((s.total, s.owned, s.missing()), (13, 5, 8));
-        assert_eq!((s.nonbasic_total, s.nonbasic_owned, s.nonbasic_missing()), (3, 2, 1));
+        assert_eq!(
+            (s.nonbasic_total, s.nonbasic_owned, s.nonbasic_missing()),
+            (3, 2, 1)
+        );
         assert_eq!(s.missing_cards, 2, "the Forests and the Odd Card");
         // 7 Forests at their own cheapest printing ($0.10, no oracle-wide price), and the Odd
         // Card counted unpriced — never $0.
@@ -370,20 +440,46 @@ mod tests {
     #[test]
     fn the_catalog_wide_cheapest_printing_prices_a_missing_card_and_unpriced_is_none() {
         let catalog = catalog();
-        let s = standing(&catalog.precons["beta"], &catalog.identities, &held(&catalog, &[]));
+        let s = standing(
+            &catalog.precons["beta"],
+            &catalog.identities,
+            &held(&catalog, &[]),
+        );
         // The oracle-wide floor ($0.99) wins over the list's own $2.00 printing.
-        assert_eq!((s.missing(), s.missing_cents, s.missing_unpriced), (1, Some(99), 0));
+        assert_eq!(
+            (s.missing(), s.missing_cents, s.missing_unpriced),
+            (1, Some(99), 0)
+        );
         // Complete: nothing missing reads as no cost, never "0.00".
-        let s = standing(&catalog.precons["beta"], &catalog.identities, &held(&catalog, &[("o:sol", 1)]));
-        assert_eq!((s.missing(), s.missing_cents, s.missing_cards), (0, None, 0));
+        let s = standing(
+            &catalog.precons["beta"],
+            &catalog.identities,
+            &held(&catalog, &[("o:sol", 1)]),
+        );
+        assert_eq!(
+            (s.missing(), s.missing_cents, s.missing_cards),
+            (0, None, 0)
+        );
         assert_eq!(s.share(), 1.0);
     }
 
     #[test]
     fn a_basics_only_list_takes_its_share_over_every_card() {
-        let rows = vec![row(1, 20, Some("forest"), "Forest", "Basic Land — Forest", None, None)];
+        let rows = vec![row(
+            1,
+            20,
+            Some("forest"),
+            "Forest",
+            "Basic Land — Forest",
+            None,
+            None,
+        )];
         let catalog = build_catalog(rows, &slugs(), &HashMap::new());
-        let s = standing(&catalog.precons["alpha"], &catalog.identities, &held(&catalog, &[("o:forest", 5)]));
+        let s = standing(
+            &catalog.precons["alpha"],
+            &catalog.identities,
+            &held(&catalog, &[("o:forest", 5)]),
+        );
         assert_eq!(s.share_basis(), (5, 20));
         assert_eq!(s.share(), 0.25);
         assert_eq!(Standing::default().share(), 0.0);
@@ -412,7 +508,14 @@ mod tests {
             })
             .collect();
         keys.sort_by(|a, b| order(a, b, sort));
-        keys.into_iter().map(|k| k.name).collect()
+        keys.into_iter()
+            .map(|k| {
+                entries
+                    .iter()
+                    .find(|(name, _)| *name == k.name)
+                    .map_or("", |(name, _)| *name)
+            })
+            .collect()
     }
 
     #[test]
@@ -441,7 +544,13 @@ mod tests {
         ];
         assert_eq!(
             ranked(&entries, BuildableSort::Cost),
-            ["done", "known-cheap", "known-dear", "floor-none", "floor-cheap"]
+            [
+                "done",
+                "known-cheap",
+                "known-dear",
+                "floor-none",
+                "floor-cheap"
+            ]
         );
     }
 }

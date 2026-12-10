@@ -12,6 +12,7 @@ pub mod account;
 pub mod adjust;
 pub mod alerts;
 pub mod art_tags;
+pub mod buildable_precons;
 pub mod buy_list;
 pub mod card_detail;
 pub mod card_printings;

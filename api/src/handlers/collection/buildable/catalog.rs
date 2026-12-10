@@ -128,7 +128,10 @@ async fn load_catalog(state: &AppState, game: &str) -> Result<PreconCatalog, App
 
 /// Every deck-proper row of `game`'s precons joined to the five card columns the fold reads.
 /// The game filter rides the join to `precon_decks` (a precon card row carries no game).
-async fn deck_proper_catalog_rows(state: &AppState, game: &str) -> Result<Vec<CatalogRow>, AppError> {
+async fn deck_proper_catalog_rows(
+    state: &AppState,
+    game: &str,
+) -> Result<Vec<CatalogRow>, AppError> {
     type Row = (
         i32,
         i32,

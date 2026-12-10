@@ -27,9 +27,9 @@ pub(crate) struct DataBody<T> {
     pub data: T,
 }
 
-/// A page of results plus the cursor metadata the SPA needs to paginate. `Deserialize` only
-/// so an analytics-cached page body (the collection's precon ranking) can be read back by
-/// the MCP tool that shares its core.
+/// A page of results plus the cursor metadata the SPA needs to paginate.
+// `Deserialize` only so an analytics-cached page body (the collection's precon ranking) can
+// be read back by the MCP tool that shares its core.
 #[derive(Debug, Serialize, Deserialize, utoipa::ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub(crate) struct Page<T> {

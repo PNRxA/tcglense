@@ -206,7 +206,7 @@ tell an assistant "add these cards to my collection" — or "start a deck from t
 swap in these cards", "import my Archidekt collection", "what does my deck still need, and
 give me a TCGplayer link", "tell me when this drops under $5" — and have it search, confirm
 with them, and write, or keep a game's life totals by voice through the life counter. Its
-seventy-seven tools cover nearly everything the REST API does for the user's own library; what
+seventy-eight tools cover nearly everything the REST API does for the user's own library; what
 it deliberately leaves out is listed at the end of this section.
 
 - **In-process in the API binary, not a separate service.** Every tool is a thin wrapper
@@ -522,11 +522,12 @@ it deliberately leaves out is listed at the end of this section.
 - **The stricter classes are charged in the tool, not by classifying `/api/mcp`.** On REST
   the per-user class is picked from the path (`UserRoute::from_path`): the analysis reads
   are Analytics (30/min) and an add-to-collection is Import (10/min), because each does far
-  more work than a page read. `/api/mcp` is one path for seventy-seven tools, so classifying it
+  more work than a page read. `/api/mcp` is one path for seventy-eight tools, so classifying it
   would put every search under the analysis or import quota, and peeking into the JSON-RPC
-  body from the limiter would couple the middleware to the protocol. Instead the seven tools
+  body from the limiter would couple the middleware to the protocol. Instead the tools
   that do that work (`get_deck_analysis`, `get_holdings_analysis`' analytics kinds,
-  `get_buy_list` and `export_holdings` → Analytics; `add_deck_to_collection`,
+  `get_buy_list`, `get_shared_cards`, `get_buildable_precons`, `get_needed_cards` with a
+  `precon`, and `export_holdings` → Analytics; `add_deck_to_collection`,
   `import_collection` and `import_deck` → Import) charge the class themselves through `ratelimit::charge_user_class`,
   which runs the middleware's own private `charge` — same switch, same
   `rl:user:<class>:<uid>` buckets, same Redis fail-open — so the assistant and the app drain
@@ -1719,6 +1720,76 @@ it deliberately leaves out is listed at the end of this section.
   cap is a deliberate act with a failing test attached rather than a silent regression. If this
   ever does need bounding, bound it where the cost actually is — the origin's ETag buffering —
   rather than by lying to the client about how big a group is.
+
+## "What can I build" — the precon ranking (issue #762, part 2)
+
+- **An in-memory fold over a memoised catalog side, not one grouped SQL join — measured.** The
+  ranking compares every precon's deck proper (~2,300 decks, ~195k rows) with a whole
+  collection. Two shapes were built and timed on one fixture: 2,300 precons / 194,960
+  deck-proper rows (197,090 with sideboards) over 93,999 printings of 30,000 identities (rows
+  padded to ~2 KB so the `cards` heap is a realistic 184 MB, not a narrow toy), against a
+  40,000-holding collection (plus 25,000 other users' holdings), each backend warm, timed from
+  `curl` against the **release** binary or with `\timing` / Python's `sqlite3` for the bare SQL:
+
+  | | SQLite 3.x (file) | Postgres 16 (local, default config) |
+  |---|---|---|
+  | (B) one grouped SQL join — supply ⋈ per-precon identity demand ⋈ a cheapest-printing CTE, every request | ~1.0 s | ~1.6–1.9 s |
+  | (B) the same without the money columns | ~0.62 s | ~0.50 s |
+  | (A) fold in Rust, catalog side folded **per request** (rows 1.37 s / 0.48 s + cheapest 0.59 s / 0.33 s + fold 0.2 s, then the per-user part) | ~2.6 s | ~1.2 s |
+  | (A) catalog side **memoised**: a page that misses the response cache (collection scan 0.27–0.39 s / 0.13–0.15 s + fold, filter, sort ≤ 0.06 s / ≤ 0.02 s) | **~0.32–0.37 s** | **~0.14–0.16 s** |
+  | a response-cache hit | ~3 ms | ~6 ms |
+
+  The caller-independent half — reading every decklist joined to its cards and pricing every
+  identity it runs — is ~80% of an uncached request and changes only when the precon tables are
+  rebuilt or a sync tick moves card data, so it is folded once per process and shared
+  (`collection/buildable/catalog.rs`). What is left per user is the collection scan the needed
+  list already pays. The grouped join can't be split that way (the join *is* per user), would
+  have re-stated the valuation's price parsing and the basic-land test in SQL (a second
+  definition of each, per dialect), and costs more per request on both backends. Postgres was a
+  real local server here (`pg_ctlcluster 16 main start` in the dev container), not a plan
+  reading; production's smaller, I/O-bound Postgres will be slower in absolute terms for both
+  shapes, which only widens the gap — the memo's cold fold runs once per sync tick per replica,
+  the join on every miss. No index was added: the catalog side is a full read by design, and the
+  per-user part rides `idx_collection_items_user_game_card` like every collection scan.
+- **Keyed on what can change it, so it never needs an expiry.** The memo is keyed on the precon
+  catalog's version — `MAX(precon_decks.id)`: the sealed sync rebuilds the tables wholesale and
+  both backends hand out ever-increasing ids (`AUTOINCREMENT` on SQLite, a serial on Postgres),
+  so every rebuild moves it — and on the game's analytics price epoch, which every pass that
+  writes card prices or rows bumps. Keyed on the epoch alone, a rebuild would show stale decks
+  until the end of the tick (the epoch is bumped after all passes); keyed on the version alone,
+  prices would freeze. The version is also in the response-cache key, for the same reason. A
+  degraded Redis (no epoch to read) skips the memo rather than guessing a version — slower, never
+  wrong — the analytics cache's own stance. Concurrent misses wait on one fold (the per-game slot
+  is an async mutex held across it); a cancelled leader just drops the lock. The memo holds slugs,
+  never ids, so a request racing a rebuild reads a consistent (if briefly old) deck, never one
+  precon's numbers under another's tile.
+- **The ranking is cached per page; the detail is not cached.** The ranking body is the exact
+  bytes the route serves (`analytics_cache`, Collection surface), so MCP decodes the same bytes
+  (`Page`, `BuildablePrecon` and the precon tile derive `Deserialize` for that) and a page is one
+  key — a new filter or page is one collection scan, not a re-fold of the catalog. Caching the
+  per-user fold of *every* precon instead (one key per user, every page a hit) was considered:
+  ~60–140 KB a user against the in-process body cap of 256 entries is tens of MB, for a read that
+  costs ~0.15 s on a miss. The detail and buy list read one precon (≤ ~100 rows) and are the
+  needed list's per-request shape; they fold their own rows through the ranking's builder, so a
+  row and its detail agree by construction (tested equal), and they read no memo at all.
+- **Copies, capped per card, over the deck proper; basics reported, not ranked.** Distinct-card
+  counting was the alternative: it would call a deck of 30 Forests and 69 singletons that holds
+  one Forest "70/70 owned". Copies with `min(held, wanted)` per identity answer the question a
+  player asks ("how many more cards do I need?"), and match `missing_count` to the buy list's
+  quantities. The sideboard is out because it is out of `card_count` and the tile price — the
+  deck you build is the deck the tile describes. Basic lands are kept in every count (they are in
+  the box, and in the buy list) but out of `share`, because a third of every Commander deck is
+  basics anyone can fill, and ranking by a share they inflate floats land-heavy decks to the top;
+  "basic" is the deck analysis's own type-line test rather than a list of names, so snow basics
+  and Wastes follow it.
+- **The user's own decks are not subtracted.** The needed list compares every deck's demand
+  with the collection because it answers "what must I buy to build *all of these*"; this answers
+  "which precon is closest to what I own". Subtracting the decks' demand would make the answer
+  move with every deck edit and would need its own `sum`/`max` choice — a different, later
+  question (ranking the user's own decks by % owned is a follow-up of #762, not this read).
+- **`sort=cost` puts a floor after every known total.** A precon whose missing cards include
+  one with no price has a cost that is only a lower bound; sorting by that bound would rank a
+  list of forty unpriced cards as "free". Known totals first (cheapest up), then floors.
 
 ## Data ingest & datasets
 

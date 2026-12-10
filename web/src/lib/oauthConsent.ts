@@ -95,19 +95,21 @@ export type OAuthAccessDescriptions = {
  * informed consent, so it must cover everything the grant can do** (docs/invariants.md §
  * OAuth authorization server):
  *
- * - `mcp`: the MCP server's seventy-seven tools (`api/src/mcp/server.rs` `tool_list()`), of
+ * - `mcp`: the MCP server's seventy-eight tools (`api/src/mcp/server.rs` `tool_list()`), of
  *   which `is_write_tool` flags thirty-eight. Read, by item:
  *   1. collection and wish list — `get_holdings` / `list_holdings` (counts, and paging the
  *      cards on either list), `get_holdings_analysis` (summary, per-set completion,
  *      breakdown; the collection's value history, value change and movers),
- *      `get_product_holdings` / `list_product_holdings` (sealed copies, value summary);
+ *      `get_product_holdings` / `list_product_holdings` (sealed copies, value summary),
+ *      `get_buildable_precons` (precons ranked by how much of each the collection holds;
+ *      one precon's missing cards are `get_needed_cards` / `get_buy_list` with `precon`);
  *   2. exports and imports — `export_holdings` / `export_deck` (text / CSV),
  *      `get_import_job`;
  *   3. decks — `list_decks` / `get_deck` (with legality), `list_deck_folders`,
  *      `get_deck_analysis` (stats, legality, mana, roles, bracket, tokens, combos, pricing,
  *      suggestions — which read the collection — goldfish; also on a precon or another
  *      player's public deck), `compare_decks`, `get_needed_cards`, `get_buy_list` (from the
- *      needed cards or the wish list, with a TCGplayer link), `find_decks_with_card`,
+ *      needed cards, a precon's missing cards or the wish list, with a TCGplayer link), `find_decks_with_card`,
  *      `get_shared_cards` (owned cards several decks run in more copies than are held);
  *   4. life counter — `list_life_games` / `get_life_game`, `get_deck_records`;
  *   5. account, sharing and alerts — `get_account` (the username, handle and display
@@ -149,7 +151,8 @@ export type OAuthAccessDescriptions = {
  * - `api`: an API-audience token has API-key semantics wholesale — every `AuthUser` route
  *   (read) and, with write, every `WritableUser` route in `api/src/router.rs`. The lists
  *   below group those routes: account (`/api/auth/me` returns the email; username,
- *   currency and accent), collection / wish list / sealed products (incl. analytics, exports,
+ *   currency and accent), collection / wish list / sealed products (incl. analytics — the
+ *   precon ranking and a precon's missing cards among them — exports,
  *   imports — replace mode included — and the visibility toggles that make them public),
  *   decks, folders and deck analysis (incl. copying precons and public decks, adding a deck
  *   to the collection, deck visibility), the life counter, and catalog search / photo scan.
@@ -161,7 +164,8 @@ export const OAUTH_ACCESS_DESCRIPTIONS = {
       lead: 'View your cards, decks, games and price alerts, and browse the catalog:',
       items: [
         'Your collection and wish list (cards and sealed products), with their value, set ' +
-          'completion, value history and price movers',
+          'completion, value history and price movers, and how much of each preconstructed ' +
+          'deck you already own',
         'Your decks and deck folders, with their analysis, comparisons, the cards they still ' +
           'need or share between them, and buy lists',
         'Exports of your collection, wish list and decks, and the progress of your imports',

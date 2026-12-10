@@ -141,7 +141,7 @@ pub struct PreconSummary {
 }
 
 impl PreconSummary {
-    fn new(links: &Links, game: &str, precon: PreconDeckResponse) -> Self {
+    pub(crate) fn new(links: &Links, game: &str, precon: PreconDeckResponse) -> Self {
         let url = links.precon_page(game, &precon.slug);
         Self {
             slug: precon.slug,

@@ -14,19 +14,32 @@
 //! pages of at most [`MAX_LIMIT`] cards with the exact total and `has_more`, and each card
 //! names at most [`MAX_DECK_NAMES`] of the decks that want it (with the exact count).
 //!
+//! **With `precon`** (a slug, issue #762) the list is one preconstructed deck's missing cards
+//! instead — the REST `GET /api/collection/{game}/buildable/precons/{slug}` read through its
+//! core ([`buildable_precon_detail_for`]: the needed fold with the precon as the only demand,
+//! against the whole collection), with the precon's standing as `precon`. It takes no
+//! `deck_id`, `mode` or `demand` (one decklist, matched by card — refused, not ignored), and
+//! it is that REST route's Analytics class, charged in-tool ([`rate::BUILDABLE`]) after the
+//! argument checks; the decks' list stays General, as on REST. An unknown slug is the precon
+//! routes' "preconstructed deck not found".
+//!
 //! [`load_deck`]: crate::handlers::decks::load_deck
 
 use rmcp::model::Tool;
 use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::handlers::collection::buildable_precon_detail_for;
 use crate::handlers::decks::{
     NeedDemand, NeedMode, NeededCard, NeededParams, NeededTotals, needed_cards_for,
 };
 
 use super::super::dto::CardLine;
+use super::buildable_precons::Buildable;
+use super::precons::MAX_SLUG_CHARS;
 use super::{
-    ToolContext, ToolFailure, check_range, input_schema, read_only, resolve_deck_id, resolve_game,
+    ToolContext, ToolFailure, check_len, check_range, input_schema, rate, read_only,
+    resolve_deck_id, resolve_game, trimmed,
 };
 
 pub const NAME: &str = "get_needed_cards";
@@ -101,6 +114,13 @@ pub struct GetNeededCardsInput {
     #[serde(default)]
     #[schemars(with = "i64")]
     pub deck_id: Option<i64>,
+    /// Instead of the user's decks: what this preconstructed deck (a `slug` from
+    /// search_precons or get_buildable_precons) is missing from the collection. Not with
+    /// `deck_id`, `mode` or `demand`.
+    #[schemars(length(min = 1, max = 200))]
+    #[serde(default)]
+    #[schemars(with = "String")]
+    pub precon: Option<String>,
     /// Cards per page (1–100, default 50).
     #[schemars(range(min = 1, max = 100))]
     #[serde(default)]
@@ -123,6 +143,8 @@ pub struct GetNeededCardsOutput {
     pub demand: DemandMode,
     /// The deck the list is scoped to, or `null` for every deck.
     pub deck: Option<ScopedDeck>,
+    /// With `precon`: that precon and how much of it the collection holds (`null` otherwise).
+    pub precon: Option<Buildable>,
     /// The whole list's size and cost, whatever page this is.
     pub totals: NeededTotals,
     /// This page's cards, by name.
@@ -173,7 +195,8 @@ pub struct WantingDeck {
 pub fn tool() -> Tool {
     Tool::new(
         NAME,
-        "List the cards the user's decks need more copies of than their collection holds — a \
+        format!(
+            "List the cards the user's decks need more copies of than their collection holds — a \
          shopping list for building every deck at once, or with `deck_id` (from list_decks) \
          for one deck: that deck's share of the shortfall across every deck, so a copy two \
          decks share is never counted as owned by both. Maybeboards don't count. `mode` \
@@ -188,7 +211,13 @@ pub fn tool() -> Tool {
          `null` means unpriced, never free — and `totals` sums the whole list (a total is a \
          floor while its unpriced count is above 0). Sorted by name, up to 100 cards a page \
          with the exact `total` and `has_more`. get_buy_list with source \"decks\" gives the \
-         same shortfall as a store-ready buy list.",
+         same shortfall as a store-ready buy list. With `precon` (a precon's `slug`) it lists \
+         instead what that preconstructed deck (command zone + mainboard) is missing from the \
+         whole collection — no `deck_id`, `mode` or `demand`; `decks` is empty and `precon` \
+         says how much of it is owned (get_buy_list with source \"precon\" gives it as a buy \
+         list). With `precon`: {}",
+            rate::BUILDABLE.sentence()
+        ),
         input_schema::<GetNeededCardsInput>(),
     )
     .with_title("Get needed cards")
@@ -202,26 +231,65 @@ fn window(input: &GetNeededCardsInput) -> Result<(u32, u8), ToolFailure> {
     Ok((page, limit))
 }
 
+/// What a valid call reads, after the argument checks — no DB work.
+#[derive(Debug)]
+enum Request {
+    Decks(NeededParams),
+    /// A precon's slug, trimmed and bounded.
+    Precon(String),
+}
+
+fn request(input: &GetNeededCardsInput) -> Result<Request, ToolFailure> {
+    if let Some(precon) = input.precon.as_deref() {
+        if input.deck_id.is_some() || input.mode.is_some() || input.demand.is_some() {
+            return Err(ToolFailure::new(
+                "precon takes no deck_id, mode or demand: a precon's missing cards are matched \
+                 by card against the whole collection",
+            ));
+        }
+        let slug =
+            trimmed(Some(precon)).ok_or_else(|| ToolFailure::new("precon must not be empty"))?;
+        check_len("precon", slug, MAX_SLUG_CHARS)?;
+        return Ok(Request::Precon(slug.to_string()));
+    }
+    Ok(Request::Decks(NeededParams {
+        mode: input.mode.unwrap_or_default().into(),
+        demand: input.demand.unwrap_or_default().into(),
+        deck_id: input.deck_id.map(resolve_deck_id).transpose()?,
+    }))
+}
+
 pub async fn run(
     ctx: &ToolContext<'_>,
     input: GetNeededCardsInput,
 ) -> Result<GetNeededCardsOutput, ToolFailure> {
     let game = resolve_game(input.game.as_deref())?;
     let (page, limit) = window(&input)?;
-    let deck_id = input.deck_id.map(resolve_deck_id).transpose()?;
     let mode = input.mode.unwrap_or_default();
     let demand = input.demand.unwrap_or_default();
-    let params = NeededParams {
-        mode: mode.into(),
-        demand: demand.into(),
-        deck_id,
+    let user_id = ctx.principal.user.id;
+    let (data, totals, deck, precon) = match request(&input)? {
+        Request::Decks(params) => {
+            let list = needed_cards_for(ctx.state, user_id, &game, &params).await?;
+            let deck = list.deck.map(|deck| ScopedDeck {
+                url: ctx.links.deck_page(&game, deck.id),
+                deck_id: deck.id,
+                name: deck.name,
+            });
+            (list.data, list.totals, deck, None)
+        }
+        Request::Precon(slug) => {
+            // The REST route's Analytics class, charged before any read.
+            rate::BUILDABLE.charge(ctx, NAME).await?;
+            let detail = buildable_precon_detail_for(ctx.state, user_id, &game, &slug).await?;
+            let precon = Buildable::new(ctx.links, &game, detail.summary);
+            (detail.data, detail.totals, None, Some(precon))
+        }
     };
-    let list = needed_cards_for(ctx.state, ctx.principal.user.id, &game, &params).await?;
 
-    let total = list.data.len();
+    let total = data.len();
     let skip = (page as usize - 1).saturating_mul(usize::from(limit));
-    let cards: Vec<Needed> = list
-        .data
+    let cards: Vec<Needed> = data
         .into_iter()
         .skip(skip)
         .take(usize::from(limit))
@@ -231,12 +299,9 @@ pub async fn run(
     Ok(GetNeededCardsOutput {
         mode,
         demand,
-        deck: list.deck.map(|deck| ScopedDeck {
-            url: ctx.links.deck_page(&game, deck.id),
-            deck_id: deck.id,
-            name: deck.name,
-        }),
-        totals: list.totals,
+        deck,
+        precon,
+        totals,
         cards,
         page,
         total,
@@ -275,6 +340,7 @@ mod tests {
             mode: None,
             demand: None,
             deck_id: None,
+            precon: None,
             limit,
             page,
             game: None,
@@ -293,6 +359,33 @@ mod tests {
         ] {
             assert!(window(&bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_precon_refuses_the_decks_arguments() {
+        let mut call = input(None, None);
+        call.precon = Some("  turtle-power-tmc ".to_string());
+        assert!(matches!(request(&call), Ok(Request::Precon(slug)) if slug == "turtle-power-tmc"));
+        let mut empty = input(None, None);
+        empty.precon = Some("   ".to_string());
+        assert!(request(&empty).is_err());
+        let mut long = input(None, None);
+        long.precon = Some("x".repeat(MAX_SLUG_CHARS + 1));
+        assert!(request(&long).is_err());
+        for refuse in [
+            |c: &mut GetNeededCardsInput| c.deck_id = Some(1),
+            |c: &mut GetNeededCardsInput| c.mode = Some(Matching::Card),
+            |c: &mut GetNeededCardsInput| c.demand = Some(DemandMode::Max),
+        ] {
+            let mut call = input(None, None);
+            call.precon = Some("turtle-power-tmc".to_string());
+            refuse(&mut call);
+            assert!(request(&call).is_err(), "{call:?}");
+        }
+        // Without a precon the decks' arguments pass through as before.
+        let mut decks = input(None, None);
+        decks.deck_id = Some(4);
+        assert!(matches!(request(&decks), Ok(Request::Decks(p)) if p.deck_id == Some(4)));
     }
 
     #[test]

@@ -125,11 +125,13 @@ describe('resource-kind wording', () => {
     const read = levelText(mcp.read)
     const write = levelText(mcp.write)
     // get_holdings / list_holdings / get_holdings_analysis (summary, sets, breakdown, value
-    // history / change / movers) and the sealed get_product_holdings / list_product_holdings.
+    // history / change / movers), the sealed get_product_holdings / list_product_holdings, and
+    // get_buildable_precons (with get_needed_cards / get_buy_list's `precon`).
     for (const covered of [
       'Your collection and wish list (cards and sealed products)',
       'set completion',
       'value history and price movers',
+      'how much of each preconstructed deck you already own',
     ]) {
       expect(read).toContain(covered)
     }
