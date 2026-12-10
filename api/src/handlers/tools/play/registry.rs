@@ -41,9 +41,9 @@ use crate::entities::{play_room, play_seat};
 use crate::error::AppError;
 use crate::play::engine::{self, ActionError};
 use crate::play::rng::PlayRng;
-#[cfg(test)]
-use crate::play::types::Snapshot;
-use crate::play::types::{Action, RoomState, RoomStatus, RoomSummary, SeatId, ServerMessage};
+use crate::play::types::{
+    Action, Peek, RoomState, RoomStatus, RoomSummary, SeatId, ServerMessage, Snapshot,
+};
 use crate::play::view;
 
 /// How often dirty rooms are written back (and idle ones evicted).
@@ -106,6 +106,12 @@ pub(crate) struct Room {
     pub id: i32,
     table: tokio::sync::Mutex<Table>,
     connections: Mutex<Connections>,
+    /// A change counter for the one reader that has no socket to be pushed to: an assistant
+    /// seat waiting over MCP ([`PlayRegistry::wait_for_change`]). Bumped by every write that
+    /// already fans out to the sockets (an applied action, a presence change, the start, a
+    /// lobby push, a seat or room closing), after that fan-out — so a waiter wakes for exactly
+    /// what a socket would have been told. The value means nothing but "it moved".
+    changed: tokio::sync::watch::Sender<u64>,
 }
 
 impl Room {
@@ -118,7 +124,13 @@ impl Room {
                 dirty: false,
             }),
             connections: Mutex::new(Connections::new()),
+            changed: tokio::sync::watch::Sender::new(0),
         }
+    }
+
+    /// Wake every assistant waiting on this room.
+    fn notify(&self) {
+        self.changed.send_modify(|n| *n = n.wrapping_add(1));
     }
 
     /// A snapshot of the table for `viewer`, or `None` while the room is a lobby.
@@ -134,6 +146,13 @@ impl Room {
             .state
             .as_ref()
             .map(|state| view::snapshot_for(state, viewer))
+    }
+
+    /// Test-only: the whole table in the clear — what a test compares a view **against** to
+    /// prove the view hid it. Never a source for anything sent.
+    #[cfg(test)]
+    pub(crate) async fn state_in_the_clear(&self) -> Option<RoomState> {
+        self.table.lock().await.state.clone()
     }
 
     /// The seats with at least one live socket.
@@ -273,16 +292,19 @@ impl PlayRegistry {
         let Some(room) = self.live(room_id) else {
             return;
         };
-        let entries = room.connections.lock().unwrap_or_else(|e| e.into_inner());
-        for conn in &entries.entries {
-            let _ = conn.tx.send(Outbound::Frame(ServerMessage::Lobby {
-                room: RoomSummary {
+        {
+            let entries = room.connections.lock().unwrap_or_else(|e| e.into_inner());
+            for conn in &entries.entries {
+                let _ = conn.tx.send(Outbound::Frame(ServerMessage::Lobby {
+                    room: RoomSummary {
+                        viewer_seat: conn.seat,
+                        ..summary.clone()
+                    },
                     viewer_seat: conn.seat,
-                    ..summary.clone()
-                },
-                viewer_seat: conn.seat,
-            }));
+                }));
+            }
         }
+        room.notify();
     }
 
     /// Send one frame to one connection (silently dropped if its writer task has already
@@ -364,23 +386,100 @@ impl PlayRegistry {
         let Some(state) = state.as_mut() else {
             return Err(ActionError::NotPlaying);
         };
-        let rng = rng.get_or_insert_with(PlayRng::from_entropy);
-        let outcome = engine::apply(state, actor, action, rng, Utc::now())?;
-        *dirty = true;
-
-        let entries = room.connections.lock().unwrap_or_else(|e| e.into_inner());
-        for conn in &entries.entries {
-            let patch = view::patch_for(state, &outcome.changes, conn.seat);
-            let _ = conn
-                .tx
-                .send(Outbound::Frame(ServerMessage::Patch { patch }));
-        }
-        if let Some(peek) = outcome.peek
-            && let Some(conn) = entries.entries.iter().find(|c| c.id == conn_id)
-        {
-            let _ = conn.tx.send(Outbound::Frame(ServerMessage::Peek { peek }));
+        let peek = apply_and_fan_out(room, state, rng, dirty, actor, action)?;
+        if let Some(peek) = peek {
+            let entries = room.connections.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(conn) = entries.entries.iter().find(|c| c.id == conn_id) {
+                let _ = conn.tx.send(Outbound::Frame(ServerMessage::Peek { peek }));
+            }
         }
         Ok(())
+    }
+
+    /// [`apply_action`](Self::apply_action) for the one actor with no socket: an **assistant
+    /// seat** playing over MCP. The same choke point — the engine applies it, the version
+    /// bumps by one and every connected socket gets its own per-viewer patch — but the private
+    /// `peek` answer goes back to the **calling request** instead of a connection, and so does
+    /// the table as `actor` now sees it (built under the same lock, through `view.rs`, with
+    /// `actor` as the viewer — never anyone else's view).
+    ///
+    /// The seat is marked present first ([`mark_present_locked`]), so the action lands on a
+    /// table that shows the assistant there.
+    pub(crate) async fn apply_for_caller(
+        &self,
+        room: &Arc<Room>,
+        actor: SeatId,
+        action: Action,
+    ) -> Result<(Snapshot, Option<Peek>), ActionError> {
+        let mut table = room.table.lock().await;
+        let Table { state, rng, dirty } = &mut *table;
+        let Some(state) = state.as_mut() else {
+            return Err(ActionError::NotPlaying);
+        };
+        mark_present_locked(room, state, dirty, actor);
+        let peek = apply_and_fan_out(room, state, rng, dirty, actor, action)?;
+        Ok((view::snapshot_for(state, Some(actor)), peek))
+    }
+
+    /// The table as `viewer` sees it — `None` while the room is still a lobby. For an
+    /// assistant seat (`mark_present`), the seat is first shown as present: an assistant has no
+    /// socket whose arrival could say so, so its first read or move after the table is built
+    /// (or comes back into memory) is that arrival, through `engine::set_connected` like any
+    /// other. It is never marked gone — MCP has no disconnect — so it stays lit until the
+    /// table next leaves memory.
+    pub(crate) async fn read_for(
+        &self,
+        room: &Arc<Room>,
+        viewer: SeatId,
+        mark_present: bool,
+    ) -> Option<Snapshot> {
+        let mut table = room.table.lock().await;
+        let Table { state, dirty, .. } = &mut *table;
+        let state = state.as_mut()?;
+        if mark_present {
+            mark_present_locked(room, state, dirty, viewer);
+        }
+        Some(view::snapshot_for(state, Some(viewer)))
+    }
+
+    /// Wait — **without** holding the table lock or anything else — until `room` changes in a
+    /// way that would have reached a socket, or `timeout` passes. Answers immediately when the
+    /// table's version already differs from `since` (a change the caller hasn't seen); while
+    /// the room is a lobby (no table, no version) any lobby push, or the start, ends the wait.
+    /// The caller re-reads afterwards; this only decides *when*.
+    ///
+    /// Bounded by the caller (`mcp/tools/play` caps it), and free of the database: the waiter
+    /// resolved its seat before and re-reads after, so a long wait never pins a connection.
+    pub(crate) async fn wait_for_change(
+        &self,
+        room: &Arc<Room>,
+        since: Option<u32>,
+        timeout: Duration,
+    ) {
+        // Subscribe before looking, so a change between the look and the wait still wakes us.
+        let mut rx = room.changed.subscribe();
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            {
+                let table = room.table.lock().await;
+                if let Some(state) = table.state.as_ref()
+                    && since != Some(state.version)
+                {
+                    return;
+                }
+            }
+            match tokio::time::timeout_at(deadline, rx.changed()).await {
+                // Something moved: a lobby is done waiting (its re-read is the answer); a table
+                // re-checks its version, since a change may have been one the caller had seen.
+                Ok(Ok(())) => {
+                    if room.table.lock().await.state.is_none() {
+                        return;
+                    }
+                }
+                // The room left memory (every sender dropped) or the time is up.
+                Ok(Err(_)) | Err(_) => return,
+            }
+        }
     }
 
     /// Lobby -> playing: build the table from the seats' loaded decks, deal, persist, and send
@@ -405,7 +504,7 @@ impl PlayRegistry {
         let seat_states = seats
             .iter()
             .map(|seat| {
-                engine::new_seat_state(
+                let mut built = engine::new_seat_state(
                     seat.id,
                     seat.seat_index,
                     seat.display_name.clone(),
@@ -413,7 +512,9 @@ impl PlayRegistry {
                     super::seat_deck(seat),
                     seat.deck_name.clone(),
                     row.starting_life,
-                )
+                );
+                built.is_assistant = seat.assistant_user_id.is_some();
+                built
             })
             .collect();
         let mut state = engine::new_room_state(&row.format, row.starting_life, seat_states);
@@ -452,6 +553,8 @@ impl PlayRegistry {
         }
         table.state = Some(state);
         table.dirty = false;
+        drop(table);
+        room.notify();
         Ok(())
     }
 
@@ -482,13 +585,7 @@ impl PlayRegistry {
         match engine::set_connected(state, seat, connected, Utc::now()) {
             Ok(changes) => {
                 *dirty = true;
-                let entries = room.connections.lock().unwrap_or_else(|e| e.into_inner());
-                for conn in &entries.entries {
-                    let patch = view::patch_for(state, &changes, conn.seat);
-                    let _ = conn
-                        .tx
-                        .send(Outbound::Frame(ServerMessage::Patch { patch }));
-                }
+                fan_out(room, state, &changes);
             }
             Err(err) => {
                 tracing::debug!(room = room.id, seat, error = %err, "presence update refused");
@@ -519,6 +616,7 @@ impl PlayRegistry {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&room_id);
+        room.notify();
     }
 
     /// Test-only: drop a room from the map without touching its sockets, standing in for the
@@ -538,15 +636,18 @@ impl PlayRegistry {
         let Some(room) = self.live(room_id) else {
             return;
         };
-        let entries = room.connections.lock().unwrap_or_else(|e| e.into_inner());
-        for conn in entries.entries.iter().filter(|c| c.seat == Some(seat)) {
-            let _ = conn.tx.send(Outbound::Close(
-                ServerMessage::Closed {
-                    reason: reason.to_string(),
-                },
-                CLOSE_ROOM_GONE,
-            ));
+        {
+            let entries = room.connections.lock().unwrap_or_else(|e| e.into_inner());
+            for conn in entries.entries.iter().filter(|c| c.seat == Some(seat)) {
+                let _ = conn.tx.send(Outbound::Close(
+                    ServerMessage::Closed {
+                        reason: reason.to_string(),
+                    },
+                    CLOSE_ROOM_GONE,
+                ));
+            }
         }
+        room.notify();
     }
 
     /// One sweep: write back every dirty table, then drop the rooms that have been empty for
@@ -610,6 +711,58 @@ impl PlayRegistry {
                 }
             }
         }
+    }
+}
+
+/// Apply one action under the table lock the caller holds and send every connection its own
+/// patch — the body both [`PlayRegistry::apply_action`] (a socket) and
+/// [`PlayRegistry::apply_for_caller`] (an assistant seat) run, so there is one choke point.
+/// Answers the private `peek`, for the caller to deliver to whoever asked.
+fn apply_and_fan_out(
+    room: &Room,
+    state: &mut RoomState,
+    rng: &mut Option<PlayRng>,
+    dirty: &mut bool,
+    actor: SeatId,
+    action: Action,
+) -> Result<Option<Peek>, ActionError> {
+    let rng = rng.get_or_insert_with(PlayRng::from_entropy);
+    let outcome = engine::apply(state, actor, action, rng, Utc::now())?;
+    *dirty = true;
+    fan_out(room, state, &outcome.changes);
+    Ok(outcome.peek)
+}
+
+/// Send every connection its own patch for `changes` (built per viewer by `view::patch_for`)
+/// and wake the assistant waiters. Called with the table lock held, so patches stay ordered.
+fn fan_out(room: &Room, state: &RoomState, changes: &engine::Changes) {
+    {
+        let entries = room.connections.lock().unwrap_or_else(|e| e.into_inner());
+        for conn in &entries.entries {
+            let patch = view::patch_for(state, changes, conn.seat);
+            let _ = conn
+                .tx
+                .send(Outbound::Frame(ServerMessage::Patch { patch }));
+        }
+    }
+    room.notify();
+}
+
+/// Show an assistant seat as present when the table says nobody is there — one
+/// `engine::set_connected(true)` (a version, a patch, a "connected" line), and only on that
+/// 0 → 1 edge, so repeated calls cost nothing. A seat with a live socket is never an assistant
+/// seat (its token is never shown), so this and the socket path never count the same seat.
+fn mark_present_locked(room: &Room, state: &mut RoomState, dirty: &mut bool, seat: SeatId) {
+    let absent = state
+        .seats
+        .iter()
+        .any(|s| s.id == seat && s.is_assistant && s.connections == 0);
+    if !absent {
+        return;
+    }
+    if let Ok(changes) = engine::set_connected(state, seat, true, Utc::now()) {
+        *dirty = true;
+        fan_out(room, state, &changes);
     }
 }
 

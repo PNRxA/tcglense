@@ -19,7 +19,7 @@ use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set, Tran
 
 use crate::auth::extractor::MaybeUser;
 use crate::entities::prelude::PlaySeat;
-use crate::entities::{play_room, play_seat};
+use crate::entities::{play_room, play_seat, user};
 use crate::error::AppError;
 use crate::extract::{JsonBody, Path};
 use crate::handlers::shared::require_game;
@@ -160,8 +160,23 @@ pub async fn load_seat_deck(
     )
     .await?;
 
-    let resolved =
-        super::decks::resolve_deck(&state, &game, &room, &seat, user.as_ref(), payload).await?;
+    Ok(Json(
+        load_seat_deck_for(&state, &game, &room, &seat, user.as_ref(), payload).await?,
+    ))
+}
+
+/// The body of [`load_seat_deck`] once the seat is authorized — shared with the MCP
+/// `load_play_deck` tool, which authorizes an assistant seat by account instead of by token.
+/// The caller has already checked the room is a lobby. Loading always clears `ready`.
+pub(crate) async fn load_seat_deck_for(
+    state: &AppState,
+    game: &str,
+    room: &play_room::Model,
+    seat: &play_seat::Model,
+    user: Option<&user::Model>,
+    payload: LoadDeckRequest,
+) -> Result<SeatView, AppError> {
+    let resolved = super::decks::resolve_deck(state, game, room, seat, user, payload).await?;
     let deck_json = serde_json::to_string(&resolved.cards)
         .map_err(|err| AppError::Internal(format!("failed to encode a play decklist: {err}")))?;
 
@@ -180,12 +195,12 @@ pub async fn load_seat_deck(
 
     touch_room(&state.db, room.id).await?;
     let view = seat_view(
-        &room,
+        room,
         &seat,
         state.play.connected_seats(room.id).contains(&seat.id),
     );
-    push_lobby(&state, &room).await?;
-    Ok(Json(view))
+    push_lobby(state, room).await?;
+    Ok(view)
 }
 
 /// `POST .../seats/{seat_id}/ready` (seat token) -> the seat.
@@ -209,7 +224,20 @@ pub async fn set_seat_ready(
     )
     .await?;
 
-    if payload.ready && seat.deck_json.is_none() {
+    Ok(Json(
+        set_seat_ready_for(&state, &room, &seat, payload.ready).await?,
+    ))
+}
+
+/// The body of [`set_seat_ready`] once the seat is authorized (shared with the MCP
+/// `load_play_deck` tool's `ready`). The caller has already checked the room is a lobby.
+pub(crate) async fn set_seat_ready_for(
+    state: &AppState,
+    room: &play_room::Model,
+    seat: &play_seat::Model,
+    ready: bool,
+) -> Result<SeatView, AppError> {
+    if ready && seat.deck_json.is_none() {
         return Err(AppError::Validation(
             "load a deck before readying up".to_string(),
         ));
@@ -217,7 +245,7 @@ pub async fn set_seat_ready(
 
     let seat = play_seat::ActiveModel {
         id: Set(seat.id),
-        ready: Set(payload.ready),
+        ready: Set(ready),
         ..Default::default()
     }
     .update(&state.db)
@@ -225,12 +253,12 @@ pub async fn set_seat_ready(
 
     touch_room(&state.db, room.id).await?;
     let view = seat_view(
-        &room,
+        room,
         &seat,
         state.play.connected_seats(room.id).contains(&seat.id),
     );
-    push_lobby(&state, &room).await?;
-    Ok(Json(view))
+    push_lobby(state, room).await?;
+    Ok(view)
 }
 
 /// Leave a seat, or (as the host) remove someone else's.
@@ -272,13 +300,24 @@ pub async fn leave_seat(
         ));
     }
 
+    remove_seat_for(&state, &room, &seat).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Delete a seat once the caller is known to be allowed to (its holder, or the host for
+/// someone else's): the row, the room's `updated_at`, the seat's sockets told why, and a fresh
+/// lobby for everyone else. Shared with the MCP `leave_play_room` tool.
+pub(crate) async fn remove_seat_for(
+    state: &AppState,
+    room: &play_room::Model,
+    seat: &play_seat::Model,
+) -> Result<(), AppError> {
     PlaySeat::delete_by_id(seat.id).exec(&state.db).await?;
     touch_room(&state.db, room.id).await?;
     state
         .play
         .close_seat(room.id, seat.id, "you were removed from this table");
-    push_lobby(&state, &room).await?;
-    Ok(StatusCode::NO_CONTENT)
+    push_lobby(state, room).await
 }
 
 // ---------- Helpers ----------

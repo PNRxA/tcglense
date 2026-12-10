@@ -50,6 +50,7 @@ use crate::error::AppError;
 use crate::play::types::{CardDef, RoomStatus, RoomSummary, SeatView};
 use crate::state::AppState;
 
+pub(crate) mod assistant;
 pub(crate) mod decks;
 pub(crate) mod registry;
 pub(crate) mod rooms;
@@ -243,6 +244,7 @@ pub(crate) fn seat_view(
         display_name: seat.display_name.clone(),
         is_host: seat.user_id == Some(room.host_user_id),
         is_user: seat.user_id.is_some(),
+        is_assistant: seat.assistant_user_id.is_some(),
         ready: seat.ready,
         connected,
         deck_source: seat.deck_source.clone(),

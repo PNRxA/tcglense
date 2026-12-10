@@ -5,9 +5,14 @@
  */
 export type PlaySeatView = { id: number, seat_index: number, display_name: string, is_host: boolean, 
 /**
- * Backed by an account (a guest seat is not).
+ * Backed by an account (a guest seat is not — nor is an assistant seat).
  */
-is_user: boolean, ready: boolean, 
+is_user: boolean, 
+/**
+ * An assistant seat: the AI assistant of the account that seated it, playing over MCP.
+ * It holds no socket, so `connected` says nothing about it.
+ */
+is_assistant: boolean, ready: boolean, 
 /**
  * Has at least one live socket.
  */

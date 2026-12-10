@@ -92,6 +92,7 @@ mod m20240101_000089_add_cards_listing_index;
 mod m20240101_000090_add_cards_oracle_id_set_code_index;
 mod m20240101_000091_create_oracle_tags_tables;
 mod m20240101_000092_create_deck_snapshots;
+mod m20240101_000093_add_play_seats_assistant;
 
 #[cfg(test)]
 pub(crate) use m20240101_000023_consolidate_foil_star_holdings::consolidate_foil_star_holdings;
@@ -194,6 +195,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20240101_000090_add_cards_oracle_id_set_code_index::Migration),
             Box::new(m20240101_000091_create_oracle_tags_tables::Migration),
             Box::new(m20240101_000092_create_deck_snapshots::Migration),
+            Box::new(m20240101_000093_add_play_seats_assistant::Migration),
         ]
     }
 }

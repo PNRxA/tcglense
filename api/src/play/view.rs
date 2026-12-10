@@ -90,6 +90,7 @@ pub fn seat_snapshot(state: &RoomState, seat: &SeatState, viewer: Option<SeatId>
         seat_index: seat.seat_index,
         name: seat.name.clone(),
         is_host: seat.is_host,
+        is_assistant: seat.is_assistant,
         deck_name: seat.deck_name.clone(),
         life: seat.life,
         counters: seat.counters.clone(),

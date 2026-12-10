@@ -204,6 +204,7 @@ pub fn new_seat_state(
         seat_index,
         name,
         is_host,
+        is_assistant: false,
         deck,
         deck_name,
         life: starting_life,

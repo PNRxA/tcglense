@@ -33,8 +33,15 @@ pub struct Model {
     /// Seat order at the table, 0-based. Unique within the room — the index is what makes
     /// two simultaneous joins claim different chairs.
     pub seat_index: i32,
-    /// The account holding the seat, or NULL for a guest.
+    /// The account holding the seat, or NULL for a guest **and for an assistant seat**.
     pub user_id: Option<i32>,
+    /// Set only on an **assistant seat**: the account whose MCP credential seated its AI
+    /// assistant here (`mcp/tools/play/`). Such a seat has `user_id` NULL on purpose, so no
+    /// `user_id` lookup (the join's re-take, the room list, `viewer_seat`, the host check) can
+    /// ever resolve to it; its token is minted and thrown away, so no socket can hold it —
+    /// it is authorized by this account owning it. At most one per account per room
+    /// (`idx_play_seats_room_assistant`).
+    pub assistant_user_id: Option<i32>,
     /// 1..=32 characters after trimming, profanity-checked like a username.
     pub display_name: String,
     /// SHA-256 hex of the seat token (never the token itself).

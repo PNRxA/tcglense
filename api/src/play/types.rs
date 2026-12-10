@@ -232,6 +232,11 @@ pub struct SeatState {
     pub seat_index: i32,
     pub name: String,
     pub is_host: bool,
+    /// An **assistant seat** — played by the user's AI assistant over MCP rather than from a
+    /// socket (`play_seats.assistant_user_id`). Shown as such; the engine treats it like any
+    /// other seat. Absent in a table persisted before the flag existed.
+    #[serde(default)]
+    pub is_assistant: bool,
     /// Loaded before the game starts; consumed by `start_game` into `cards` + `library`.
     pub deck: Vec<CardDef>,
     pub deck_name: Option<String>,
@@ -342,6 +347,8 @@ pub struct SeatSnapshot {
     pub seat_index: i32,
     pub name: String,
     pub is_host: bool,
+    /// Played by the user's AI assistant over MCP (see `SeatState::is_assistant`).
+    pub is_assistant: bool,
     pub deck_name: Option<String>,
     pub life: i32,
     pub counters: BTreeMap<String, i32>,
@@ -599,8 +606,11 @@ pub struct SeatView {
     pub seat_index: i32,
     pub display_name: String,
     pub is_host: bool,
-    /// Backed by an account (a guest seat is not).
+    /// Backed by an account (a guest seat is not — nor is an assistant seat).
     pub is_user: bool,
+    /// An assistant seat: the AI assistant of the account that seated it, playing over MCP.
+    /// It holds no socket, so `connected` says nothing about it.
+    pub is_assistant: bool,
     pub ready: bool,
     /// Has at least one live socket.
     pub connected: bool,
