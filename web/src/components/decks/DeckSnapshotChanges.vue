@@ -26,6 +26,10 @@ const props = defineProps<{
 
 defineEmits<{ back: []; restore: [] }>()
 
+// The diff's layout is the History panel's (this view is keyed per snapshot and remounts), so
+// moving between snapshots keeps the owner's "By section" / "Whole deck" choice.
+const layout = defineModel<'sections' | 'deck'>('layout', { default: 'sections' })
+
 const CHANGE_LABELS: Record<DeckDiffChange, string> = {
   added: 'Added since this snapshot',
   removed: 'Removed since this snapshot',
@@ -75,6 +79,7 @@ const updating = computed(() => diffQuery.isFetching.value && !diffQuery.isPendi
         label="Couldn't refresh — showing the changes as they last loaded."
       />
       <DeckDiffView
+        v-model:layout="layout"
         :game="game"
         :diff="result.diff"
         :change-labels="CHANGE_LABELS"
@@ -90,7 +95,13 @@ const updating = computed(() => diffQuery.isFetching.value && !diffQuery.isPendi
           restore skips them.
         </p>
         <ul class="divide-y text-sm">
-          <li v-for="card in result.missing" :key="`${card.section}-${card.name}`" class="py-1">
+          <!-- One entry per printing, so a name can repeat within a section: the static,
+            server-ordered list is keyed by index too. -->
+          <li
+            v-for="(card, index) in result.missing"
+            :key="`${index}-${card.section}-${card.name}`"
+            class="py-1"
+          >
             {{ missingCardLine(card) }}
           </li>
         </ul>

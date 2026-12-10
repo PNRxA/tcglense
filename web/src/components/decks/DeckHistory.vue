@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, toRef } from 'vue'
+import { computed, ref, toRef } from 'vue'
 import { Camera, History, X } from '@lucide/vue'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -57,6 +57,10 @@ const {
 // Relative times are measured from when the list last arrived — they needn't tick while the
 // sheet is open.
 const now = computed(() => listQuery.dataUpdatedAt.value || Date.now())
+
+// The changes view's layout, held here so it survives moving between snapshots (that view
+// remounts per snapshot).
+const diffLayout = ref<'sections' | 'deck'>('sections')
 </script>
 
 <template>
@@ -91,7 +95,11 @@ const now = computed(() => listQuery.dataUpdatedAt.value || Date.now())
             </button>
           </div>
           <ul v-if="restoreResult.skipped.length" class="text-muted-foreground mt-2 text-xs">
-            <li v-for="card in restoreResult.skipped" :key="`${card.section}-${card.name}`">
+            <!-- One entry per printing (a name can repeat in a section): keyed by index too. -->
+            <li
+              v-for="(card, index) in restoreResult.skipped"
+              :key="`${index}-${card.section}-${card.name}`"
+            >
               {{ missingCardLine(card) }}
             </li>
           </ul>
@@ -103,6 +111,7 @@ const now = computed(() => listQuery.dataUpdatedAt.value || Date.now())
         <DeckSnapshotChanges
           v-if="viewing"
           :key="viewing.id"
+          v-model:layout="diffLayout"
           :game="game"
           :deck-id="deckId"
           :snapshot="viewing"

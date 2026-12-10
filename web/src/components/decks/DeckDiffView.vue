@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 import { Button } from '@/components/ui/button'
 import { useDetailModalLink } from '@/composables/useDetailModalLink'
 import type { DeckDiff, DeckDiffChange, DeckDiffSection } from '@/lib/api'
@@ -43,7 +43,9 @@ const props = withDefaults(
   },
 )
 
-const layout = ref<'sections' | 'deck'>('sections')
+// The layout is the caller's (`v-model:layout`), so it survives this view unmounting while
+// the next diff loads — picking another deck or snapshot keeps the owner's choice.
+const layout = defineModel<'sections' | 'deck'>('layout', { default: 'sections' })
 
 /** The whole-deck fold, shaped like a single section so both layouts share one renderer. */
 const wholeDeck = computed<DeckDiffSection[]>(() =>

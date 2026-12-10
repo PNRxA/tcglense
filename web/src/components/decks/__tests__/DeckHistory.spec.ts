@@ -306,4 +306,34 @@ describe('DeckHistory', () => {
     expect(wrapper.text()).toContain('no changes')
     expect(wrapper.find('[data-test="snapshot-missing"]').exists()).toBe(false)
   })
+  it('keeps the diff layout across snapshots and lists every printing of a missing card', async () => {
+    state.snapshots = [snapshot({ id: 1, label: 'v1' }), snapshot({ id: 2, label: 'v2' })]
+    state.diff = {
+      snapshot: state.snapshots[0]!,
+      diff: {
+        base: { id: 7, name: 'Krenko', format: null, total_cards: 60 },
+        other: { id: 7, name: 'Krenko', format: null, total_cards: 60 },
+        summary: { added: 0, removed: 0, changed: 0, finish_changed: 0, unchanged: 60 },
+        cards: [],
+        sections: [],
+      },
+      // One entry per printing: the same name twice in one section.
+      missing: [
+        { name: 'Gone Card', section: 'Main', quantity: 1, foil_quantity: 0 },
+        { name: 'Gone Card', section: 'Main', quantity: 2, foil_quantity: 0 },
+      ],
+    }
+    const wrapper = mountPanel()
+    const changes = () => wrapper.findAll('button').filter((b) => b.text().trim() === 'Changes')
+    await changes()[0]!.trigger('click')
+    expect(wrapper.findAll('[data-test="snapshot-missing"] li')).toHaveLength(2)
+    await button(wrapper, 'Whole deck').trigger('click')
+    expect(button(wrapper, 'Whole deck').attributes('aria-pressed')).toBe('true')
+
+    // Another snapshot remounts the changes view; the choice stays.
+    await button(wrapper, 'All snapshots').trigger('click')
+    await changes()[1]!.trigger('click')
+    expect(wrapper.text()).toContain('Changes since “v2”')
+    expect(button(wrapper, 'Whole deck').attributes('aria-pressed')).toBe('true')
+  })
 })

@@ -68,7 +68,7 @@ pub async fn list_snapshots(
         (status = 401, description = "Missing or invalid API key."),
         (status = 403, description = "API key is read-only."),
         (status = 404, description = "Unknown game, or the deck is not the caller's."),
-        (status = 422, description = "Oversized label, or the deck's 25 manual snapshots are all in use."),
+        (status = 422, description = "Oversized label, the deck's 25 manual snapshots are all in use, or the deck can't be snapshotted (past the section cap)."),
     ),
 )]
 pub async fn create_deck_snapshot(
@@ -179,6 +179,7 @@ pub async fn diff_snapshot(
         (status = 401, description = "Missing or invalid API key."),
         (status = 403, description = "API key is read-only."),
         (status = 404, description = "Unknown game, the deck is not the caller's, or the snapshot is not this deck's."),
+        (status = 422, description = "The deck can't be snapshotted for the undo (past the section cap); nothing was written."),
     ),
 )]
 pub async fn restore_snapshot(

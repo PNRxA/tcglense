@@ -143,9 +143,9 @@ pub(crate) async fn take_snapshot_in<C: ConnectionTrait>(
     // Never store what `decode` would refuse: a deck the payload can't represent (in practice
     // only one past the section cap, which concurrent section creates can race past) is a
     // `422` with nothing written — for a restore, before it has replaced anything.
-    payload.validate().map_err(|why| {
-        AppError::Validation(format!("this deck can't be snapshotted ({why})"))
-    })?;
+    payload
+        .validate()
+        .map_err(|why| AppError::Validation(format!("this deck can't be snapshotted ({why})")))?;
     let row = deck_snapshot::ActiveModel {
         deck_id: Set(deck_id),
         label: Set(label),

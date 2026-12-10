@@ -102,6 +102,9 @@ const otherIdForQuery = computed(() => otherId.value ?? 0)
 const enabled = computed(() => otherId.value != null)
 const diffQuery = useDeckDiffQuery(game, deckId, otherIdForQuery, enabled)
 const diff = computed(() => (enabled.value ? diffQuery.data.value : undefined))
+// Held here, not in `DeckDiffView` (which unmounts while a new comparison loads), so picking
+// another deck keeps the "By section" / "Whole deck" choice.
+const layout = ref<'sections' | 'deck'>('sections')
 const pending = computed(() => enabled.value && diffQuery.isPending.value)
 const updating = computed(() => enabled.value && diffQuery.isFetching.value && !pending.value)
 </script>
@@ -163,7 +166,7 @@ const updating = computed(() => enabled.value && diffQuery.isFetching.value && !
           v-if="diffQuery.isRefetchError.value"
           label="Couldn't refresh — showing the comparison as it last loaded."
         />
-        <DeckDiffView :game="game" :diff="diff" />
+        <DeckDiffView v-model:layout="layout" :game="game" :diff="diff" />
       </template>
     </CardContent>
   </Card>

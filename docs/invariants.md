@@ -1427,8 +1427,13 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   the insert is still stated once. It restores **cards and sections only, never the header** (id,
   name, format, description, folder, sharing stay), and a card that no longer resolves is
   **skipped and reported** by name, never a failed restore. A stored payload is data:
-  `SnapshotPayload::decode` refuses one past `MAX_SECTIONS_PER_DECK`, with duplicate section names
-  or a count past `MAX_CARD_QUANTITY` (and merges duplicate rows) before anything is written.
+  `SnapshotPayload::decode` runs `validate` — refusing no sections or more than
+  `MAX_SECTIONS_PER_DECK`, a blank or over-long section name, two names **exactly** equal (compared
+  as stored, like the unique index — names differing only by whitespace are two sections, and the
+  restore writes them untrimmed), a dangling section or a count past `MAX_CARD_QUANTITY` (and merges
+  duplicate rows) — before anything is written. It must accept every state a live deck can be in,
+  and `take_snapshot_in` runs the same `validate` on each capture: what it refuses is a `422` at
+  take time (so a restore's undo refuses up front), never a stored row that later reads as a 500.
   Over MCP (§ MCP server) the four snapshot tools call these same cores after `load_deck`, and
   "what changed since" is `compare_decks` with a `snapshot_id` — the same `snapshot_deck_detail`
   + `diff_decks`, never a fifth snapshot tool or a second diff.
