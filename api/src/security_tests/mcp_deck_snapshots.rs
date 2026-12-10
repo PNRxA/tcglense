@@ -145,6 +145,7 @@ async fn snapshot_restore_and_undo_round_trip_against_rest() {
     );
     assert_eq!(listed["max_manual"], 25);
     assert_eq!(listed["max_auto"], 5);
+    assert_eq!(listed["max_assistant"], 5);
     let (status, _, rest) = send(
         &app,
         get_with_bearer(&format!("/api/decks/mtg/{deck_id}/snapshots"), &session),
@@ -162,7 +163,12 @@ async fn snapshot_restore_and_undo_round_trip_against_rest() {
         ids(&listed["snapshots"], "snapshot_id"),
         ids(&rest["data"], "id")
     );
-    assert_eq!(ids(&listed["snapshots"], "snapshot_id"), [snap_id]);
+    // Newest first: this one, then the assistant snapshot `starting_deck`'s first card edit
+    // took on the quiet deck (`mcp_deck_autosnapshot`).
+    let listed_ids = ids(&listed["snapshots"], "snapshot_id");
+    assert_eq!(listed_ids.len(), 2, "{listed:?}");
+    assert_eq!(listed_ids[0], snap_id);
+    assert_eq!(listed["snapshots"][1]["origin"], "assistant");
 
     edit(&app, &key, deck_id).await;
     let edited = contents(&app, &session, deck_id).await;
@@ -489,7 +495,9 @@ async fn the_manual_cap_is_a_readable_refusal() {
         tool_error(&call(&app, &key, "snapshot_deck", json!({ "deck_id": deck_id })).await);
     assert!(message.contains("at most 25 snapshots"), "{message}");
     assert!(message.contains("delete one first"), "{message}");
-    assert_eq!(snapshot_count(&app).await, 25);
+    // The 25 manual ones, plus the assistant snapshot `starting_deck`'s first card edit took —
+    // its own budget, which the manual cap neither counts nor refuses.
+    assert_eq!(snapshot_count(&app).await, 26);
 }
 
 #[tokio::test]

@@ -78,9 +78,15 @@ async fn preview_then_real(
     assert_eq!(preview["preview"], true, "{tool}: {preview:?}");
     assert_eq!(tables(app).await, before, "{tool}: a preview wrote");
 
+    // A preview never takes the assistant snapshot a real deck edit may take first
+    // (`mcp_deck_autosnapshot`), so the real answer's `auto_snapshot` has no twin.
+    assert!(
+        preview.get("auto_snapshot").is_none(),
+        "{tool}: {preview:?}"
+    );
     let real = structured(&call(app, key, tool, arguments).await);
     assert!(real.get("preview").is_none(), "{tool}: {real:?}");
-    let mut paths: Vec<&[&str]> = vec![&["preview"]];
+    let mut paths: Vec<&[&str]> = vec![&["preview"], &["auto_snapshot"]];
     paths.extend_from_slice(ignored);
     assert_eq!(
         without(preview.clone(), &paths),

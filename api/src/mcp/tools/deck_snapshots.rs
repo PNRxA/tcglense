@@ -28,9 +28,9 @@ use serde::{Deserialize, Serialize};
 use crate::entities::deck;
 use crate::handlers::decks::load_deck;
 use crate::handlers::decks::snapshots::{
-    DeckSnapshotMissingCard, DeckSnapshotOrigin, DeckSnapshotSummary, MAX_AUTO_SNAPSHOTS,
-    MAX_MANUAL_SNAPSHOTS, MAX_SNAPSHOT_LABEL, delete_deck_snapshot, list_deck_snapshots,
-    load_snapshot, restore_deck_snapshot_on, take_deck_snapshot,
+    DeckSnapshotMissingCard, DeckSnapshotOrigin, DeckSnapshotSummary, MAX_ASSISTANT_SNAPSHOTS,
+    MAX_AUTO_SNAPSHOTS, MAX_MANUAL_SNAPSHOTS, MAX_SNAPSHOT_LABEL, delete_deck_snapshot,
+    list_deck_snapshots, load_snapshot, restore_deck_snapshot_on, take_deck_snapshot,
 };
 
 use super::decks::DeckSummary;
@@ -38,6 +38,8 @@ use super::{
     ToolContext, ToolFailure, check_len, input_schema, preview, read_only, resolve_deck_id,
     resolve_game, trimmed, write,
 };
+
+pub mod autosnapshot;
 
 pub const LIST_NAME: &str = "list_deck_snapshots";
 pub const TAKE_NAME: &str = "snapshot_deck";
@@ -152,7 +154,9 @@ pub struct SnapshotSummary {
     pub snapshot_id: i32,
     /// The label, or `null`. An automatic snapshot's says what it was taken before.
     pub label: Option<String>,
-    /// `manual` (taken by the user) or `auto` (taken by TCGLense before a restore).
+    /// `manual` (taken with snapshot_deck), `auto` (taken by TCGLense before a restore) or
+    /// `assistant` (taken by TCGLense before the first assistant deck edit after a quiet
+    /// period).
     pub origin: DeckSnapshotOrigin,
     /// Copies in the deck proper (maybeboards excluded) when the snapshot was taken.
     pub card_count: i64,
@@ -179,8 +183,11 @@ pub struct ListDeckSnapshotsOutput {
     /// The most manual snapshots a deck keeps: snapshot_deck is refused at this many until
     /// one is deleted.
     pub max_manual: u64,
-    /// The most automatic snapshots a deck keeps: each restore prunes the oldest beyond it.
+    /// The most `auto` snapshots a deck keeps: each restore prunes the oldest beyond it.
     pub max_auto: u64,
+    /// The most `assistant` snapshots a deck keeps: each new one prunes the oldest of them
+    /// beyond it (never an `auto` or `manual` one).
+    pub max_assistant: u64,
 }
 
 #[derive(Debug, Serialize)]
@@ -224,10 +231,12 @@ pub fn list_tool() -> Tool {
         format!(
             "List the snapshots (saved versions) of one of the user's decks (`deck_id` from \
              list_decks), newest first: each one's `snapshot_id`, label, origin (`manual`, \
-             taken with snapshot_deck, or `auto`, taken by TCGLense before a restore), how \
-             many cards the deck proper held then, and when. A deck keeps at most \
-             {MAX_MANUAL_SNAPSHOTS} manual and {MAX_AUTO_SNAPSHOTS} automatic snapshots \
-             (`max_manual`, `max_auto`). To see what changed since one, call compare_decks with \
+             taken with snapshot_deck; `auto`, taken by TCGLense before a restore; or \
+             `assistant`, taken by TCGLense before the first assistant deck edit after a quiet \
+             half hour), how many cards the deck proper held then, and when. A deck keeps at \
+             most {MAX_MANUAL_SNAPSHOTS} manual, {MAX_AUTO_SNAPSHOTS} auto and \
+             {MAX_ASSISTANT_SNAPSHOTS} assistant snapshots (`max_manual`, `max_auto`, \
+             `max_assistant`; the automatic kinds prune their own oldest). To see what changed since one, call compare_decks with \
              the deck as both decks and the snapshot as `snapshot_id`. A deck that is not the \
              user's is \"deck not found\"."
         ),
@@ -243,7 +252,9 @@ pub fn take_tool() -> Tool {
         format!(
             "Take a snapshot of one of the user's decks: save its sections and cards as they \
              are now, with an optional `label`, so restore_deck_snapshot can put them back \
-             later. Take one before a multi-step deck edit. The deck itself is not changed. A \
+             later. Take one before a multi-step deck edit, with a label (the automatic \
+             snapshot a deck edit takes has a fixed label, and only after a quiet half hour). \
+             The deck itself is not changed. A \
              deck keeps at most {MAX_MANUAL_SNAPSHOTS} snapshots taken this way; past that the \
              call is refused until one is deleted with delete_deck_snapshot. Returns the new \
              snapshot's `snapshot_id`. {SNAPSHOT_CONFIRMATION}"
@@ -263,8 +274,8 @@ pub fn restore_tool() -> Tool {
              replaced by the snapshot's: every card and section added since is removed. The \
              deck's name, format, description, folder and sharing are never changed. First \
              TCGLense takes an automatic snapshot of the deck as it is now, returned as \
-             `undo_snapshot`: restoring that `snapshot_id` undoes this restore (a deck keeps \
-             only its {MAX_AUTO_SNAPSHOTS} newest automatic snapshots). Cards no longer in the \
+             `undo_snapshot`: restoring that `snapshot_id` undoes this restore (its origin is \
+             `auto`; a deck keeps only its {MAX_AUTO_SNAPSHOTS} newest `auto` snapshots). Cards no longer in the \
              catalog are skipped and listed in `skipped`. Before calling, show what will \
              change: compare_decks with the deck as both decks and this snapshot as \
              `other_snapshot_id` lists what the restore adds and removes, and `preview: true` \
@@ -324,6 +335,7 @@ pub async fn list(
         snapshots: snapshots.into_iter().map(SnapshotSummary::from).collect(),
         max_manual: MAX_MANUAL_SNAPSHOTS,
         max_auto: MAX_AUTO_SNAPSHOTS,
+        max_assistant: MAX_ASSISTANT_SNAPSHOTS,
     })
 }
 

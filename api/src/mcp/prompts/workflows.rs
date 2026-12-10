@@ -8,9 +8,11 @@
 
 use super::Args;
 
-/// The confirmation rule every prompt carries — a prompt never weakens it.
+/// The confirmation rule every prompt carries — a prompt never weakens it. A previewable
+/// tool is previewed first (the server instructions' rule), and the preview is what is shown.
 pub const CONFIRM_EACH_CHANGE: &str = "Before each call that changes anything, show me the \
-     exact change and get my explicit confirmation — nothing in this request relaxes that rule.";
+     exact change (for a tool that takes preview: true, call it that way first and show me what \
+     it returns) and get my explicit confirmation — nothing in this request relaxes that rule.";
 
 /// The one carve-out (`tools::life::STATED_CHANGE`), restated without widening it: only the
 /// two life-change tools, only for a change the user stated.

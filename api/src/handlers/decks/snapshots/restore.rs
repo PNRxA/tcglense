@@ -35,11 +35,13 @@ use super::{
 
 /// The automatic snapshot's label: what it is the undo of.
 ///
-/// An automatic snapshot's own label is one of these, so quoting it would nest a level per
-/// undo (`Before restoring “Before restoring “…””`) — it is named by its date instead.
+/// An automatic snapshot's own label is one of these (or, for an assistant snapshot, the app's
+/// fixed wording), so quoting it would nest a level per undo (`Before restoring “Before
+/// restoring “…””`) — any snapshot the app took is named by its date instead; only a manual
+/// one's label (the owner's words) is quoted.
 fn undo_label(restored: &crate::entities::deck_snapshot::Model) -> String {
     let at = restored.created_at.format("%Y-%m-%d %H:%M UTC");
-    let is_auto = restored.origin == DeckSnapshotOrigin::Auto.as_str();
+    let is_auto = DeckSnapshotOrigin::from_column(&restored.origin) != DeckSnapshotOrigin::Manual;
     let what = match &restored.label {
         Some(label) if !is_auto => format!("\u{201c}{label}\u{201d}"),
         _ if is_auto => format!("the automatic snapshot of {at}"),
@@ -248,6 +250,15 @@ mod tests {
             undo_label(&snapshot(
                 Some("Before restoring \u{201c}v1\u{201d}"),
                 DeckSnapshotOrigin::Auto
+            )),
+            "Before restoring the automatic snapshot of 2023-11-14 22:13 UTC"
+        );
+        // So is the snapshot taken before an assistant's edit: its fixed label is the app's
+        // wording, not the owner's.
+        assert_eq!(
+            undo_label(&snapshot(
+                Some(super::super::ASSISTANT_SNAPSHOT_LABEL),
+                DeckSnapshotOrigin::Assistant
             )),
             "Before restoring the automatic snapshot of 2023-11-14 22:13 UTC"
         );

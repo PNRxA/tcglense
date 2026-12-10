@@ -27,16 +27,22 @@ use serde::{Deserialize, Serialize};
 
 use crate::deck_import::categorize::preset_section;
 use crate::entities::{card, deck};
-use crate::handlers::decks::{DeckCardDelta, adjust_deck_cards, deck_header, load_deck};
+use crate::handlers::decks::{DeckCardDelta, adjust_deck_cards, load_deck};
 use crate::handlers::shared::CardResponse;
 
 use super::super::dto::CardLine;
 use super::deck_sections::{DeckSections, FALLBACK_SECTION, holding_sections, sole_holder};
-use super::decks::{DeckSummary, MAX_SECTION_CHARS};
+use super::deck_snapshots::SnapshotSummary;
+use super::deck_snapshots::autosnapshot::{self, AUTO_SNAPSHOT_RULE};
+use super::decks::MAX_SECTION_CHARS;
 use super::{
     ToolContext, ToolFailure, cards_by_external_id, input_schema, item_id, preview,
     resolve_deck_id, resolve_game, trimmed, write,
 };
+
+mod answer;
+
+pub use answer::{DeckCardResult, DeckRef, deck_ref, deck_ref_on, unknown_card};
 
 pub const ADD_NAME: &str = "add_deck_cards";
 pub const REMOVE_NAME: &str = "remove_deck_cards";
@@ -109,53 +115,12 @@ pub struct DeckCardsOutput {
     /// Sections this call created (always empty for a removal).
     pub created_sections: Vec<String>,
     pub items: Vec<DeckCardResult>,
+    /// The snapshot taken before this edit ([`autosnapshot`]); absent when none was.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_snapshot: Option<SnapshotSummary>,
     /// Present (true) only on a preview: nothing was written.
     #[serde(skip_serializing_if = "preview::is_false")]
     pub preview: bool,
-}
-
-/// The deck a card change applied to, after the change.
-#[derive(Debug, Serialize)]
-pub struct DeckRef {
-    pub deck_id: i32,
-    pub name: String,
-    /// Copies in the deck (maybeboard excluded) after the change.
-    pub card_count: i64,
-    /// An absolute link to the deck's page on the site.
-    pub url: String,
-}
-
-/// One item's outcome. `quantity` / `foil_quantity` are the card's resulting absolute
-/// counts **in `section`** (after this change); `section` and both counts are `null` when
-/// the item failed (`error`).
-#[derive(Debug, Serialize)]
-pub struct DeckCardResult {
-    pub card_id: String,
-    pub card: Option<CardLine>,
-    pub section: Option<String>,
-    pub quantity: Option<i32>,
-    pub foil_quantity: Option<i32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-}
-
-impl DeckCardResult {
-    /// A failed item: no section, no counts.
-    pub fn failed(card_id: String, card: Option<CardLine>, error: String) -> Self {
-        Self {
-            card_id,
-            card,
-            section: None,
-            quantity: None,
-            foil_quantity: None,
-            error: Some(error),
-        }
-    }
-}
-
-/// The per-item error for a card id the catalog does not hold.
-pub fn unknown_card(card_id: &str) -> String {
-    format!("unknown card_id '{card_id}'; use an id returned by search_cards")
 }
 
 /// How the deck tools' descriptions name the special sections (shared by the card tools).
@@ -175,7 +140,8 @@ pub fn add_tool() -> Tool {
              created (listed in `created_sections`). {SECTIONS_RULE} Returns each card's \
              resulting counts in its section; an unknown card_id is reported on its item and \
              the other items still apply. With `preview: true` nothing is written and the \
-             answer is exactly what the call would return. {DECK_CARDS_CONFIRMATION}"
+             answer is exactly what the call would return. {AUTO_SNAPSHOT_RULE} \
+             {DECK_CARDS_CONFIRMATION}"
         ),
         input_schema::<DeckCardsInput>(),
     )
@@ -194,7 +160,7 @@ pub fn remove_tool() -> Tool {
              and a printing with no copies left leaves the section, so report the resulting \
              counts this returns rather than assuming — `preview: true` returns them with \
              nothing written. Never creates a section. {SECTIONS_RULE} \
-             {DECK_CARDS_CONFIRMATION}"
+             {AUTO_SNAPSHOT_RULE} {DECK_CARDS_CONFIRMATION}"
         ),
         input_schema::<DeckCardsInput>(),
     )
@@ -286,7 +252,12 @@ pub async fn run(
         output.preview = true;
         Ok(output)
     } else {
-        write_on(ctx, &ctx.state.db, &deck, &cards, planned, direction).await
+        let auto_snapshot = autosnapshot::before_deck_edit(ctx, &deck).await?;
+        let output = write_on(ctx, &ctx.state.db, &deck, &cards, planned, direction).await?;
+        Ok(DeckCardsOutput {
+            auto_snapshot,
+            ..output
+        })
     }
 }
 
@@ -304,27 +275,8 @@ async fn write_on<C: ConnectionTrait + TransactionTrait>(
         deck: deck_ref_on(ctx, db, deck).await?,
         created_sections,
         items,
+        auto_snapshot: None,
         preview: false,
-    })
-}
-
-/// The deck a change applied to, with its card count after the change.
-pub async fn deck_ref(ctx: &ToolContext<'_>, deck: &deck::Model) -> Result<DeckRef, ToolFailure> {
-    deck_ref_on(ctx, &ctx.state.db, deck).await
-}
-
-/// [`deck_ref`] read on `db` — a preview's transaction, so the count is the would-be one.
-pub async fn deck_ref_on<C: ConnectionTrait>(
-    ctx: &ToolContext<'_>,
-    db: &C,
-    deck: &deck::Model,
-) -> Result<DeckRef, ToolFailure> {
-    let header = DeckSummary::new(ctx.links, deck_header(db, deck).await?);
-    Ok(DeckRef {
-        deck_id: header.deck_id,
-        name: header.name,
-        card_count: header.card_count,
-        url: header.url,
     })
 }
 

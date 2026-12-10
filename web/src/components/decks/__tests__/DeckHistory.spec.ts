@@ -163,6 +163,20 @@ describe('DeckHistory', () => {
     expect(rows[1]!.text()).toContain('1 card')
   })
 
+  it("marks a snapshot taken before an assistant's edit as automatic, titled by its kind", () => {
+    state.snapshots = [
+      snapshot({ id: 3, origin: 'assistant', label: "Before an assistant's edit" }),
+      snapshot({ id: 2, origin: 'auto', label: 'Before restoring “v1”' }),
+      snapshot({ id: 1 }),
+    ]
+    const wrapper = mountPanel()
+    const chips = wrapper.findAll('[data-test="snapshot-origin"]')
+    expect(chips).toHaveLength(2)
+    expect(chips[0]!.text()).toBe('Automatic')
+    expect(chips[0]!.attributes('title')).toContain("AI assistant's edit")
+    expect(chips[1]!.attributes('title')).toContain('before a restore')
+  })
+
   it('takes a snapshot with the trimmed label, or none', async () => {
     const wrapper = mountPanel()
     await wrapper.find('input').setValue('  v2 draft ')

@@ -20,9 +20,8 @@
 //! three tools' outcomes are plain from their arguments.
 
 use rmcp::model::Tool;
-use rmcp::schemars::JsonSchema;
 use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, TransactionTrait};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::auth::username::handle_of;
 use crate::entities::prelude::DeckCard;
@@ -36,10 +35,19 @@ use crate::handlers::decks::{
 
 use super::deck_cards::{DeckRef, deck_ref_on};
 use super::deck_sections::DeckSections;
+use super::deck_snapshots::SnapshotSummary;
+use super::deck_snapshots::autosnapshot::{self, AUTO_SNAPSHOT_RULE};
 use super::decks::{MAX_SECTION_CHARS, SectionSummary, section_summaries};
 use super::{
     SECTION_CONFIRMATION, ToolContext, ToolFailure, input_schema, preview, required,
     resolve_deck_id, resolve_game, write,
+};
+
+mod inputs;
+
+pub use inputs::{
+    CreateDeckSectionInput, DeleteDeckSectionInput, ReorderDeckSectionsInput,
+    UpdateDeckSectionInput,
 };
 
 pub const CREATE_NAME: &str = "create_deck_section";
@@ -61,95 +69,6 @@ pub const SECTION_DELETE_CONFIRMATION: &str = "Before the real call, call it wit
      (`deleted.card_count`) — then make the real call only after getting their explicit \
      confirmation.";
 
-#[derive(Debug, Deserialize, JsonSchema)]
-#[schemars(crate = "rmcp::schemars")]
-pub struct CreateDeckSectionInput {
-    /// The deck's `deck_id`, as returned by list_decks.
-    #[schemars(range(min = 1))]
-    pub deck_id: i64,
-    /// The new section's name (1–100 characters), e.g. "Sideboard", "Tokens" — not one the
-    /// deck has, ignoring case.
-    #[schemars(length(min = 1, max = MAX_SECTION_CHARS))]
-    pub name: String,
-    /// true to put the section outside the deck (a maybeboard: its cards count toward
-    /// nothing). Omitted = true only for a maybeboard name ("Maybeboard", "Maybe board",
-    /// "Considering").
-    #[serde(default)]
-    #[schemars(with = "bool")]
-    pub is_maybeboard: Option<bool>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
-    #[serde(default)]
-    #[schemars(with = "String")]
-    pub game: Option<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-#[schemars(crate = "rmcp::schemars")]
-pub struct UpdateDeckSectionInput {
-    /// The deck's `deck_id`, as returned by list_decks.
-    #[schemars(range(min = 1))]
-    pub deck_id: i64,
-    /// The section to change, by name (case-insensitive).
-    #[schemars(length(min = 1, max = MAX_SECTION_CHARS))]
-    pub section: String,
-    /// A new name (1–100 characters), not another section's (ignoring case). Omitted =
-    /// unchanged.
-    #[schemars(length(min = 1, max = MAX_SECTION_CHARS))]
-    #[serde(default)]
-    #[schemars(with = "String")]
-    pub new_name: Option<String>,
-    /// true = a maybeboard (outside the deck: its cards count toward nothing); false = part
-    /// of the deck. Omitted = unchanged.
-    #[serde(default)]
-    #[schemars(with = "bool")]
-    pub is_maybeboard: Option<bool>,
-    /// A new sort key (0–10000; sections are listed lowest first). Only this section
-    /// moves — no other is renumbered. Omitted = unchanged.
-    #[schemars(range(min = 0, max = MAX_SECTION_POSITION))]
-    #[serde(default)]
-    #[schemars(with = "i64")]
-    pub position: Option<i64>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
-    #[serde(default)]
-    #[schemars(with = "String")]
-    pub game: Option<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-#[schemars(crate = "rmcp::schemars")]
-pub struct DeleteDeckSectionInput {
-    /// The deck's `deck_id`, as returned by list_decks.
-    #[schemars(range(min = 1))]
-    pub deck_id: i64,
-    /// The section to delete, by name (case-insensitive).
-    #[schemars(length(min = 1, max = MAX_SECTION_CHARS))]
-    pub section: String,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
-    #[serde(default)]
-    #[schemars(with = "String")]
-    pub game: Option<String>,
-    /// true to preview: nothing is written, and the answer is what the call would return, marked `preview: true`. Default false.
-    #[serde(default)]
-    #[schemars(with = "bool")]
-    pub preview: Option<bool>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-#[schemars(crate = "rmcp::schemars")]
-pub struct ReorderDeckSectionsInput {
-    /// The deck's `deck_id`, as returned by list_decks.
-    #[schemars(range(min = 1))]
-    pub deck_id: i64,
-    /// Every one of the deck's section names (case-insensitive), each once, in the new
-    /// order.
-    #[schemars(length(min = 1, max = MAX_REORDER_SECTIONS))]
-    pub sections: Vec<String>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
-    #[serde(default)]
-    #[schemars(with = "String")]
-    pub game: Option<String>,
-}
-
 /// A section tool's answer: the deck, the section the call created or changed (or the one
 /// it deleted), and every section of the deck after the change, in order.
 #[derive(Debug, Serialize)]
@@ -163,6 +82,9 @@ pub struct DeckSectionsOutput {
     pub deleted: Option<DeletedSection>,
     /// Every section of the deck after the change, in order.
     pub sections: Vec<SectionSummary>,
+    /// The snapshot taken before this edit ([`autosnapshot`]); absent when none was.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_snapshot: Option<SnapshotSummary>,
     /// Present (true) only on a preview: nothing was written.
     #[serde(skip_serializing_if = "preview::is_false")]
     pub preview: bool,
@@ -198,7 +120,7 @@ pub fn create_tool() -> Tool {
              {SECTION_NAME_RULE} add_deck_cards and move_deck_cards create a \
              missing section themselves, so this is only needed for an empty one or an \
              explicit flag. Returns the new section and the deck's sections. \
-             {SECTION_CONFIRMATION}"
+             {AUTO_SNAPSHOT_RULE} {SECTION_CONFIRMATION}"
         ),
         input_schema::<CreateDeckSectionInput>(),
     )
@@ -221,7 +143,7 @@ pub fn update_tool() -> Tool {
              \"Considering\"), set `is_maybeboard` explicitly. The new name must not be another \
              section's, ignoring case. To put several sections in order, use \
              reorder_deck_sections. Never creates a section. Returns the section as stored \
-             and the deck's sections. {SECTION_CONFIRMATION}"
+             and the deck's sections. {AUTO_SNAPSHOT_RULE} {SECTION_CONFIRMATION}"
         ),
         input_schema::<UpdateDeckSectionInput>(),
     )
@@ -240,7 +162,7 @@ pub fn delete_tool() -> Tool {
              somewhere else move them with move_deck_cards first. The last section of a deck \
              cannot be deleted. Never creates a section. Returns the deck's remaining \
              sections. With `preview: true` nothing is written and the answer is exactly what \
-             the call would return. {SECTION_DELETE_CONFIRMATION}"
+             the call would return. {AUTO_SNAPSHOT_RULE} {SECTION_DELETE_CONFIRMATION}"
         ),
         input_schema::<DeleteDeckSectionInput>(),
     )
@@ -256,7 +178,8 @@ pub fn reorder_tool() -> Tool {
              every one of the deck's sections exactly once (get_deck lists them), in the order \
              wanted; a list with a section missing, unknown or repeated is refused and \
              nothing changes. Their positions become 0, 1, 2, … in that order. Never creates \
-             a section. Returns the deck's sections in the new order. {SECTION_CONFIRMATION}"
+             a section. Returns the deck's sections in the new order. {AUTO_SNAPSHOT_RULE} \
+             {SECTION_CONFIRMATION}"
         ),
         input_schema::<ReorderDeckSectionsInput>(),
     )
@@ -270,14 +193,19 @@ fn required_name<'a>(field: &str, value: &'a str) -> Result<&'a str, ToolFailure
     required(field, value, MAX_SECTION_CHARS)
 }
 
-/// The answer every section tool gives: the deck and its sections as they now stand.
+/// The answer every section tool gives: the deck and its sections as they now stand, and the
+/// snapshot taken before the edit, if one was.
 async fn answer(
     ctx: &ToolContext<'_>,
     deck: &deck::Model,
     touched: Option<i32>,
-    deleted: Option<DeletedSection>,
+    auto_snapshot: Option<SnapshotSummary>,
 ) -> Result<DeckSectionsOutput, ToolFailure> {
-    answer_on(ctx, &ctx.state.db, deck, touched, deleted).await
+    let output = answer_on(ctx, &ctx.state.db, deck, touched, None).await?;
+    Ok(DeckSectionsOutput {
+        auto_snapshot,
+        ..output
+    })
 }
 
 /// [`answer`] read on `db` (the pool, or a preview's transaction).
@@ -299,6 +227,7 @@ async fn answer_on<C: ConnectionTrait>(
         section,
         deleted,
         sections,
+        auto_snapshot: None,
         preview: false,
     })
 }
@@ -333,8 +262,9 @@ pub async fn create(
     DeckSections::load(ctx.state, &deck)
         .await?
         .check_new_name(name, None)?;
+    let auto_snapshot = autosnapshot::before_deck_edit(ctx, &deck).await?;
     let created = create_section_in(ctx.state, &deck, name, is_maybeboard).await?;
-    answer(ctx, &deck, Some(created.id), None).await
+    answer(ctx, &deck, Some(created.id), auto_snapshot).await
 }
 
 pub async fn update(
@@ -373,8 +303,9 @@ pub async fn update(
         position,
         is_maybeboard: input.is_maybeboard,
     };
+    let auto_snapshot = autosnapshot::before_deck_edit(ctx, &deck).await?;
     update_section_in(ctx.state, &deck, section_id, request).await?;
-    answer(ctx, &deck, Some(section_id), None).await
+    answer(ctx, &deck, Some(section_id), auto_snapshot).await
 }
 
 pub async fn delete(
@@ -422,7 +353,12 @@ pub async fn delete(
         output.preview = true;
         Ok(output)
     } else {
-        delete_on(ctx, &ctx.state.db, &deck, section_id, deleted).await
+        let auto_snapshot = autosnapshot::before_deck_edit(ctx, &deck).await?;
+        let output = delete_on(ctx, &ctx.state.db, &deck, section_id, deleted).await?;
+        Ok(DeckSectionsOutput {
+            auto_snapshot,
+            ..output
+        })
     }
 }
 
@@ -458,8 +394,9 @@ pub async fn reorder(
     let ids = sections
         .resolve_order(&input.sections)
         .map_err(ToolFailure::new)?;
+    let auto_snapshot = autosnapshot::before_deck_edit(ctx, &deck).await?;
     reorder_sections_in(ctx.state, &deck, &ids).await?;
-    answer(ctx, &deck, None, None).await
+    answer(ctx, &deck, None, auto_snapshot).await
 }
 
 #[cfg(test)]

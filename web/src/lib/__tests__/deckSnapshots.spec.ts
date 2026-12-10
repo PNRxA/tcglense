@@ -6,6 +6,7 @@ import {
   snapshotAbsoluteTime,
   snapshotCardCount,
   snapshotChangeSummary,
+  snapshotOriginChip,
   snapshotRelativeTime,
   snapshotTitle,
 } from '@/lib/deckSnapshots'
@@ -34,6 +35,18 @@ describe('snapshotTitle', () => {
     const when = snapshotAbsoluteTime('2026-12-01T10:00:00Z')
     expect(snapshotTitle(summary())).toBe(`Snapshot of ${when}`)
     expect(snapshotTitle(summary({ label: '   ' }))).toBe(`Snapshot of ${when}`)
+  })
+})
+
+describe('snapshotOriginChip', () => {
+  it('marks only the snapshots TCGLense took, saying which kind', () => {
+    expect(snapshotOriginChip(summary())).toBeNull()
+    const undo = snapshotOriginChip(summary({ origin: 'auto' }))
+    expect(undo?.label).toBe('Automatic')
+    expect(undo?.title).toContain('before a restore')
+    const assistant = snapshotOriginChip(summary({ origin: 'assistant' }))
+    expect(assistant?.label).toBe('Automatic')
+    expect(assistant?.title).toContain("before an AI assistant's edit")
   })
 })
 

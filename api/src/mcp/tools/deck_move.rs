@@ -31,6 +31,7 @@ use super::deck_cards::{
     SECTIONS_RULE, deck_ref_on, unknown_card,
 };
 use super::deck_sections::{DeckSections, holding_sections, sole_holder};
+use super::deck_snapshots::autosnapshot::{self, AUTO_SNAPSHOT_RULE};
 use super::decks::MAX_SECTION_CHARS;
 use super::{
     ToolContext, ToolFailure, app_error_message, cards_by_external_id, input_schema, item_id,
@@ -89,7 +90,7 @@ pub fn tool() -> Tool {
              created (listed in `created_sections`) only for an item that can move. {SECTIONS_RULE} Returns each \
              card's resulting counts in `to_section`. With `preview: true` nothing is \
              written and the answer is exactly what the call would return. \
-             {DECK_CARDS_CONFIRMATION}"
+             {AUTO_SNAPSHOT_RULE} {DECK_CARDS_CONFIRMATION}"
         ),
         input_schema::<MoveDeckCardsInput>(),
     )
@@ -159,7 +160,12 @@ pub async fn run(
         output.preview = true;
         Ok(output)
     } else {
-        write_on(ctx, &ctx.state.db, &deck, &cards, planned).await
+        let auto_snapshot = autosnapshot::before_deck_edit(ctx, &deck).await?;
+        let output = write_on(ctx, &ctx.state.db, &deck, &cards, planned).await?;
+        Ok(DeckCardsOutput {
+            auto_snapshot,
+            ..output
+        })
     }
 }
 
@@ -272,6 +278,7 @@ async fn write_on<C: ConnectionTrait + TransactionTrait>(
         deck: deck_ref_on(ctx, db, deck).await?,
         created_sections,
         items,
+        auto_snapshot: None,
         preview: false,
     })
 }

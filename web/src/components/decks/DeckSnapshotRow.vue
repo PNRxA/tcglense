@@ -1,24 +1,29 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { GitCompareArrows, RotateCcw, Trash2 } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import type { DeckSnapshotSummary } from '@/lib/api'
 import {
   snapshotAbsoluteTime,
   snapshotCardCount,
+  snapshotOriginChip,
   snapshotRelativeTime,
   snapshotTitle,
 } from '@/lib/deckSnapshots'
 
 // One snapshot in the History panel (issue #764): its name, when, how big, whether the app
-// took it, and the three things to do with it. Delete asks inline ("Delete? Yes / Cancel") —
+// took it (before a restore, or before an AI assistant's edit — issue #774), and the three things to do with it. Delete asks inline ("Delete? Yes / Cancel") —
 // lighter than a dialog, since a snapshot is not the deck.
-defineProps<{
+const props = defineProps<{
   snapshot: DeckSnapshotSummary
   /** Epoch ms the relative times are measured from. */
   now: number
   confirmingDelete: boolean
   deleting: boolean
 }>()
+
+// "Automatic" for both kinds the app takes (before a restore, before an assistant's edit).
+const chip = computed(() => snapshotOriginChip(props.snapshot))
 
 defineEmits<{
   changes: []
@@ -36,10 +41,11 @@ defineEmits<{
         <p class="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm font-medium">
           <span class="min-w-0 break-words">{{ snapshotTitle(snapshot) }}</span>
           <span
-            v-if="snapshot.origin === 'auto'"
+            v-if="chip"
             class="bg-info/15 text-info rounded-md px-1.5 py-0.5 text-xs font-medium"
-            title="Taken by TCGLense, e.g. just before a restore"
-            >Automatic</span
+            :title="chip.title"
+            data-test="snapshot-origin"
+            >{{ chip.label }}</span
           >
         </p>
         <p class="text-muted-foreground mt-0.5 text-xs">

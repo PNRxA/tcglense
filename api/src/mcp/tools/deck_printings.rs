@@ -31,6 +31,8 @@ use super::deck_cards::{
     deck_ref_on, unknown_card,
 };
 use super::deck_sections::{DeckSections, holding_sections, sole_holder};
+use super::deck_snapshots::SnapshotSummary;
+use super::deck_snapshots::autosnapshot::{self, AUTO_SNAPSHOT_RULE};
 use super::decks::MAX_SECTION_CHARS;
 use super::{
     ToolContext, ToolFailure, app_error_message, cards_by_external_id, input_schema, item_id,
@@ -80,6 +82,9 @@ pub struct PrintingItem {
 pub struct ChangePrintingsOutput {
     pub deck: DeckRef,
     pub items: Vec<PrintingResult>,
+    /// The snapshot taken before this edit ([`autosnapshot`]); absent when none was.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_snapshot: Option<SnapshotSummary>,
     /// Present (true) only on a preview: nothing was written.
     #[serde(skip_serializing_if = "preview::is_false")]
     pub preview: bool,
@@ -119,7 +124,7 @@ pub fn tool() -> Tool {
              creates a section. {SECTIONS_RULE} Returns each item's old and new printing and \
              the new printing's resulting counts in its section. With `preview: true` nothing \
              is written and the answer is exactly what the call would return. \
-             {DECK_CARDS_CONFIRMATION}"
+             {AUTO_SNAPSHOT_RULE} {DECK_CARDS_CONFIRMATION}"
         ),
         input_schema::<ChangePrintingsInput>(),
     )
@@ -185,7 +190,12 @@ pub async fn run(
         output.preview = true;
         Ok(output)
     } else {
-        write_on(ctx, &ctx.state.db, &deck, &cards, planned).await
+        let auto_snapshot = autosnapshot::before_deck_edit(ctx, &deck).await?;
+        let output = write_on(ctx, &ctx.state.db, &deck, &cards, planned).await?;
+        Ok(ChangePrintingsOutput {
+            auto_snapshot,
+            ..output
+        })
     }
 }
 
@@ -253,6 +263,7 @@ async fn write_on<C: ConnectionTrait + TransactionTrait>(
     Ok(ChangePrintingsOutput {
         deck: deck_ref_on(ctx, db, deck).await?,
         items,
+        auto_snapshot: None,
         preview: false,
     })
 }
