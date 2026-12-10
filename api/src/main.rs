@@ -33,6 +33,7 @@ mod spellbook;
 mod state;
 mod tasks;
 mod tcgcsv;
+mod text;
 
 #[cfg(test)]
 mod integration_pg;
