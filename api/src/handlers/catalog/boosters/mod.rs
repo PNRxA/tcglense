@@ -781,6 +781,38 @@ pub(crate) async fn product_opening(
     Ok(plan.render(&responses))
 }
 
+/// One seeded opening as a **pool** rather than a wire response: every card it dealt, by
+/// internal id and finish, in dealt order. Internal ids never reach the wire from here —
+/// the only consumer is the deck-from-opening write
+/// ([`crate::handlers::decks::deck_from_opening_for`]), which stores them as deck cards.
+pub(crate) struct OpeningPool {
+    pub seed: u32,
+    pub copies: u32,
+    /// `(cards.id, dealt off a foil sheet)` per dealt card — a card dealt twice is here
+    /// twice; folding is the caller's.
+    pub cards: Vec<(i32, bool)>,
+    /// The run's server-generated caveats — the same strings the `/open` response carries.
+    pub caveats: Vec<String>,
+}
+
+/// The `/open` core's pool twin: the **same** seeded opening [`product_opening`] renders —
+/// the same loader, the same engine, the same bounds refused before anything is drawn, the
+/// same second-pass row filter — handed back as `(card id, foil)` pairs for a write to
+/// store. With the same `(product, seed, copies)` the pool is the `/open` response's cards,
+/// card for card. The caller has validated the game and loaded `product`.
+pub(crate) async fn product_opening_pool(
+    state: &AppState,
+    game: &str,
+    product: &product::Model,
+    seed: u32,
+    copies: u32,
+) -> Result<OpeningPool, AppError> {
+    let read = load_boosters(state, game, product.id).await?;
+    let plan = open::open_packs(&read.packs, &read.index, seed, copies)?;
+    let responses = load_card_responses(state, game, &plan.card_ids()).await?;
+    Ok(plan.into_pool(&responses))
+}
+
 #[cfg(test)]
 pub(super) mod test_support {
     //! Tiny hand-built configurations the two engines' unit tests share, so the maths and

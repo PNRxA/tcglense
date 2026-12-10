@@ -110,7 +110,10 @@ impl UserRoute {
         if let Some(rest) = path.strip_prefix("/api/decks/")
             && let Some((_game, tail)) = rest.split_once('/')
         {
-            if tail == "import" {
+            // Saving a simulated opening as a deck (`from-opening`, issue #763) re-runs a
+            // seeded opening of up to 1,200 cards and writes them in one transaction — a bulk
+            // write the size of an import, so the import's bucket.
+            if matches!(tail, "import" | "from-opening") {
                 return Self::Import;
             }
             // The deck shopping list as bulk-buy rows (issue #292): the wish-list buy list's
@@ -563,6 +566,11 @@ mod tests {
         );
         assert_eq!(
             UserRoute::from_path("/api/decks/mtg/import"),
+            UserRoute::Import
+        );
+        // Saving a simulated opening as a deck writes up to 1,200 cards in one go (#763).
+        assert_eq!(
+            UserRoute::from_path("/api/decks/mtg/from-opening"),
             UserRoute::Import
         );
         // Adding a deck or a precon to the collection runs the same reconcile engine the

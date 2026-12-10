@@ -587,6 +587,15 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `from_precon` is refused whole too (a precon copy starts in no folder; file it afterwards
   with `move_deck_to_folder`); without `from_precon` it goes to `create_deck_for`, which
   proves the folder is the caller's.
+- **`create_deck` with `from_opening` is the REST save of a simulated opening** (issue #763,
+  `decks::deck_from_opening_for`, § Decks): exactly one source per call — `from_precon` and
+  `from_opening` together refuse the call, nothing written (no new tool: still seventy-six,
+  thirty-eight of them write tools). The seed is required in the schema; a non-blank
+  `format` / `description` or a `folder_id` beside it is refused whole (a pool is format-less,
+  its description records the run, and it starts loose). It charges Import in-tool (above), and
+  its description keeps `DECK_CONFIRMATION` while saying the pool is **one simulated opening,
+  not a real copy, of cards the user does not own** (and what `add_deck_to_collection` would do
+  to it); the output carries the REST `DeckOpeningSummary` — `note` and the run's `caveats`.
 - **The section tools are the REST section cores, by name, and never create a section
   they were not asked to.** Only `create_deck_section` creates one (`create_section_in` — the
   REST create's cap, uniqueness and append position; an omitted `is_maybeboard` is seeded by
@@ -675,7 +684,10 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   buy lists are Analytics) and `export_holdings` (`HOLDINGS_EXPORT` — every page, as every REST
   export request is charged). `StricterClass::Import`: `add_deck_to_collection`
   (`COLLECTION_ADD`, every source), `import_collection` (`COLLECTION_IMPORT`, both sources — REST
-  charges `/import`, `/import/csv` and `/import/text` alike) and `import_deck` (`DECK_IMPORT`).
+  charges `/import`, `/import/csv` and `/import/text` alike), `import_deck` (`DECK_IMPORT`) and
+  `create_deck` **with `from_opening`** (`OPENING_DECK` — the REST `…/from-opening` save is
+  Import; `create_deck` otherwise, `from_precon` included, matches General routes and charges
+  nothing).
   `get_import_job`, `export_deck`, `copy_deck` and the deck reads match General routes and
   charge nothing. The charge comes after the
   argument-shape checks, before `load_deck` or any other DB work — so a refused call is
@@ -1079,6 +1091,14 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   price, never a gain), `openingSummary` (past tense, singular to this run). Its spec pins that
   no such string reads as containment and that every money figure keeps its qualifier, and each
   response's server-authored `caveats` are meant to be **shown**.
+  **Saving an opening as a deck** (`POST /api/decks/{game}/from-opening`, MCP `create_deck`'s
+  `from_opening`, issue #763) is the simulation exception carried into a deck: it replays the
+  `/open` core with the caller's seed (required — a seedless save would store a roll nobody
+  saw) through `product_opening_pool`, the same loader, bounds and second-pass row filter, so
+  the `Pool` section is the opening shown, card for card; card ids only (booster row ids never
+  reach the wire). The response keeps the run's `caveats` beside a fixed `note` (`POOL_NOTE`),
+  and the stored description, the SPA's "Save as deck" copy and the tool text all say it is
+  one simulated opening, not a real copy and not cards the user owns.
 - **A token is contents only when its printing is a Secret Lair token (`setCode` `SLD`).** A
   `deck` reference contributes its main board + commander plus the Secret Lair token printings
   on its `tokens` board, **whatever the deck's type** — a drop's token (SLD #1613, the Wolf in
@@ -1401,8 +1421,17 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `folder_id` it is given, so a caller only ever passes one read off a deck the caller owns — a
   public copy starts unfiled) and the precon
   copy (the REST route and MCP `create_deck`'s `from_precon`, both through
-  `precons::copy_precon_into_decks`) all write through it, so the deck cap, the transaction and the chunked insert are stated
-  once; a deck-sourced clone also reads its sections through `copy::source_sections`. **The deck
+  `precons::copy_precon_into_decks`) and the **sealed pool** (`POST …/from-opening` and MCP
+  `create_deck`'s `from_opening`, both through `decks::deck_from_opening_for`, issue #763) all
+  write through it, so the deck cap, the transaction and the chunked insert are stated
+  once. A sealed pool is the `/open` core re-run (`catalog::product_opening_pool`, seed
+  **required**, the opening's bounds before drawing) folded per card and finish, written as an
+  empty `Mainboard` plus a `Pool` section flagged `is_maybeboard` — so the deck's summary,
+  every analysis read and add-to-collection see only what was moved across — format-less (no
+  Limited/Sealed format exists), with a description that qualifies it as one simulated
+  opening and warns the cards aren't owned. **Worded, not guarded:** no marker column — once
+  saved it is an ordinary deck, and add-to-collection would add its `Mainboard` cards as if
+  bought; a deck-sourced clone also reads its sections through `copy::source_sections`. **The deck
   diff** (`GET …/{deck_id}/diff/{other_id}`, `decks::diff`) is a pure fold over two `DeckDetail`s
   that **folds by card name** across printings and finishes — the `analysis::fold_by_name`
   identity the bracket and mana base count by (not the precon copy's `push_folded`, which folds by

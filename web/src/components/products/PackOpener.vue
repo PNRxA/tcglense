@@ -4,6 +4,7 @@ import { useRoute, useRouter, type LocationQueryRaw, type LocationQueryValue } f
 import { Loader2 } from '@lucide/vue'
 import CardImage from '@/components/cards/CardImage.vue'
 import UpdatingCue from '@/components/cards/UpdatingCue.vue'
+import SaveOpeningAsDeck from '@/components/products/SaveOpeningAsDeck.vue'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { ApiError, MAX_OPENING_COPIES, MAX_OPENING_PACKS, type Product } from '@/lib/api'
@@ -326,6 +327,17 @@ const { hrefFor, onActivate, warm } = useDetailModalLink()
           {{ updating ? 'Dealing…' : 'Open another' }}
         </Button>
       </div>
+
+      <!-- Save the run on screen as a sealed pool (issue #763). It sends the opening's own
+        echoed seed and copies, never the pending ones, so the deck holds the cards shown. -->
+      <SaveOpeningAsDeck
+        class="mt-3"
+        :game="game"
+        :product-id="id"
+        :seed="opening.seed"
+        :copies="opening.copies"
+        :disabled="fetching"
+      />
 
       <!-- The server's own caveats, verbatim: what the simulation does and doesn't model. -->
       <ul v-if="opening.caveats.length" class="text-muted-foreground mt-3 space-y-1 text-xs">

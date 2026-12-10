@@ -9,6 +9,7 @@ import {
   createDeck,
   createFolder,
   createSection,
+  deckFromOpening,
   deleteDeck,
   deleteFolder,
   deleteSection,
@@ -41,6 +42,8 @@ import type {
   DeckDetail,
   DeckDiff,
   DeckFolder,
+  DeckFromOpeningRequest,
+  DeckFromOpeningResponse,
   DeckImportRequest,
   DeckImportResponse,
   DeckSection,
@@ -210,6 +213,10 @@ export interface ImportDeckVars {
   game: string
   body: DeckImportRequest
 }
+export interface DeckFromOpeningVars {
+  game: string
+  body: DeckFromOpeningRequest
+}
 export interface CopyPublicDeckVars {
   handle: string
   deckId: number
@@ -344,6 +351,22 @@ export function useImportDeckMutation() {
       invalidateDeck(qc, vars.game, _d?.deck.id),
   }
   return useAuthedMutation<DeckImportResponse, ImportDeckVars>(options)
+}
+
+/** Save a simulated sealed opening as a new deck (issue #763). The deck is new, so the deck
+ * list refreshes; nothing touches the collection, so nothing else does. */
+export function useDeckFromOpeningMutation() {
+  const qc = useQueryClient()
+  const options = {
+    mutationFn: (token: string, vars: DeckFromOpeningVars) =>
+      deckFromOpening(token, vars.game, vars.body),
+    onSettled: (
+      d: DeckFromOpeningResponse | undefined,
+      _e: ApiError | null,
+      vars: DeckFromOpeningVars,
+    ) => invalidateDeck(qc, vars.game, d?.deck.id),
+  }
+  return useAuthedMutation<DeckFromOpeningResponse, DeckFromOpeningVars>(options)
 }
 
 /** Copy a public deck into the caller's own decks (issue #502). The source is handle-addressed

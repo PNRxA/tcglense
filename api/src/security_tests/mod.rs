@@ -30,6 +30,7 @@ mod collection_products;
 mod combos;
 mod cors;
 mod deck_analysis;
+mod deck_from_opening;
 mod deck_odds;
 mod decks;
 mod email_verification;

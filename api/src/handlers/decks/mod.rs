@@ -47,6 +47,7 @@ mod diff;
 mod export;
 mod facets;
 mod folders;
+mod from_opening;
 mod import;
 mod needed;
 mod read;
@@ -79,6 +80,10 @@ pub use export::export_deck;
 pub use facets::DeckCommanderResponse;
 pub(crate) use facets::{DeckFacets, deck_facets_by_deck};
 pub use folders::{create_folder, delete_folder, list_folders, update_folder};
+// Save a simulated sealed opening as a deck (issue #763): the REST route, its DTOs, and the
+// core the MCP `create_deck` tool's `from_opening` shares.
+pub use from_opening::deck_from_opening;
+pub(crate) use from_opening::{DeckOpeningSummary, POOL_SECTION, deck_from_opening_for};
 pub use import::{MAX_DECK_UPLOAD_BYTES, import_deck};
 // The import and export bodies, split out as the cores the MCP `import_deck` / `export_deck`
 // tools call (`crate::mcp::tools::transfer`).
@@ -113,6 +118,7 @@ pub use export::__path_export_deck;
 pub use folders::{
     __path_create_folder, __path_delete_folder, __path_list_folders, __path_update_folder,
 };
+pub use from_opening::__path_deck_from_opening;
 pub use import::__path_import_deck;
 pub use needed::{__path_needed_buy_list, __path_needed_cards};
 pub use read::{__path_get_deck, __path_list_decks};

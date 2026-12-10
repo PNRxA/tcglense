@@ -58,12 +58,13 @@ use crate::{
         decks::{
             MAX_DECK_UPLOAD_BYTES, add_deck_to_collection, add_public_deck_to_collection,
             change_deck_card_printing, copy_deck, copy_public_deck, create_deck, create_folder,
-            create_section, deck_bracket, deck_combos, deck_goldfish, deck_legality, deck_mana,
-            deck_odds, deck_pricing, deck_roles, deck_stats, deck_suggestions, deck_tokens,
-            decks_containing_card, delete_deck, delete_folder, delete_section, diff_deck,
-            export_deck, get_deck, import_deck, list_deck_formats, list_decks, list_folders,
-            move_deck_card, move_deck_to_folder, needed_buy_list, needed_cards, reorder_sections,
-            set_deck_card, set_deck_visibility, update_deck, update_folder, update_section,
+            create_section, deck_bracket, deck_combos, deck_from_opening, deck_goldfish,
+            deck_legality, deck_mana, deck_odds, deck_pricing, deck_roles, deck_stats,
+            deck_suggestions, deck_tokens, decks_containing_card, delete_deck, delete_folder,
+            delete_section, diff_deck, export_deck, get_deck, import_deck, list_deck_formats,
+            list_decks, list_folders, move_deck_card, move_deck_to_folder, needed_buy_list,
+            needed_cards, reorder_sections, set_deck_card, set_deck_visibility, update_deck,
+            update_folder, update_section,
         },
         health::{health, maintenance, maintenance_ready, ready},
         mirror::{
@@ -446,6 +447,11 @@ pub fn build_router(state: AppState) -> Router {
             "/api/decks/{game}/import",
             post(import_deck).layer(DefaultBodyLimit::max(MAX_DECK_UPLOAD_BYTES)),
         )
+        // Save a simulated sealed opening as a deck (issue #763): re-runs the seeded `/open`
+        // engine and writes the pool through the deck clone seam. Up to 1,200 cards in one
+        // transaction, so it rides the Import class (`UserRoute::from_path`). Static
+        // `from-opening` wins over the sibling `{deck_id}` routes.
+        .route("/api/decks/{game}/from-opening", post(deck_from_opening))
         .route(
             "/api/decks/{game}/folders",
             get(list_folders).post(create_folder),
