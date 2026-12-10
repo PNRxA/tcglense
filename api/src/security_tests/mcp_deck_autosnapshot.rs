@@ -220,12 +220,21 @@ async fn each_deck_edit_tool_snapshots_a_quiet_deck_once_per_window() {
         ),
         (
             "reorder_deck_sections",
-            json!({ "deck_id": deck_id, "sections": ["Tokens 2", "Artifacts", "Main"] }),
-            json!({ "deck_id": deck_id, "sections": ["Main", "Artifacts", "Tokens 2"] }),
+            // Filled in below from the deck's sections at that point.
+            json!({ "deck_id": deck_id }),
+            json!({ "deck_id": deck_id }),
         ),
     ];
     let mut taken = Vec::new();
-    for (tool, first, second) in steps {
+    for (tool, mut first, mut second) in steps {
+        if tool == "reorder_deck_sections" {
+            // Every section the deck has (a Modern deck starts with its preset ones): reversed,
+            // then back.
+            let (mut names, _) = contents(&app, &session, deck_id).await;
+            second["sections"] = json!(names.clone());
+            names.reverse();
+            first["sections"] = json!(names);
+        }
         taken.push(edit_takes_one(&app, &session, &key, deck_id, tool, first).await);
         edit_takes_none(&app, &key, deck_id, tool, second).await;
     }

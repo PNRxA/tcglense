@@ -401,7 +401,10 @@ async fn a_restore_preview_leaves_no_snapshot_and_prunes_nothing() {
         structured(&call(&app, &key, "restore_deck_snapshot", restore.clone()).await);
     }
     let autos = DeckSnapshot::find().count(&app.state.db).await.unwrap();
-    assert_eq!(autos, 6, "one manual + five automatic");
+    assert_eq!(
+        autos, 7,
+        "one manual + five automatic + the assistant snapshot the first add took"
+    );
     let before = tables(&app).await;
     let mut previewed = restore.clone();
     previewed["preview"] = json!(true);
