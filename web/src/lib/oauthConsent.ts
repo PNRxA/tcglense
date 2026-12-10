@@ -106,8 +106,8 @@ export type OAuthAccessDescriptions = {
  *   2. exports and imports — `export_holdings` / `export_deck` (text / CSV),
  *      `get_import_job`;
  *   3. decks — `list_decks` / `get_deck` (with legality), `list_deck_folders`,
- *      `get_deck_analysis` (stats, legality, mana, roles, bracket, tokens, combos, pricing,
- *      suggestions — which read the collection — goldfish; also on a precon or another
+ *      `get_deck_analysis` (stats, group odds, legality, mana, roles, bracket, tokens, combos,
+ *      pricing, suggestions — which read the collection — goldfish; also on a precon or another
  *      player's public deck), `compare_decks`, `get_needed_cards`, `get_buy_list` (from the
  *      needed cards, a precon's missing cards or the wish list, with a TCGplayer link), `find_decks_with_card`,
  *      `get_shared_cards` (owned cards several decks run in more copies than are held);
@@ -133,7 +133,8 @@ export type OAuthAccessDescriptions = {
  *      public deck by handle);
  *   2. `import_collection` (merge, overwrite, or **replace** — deletes every owned card the
  *      import does not hold);
- *   3. `create_deck` (incl. from a precon) / `import_deck` / `copy_deck` (own, or another
+ *   3. `create_deck` (incl. from a precon, or from a simulated sealed opening — a pool of
+ *      cards the user doesn't own, written to a new deck only) / `import_deck` / `copy_deck` (own, or another
  *      player's public deck) / `update_deck` / `delete_deck` / `add_deck_cards` /
  *      `remove_deck_cards` / `move_deck_cards` / `change_deck_card_printings`, the section
  *      tools `create_` / `update_` / `delete_` / `reorder_deck_sections`, and the folder
@@ -154,8 +155,8 @@ export type OAuthAccessDescriptions = {
  *   currency and accent), collection / wish list / sealed products (incl. analytics — the
  *   precon ranking and a precon's missing cards among them — exports,
  *   imports — replace mode included — and the visibility toggles that make them public),
- *   decks, folders and deck analysis (incl. copying precons and public decks, adding a deck
- *   to the collection, deck visibility), the life counter, and catalog search / photo scan.
+ *   decks, folders and deck analysis (incl. copying precons and public decks, saving a
+ *   simulated sealed opening as a deck, adding a deck to the collection, deck visibility), the life counter, and catalog search / photo scan.
  *   A new delegated-credential route means revisiting these lists.
  */
 export const OAUTH_ACCESS_DESCRIPTIONS = {
@@ -183,7 +184,7 @@ export const OAUTH_ACCESS_DESCRIPTIONS = {
           'including every card of a deck or preconstructed deck',
         'Import into your collection — or replace it, removing every card not in the import',
         'Create, import, copy, edit and delete decks and deck folders, including copies of ' +
-          'other players’ public decks',
+          'other players’ public decks and decks saved from a simulated pack opening',
         'Make your collection, wish list or decks public — visible to anyone on the internet ' +
           '— or private again',
         'Record, edit and delete life-counter games and their players',

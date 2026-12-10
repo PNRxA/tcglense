@@ -421,7 +421,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `delete_deck_section` / `reorder_deck_sections` = `create_section_in` / `update_section_in`
   / `delete_section_in` / `reorder_sections_in`; `change_deck_card_printings` =
   `change_deck_card_printing_in`. `get_deck_analysis` = the analysis reads' `owned_deck_stats`
-  / `_mana` / `_roles` / `_bracket` / `_tokens` / `_combos` / `_pricing` / `_goldfish` and
+  / `_odds` / `_mana` / `_roles` / `_bracket` / `_tokens` / `_combos` / `_pricing` / `_goldfish` and
   `owned_deck_suggestions_body` (each runs `load_deck` itself). `add_deck_to_collection` =
   `decks::add_deck_cards_to_collection` (after `load_deck`) or
   `precons::add_precon_cards_to_collection` — both `add_rows_to_collection`, i.e.
@@ -594,6 +594,15 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `from_precon` is refused whole too (a precon copy starts in no folder; file it afterwards
   with `move_deck_to_folder`); without `from_precon` it goes to `create_deck_for`, which
   proves the folder is the caller's.
+- **`create_deck` with `from_opening` is the REST save of a simulated opening** (issue #763,
+  `decks::deck_from_opening_for`, § Decks): exactly one source per call — `from_precon` and
+  `from_opening` together refuse the call, nothing written (no new tool: still seventy-eight,
+  thirty-eight of them write tools). The seed is required in the schema; a non-blank
+  `format` / `description` or a `folder_id` beside it is refused whole (a pool is format-less,
+  its description records the run, and it starts loose). It charges Import in-tool (above), and
+  its description keeps `DECK_CONFIRMATION` while saying the pool is **one simulated opening,
+  not a real copy, of cards the user does not own** (and what `add_deck_to_collection` would do
+  to it); the output carries the REST `DeckOpeningSummary` — `note` and the run's `caveats`.
 - **The section tools are the REST section cores, by name, and never create a section
   they were not asked to.** Only `create_deck_section` creates one (`create_section_in` — the
   REST create's cap, uniqueness and append position; an omitted `is_maybeboard` is seeded by
@@ -635,24 +644,27 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   printing swapped in by one item can be swapped again by a later one. It never creates a
   section.
 - **`get_deck_analysis` keeps every caveat the REST reads carry.** One tool with a `kind`
-  (`stats | legality | mana | roles | bracket | tokens | combos | pricing | suggestions |
+  (`stats | odds | legality | mana | roles | bracket | tokens | combos | pricing | suggestions |
   goldfish`) and exactly one **source** (`tools/deck_analysis/source.rs`): one of the user's
   decks (`deck_id`), someone's public deck (`deck_id` + `handle`, resolved by
   `load_public_deck` and held to the call's `game`) or a precon (`precon`, a slug). Each
   source serves exactly the kinds its REST surface does — a public deck no `suggestions` (it
   reads the caller's collection), a precon neither `suggestions` nor `pricing` — refused with
   the reason and the source's kinds (`Source::supports`; a new kind goes into `ALL_KINDS` and
-  each source's REST surface together, or is excluded there). `card` / `cards_seen` (1–30)
-  belong to `stats`; `seed` (0–4294967295) / `mulligans` (0–6) / `bottom` (card ids, at most
+  each source's REST surface together, or is excluded there). `card` belongs to `stats`,
+  `cards_seen` (1–30) to `stats` and `odds`; `conditions` (1–4 structured conditions — the
+  REST grammar's as JSON, built into the core's own `DeckOddsCondition`s and checked by the
+  core's own `validate_conditions` before the charge) to `odds` alone, which requires it; `seed` (0–4294967295) / `mulligans` (0–6) / `bottom` (card ids, at most
   one per mulligan) / `draws` (0–100) / `opening` (0–40) to `goldfish`; `sections` (names,
   resolved like every deck tool's — a deck's only after the deck is proven readable, a
   precon's against its fixed `Command zone` / `Deck` / `Sideboard` — unknown = refused) to
-  both; `page` to `pricing` — every input the kind's REST read takes reaches its core, and an
+  `stats`, `odds` and `goldfish`; `page` to `pricing` — every input the kind's REST read takes reaches its core, and an
   input given with another kind refuses the call. The answer is
   `{ deck_id?, handle?, precon?, kind, <kind>: … }`, a compact projection (`tools/deck_analysis/`) of the REST
   DTO that drops presentation-only fields and full card payloads (cards become `CardLine`s)
   but never a caveat: a `null` stays `null` (unknown, never zero or `[]`), the bracket stays
-  a floor (2, 3 or 4) with a static note and is `null` off Commander, combos keep
+  a floor (2, 3 or 4) with a static note and is `null` off Commander, `odds` keeps `is_floor`
+  (per condition and overall) and its `caveats` (the role floor, the command zone), combos keep
   `available: false` ≠ "no combos", mana keeps its `caveats` and `unchecked_count`, pricing's
   `total_usd` is the deck's value, the goldfish echoes its seed, and every capped list keeps
   its exact count beside it with `truncated` (`MAX_LISTED_NAMES` 20, `MAX_LISTED_CARDS` 25,
@@ -682,7 +694,10 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   the `…/buildable/…` routes are Analytics; the same tool without `precon` stays General) and `export_holdings` (`HOLDINGS_EXPORT` — every page, as every REST
   export request is charged). `StricterClass::Import`: `add_deck_to_collection`
   (`COLLECTION_ADD`, every source), `import_collection` (`COLLECTION_IMPORT`, both sources — REST
-  charges `/import`, `/import/csv` and `/import/text` alike) and `import_deck` (`DECK_IMPORT`).
+  charges `/import`, `/import/csv` and `/import/text` alike), `import_deck` (`DECK_IMPORT`) and
+  `create_deck` **with `from_opening`** (`OPENING_DECK` — the REST `…/from-opening` save is
+  Import; `create_deck` otherwise, `from_precon` included, matches General routes and charges
+  nothing).
   `get_import_job`, `export_deck`, `copy_deck` and the deck reads match General routes and
   charge nothing. The charge comes after the
   argument-shape checks, before `load_deck` or any other DB work — so a refused call is
@@ -1129,6 +1144,14 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   price, never a gain), `openingSummary` (past tense, singular to this run). Its spec pins that
   no such string reads as containment and that every money figure keeps its qualifier, and each
   response's server-authored `caveats` are meant to be **shown**.
+  **Saving an opening as a deck** (`POST /api/decks/{game}/from-opening`, MCP `create_deck`'s
+  `from_opening`, issue #763) is the simulation exception carried into a deck: it replays the
+  `/open` core with the caller's seed (required — a seedless save would store a roll nobody
+  saw) through `product_opening_pool`, the same loader, bounds and second-pass row filter, so
+  the `Pool` section is the opening shown, card for card; card ids only (booster row ids never
+  reach the wire). The response keeps the run's `caveats` beside a fixed `note` (`POOL_NOTE`),
+  and the stored description, the SPA's "Save as deck" copy and the tool text all say it is
+  one simulated opening, not a real copy and not cards the user owns.
 - **A token is contents only when its printing is a Secret Lair token (`setCode` `SLD`).** A
   `deck` reference contributes its main board + commander plus the Secret Lair token printings
   on its `tokens` board, **whatever the deck's type** — a drop's token (SLD #1613, the Wolf in
@@ -1322,6 +1345,27 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   caller-controlled, so an oversized library is a `422`, never an allocation. For the same
   reason the command-zone check counts copies instead of expanding them; **nothing on these
   paths may go per-copy.**
+  **Group draw odds are exact and bounded** (`analysis/odds/`, issue #763): `/odds` answers
+  P(every condition holds) for up to **4** AND-combined conditions, each "at least `min` (at
+  most `max`) of a group" — card names, `lands` (the composition's own `type_words` land
+  test), a `DeckRole` (the roles read's own `matches_role`, never a second grammar) or a
+  section by name. One concern per file: `params.rs` is the query grammar
+  (`<min>[-<max>]:<group>` joined by `;`, names escaped with `\`) and **every bound**
+  (`MAX_ODDS_CONDITIONS` 4, `MAX_GROUP_NAMES` 20, `MAX_CONDITION_COUNT` 8, `cards_seen` 1–30 —
+  each a `422` before any deck loads; the MCP tool runs the same `validate_conditions` before
+  its charge and the core re-validates); `dp.rs` is the pure maths — the library partitioned
+  into disjoint classes by membership bitmask (overlapping groups), then a
+  multivariate-hypergeometric DP whose state is each condition's count **capped at its
+  threshold** (`min`, or `max + 1` so "exceeded" stays distinguishable), with scaled weights
+  so no binomial overflows, pinned against **brute-force enumeration**; nothing per-copy.
+  Raising a bound grows the state as the product of the caps — the worst case (four bounded
+  conditions, every overlap present) is ~10⁴ states, tens of milliseconds; re-measure before
+  raising one. The library is the stats read's (`default_library_section_ids` / `sections`),
+  and the answer says whether the command zone is in it (`command_zone_copies`, the first
+  caveat): out by default, in only when the `sections` override names it. **A role group is a floor**: the grammar declines when unsure, so the true odds can
+  only be higher — `is_floor` + a caveat on the wire (as the bracket carries its floor), and a
+  role group takes **no `max`** (an upper bound would make the floor claim false; `422`).
+  Mirrored under `/api/u/{handle}` and the precon twin through the same `analyse_odds`.
   **Card roles are a grammar, not a list** (`analysis::roles`, issue #671): "ten ramp, ten
   draw, eight removal" is counted off each card's rules text through the **same clause grammar
   the bracket's signals read** — `analysis/signals/` (mod.rs the shared grammar, `bracket.rs`
@@ -1430,8 +1474,17 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `folder_id` it is given, so a caller only ever passes one read off a deck the caller owns — a
   public copy starts unfiled) and the precon
   copy (the REST route and MCP `create_deck`'s `from_precon`, both through
-  `precons::copy_precon_into_decks`) all write through it, so the deck cap, the transaction and the chunked insert are stated
-  once; a deck-sourced clone also reads its sections through `copy::source_sections`. **The deck
+  `precons::copy_precon_into_decks`) and the **sealed pool** (`POST …/from-opening` and MCP
+  `create_deck`'s `from_opening`, both through `decks::deck_from_opening_for`, issue #763) all
+  write through it, so the deck cap, the transaction and the chunked insert are stated
+  once. A sealed pool is the `/open` core re-run (`catalog::product_opening_pool`, seed
+  **required**, the opening's bounds before drawing) folded per card and finish, written as an
+  empty `Mainboard` plus a `Pool` section flagged `is_maybeboard` — so the deck's summary,
+  every analysis read and add-to-collection see only what was moved across — format-less (no
+  Limited/Sealed format exists), with a description that qualifies it as one simulated
+  opening and warns the cards aren't owned. **Worded, not guarded:** no marker column — once
+  saved it is an ordinary deck, and add-to-collection would add its `Mainboard` cards as if
+  bought; a deck-sourced clone also reads its sections through `copy::source_sections`. **The deck
   diff** (`GET …/{deck_id}/diff/{other_id}`, `decks::diff`) is a pure fold over two `DeckDetail`s
   that **folds by card name** across printings and finishes — the `analysis::fold_by_name`
   identity the bracket and mana base count by (not the precon copy's `push_folded`, which folds by
@@ -2090,6 +2143,29 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   of `ingest::flush_cards` — the
   `update_columns` list *and* `upsert_changed_guard` — or every sync wipes it and mass-bumps
   `updated_at`, the cursor the price-alert narrowing reads.
+- **`cards.oracle_id` is the top-level id, else the first face's** (issue #769,
+  `scryfall::map::map_card`, the `face_stat` fallback `illustration_id` already used).
+  Scryfall leaves the top-level `oracle_id` off every `reversible_card` printing (92 at the
+  time of writing, mostly `sld`) and puts it on each face; without the fallback those rows were
+  NULL and silently lost `/prints` siblings, rulings, combos, oracle tags (`otag:` never
+  matched, `-otag:` always did), the cheapest-printing floor and every identity fold. With it a
+  reversible printing is a **full member of its card's oracle group** — counted by
+  `prints:`/`sets:`, folded by `unique:cards`, owned-as-the-card by the needed-cards list,
+  suggestions and the "in your decks"/precon lookups, a valid printing swap target (and deck
+  pricing's `cheapest`) — its `type_line`, `mana_cost` and `cmc` stay NULL top-level, so deck
+  analysis's `CardFacts::from` reads them off the first stored face (`cmc` via the mana
+  module's cost reader). Today both
+  faces always share one id, so the first face is exact; a reversible pairing two different
+  cards would join the **first** face's card (decided, like its art). Name-keyed folds are
+  untouched: "Sol Ring // Sol Ring" is still its own row in the universal search's card leg,
+  the deck analysis `fold_by_name` and the deck diff — `rules::answers_to` is what lets a
+  `//`-name answer for its halves. The NULL-oracle branches (`prints`/`sets` fixed count 1,
+  `unique:` own group, name-keyed `identity_key`) stay for rows that genuinely have no id
+  anywhere. Stored rows heal on the next card bulk import — the first tick after the bulk
+  file's `updated_at` moves (daily upstream); the column is in both halves of `flush_cards`, so
+  a NULL → id change is a real write, no migration — and the oracle-keyed tables (tags,
+  rulings, combos) join at read time and already hold every reversible card's id from its
+  other printings, so nothing derived needs a rebuild.
 - **Etched foil is a first-class *price*, not a holding** (issue #676). `PricesResponse.usd_etched`,
   `card_price_history.price_usd_etched` (`m..081`, snapshotted since, `NULL` before — no backfill,
   a past day's price isn't recoverable) and the `etched` alert finish all read `cards.price_usd_etched`,

@@ -18,25 +18,26 @@
 //! *caller's* collection, which is why REST never mirrors it).
 //!
 //! Every input a kind's REST read takes is forwarded: "stats" its `card`, `cards_seen` and
-//! `sections`; "goldfish" its `seed`, `mulligans`, `bottom`, `draws`, `opening` and
+//! `sections`; "odds" its `conditions` (structured here, the core's own condition type — REST
+//! spells the same thing in its query-string grammar), `cards_seen` and `sections`; "goldfish" its `seed`, `mulligans`, `bottom`, `draws`, `opening` and
 //! `sections`. `sections` arrives as names and is resolved to the ids REST takes by
 //! [`AnalysisSections`] — for a deck only after the deck is proven readable (the own deck's
 //! `load_deck`, the public share's gate), so an unknown name never lists another user's
 //! sections.
 
 use crate::handlers::decks::{
-    GoldfishParams, StatsParams, load_deck, owned_deck_bracket, owned_deck_combos,
-    owned_deck_goldfish, owned_deck_legality, owned_deck_mana, owned_deck_pricing,
+    GoldfishParams, OddsRequest, StatsParams, load_deck, owned_deck_bracket, owned_deck_combos,
+    owned_deck_goldfish, owned_deck_legality, owned_deck_mana, owned_deck_odds, owned_deck_pricing,
     owned_deck_roles, owned_deck_stats, owned_deck_suggestions_body, owned_deck_tokens,
 };
 use crate::handlers::precons::{
     precon_bracket_for, precon_combos_for, precon_goldfish_for, precon_legality_for,
-    precon_mana_for, precon_roles_for, precon_stats_for, precon_tokens_for,
+    precon_mana_for, precon_odds_for, precon_roles_for, precon_stats_for, precon_tokens_for,
 };
 use crate::handlers::sharing::decks::{
     public_deck_bracket_for, public_deck_combos_for, public_deck_goldfish_for,
-    public_deck_legality_for, public_deck_mana_for, public_deck_pricing_for, public_deck_roles_for,
-    public_deck_stats_for, public_deck_tokens_for,
+    public_deck_legality_for, public_deck_mana_for, public_deck_odds_for, public_deck_pricing_for,
+    public_deck_roles_for, public_deck_stats_for, public_deck_tokens_for,
 };
 use crate::mcp::tools::precons::MAX_SLUG_CHARS;
 use crate::mcp::tools::public_handle::{public_deck, public_handle};
@@ -62,8 +63,9 @@ const ONE_SOURCE: &str = "give exactly one source: deck_id (one of the user's de
      with handle (that user's public deck) or precon (a precon slug from search_precons)";
 
 /// Every kind, in the order the description lists them.
-const ALL_KINDS: [AnalysisKind; 10] = [
+const ALL_KINDS: [AnalysisKind; 11] = [
     AnalysisKind::Stats,
+    AnalysisKind::Odds,
     AnalysisKind::Legality,
     AnalysisKind::Mana,
     AnalysisKind::Roles,
@@ -159,6 +161,16 @@ fn stats_params(inputs: &KindInputs, library: Option<String>) -> StatsParams {
     }
 }
 
+/// The odds read's request; `library` is the resolved `sections` (`None` = default). The
+/// conditions were validated by `kind_inputs`, and the core validates them again.
+fn odds_request(inputs: &KindInputs, library: Option<String>) -> OddsRequest {
+    OddsRequest {
+        conditions: inputs.conditions.clone(),
+        sections: library,
+        cards_seen: inputs.cards_seen,
+    }
+}
+
 /// The goldfish read's parameters — every one REST takes; `library` is the resolved
 /// `sections` (`None` = default).
 fn goldfish_params(inputs: &KindInputs, library: Option<String>) -> GoldfishParams {
@@ -199,6 +211,14 @@ pub(super) async fn own(
             AnalysisResult::Stats(project::stats(
                 owned_deck_stats(state, user_id, game, deck_id, &params).await?,
                 inputs.card.as_deref(),
+                &sections,
+            ))
+        }
+        AnalysisKind::Odds => {
+            let sections = own_sections(ctx, game, deck_id).await?;
+            let request = odds_request(inputs, sections.resolve(&inputs.sections)?);
+            AnalysisResult::Odds(project::odds(
+                owned_deck_odds(state, user_id, game, deck_id, &request).await?,
                 &sections,
             ))
         }
@@ -264,6 +284,14 @@ pub(super) async fn precon(
                 &sections,
             ))
         }
+        AnalysisKind::Odds => {
+            let sections = AnalysisSections::of_precon();
+            let request = odds_request(inputs, sections.resolve(&inputs.sections)?);
+            AnalysisResult::Odds(project::odds(
+                precon_odds_for(state, game, slug, &request).await?,
+                &sections,
+            ))
+        }
         AnalysisKind::Legality => AnalysisResult::Legality(
             precon_legality_for(state, game, slug)
                 .await?
@@ -322,6 +350,14 @@ pub(super) async fn public(
             AnalysisResult::Stats(project::stats(
                 public_deck_stats_for(state, &deck, &params).await?,
                 inputs.card.as_deref(),
+                &sections,
+            ))
+        }
+        AnalysisKind::Odds => {
+            let sections = AnalysisSections::of_deck(state, deck.id).await?;
+            let request = odds_request(inputs, sections.resolve(&inputs.sections)?);
+            AnalysisResult::Odds(project::odds(
+                public_deck_odds_for(state, &deck, &request).await?,
                 &sections,
             ))
         }
@@ -389,6 +425,7 @@ mod tests {
             draws: None,
             opening: None,
             sections: None,
+            conditions: None,
             page: None,
             game: None,
         }
@@ -489,19 +526,21 @@ mod tests {
                 .map(|k| k.as_str())
                 .collect()
         };
-        // The precon routes: stats, legality, bracket, tokens, mana, combos, roles, goldfish.
+        // The precon routes: stats, odds, legality, bracket, tokens, mana, combos, roles,
+        // goldfish.
         assert_eq!(
             names(precon),
             [
-                "stats", "legality", "mana", "roles", "bracket", "tokens", "combos", "goldfish"
+                "stats", "odds", "legality", "mana", "roles", "bracket", "tokens", "combos",
+                "goldfish"
             ]
         );
         // The public routes: those plus pricing.
         assert_eq!(
             names(public),
             [
-                "stats", "legality", "mana", "roles", "bracket", "tokens", "combos", "pricing",
-                "goldfish"
+                "stats", "odds", "legality", "mana", "roles", "bracket", "tokens", "combos",
+                "pricing", "goldfish"
             ]
         );
 
@@ -518,7 +557,7 @@ mod tests {
             "{message}"
         );
         assert!(
-            message.contains("for a precon use one of: stats, legality"),
+            message.contains("for a precon use one of: stats, odds, legality"),
             "{message}"
         );
         assert!(!message.contains("pricing,"), "{message}");

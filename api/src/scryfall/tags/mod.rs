@@ -23,11 +23,9 @@
 //! identity on `cards` (it equally affects `unique:art` grouping) — deferred with that
 //! work.
 //!
-//! Known limitation (oracle tags): `cards.oracle_id` is Scryfall's top-level `oracle_id`,
-//! which a `reversible_card` printing lacks (it lives per face), so such a printing carries
-//! no oracle tags — `otag:x` never matches it, `-otag:x` always does, and
-//! `/cards/{id}/oracle-tags` answers `[]`. The same gap leaves it with no `/prints`
-//! siblings, rulings or combos; filling `oracle_id` from a face would change all of those.
+//! Oracle tags need no such caveat: `cards.oracle_id` falls back to the first face's when
+//! Scryfall leaves the top-level id out (every `reversible_card` printing), so a reversible
+//! printing carries its card's tags like any other printing (see `map::map_card`).
 
 mod expand;
 mod kind;

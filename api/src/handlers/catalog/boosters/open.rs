@@ -34,7 +34,7 @@ use std::collections::HashSet;
 
 use super::{
     CardIndex, CardResponses, MAX_CARDS_PER_OPENING, MAX_PACKS_PER_OPENING, OpenedCard, OpenedPack,
-    PackOpening, ResolvedConfig, ResolvedPack, any_balance_colors, unaccounted_sheets,
+    OpeningPool, PackOpening, ResolvedConfig, ResolvedPack, any_balance_colors, unaccounted_sheets,
 };
 
 /// One dealt card, before its catalog payload is fetched: everything [`OpenedCard`] carries
@@ -97,6 +97,27 @@ impl OpeningPlan {
             }
         }
         ids
+    }
+
+    /// The opening as a **pool**: every dealt card as `(internal card id, foil)`, in the order
+    /// it was dealt, plus the run's own caveats — what the deck-from-opening write folds into
+    /// a deck section. Filtered against the same second-pass rows [`Self::render`] dresses,
+    /// so a card the wire opening would drop (its row gone between the passes) is dropped
+    /// here too: the pool is exactly the `/open` response's cards, card for card.
+    pub(super) fn into_pool(self, responses: &CardResponses) -> OpeningPool {
+        let cards = self
+            .packs
+            .iter()
+            .flat_map(|pack| pack.cards.iter())
+            .filter(|card| responses.contains_key(&card.card_id))
+            .map(|card| (card.card_id, card.foil))
+            .collect();
+        OpeningPool {
+            seed: self.seed,
+            copies: self.copies,
+            cards,
+            caveats: self.caveats,
+        }
     }
 
     /// Dress the opening with the catalog rows the second pass loaded.

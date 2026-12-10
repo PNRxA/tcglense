@@ -117,7 +117,10 @@ impl UserRoute {
         if let Some(rest) = path.strip_prefix("/api/decks/")
             && let Some((_game, tail)) = rest.split_once('/')
         {
-            if tail == "import" {
+            // Saving a simulated opening as a deck (`from-opening`, issue #763) re-runs a
+            // seeded opening of up to 1,200 cards and writes them in one transaction — a bulk
+            // write the size of an import, so the import's bucket.
+            if matches!(tail, "import" | "from-opening") {
                 return Self::Import;
             }
             // The deck shopping list as bulk-buy rows (issue #292): the wish-list buy list's
@@ -145,13 +148,15 @@ impl UserRoute {
             // with a catalog lookup per referenced token printing — as does the pricing
             // breakdown (issue #672), which loads every priced printing of every card in the
             // deck, and the suggestions read (issue #684), which scans the caller's whole
-            // collection. Cheap for a real deck, but the same "whole-holdings scan per
+            // collection. The group odds (issue #763) fold the library and run a bounded DP.
+            // Cheap for a real deck, but the same "whole-holdings scan per
             // request" shape as the collection analytics above, so the same tighter bucket
             // rather than the generous General one.
             if matches!(
                 tail.rsplit('/').next(),
                 Some(
                     "stats"
+                        | "odds"
                         | "legality"
                         | "bracket"
                         | "tokens"
@@ -576,6 +581,11 @@ mod tests {
             UserRoute::from_path("/api/decks/mtg/import"),
             UserRoute::Import
         );
+        // Saving a simulated opening as a deck writes up to 1,200 cards in one go (#763).
+        assert_eq!(
+            UserRoute::from_path("/api/decks/mtg/from-opening"),
+            UserRoute::Import
+        );
         // Adding a deck or a precon to the collection runs the same reconcile engine the
         // CSV/paste import does, so it shares its bucket.
         assert_eq!(
@@ -614,6 +624,7 @@ mod tests {
             "/api/collection/mtg/buildable/precons/turtle-power-tmc/buy-list",
             // Deck analysis: each folds every card in the deck (issue #596).
             "/api/decks/mtg/7/stats",
+            "/api/decks/mtg/7/odds",
             "/api/decks/mtg/7/legality",
             "/api/decks/mtg/7/bracket",
             "/api/decks/mtg/7/tokens",

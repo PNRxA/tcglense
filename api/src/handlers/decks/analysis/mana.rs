@@ -289,6 +289,12 @@ fn parse_cost(cost: &str) -> ParsedCost {
     parsed
 }
 
+/// The mana value [`parse_cost`] reads off `cost` — for [`super::CardFacts`], whose row may
+/// carry a face's cost but no top-level `cmc`. The parser's conservative gaps come with it.
+pub(super) fn mana_value_of(cost: &str) -> i64 {
+    parse_cost(cost).mana_value
+}
+
 // ---------- Wire types ----------
 
 /// One spell counted against a colour — a card whose cost holds hard pips of it.

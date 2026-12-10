@@ -43,14 +43,15 @@ mod read;
 mod to_collection;
 
 pub use analysis::{
-    precon_bracket, precon_combos, precon_goldfish, precon_legality, precon_mana, precon_roles,
-    precon_stats, precon_tokens,
+    precon_bracket, precon_combos, precon_goldfish, precon_legality, precon_mana, precon_odds,
+    precon_roles, precon_stats, precon_tokens,
 };
 // The cores behind those analysis handlers (load the precon + analyse), shared with the
 // MCP `get_deck_analysis` tool so an assistant reads the analysis the precon page shows.
 pub(crate) use analysis::{
     precon_analysis_sections, precon_bracket_for, precon_combos_for, precon_goldfish_for,
-    precon_legality_for, precon_mana_for, precon_roles_for, precon_stats_for, precon_tokens_for,
+    precon_legality_for, precon_mana_for, precon_odds_for, precon_roles_for, precon_stats_for,
+    precon_tokens_for,
 };
 pub use copy::copy_precon_deck;
 pub use read::{card_precons, get_precon, list_precon_groups, list_precons, precon_facets};
@@ -75,7 +76,8 @@ pub(crate) use read::precon_types;
 
 pub use analysis::{
     __path_precon_bracket, __path_precon_combos, __path_precon_goldfish, __path_precon_legality,
-    __path_precon_mana, __path_precon_roles, __path_precon_stats, __path_precon_tokens,
+    __path_precon_mana, __path_precon_odds, __path_precon_roles, __path_precon_stats,
+    __path_precon_tokens,
 };
 pub use copy::__path_copy_precon_deck;
 pub use read::{

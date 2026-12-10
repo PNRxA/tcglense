@@ -4,6 +4,7 @@ import { useRoute, useRouter, type LocationQueryRaw, type LocationQueryValue } f
 import { Loader2 } from '@lucide/vue'
 import CardImage from '@/components/cards/CardImage.vue'
 import UpdatingCue from '@/components/cards/UpdatingCue.vue'
+import SaveOpeningAsDeck from '@/components/products/SaveOpeningAsDeck.vue'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { ApiError, MAX_OPENING_COPIES, MAX_OPENING_PACKS, type Product } from '@/lib/api'
@@ -99,7 +100,14 @@ watch(id, () => {
 })
 
 const openQuery = usePackOpeningQuery(game, id, seed, copies)
-const opening = computed(() => openQuery.data.value ?? null)
+// No seed means nothing was asked of THIS product — but `keepPreviousData` still hands a
+// disabled, pending query the previous key's data (TanStack applies placeholder data whatever
+// `enabled` says), so after the modal steps products the last product's run would sit under
+// the new product's name. Nothing requested, nothing shown.
+const opening = computed(() => (seed.value === null ? null : (openQuery.data.value ?? null)))
+// Placeholder data is the previous key's run — another seed, or another product entirely —
+// so it is never saved: the save would replay a pool that was never on screen for this key.
+const holdover = computed(() => openQuery.isPlaceholderData.value)
 const summary = computed(() => (opening.value ? openingSummary(opening.value) : null))
 const versusPrice = computed(() =>
   opening.value ? openingVersusPrice(opening.value, props.product?.prices?.usd) : null,
@@ -326,6 +334,17 @@ const { hrefFor, onActivate, warm } = useDetailModalLink()
           {{ updating ? 'Dealing…' : 'Open another' }}
         </Button>
       </div>
+
+      <!-- Save the run on screen as a sealed pool (issue #763). It sends the opening's own
+        echoed seed and copies, never the pending ones, so the deck holds the cards shown. -->
+      <SaveOpeningAsDeck
+        class="mt-3"
+        :game="game"
+        :product-id="id"
+        :seed="opening.seed"
+        :copies="opening.copies"
+        :disabled="fetching || holdover"
+      />
 
       <!-- The server's own caveats, verbatim: what the simulation does and doesn't model. -->
       <ul v-if="opening.caveats.length" class="text-muted-foreground mt-3 space-y-1 text-xs">
