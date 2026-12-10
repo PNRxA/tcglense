@@ -163,6 +163,46 @@ async fn get_card_includes_the_cards_oracle_tags_like_the_rest_route() {
     assert!(out.get("oracle_tags").is_none());
 }
 
+/// A `reversible_card` printing (issue #769) answers `get_card`'s `oracle_tags` exactly as
+/// the card's other printings do — its `oracle_id` is its first face's — and the REST read.
+#[tokio::test]
+async fn get_card_lists_a_reversible_printings_oracle_tags_like_its_cards() {
+    use super::oracle_tags::{REVERSIBLE_RELIC, insert_reversible_relic};
+    let app = mcp_app().await;
+    insert_reversible_relic(&app.state.db).await;
+    let (_, key) = user_with_key(&app, "mcp-oracle-reversible@example.com", "read").await;
+    let tags_of = |card_id: &'static str| {
+        let app = &app;
+        let key = &key;
+        async move {
+            let out = structured(
+                &call(
+                    app,
+                    key,
+                    "get_card",
+                    json!({ "card_id": card_id, "include": ["oracle_tags"] }),
+                )
+                .await,
+            );
+            out["oracle_tags"].clone()
+        }
+    };
+    let reversible = tags_of(REVERSIBLE_RELIC).await;
+    assert_eq!(slugs(&reversible), ["mana-rock", "ramp"], "{reversible:?}");
+    for printing in [RELIC_DMB, RELIC_DMU] {
+        assert_eq!(tags_of(printing).await, reversible, "{printing}");
+    }
+    let (status, _, rest) = send(
+        &app,
+        get(&format!(
+            "/api/games/mtg/cards/{REVERSIBLE_RELIC}/oracle-tags"
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{rest:?}");
+    assert_eq!(slugs(&rest["data"]), slugs(&reversible));
+}
+
 /// The instructions' workflow end to end: "ramp in Golgari under $2 that I own" — look up
 /// the role, filter the catalog with it, then the user's own cards.
 #[tokio::test]
