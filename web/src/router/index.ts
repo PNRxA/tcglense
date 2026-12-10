@@ -401,6 +401,31 @@ const router = createRouter({
       component: () => import('@/views/KeywordView.vue'),
       props: true,
     },
+    // The Comprehensive Rules (issue #761): a game hub, each game's contents + search, and a
+    // page per entry — any section, rule or subrule by its number (`/rules/mtg/702.19b`), the
+    // deep link a "see rule 702.19" cross-reference or a keyword page's rule link lands on.
+    // Public and indexable; the sitemap (`pages_body` in api/src/handlers/sitemap.rs) lists
+    // the hub, each game and its nine sections only — never a URL per rule.
+    //
+    // Game-scoped like the keyword glossary above, so a second game's rulebook needs no new
+    // route shape and moves no existing URL.
+    {
+      path: '/rules',
+      name: 'rules',
+      component: () => import('@/views/RulesGamesView.vue'),
+    },
+    {
+      path: '/rules/:game',
+      name: 'game-rules',
+      component: () => import('@/views/RulesView.vue'),
+      props: true,
+    },
+    {
+      path: '/rules/:game/:number',
+      name: 'rule',
+      component: () => import('@/views/RuleView.vue'),
+      props: true,
+    },
     // The release calendar (issue #679): the all-games hub and each game's month view. Public
     // catalog data (no `requiresAuth`) and indexable — the page behind the release heads-ups,
     // whose "get a heads-up" button is the only thing that leads to a signed-in surface.

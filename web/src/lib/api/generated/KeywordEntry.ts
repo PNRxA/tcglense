@@ -35,4 +35,12 @@ parameterized: boolean,
  * How the SPA may look for [`Self::name`] in a card's rules text. See
  * [`MatchMode`].
  */
-match_mode: MatchMode, };
+match_mode: MatchMode, 
+/**
+ * The Comprehensive Rules number defining this keyword (`702.19` for Trample, `701.22`
+ * for Scry) — the `701.x` / `702.x` rule whose heading is this name, matched from the
+ * vendored rules when the glossary is built ([`crate::catalog::rules::Rulebook::keyword_rule`]).
+ * `null` when no rule is titled with the name: every ability word (they carry no rules
+ * meaning of their own), and the few keywords the CR files under another title.
+ */
+rule: string | null, };

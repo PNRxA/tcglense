@@ -617,6 +617,7 @@ describe('keyword glossary nodes', () => {
     text: "Attacking doesn't cause this creature to tap.",
     parameterized: false,
     match_mode: 'anywhere',
+    rule: null,
   } as const
 
   it('describes a keyword as a DefinedTerm in the glossary set', () => {

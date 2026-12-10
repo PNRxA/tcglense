@@ -96,6 +96,12 @@ pub struct KeywordEntry {
     /// How the SPA may look for [`Self::name`] in a card's rules text. See
     /// [`MatchMode`].
     pub match_mode: MatchMode,
+    /// The Comprehensive Rules number defining this keyword (`702.19` for Trample, `701.22`
+    /// for Scry) — the `701.x` / `702.x` rule whose heading is this name, matched from the
+    /// vendored rules when the glossary is built ([`crate::catalog::rules::Rulebook::keyword_rule`]).
+    /// `null` when no rule is titled with the name: every ability word (they carry no rules
+    /// meaning of their own), and the few keywords the CR files under another title.
+    pub rule: Option<String>,
 }
 
 /// A row of a game's static source table. Borrowed `&'static str`s so the table costs
@@ -132,10 +138,13 @@ pub fn slugify(name: &str) -> String {
     slug.trim_matches('-').to_string()
 }
 
-/// Build a game's served glossary from its source table: derive each slug and sort by
-/// name, so the endpoint's order is stable and alphabetical without the table author
-/// having to keep the source rows sorted by hand.
-fn build(entries: &'static [Entry]) -> Vec<KeywordEntry> {
+/// Build a game's served glossary from its source table: derive each slug, link each
+/// keyword to its Comprehensive Rules number where the game's rules title one with its
+/// name, and sort by name, so the endpoint's order is stable and alphabetical without the
+/// table author having to keep the source rows sorted by hand. Reading the glossary
+/// therefore parses the rules too (once, lazily).
+fn build(game: &str, entries: &'static [Entry]) -> Vec<KeywordEntry> {
+    let rules = crate::catalog::rules::rulebook(game);
     let mut built: Vec<KeywordEntry> = entries
         .iter()
         .map(|entry| KeywordEntry {
@@ -145,13 +154,17 @@ fn build(entries: &'static [Entry]) -> Vec<KeywordEntry> {
             text: entry.text.to_string(),
             parameterized: entry.parameterized,
             match_mode: entry.match_mode,
+            rule: rules
+                .and_then(|book| book.keyword_rule(entry.name))
+                .map(str::to_string),
         })
         .collect();
     built.sort_by(|a, b| a.name.cmp(&b.name));
     built
 }
 
-static MTG: LazyLock<Vec<KeywordEntry>> = LazyLock::new(|| build(mtg::ENTRIES));
+static MTG: LazyLock<Vec<KeywordEntry>> =
+    LazyLock::new(|| build(crate::scryfall::GAME, mtg::ENTRIES));
 
 /// The universal search's keyword leg: the glossary entries whose **name** contains every
 /// whitespace-separated word of `term` (case-insensitively, in any order), the ones whose
@@ -394,6 +407,55 @@ mod tests {
     fn search_answers_nothing_for_a_blank_term_or_an_unknown_game() {
         assert_eq!(search("mtg", "   ", 10).0.len(), 0);
         assert_eq!(search("nope", "flying", 10).0.len(), 0);
+    }
+
+    #[test]
+    fn keywords_link_to_their_comprehensive_rule() {
+        let glossary = glossary(crate::scryfall::GAME);
+        let rule = |name: &str| {
+            glossary
+                .iter()
+                .find(|entry| entry.name == name)
+                .unwrap_or_else(|| panic!("{name} should be in the glossary"))
+                .rule
+                .as_deref()
+        };
+        assert_eq!(rule("Trample"), Some("702.19"));
+        assert_eq!(rule("Scry"), Some("701.22"));
+        assert_eq!(rule("First strike"), Some("702.7"));
+        // An ability word has no rule of its own.
+        assert_eq!(rule("Landfall"), None);
+        for entry in glossary {
+            if entry.kind == KeywordKind::AbilityWord {
+                assert_eq!(entry.rule, None, "ability word {} has a rule", entry.name);
+            }
+        }
+        // Most keyword abilities and actions are titled by their own name in the CR (the
+        // rest are variants filed under a parent — Landcycling under Cycling — or digital-
+        // only); a sharp drop means a rules update renamed headings or the matcher broke.
+        let rules_bearing: Vec<&KeywordEntry> = glossary
+            .iter()
+            .filter(|entry| entry.kind != KeywordKind::AbilityWord)
+            .collect();
+        let linked = rules_bearing.iter().filter(|e| e.rule.is_some()).count();
+        assert!(
+            linked * 100 >= rules_bearing.len() * 85,
+            "only {linked} of {} keyword abilities/actions link to a rule",
+            rules_bearing.len()
+        );
+    }
+
+    #[test]
+    #[ignore = "report: cargo test keyword_rule_report -- --ignored --nocapture"]
+    fn keyword_rule_report() {
+        let glossary = glossary(crate::scryfall::GAME);
+        let linked = glossary.iter().filter(|e| e.rule.is_some()).count();
+        eprintln!("{linked} of {} keywords link to a rule", glossary.len());
+        for entry in glossary {
+            if entry.rule.is_none() && entry.kind != KeywordKind::AbilityWord {
+                eprintln!("unlinked {:?}: {}", entry.kind, entry.name);
+            }
+        }
     }
 
     #[test]

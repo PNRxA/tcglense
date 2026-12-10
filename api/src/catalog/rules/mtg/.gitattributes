@@ -1,0 +1,3 @@
+# The vendored Comprehensive Rules file is kept byte-for-byte as Wizards publishes it
+# (UTF-8 BOM, CRLF), so an update is a plain re-download with a clean diff.
+comprehensive-rules.txt -text

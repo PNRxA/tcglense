@@ -25,6 +25,7 @@ import {
   Lock,
   Package,
   PackageOpen,
+  Scale,
   ScanLine,
   Search,
   Share2,
@@ -166,6 +167,14 @@ const otherFeatures: FeatureLink[] = [
     title: 'Keyword glossary',
     description: 'Every rules keyword and ability word explained, with the cards that carry it.',
     to: '/keywords',
+  },
+  {
+    icon: Scale,
+    title: 'Comprehensive Rules',
+    description:
+      'The full rulebook, searchable and linked by number — every section, rule and subrule, ' +
+      'plus the glossary.',
+    to: '/rules',
   },
   {
     icon: ShoppingCart,

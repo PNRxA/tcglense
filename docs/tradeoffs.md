@@ -206,7 +206,7 @@ tell an assistant "add these cards to my collection" — or "start a deck from t
 swap in these cards", "import my Archidekt collection", "what does my deck still need, and
 give me a TCGplayer link", "tell me when this drops under $5" — and have it search, confirm
 with them, and write, or keep a game's life totals by voice through the life counter. Its
-eighty-two tools cover nearly everything the REST API does for the user's own library; what
+eighty-three tools cover nearly everything the REST API does for the user's own library; what
 it deliberately leaves out is listed at the end of this section.
 
 - **In-process in the API binary, not a separate service.** Every tool is a thin wrapper
@@ -395,6 +395,32 @@ it deliberately leaves out is listed at the end of this section.
     `first_released_at` on the drop DTO with `#[serde(skip)]`: the JSON, the OpenAPI schema
     and the ts-rs type are unchanged (verified identical), and no second query or core is
     needed.
+- **`search_rules`: the rule text to cite, bounded per call** (issue #761). Rules questions
+  (layers, priority, state-based actions) are what an assistant most confidently gets wrong,
+  so the tool returns the Comprehensive Rules' own text with rule numbers and the effective
+  date to cite — it never adjudicates, and says the CR is not tournament policy. It rides the
+  rulebook's lookup and search cores unchanged; only the shape is projected (ancestors cut to
+  a heading or a sentence's opening; children carry no per-row link — the rule asked for and
+every hit do, a glossary term's being the rules page searching for it, since a term has no
+page of its own). Two choices to keep:
+  - **A number-shaped query never falls back to words.** `999.9` searched as words would
+    answer rules that merely mention the digits, and an assistant reads the first hit as the
+    rule it asked for. A miss is that query's `error` naming the effective date, so the
+    assistant checks the number or rephrases — a typo cannot become a confident wrong
+    citation.
+  - **One byte budget per call, not only per-query caps.** A single lookup can be ≈ 23 KB
+    (rule `707`) and a call carries ten queries, so per-query caps alone allow ≈ 230 KB —
+    past what MCP clients take in one result (and the server sends it twice: structured and
+    as text). The results share 48 KiB in query order; past it a result keeps its rule and
+    its leading children or hits and **names** the rest (`omitted`), or is its query alone,
+    so nothing is dropped silently and the assistant can re-ask. The bound is real for every
+    valid input: a cut result pays for its own `omitted` and `truncated`, and each result is
+    fitted with the stubs of the queries after it set aside (a stub echoes its query whole —
+    ≈ 1.2 KB for 200 JSON-escaped control characters), so `results` never passes 48 KiB.
+    Cuts fall between whole
+    entries, never inside a rule's text — a half-quoted rule is worse than a missing one.
+    Ten queries (not the name tools' twenty) because answers are text-heavy and share the
+    budget; the default five hits because the heading or glossary term ranks first.
 - **Deck card edits are deltas too, through a new core with no REST twin yet.** The deck
   page's REST write is an absolute `PUT …/cards/{id}` (the add-cards box knows the row's
   current counts because it renders them); an assistant usually has not read the row, so an
@@ -522,7 +548,7 @@ it deliberately leaves out is listed at the end of this section.
 - **The stricter classes are charged in the tool, not by classifying `/api/mcp`.** On REST
   the per-user class is picked from the path (`UserRoute::from_path`): the analysis reads
   are Analytics (30/min) and an add-to-collection is Import (10/min), because each does far
-  more work than a page read. `/api/mcp` is one path for eighty-two tools, so classifying it
+  more work than a page read. `/api/mcp` is one path for eighty-three tools, so classifying it
   would put every search under the analysis or import quota, and peeking into the JSON-RPC
   body from the limiter would couple the middleware to the protocol. Instead the tools
   that do that work (`get_deck_analysis`, `get_holdings_analysis`' analytics kinds,
@@ -1772,6 +1798,53 @@ it deliberately leaves out is listed at the end of this section.
   cap is a deliberate act with a failing test attached rather than a silent regression. If this
   ever does need bounding, bound it where the cost actually is — the origin's ETag buffering —
   rather than by lying to the client about how big a group is.
+
+## Comprehensive Rules (issue #761)
+
+- **Vendored, not ingested — the keyword glossary's reasoning, one level up.** The CR changes
+  when Wizards publishes a new dated file (a handful of times a year), not when the catalog
+  syncs, and the file's URL changes with every release (`MagicCompRules 20261106.txt`), so a
+  runtime ingest would have to scrape the rules page for a link, add an outbound host, an
+  `ingest_state` row and a failure mode — for text that is better reviewed as a diff anyway.
+  Instead the file is committed **byte-for-byte** (BOM, CRLF and all; a `.gitattributes`
+  stops git normalising it) and embedded with `include_str!`, so an update is
+  `scripts/update-comprehensive-rules.sh` + `cargo test` + a PR, the parser's tests run
+  against exactly what ships, and a fresh self-host (or `SEED_DUMMY_DATA`) answers rules
+  questions before any sync. The cost: a new CR reaches an instance only with a release,
+  and the binary carries ~1 MB of text.
+- **Parsed lazily, not at boot.** The first read of `/rules`, `/rules/{number}` or the keyword
+  glossary (which links each keyword to its rule) builds the in-memory index — ~90 ms
+  measured in an unoptimised test build — and nothing forces it earlier; a boot that never serves
+  a rules or keyword read never pays it.
+- **The served text keeps the CR's typography; only the search folds it.** Curly quotes,
+  apostrophes and em dashes are the publisher's text and what a citation should reproduce, so
+  `text` is untouched; the search folds case, quotes and dashes on **both** sides so a typed
+  `can't` still finds `can’t`.
+- **The search anchors words at word starts and folds plurals — a deliberate departure from the
+  name searches' plain substring.** The every-word rule (and its 32-word split, shared through
+  `handlers::shared::search_words`) is kept, but over prose an unanchored substring floods:
+  `layers` is inside every `players` (~1,500 lines), which document order would rank above the
+  layer rules. Matching at word starts, with singular and plural matching each other, puts the
+  glossary's `Layer` and `613.1`'s layers first. The fold runs both ways: a plural query also
+  tries its singular (`layers` → `layer`, `abilities` → `ability`), and a singular in
+  consonant + `y` also tries its `-ies` plural (`ability` → `abilities`, so `triggered
+  ability` finds `603. Handling Triggered Abilities`) — every other regular plural already
+  starts with its singular, so the word-start match covers that direction alone; a test pins
+  `ability`/`abilities`, `copy`/`copies` and friends to the same entry set over the vendored
+  file. Irregular plurals (`life`/`lives`) are not folded. Headings and glossary terms outrank body text because a
+  question names a concept (`state-based actions` → `704`), and a query that is itself a rule
+  number answers that rule first.
+- **The lookup inlines a whole subtree only while it is small.** A rule's descendants range
+  from none to section 7's ~1,600 entries (~420 KB). Under 32 KB of descendant text the lookup
+  answers every descendant (all of `100`, all of `707`'s ~23 KB, all of Trample's subrules);
+  above it, and for any section (a contents node), direct children only with their own
+  `child_count` and `descendants_omitted`. Only `701` and `702` (72 and 196 headings) cross
+  the bound in the 2026-11-06 file. A test walks every number in the vendored file and pins
+  each serialized lookup under 64 KB.
+- **One response shape for contents and search.** `/rules` always carries the table of
+  contents (~7 KB) beside any hits, so the browse page renders both from one cached response
+  and a client never branches on shape; the search's `total` is exact (the whole rulebook is a
+  few thousand in-memory entries), unlike the universal search's over-fetched `has_more`.
 
 ## "What can I build" — the precon ranking (issue #762, part 2)
 

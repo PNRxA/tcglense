@@ -304,6 +304,7 @@ Repo-root `scripts/`:
 | Script | What it does |
 |--------|--------------|
 | `scripts/release.sh` | Cut a release: take the version (argument, else prompt), bump it in `api/Cargo.toml` (+ `Cargo.lock`) and `web/package.json` (+ `package-lock.json`), commit on a release branch, open + merge the PR into `main`, tag `vX.Y.Z` on the merge commit, and publish the GitHub Release that fires the "Release images" workflow. Run from anywhere; needs a clean tree + authenticated `gh`. `--yes` is the non-interactive form the "Cut release" workflow (`.github/workflows/release-cut.yml`) runs with a PAT |
+| `scripts/update-comprehensive-rules.sh` | Update the vendored Magic Comprehensive Rules (`api/src/catalog/rules/mtg/comprehensive-rules.txt`): fetch `https://magic.wizards.com/en/rules`, find the dated `MagicCompRules YYYYMMDD.txt` link (its literal space sent as `%20`), download it **verbatim** over the vendored file and print the old → new effective date (or "Already current"). Needs only `curl`. See [Updating the Comprehensive Rules](#updating-the-comprehensive-rules) |
 | `scripts/dev.sh` | Run both dev servers together — API (`api/`, `cargo run`, `:8080`) + web (`web/`, `npm run dev`, `:5173`) — streaming both to one terminal (colors/HMR intact). Ctrl+C stops both; if either exits, the other is torn down |
 
 `api/scripts/`:
@@ -322,6 +323,32 @@ Repo-root `scripts/`:
 
 Both `web/scripts/*` require the Playwright browsers installed
 (`npx playwright install chromium`).
+
+### Updating the Comprehensive Rules
+
+The rules served at `/api/games/mtg/rules` are a committed copy of Wizards' text file, not a
+sync (`docs/tradeoffs.md` § Comprehensive Rules). When Wizards publishes a new one (the rules
+page links a new dated `.txt`, usually around a set release):
+
+1. `./scripts/update-comprehensive-rules.sh` — downloads it over
+   `api/src/catalog/rules/mtg/comprehensive-rules.txt` and prints `old -> new` effective date.
+   Never hand-edit the file: it stays byte-for-byte what Wizards publishes.
+2. Bump `VENDORED_EFFECTIVE_DATE` in `api/src/catalog/rules/mtg.rs` to the new effective
+   date (ISO `YYYY-MM-DD`) — the one deliberate date pin every Rust test reads; a test checks
+   it against the file's own "effective as of" line, so forgetting it fails loudly.
+3. `cd api && cargo test` — the parser tests in `catalog/rules/mtg.rs` pin what the file must
+   still contain (unique numbers, all nine sections, every parent before its children, the
+   known continuation paragraphs, no unsplit example or number line, one glossary term per
+   block, the effective date, every lookup under its byte cap) and `catalog/keywords` the
+   keyword → rule link rate; ts-rs regenerates nothing unless a DTO changed. A structural
+   failure names what to read in the file — the parser never errors, so these tests are what
+   notice a shape it would silently mis-read. Some tests name specific rules (`702.19`
+   Trample, `613` layers, `704` state-based actions, `603`/`602` for the plural fold); a
+   renumbering that moves one is a test to update, not a parser bug — check the CR's own
+   change notes.
+4. Review the diff (`git diff --stat` — expect the `.txt`, the `VENDORED_EFFECTIVE_DATE` line
+   in `catalog/rules/mtg.rs`, and any test naming a renumbered rule), then open a PR. The new
+   text ships with the next release.
 
 ## deploy/ inventory
 

@@ -30,7 +30,7 @@ use super::tools::{
     deck_needed, deck_printings, deck_section_write, deck_shared, deck_snapshots,
     deck_to_collection, deck_write, decks, holdings, holdings_analysis, holdings_list, keywords,
     life, oracle_tags, precons, printings, product_adjust, product_analysis, product_holdings,
-    products, public_profile, releases, search, sets, sharing,
+    products, public_profile, releases, rules, search, sets, sharing,
     transfer::{collection_import, deck_export, deck_import, holdings_export},
 };
 use super::{prompts, resources};
@@ -47,7 +47,10 @@ depicted, then search_cards with a filter such as art:<slug> set:<code> t:<type>
 terms narrow). For cards that fill a role (ramp, removal, card draw — e.g. \"ramp in Golgari under \
 $2 that I own\"), call search_oracle_tags for the role, then filter search_cards (or list_holdings \
 for the user's own cards) with otag:<slug> plus other terms, e.g. otag:ramp id<=bg usd<2. To explain a rules keyword (such as ward), call search_keywords with its name; \
-for cards that have one, filter search_cards with kw:<name>. For what is releasing soon or \
+for cards that have one, filter search_cards with kw:<name>. Answer rules questions (layers, \
+priority, the stack, state-based actions, combat) from search_rules, by rule number or words: its \
+text is the Comprehensive Rules as of the effective_date it returns, so cite the rule numbers and \
+that date; a card's own rulings come from get_card. For what is releasing soon or \
 recently (sets, precon decks, Secret Lair drops), call list_releases with a date window: its \
 dates are the catalog's own, and a drop's sale time is only the usual one. Always show the user \
 the exact cards you intend to change — name, set, collector number, quantity, foil or not, and \
@@ -224,6 +227,7 @@ pub fn tool_list() -> Vec<Tool> {
         art_tags::tool(),
         oracle_tags::tool(),
         keywords::tool(),
+        rules::tool(),
         releases::tool(),
         card_detail::tool(),
         sets::list_tool(),
@@ -430,6 +434,7 @@ impl TcgLenseMcp {
             art_tags::NAME => finish(art_tags::run(&ctx, parse(arguments)?).await),
             oracle_tags::NAME => finish(oracle_tags::run(&ctx, parse(arguments)?).await),
             keywords::NAME => finish(keywords::run(&ctx, parse(arguments)?).await),
+            rules::NAME => finish(rules::run(&ctx, parse(arguments)?).await),
             releases::NAME => finish(releases::run(&ctx, parse(arguments)?).await),
             card_detail::NAME => finish(card_detail::run(&ctx, parse(arguments)?).await),
             sets::LIST_NAME => finish(sets::list(&ctx, parse(arguments)?).await),
@@ -740,6 +745,7 @@ mod tests {
                 "search_art_tags",
                 "search_oracle_tags",
                 "search_keywords",
+                "search_rules",
                 "list_releases",
                 "get_card",
                 "list_sets",

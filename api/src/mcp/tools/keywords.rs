@@ -6,7 +6,9 @@
 //! table is static, so a query cannot fail — there is no per-query `error`.
 //!
 //! Read-only, the same answer for every caller. Cards *with* a keyword are a different
-//! question, answered by `search_cards`' `filter` (`kw:<name>`, the listing's own leaf).
+//! question, answered by `search_cards`' `filter` (`kw:<name>`, the listing's own leaf). A
+//! keyword's Comprehensive Rules number (`KeywordEntry::rule`) rides along as `rule` +
+//! `rule_url`, the hand-off to `search_rules` ([`super::rules`]).
 
 use rmcp::model::Tool;
 use rmcp::schemars::JsonSchema;
@@ -78,6 +80,14 @@ pub struct KeywordSummary {
     pub parameterized: bool,
     /// The keyword's glossary page on the site.
     pub url: String,
+    /// The Comprehensive Rules number defining the keyword (`702.19` for Trample) — pass it
+    /// to `search_rules` for the full rule text. Absent when no rule is titled with the name
+    /// (every ability word, among others).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rule: Option<String>,
+    /// That rule's page on the site; absent with `rule`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rule_url: Option<String>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -88,6 +98,11 @@ impl KeywordSummary {
     fn new(links: &Links, game: &str, entry: KeywordEntry) -> Self {
         Self {
             url: links.keyword_page(game, &entry.slug),
+            rule_url: entry
+                .rule
+                .as_deref()
+                .map(|number| links.rule_page(game, number)),
+            rule: entry.rule,
             name: entry.name,
             kind: entry.kind,
             text: entry.text,
@@ -104,9 +119,10 @@ pub fn tool() -> Tool {
          one keyword name per query (up to 20); each returns up to `limit` keywords whose \
          name contains every word of the query, names starting with it first (so \"flying\" \
          answers Flying first), each with its kind, plain-English explanation (the official \
-         reminder text where one exists) and glossary page link. Names only: the \
-         explanations are not searched, so query the keyword itself, not what it does. To \
-         find cards that have a keyword, use search_cards with `filter` `kw:<name>` (quote a \
+         reminder text where one exists), glossary page link and, when the Comprehensive Rules \
+         define it, its `rule` number — pass that to search_rules for the full rule text. \
+         Names only: the explanations are not searched, so query the keyword itself, not \
+         what it does. To find cards that have a keyword, use search_cards with `filter` `kw:<name>` (quote a \
          multi-word name: `kw:\"first strike\"`).",
         input_schema::<SearchKeywordsInput>(),
     )
@@ -193,5 +209,21 @@ mod tests {
         let json = serde_json::to_value(&summary).expect("serializes");
         assert_eq!(json["kind"], "ability");
         assert!(json.get("parameterized").is_none());
+        assert_eq!(json["rule"], "702.7");
+        assert_eq!(json["rule_url"], "https://cards.example/rules/mtg/702.7");
+    }
+
+    #[test]
+    fn a_keyword_with_no_rule_of_its_own_omits_both_rule_fields() {
+        let links = Links::new("https://cards.example");
+        let (hits, _) = keywords::search("mtg", "landfall", 1);
+        let entry = hits
+            .into_iter()
+            .next()
+            .expect("Landfall is in the glossary");
+        assert_eq!(entry.kind, KeywordKind::AbilityWord);
+        let json = serde_json::to_value(KeywordSummary::new(&links, "mtg", entry)).expect("json");
+        assert!(json.get("rule").is_none());
+        assert!(json.get("rule_url").is_none());
     }
 }

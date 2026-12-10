@@ -36,11 +36,12 @@ use crate::{
         catalog::{
             card_art_tags, card_combos, card_image, card_names, card_oracle_tags, card_prices,
             card_prints, card_rulings, card_sealed, export_cards, export_set_cards, get_card,
-            get_product, get_set, ingest_status, list_art_tags, list_cards, list_games,
-            list_keywords, list_oracle_tags, list_products, list_releases, list_set_cards,
-            list_set_drops, list_set_subtypes, list_sets, open_product, preview_cards,
-            product_card_sections, product_cards, product_containers, product_contents, product_ev,
-            product_facets, product_image, product_prices, scan_cards, set_icon,
+            get_product, get_rule, get_set, ingest_status, list_art_tags, list_cards, list_games,
+            list_keywords, list_oracle_tags, list_products, list_releases, list_rules,
+            list_set_cards, list_set_drops, list_set_subtypes, list_sets, open_product,
+            preview_cards, product_card_sections, product_cards, product_containers,
+            product_contents, product_ev, product_facets, product_image, product_prices,
+            scan_cards, set_icon,
         },
         cli_auth::{cli_authorize, cli_token},
         collection::{
@@ -784,6 +785,11 @@ pub fn build_router(state: AppState) -> Router {
         // its `/keywords` pages. A curated static table, so this is the cheapest read
         // in the group — and the most cacheable.
         .route("/api/games/{game}/keywords", get(list_keywords))
+        // The Comprehensive Rules (issue #761): the table of contents, or a search with
+        // `?q=`, and one rule by number. Vendored text parsed into memory
+        // (`catalog::rules`) — static like the keyword glossary, so cached the same way.
+        .route("/api/games/{game}/rules", get(list_rules))
+        .route("/api/games/{game}/rules/{number}", get(get_rule))
         // The universal search: one `q` answered across cards, sets, sealed products,
         // precons and keywords at once (the homepage search box). The same for every visitor —
         // the SPA adds the caller's own decks client-side — so it sits here with the

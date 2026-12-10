@@ -10,12 +10,14 @@ import {
   Layers,
   Library,
   Package,
+  Scale,
   ScanLine,
   Wrench,
 } from '@lucide/vue'
 import type { Game } from '@/lib/api'
 import { preconsPath } from '@/lib/precons'
 import { releasesPath } from '@/lib/releases'
+import { rulesPath } from '@/lib/rules'
 import { toolPath, toolsFor, toolsPath, type ToolStage } from '@/lib/tools'
 
 /**
@@ -144,6 +146,15 @@ export const NAV: readonly NavRoot[] = [
             icon: BookOpen,
             landing: '/keywords',
             gameLinks: perGame('/keywords'),
+          },
+          {
+            // Beside the glossary it explains: a keyword page links its rule, and the
+            // rulebook is published game data like the rest of this column.
+            id: 'rules',
+            label: 'Comprehensive Rules',
+            icon: Scale,
+            landing: '/rules',
+            gameLinks: (game) => [{ label: game.name, to: rulesPath(game.id) }],
           },
         ],
       },

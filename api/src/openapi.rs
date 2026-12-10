@@ -180,6 +180,8 @@ an OAuth access token issued for the resource `{origin}/api/mcp`.",
         crate::handlers::catalog::list_art_tags,
         crate::handlers::catalog::list_oracle_tags,
         crate::handlers::catalog::list_keywords,
+        crate::handlers::catalog::list_rules,
+        crate::handlers::catalog::get_rule,
         // --- Search: one query across cards, sets, sealed products, precons and keywords ---
         crate::handlers::search::universal_search,
         crate::handlers::catalog::ingest_status,

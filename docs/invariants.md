@@ -99,14 +99,14 @@ handlers `api/src/handlers/oauth/`, wire shapes in
 - **The consent wording covers everything the grant can do.** The consent page's text for
   each resource kind (`web/src/lib/oauthConsent.ts` `OAUTH_ACCESS_DESCRIPTIONS`) is the
   user's informed consent, so it must describe every power the token gets: for `mcp`, what
-  the eighty-two MCP tools can read and write (read — the collection and wish list, cards and
+  the eighty-three MCP tools can read and write (read — the collection and wish list, cards and
   sealed products both, with their analytics and value history and how much of each precon the
   collection already holds, exports of them and of any
   deck, the status of an import, the user's decks, deck folders, deck snapshots (saved
   versions), deck analysis, comparisons, needed cards and buy lists, the user's username, handle and display currency (never the
   email), what the user shares publicly, other players' **public**
   profiles, lists and decks by handle (and their analysis), the card catalog (full card
-  detail, sets, its keyword glossary and release calendar, the format / product-type /
+  detail, sets, its keyword glossary, Comprehensive Rules and release calendar, the format / product-type /
   precon-type vocabularies and data freshness included), precons and sealed
   products with their price history and expected value, the life counter's tracked games and
   per-deck win/loss records, and the user's price alerts with whether a notification channel
@@ -277,7 +277,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   the extractor. `mcp/server.rs`'s dispatch refuses every write tool (`is_write_tool`) for a
   read-only credential (a `read` key or `read` grant) **before** its arguments are read,
   answering `isError: true` with a message that names the fix — nothing is written. Of the
-  eighty-two tools, forty-one read and forty-one write: `add_cards`, `remove_cards`,
+  eighty-three tools, forty-two read and forty-one write: `add_cards`, `remove_cards`,
   `change_card_printings`, `add_products`, `remove_products`, `import_collection`, `import_deck`, `create_deck`,
   `update_deck`, `delete_deck`, `copy_deck`, `add_deck_cards`, `remove_deck_cards`,
   `move_deck_cards`, `change_deck_card_printings`, `create_deck_section`,
@@ -396,7 +396,21 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   kind-generic `catalog/tags.rs`), through one tool engine (`tools::tag_lookup`,
   `TagVocabulary`) — never a second matcher,
   `search_keywords` = the glossary's own name search (`catalog::keywords::search`, the
-  universal search's keyword leg — no second matcher), `list_releases` = the release
+  universal search's keyword leg — no second matcher; each entry's `rule` / `rule_url` is
+  `KeywordEntry::rule`), `search_rules` = the rulebook's own cores (`catalog::rules`:
+  `Rulebook::lookup` for a query shaped like a rule number — via `lookup::normalize_number`,
+  `rule ` / `CR ` prefix tolerated — and `Rulebook::search` for words; no second parser or
+  matcher; the lookup's own 32 KB children bound kept). A number-shaped query the rulebook
+  lacks is a per-query `error`, **never** a fallback word search (its hits would be rules
+  that merely mention the digits, read as the rule asked for). Every answer carries the
+  rulebook's `effective_date` and `source`, which the description and `INSTRUCTIONS` tell the
+  assistant to cite with the rule numbers; the description also says the CR is not
+  tournament policy (no MTR/IPG) and the tool does not adjudicate. Its per-call text bound
+  (`RESULT_BUDGET_BYTES`, 48 KiB of serialized results spent in query order; the whole answer
+  ≤ `MAX_OUTPUT_BYTES`, 52 KiB, test-pinned on the worst cases) cuts whole children or hits
+  from a result's end — never a rule's text — and names every cut (`truncated`, `omitted`; a
+  result with no room is its query alone; every later query's stub is reserved inside the
+  budget before a result is fitted, so `results` never passes it), `list_releases` = the release
   calendar's core (`handlers::catalog::release_calendar`, which `GET /releases` wraps — the
   window's defaults, 366-day cap and messages are decided there, never in the tool; the tool
   only projects the response to a compact shape),
@@ -611,7 +625,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   proves the folder is the caller's.
 - **`create_deck` with `from_opening` is the REST save of a simulated opening** (issue #763,
   `decks::deck_from_opening_for`, § Decks): exactly one source per call — `from_precon` and
-  `from_opening` together refuse the call, nothing written (no new tool: still eighty-two,
+  `from_opening` together refuse the call, nothing written (no new tool: still eighty-three,
   forty-one of them write tools). The seed is required in the schema; a non-blank
   `format` / `description` or a `folder_id` beside it is refused whole (a pool is format-less,
   its description records the run, and it starts loose). It charges Import in-tool (above), and
@@ -840,7 +854,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   depth-64 bounds, which still apply), while plain name/substring inputs stay at 200;
   `list_printings` 60 printings a page (the requested one first), `page` 1–1000, `total` exact; `search_art_tags` / `search_oracle_tags` 1–20 queries of 1–100 characters, `limit` 1–25
   (descriptions cut to 200 characters); `search_keywords` 1–20 queries of 1–100 characters,
-  `limit` 1–25 (default 3); `list_releases` the core's window (≤ 366 days), at most 100 sets
+  `limit` 1–25 (default 3); `search_rules` 1–10 queries of 1–200 characters (≤ 32 words,
+  the core search's caps), `limit` 1–20 hits per word query (default 5), the per-call text
+  bound above; `list_releases` the core's window (≤ 366 days), at most 100 sets
   and 100 drops (the rest counted in `sets_omitted` / `secret_lair_drops_omitted`, with
   `sets_next_from` / `secret_lair_drops_next_from` = the first left-out entry's date, where a
   continuation call's `from` starts — a cut can split one day, so never the day after), at most
@@ -2465,6 +2481,33 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   index-only rides `maintain_cards`' post-tick `VACUUM` (the ingest section's rule). SQLite has
   no `INCLUDE`: its copy is key-only plus a trailing `folded_onto_id` (its covering check needs
   the predicate's column), pinned by a planner canary.
+
+## Comprehensive Rules
+
+- **The vendored file is Wizards' text, byte-for-byte.**
+  `api/src/catalog/rules/mtg/comprehensive-rules.txt` keeps the publisher's BOM and CRLF
+  line endings — the sibling `.gitattributes` keeps it out of git's normalisation — and is
+  **never hand-edited**: it is replaced only by `scripts/update-comprehensive-rules.sh`, plus
+  the bump of `VENDORED_EFFECTIVE_DATE` in `catalog/rules/mtg.rs` (the one date pin every
+  Rust test reads, checked against the file's own "effective as of" line) and `cargo test`,
+  whose whole-file structural tests are what notice a shape the never-failing parser would
+  silently mis-read (`docs/operations.md` § Updating the Comprehensive Rules).
+- **One seam reads it: `catalog::rules`.** `Rulebook::lookup` / `search` / `contents` (and
+  `keyword_rule`) over the one parse — no second parser or matcher. The REST routes
+  (`handlers::catalog::rules`), the MCP `search_rules` tool and the keyword glossary's `rule`
+  link all ride it, so a change to the match or the ranking (word starts, the two-way plural
+  fold, the heading/term tiers) is made once, in `catalog/rules/search.rs`.
+- **Every rules surface carries `effective_date` and `source`** — REST `RulesResponse` and
+  `RuleLookup`, the SPA's rules pages, MCP `search_rules` — because the text is Wizards' and
+  a citation needs its date.
+- **Lookups stay bounded.** A rule inlines its whole subtree only while the descendants'
+  text is ≤ 32 KiB (`lookup::FULL_SUBTREE_MAX_BYTES`), otherwise — and for a section always —
+  its direct children; a test walks every number in the vendored file and pins each
+  serialized lookup under 64 KiB. MCP spends a per-call byte budget on top (§ MCP server).
+- **The same answer for every visitor:** static data in the public catalog cache group
+  (CDN/`ETag`), per-IP limited — nothing on these routes reads the caller.
+
+Rationale: [`tradeoffs.md` § Comprehensive Rules](./tradeoffs.md#comprehensive-rules-issue-761).
 
 ## Images, Secret Lair drops and catalog ingest
 
