@@ -131,10 +131,28 @@ pub(crate) async fn precons_shipped_in(
     dress_tiles(state, &rows, &names).await
 }
 
+/// Every precon of `game` the browse's filters (`q`, `set` + `include_related`, `type`) match,
+/// unordered and unpaged — the one [`filtered_query`] every precon listing reads, for a caller
+/// that orders and pages the matches itself (the collection's "what can I build" ranking,
+/// `handlers::collection::buildable`, which sorts by what the caller holds). Bounded by the
+/// game's precon count (~3 000 header rows, no cards joined), the scale the grouped listing
+/// already reads whole. `sort`, `page`, `page_size` and `group` in `params` are ignored. The
+/// caller has already validated `game`.
+pub(crate) async fn filtered_precons(
+    state: &AppState,
+    game: &str,
+    params: &PreconListParams,
+) -> Result<Vec<precon_deck::Model>, AppError> {
+    let scope = set_scope(state, game, params).await?;
+    Ok(filtered_query(game, params, scope.as_deref())?
+        .all(&state.db)
+        .await?)
+}
+
 /// Dress precon rows as browse tiles — set name + face card, the face cards resolved in one
-/// query for the whole slice — the shaping the flat list, the universal search's precon leg
-/// and [`precons_shipped_in`] share.
-async fn dress_tiles(
+/// query for the whole slice — the shaping the flat list, the universal search's precon leg,
+/// [`precons_shipped_in`] and the collection's precon ranking share.
+pub(crate) async fn dress_tiles(
     state: &AppState,
     rows: &[precon_deck::Model],
     names: &HashMap<String, String>,

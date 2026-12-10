@@ -2,7 +2,7 @@
 //! page-size bounds, the wire `Page<T>` shape, and the small helpers that resolve
 //! + clamp a requested page and trim a search query.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 pub(crate) const DEFAULT_PAGE_SIZE: u64 = 60;
 pub(crate) const MAX_PAGE_SIZE: u64 = 200;
@@ -27,8 +27,10 @@ pub(crate) struct DataBody<T> {
     pub data: T,
 }
 
-/// A page of results plus the cursor metadata the SPA needs to paginate.
-#[derive(Debug, Serialize, utoipa::ToSchema)]
+/// A page of results plus the cursor metadata the SPA needs to paginate. `Deserialize` only
+/// so an analytics-cached page body (the collection's precon ranking) can be read back by
+/// the MCP tool that shares its core.
+#[derive(Debug, Serialize, Deserialize, utoipa::ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub(crate) struct Page<T> {
     pub data: Vec<T>,

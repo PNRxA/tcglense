@@ -60,6 +60,12 @@
 //! (`super::shared_cards`: the caller's decks, their deck-proper rows, the collection's
 //! supply, the identity key); [`fold`] the pure bookkeeping, the shortfall rule, the
 //! held-price average and the totals.
+//!
+//! **A precon can be the demand** (issue #762, part 2): [`precon_shortfall_rows`] runs the
+//! same fold — [`group_demand`] then [`shortfall_rows`] — over one preconstructed decklist
+//! instead of the caller's decks, so "what is this precon missing from my collection" is the
+//! needed list's own answer (same identity rule, same pricing, same `NeededCard` /
+//! `BuyList` shaping through [`needed_cards_from`] / [`buy_list_from`]), never a forked copy.
 
 mod fold;
 mod scan;
@@ -79,10 +85,13 @@ use crate::handlers::shared::{
 };
 use crate::state::AppState;
 
-use super::{NeedMode, NeededCard, NeededCardDeck, NeededCards, NeededParams, load_deck};
+use super::{
+    NeedDemand, NeedMode, NeededCard, NeededCardDeck, NeededCards, NeededParams, NeededTotals,
+    load_deck,
+};
 use fold::{Demand, Group, PrintingDemand, fold_totals, held_cost_cents, shortfall};
 pub(crate) use scan::{
-    collection_supply, deck_proper_rows, identity_key, owned_decks, representative,
+    Supply, collection_supply, deck_proper_rows, identity_key, owned_decks, representative,
 };
 
 /// List cards needed across a game's decks, or for one deck
@@ -135,6 +144,13 @@ pub(crate) async fn needed_cards_for(
     params: &NeededParams,
 ) -> Result<NeededCards, AppError> {
     let NeededResult { deck, rows } = needed_rows(state, user_id, game, params).await?;
+    let (data, totals) = needed_cards_from(rows);
+    Ok(NeededCards { data, deck, totals })
+}
+
+/// Shape shortfall rows as the `NeededCard` wire list and fold its totals — shared by the
+/// decks' list and a precon's missing cards (`handlers::collection::buildable`).
+pub(crate) fn needed_cards_from(rows: Vec<NeededRow>) -> (Vec<NeededCard>, NeededTotals) {
     let data: Vec<NeededCard> = rows
         .into_iter()
         .map(|row| NeededCard {
@@ -148,7 +164,7 @@ pub(crate) async fn needed_cards_for(
         })
         .collect();
     let totals = fold_totals(&data);
-    Ok(NeededCards { data, deck, totals })
+    (data, totals)
 }
 
 /// Deck shopping list as bulk-buy rows
@@ -200,14 +216,21 @@ pub(crate) async fn needed_buy_list_for(
     params: &NeededParams,
 ) -> Result<BuyList, AppError> {
     let NeededResult { rows, .. } = needed_rows(state, user_id, game, params).await?;
+    Ok(buy_list_from(&rows))
+}
+
+/// Shortfall rows as bulk-buy rows — each card's `needed` copies as regular copies, capped at
+/// the buy-list row cap, never any sealed products. Shared by the decks' buy list and a
+/// precon's (`handlers::collection::buildable`).
+pub(crate) fn buy_list_from(rows: &[NeededRow]) -> BuyList {
     let cards = rows
         .iter()
-        // `needed` is always positive and bounded by what the decks list, which the deck
+        // `needed` is always positive and bounded by what the list states, which the deck
         // writes cap at the card-quantity ceiling; the saturating cast is belt and braces.
         .map(|row| card_row_from_model(&row.card, i32::try_from(row.needed).unwrap_or(i32::MAX), 0))
         .collect();
     let (cards, total) = cap_rows(cards);
-    Ok(build_buy_list(cards, total, Vec::new(), 0))
+    build_buy_list(cards, total, Vec::new(), 0)
 }
 
 /// One shortfall row before it is shaped for a wire: the representative printing's whole
@@ -274,46 +297,163 @@ pub(crate) async fn needed_rows(
     // per printing (internal card id) and per gameplay identity (oracle id, else name).
     let supply = collection_supply(state, user_id, game).await?;
 
-    // Fold deck demand into groups keyed by the mode's grouping, tracking the total copies
-    // wanted (by every deck, and by the scoped one), each deck's own demand (its keys are the
-    // wanting decks; its maximum is what `demand=max` reads), and each
-    // contributing printing's demand by finish — the per-finish split is what prices the
-    // shortfall as the decks hold it, and the copies pick the representative card the
-    // `card` mode shows.
     let scope_id = scope.as_ref().map(|d| d.id);
+    let groups = group_demand(
+        deck_rows.into_iter().filter_map(|(entry, card)| {
+            let card = card?;
+            Some(DemandRow {
+                source: entry.deck_id,
+                in_scope: scope_id == Some(entry.deck_id),
+                card,
+                regular: i64::from(entry.quantity),
+                foil: i64::from(entry.foil_quantity),
+            })
+        }),
+        params.mode,
+    );
+    let rows = shortfall_rows(
+        state,
+        game,
+        groups,
+        &supply,
+        FoldOptions {
+            mode: params.mode,
+            demand: params.demand,
+            scoped: scope_id.is_some(),
+        },
+        &deck_names,
+    )
+    .await?;
+
+    Ok(NeededResult {
+        deck: scope_ref,
+        rows,
+    })
+}
+
+/// The shortfall of **one preconstructed decklist** against `supply` — the caller's whole
+/// collection (issue #762, part 2: "what can I build"). The same fold as [`needed_rows`] with
+/// the precon as the only demand: `card` mode (any printing, finishes combined), `sum` demand
+/// unscoped (one decklist, so `sum` and `max` agree), every entry's `decks` empty (a precon is
+/// no deck of the caller's, and its internal id never reaches a wire). The supply is never
+/// reduced by what the caller's own decks want: the question is whether the collection holds
+/// the list, not whether it can spare it.
+///
+/// `rows` are the precon's deck-proper rows (`(catalog row, regular copies, foil copies)` —
+/// a precon row states one finish, so one of the two is zero), already read by the caller.
+pub(crate) async fn precon_shortfall_rows(
+    state: &AppState,
+    game: &str,
+    rows: Vec<(card::Model, i64, i64)>,
+    supply: &Supply,
+) -> Result<Vec<NeededRow>, AppError> {
+    let groups = group_demand(
+        rows.into_iter().map(|(card, regular, foil)| DemandRow {
+            source: PRECON_SOURCE,
+            in_scope: false,
+            card,
+            regular,
+            foil,
+        }),
+        NeedMode::Card,
+    );
+    shortfall_rows(
+        state,
+        game,
+        groups,
+        supply,
+        FoldOptions {
+            mode: NeedMode::Card,
+            demand: NeedDemand::Sum,
+            scoped: false,
+        },
+        &HashMap::new(),
+    )
+    .await
+}
+
+/// The demand source a precon's rows are folded under: one decklist, never a deck id (it
+/// names no deck in `decks`, since no name is looked up for it).
+const PRECON_SOURCE: i32 = 0;
+
+/// One row of demand the fold reads: which source wants it (a deck id, or [`PRECON_SOURCE`]),
+/// whether it is in the reported scope, its catalog row, and the copies by finish.
+struct DemandRow {
+    source: i32,
+    in_scope: bool,
+    card: card::Model,
+    regular: i64,
+    foil: i64,
+}
+
+/// How [`shortfall_rows`] reads the groups: the matching mode the groups were keyed by, the
+/// demand mode, and whether a scope decides what is reported.
+#[derive(Clone, Copy)]
+struct FoldOptions {
+    mode: NeedMode,
+    demand: NeedDemand,
+    scoped: bool,
+}
+
+/// Fold demand rows into groups keyed by the mode's grouping, tracking the total copies
+/// wanted (by every source, and by the scoped one), each source's own demand (its keys are
+/// the wanting decks; its maximum is what `demand=max` reads), and each contributing
+/// printing's demand by finish — the per-finish split is what prices the shortfall as the
+/// decks hold it, and the copies pick the representative card the `card` mode shows.
+fn group_demand(
+    rows: impl IntoIterator<Item = DemandRow>,
+    mode: NeedMode,
+) -> HashMap<String, Group> {
     let mut groups: HashMap<String, Group> = HashMap::new();
-    for (entry, card) in deck_rows {
-        let Some(card) = card else { continue };
+    for row in rows {
         let demand = Demand {
-            regular: i64::from(entry.quantity),
-            foil: i64::from(entry.foil_quantity),
+            regular: row.regular,
+            foil: row.foil,
         };
-        let in_scope = scope_id == Some(entry.deck_id);
-        let key = match params.mode {
-            NeedMode::Card => identity_key(card.oracle_id.as_deref(), &card.name),
-            NeedMode::Printing => format!("p:{}", card.id),
+        let key = match mode {
+            NeedMode::Card => identity_key(row.card.oracle_id.as_deref(), &row.card.name),
+            NeedMode::Printing => format!("p:{}", row.card.id),
         };
         let group = groups.entry(key).or_default();
         group.required += demand.copies();
-        *group.per_deck.entry(entry.deck_id).or_default() += demand.copies();
+        *group.per_deck.entry(row.source).or_default() += demand.copies();
         let printing = group
             .printings
-            .entry(card.id)
-            .or_insert_with(|| PrintingDemand::new(card));
+            .entry(row.card.id)
+            .or_insert_with(|| PrintingDemand::new(row.card));
         printing.all.add(demand);
-        if in_scope {
+        if row.in_scope {
             group.scoped_required += demand.copies();
             printing.scoped.add(demand);
         }
     }
+    groups
+}
 
+/// Emit the shortfalls (demand beyond `supply`) of folded `groups`, priced, sorted by card
+/// name — the half of the fold after the demand is gathered, shared by the decks' list and a
+/// precon's. `deck_names` labels each entry's wanting sources (a source without a name, such
+/// as a precon, is left out of `decks`).
+async fn shortfall_rows(
+    state: &AppState,
+    game: &str,
+    groups: HashMap<String, Group>,
+    supply: &Supply,
+    options: FoldOptions,
+    deck_names: &HashMap<i32, String>,
+) -> Result<Vec<NeededRow>, AppError> {
+    let FoldOptions {
+        mode,
+        demand: demand_mode,
+        scoped: is_scoped,
+    } = options;
     // The cheapest printing of every identity that can reach the wire, one lookup — the
     // floor a shopper can buy at, whichever printing the deck happens to list. Scoped, only
     // the groups the scoped deck contributes to are emitted below, so only those are priced;
     // the supply comparison stays whole-account regardless.
     let oracle_ids: HashSet<&str> = groups
         .values()
-        .filter(|group| scope_id.is_none() || group.scoped_required > 0)
+        .filter(|group| !is_scoped || group.scoped_required > 0)
         .flat_map(|group| group.printings.values())
         .filter_map(|p| p.card.oracle_id.as_deref().filter(|id| !id.is_empty()))
         .collect();
@@ -323,11 +463,11 @@ pub(crate) async fn needed_rows(
     let mut rows: Vec<NeededRow> = Vec::new();
     for (key, group) in groups {
         // Scoped, the entry's demand is what *this* deck wants; unscoped, every deck's.
-        let scoped = scope_id.map(|_| group.scoped_required);
+        let scoped = is_scoped.then_some(group.scoped_required);
         if scoped.is_some_and(|wanted| wanted <= 0) {
             continue; // scoped: a card only the other decks want
         }
-        let demand_of = |p: &PrintingDemand| if scope_id.is_some() { p.scoped } else { p.all };
+        let demand_of = |p: &PrintingDemand| if is_scoped { p.scoped } else { p.all };
 
         // The representative printing is the one the decks (or the scoped deck) want most
         // (ties: lowest catalog id), so `card` mode shows a printing they actually
@@ -341,13 +481,13 @@ pub(crate) async fn needed_rows(
         ) else {
             continue; // unreachable: a demand group always has at least one printing
         };
-        let owned = match params.mode {
+        let owned = match mode {
             NeedMode::Card => supply.by_identity.get(&key).copied().unwrap_or(0),
             NeedMode::Printing => supply.by_printing.get(&rep_id).copied().unwrap_or(0),
         };
         // What is wanted and what is short, by the demand mode's rule (`fold::shortfall`).
         let (required, needed) = shortfall(
-            params.demand,
+            demand_mode,
             group.required,
             group.hungriest(),
             scoped,
@@ -428,9 +568,5 @@ pub(crate) async fn needed_rows(
             .cmp(&b.card.name)
             .then_with(|| a.card.external_id.cmp(&b.card.external_id))
     });
-
-    Ok(NeededResult {
-        deck: scope_ref,
-        rows,
-    })
+    Ok(rows)
 }

@@ -55,6 +55,10 @@ pub(crate) use analysis::{
 pub use copy::copy_precon_deck;
 pub use read::{card_precons, get_precon, list_precon_groups, list_precons, precon_facets};
 pub(crate) use read::{face_cards, search_precons};
+// The browse's filters and tile shaping, for the collection's "what can I build" ranking
+// (`handlers::collection::buildable`, issue #762) — the public payload itself never carries
+// a per-user field; that ranking is its own authed read.
+pub(crate) use read::{dress_tiles, filtered_precons};
 // The in-process cores the MCP precon / sealed-product tools (`crate::mcp::tools`) share
 // with the REST handlers: the browse page, the detail, the copy, and the reverse
 // product -> precons link (no REST twin; the detail carries the forward one).
@@ -89,7 +93,7 @@ pub use to_collection::__path_add_precon_to_collection;
 /// `[]` for colourless, **`null`** for "nothing to read a colour off"), because it is folded
 /// by the same rule — the command zone's colours when the deck has one, the union over its
 /// mainboard otherwise.
-#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[derive(Debug, Serialize, Deserialize, utoipa::ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export, rename = "PreconDeck"))]
 pub struct PreconDeckResponse {
     /// URL identity — stable across syncs, unlike the row's id (which is not on the wire).
@@ -124,7 +128,7 @@ pub struct PreconDeckResponse {
 /// builds the image + link URLs it already builds for a card), its name, and whether an
 /// image exists. Deliberately not a whole [`CardResponse`] — a page of 60 tiles would
 /// otherwise carry 60 full card payloads to draw 60 thumbnails.
-#[derive(Clone, Debug, Serialize, utoipa::ToSchema)]
+#[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export, rename = "PreconFaceCard"))]
 pub struct PreconFaceCard {
     /// The provider **external** card id (a Scryfall UUID for MTG).

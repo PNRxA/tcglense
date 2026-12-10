@@ -120,6 +120,22 @@ fn is_basic_land(card: &CardFacts) -> bool {
     has_type(card, &["basic", "land"])
 }
 
+/// Whether a catalog type line names a **basic land** — the test [`card_copy_limit`] applies,
+/// read off a raw `cards.type_line` for a caller that holds no [`CardFacts`]: the front face
+/// (before `//`), lowercased, carrying both words `basic` and `land`. So the five basics,
+/// their snow versions ("Basic Snow Land — Forest") and Wastes ("Basic Land") all count; a
+/// card with no type line does not. Shared with the precon ranking's basic-land split
+/// (`handlers::collection::buildable`, issue #762), so "basic" means one thing.
+pub(crate) fn is_basic_land_type_line(type_line: Option<&str>) -> bool {
+    let front = type_line
+        .unwrap_or_default()
+        .split("//")
+        .next()
+        .unwrap_or_default()
+        .to_lowercase();
+    ["basic", "land"].iter().all(|word| has_word(&front, word))
+}
+
 /// Oracle text as lowercased ability lines with reminder text stripped, so a keyword test
 /// matches the ability itself and never the parenthetical that explains it (every Partner
 /// card's reminder text names Partner, and so does nothing else).
@@ -1045,6 +1061,26 @@ fn command_zone_violations(
 mod tests {
     use super::*;
     use crate::handlers::decks::analysis::test_fixtures::{card, entry, section};
+
+    #[test]
+    fn a_raw_type_line_is_basic_exactly_when_the_facts_say_so() {
+        for (line, basic) in [
+            (Some("Basic Land — Forest"), true),
+            (Some("Basic Snow Land — Island"), true),
+            (Some("Basic Land"), true), // Wastes
+            (Some("Land — Forest Plains"), false),
+            (Some("Legendary Land"), false),
+            (Some("Snow Land — Swamp"), false),
+            (Some("Creature — Basic Elf // Land"), false), // a back face never counts
+            (None, false),
+        ] {
+            assert_eq!(is_basic_land_type_line(line), basic, "{line:?}");
+            if let Some(line) = line {
+                let facts = card("x", "X").type_line(line);
+                assert_eq!(is_basic_land(&facts), basic, "{line}");
+            }
+        }
+    }
 
     #[test]
     fn zones_come_from_section_names() {

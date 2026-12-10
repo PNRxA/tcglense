@@ -83,6 +83,13 @@ impl UserRoute {
             ) {
                 return Self::Analytics;
             }
+            // "What can I build" (issue #762): every precon's decklist against the whole
+            // collection (the ranking), or one precon's shortfall priced through the needed
+            // fold (the detail and its buy list) — the collection analytics' shape, so their
+            // bucket.
+            if tail.starts_with("buildable/") {
+                return Self::Analytics;
+            }
         }
 
         // Adding someone's public deck to the caller's collection is the owner-deck write
@@ -600,6 +607,11 @@ mod tests {
             "/api/wishlist/mtg/buy-list",
             "/api/decks/mtg/needed/buy-list",
             "/api/decks/mtg/shared-cards",
+            // "What can I build" (issue #762): the precon ranking, a precon's missing cards
+            // and their buy list.
+            "/api/collection/mtg/buildable/precons",
+            "/api/collection/mtg/buildable/precons/turtle-power-tmc",
+            "/api/collection/mtg/buildable/precons/turtle-power-tmc/buy-list",
             // Deck analysis: each folds every card in the deck (issue #596).
             "/api/decks/mtg/7/stats",
             "/api/decks/mtg/7/legality",
