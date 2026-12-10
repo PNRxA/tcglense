@@ -128,7 +128,9 @@ handlers `api/src/handlers/oauth/`, wire shapes in
   the grant can **never** do (`notGranted`: the email address, changing account settings
   (the username and display currency are read, never written) and the password,
   API keys and connected apps, where alerts are sent, the online play table, photo scanning) —
-  a new tool that reaches any of those must change that line too.
+  a new tool that reaches any of those must change that line too. The MCP grant's prompts
+  (static text) and deck resources (the read `get_deck` / `list_decks` already perform) add
+  no power, so they need no wording of their own — a prompt or resource that did would.
 - **Only hashes are stored.** Client ids, codes, access and refresh tokens are opaque
   256-bit values persisted as `secret::sha256_hex`; the plaintext leaves the server once
   (registration response / redirect / token response).
@@ -812,7 +814,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   generically); JSON-RPC errors only for an unknown tool or arguments that do not
   deserialise (`-32602` — including an enum argument with an unknown value, such as
   `get_product`'s `section`, `search_precons`' `sort`, `get_deck_analysis`' `kind` or a
-  holdings tool's `list`, and a non-integer `deck_id` / `folder_id`). No `unwrap`/`expect`/`panic!` on these paths.
+  holdings tool's `list`, and a non-integer `deck_id` / `folder_id`), a bad prompt call
+  (`-32602`) and a resource that is not the caller's deck (`-32002`, see below). No `unwrap`/`expect`/`panic!` on these paths.
 - **Caps.** `search_cards` 1–20 queries of 1–200 characters and/or a `filter` of ≤ 1000
   characters (at least one of the two), `limit` 1–100 for one query or a filter alone (default
   25 for a listing — a filter with at most one query — else 5), 1–10 each with several
@@ -886,7 +889,42 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   behind Cloudflare — no long-lived streams), notifications `202`, GET/DELETE `405`. Both
   protocol eras are served (legacy `initialize` 2024-11-05…2025-11-25, stateless
   2026-07-28 with per-request `_meta` + `server/discover`) — don't narrow
-  `supported_protocol_versions`.
+  `supported_protocol_versions`. The capabilities are `tools`, `prompts` and `resources`, the
+  last two **bare** (`server.rs` `get_info`: no `listChanged`, no `subscribe` — there is no
+  stream to notify on); `security_tests::mcp_prompts_resources::both_eras_advertise_prompts_and_resources_bare`
+  pins it. A prompt or resource handler takes the same request principal as a tool call
+  (`principal_of` / `require_principal`).
+- **Prompts are static text that never weakens a rule.** `mcp/prompts/` holds six
+  (`upgrade_precon`, `tune_mana_base`, `review_deck`, `budget_deck`, `finish_deck`,
+  `game_night`; the registry in `mod.rs`, the text in `workflows.rs`); `prompts/get` reads no
+  user data and no database. Pinned in `mcp/prompts/tests.rs`: every prompt carries
+  `CONFIRM_EACH_CHANGE`; `LIFE_CARVE_OUT` appears exactly where `change_life` /
+  `undo_life_change` are named and names only those two; every prompt naming a deck card write
+  carries `SNAPSHOT_FIRST`; one that asks for the `bracket` or `combos` analysis keeps its
+  caveat (`BRACKET_CAVEAT`, `COMBOS_CAVEAT`); and every backticked tool name is in
+  `server::tool_list()` — a renamed or removed tool fails `cargo test`, so update the prompt with
+  it. Arguments are **data**: `sanitize_argument` (control characters → a space for
+  whitespace, else dropped; bidi controls dropped — `text::is_stripped_from_display`, the
+  OAuth client-name predicate; trimmed), capped at `MAX_ARGUMENT_CHARS` (200, after
+  sanitising), rendered only as a quoted JSON string literal (`Args::quoted`). An unknown
+  prompt, an argument the prompt does not take, a non-string value, an over-long one or a
+  missing required one is `-32602` — never a panic, never silently dropped.
+- **Resources are the caller's own decks, read through the tool's core.** `mcp/resources.rs`:
+  `tcglense://deck/{deck_id}` (`DECK_URI_TEMPLATE`, the only template —
+  `resources/templates/list` lists nothing else); `resources/read` calls the `get_deck` tool's
+  core (`tools::decks::get` — `load_deck` first) and serialises its own output type as one
+  `application/json` text item, so the resource and the tool are one shape
+  (`security_tests::mcp_prompts_resources::resources_are_the_callers_decks_read_exactly_as_get_deck`
+  asserts equality with the tool's `structuredContent`); `resources/list` is `list_decks`' core,
+  its first page only (`MAX_DECKS_LISTED`, 100, most recently updated first, no cursor) —
+  never the catalog. Only the canonical URI parses (`parse_deck_uri`); a foreign, unknown or
+  malformed deck and any other URI are **one** `"resource not found"`
+  (`ErrorData::resource_not_found`, `-32002`; rmcp answers a 2026-07-28 peer `-32602`) with
+  nothing to tell them apart (`a_foreign_unknown_or_malformed_uri_is_one_resource_not_found`).
+  Read scope suffices and nothing writes; they ride the HTTP-layer limiters and charge no
+  Analytics/Import class; results carry `cacheScope: private`, `ttlMs: 0` (2026-07-28 era).
+  Card, precon and set reads stay tools — a new template or a non-deck resource is a new
+  surface (and possibly a consent change), not a convenience.
 - **Host and Origin validation stay on**, derived from `PUBLIC_SITE_URL` at router build
   (`mcp::allowed_hosts` / `allowed_origins`: the public host + loopback; the public origin +
   any loopback origin; an absent `Origin` passes, a present untrusted one is `403`). So the

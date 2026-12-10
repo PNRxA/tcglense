@@ -132,7 +132,7 @@ pub const COLLECTION_ADD_CONFIRMATION: &str = "Only call this after showing the 
      deck or precon and how many cards will be added to their collection, and that calling \
      it again adds them again, and getting their explicit confirmation.";
 
-/// What every tool call runs with.
+/// What every tool call (and every resource read) runs with.
 pub struct ToolContext<'a> {
     pub state: &'a AppState,
     pub principal: &'a McpPrincipal,

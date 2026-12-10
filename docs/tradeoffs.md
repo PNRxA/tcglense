@@ -687,9 +687,25 @@ it deliberately leaves out is listed at the end of this section.
   **channels** and release heads-ups (above) and test notifications; the online table (a
   realtime WebSocket surface, not a request/response tool); card scanning (an image upload);
   absolute quantity sets (every count change is a delta — no tool "sets" a count); a deck
-  diff against a public deck; and every MCP protocol feature beyond `tools` (no resources,
-  prompts, sampling, subscriptions or SSE). Each omission keeps the consent wording honest and
-  the credential's blast radius inside the user's library and their own public pages.
+  diff against a public deck; and every MCP protocol feature beyond `tools`, `prompts` and the
+  caller's own decks as `resources` (no other resources, no sampling, subscriptions,
+  list-changed notifications or SSE — next bullet). Each omission keeps the consent wording
+  honest and the credential's blast radius inside the user's library and their own public pages.
+- **Prompts and deck resources — a narrowed cut, not the full protocol.** Six static prompts
+  (`mcp/prompts/`) package the multi-tool workflows users ask for (upgrade a precon, tune a mana
+  base, review, cheapen or finish a deck, game night), and the caller's decks are resources
+  (`tcglense://deck/{deck_id}`, `mcp/resources.rs`) a user can attach instead of asking the
+  assistant to fetch one. Neither adds a power: a prompt is text (rendering one reads nothing,
+  and its arguments are sanitised, capped, quoted data), and a resource read is the `get_deck`
+  tool's own core and output type, so the consent wording needs no change. The rest was left
+  out on client support: at the time of writing, prompts and user-attached resources surface
+  in Claude (claude.ai, Claude Code) and Gemini CLI but not in ChatGPT, VS Code Copilot dropped
+  them from current sessions, no client was found that surfaces resource *templates*, and only
+  some let the model read a resource on its own. Card, precon and set templates would be new
+  URI-parsing surface, mostly unreachable, duplicating tools that every client can call — so
+  those reads stay tools, the one template is the deck's, and `resources/list` is the first
+  100 decks (no cursor), never the catalog. With no stream to notify on (stateless JSON), the
+  capabilities are bare: no `listChanged`, no `subscribe`.
 - **The life counter is exposed, but life changes skip the per-call confirmation.** A user
   at the table says "I'm at 34" or "Sam took 5 commander damage from me" a dozen times a
   game; an assistant that answered each with "shall I record that? (yes/no)" would make the

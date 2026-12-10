@@ -10,8 +10,8 @@
 //! before the SDK parses any JSON-RPC.
 //!
 //! On success the middleware inserts an [`McpPrincipal`] into the request extensions; the
-//! SDK hands the request's `http::request::Parts` to every tool call, and
-//! [`McpPrincipal::from_parts`] reads it back there.
+//! SDK hands the request's `http::request::Parts` to every request handler (tool calls,
+//! prompts and resources), and [`McpPrincipal::from_parts`] reads it back there.
 //!
 //! The per-user rate limiter runs first (layered outside this middleware) and has already
 //! resolved a delegated credential — to its user, without stamping `last_used_at`, or to a
