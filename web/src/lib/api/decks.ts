@@ -281,8 +281,9 @@ export function getDeckDiff(
 // ----- Snapshots (issue #764) -----
 //
 // A snapshot freezes a deck's sections and cards; it is private (every route is the owner's
-// deck first, a foreign one is 404). Up to 25 manual + 5 automatic per deck; a restore takes an
-// automatic one of the current state first, so it can itself be undone.
+// deck first, a foreign one is 404). Up to 25 `manual` + 5 `auto` + 5 `assistant` per deck
+// (the two automatic kinds each pruned oldest-first within their own budget); a restore takes
+// an `auto` one of the current state first, so it can itself be undone.
 
 const snapshotsBase = (game: string, deckId: number): string =>
   `${deckBase(game, deckId)}/snapshots`

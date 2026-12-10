@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, toRef } from 'vue'
+import { ref, toRef, watch } from 'vue'
 import { Camera, History, X } from '@lucide/vue'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -54,9 +54,14 @@ const {
   deleting,
 } = history
 
-// Relative times are measured from when the list last arrived — they needn't tick while the
-// sheet is open.
-const now = computed(() => listQuery.dataUpdatedAt.value || Date.now())
+// Relative times are measured from the wall clock, read each time the sheet opens and each
+// time the list's data updates — not from when the list last loaded, which may be hours ago
+// on a reopen (the labels would read stale until the refetch lands). They needn't tick while
+// the sheet is open.
+const now = ref(Date.now())
+watch([open, () => listQuery.dataUpdatedAt.value], () => {
+  now.value = Date.now()
+})
 
 // The changes view's layout, held here so it survives moving between snapshots (that view
 // remounts per snapshot).

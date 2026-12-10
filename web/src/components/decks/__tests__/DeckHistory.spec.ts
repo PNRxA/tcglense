@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import DeckHistory from '@/components/decks/DeckHistory.vue'
@@ -16,6 +16,8 @@ const state = vi.hoisted(() => ({
   pending: false,
   loadingError: false,
   enabledRef: null as { value: boolean } | null,
+  // When the list last loaded — the wall clock's own reading is the page's "now".
+  updatedAt: { value: 0 },
   diff: null as DeckSnapshotDiff | null,
   create: vi.fn<(vars: unknown) => Promise<unknown>>(),
   restore: vi.fn<(vars: unknown) => Promise<unknown>>(),
@@ -24,6 +26,7 @@ const state = vi.hoisted(() => ({
 
 vi.mock('@/composables/useDeckSnapshots', async () => {
   const { computed, ref } = await import('vue')
+  state.updatedAt = ref(0)
   const mutation = (fn: (vars: unknown) => Promise<unknown>) => {
     const isPending = ref(false)
     return {
@@ -43,7 +46,7 @@ vi.mock('@/composables/useDeckSnapshots', async () => {
       state.enabledRef = enabled
       return {
         data: computed(() => (state.pending ? undefined : { data: state.snapshots })),
-        dataUpdatedAt: computed(() => Date.parse('2026-12-10T12:00:00Z')),
+        dataUpdatedAt: computed(() => state.updatedAt.value),
         isPending: computed(() => state.pending),
         isLoadingError: computed(() => state.loadingError),
         isRefetchError: computed(() => false),
@@ -122,6 +125,9 @@ function button(wrapper: ReturnType<typeof mountPanel>, text: string) {
 }
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(Date.parse('2026-12-10T12:00:00Z'))
+  state.updatedAt.value = Date.parse('2026-12-10T12:00:00Z')
   state.snapshots = []
   state.pending = false
   state.loadingError = false
@@ -132,7 +138,54 @@ beforeEach(() => {
   state.remove.mockReset().mockResolvedValue(undefined)
 })
 
+afterEach(() => {
+  vi.useRealTimers()
+})
+
 describe('DeckHistory', () => {
+  it('measures relative times from the clock when the sheet opens, not the last load', async () => {
+    state.snapshots = [snapshot({ id: 1, created_at: '2026-12-10T11:00:00Z' })]
+    const wrapper = mountPanel()
+    expect(wrapper.find('[data-test="snapshot-row"]').text()).toContain('1 hour ago')
+
+    // Closed for three hours; the list's cached data still dates from 12:00.
+    await wrapper.setProps({ open: false })
+    vi.setSystemTime(Date.parse('2026-12-10T15:00:00Z'))
+    await wrapper.setProps({ open: true })
+    expect(wrapper.find('[data-test="snapshot-row"]').text()).toContain('4 hours ago')
+
+    // A refetch landing re-reads the clock too.
+    vi.setSystemTime(Date.parse('2026-12-10T17:00:00Z'))
+    state.updatedAt.value = Date.parse('2026-12-10T17:00:00Z')
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('[data-test="snapshot-row"]').text()).toContain('6 hours ago')
+  })
+
+  it('sends one restore for a fast double click on the confirmation', async () => {
+    state.snapshots = [snapshot({ id: 1, label: 'v1' })]
+    let resolve!: (value: unknown) => void
+    state.restore.mockReturnValue(new Promise((r) => (resolve = r)))
+    const wrapper = mountPanel()
+    await button(wrapper, 'Restore').trigger('click')
+    const restoreButtons = wrapper.findAll('button').filter((b) => b.text().trim() === 'Restore')
+    const confirm = restoreButtons[restoreButtons.length - 1]!.element as HTMLButtonElement
+    // Two native clicks in one tick: the `:disabled` binding has not re-rendered in between.
+    confirm.click()
+    confirm.click()
+    await flushPromises()
+    expect(state.restore).toHaveBeenCalledTimes(1)
+
+    resolve({
+      deck: {},
+      restored: state.snapshots[0]!,
+      undo_snapshot: snapshot({ id: 5, origin: 'auto', label: 'Before restoring “v1”' }),
+      restored_cards: 60,
+      skipped: [],
+    })
+    await flushPromises()
+    expect(wrapper.find('[data-test="restore-result"]').exists()).toBe(true)
+  })
+
   it('reads nothing until the panel is opened', async () => {
     const wrapper = mountPanel(false)
     expect(state.enabledRef?.value).toBe(false)

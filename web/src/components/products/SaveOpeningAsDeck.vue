@@ -31,33 +31,41 @@ const error = ref('')
 
 const show = computed(() => auth.sessionResolved && auth.isAuthenticated && props.seed !== null)
 
+// Held from the click until the navigation to the new deck has settled, not just while the
+// mutation runs: the deck route is lazily imported, so between the deck being created and the
+// page changing the button would otherwise come back — and a second click would make a second,
+// identical pool deck (the server does not dedupe). Set synchronously, so a fast double click
+// can't slip past it either.
+const saving = ref(false)
+const busy = computed(() => saving.value || mutation.isPending.value)
+
 async function save() {
-  if (props.seed === null) return
+  if (props.seed === null || saving.value) return
+  saving.value = true
   error.value = ''
   try {
     const created = await mutation.mutateAsync({
       game: props.game,
       body: { product_id: props.productId, seed: props.seed, copies: props.copies },
     })
-    void router.push(`/decks/${created.deck.game}/${created.deck.id}`)
+    // The deck exists by now, so a failed navigation (a stale route chunk, which the router's
+    // own `onError` recovers from) must not read as "could not be saved".
+    await router.push(`/decks/${created.deck.game}/${created.deck.id}`).catch(() => undefined)
   } catch (failure) {
     error.value =
       failure instanceof ApiError ? failure.message : 'The deck could not be saved. Please retry.'
+  } finally {
+    saving.value = false
   }
 }
 </script>
 
 <template>
   <div v-if="show" class="flex flex-col items-start gap-1">
-    <Button
-      type="button"
-      variant="outline"
-      :disabled="disabled || mutation.isPending.value"
-      @click="save"
-    >
-      <Loader2 v-if="mutation.isPending.value" class="size-4 animate-spin" aria-hidden="true" />
+    <Button type="button" variant="outline" :disabled="disabled || busy" @click="save">
+      <Loader2 v-if="busy" class="size-4 animate-spin" aria-hidden="true" />
       <Layers v-else class="size-4" aria-hidden="true" />
-      {{ mutation.isPending.value ? 'Saving…' : 'Save as deck' }}
+      {{ busy ? 'Saving…' : 'Save as deck' }}
     </Button>
     <p class="text-muted-foreground max-w-sm text-xs">
       Saves this simulated opening as a sealed pool to build a deck from. It is one roll, not a real

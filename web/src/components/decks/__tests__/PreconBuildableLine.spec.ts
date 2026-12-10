@@ -35,11 +35,12 @@ describe('PreconBuildableLine (issue #762)', () => {
     expect(wrapper.text()).toContain('at least $41.20 to finish')
   })
 
-  it('names no cost — never $0 — when nothing missing is priced', () => {
+  it('says the missing cards are unpriced — never $0, never blank — when none is priced', () => {
     const row = makeBuildablePrecon('a', { missing_cheapest_usd: null, missing_unpriced_cards: 4 })
     const wrapper = mount(PreconBuildableLine, { props: { row } })
     expect(wrapper.text()).not.toContain('$')
     expect(wrapper.text()).not.toContain('to finish')
+    expect(wrapper.text()).toContain('no prices for the missing cards')
   })
 
   it('says a complete deck is complete, with no meter or cost', () => {
