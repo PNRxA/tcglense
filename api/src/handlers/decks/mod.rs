@@ -226,8 +226,8 @@ pub(crate) use {
     folders::{create_folder_for, delete_folder_for, list_folders_for, rename_folder_for},
     read::user_decks,
     sections::{
-        create_section_in, create_section_on, delete_section_on, reorder_sections_in,
-        update_section_in,
+        create_section_in, create_section_on, delete_section_on, last_section_error,
+        reorder_sections_in, section_cap_error, update_section_in,
     },
     to_collection::add_deck_cards_to_collection_with,
     write::{create_deck_for, delete_deck_row, set_deck_folder, update_deck_meta},

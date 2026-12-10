@@ -100,9 +100,7 @@ pub(crate) async fn create_section_on<C: ConnectionTrait>(
         .count(db)
         .await?;
     if count >= MAX_SECTIONS_PER_DECK {
-        return Err(AppError::Validation(format!(
-            "a deck can have at most {MAX_SECTIONS_PER_DECK} sections"
-        )));
+        return Err(section_cap_error());
     }
     ensure_unique_name(db, deck.id, &name, None).await?;
 
@@ -130,6 +128,21 @@ pub(crate) async fn create_section_on<C: ConnectionTrait>(
     touch_deck(db, deck.id, now).await?;
 
     Ok(section)
+}
+
+/// The `422` for a section past [`MAX_SECTIONS_PER_DECK`] — one wording, which the MCP
+/// section tools also answer when they refuse a call up front (before the automatic snapshot
+/// a real edit takes first).
+pub(crate) fn section_cap_error() -> AppError {
+    AppError::Validation(format!(
+        "a deck can have at most {MAX_SECTIONS_PER_DECK} sections"
+    ))
+}
+
+/// The `409` for deleting a deck's only section (a deck keeps at least one) — shared with the
+/// MCP `delete_deck_section` tool's up-front check, like [`section_cap_error`].
+pub(crate) fn last_section_error() -> AppError {
+    AppError::Conflict("a deck must have at least one section".to_string())
 }
 
 /// Update deck section
@@ -276,7 +289,7 @@ pub(crate) async fn delete_section_on<C: ConnectionTrait + TransactionTrait>(
         .order_by_asc(deck_section::Column::Id)
         .one(db)
         .await?
-        .ok_or_else(|| AppError::Conflict("a deck must have at least one section".to_string()))?;
+        .ok_or_else(last_section_error)?;
 
     let now = Utc::now();
     // All of the reassign + delete runs in one transaction so a mid-way failure can't leave

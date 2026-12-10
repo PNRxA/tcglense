@@ -2,7 +2,9 @@
 //! vendored, in-memory rulebook behind `GET /api/games/{game}/rules`
 //! ([`crate::catalog::rules`]). Each query is one of two things:
 //!
-//! - **A rule number** (`702.19b`, `704`, `7`; `rule 702.19b` and `CR 702.19b` too) — the
+//! - **A rule number** (`702.19b`, `704`, `7`; `rule 702.19b`, `CR 702.19b`, `CR702.19b`,
+//!   `rule: 704` and `§702.19b` too, and bracketed, quoted or followed by punctuation as a
+//!   pasted number is — `(702.19b)`, `702.19b,` — [`as_rule_number`]'s pre-trim) — the
 //!   core's [`Rulebook::lookup`]: the rule, its parents and its subrules, under the core's
 //!   own children bound (the whole subtree up to 32 KB of text, else direct children with
 //!   `descendants_omitted`). A number-shaped query the rulebook does not hold answers a
@@ -374,14 +376,37 @@ fn validate(input: &SearchRulesInput) -> Result<(Vec<String>, usize), ToolFailur
     Ok((queries, usize::from(limit)))
 }
 
+/// Characters a rule number is quoted or bracketed with, before it.
+const NUMBER_OPENERS: &[char] = &['(', '[', '{', '"', '\'', '“', '‘', '«'];
+/// Characters that close a quoted or bracketed rule number, or end the sentence it was
+/// pasted from, after it.
+const NUMBER_CLOSERS: &[char] = &[
+    ')', ']', '}', '"', '\'', '”', '’', '»', ',', ';', ':', '.', '!', '?',
+];
+/// What may sit between a `rule` / `CR` prefix (or nothing) and the number: a colon or dot,
+/// a section or number sign, an opening bracket or quote, and spaces.
+const NUMBER_LEADERS: &[char] = &[':', '.', '§', '#'];
+
 /// The canonical rule number a query asks for, if it is shaped like one: `702.19b`,
-/// `702.19B.`, and with a leading `rule` / `CR` (`rule 704`, `CR 702.19b`).
+/// `702.19B.`, with a leading `rule` / `CR` (`rule 704`, `CR 702.19b`, `rule: 704`,
+/// `CR702.19b`) or `§` (`§702.19b`), and the brackets, quotes and trailing punctuation a
+/// number is pasted with (`(702.19b)`, `"704"`, `702.19b,`). This is only a pre-trim of that
+/// wrapping: whether what is left is a rule number is still [`normalize_number`]'s call — the
+/// one parser the REST route reads too — so a word query that merely contains digits
+/// (`draw 2 cards`, `20 life`) stays a word search, and a number-shaped one the rulebook
+/// lacks is a "no such rule" answer, never a word search.
 fn as_rule_number(query: &str) -> Option<String> {
-    let lower = query.trim().to_ascii_lowercase();
-    let bare = ["rule ", "cr "]
+    let lower = query.to_ascii_lowercase();
+    let wrapped = lower
+        .trim_start_matches(|c: char| c.is_whitespace() || NUMBER_OPENERS.contains(&c))
+        .trim_end_matches(|c: char| c.is_whitespace() || NUMBER_CLOSERS.contains(&c));
+    let unprefixed = ["rule", "cr"]
         .iter()
-        .find_map(|prefix| lower.strip_prefix(prefix))
-        .unwrap_or(&lower);
+        .find_map(|prefix| wrapped.strip_prefix(prefix))
+        .unwrap_or(wrapped);
+    let bare = unprefixed.trim_start_matches(|c: char| {
+        c.is_whitespace() || NUMBER_LEADERS.contains(&c) || NUMBER_OPENERS.contains(&c)
+    });
     normalize_number(bare)
 }
 
@@ -602,6 +627,92 @@ mod tests {
         assert_eq!(as_rule_number("layers"), None);
         assert_eq!(as_rule_number("702.19b trample"), None);
         assert_eq!(as_rule_number("12"), None);
+    }
+
+    #[test]
+    fn a_rule_number_pasted_with_punctuation_is_still_a_number() {
+        for (query, number) in [
+            ("702.19b,", "702.19b"),
+            ("702.19b;", "702.19b"),
+            ("702.19b:", "702.19b"),
+            ("702.19b).", "702.19b"),
+            ("(702.19b)", "702.19b"),
+            ("[702.19b]", "702.19b"),
+            ("\"702.19b\"", "702.19b"),
+            ("'704'", "704"),
+            ("“702.19b”", "702.19b"),
+            ("CR702.19b", "702.19b"),
+            ("cr. 702.19b", "702.19b"),
+            ("CR: 702.19B", "702.19b"),
+            ("rule: 704", "704"),
+            ("Rule704.", "704"),
+            ("rule #704", "704"),
+            ("§702.19b", "702.19b"),
+            ("§ 704", "704"),
+            ("(CR 702.19b)", "702.19b"),
+            ("rule (702.19b)", "702.19b"),
+            ("  7.  ", "7"),
+        ] {
+            assert_eq!(as_rule_number(query).as_deref(), Some(number), "{query}");
+        }
+        // Words that merely hold digits, or begin like a prefix, stay word searches.
+        for query in [
+            "draw 2 cards",
+            "20 life",
+            "(20)",
+            "rules",
+            "crew",
+            "creature",
+            "rule",
+            "cr",
+            "§",
+            "702.19b trample",
+            "rule 702.19b, 702.19c",
+            "layer 7",
+            "1,000",
+        ] {
+            assert_eq!(as_rule_number(query), None, "{query}");
+        }
+    }
+
+    #[test]
+    fn a_punctuated_number_takes_the_number_path_never_the_word_search() {
+        // Found: the rule itself, as the bare number answers it.
+        let bare = ask(&["702.19b"], 5);
+        for query in [
+            "702.19b,",
+            "(702.19b)",
+            "CR702.19b",
+            "§702.19b",
+            "rule: 702.19b",
+        ] {
+            let out = ask(&[query], 5);
+            let result = &out.results[0];
+            assert_eq!(result.matched_as, MatchedAs::Number, "{query}");
+            assert_eq!(result.query, query);
+            assert_eq!(
+                result.rule.as_ref().map(|r| &r.number),
+                bare.results[0].rule.as_ref().map(|r| &r.number),
+                "{query}"
+            );
+            assert!(result.hits.is_none(), "{query}");
+        }
+        // Not in the rulebook: the per-query "no such rule", still never a word search.
+        let out = ask(&["(999.9z),"], 5);
+        let result = &out.results[0];
+        assert_eq!(result.matched_as, MatchedAs::Number);
+        assert!(result.rule.is_none() && result.hits.is_none());
+        assert!(
+            result
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("there is no rule 999.9z")),
+            "{:?}",
+            result.error
+        );
+        // A word query holding digits is still a word search.
+        let out = ask(&["20 life"], 5);
+        assert_ne!(out.results[0].matched_as, MatchedAs::Number);
     }
 
     #[test]

@@ -718,6 +718,14 @@ page of its own). Two choices to keep:
     `cards`, by design (a deck tool call is not one transaction, above); previewing it needs that
     whole sequence on one transaction, i.e. widening those cores and the `insert_deck_with_cards`
     seam too, for a tool whose outcome is mostly its arguments. Out of the first set.
+  - *A write tool refuses an argument it does not declare; a read tool ignores it.* The
+    instructions tell an assistant to send `preview: true` before asking for confirmation, so
+    an assistant will send it to a write tool that has none — and serde, which drops unknown
+    keys, would turn that dry run into the real write (a deletion, a publish). Refusing every
+    undeclared key on a write (`server.rs` `refuse_undeclared_arguments`, keyed off the
+    advertised schemas) costs a client that pads its calls an error it can read and fix; on a
+    read the same stray key changes nothing, so reads stay lenient rather than break a sloppy
+    but harmless client.
   - *`change_card_printings` is previewable beyond the issue's list,* because it shares
     `CARD_CONFIRMATION` with `add_cards` / `remove_cards` — one sentence cannot say "preview
     first" for two of the three tools it closes.

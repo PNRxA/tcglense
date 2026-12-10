@@ -258,10 +258,11 @@ pub async fn create(
 
     let deck = load_deck(ctx.state, ctx.principal.user.id, &game, deck_id).await?;
     // REST's uniqueness is exact; over MCP a name only case tells apart from an existing one
-    // is refused too, so by-name addressing never meets a pair this tool made.
-    DeckSections::load(ctx.state, &deck)
-        .await?
-        .check_new_name(name, None)?;
+    // is refused too, so by-name addressing never meets a pair this tool made. The cap is
+    // the core's own refusal, decided here so a refused call takes no automatic snapshot.
+    let sections = DeckSections::load(ctx.state, &deck).await?;
+    sections.check_new_name(name, None)?;
+    sections.check_room(1)?;
     let auto_snapshot = autosnapshot::before_deck_edit(ctx, &deck).await?;
     let created = create_section_in(ctx.state, &deck, name, is_maybeboard).await?;
     answer(ctx, &deck, Some(created.id), auto_snapshot).await
@@ -317,9 +318,11 @@ pub async fn delete(
     let section = required_name("section", &input.section)?;
 
     let (deck, sections, section_id) = load_with_section(ctx, &game, deck_id, section).await?;
+    // A deck's only section is the core's own refusal (409), decided here — for a preview and
+    // a real call alike — so a refused call takes no automatic snapshot.
+    sections.check_deletable(section_id)?;
     // Read before the delete, for the answer: the section's name, its copies and where the
-    // core re-files them (its own rule, restated by `fallback_for`). With no other section
-    // the core refuses (409), so the fallback name is never needed then.
+    // core re-files them (its own rule, restated by `fallback_for`).
     let name = sections
         .by_id(section_id)
         .map(|s| s.name.clone())

@@ -6,17 +6,19 @@
 //! budget, so a burst never prunes a restore's undo (`auto`) or a `manual` snapshot and a restore
 //! never prunes an assistant one; restoring one rolls the edit back and its undo is named by
 //! date; a preview, the non-editing deck tools, a refused call (read-only credential, a foreign
-//! deck) and the REST deck writes take none.
+//! deck, a bad argument, and a refusal the deck's sections decide — a name clash, a reorder
+//! leaving a section out, deleting the only section, the section cap) and the REST deck writes
+//! take none.
 
 use chrono::{Duration, Utc};
 use sea_orm::sea_query::Expr;
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, Set};
 
 use super::harness::*;
 use super::mcp::{BLUE_DRAKE, WHITE_SENTINEL, call, mcp_app, structured, tool_error};
 use super::mcp_decks::{deck_user, new_deck, rest_deck};
-use crate::entities::deck_snapshot;
-use crate::entities::prelude::DeckSnapshot;
+use crate::entities::prelude::{DeckSection, DeckSnapshot};
+use crate::entities::{deck_section, deck_snapshot};
 
 /// A card the starting deck does not hold.
 const OTHER_CARD: &str = "dummy-dmb-0005";
@@ -588,4 +590,154 @@ async fn a_refused_call_takes_none() {
     assert!(message.contains("items must contain"), "{message}");
     assert_eq!(all_assistant(&app).await, 0);
     assert_eq!(contents(&app, &session, deck_id).await, before);
+
+    // A whole-call refusal the deck's own sections decide is made before the snapshot too —
+    // the same answer for a preview and a real call, and none taken. Names clashing (ignoring
+    // case), a reorder that leaves a section out, an update that changes nothing:
+    for (tool, arguments, phrase) in [
+        (
+            "create_deck_section",
+            json!({ "deck_id": deck_id, "name": "main" }),
+            "already exists",
+        ),
+        (
+            "update_deck_section",
+            json!({ "deck_id": deck_id, "section": "Main", "new_name": "ARTIFACTS" }),
+            "already exists",
+        ),
+        (
+            "update_deck_section",
+            json!({ "deck_id": deck_id, "section": "Main" }),
+            "give at least one of",
+        ),
+        (
+            "reorder_deck_sections",
+            json!({ "deck_id": deck_id, "sections": ["Main"] }),
+            "missing: 'Commander'",
+        ),
+    ] {
+        let message = tool_error(&call(&app, &key, tool, arguments).await);
+        assert!(message.contains(phrase), "{tool}: {message}");
+    }
+    assert_eq!(all_assistant(&app).await, 0);
+    assert_eq!(contents(&app, &session, deck_id).await, before);
+
+    // Deleting a deck's only section (the core's 409).
+    let lone = new_deck(&app, &key, json!({ "name": "Lone section" })).await;
+    let keep = DeckSection::find()
+        .filter(deck_section::Column::DeckId.eq(lone as i32))
+        .order_by_asc(deck_section::Column::Id)
+        .one(&app.state.db)
+        .await
+        .unwrap()
+        .expect("a seeded section");
+    DeckSection::delete_many()
+        .filter(deck_section::Column::DeckId.eq(lone as i32))
+        .filter(deck_section::Column::Id.ne(keep.id))
+        .exec(&app.state.db)
+        .await
+        .unwrap();
+    for preview in [true, false] {
+        let message = tool_error(
+            &call(
+                &app,
+                &key,
+                "delete_deck_section",
+                json!({ "deck_id": lone, "section": keep.name, "preview": preview }),
+            )
+            .await,
+        );
+        assert_eq!(
+            message, "a deck must have at least one section",
+            "{preview}"
+        );
+    }
+    assert_eq!(all_assistant(&app).await, 0);
+
+    // The per-deck section cap (the core's 422): creating a section, and the add and the move
+    // that would create their missing target section.
+    let full = new_deck(&app, &key, json!({ "name": "Full house" })).await;
+    let seeded = DeckSection::find()
+        .filter(deck_section::Column::DeckId.eq(full as i32))
+        .all(&app.state.db)
+        .await
+        .unwrap()
+        .len();
+    let now = Utc::now();
+    DeckSection::insert_many((seeded..200).map(|n| deck_section::ActiveModel {
+        deck_id: Set(full as i32),
+        name: Set(format!("Extra {n}")),
+        position: Set(1000 + n as i32),
+        is_maybeboard: Set(false),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    }))
+    .exec(&app.state.db)
+    .await
+    .unwrap();
+    structured(
+        &call(
+            &app,
+            &key,
+            "add_deck_cards",
+            json!({ "deck_id": full, "items": [{ "card_id": WHITE_SENTINEL, "section": "Extra 199" }] }),
+        )
+        .await,
+    );
+    // That real edit took the one snapshot the window allows; age it out so the refusals
+    // below would each take one if they reached the snapshot.
+    let full_before = contents(&app, &session, full).await;
+    let assistant_before = all_assistant(&app).await;
+    assert_eq!(assistant_before, 1);
+    go_quiet(&app, full).await;
+    let cap = "a deck can have at most 200 sections";
+    for preview in [true, false] {
+        for (tool, arguments) in [
+            (
+                "add_deck_cards",
+                json!({ "deck_id": full, "items": [{ "card_id": BLUE_DRAKE, "section": "Brand new" }], "preview": preview }),
+            ),
+            (
+                "move_deck_cards",
+                json!({ "deck_id": full, "items": [{ "card_id": WHITE_SENTINEL, "to_section": "Brand new" }], "preview": preview }),
+            ),
+        ] {
+            let message = tool_error(&call(&app, &key, tool, arguments).await);
+            assert_eq!(message, cap, "{tool} {preview}");
+        }
+    }
+    let message = tool_error(
+        &call(
+            &app,
+            &key,
+            "create_deck_section",
+            json!({ "deck_id": full, "name": "Brand new" }),
+        )
+        .await,
+    );
+    assert_eq!(message, cap);
+    assert_eq!(all_assistant(&app).await, assistant_before);
+    assert_eq!(contents(&app, &session, full).await, full_before);
+
+    // And the refusals burnt no quiet window: the next real edit takes its snapshot.
+    edit_takes_one(
+        &app,
+        &session,
+        &key,
+        full,
+        "add_deck_cards",
+        json!({ "deck_id": full, "items": [{ "card_id": BLUE_DRAKE, "section": "Extra 199" }] }),
+    )
+    .await;
+    let answer = structured(
+        &call(
+            &app,
+            &key,
+            "add_deck_cards",
+            json!({ "deck_id": deck_id, "items": [{ "card_id": OTHER_CARD }] }),
+        )
+        .await,
+    );
+    assert_eq!(answer["auto_snapshot"]["origin"], "assistant", "{answer:?}");
 }

@@ -298,7 +298,23 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   a publish cannot be taken back from whoever saw it), `undo_life_change` (it removes a
   recorded change), `update_life_game`, `delete_life_game`, `update_life_player`,
   `remove_life_player`, `update_price_alert` and `delete_price_alert`; `security_tests::mcp`
-  pins the same lists over the wire). Every read that spends a stricter budget
+  pins the same lists over the wire). Right after that check — so a read-only credential still
+  gets its own refusal — the same seam refuses a **write** tool's call whose arguments carry a
+  key its advertised input schema does not declare, or a `preview` that is present but not a
+  boolean (`null` included), with `isError: true`, the key named and nothing written
+  (`server.rs` `refuse_undeclared_arguments`, the allowed keys read once off `tool_list()`'s
+  schemas into `WRITE_TOOL_ARGUMENTS` — never a hand-kept list). Serde alone ignores an unknown
+  key and reads `null` as absent, so `preview: true` on one of the twenty-seven write tools that
+  have no preview, a misspelled `previw`, or `preview: null` would otherwise run as the **real**
+  write the assistant meant to dry-run before asking for confirmation; `preview` on a tool
+  without one answers that the tool has no preview and nothing was changed. The guard needs the
+  schema's property names to be exactly the keys serde accepts: a write tool's input struct
+  takes no `#[serde(alias)]` (serde would accept a key the schema does not show, and the seam
+  would refuse it). Read tools are not guarded — an ignored argument on a read changes nothing.
+  Pinned by `server.rs` `a_write_tool_refuses_an_argument_its_schema_does_not_declare` and
+  `security_tests::mcp_preview_refusals` (every preview-less write tool, the database
+  unchanged; `previw` and `null` on a previewable one; `false`/absent still the real write;
+  the read-only refusal first). Every read that spends a stricter budget
   (`get_deck_analysis`, `get_holdings_analysis`, `get_buy_list`, `get_shared_cards`,
   `get_buildable_precons`, `get_needed_cards` with a `precon`, `export_holdings`) is still a
   **read** tool.
@@ -412,7 +428,10 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (`restore_deck_snapshot` omits `undo_snapshot`, `import_deck` answers `deck_id` / `url`
   `null`); a preview is still a write call — refused for a read-only credential by the
   dispatch before its arguments are read, and charging the real call's rate class (Import for
-  the three import-class tools). A new previewable tool keeps all of that, takes
+  the three import-class tools). `preview` on any other write tool, a misspelled flag, or a
+  non-boolean `preview` is refused by the dispatch with nothing written — never run as the
+  real call (`refuse_undeclared_arguments`, above); the instructions say so beside the
+  `Preview first:` list. A new previewable tool keeps all of that, takes
   `preview: Option<bool>`, says `preview: true` in its description and ends with a
   preview-first confirmation sentence, and gets a case in `security_tests::mcp_preview_holdings`
   / `mcp_preview_decks` (the preview answers what the real call then answers from the same
@@ -428,7 +447,17 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `remove_deck_cards`, `move_deck_cards`, `change_deck_card_printings`, `create_deck_section`,
   `update_deck_section`, `delete_deck_section`, `reorder_deck_sections` — once, after
   `load_deck` and every argument check, on the real branch only, in its own transaction
-  committed **before** the edit's. It takes an `assistant` snapshot (§ Decks) unless the deck's
+  committed **before** the edit's. So every whole-call refusal the deck's already-read
+  sections decide comes **before** it, worded as the core words it: a name clash and an
+  update that changes nothing, a reorder not naming each section once, deleting the deck's only
+  section (`DeckSections::check_deletable` → `decks::last_section_error`, the core's 409 — a
+  preview answers the same), and the per-deck section cap — `create_deck_section`, and an
+  add/move whose missing target sections would pass it (`DeckSections::check_room` →
+  `decks::section_cap_error`, the core's 422; `deck_cards::resolve_on` / `deck_move::dry_run_on`
+  resolve every item, writing nothing, before the snapshot, and `create_missing` creates no
+  section of a refused call). A refusal the tool cannot decide from what it has read — the
+  core's per-card quantity cap, read inside the adjust transaction — can still follow a
+  snapshot; per-item failures inside a batch never refuse the call. It takes an `assistant` snapshot (§ Decks) unless the deck's
   newest one is younger than `ASSISTANT_SNAPSHOT_QUIET` (30 minutes from that snapshot, not
   from the last edit), and the tool returns it as
   `auto_snapshot` (absent when none was taken). Never by a preview, by
@@ -438,7 +467,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   the eight descriptions carries `autosnapshot::AUTO_SNAPSHOT_RULE` before its closing
   confirmation sentence (pinned by `server.rs`' tests, as is the instructions' "a preview takes
   none"); `security_tests::mcp_deck_autosnapshot` pins one per window per tool, the
-  budgets, the undo, and none for a preview, the other deck tools, REST or a refused call.
+  budgets, the undo, and none for a preview, the other deck tools, REST or a refused call
+  (a read-only credential, a foreign deck, a bad argument, and each section-decided refusal
+  above — after which the next real edit still takes its snapshot).
 - **Tools call the in-process cores, never HTTP and never a copy.** `search_cards` without a
   `filter` = the universal search's card leg (`handlers::catalog::search_cards`), with each hit the query
   matched by name alone (every word in the card's name) swapped for the newest non-★
@@ -477,8 +508,11 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   universal search's keyword leg — no second matcher; each entry's `rule` / `rule_url` is
   `KeywordEntry::rule`), `search_rules` = the rulebook's own cores (`catalog::rules`:
   `Rulebook::lookup` for a query shaped like a rule number — via `lookup::normalize_number`,
-  `rule ` / `CR ` prefix tolerated — and `Rulebook::search` for words; no second parser or
-  matcher; the lookup's own 32 KB children bound kept). A number-shaped query the rulebook
+  after `tools::rules::as_rule_number`'s thin pre-trim of a `rule` / `CR` / `§` prefix (with a
+  space, a colon or nothing) and the brackets, quotes and trailing `, ; : ) .` a pasted number
+  carries, so `(702.19b)`, `702.19b,` and `CR702.19b` take the number path too while a word
+  query holding digits (`draw 2 cards`) stays words — and `Rulebook::search` for words; no
+  second parser or matcher; the lookup's own 32 KB children bound kept). A number-shaped query the rulebook
   lacks is a per-query `error`, **never** a fallback word search (its hits would be rules
   that merely mention the digits, read as the rule asked for). Every answer carries the
   rulebook's `effective_date` and `source`, which the description and `INSTRUCTIONS` tell the
