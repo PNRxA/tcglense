@@ -10,27 +10,31 @@
 //! twice in a call, and a target section is created only for an item whose source resolves.
 //!
 //! A write tool: `server.rs`'s dispatch refuses it for a read-only credential before `run`
-//! is reached.
+//! is reached. `preview: true` ([`super::preview`]) runs every item — and every section it
+//! creates — in one transaction it then rolls back (each move a savepoint), so items moving
+//! one card interact exactly as in the real call and nothing is written.
 
 use std::collections::HashMap;
 
 use rmcp::model::Tool;
 use rmcp::schemars::JsonSchema;
+use sea_orm::{ConnectionTrait, TransactionTrait};
 use serde::Deserialize;
 
-use crate::handlers::decks::{load_deck, move_deck_card_between};
+use crate::entities::{card, deck};
+use crate::handlers::decks::{load_deck, move_deck_card_between_on};
 use crate::handlers::shared::CardResponse;
 
 use super::super::dto::CardLine;
 use super::deck_cards::{
-    DeckCardResult, DeckCardsOutput, MAX_CARD_ID_CHARS, MAX_DECK_ITEMS, SECTIONS_RULE, deck_ref,
-    unknown_card,
+    DECK_CARDS_CONFIRMATION, DeckCardResult, DeckCardsOutput, MAX_CARD_ID_CHARS, MAX_DECK_ITEMS,
+    SECTIONS_RULE, deck_ref_on, unknown_card,
 };
 use super::deck_sections::{DeckSections, holding_sections, sole_holder};
 use super::decks::MAX_SECTION_CHARS;
 use super::{
-    DECK_CONFIRMATION, ToolContext, ToolFailure, app_error_message, cards_by_external_id,
-    input_schema, item_id, resolve_deck_id, resolve_game, trimmed, write,
+    ToolContext, ToolFailure, app_error_message, cards_by_external_id, input_schema, item_id,
+    preview, resolve_deck_id, resolve_game, trimmed, write,
 };
 
 pub const NAME: &str = "move_deck_cards";
@@ -48,6 +52,10 @@ pub struct MoveDeckCardsInput {
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
+    /// true to preview: nothing is written, and the answer is what the call would return, marked `preview: true`. Default false.
+    #[serde(default)]
+    #[schemars(with = "bool")]
+    pub preview: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -79,7 +87,9 @@ pub fn tool() -> Tool {
              `to_section`, merging into a row already there; items apply in order, so a card \
              can be moved again by a later item. A `to_section` the deck does not have yet is \
              created (listed in `created_sections`) only for an item that can move. {SECTIONS_RULE} Returns each \
-             card's resulting counts in `to_section`. {DECK_CONFIRMATION}"
+             card's resulting counts in `to_section`. With `preview: true` nothing is \
+             written and the answer is exactly what the call would return. \
+             {DECK_CARDS_CONFIRMATION}"
         ),
         input_schema::<MoveDeckCardsInput>(),
     )
@@ -137,15 +147,37 @@ pub async fn run(
     let deck_id = resolve_deck_id(input.deck_id)?;
     let planned = plan(&input)?;
     let deck = load_deck(ctx.state, ctx.principal.user.id, &game, deck_id).await?;
-
     let ids: Vec<String> = planned.iter().map(|p| p.card_id.clone()).collect();
     let cards = cards_by_external_id(ctx.state, &game, ids).await?;
-    let mut sections = DeckSections::load(ctx.state, &deck).await?;
+
+    // The deck is loaded and every argument validated: nothing has been written yet. A step
+    // that must precede the write (and be part of it) goes here.
+    if preview::requested(input.preview) {
+        let txn = preview::begin(ctx.state).await?;
+        let mut output = write_on(ctx, &txn, &deck, &cards, planned).await?;
+        preview::discard(txn).await?;
+        output.preview = true;
+        Ok(output)
+    } else {
+        write_on(ctx, &ctx.state.db, &deck, &cards, planned).await
+    }
+}
+
+/// The moves and the answer, every read and write on `db` (the pool, or a preview's
+/// transaction).
+async fn write_on<C: ConnectionTrait + TransactionTrait>(
+    ctx: &ToolContext<'_>,
+    db: &C,
+    deck: &deck::Model,
+    cards: &HashMap<String, card::Model>,
+    planned: Vec<Planned>,
+) -> Result<DeckCardsOutput, ToolFailure> {
+    let mut sections = DeckSections::load_on(db, deck).await?;
     let card_ids: Vec<i32> = planned
         .iter()
         .filter_map(|p| cards.get(&p.card_id).map(|c| c.id))
         .collect();
-    let mut holders = holding_sections(ctx.state, &deck, card_ids).await?;
+    let mut holders = holding_sections(db, deck, card_ids).await?;
 
     // A dry run over copies: every item resolved against the deck as the earlier items of
     // this call leave it (a card moved twice is found where the first move put it), with a
@@ -176,7 +208,7 @@ pub async fn run(
             Ok(Some(section)) => section.id,
             Ok(None) => {
                 to_create.push(item.to_section.clone());
-                dry_sections.placeholder(&deck, &item.to_section)
+                dry_sections.placeholder(deck, &item.to_section)
             }
             // Several sections match only ignoring case: name them, never pick (or add a
             // third variant).
@@ -188,9 +220,7 @@ pub async fn run(
         record_move(&mut dry_holders, card.id, from_id, to_id);
         checks.push(Ok(()));
     }
-    let created_sections = sections
-        .create_missing(ctx.state, &deck, &to_create)
-        .await?;
+    let created_sections = sections.create_missing(db, deck, &to_create).await?;
 
     // The moves, each resolved again at apply time against the live holder map (kept up to
     // date after every successful move), so it matches the dry run unless an earlier move
@@ -219,7 +249,7 @@ pub async fn run(
                 continue;
             }
         };
-        match move_deck_card_between(ctx.state, &deck, card.id, from_id, target.id).await {
+        match move_deck_card_between_on(db, deck, card.id, from_id, target.id).await {
             Ok(counts) => {
                 record_move(&mut holders, card.id, from_id, target.id);
                 items.push(DeckCardResult {
@@ -239,9 +269,10 @@ pub async fn run(
         }
     }
     Ok(DeckCardsOutput {
-        deck: deck_ref(ctx, &deck).await?,
+        deck: deck_ref_on(ctx, db, deck).await?,
         created_sections,
         items,
+        preview: false,
     })
 }
 
@@ -300,6 +331,7 @@ mod tests {
                 })
                 .collect(),
             game: None,
+            preview: None,
         }
     }
 

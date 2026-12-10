@@ -17,8 +17,8 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::Utc;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter,
-    QuerySelect, Set, TransactionTrait,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait,
+    PaginatorTrait, QueryFilter, QuerySelect, Set, TransactionTrait,
 };
 
 use crate::collection_import::csv_import::PrintingRow;
@@ -92,13 +92,48 @@ pub fn parse_file(
 /// nothing. Unlike a normal blank deck, imported decks are not seeded with defaults:
 /// explicit provider categories stay authoritative, while generic Mainboard rows may be
 /// filed into the preset type buckets.
+///
+/// [`plan_deck_from_rows`] then [`insert_planned_deck`] — the two halves the handler
+/// (`handlers::decks::import`) calls separately; this pair is what the tests below drive.
+#[cfg(test)]
 pub async fn create_deck_from_rows(
+    db: &DatabaseConnection,
+    user_id: i32,
+    game: &str,
+    parsed: ParsedDeck,
+    auto_categorize: bool,
+) -> Result<CreatedDeckImport, ImportError> {
+    let plan = plan_deck_from_rows(db, user_id, game, parsed, auto_categorize).await?;
+    insert_planned_deck(db, user_id, game, plan).await
+}
+
+/// A resolved deck import, ready to write: what [`plan_deck_from_rows`] decided (the
+/// sections in order, the aggregated `(section, card)` counts and the match tallies) and
+/// [`insert_planned_deck`] writes. Reads only — nothing is written to make one.
+#[derive(Debug)]
+pub struct PlannedDeckImport {
+    name: String,
+    format: Option<String>,
+    provider: Provider,
+    section_order: Vec<String>,
+    aggregate: HashMap<(String, i32), (i64, i64)>,
+    total_rows: usize,
+    matched_cards: usize,
+    unmatched_cards: usize,
+    unmatched_sample: Vec<String>,
+}
+
+/// The read half of [`create_deck_from_rows`]: the row cap, every row resolved, aggregated
+/// by `(section, card)`, the empty/zero-match refusals and the per-user deck cap — reads
+/// only. Split out so an MCP preview (`mcp::tools::preview`) runs the real resolution on the
+/// pool and only the insert inside the transaction it rolls back.
+pub async fn plan_deck_from_rows(
     db: &DatabaseConnection,
     user_id: i32,
     game: &str,
     mut parsed: ParsedDeck,
     auto_categorize: bool,
-) -> Result<CreatedDeckImport, ImportError> {
+) -> Result<PlannedDeckImport, ImportError> {
     if parsed.rows.len() > MAX_DECK_IMPORT_ROWS {
         return Err(ImportError::TooLarge {
             count: parsed.rows.len(),
@@ -241,15 +276,47 @@ pub async fn create_deck_from_rows(
         )));
     }
 
+    Ok(PlannedDeckImport {
+        name: clean_name(&parsed.name),
+        format: parsed.format.map(|format| truncate(&format, MAX_FORMAT)),
+        provider: parsed.provider,
+        section_order,
+        aggregate,
+        total_rows,
+        matched_cards: matched_ids.len(),
+        unmatched_cards: unmatched_labels.len(),
+        unmatched_sample,
+    })
+}
+
+/// The write half of [`create_deck_from_rows`]: the deck, its sections and its cards in one
+/// transaction opened on `db` (a savepoint when `db` is itself a transaction).
+pub async fn insert_planned_deck<C: ConnectionTrait + TransactionTrait>(
+    db: &C,
+    user_id: i32,
+    game: &str,
+    plan: PlannedDeckImport,
+) -> Result<CreatedDeckImport, ImportError> {
+    let PlannedDeckImport {
+        name,
+        format,
+        provider,
+        section_order,
+        aggregate,
+        total_rows,
+        matched_cards,
+        unmatched_cards,
+        unmatched_sample,
+    } = plan;
     let now = Utc::now();
     let txn = db.begin().await.map_err(ImportError::Db)?;
     let deck = deck::ActiveModel {
         user_id: Set(user_id),
         game: Set(game.to_string()),
         folder_id: Set(None),
-        name: Set(clean_name(&parsed.name)),
-        description: Set(Some(format!("Imported from {}", parsed.provider.label()))),
-        format: Set(parsed.format.map(|format| truncate(&format, MAX_FORMAT))),
+        name: Set(name),
+        description: Set(Some(format!("Imported from {}", provider.label()))),
+        format: Set(format),
         is_public: Set(false),
         created_at: Set(now),
         updated_at: Set(now),
@@ -309,10 +376,10 @@ pub async fn create_deck_from_rows(
 
     Ok(CreatedDeckImport {
         deck,
-        provider: parsed.provider,
+        provider,
         total_rows,
-        matched_cards: matched_ids.len(),
-        unmatched_cards: unmatched_labels.len(),
+        matched_cards,
+        unmatched_cards,
         unmatched_sample,
     })
 }

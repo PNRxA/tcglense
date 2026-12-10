@@ -13,10 +13,15 @@
 //! All four are write tools: `server.rs`'s dispatch refuses them for a read-only credential
 //! before `run` is reached. Every input is validated before anything is written; a deck that
 //! is not the caller's is `"deck not found"` ([`load_deck`]).
+//!
+//! `delete_deck_section` alone takes `preview: true` ([`super::preview`]): the real delete
+//! (where the cards are re-filed, merged) runs in a transaction that is then rolled back, so
+//! the answer says where the cards would go and how many, with nothing written. The other
+//! three tools' outcomes are plain from their arguments.
 
 use rmcp::model::Tool;
 use rmcp::schemars::JsonSchema;
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, TransactionTrait};
 use serde::{Deserialize, Serialize};
 
 use crate::auth::username::handle_of;
@@ -24,16 +29,17 @@ use crate::entities::prelude::DeckCard;
 use crate::entities::{deck, deck_card};
 use crate::error::AppError;
 use crate::handlers::decks::{
-    MAX_SECTIONS_PER_DECK, UpdateSectionRequest, create_section_in, deck_detail, delete_section_in,
-    is_maybeboard_section_name, load_deck, reorder_sections_in, update_section_in,
+    MAX_SECTIONS_PER_DECK, UpdateSectionRequest, create_section_in, deck_detail_on,
+    delete_section_on, is_maybeboard_section_name, load_deck, reorder_sections_in,
+    update_section_in,
 };
 
-use super::deck_cards::{DeckRef, deck_ref};
+use super::deck_cards::{DeckRef, deck_ref_on};
 use super::deck_sections::DeckSections;
 use super::decks::{MAX_SECTION_CHARS, SectionSummary, section_summaries};
 use super::{
-    SECTION_CONFIRMATION, ToolContext, ToolFailure, input_schema, required, resolve_deck_id,
-    resolve_game, write,
+    SECTION_CONFIRMATION, ToolContext, ToolFailure, input_schema, preview, required,
+    resolve_deck_id, resolve_game, write,
 };
 
 pub const CREATE_NAME: &str = "create_deck_section";
@@ -45,6 +51,15 @@ pub const MAX_REORDER_SECTIONS: usize = MAX_SECTIONS_PER_DECK as usize;
 /// Highest `position` `update_deck_section` stores. REST takes any `i32`; over MCP it is a
 /// non-negative sort key, far above the section cap (a reorder numbers them `0..n`).
 pub const MAX_SECTION_POSITION: i64 = 10_000;
+
+/// The sentence `delete_deck_section`'s description ends with: preview first, then show the
+/// user which deck and section and where its cards go, and get their explicit confirmation.
+/// The other three section tools keep [`SECTION_CONFIRMATION`].
+pub const SECTION_DELETE_CONFIRMATION: &str = "Before the real call, call it with `preview: \
+     true` (nothing is written) and show the user which deck and section will be deleted and \
+     where its cards go — the section `deleted.moved_to` names and how many copies \
+     (`deleted.card_count`) — then make the real call only after getting their explicit \
+     confirmation.";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
@@ -113,6 +128,10 @@ pub struct DeleteDeckSectionInput {
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
+    /// true to preview: nothing is written, and the answer is what the call would return, marked `preview: true`. Default false.
+    #[serde(default)]
+    #[schemars(with = "bool")]
+    pub preview: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -144,6 +163,9 @@ pub struct DeckSectionsOutput {
     pub deleted: Option<DeletedSection>,
     /// Every section of the deck after the change, in order.
     pub sections: Vec<SectionSummary>,
+    /// Present (true) only on a preview: nothing was written.
+    #[serde(skip_serializing_if = "preview::is_false")]
+    pub preview: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -217,7 +239,8 @@ pub fn delete_tool() -> Tool {
              same printing already there; `deleted.moved_to` names it, so to send the cards \
              somewhere else move them with move_deck_cards first. The last section of a deck \
              cannot be deleted. Never creates a section. Returns the deck's remaining \
-             sections. {SECTION_CONFIRMATION}"
+             sections. With `preview: true` nothing is written and the answer is exactly what \
+             the call would return. {SECTION_DELETE_CONFIRMATION}"
         ),
         input_schema::<DeleteDeckSectionInput>(),
     )
@@ -254,17 +277,29 @@ async fn answer(
     touched: Option<i32>,
     deleted: Option<DeletedSection>,
 ) -> Result<DeckSectionsOutput, ToolFailure> {
-    let detail = deck_detail(ctx.state, deck, handle_of(&ctx.principal.user)).await?;
+    answer_on(ctx, &ctx.state.db, deck, touched, deleted).await
+}
+
+/// [`answer`] read on `db` (the pool, or a preview's transaction).
+async fn answer_on<C: ConnectionTrait>(
+    ctx: &ToolContext<'_>,
+    db: &C,
+    deck: &deck::Model,
+    touched: Option<i32>,
+    deleted: Option<DeletedSection>,
+) -> Result<DeckSectionsOutput, ToolFailure> {
+    let detail = deck_detail_on(db, deck, handle_of(&ctx.principal.user)).await?;
     let sections = section_summaries(&detail);
     // `section_summaries` keeps the detail's section order, so an index carries over.
     let section = touched
         .and_then(|id| detail.sections.iter().position(|s| s.id == id))
         .and_then(|index| sections.get(index).cloned());
     Ok(DeckSectionsOutput {
-        deck: deck_ref(ctx, deck).await?,
+        deck: deck_ref_on(ctx, db, deck).await?,
         section,
         deleted,
         sections,
+        preview: false,
     })
 }
 
@@ -372,18 +407,35 @@ pub async fn delete(
         .map(|row| i64::from(row.quantity) + i64::from(row.foil_quantity))
         .sum();
 
-    delete_section_in(ctx.state, &deck, section_id).await?;
-    answer(
-        ctx,
-        &deck,
-        None,
-        Some(DeletedSection {
-            name,
-            card_count,
-            moved_to,
-        }),
-    )
-    .await
+    let deleted = DeletedSection {
+        name,
+        card_count,
+        moved_to,
+    };
+
+    // The deck is loaded and every argument validated: nothing has been written yet. A step
+    // that must precede the write (and be part of it) goes here.
+    if preview::requested(input.preview) {
+        let txn = preview::begin(ctx.state).await?;
+        let mut output = delete_on(ctx, &txn, &deck, section_id, deleted).await?;
+        preview::discard(txn).await?;
+        output.preview = true;
+        Ok(output)
+    } else {
+        delete_on(ctx, &ctx.state.db, &deck, section_id, deleted).await
+    }
+}
+
+/// The delete and the answer, on `db` (the pool, or a preview's transaction).
+async fn delete_on<C: ConnectionTrait + TransactionTrait>(
+    ctx: &ToolContext<'_>,
+    db: &C,
+    deck: &deck::Model,
+    section_id: i32,
+    deleted: DeletedSection,
+) -> Result<DeckSectionsOutput, ToolFailure> {
+    delete_section_on(db, deck, section_id).await?;
+    answer_on(ctx, db, deck, None, Some(deleted)).await
 }
 
 pub async fn reorder(

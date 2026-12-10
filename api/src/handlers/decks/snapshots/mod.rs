@@ -38,7 +38,7 @@ mod routes;
 mod view;
 
 pub(crate) use capture::{delete_deck_snapshot, list_deck_snapshots, take_deck_snapshot};
-pub(crate) use restore::restore_deck_snapshot;
+pub(crate) use restore::{restore_deck_snapshot, restore_deck_snapshot_on};
 pub(crate) use view::{snapshot_deck_detail, snapshot_diff_for};
 
 pub use routes::{
@@ -198,9 +198,18 @@ pub(crate) async fn load_snapshot(
     deck_id: i32,
     snapshot_id: i32,
 ) -> Result<deck_snapshot::Model, AppError> {
+    load_snapshot_on(&state.db, deck_id, snapshot_id).await
+}
+
+/// [`load_snapshot`] on any connection (a transaction's included).
+pub(crate) async fn load_snapshot_on<C: sea_orm::ConnectionTrait>(
+    db: &C,
+    deck_id: i32,
+    snapshot_id: i32,
+) -> Result<deck_snapshot::Model, AppError> {
     DeckSnapshot::find_by_id(snapshot_id)
         .filter(deck_snapshot::Column::DeckId.eq(deck_id))
-        .one(&state.db)
+        .one(db)
         .await?
         .ok_or_else(|| AppError::NotFound("snapshot not found".to_string()))
 }

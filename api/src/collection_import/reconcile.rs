@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use chrono::Utc;
 use sea_orm::sea_query::OnConflict;
 use sea_orm::{
-    ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, QuerySelect, Set,
+    ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect, Set,
     TransactionTrait,
 };
 
@@ -15,7 +15,7 @@ use crate::entities::{card, collection_item};
 
 use super::consolidate::{self, FOIL_STAR};
 use super::{
-    FetchedHolding, ImportError, ImportSummary, Provider, ReconcileMode, ReconcileOutcome,
+    Apply, FetchedHolding, ImportError, ImportSummary, Provider, ReconcileMode, ReconcileOutcome,
 };
 use super::{IN_CHUNK, UNMATCHED_SAMPLE_CAP};
 
@@ -112,7 +112,7 @@ fn plan_reconcile(
 /// catalog match are simply absent from the returned map. Shared with [`super::deck_import`]'s
 /// sibling pipeline, so both resolve an external id the same way.
 pub(crate) async fn resolve_card_ids(
-    db: &DatabaseConnection,
+    db: &impl ConnectionTrait,
     game: &str,
     external_ids: &[String],
 ) -> Result<HashMap<String, i32>, ImportError> {
@@ -162,7 +162,7 @@ pub(crate) async fn resolve_card_ids(
 /// external id) and the deck importer (which wants the internal id), so both dialects agree
 /// on which printing a bare name means.
 pub(crate) async fn resolve_newest_printing_by_name(
-    db: &DatabaseConnection,
+    db: &impl ConnectionTrait,
     game: &str,
     names: &[String],
 ) -> Result<HashMap<String, (i32, String)>, ImportError> {
@@ -200,7 +200,7 @@ pub(crate) async fn resolve_newest_printing_by_name(
 /// Feeds reconcile planning; the apply step upserts/deletes by key, so it doesn't need the
 /// row ids. Read after the fetch so a concurrent single-card edit isn't reverted.
 async fn existing_counts_by_card(
-    db: &DatabaseConnection,
+    db: &impl ConnectionTrait,
     user_id: i32,
     game: &str,
 ) -> Result<HashMap<i32, (i32, i32)>, ImportError> {
@@ -220,7 +220,7 @@ async fn existing_counts_by_card(
 /// [`execute_import`] so it can be unit-tested against an in-memory DB without any provider
 /// network calls.
 pub(super) async fn reconcile_holdings(
-    db: &DatabaseConnection,
+    db: &(impl ConnectionTrait + TransactionTrait),
     user_id: i32,
     game: &str,
     provider: Provider,
@@ -241,11 +241,34 @@ pub(super) async fn reconcile_holdings(
 /// **the same write an import does**: the star fold, the aggregation, the clamp and the
 /// single transaction are all stated once, here.
 pub(crate) async fn reconcile(
-    db: &DatabaseConnection,
+    db: &(impl ConnectionTrait + TransactionTrait),
     user_id: i32,
     game: &str,
     mode: ReconcileMode,
     holdings: Vec<FetchedHolding>,
+) -> Result<ReconcileOutcome, ImportError> {
+    reconcile_in(db, user_id, game, mode, holdings, Apply::Write).await
+}
+
+/// [`reconcile`], or — with [`Apply::Preview`] — the same engine stopped before the plan is
+/// applied: the MCP tools' `preview` (`mcp::tools::preview`) of an import or an
+/// add-to-collection.
+///
+/// A preview runs every step up to the plan and never calls [`apply_plan`]; the outcome is
+/// built from the plan alone, so it answers exactly what the write would have, and the
+/// zero-match `replace` refusal comes first, as for a write. The one write among those steps
+/// — the existing-star fold the plan is computed against — runs with the current-counts read
+/// inside a transaction of its own that is rolled back right after that read, so it shapes
+/// the plan and never sticks. That transaction is the only one a preview opens, so it holds
+/// a connection (on SQLite, the pool's one connection; the writer lock only if a star was
+/// folded) for the fold and one read, never for the id resolution or the planning.
+pub(crate) async fn reconcile_in(
+    db: &(impl ConnectionTrait + TransactionTrait),
+    user_id: i32,
+    game: &str,
+    mode: ReconcileMode,
+    holdings: Vec<FetchedHolding>,
+    apply: Apply,
 ) -> Result<ReconcileOutcome, ImportError> {
     // Fold separately-modelled foil printings (`…★`) onto their base card as foil copies
     // (issue #209), so aggregation, id resolution, and reconcile all see a straight 1:1
@@ -299,17 +322,32 @@ pub(crate) async fn reconcile(
     // against — the base holding this import writes. Runs after the guard (so a refused
     // import doesn't mutate) and before the current-counts read below (so `merge`/`replace`
     // plan against the folded state).
-    consolidate::fold_existing_star_holdings(db, user_id, game, &pairs).await?;
-
+    //
     // Current holdings for (user, game): the counts feed `merge` planning.
-    let existing_counts = existing_counts_by_card(db, user_id, game).await?;
+    let existing_counts = match apply {
+        Apply::Write => {
+            consolidate::fold_existing_star_holdings(db, user_id, game, &pairs).await?;
+            existing_counts_by_card(db, user_id, game).await?
+        }
+        Apply::Preview => {
+            // The fold (a savepoint under this transaction) and the read that sees it, then
+            // rolled back; an early `?` drops the transaction, which rolls it back too.
+            let txn = db.begin().await.map_err(ImportError::Db)?;
+            consolidate::fold_existing_star_holdings(&txn, user_id, game, &pairs).await?;
+            let counts = existing_counts_by_card(&txn, user_id, game).await?;
+            txn.rollback().await.map_err(ImportError::Db)?;
+            counts
+        }
+    };
 
     let plan = plan_reconcile(&existing_counts, &imported, mode);
     let removed_cards = plan.deletes.len();
 
-    apply_plan(db, user_id, game, plan)
-        .await
-        .map_err(ImportError::Db)?;
+    if apply == Apply::Write {
+        apply_plan(db, user_id, game, plan)
+            .await
+            .map_err(ImportError::Db)?;
+    }
 
     Ok(ReconcileOutcome {
         mode,
@@ -333,7 +371,7 @@ pub(crate) async fn reconcile(
 /// `PUT`) inserting the same holding can't abort the whole import on a unique violation
 /// — the row is created or updated atomically either way.
 async fn apply_plan(
-    db: &DatabaseConnection,
+    db: &(impl ConnectionTrait + TransactionTrait),
     user_id: i32,
     game: &str,
     plan: ReconcilePlan,
@@ -405,6 +443,8 @@ async fn delete_holding<C: sea_orm::ConnectionTrait>(
 
 #[cfg(test)]
 mod tests {
+    use sea_orm::DatabaseConnection;
+
     use super::*;
     use crate::test_support::{
         insert_card, insert_holding, insert_user, migrated_memory_db, owned_counts,

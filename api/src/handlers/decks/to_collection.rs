@@ -33,7 +33,7 @@ use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QuerySelect};
 use serde::Serialize;
 
 use crate::auth::extractor::WritableUser;
-use crate::collection_import::{self, FetchedHolding, MAX_IMPORT_ROWS};
+use crate::collection_import::{self, Apply, FetchedHolding, MAX_IMPORT_ROWS};
 use crate::entities::prelude::{Card, DeckCard};
 use crate::entities::{card, deck, deck_card};
 use crate::error::AppError;
@@ -79,6 +79,11 @@ pub(crate) struct CollectionAddRow {
 /// `422` (`empty_message`) when there is nothing to add: the caller words what "nothing"
 /// means for its source, since an empty deck and a precon whose every card has left the
 /// catalog are different things to tell a user.
+///
+/// With [`Apply::Preview`] (the MCP `add_deck_to_collection` tool's `preview: true`, issue
+/// #774) this answers the summary the write would, with nothing written: the same checks and
+/// the same `merge` engine, stopped before its plan is applied, and no analytics bump
+/// (nothing changed).
 pub(crate) async fn add_rows_to_collection(
     state: &AppState,
     user_id: i32,
@@ -86,6 +91,7 @@ pub(crate) async fn add_rows_to_collection(
     rows: Vec<CollectionAddRow>,
     skipped: usize,
     empty_message: &str,
+    apply: Apply,
 ) -> Result<CollectionAddSummary, AppError> {
     // The engine's own input ceiling, applied here too: a CSV import is capped at this many
     // rows, and a deck's rows are caller-controlled (one per `PUT`, no cap of their own), so
@@ -120,11 +126,14 @@ pub(crate) async fn add_rows_to_collection(
         return Err(AppError::Validation(empty_message.to_string()));
     }
 
-    let result = collection_import::merge_holdings(&state.db, user_id, game, holdings).await;
+    let result = collection_import::merge_holdings(&state.db, user_id, game, holdings, apply).await;
     // Orphan the user's cached analytics bodies (#413) on success AND failure, exactly as the
     // import handler does: the engine's star-holding fold commits in its own transaction ahead
-    // of the plan apply, so a failed merge may still have changed the holdings.
-    state.analytics_cache.bump_holdings(user_id, game).await;
+    // of the plan apply, so a failed merge may still have changed the holdings. A preview
+    // rolled everything back, so it has nothing to orphan.
+    if apply == Apply::Write {
+        state.analytics_cache.bump_holdings(user_id, game).await;
+    }
     let outcome = result.map_err(AppError::from)?;
 
     Ok(CollectionAddSummary {
@@ -231,6 +240,17 @@ pub(crate) async fn add_deck_cards_to_collection(
     user_id: i32,
     deck: &deck::Model,
 ) -> Result<CollectionAddSummary, AppError> {
+    add_deck_cards_to_collection_with(state, user_id, deck, Apply::Write).await
+}
+
+/// [`add_deck_cards_to_collection`], or its preview ([`Apply::Preview`]: what it would add,
+/// nothing written — see [`add_rows_to_collection`]).
+pub(crate) async fn add_deck_cards_to_collection_with(
+    state: &AppState,
+    user_id: i32,
+    deck: &deck::Model,
+    apply: Apply,
+) -> Result<CollectionAddSummary, AppError> {
     let (rows, skipped) = deck_rows(state, deck.id).await?;
     // A deck already knows its game, so no per-game argument is needed (the owner's route
     // has proved its path game is this one; the public route has none).
@@ -241,6 +261,7 @@ pub(crate) async fn add_deck_cards_to_collection(
         rows,
         skipped,
         "this deck has no cards to add to your collection (its maybeboards don't count)",
+        apply,
     )
     .await
 }

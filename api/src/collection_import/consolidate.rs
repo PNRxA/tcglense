@@ -33,7 +33,7 @@ use std::collections::{HashMap, HashSet};
 use chrono::Utc;
 use sea_orm::sea_query::Expr;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, IntoActiveModel, QueryFilter,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, IntoActiveModel, QueryFilter,
     QuerySelect, Set, TransactionTrait,
 };
 
@@ -65,7 +65,7 @@ pub(super) struct FoilVariantPair {
 /// synced, costs one small query and nothing else). See the module docs for the (conservative)
 /// matching rule.
 pub(super) async fn load_foil_variant_pairs(
-    db: &DatabaseConnection,
+    db: &impl ConnectionTrait,
     game: &str,
 ) -> Result<Vec<FoilVariantPair>, ImportError> {
     // 1. Every purely-foil star card in the game. Project only the five fields the
@@ -236,7 +236,7 @@ pub(super) fn apply_foil_remap(
 /// transactions anyway); Overwrite/Replace's absolute set masks it, and a full Replace heals
 /// it. Never lossy in any interleaving.
 pub(super) async fn fold_existing_star_holdings(
-    db: &DatabaseConnection,
+    db: &(impl ConnectionTrait + TransactionTrait),
     user_id: i32,
     game: &str,
     pairs: &[FoilVariantPair],
@@ -327,6 +327,8 @@ fn clamp_quantity(value: i64) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    use sea_orm::DatabaseConnection;
+
     use super::*;
     use crate::test_support::{
         card_model, insert_holding, insert_user, migrated_memory_db, owned_counts,

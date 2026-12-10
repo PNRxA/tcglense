@@ -5,19 +5,26 @@
 //!
 //! Both are write tools: `server.rs`'s dispatch refuses them for a read-only credential
 //! before `run` is reached.
+//!
+//! With `preview: true` ([`super::preview`]) every item runs through the same core's `_in`
+//! form ([`adjust_card_holding_in`]) on one transaction that is then rolled back — so a later
+//! item sees an earlier one's change, exactly as the real call's items do — and no analytics
+//! version is bumped: the answer is what the real call would return, marked `preview: true`.
 
 use rmcp::model::Tool;
 use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::analytics_cache::HoldingsSurface;
-use crate::handlers::shared::{CardResponse, HoldingDelta, adjust_card_holding};
+use crate::handlers::shared::{
+    CardResponse, HoldingDelta, adjust_card_holding, adjust_card_holding_in,
+};
 
 use super::super::dto::CardSummary;
 use super::deck_cards::MAX_CARD_ID_CHARS;
 use super::{
     CARD_CONFIRMATION, ToolContext, ToolFailure, app_error_message, cards_by_external_id,
-    input_schema, item_id, resolve_game, write,
+    input_schema, item_id, preview, resolve_game, write,
 };
 
 pub const ADD_NAME: &str = "add_cards";
@@ -63,6 +70,10 @@ pub struct AdjustCardsInput {
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
+    /// true to preview: nothing is written, and the answer is what the call would return, marked `preview: true`. Default false.
+    #[serde(default)]
+    #[schemars(with = "bool")]
+    pub preview: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -86,6 +97,9 @@ pub struct AdjustItem {
 pub struct AdjustCardsOutput {
     pub list: HoldingList,
     pub items: Vec<AdjustResult>,
+    /// Present (true) only on a preview: nothing was written.
+    #[serde(skip_serializing_if = "preview::is_false")]
+    pub preview: bool,
 }
 
 /// One item's outcome. `quantity` / `foil_quantity` are the card's resulting absolute
@@ -108,7 +122,7 @@ pub fn add_tool() -> Tool {
              adds `quantity` copies (a delta, never a total) of one exact printing, to the \
              foil count when `foil` is true. Returns each card's resulting counts; an \
              unknown card_id is reported on its item and the other items still apply. \
-             {CARD_CONFIRMATION}"
+             `preview: true` answers the same without writing anything. {CARD_CONFIRMATION}"
         ),
         input_schema::<AdjustCardsInput>(),
     )
@@ -125,7 +139,8 @@ pub fn remove_tool() -> Tool {
              from the foil count when `foil` is true. A count never goes below zero — \
              removing more than are held leaves zero — and a card with no copies left is \
              removed from the list, so report the resulting counts this returns rather than \
-             assuming. {CARD_CONFIRMATION}"
+             assuming — `preview: true` returns them without writing anything. \
+             {CARD_CONFIRMATION}"
         ),
         input_schema::<AdjustCardsInput>(),
     )
@@ -216,13 +231,17 @@ pub async fn run(
 ) -> Result<AdjustCardsOutput, ToolFailure> {
     let game = resolve_game(input.game.as_deref())?;
     let list = input.list.unwrap_or_default();
+    let is_preview = preview::requested(input.preview);
     let planned = plan(&input, direction)?;
 
-    // One read for every item's card (the summaries, and an unknown id's per-item error).
+    // One read for every item's card (the summaries, and an unknown id's per-item error) —
+    // on the pool, before a preview's transaction opens.
     let ids: Vec<String> = planned.iter().map(|p| p.card_id.clone()).collect();
     let cards = cards_by_external_id(ctx.state, &game, ids).await?;
 
     let user_id = ctx.principal.user.id;
+    // A preview runs every item on one transaction, discarded below.
+    let txn = preview::begin_if(ctx.state, is_preview).await?;
     let mut items = Vec::with_capacity(planned.len());
     for Planned { card_id, delta } in planned {
         let Some(card) = cards.get(&card_id) else {
@@ -238,8 +257,15 @@ pub async fn run(
             continue;
         };
         let summary = ctx.links.summary(&game, CardResponse::from(card.clone()));
-        match adjust_card_holding(ctx.state, list.surface(), user_id, &game, &card_id, delta).await
-        {
+        let surface = list.surface();
+        let result = match &txn {
+            // The core without its side effect: nothing is kept, so nothing is bumped.
+            Some(txn) => adjust_card_holding_in(txn, surface, user_id, &game, &card_id, delta)
+                .await
+                .map(|outcome| outcome.counts),
+            None => adjust_card_holding(ctx.state, surface, user_id, &game, &card_id, delta).await,
+        };
+        match result {
             Ok(counts) => items.push(AdjustResult {
                 card_id,
                 card: Some(summary),
@@ -256,5 +282,49 @@ pub async fn run(
             }),
         }
     }
-    Ok(AdjustCardsOutput { list, items })
+    preview::discard_if(txn).await?;
+    Ok(AdjustCardsOutput {
+        list,
+        items,
+        preview: is_preview,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::card_printings::ChangeCardPrintingsInput;
+    use super::super::deck_to_collection::AddDeckToCollectionInput;
+    use super::super::product_adjust::AdjustProductsInput;
+    use super::super::transfer::collection_import::ImportCollectionInput;
+    use super::*;
+
+    /// Every collection-side previewable tool takes an optional boolean `preview` (issue #774)
+    /// and none requires it.
+    #[test]
+    fn the_collection_write_tools_take_an_optional_preview() {
+        for (tool, schema) in [
+            ("adjust", input_schema::<AdjustCardsInput>()),
+            ("printings", input_schema::<ChangeCardPrintingsInput>()),
+            ("products", input_schema::<AdjustProductsInput>()),
+            ("to collection", input_schema::<AddDeckToCollectionInput>()),
+            ("import", input_schema::<ImportCollectionInput>()),
+        ] {
+            let property = &schema["properties"]["preview"];
+            assert_eq!(property["type"], "boolean", "{tool}: {schema:?}");
+            let required = schema.get("required").and_then(|r| r.as_array());
+            assert!(
+                required.is_none_or(|r| !r.iter().any(|name| name == "preview")),
+                "{tool}"
+            );
+        }
+        // A real call's answer carries no `preview` key; a preview's carries `true`.
+        let output = |preview| AdjustCardsOutput {
+            list: HoldingList::Collection,
+            items: Vec::new(),
+            preview,
+        };
+        let real = serde_json::to_value(output(false)).unwrap();
+        assert!(real.get("preview").is_none(), "{real}");
+        assert_eq!(serde_json::to_value(output(true)).unwrap()["preview"], true);
+    }
 }

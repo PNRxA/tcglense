@@ -18,6 +18,7 @@ use axum::{Json, extract::State};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QuerySelect};
 
 use crate::auth::extractor::WritableUser;
+use crate::collection_import::Apply;
 use crate::entities::prelude::{Card, PreconDeckCard};
 use crate::entities::{card, precon_deck_card};
 use crate::error::AppError;
@@ -79,6 +80,18 @@ pub(crate) async fn add_precon_cards_to_collection(
     game: &str,
     slug: &str,
 ) -> Result<CollectionAddSummary, AppError> {
+    add_precon_cards_to_collection_with(state, user_id, game, slug, Apply::Write).await
+}
+
+/// [`add_precon_cards_to_collection`], or its preview ([`Apply::Preview`]: what it would
+/// add, nothing written — see [`add_rows_to_collection`]).
+pub(crate) async fn add_precon_cards_to_collection_with(
+    state: &AppState,
+    user_id: i32,
+    game: &str,
+    slug: &str,
+    apply: Apply,
+) -> Result<CollectionAddSummary, AppError> {
     let precon = load_precon(state, game, slug).await?;
 
     // Every board, LEFT-joined to the catalog card whose external id the engine resolves —
@@ -112,6 +125,7 @@ pub(crate) async fn add_precon_cards_to_collection(
         rows,
         skipped,
         "this preconstructed deck has no cards in the catalog to add to your collection",
+        apply,
     )
     .await
 }

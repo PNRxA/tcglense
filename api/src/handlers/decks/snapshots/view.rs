@@ -26,6 +26,15 @@ pub(super) async fn resolve_cards(
     game: &str,
     ids: impl IntoIterator<Item = i32>,
 ) -> Result<HashMap<i32, card::Model>, AppError> {
+    resolve_cards_on(&state.db, game, ids).await
+}
+
+/// [`resolve_cards`] on any connection (a transaction's included).
+pub(super) async fn resolve_cards_on<C: sea_orm::ConnectionTrait>(
+    db: &C,
+    game: &str,
+    ids: impl IntoIterator<Item = i32>,
+) -> Result<HashMap<i32, card::Model>, AppError> {
     let ids: Vec<i32> = ids
         .into_iter()
         .collect::<HashSet<_>>()
@@ -36,7 +45,7 @@ pub(super) async fn resolve_cards(
         let rows = Card::find()
             .filter(card::Column::Id.is_in(chunk.iter().copied()))
             .filter(card::Column::Game.eq(game))
-            .all(&state.db)
+            .all(db)
             .await?;
         found.extend(rows.into_iter().map(|row| (row.id, row)));
     }

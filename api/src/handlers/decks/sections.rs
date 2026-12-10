@@ -13,8 +13,8 @@ use axum::{Json, extract::State, http::StatusCode};
 use chrono::Utc;
 use sea_orm::sea_query::Expr;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, Set,
-    TransactionTrait,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, PaginatorTrait, QueryFilter,
+    QueryOrder, Set, TransactionTrait,
 };
 
 use crate::auth::extractor::WritableUser;
@@ -28,8 +28,8 @@ use crate::state::AppState;
 
 use super::{
     CreateSectionRequest, DeckSectionResponse, MAX_SECTION_NAME, MAX_SECTIONS_PER_DECK,
-    ReorderSectionsRequest, UpdateSectionRequest, load_deck, load_section, touch_deck,
-    validate_name,
+    ReorderSectionsRequest, UpdateSectionRequest, load_deck, load_section, load_section_on,
+    touch_deck, validate_name,
 };
 
 /// Create deck section
@@ -82,24 +82,35 @@ pub(crate) async fn create_section_in(
     name: &str,
     is_maybeboard: bool,
 ) -> Result<deck_section::Model, AppError> {
+    create_section_on(&state.db, deck, name, is_maybeboard).await
+}
+
+/// [`create_section_in`] on any connection — a transaction's included (an MCP preview,
+/// `mcp::tools::preview`, creates the section inside the transaction it then rolls back).
+pub(crate) async fn create_section_on<C: ConnectionTrait>(
+    db: &C,
+    deck: &deck::Model,
+    name: &str,
+    is_maybeboard: bool,
+) -> Result<deck_section::Model, AppError> {
     let name = validate_name(name, "name", MAX_SECTION_NAME)?;
 
     let count = DeckSection::find()
         .filter(deck_section::Column::DeckId.eq(deck.id))
-        .count(&state.db)
+        .count(db)
         .await?;
     if count >= MAX_SECTIONS_PER_DECK {
         return Err(AppError::Validation(format!(
             "a deck can have at most {MAX_SECTIONS_PER_DECK} sections"
         )));
     }
-    ensure_unique_name(state, deck.id, &name, None).await?;
+    ensure_unique_name(db, deck.id, &name, None).await?;
 
     // Append after the current last section.
     let last = DeckSection::find()
         .filter(deck_section::Column::DeckId.eq(deck.id))
         .order_by_desc(deck_section::Column::Position)
-        .one(&state.db)
+        .one(db)
         .await?;
     // Saturating: REST's update stores any i32, so the last position can be `i32::MAX`.
     let position = last.map(|s| s.position.saturating_add(1)).unwrap_or(0);
@@ -114,9 +125,9 @@ pub(crate) async fn create_section_in(
         updated_at: Set(now),
         ..Default::default()
     }
-    .insert(&state.db)
+    .insert(db)
     .await?;
-    touch_deck(&state.db, deck.id, now).await?;
+    touch_deck(db, deck.id, now).await?;
 
     Ok(section)
 }
@@ -178,7 +189,7 @@ pub(crate) async fn update_section_in(
     let mut active: deck_section::ActiveModel = section.into();
     if let Some(raw_name) = request.name {
         let name = validate_name(&raw_name, "name", MAX_SECTION_NAME)?;
-        ensure_unique_name(state, deck.id, &name, Some(section_id)).await?;
+        ensure_unique_name(&state.db, deck.id, &name, Some(section_id)).await?;
         active.name = Set(name);
     }
     if let Some(position) = request.position {
@@ -245,7 +256,17 @@ pub(crate) async fn delete_section_in(
     deck: &deck::Model,
     section_id: i32,
 ) -> Result<(), AppError> {
-    let section = load_section(state, deck.id, section_id).await?;
+    delete_section_on(&state.db, deck, section_id).await
+}
+
+/// [`delete_section_in`] on any connection (a transaction's included — its own transaction
+/// is then a savepoint, so an MCP preview runs the real delete and rolls it back).
+pub(crate) async fn delete_section_on<C: ConnectionTrait + TransactionTrait>(
+    db: &C,
+    deck: &deck::Model,
+    section_id: i32,
+) -> Result<(), AppError> {
+    let section = load_section_on(db, deck.id, section_id).await?;
 
     // The fallback the cards move to: the deck's lowest-position OTHER section.
     let fallback = DeckSection::find()
@@ -253,14 +274,14 @@ pub(crate) async fn delete_section_in(
         .filter(deck_section::Column::Id.ne(section.id))
         .order_by_asc(deck_section::Column::Position)
         .order_by_asc(deck_section::Column::Id)
-        .one(&state.db)
+        .one(db)
         .await?
         .ok_or_else(|| AppError::Conflict("a deck must have at least one section".to_string()))?;
 
     let now = Utc::now();
     // All of the reassign + delete runs in one transaction so a mid-way failure can't leave
     // the deck half-migrated (some cards re-filed, some stranded, the section still present).
-    let txn = state.db.begin().await?;
+    let txn = db.begin().await?;
 
     let cards = DeckCard::find()
         .filter(deck_card::Column::DeckId.eq(deck.id))
@@ -403,8 +424,8 @@ pub(crate) async fn reorder_sections_in(
 
 /// 409 if another section in this deck already has `name` (excluding `exclude_id`), a clean
 /// error ahead of the unique index.
-async fn ensure_unique_name(
-    state: &AppState,
+async fn ensure_unique_name<C: ConnectionTrait>(
+    db: &C,
     deck_id: i32,
     name: &str,
     exclude_id: Option<i32>,
@@ -412,7 +433,7 @@ async fn ensure_unique_name(
     let existing = DeckSection::find()
         .filter(deck_section::Column::DeckId.eq(deck_id))
         .filter(deck_section::Column::Name.eq(name))
-        .one(&state.db)
+        .one(db)
         .await?;
     if let Some(s) = existing
         && Some(s.id) != exclude_id

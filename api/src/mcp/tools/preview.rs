@@ -59,3 +59,24 @@ pub async fn discard(txn: DatabaseTransaction) -> Result<(), ToolFailure> {
         .await
         .map_err(|e| ToolFailure::from(AppError::from(e)))
 }
+
+/// [`begin`] when the call is a preview, else `None` — for a tool whose items run on the
+/// preview's transaction or, in a real call, on the pool through the core's own wrapper.
+pub async fn begin_if(
+    state: &AppState,
+    preview: bool,
+) -> Result<Option<DatabaseTransaction>, ToolFailure> {
+    if preview {
+        Ok(Some(begin(state).await?))
+    } else {
+        Ok(None)
+    }
+}
+
+/// [`discard`] a [`begin_if`] transaction, if one was opened.
+pub async fn discard_if(txn: Option<DatabaseTransaction>) -> Result<(), ToolFailure> {
+    match txn {
+        Some(txn) => discard(txn).await,
+        None => Ok(()),
+    }
+}

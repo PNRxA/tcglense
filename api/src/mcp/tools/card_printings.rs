@@ -11,19 +11,24 @@
 //!
 //! A write tool: `server.rs`'s dispatch refuses it for a read-only credential before `run`
 //! is reached.
+//!
+//! With `preview: true` ([`super::preview`]) every move runs through the core's `_in` form
+//! ([`move_card_holding_in`]) on one transaction that is then rolled back — each move a
+//! savepoint, so a refused move rolls back alone and A→B then B→C still chains — and no
+//! analytics version is bumped.
 
 use rmcp::model::Tool;
 use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::handlers::shared::{CardResponse, move_card_holding};
+use crate::handlers::shared::{CardResponse, move_card_holding, move_card_holding_in};
 
 use super::super::dto::{CardSummary, Counts};
 use super::adjust::{HoldingList, MAX_ITEM_QUANTITY, check_item_count};
 use super::deck_cards::{MAX_CARD_ID_CHARS, unknown_card};
 use super::{
     CARD_CONFIRMATION, ToolContext, ToolFailure, app_error_message, cards_by_external_id,
-    input_schema, item_id, resolve_game, write,
+    input_schema, item_id, preview, resolve_game, write,
 };
 
 pub const NAME: &str = "change_card_printings";
@@ -42,6 +47,10 @@ pub struct ChangeCardPrintingsInput {
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
+    /// true to preview: nothing is written, and the answer is what the call would return, marked `preview: true`. Default false.
+    #[serde(default)]
+    #[schemars(with = "bool")]
+    pub preview: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -70,6 +79,9 @@ pub struct CardPrintingItem {
 pub struct ChangeCardPrintingsOutput {
     pub list: HoldingList,
     pub items: Vec<CardPrintingResult>,
+    /// Present (true) only on a preview: nothing was written.
+    #[serde(skip_serializing_if = "preview::is_false")]
+    pub preview: bool,
 }
 
 /// One move's outcome. `moved` is how many copies moved; `from_counts` / `to_counts` are
@@ -105,7 +117,8 @@ pub fn tool() -> Tool {
              different card, a printing not held in that finish, or a `quantity` above what \
              is held is refused on its item and nothing changes for it; the other items \
              still apply, in order. Returns how many moved and both printings' resulting \
-             counts. Show the user both printings. {CARD_CONFIRMATION}"
+             counts (`preview: true` answers the same without writing anything). Show the \
+             user both printings. {CARD_CONFIRMATION}"
         ),
         input_schema::<ChangeCardPrintingsInput>(),
     )
@@ -156,6 +169,7 @@ pub async fn run(
 ) -> Result<ChangeCardPrintingsOutput, ToolFailure> {
     let game = resolve_game(input.game.as_deref())?;
     let list = input.list.unwrap_or_default();
+    let is_preview = preview::requested(input.preview);
     let planned = plan(&input)?;
 
     // One read for both sides of every item (the summaries, and an unknown id's error).
@@ -169,6 +183,8 @@ pub async fn run(
     let summary = |card: &crate::entities::card::Model| {
         ctx.links.summary(&game, CardResponse::from(card.clone()))
     };
+    // A preview runs every move on one transaction, discarded below.
+    let txn = preview::begin_if(ctx.state, is_preview).await?;
     let mut items = Vec::with_capacity(planned.len());
     for item in planned {
         let from = cards.get(&item.card_id);
@@ -195,18 +211,37 @@ pub async fn run(
             items.push(result);
             continue;
         };
-        match move_card_holding(
-            ctx.state,
-            list.surface(),
-            user_id,
-            &game,
-            from,
-            to,
-            item.foil,
-            item.quantity,
-        )
-        .await
-        {
+        let surface = list.surface();
+        let outcome = match &txn {
+            // The core without its side effect: nothing is kept, so nothing is bumped.
+            Some(txn) => {
+                move_card_holding_in(
+                    txn,
+                    surface,
+                    user_id,
+                    &game,
+                    from,
+                    to,
+                    item.foil,
+                    item.quantity,
+                )
+                .await
+            }
+            None => {
+                move_card_holding(
+                    ctx.state,
+                    surface,
+                    user_id,
+                    &game,
+                    from,
+                    to,
+                    item.foil,
+                    item.quantity,
+                )
+                .await
+            }
+        };
+        match outcome {
             Ok(outcome) => {
                 result.moved = Some(outcome.moved);
                 result.from_counts = Some(Counts::from(&outcome.from));
@@ -216,7 +251,12 @@ pub async fn run(
         }
         items.push(result);
     }
-    Ok(ChangeCardPrintingsOutput { list, items })
+    preview::discard_if(txn).await?;
+    Ok(ChangeCardPrintingsOutput {
+        list,
+        items,
+        preview: is_preview,
+    })
 }
 
 #[cfg(test)]
@@ -237,6 +277,7 @@ mod tests {
                 })
                 .collect(),
             game: None,
+            preview: None,
         }
     }
 

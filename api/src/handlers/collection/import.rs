@@ -204,6 +204,50 @@ pub(crate) async fn file_import_for(
     body: &[u8],
     empty_message: &str,
 ) -> Result<ImportSummary, AppError> {
+    let mode = check_file_import(game, mode, body, empty_message)?;
+    let result = collection_import::execute_file_import(&state.db, user_id, game, mode, body).await;
+    // Orphan the user's cached analytics bodies (#413) on success AND failure: the
+    // reconcile commits mutations before its outcome is known (the star-holding
+    // fold runs in its own transaction ahead of the plan apply), so a failed
+    // import may still have changed the holdings. A spurious bump costs one cache
+    // miss; a missed one serves stale analytics for the body TTL.
+    state.analytics_cache.bump_holdings(user_id, game).await;
+    result.map_err(AppError::from)
+}
+
+/// [`file_import_for`]'s preview (the MCP `import_collection` tool's `preview: true`, issue
+/// #774): the same checks and the same pipeline, stopped before its plan is applied
+/// ([`collection_import::Apply::Preview`]) — the summary the import would answer, with
+/// nothing written and so no analytics bump.
+pub(crate) async fn file_import_preview_for(
+    state: &AppState,
+    user_id: i32,
+    game: &str,
+    mode: Option<&str>,
+    body: &[u8],
+    empty_message: &str,
+) -> Result<ImportSummary, AppError> {
+    let mode = check_file_import(game, mode, body, empty_message)?;
+    collection_import::execute_file_import_in(
+        &state.db,
+        user_id,
+        game,
+        mode,
+        body,
+        collection_import::Apply::Preview,
+    )
+    .await
+    .map_err(AppError::from)
+}
+
+/// The checks a file import runs before the pipeline: the game, its import support, the
+/// mode and a non-empty body.
+fn check_file_import(
+    game: &str,
+    mode: Option<&str>,
+    body: &[u8],
+    empty_message: &str,
+) -> Result<ReconcileMode, AppError> {
     require_game(game)?;
     // Every supported shape identifies Magic printings (Scryfall ids / set + collector
     // number / card names), so gate on the same provider/game support as the URL imports.
@@ -219,15 +263,7 @@ pub(crate) async fn file_import_for(
     if body.is_empty() {
         return Err(AppError::Validation(empty_message.to_string()));
     }
-
-    let result = collection_import::execute_file_import(&state.db, user_id, game, mode, body).await;
-    // Orphan the user's cached analytics bodies (#413) on success AND failure: the
-    // reconcile commits mutations before its outcome is known (the star-holding
-    // fold runs in its own transaction ahead of the plan apply), so a failed
-    // import may still have changed the holdings. A spurious bump costs one cache
-    // miss; a missed one serves stale analytics for the body TTL.
-    state.analytics_cache.bump_holdings(user_id, game).await;
-    result.map_err(AppError::from)
+    Ok(mode)
 }
 
 /// Get import job

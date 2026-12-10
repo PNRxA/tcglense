@@ -22,7 +22,7 @@
 
 use chrono::Utc;
 use sea_orm::sea_query::Expr;
-use sea_orm::{ConnectionTrait, DatabaseConnection, QueryFilter, TransactionTrait};
+use sea_orm::{ConnectionTrait, QueryFilter, TransactionTrait};
 
 use crate::analytics_cache::HoldingsSurface;
 use crate::entities::card;
@@ -63,28 +63,45 @@ pub(crate) async fn move_card_holding(
     foil: bool,
     quantity: Option<i32>,
 ) -> Result<MoveOutcome, AppError> {
-    require_game(game)?;
-    validate_move(from, to, quantity)?;
-    let outcome = match surface {
-        HoldingsSurface::Collection => {
-            move_in::<collection_item::Entity>(
-                &state.db, user_id, game, from.id, to.id, foil, quantity,
-            )
-            .await?
-        }
-        HoldingsSurface::Wishlist => {
-            move_in::<wishlist_item::Entity>(
-                &state.db, user_id, game, from.id, to.id, foil, quantity,
-            )
-            .await?
-        }
-    };
+    let outcome =
+        move_card_holding_in(&state.db, surface, user_id, game, from, to, foil, quantity).await?;
     // The holdings changed: orphan the surface's cached analytics bodies, as `/adjust` does.
     state
         .analytics_cache
         .bump_surface_holdings(surface, user_id, game)
         .await;
     Ok(outcome)
+}
+
+/// [`move_card_holding`]'s move on a caller's connection, **without** the side effect — a
+/// successful move owes `bump_surface_holdings` (the wrapper above pays it).
+///
+/// On the pool this is the real move (its own transaction); on an open transaction — an MCP
+/// preview's (`mcp::tools::preview`) — its transaction is a savepoint, so a refused move rolls
+/// back alone while a later move on the same transaction sees this one (A→B then B→C).
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn move_card_holding_in(
+    conn: &(impl ConnectionTrait + TransactionTrait),
+    surface: HoldingsSurface,
+    user_id: i32,
+    game: &str,
+    from: &card::Model,
+    to: &card::Model,
+    foil: bool,
+    quantity: Option<i32>,
+) -> Result<MoveOutcome, AppError> {
+    require_game(game)?;
+    validate_move(from, to, quantity)?;
+    match surface {
+        HoldingsSurface::Collection => {
+            move_in::<collection_item::Entity>(conn, user_id, game, from.id, to.id, foil, quantity)
+                .await
+        }
+        HoldingsSurface::Wishlist => {
+            move_in::<wishlist_item::Entity>(conn, user_id, game, from.id, to.id, foil, quantity)
+                .await
+        }
+    }
 }
 
 /// The checks that need no database: same card, different printing, quantity in range.
@@ -132,7 +149,7 @@ fn finish_delta(foil: bool, n: i32) -> HoldingDelta {
 /// The move on one surface's table, in one transaction whose first statements lock both rows
 /// with writes, lower card id first. Internal card ids; the caller has validated the pair.
 pub(crate) async fn move_in<E: CardHoldingTable>(
-    db: &DatabaseConnection,
+    db: &(impl ConnectionTrait + TransactionTrait),
     user_id: i32,
     game: &str,
     from_id: i32,
@@ -230,7 +247,7 @@ async fn move_steps<E: CardHoldingTable, C: ConnectionTrait>(
 
 #[cfg(test)]
 mod tests {
-    use sea_orm::EntityTrait;
+    use sea_orm::{DatabaseConnection, EntityTrait};
 
     use super::*;
     use crate::entities::prelude::{CollectionItem, WishlistItem};
