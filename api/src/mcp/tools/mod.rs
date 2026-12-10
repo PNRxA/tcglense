@@ -39,6 +39,7 @@ pub mod holdings_list;
 pub mod keywords;
 pub mod life;
 pub mod oracle_tags;
+pub mod play;
 pub mod precons;
 pub mod preview;
 pub mod printings;

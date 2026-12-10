@@ -65,6 +65,7 @@ mod mcp_info;
 mod mcp_life;
 mod mcp_life_manage;
 mod mcp_oracle_tags;
+mod mcp_play;
 mod mcp_preview_decks;
 mod mcp_preview_holdings;
 mod mcp_products;

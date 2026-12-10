@@ -278,6 +278,17 @@ impl Links {
         format!("{}/tools/{}/life/{id}", self.base, encode_segment(game))
     }
 
+    /// The SPA's page for one online play table: `/tools/{game}/play/{code}`
+    /// (`web/src/router/index.ts`, route `play-room`).
+    pub fn play_room(&self, game: &str, code: &str) -> String {
+        format!(
+            "{}/tools/{}/play/{}",
+            self.base,
+            encode_segment(game),
+            encode_segment(code)
+        )
+    }
+
     /// The app page where the user manages price alerts and sets up their delivery
     /// channels: `/alerts`.
     pub fn alerts_page(&self) -> String {

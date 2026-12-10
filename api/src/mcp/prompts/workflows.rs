@@ -14,8 +14,10 @@ pub const CONFIRM_EACH_CHANGE: &str = "Before each call that changes anything, s
      exact change (for a tool that takes preview: true, call it that way first and show me what \
      it returns) and get my explicit confirmation — nothing in this request relaxes that rule.";
 
-/// The one carve-out (`tools::life::STATED_CHANGE`), restated without widening it: only the
-/// two life-change tools, only for a change the user stated.
+/// The life carve-out (`tools::life::STATED_CHANGE`), restated without widening it: only the
+/// two life-change tools, only for a change the user stated. (The play table's carve-out,
+/// `tools::play::PLAY_CARVE_OUT`, belongs to no prompt — no prompt names a play tool — so within
+/// a prompt this is the only exception.)
 pub const LIFE_CARVE_OUT: &str = "The only exception is `change_life` and `undo_life_change`: \
      call them only for a change I have explicitly stated, never one you inferred or guessed; \
      ask when the player, counter or amount is ambiguous, and report the resulting totals.";

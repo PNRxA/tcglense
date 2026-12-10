@@ -29,8 +29,8 @@ use super::tools::{
     deck_analysis, deck_cards, deck_compare, deck_containing, deck_copy, deck_folders, deck_move,
     deck_needed, deck_printings, deck_section_write, deck_shared, deck_snapshots,
     deck_to_collection, deck_write, decks, holdings, holdings_analysis, holdings_list, keywords,
-    life, oracle_tags, precons, printings, product_adjust, product_analysis, product_holdings,
-    products, public_profile, releases, rules, search, sets, sharing,
+    life, oracle_tags, play, precons, printings, product_adjust, product_analysis,
+    product_holdings, products, public_profile, releases, rules, search, sets, sharing,
     transfer::{collection_import, deck_export, deck_import, holdings_export},
 };
 use super::{prompts, resources};
@@ -148,7 +148,17 @@ never their life. list_price_alerts reads the user's price alerts (a card or sea
 USD threshold below or above which it notifies) and whether any notification channel is set up; \
 create_price_alert, update_price_alert and delete_price_alert change the alerts. Notification \
 channels (Discord, Telegram, email) cannot be read or changed here: when none is set up, tell \
-the user to set one up in the TCGLense app, or no alert reaches them. Preview first: \
+the user to set one up in the TCGLense app, or no alert reaches them. The user can also play a \
+game of Magic against you at TCGLense's online play table: they open a table in the TCGLense app \
+and give you its invite code; join_play_room takes your own assistant seat (never theirs), \
+load_play_deck loads the deck you will play (a deck_id from list_decks or a precon slug), and the \
+host starts the game in the app. Then play in a loop: get_play_table reads the table as your seat \
+sees it, play_action makes one move at a time (card ids come from the table), and get_play_table \
+with since_version and wait_seconds waits for the other player's move — keep waiting while it is \
+not your turn. The table enforces who may touch what, not the rules of Magic: play by the rules \
+honestly, narrate your moves with a chat action, and never claim to see what your seat cannot — \
+another player's hand, any library, a face-down card you don't control. leave_play_room gives up \
+your seat before the game starts; once it has, concede with play_action. Preview first: \
 add_cards, remove_cards, change_card_printings, add_products, remove_products, \
 add_deck_to_collection, import_collection, import_deck, add_deck_cards, remove_deck_cards, \
 move_deck_cards, change_deck_card_printings, delete_deck_section and restore_deck_snapshot take \
@@ -185,10 +195,15 @@ player tools which game, which player and what changes; before delete_life_game 
 remove_life_player that it cannot be undone; for a price alert: the card or sealed product \
 (name, set), the finish, the direction and the threshold in USD, and for a change or deletion \
 which existing alert — and get their explicit confirmation; deleting a deck cannot be undone. \
-The only exception to confirming first is change_life and undo_life_change, which need no second \
-confirmation: call them only for a change the user has explicitly stated, never one you inferred \
-or guessed, ask when the player, counter or amount is ambiguous, and report the resulting \
-totals.";
+The only exceptions to confirming first are change_life and undo_life_change, which need no \
+second confirmation: call them only for a change the user has explicitly stated, never one you \
+inferred or guessed, ask when the player, counter or amount is ambiguous, and report the \
+resulting totals; and the play table's join_play_room, load_play_deck, play_action and \
+leave_play_room: join a room, load a deck or leave only when the user has explicitly asked you to \
+play in that room (naming its code) — play the deck they chose, or ask which — and once seated, \
+the moves you make at your own assistant seat in that room are the game the user asked for and \
+need no per-move confirmation. That covers only your seat in that room — never another seat, \
+another room, or any other tool.";
 
 /// The message a read-only credential gets from a write tool (nothing is written).
 fn read_only_message(via: CredentialKind) -> &'static str {
@@ -325,6 +340,12 @@ pub fn tool_list() -> Vec<Tool> {
         life::players::update_tool(),
         life::players::remove_tool(),
         life::players::reorder_tool(),
+        // The online play table: the assistant's own seat in a game against the user.
+        play::join::join_tool(),
+        play::deck::tool(),
+        play::table::tool(),
+        play::action::tool(),
+        play::join::leave_tool(),
         // Price alerts.
         alerts::read::list_tool(),
         alerts::write::create_tool(),
@@ -375,6 +396,10 @@ pub(crate) fn is_write_tool(name: &str) -> bool {
             | life::players::UPDATE_NAME
             | life::players::REMOVE_NAME
             | life::players::REORDER_NAME
+            | play::join::JOIN_NAME
+            | play::deck::NAME
+            | play::action::NAME
+            | play::join::LEAVE_NAME
             | alerts::write::CREATE_NAME
             | alerts::write::UPDATE_NAME
             | alerts::write::DELETE_NAME
@@ -592,6 +617,12 @@ impl TcgLenseMcp {
             life::players::REORDER_NAME => {
                 finish(life::players::reorder(&ctx, parse(arguments)?).await)
             }
+            // The online play table.
+            play::join::JOIN_NAME => finish(play::join::join(&ctx, parse(arguments)?).await),
+            play::deck::NAME => finish(play::deck::run(&ctx, parse(arguments)?).await),
+            play::table::NAME => finish(play::table::run(&ctx, parse(arguments)?).await),
+            play::action::NAME => finish(play::action::run(&ctx, parse(arguments)?).await),
+            play::join::LEAVE_NAME => finish(play::join::leave(&ctx, parse(arguments)?).await),
             // Price alerts.
             alerts::read::LIST_NAME => finish(alerts::read::list(&ctx, parse(arguments)?).await),
             alerts::write::CREATE_NAME => {
@@ -729,6 +760,7 @@ mod tests {
         FINISH_CONFIRMATION, GAME_DELETE_CONFIRMATION, GAME_EDIT_CONFIRMATION, PLAYER_CONFIRMATION,
         PLAYER_REMOVE_CONFIRMATION, START_CONFIRMATION, STATED_CHANGE,
     };
+    use crate::mcp::tools::play::PLAY_CARVE_OUT;
     use crate::mcp::tools::sharing::SHARING_CONFIRMATION;
     use crate::mcp::tools::transfer::{COLLECTION_IMPORT_CONFIRMATION, DECK_IMPORT_CONFIRMATION};
     use crate::mcp::tools::{
@@ -833,6 +865,11 @@ mod tests {
                 "update_life_player",
                 "remove_life_player",
                 "reorder_life_players",
+                "join_play_room",
+                "load_play_deck",
+                "get_play_table",
+                "play_action",
+                "leave_play_room",
                 "list_price_alerts",
                 "create_price_alert",
                 "update_price_alert",
@@ -885,6 +922,10 @@ mod tests {
                 "update_life_player",
                 "remove_life_player",
                 "reorder_life_players",
+                "join_play_room",
+                "load_play_deck",
+                "play_action",
+                "leave_play_room",
                 "create_price_alert",
                 "update_price_alert",
                 "delete_price_alert",
@@ -935,6 +976,9 @@ mod tests {
                             | "delete_life_game"
                             | "update_life_player"
                             | "remove_life_player"
+                            | "load_play_deck"
+                            | "play_action"
+                            | "leave_play_room"
                             | "update_price_alert"
                             | "delete_price_alert"
                     )),
@@ -949,13 +993,23 @@ mod tests {
                 .iter()
                 .filter(|t| is_write_tool(&t.name))
                 .count(),
-            41
+            45
         );
     }
 
     /// The only write tools that do not ask for explicit confirmation first: the user's own
     /// stated life change is the instruction (`tools::life::STATED_CHANGE`).
     const STATED_CHANGE_TOOLS: [&str; 2] = ["change_life", "undo_life_change"];
+
+    /// The play table's write tools: the second carve-out (`tools::play::PLAY_CARVE_OUT`) —
+    /// joining and loading on the user's explicit request naming the room, then moves at the
+    /// assistant's own seat in that room without a per-move confirmation.
+    const PLAY_TOOLS: [&str; 4] = [
+        "join_play_room",
+        "load_play_deck",
+        "play_action",
+        "leave_play_room",
+    ];
 
     /// The sentence a write tool's description ends with — one per kind of change (cards,
     /// sealed products, a collection or deck import, a deck or its cards, a section, a snapshot,
@@ -998,6 +1052,9 @@ mod tests {
                 ALERT_CONFIRMATION
             }
             "change_life" | "undo_life_change" => STATED_CHANGE,
+            "join_play_room" | "load_play_deck" | "play_action" | "leave_play_room" => {
+                PLAY_CARVE_OUT
+            }
             other => panic!("{other} has no closing sentence: add it to this table"),
         }
     }
@@ -1043,7 +1100,9 @@ mod tests {
         for tool in tool_list() {
             let name = tool.name.as_ref();
             assert!(INSTRUCTIONS.contains(name), "the instructions omit {name}");
-            let confirms_first = is_write_tool(name) && !STATED_CHANGE_TOOLS.contains(&name);
+            let confirms_first = is_write_tool(name)
+                && !STATED_CHANGE_TOOLS.contains(&name)
+                && !PLAY_TOOLS.contains(&name);
             assert_eq!(listed.contains(&name), confirms_first, "{name}");
         }
         assert_eq!(listed.len(), 39, "{listed:?}");
@@ -1085,8 +1144,17 @@ mod tests {
             }
             exempt.push(name);
         }
-        // Pinned so a new write tool cannot silently join the carve-out.
-        assert_eq!(exempt, STATED_CHANGE_TOOLS);
+        // Pinned so a new write tool cannot silently join either carve-out.
+        let carved_out: Vec<&str> = STATED_CHANGE_TOOLS
+            .iter()
+            .chain(PLAY_TOOLS.iter())
+            .copied()
+            .collect();
+        let mut exempt_sorted = exempt.clone();
+        exempt_sorted.sort();
+        let mut carved_sorted = carved_out.clone();
+        carved_sorted.sort();
+        assert_eq!(exempt_sorted, carved_sorted);
         // What each sentence makes the assistant show.
         assert!(CARD_CONFIRMATION.contains("image link"));
         assert!(PRODUCT_CONFIRMATION.contains("which list"));
@@ -1287,7 +1355,7 @@ mod tests {
         }
         // The instructions carry the same carve-out, scoped to exactly these two tools.
         assert!(INSTRUCTIONS.contains(
-            "The only exception to confirming first is change_life and undo_life_change, which \
+            "The only exceptions to confirming first are change_life and undo_life_change, which \
              need no second confirmation"
         ));
         assert!(INSTRUCTIONS.contains("explicitly stated, never one you inferred or guessed"));
@@ -1295,6 +1363,62 @@ mod tests {
         // A seat's deck comes from the deck-listing tool — there is no second way to name one.
         assert!(INSTRUCTIONS.contains("a player's deck is its deck_id from list_decks"));
         assert!(description("start_life_game").contains("deck_id from list_decks"));
+    }
+
+    #[test]
+    fn the_play_carve_out_is_the_users_request_and_covers_only_the_assistants_seat() {
+        let carve_out = [
+            play::join::join_tool(),
+            play::deck::tool(),
+            play::action::tool(),
+            play::join::leave_tool(),
+        ];
+        assert_eq!(
+            carve_out
+                .iter()
+                .map(|t| t.name.as_ref())
+                .collect::<Vec<_>>(),
+            PLAY_TOOLS
+        );
+        for phrase in [
+            "only when the user has explicitly asked you to play in that room (naming its code)",
+            "need no per-move confirmation",
+            "This covers only your seat in that room",
+            "never another seat, another room, or any other tool",
+        ] {
+            assert!(PLAY_CARVE_OUT.contains(phrase), "{phrase}");
+        }
+        assert!(!PLAY_CARVE_OUT.contains("explicit confirmation"));
+        for tool in &carve_out {
+            let text = tool.description.as_deref().unwrap_or_default();
+            assert!(text.ends_with(PLAY_CARVE_OUT), "{}", tool.name);
+            assert!(!text.contains("explicit confirmation"), "{}", tool.name);
+            assert!(is_write_tool(&tool.name), "{}", tool.name);
+        }
+        // The one play read is not a write, and none of them takes a preview.
+        assert!(!is_write_tool(play::table::NAME));
+        // The instructions carry the same rule, scoped to these four tools, and the how-to:
+        // read → act → wait, honest play, no claims about hidden zones.
+        for phrase in [
+            "and the play table's join_play_room, load_play_deck, play_action and \
+             leave_play_room: join a room, load a deck or leave only when the user has \
+             explicitly asked you to play in that room (naming its code)",
+            "need no per-move confirmation. That covers only your seat in that room — never \
+             another seat, another room, or any other tool",
+            "join_play_room takes your own assistant seat (never theirs)",
+            "get_play_table with since_version and wait_seconds waits for the other player's \
+             move",
+            "The table enforces who may touch what, not the rules of Magic: play by the rules \
+             honestly, narrate your moves with a chat action, and never claim to see what your \
+             seat cannot",
+        ] {
+            assert!(INSTRUCTIONS.contains(phrase), "{phrase}");
+        }
+        // Host-only verbs stay with the human host: the action schema never offers them.
+        let schema = serde_json::to_string(&*tool("play_action").input_schema).unwrap();
+        for withheld in ["set_active", "end_game"] {
+            assert!(!schema.contains(withheld), "{withheld}");
+        }
     }
 
     #[test]
