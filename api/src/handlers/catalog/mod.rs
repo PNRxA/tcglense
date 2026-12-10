@@ -46,6 +46,7 @@ mod prices;
 pub(crate) mod product_index_cache;
 mod products;
 mod releases;
+mod rules;
 mod rulings;
 mod scan;
 mod sets;
@@ -102,6 +103,7 @@ pub(crate) use releases::{
     ReleaseCalendarResponse, ReleaseParams, SecretLairDropReleaseResponse, SetReleaseResponse,
     release_calendar,
 };
+pub use rules::{get_rule, list_rules};
 pub(crate) use rulings::card_ruling_list;
 pub use rulings::card_rulings;
 pub use scan::scan_cards;
@@ -137,6 +139,7 @@ pub use products::{
     __path_product_facets, __path_product_prices,
 };
 pub use releases::__path_list_releases;
+pub use rules::{__path_get_rule, __path_list_rules};
 pub use rulings::__path_card_rulings;
 pub use scan::__path_scan_cards;
 pub use sets::{

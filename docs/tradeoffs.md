@@ -1693,6 +1693,47 @@ it deliberately leaves out is listed at the end of this section.
   ever does need bounding, bound it where the cost actually is — the origin's ETag buffering —
   rather than by lying to the client about how big a group is.
 
+## Comprehensive Rules (issue #761)
+
+- **Vendored, not ingested — the keyword glossary's reasoning, one level up.** The CR changes
+  when Wizards publishes a new dated file (a handful of times a year), not when the catalog
+  syncs, and the file's URL changes with every release (`MagicCompRules 20261106.txt`), so a
+  runtime ingest would have to scrape the rules page for a link, add an outbound host, an
+  `ingest_state` row and a failure mode — for text that is better reviewed as a diff anyway.
+  Instead the file is committed **byte-for-byte** (BOM, CRLF and all; a `.gitattributes`
+  stops git normalising it) and embedded with `include_str!`, so an update is
+  `scripts/update-comprehensive-rules.sh` + `cargo test` + a PR, the parser's tests run
+  against exactly what ships, and a fresh self-host (or `SEED_DUMMY_DATA`) answers rules
+  questions before any sync. The cost: a new CR reaches an instance only with a release,
+  and the binary carries ~1 MB of text.
+- **Parsed lazily, not at boot.** The first read of `/rules`, `/rules/{number}` or the keyword
+  glossary (which links each keyword to its rule) builds the in-memory index — ~90 ms
+  measured in an unoptimised test build — and nothing forces it earlier; a boot that never serves
+  a rules or keyword read never pays it.
+- **The served text keeps the CR's typography; only the search folds it.** Curly quotes,
+  apostrophes and em dashes are the publisher's text and what a citation should reproduce, so
+  `text` is untouched; the search folds case, quotes and dashes on **both** sides so a typed
+  `can't` still finds `can’t`.
+- **The search anchors words at word starts and folds plurals — a deliberate departure from the
+  name searches' plain substring.** The every-word rule (and its 32-word split, shared through
+  `handlers::shared::search_words`) is kept, but over prose an unanchored substring floods:
+  `layers` is inside every `players` (~1,500 lines), which document order would rank above the
+  layer rules. Matching at word starts, with `layers` also matching `layer`, puts the glossary's
+  `Layer` and `613.1`'s layers first. Headings and glossary terms outrank body text because a
+  question names a concept (`state-based actions` → `704`), and a query that is itself a rule
+  number answers that rule first.
+- **The lookup inlines a whole subtree only while it is small.** A rule's descendants range
+  from none to section 7's ~1,600 entries (~420 KB). Under 32 KB of descendant text the lookup
+  answers every descendant (all of `100`, all of `707`'s ~23 KB, all of Trample's subrules);
+  above it, and for any section (a contents node), direct children only with their own
+  `child_count` and `descendants_omitted`. Only `701` and `702` (72 and 196 headings) cross
+  the bound in the 2026-11-06 file. A test walks every number in the vendored file and pins
+  each serialized lookup under 64 KB.
+- **One response shape for contents and search.** `/rules` always carries the table of
+  contents (~7 KB) beside any hits, so the browse page renders both from one cached response
+  and a client never branches on shape; the search's `total` is exact (the whole rulebook is a
+  few thousand in-memory entries), unlike the universal search's over-fetched `has_more`.
+
 ## Data ingest & datasets
 
 - **Card data import:** runs in the background on boot, streaming Scryfall's

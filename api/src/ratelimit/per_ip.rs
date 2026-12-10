@@ -450,6 +450,8 @@ mod tests {
             "/api/games/mtg/cards/abc123/prices",
             "/api/games/mtg/sets",
             "/api/games/mtg/products/17/cards/sections",
+            "/api/games/mtg/rules",
+            "/api/games/mtg/rules/702.19b",
         ] {
             assert_eq!(
                 IpRoute::from_path(catalog),

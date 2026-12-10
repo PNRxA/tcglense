@@ -92,8 +92,9 @@ pub(crate) fn every_word_matches_with(
 
 /// The one word split behind every per-word name rule: whitespace-separated, capped at
 /// [`MAX_NAME_SEARCH_WORDS`] (a `Validation` error past it — see [`every_word_matches`] for
-/// why the cap is a refusal rather than a truncation).
-fn search_words(search: &str) -> Result<Vec<&str>, AppError> {
+/// why the cap is a refusal rather than a truncation). Also the split of the in-memory
+/// Comprehensive Rules search (`catalog::rules::search`), so its word cap is this one.
+pub(crate) fn search_words(search: &str) -> Result<Vec<&str>, AppError> {
     let words: Vec<&str> = search.split_whitespace().collect();
     if words.len() > MAX_NAME_SEARCH_WORDS {
         return Err(AppError::Validation(format!(

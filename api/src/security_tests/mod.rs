@@ -81,6 +81,7 @@ mod registration;
 mod releases;
 mod request_body;
 mod request_params;
+mod rules;
 mod rulings;
 mod scan;
 mod search;
