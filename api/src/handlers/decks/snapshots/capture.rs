@@ -99,7 +99,7 @@ pub(super) async fn capture_payload<C: ConnectionTrait>(
 
 /// Take a snapshot of deck `deck_id` on `db` (normally an open transaction), returning the new
 /// row. `label` must already be validated. A `Manual` snapshot past [`MAX_MANUAL_SNAPSHOTS`]
-/// is a `422` with nothing written; an `Auto` one first deletes the oldest automatic snapshots
+/// is a `422` with nothing written, as is a capture that fails [`SnapshotPayload::validate`]; an `Auto` one first deletes the oldest automatic snapshots
 /// so that, with it, at most [`MAX_AUTO_SNAPSHOTS`] remain — never the one named by `keep`
 /// (the snapshot a restore is reading), so restoring an old automatic snapshot can't prune it
 /// out from under the owner.
@@ -140,6 +140,12 @@ pub(crate) async fn take_snapshot_in<C: ConnectionTrait>(
     }
 
     let (payload, card_count) = capture_payload(db, deck_id).await?;
+    // Never store what `decode` would refuse: a deck the payload can't represent (in practice
+    // only one past the section cap, which concurrent section creates can race past) is a
+    // `422` with nothing written — for a restore, before it has replaced anything.
+    payload.validate().map_err(|why| {
+        AppError::Validation(format!("this deck can't be snapshotted ({why})"))
+    })?;
     let row = deck_snapshot::ActiveModel {
         deck_id: Set(deck_id),
         label: Set(label),
@@ -269,7 +275,65 @@ pub(crate) async fn delete_deck_snapshot(
 
 #[cfg(test)]
 mod tests {
-    use super::prune_plan;
+    use super::super::super::{NewDeckCard, NewDeckSection, copy::insert_sections_with_cards};
+    use super::*;
+    use crate::test_support::{insert_card, insert_user, migrated_memory_db};
+
+    #[tokio::test]
+    async fn a_captured_payload_always_passes_validate() {
+        let db = migrated_memory_db().await;
+        let user_id = insert_user(&db, "snapshot-capture@test.example").await;
+        let card_a = insert_card(&db, "snap-a").await;
+        let card_b = insert_card(&db, "snap-b").await;
+        let now = Utc::now();
+        let deck = deck::ActiveModel {
+            user_id: Set(user_id),
+            game: Set(crate::scryfall::GAME.to_string()),
+            name: Set("Edge cases".to_string()),
+            is_public: Set(false),
+            created_at: Set(now),
+            updated_at: Set(now),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        // Every edge a live deck can hold: names differing only by whitespace (the unique
+        // index compares them as stored), a name at the length cap, the same card in two
+        // sections, an empty section.
+        let section = |name: String, cards: Vec<NewDeckCard>| NewDeckSection {
+            name,
+            is_maybeboard: false,
+            cards,
+        };
+        let card = |card_id, quantity, foil_quantity| NewDeckCard {
+            card_id,
+            quantity,
+            foil_quantity,
+        };
+        insert_sections_with_cards(
+            &db,
+            deck.id,
+            vec![
+                section("Main".into(), vec![card(card_a, 4, 1), card(card_b, 1, 0)]),
+                section("Main ".into(), vec![card(card_a, 0, 2)]),
+                section("x".repeat(super::super::super::MAX_SECTION_NAME), vec![]),
+            ],
+            now,
+        )
+        .await
+        .unwrap();
+
+        let (payload, card_count) = capture_payload(&db, deck.id).await.unwrap();
+        assert_eq!(payload.validate(), Ok(()));
+        assert_eq!(card_count, 8);
+        let names: Vec<&str> = payload.sections.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names[..2], ["Main", "Main "]);
+        assert_eq!(
+            SnapshotPayload::decode(&payload.encode().unwrap()).unwrap(),
+            payload
+        );
+    }
 
     #[test]
     fn autos_prune_oldest_first_down_to_one_below_the_cap() {

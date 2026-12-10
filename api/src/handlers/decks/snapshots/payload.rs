@@ -9,7 +9,9 @@
 //! become a deck with more sections than [`MAX_SECTIONS_PER_DECK`], two sections of one name,
 //! a count past [`MAX_CARD_QUANTITY`], or two rows that collide on the
 //! `(deck_id, card_id, section_id)` unique index. Anything it cannot repair is refused whole
-//! (an internal error — the row is unreadable), never half-restored.
+//! (an internal error — the row is unreadable), never half-restored. The same
+//! [`SnapshotPayload::validate`] runs on a fresh capture, so a deck it would refuse is refused
+//! at take time (a `422`) rather than stored unreadable.
 
 use std::collections::{HashMap, HashSet};
 
@@ -66,41 +68,58 @@ impl SnapshotPayload {
             .map_err(|err| AppError::Internal(format!("encode deck snapshot: {err}")))
     }
 
-    /// Parse and validate a stored payload (see the module doc). Duplicate `(section, card)`
-    /// rows are merged (counts summed, capped at [`MAX_CARD_QUANTITY`]) and empty rows
-    /// dropped; everything else that is out of bounds refuses the payload.
-    pub(crate) fn decode(raw: &str) -> Result<Self, AppError> {
-        let unreadable = |why: &str| AppError::Internal(format!("unreadable deck snapshot: {why}"));
-        let parsed: SnapshotPayload =
-            serde_json::from_str(raw).map_err(|_| unreadable("not a snapshot document"))?;
-        if parsed.v != PAYLOAD_VERSION {
-            return Err(unreadable("unknown payload version"));
+    /// Check the document is one a deck can be restored from, returning why not. It accepts
+    /// every state a live deck can legally be in — so a payload [`capture`](super::capture)
+    /// writes passes — and refuses the rest: no sections or more than
+    /// [`MAX_SECTIONS_PER_DECK`]; a section name that is blank, over [`MAX_SECTION_NAME`]
+    /// characters, or **exactly** equal to another's (compared as stored, like the
+    /// `(deck_id, name)` unique index — names differing only by whitespace are two sections);
+    /// a card in an unknown section or with a count outside `0..=`[`MAX_CARD_QUANTITY`].
+    ///
+    /// [`decode`](Self::decode) runs it on every stored row; `take_snapshot_in` runs it on a
+    /// fresh capture so a deck it can't represent is refused at take time, never stored
+    /// unreadable.
+    pub(crate) fn validate(&self) -> Result<(), &'static str> {
+        if self.v != PAYLOAD_VERSION {
+            return Err("unknown payload version");
         }
-        if parsed.sections.is_empty() || parsed.sections.len() as u64 > MAX_SECTIONS_PER_DECK {
-            return Err(unreadable("section count out of bounds"));
+        if self.sections.is_empty() || self.sections.len() as u64 > MAX_SECTIONS_PER_DECK {
+            return Err("section count out of bounds");
         }
-        let mut names = HashSet::with_capacity(parsed.sections.len());
-        for section in &parsed.sections {
-            let name = section.name.trim();
-            if name.is_empty()
-                || name.chars().count() > MAX_SECTION_NAME
-                || !names.insert(name.to_string())
+        let mut names = HashSet::with_capacity(self.sections.len());
+        for section in &self.sections {
+            if section.name.trim().is_empty()
+                || section.name.chars().count() > MAX_SECTION_NAME
+                || !names.insert(section.name.as_str())
             {
-                return Err(unreadable("bad section name"));
+                return Err("bad section name");
             }
         }
-
-        let mut cards: Vec<SnapshotCard> = Vec::with_capacity(parsed.cards.len());
-        let mut index: HashMap<(usize, i32), usize> = HashMap::new();
-        for card in parsed.cards {
-            if card.section >= parsed.sections.len() {
-                return Err(unreadable("card in an unknown section"));
+        for card in &self.cards {
+            if card.section >= self.sections.len() {
+                return Err("card in an unknown section");
             }
             if !(0..=MAX_CARD_QUANTITY).contains(&card.quantity)
                 || !(0..=MAX_CARD_QUANTITY).contains(&card.foil_quantity)
             {
-                return Err(unreadable("count out of bounds"));
+                return Err("count out of bounds");
             }
+        }
+        Ok(())
+    }
+
+    /// Parse and [`validate`](Self::validate) a stored payload (see the module doc). Duplicate
+    /// `(section, card)` rows are merged (counts summed, capped at [`MAX_CARD_QUANTITY`]) and
+    /// empty rows dropped; everything else that is out of bounds refuses the payload.
+    pub(crate) fn decode(raw: &str) -> Result<Self, AppError> {
+        let unreadable = |why: &str| AppError::Internal(format!("unreadable deck snapshot: {why}"));
+        let parsed: SnapshotPayload =
+            serde_json::from_str(raw).map_err(|_| unreadable("not a snapshot document"))?;
+        parsed.validate().map_err(unreadable)?;
+
+        let mut cards: Vec<SnapshotCard> = Vec::with_capacity(parsed.cards.len());
+        let mut index: HashMap<(usize, i32), usize> = HashMap::new();
+        for card in parsed.cards {
             if card.quantity == 0 && card.foil_quantity == 0 {
                 continue;
             }
@@ -172,6 +191,17 @@ mod tests {
     }
 
     #[test]
+    fn names_differing_only_by_whitespace_are_two_sections() {
+        // The live unique index compares names as stored, so a deck can hold both (an import
+        // truncating a long name to a trailing space did) — decode must read it back whole.
+        let mut payload = sample();
+        payload.sections[1].name = "Commander ".into();
+        let decoded = SnapshotPayload::decode(&payload.encode().unwrap()).unwrap();
+        assert_eq!(decoded.sections[0].name, "Commander");
+        assert_eq!(decoded.sections[1].name, "Commander ");
+    }
+
+    #[test]
     fn duplicate_rows_merge_and_empty_rows_drop() {
         let mut payload = sample();
         payload.cards.push(SnapshotCard {
@@ -220,8 +250,16 @@ mod tests {
         refused(too_many);
 
         let mut duplicate_name = sample();
-        duplicate_name.sections[1].name = " Commander ".into();
+        duplicate_name.sections[1].name = "Commander".into();
         refused(duplicate_name);
+
+        let mut blank_name = sample();
+        blank_name.sections[1].name = "   ".into();
+        refused(blank_name);
+
+        let mut long_name = sample();
+        long_name.sections[1].name = "x".repeat(MAX_SECTION_NAME + 1);
+        refused(long_name);
 
         let mut dangling = sample();
         dangling.cards[0].section = 5;

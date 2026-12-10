@@ -64,7 +64,9 @@ fn plan_restore(payload: SnapshotPayload, exists: impl Fn(i32) -> bool) -> Resto
         .sections
         .iter()
         .map(|section| NewDeckSection {
-            name: section.name.trim().to_string(),
+            // As stored, never trimmed: names differing only by whitespace are distinct
+            // sections live, and trimming them would collide on the unique index.
+            name: section.name.clone(),
             is_maybeboard: section.is_maybeboard,
             cards: Vec::new(),
         })
