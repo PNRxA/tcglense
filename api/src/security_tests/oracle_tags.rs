@@ -335,21 +335,145 @@ async fn oracle_tag_search_filters_a_collection_to_held_cards() {
     assert!(held("otag:no-such-tag").await.is_empty());
 }
 
-/// Known limitation, pinned: a `reversible_card` printing has no top-level `oracle_id`
-/// (Scryfall puts it per face), so `cards.oracle_id` is NULL and the printing carries no
-/// oracle tags — `otag:` never matches it, `-otag:` always does, and its card read answers
-/// `[]` (the same gap that leaves it without `/prints` siblings, rulings or combos).
+/// The Reprinted Relic's oracle id, which the dummy seed tags `mana-rock` + `ramp` and hangs
+/// its rulings off (`scryfall/dummy/catalog.rs`).
+const RELIC_ORACLE: &str = "dummy-oracle-reprint-0001";
+/// The seeded relic printings, in either set.
+const RELIC_PRINTINGS: [&str; 2] = ["dummy-dmb-0080", "dummy-dmu-0013"];
+/// The reversible printing the tests below add, and its own (otherwise empty) set code.
+pub(super) const REVERSIBLE_RELIC: &str = "revrelic";
+const REVERSIBLE_SET: &str = "rvx";
+
+/// Add a `reversible_card` printing of the seeded Reprinted Relic, shaped as the catalog
+/// stores one (issue #769): Scryfall's top level carries no `oracle_id`, so the mapper takes
+/// the first face's — the relic's own — and the row repeats the card's name either side of a
+/// `//`, with no top-level type line or mana value (they live on the faces).
+pub(super) async fn insert_reversible_relic(db: &sea_orm::DatabaseConnection) {
+    let now = Utc::now();
+    card::ActiveModel {
+        game: Set(crate::scryfall::GAME.to_string()),
+        external_id: Set(REVERSIBLE_RELIC.to_string()),
+        oracle_id: Set(Some(RELIC_ORACLE.to_string())),
+        name: Set("Dummy Reprinted Relic // Dummy Reprinted Relic".to_string()),
+        layout: Set(Some("reversible_card".to_string())),
+        set_code: Set(REVERSIBLE_SET.to_string()),
+        set_name: Set("Reversible Test Set".to_string()),
+        collector_number: Set("1".to_string()),
+        lang: Set("en".to_string()),
+        digital: Set(false),
+        card_faces: Set(Some(
+            r#"[{"name":"Dummy Reprinted Relic","type_line":"Artifact"},{"name":"Dummy Reprinted Relic","type_line":"Artifact"}]"#
+                .to_string(),
+        )),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    }
+    .insert(db)
+    .await
+    .expect("insert reversible printing");
+}
+
+/// A reversible printing carries its card's oracle tags (issue #769): `otag:` matches it,
+/// `-otag:` excludes it, and its card read lists exactly what the card's other printings do.
 #[tokio::test]
-async fn an_oracleless_reversible_printing_carries_no_oracle_tags() {
+async fn a_reversible_printing_carries_its_cards_oracle_tags() {
     let app = test_app_with_catalog().await;
-    insert_card_with_oracle(&app.state.db, "revface", None).await;
+    let seeded_total = total(&app, "").await;
+    insert_reversible_relic(&app.state.db).await;
 
-    // Excluded by the positive leaf, included by its negation.
-    assert_eq!(total(&app, "revface").await, 1, "the ad-hoc card is listed");
-    assert_eq!(total(&app, "revface otag:ramp").await, 0);
-    assert_eq!(total(&app, "revface -otag:ramp").await, 1);
+    let set = format!("set:{REVERSIBLE_SET}");
+    assert_eq!(
+        total(&app, &set).await,
+        1,
+        "the reversible printing is listed"
+    );
+    assert_eq!(total(&app, &format!("{set} otag:ramp")).await, 1);
+    assert_eq!(total(&app, &format!("{set} otag:mana-rock")).await, 1);
+    assert_eq!(total(&app, &format!("{set} -otag:ramp")).await, 0);
+    // The catalog-wide counts move by exactly this printing.
+    assert_eq!(total(&app, "otag:ramp").await, 5);
+    assert_eq!(total(&app, "-otag:ramp").await, seeded_total + 1 - 5);
 
-    let (status, _, body) = send(&app, get("/api/games/mtg/cards/revface/oracle-tags")).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["data"], json!([]));
+    let tags_of = |id: &'static str| {
+        let app = &app;
+        async move {
+            let (status, _, body) =
+                send(app, get(&format!("/api/games/mtg/cards/{id}/oracle-tags"))).await;
+            assert_eq!(status, StatusCode::OK, "{id}: {body:?}");
+            body["data"].clone()
+        }
+    };
+    let reversible = tags_of(REVERSIBLE_RELIC).await;
+    let slugs: Vec<&str> = reversible
+        .as_array()
+        .expect("data")
+        .iter()
+        .filter_map(|t| t["slug"].as_str())
+        .collect();
+    assert_eq!(slugs, ["mana-rock", "ramp"], "{reversible:?}");
+    for printing in RELIC_PRINTINGS {
+        assert_eq!(tags_of(printing).await, reversible, "{printing}");
+    }
+}
+
+/// The same oracle id makes it a full member of its card's group (issue #769): `/prints`
+/// lists it among the card's printings and it lists them, its rulings are the card's, and
+/// `prints:` / `unique:cards` count and fold it with them.
+#[tokio::test]
+async fn a_reversible_printing_is_a_member_of_its_cards_printings() {
+    let app = test_app_with_catalog().await;
+    let unique_ramp = total(&app, "otag:ramp unique:cards").await;
+    insert_reversible_relic(&app.state.db).await;
+
+    let prints_of = |id: &'static str| {
+        let app = &app;
+        async move {
+            let (status, _, body) =
+                send(app, get(&format!("/api/games/mtg/cards/{id}/prints"))).await;
+            assert_eq!(status, StatusCode::OK, "{id}: {body:?}");
+            let mut ids: Vec<String> = body["data"]
+                .as_array()
+                .expect("data")
+                .iter()
+                .map(|c| c["id"].as_str().expect("id").to_string())
+                .collect();
+            ids.sort_unstable();
+            ids
+        }
+    };
+    assert_eq!(prints_of(REVERSIBLE_RELIC).await, RELIC_PRINTINGS);
+    for printing in RELIC_PRINTINGS {
+        assert!(
+            prints_of(printing)
+                .await
+                .contains(&REVERSIBLE_RELIC.to_string()),
+            "{printing} lists the reversible printing"
+        );
+    }
+
+    // Rulings key on the oracle id too: the reversible printing answers the card's.
+    let rulings_of = |id: &'static str| {
+        let app = &app;
+        async move {
+            let (status, _, body) =
+                send(app, get(&format!("/api/games/mtg/cards/{id}/rulings"))).await;
+            assert_eq!(status, StatusCode::OK, "{id}: {body:?}");
+            body
+        }
+    };
+    let rulings = rulings_of(REVERSIBLE_RELIC).await;
+    assert!(
+        !rulings["data"].as_array().expect("data").is_empty(),
+        "{rulings:?}"
+    );
+    assert_eq!(rulings, rulings_of(RELIC_PRINTINGS[0]).await);
+
+    // Three printings of the card now, and one card: `prints=3` keeps the reversible one
+    // (never the NULL-oracle fixed count of 1), and `unique:cards` folds it into its card.
+    let set = format!("set:{REVERSIBLE_SET}");
+    assert_eq!(total(&app, &format!("{set} prints=3")).await, 1);
+    assert_eq!(total(&app, &format!("{set} prints=1")).await, 0);
+    assert_eq!(total(&app, &format!("{set} sets=3")).await, 1);
+    assert_eq!(total(&app, "otag:ramp unique:cards").await, unique_ramp);
 }

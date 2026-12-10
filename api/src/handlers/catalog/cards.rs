@@ -363,7 +363,8 @@ pub(crate) async fn card_detail(
 /// game, excluding the card itself, newest printing first (capped at `MAX_PAGE_SIZE`).
 /// `404` if the game or card id is unknown; an empty `{ "data": [] }` when the card
 /// has no other printings (or carries no `oracle_id`, so its siblings can't be
-/// identified — e.g. reversible cards, whose `oracle_id` lives only per-face).
+/// identified — e.g. a card Scryfall gives no oracle id at all). A reversible printing
+/// is a full member of its card's group: its `oracle_id` falls back to the first face's.
 #[utoipa::path(
     get,
     path = "/api/games/{game}/cards/{id}/prints",

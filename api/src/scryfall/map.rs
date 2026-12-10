@@ -131,6 +131,17 @@ pub(super) fn map_card(card: ScryfallCard, now: DateTimeUtc) -> card::ActiveMode
         .illustration_id
         .clone()
         .or_else(|| face_stat(&card.card_faces, |f| &f.illustration_id));
+    // Gameplay identity: the top-level id, else the first face carrying one. Scryfall omits
+    // the top-level `oracle_id` on a `reversible_card` printing (92 of them at the time of
+    // writing — mostly Secret Lair) and puts it on each face; without this fallback such a
+    // printing would have no siblings, rulings, combos or oracle tags. Every reversible
+    // printing today has both faces on one `oracle_id`, so the first face is exact; should
+    // one ever put two different cards back to back, the first face wins — the rule
+    // `illustration_id` above already follows for its artwork.
+    let oracle_id = card
+        .oracle_id
+        .clone()
+        .or_else(|| face_stat(&card.card_faces, |f| &f.oracle_id));
     let defense = card
         .defense
         .clone()
@@ -174,7 +185,7 @@ pub(super) fn map_card(card: ScryfallCard, now: DateTimeUtc) -> card::ActiveMode
         id: NotSet,
         game: Set(GAME.to_string()),
         external_id: Set(card.id),
-        oracle_id: Set(card.oracle_id),
+        oracle_id: Set(oracle_id),
         name: Set(card.name),
         set_code: Set(card.set.to_lowercase()),
         set_name: Set(card.set_name),
@@ -453,6 +464,59 @@ mod tests {
         assert!(oracle.contains("Flying"));
         assert_eq!(model.power.as_ref().as_deref(), Some("1"));
         assert_eq!(model.toughness.as_ref().as_deref(), Some("1"));
+    }
+
+    /// A `reversible_card` printing as Scryfall serves it (Secret Lair's Sol Ring, `sld`
+    /// 1512, trimmed): no top-level `oracle_id`, `type_line`, `cmc` or `mana_cost` — they live
+    /// on each face — and both faces on one `oracle_id`.
+    const REVERSIBLE_CARD: &str = r#"{"object":"card","id":"d74a72a2-d46a-41c2-a400-70571197b020","name":"Sol Ring // Sol Ring","lang":"en","released_at":"2024-01-22","layout":"reversible_card","color_identity":[],"keywords":[],"produced_mana":["C"],"card_faces":[{"object":"card_face","oracle_id":"6ad8011d-3471-4369-9d68-b264cc027487","layout":"normal","name":"Sol Ring","mana_cost":"{1}","cmc":1.0,"type_line":"Artifact","oracle_text":"{T}: Add {C}{C}.","illustration_id":"bcd5f55d-19f2-4ae0-857c-f0781dc90ff1","image_uris":{"small":"https://img/front-small.jpg","normal":"https://img/front.jpg","large":"https://img/front-large.jpg","png":"https://img/front.png","art_crop":"https://img/front-art.jpg"}},{"object":"card_face","oracle_id":"6ad8011d-3471-4369-9d68-b264cc027487","layout":"normal","name":"Sol Ring","mana_cost":"{1}","cmc":1.0,"type_line":"Artifact","oracle_text":"{T}: Add {C}{C}.","illustration_id":"189403f1-2e50-4cbe-8c26-1d0b3c561b70","image_uris":{"small":"https://img/back-small.jpg","normal":"https://img/back.jpg","large":"https://img/back-large.jpg","png":"https://img/back.png","art_crop":"https://img/back-art.jpg"}}],"games":["paper"],"finishes":["foil"],"set":"sld","set_name":"Secret Lair Drop","collector_number":"1512","rarity":"uncommon","prices":{"usd_foil":"9.99"}}"#;
+
+    #[test]
+    fn a_reversible_card_takes_its_oracle_id_from_the_first_face() {
+        let model = map_card(serde_json::from_str(REVERSIBLE_CARD).unwrap(), Utc::now());
+        assert_eq!(
+            model.oracle_id.as_ref().as_deref(),
+            Some("6ad8011d-3471-4369-9d68-b264cc027487")
+        );
+        // The per-face fallbacks it shares the rule with, and the top-level gaps left as
+        // they were (readers fall back to the stored faces themselves).
+        assert_eq!(
+            model.illustration_id.as_ref().as_deref(),
+            Some("bcd5f55d-19f2-4ae0-857c-f0781dc90ff1")
+        );
+        assert_eq!(
+            model.image_normal.as_ref().as_deref(),
+            Some("https://img/front.jpg")
+        );
+        assert!(model.type_line.as_ref().is_none());
+        assert!(model.cmc.as_ref().is_none());
+        assert!(model.mana_cost.as_ref().is_none());
+        assert_eq!(model.name.as_ref(), "Sol Ring // Sol Ring");
+        assert_eq!(model.layout.as_ref().as_deref(), Some("reversible_card"));
+    }
+
+    #[test]
+    fn a_top_level_oracle_id_wins_over_a_faces() {
+        // A transform card: Scryfall puts the id at the top level; a face disagreeing (not
+        // a shape Scryfall serves, but the precedence must not depend on it) never wins.
+        let dfc = r#"{"object":"card","id":"dfc-2","oracle_id":"ora-top","name":"Front // Back","lang":"en","set":"isd","set_name":"Innistrad","collector_number":"52","games":["paper"],"layout":"transform","card_faces":[{"name":"Front","oracle_id":"ora-face"},{"name":"Back","oracle_id":"ora-face"}]}"#;
+        let model = map_card(serde_json::from_str(dfc).unwrap(), Utc::now());
+        assert_eq!(model.oracle_id.as_ref().as_deref(), Some("ora-top"));
+    }
+
+    #[test]
+    fn a_card_with_no_oracle_id_anywhere_stores_null() {
+        // Neither the top level nor any face carries one; the reversible line's faces stripped
+        // of theirs.
+        let bare =
+            REVERSIBLE_CARD.replace(r#""oracle_id":"6ad8011d-3471-4369-9d68-b264cc027487","#, "");
+        assert!(!bare.contains("oracle_id"));
+        let model = map_card(serde_json::from_str(&bare).unwrap(), Utc::now());
+        assert!(model.oracle_id.as_ref().is_none());
+        // And a single-faced card without one (no faces at all).
+        let plain = SAMPLE_CARD.replace(r#""oracle_id":"ora-1","#, "");
+        let model = map_card(serde_json::from_str(&plain).unwrap(), Utc::now());
+        assert!(model.oracle_id.as_ref().is_none());
     }
 
     #[test]

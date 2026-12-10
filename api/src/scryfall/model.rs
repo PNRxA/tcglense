@@ -398,6 +398,11 @@ pub struct CardFace {
     pub defense: Option<String>,
     #[serde(default)]
     pub color_indicator: Option<Vec<String>>,
+    /// The face's gameplay identity. Scryfall leaves the top-level `oracle_id` out on a
+    /// `reversible_card` printing and puts it on each face instead; `map::map_card` falls
+    /// back to the first face's when the top level has none.
+    #[serde(default)]
+    pub oracle_id: Option<String>,
 }
 
 /// One entry of a card's `all_parts`: another *printing* this card is related to, with the
