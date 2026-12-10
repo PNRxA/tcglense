@@ -1340,7 +1340,11 @@ sqlx's `regexp` feature, enabled by `with_regexp()` in `db.rs`), on Postgres via
 crate on both backends (a bad pattern → 422); a Rust-valid but POSIX-invalid pattern
 is a 422 on Postgres too (its `~*` raises SQLSTATE `2201B`, mapped to the same 422 in
 `error.rs`). The two engines parse exotic constructs differently, so a given regex can
-match different rows per backend. Supported filters: `name`/`n`,
+match different rows per backend. On Postgres a regex on `name`/`t`/`o` matches the
+lower-cased text (`LOWER(COALESCE(col, '')) ~* …`, the expression the trigram indexes are
+built on, so the index can answer it); under `~*` that is identical except for characters
+whose lower-casing is not 1:1 — `İ` (U+0130), the titlecase digraphs `ǅ ǈ ǋ ǲ`, Greek final
+sigma — none of which occur in card names, type lines or rules text. Supported filters: `name`/`n`,
 `t`/`type`, `o`/`oracle`/`fulloracle`, `m`/`mana` (incl. `>`/`!=`; subset `<`/`<=`
 still 422), `c`/`color` and `id`/`identity`/`commander` (set comparison, `:` means
 `>=`, colour names + guild/shard nicknames), `produces`, `cmc`/`mv` (incl.

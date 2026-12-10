@@ -828,8 +828,9 @@ async fn foil_star_listing_fold_on_pg() {
     // The catalog-listing fold on live Postgres. The pass itself is Rust over a bounded set,
     // so what needs a real backend is (a) `m..076`'s column + index applying, (b) the
     // multibyte `★` surviving the `LIKE`/strip on the star scan, and (c) the two row
-    // predicates — `folded_onto_id IS NULL` and the `EXISTS` semi-join with its comma
-    // membership test — rendering and behaving as they do on SQLite.
+    // predicates — `folded_onto_id IS NULL` and the foil-star arm's guarded
+    // `cards.id IS NOT NULL AND cards.id IN (SELECT fv.folded_onto_id …)` semi-join with its
+    // comma membership test — rendering and behaving as they do on SQLite.
     use crate::entities::card;
     use crate::entities::prelude::Card;
     use sea_orm::IntoActiveModel;
@@ -1264,6 +1265,109 @@ async fn unique_cards_dedupes_on_pg() {
         body["total"].as_u64(),
         Some(1),
         "unique:cards de-dups the shared oracle_id"
+    );
+
+    db.teardown().await;
+}
+
+/// The shared card-page seam (narrow sort-free count, ids then rows) returns exactly what
+/// SeaORM's paginator did — rows, order, total, past-the-end page — over Postgres' `unique:`
+/// fold (the min-id `IN` subquery) for every sort and direction; and `m..089`'s covering
+/// listing index exists with its `INCLUDE` payload and partial predicate.
+#[tokio::test]
+#[ignore = "requires a live Postgres; set TCGLENSE_TEST_POSTGRES_URL, run with --ignored"]
+async fn card_page_seam_matches_paginator_on_pg() {
+    use crate::handlers::catalog::card_page_tests::{assert_matches_paginator, seed};
+
+    let Some(base) = test_pg_url() else {
+        return;
+    };
+    let db = PgTestDb::create(&base).await;
+    seed(db.conn()).await;
+    assert_matches_paginator(db.conn(), crate::db::Dialect::Postgres).await;
+
+    let row = db
+        .conn()
+        .query_one(sea_orm::Statement::from_string(
+            sea_orm::DatabaseBackend::Postgres,
+            "SELECT indexdef FROM pg_indexes WHERE indexname = 'idx_cards_listing'",
+        ))
+        .await
+        .unwrap()
+        .expect("idx_cards_listing exists");
+    let def: String = row.try_get("", "indexdef").unwrap();
+    assert!(
+        def.contains("(game, name, set_code, collector_number_int, id) INCLUDE ("),
+        "{def}"
+    );
+    assert!(def.ends_with("WHERE (folded_onto_id IS NULL)"), "{def}");
+    assert!(!def.contains("price"), "never a price column: {def}");
+    assert!(!def.contains("updated_at"), "never updated_at: {def}");
+    assert!(
+        def.contains("illustration_id"),
+        "unique:art / art: key: {def}"
+    );
+    assert!(!def.contains("security_stamp"), "traded out: {def}");
+
+    db.teardown().await;
+}
+
+/// The uncorrelated search-leaf and fold rewrites select exactly what the shapes they
+/// replaced did, on live Postgres — where the regex subject, the `unique:` fold and the card
+/// leg's pushed-down ranking actually differ from SQLite's: `prints`/`sets`/`papersets`, the
+/// foil-★ arm and the regex leaves (plain, negated, OR-composed, over a holdings LEFT JOIN with
+/// orphaned rows), the `unique:` fold (same `MIN(id)` representatives) and the universal
+/// search's card leg (same rows, same order, every arm, several limits). Also that `m..090`'s
+/// `(game, oracle_id, set_code)` index exists beside the kept `m..009` one.
+#[tokio::test]
+#[ignore = "requires a live Postgres; set TCGLENSE_TEST_POSTGRES_URL, run with --ignored"]
+async fn search_rewrites_match_their_originals_on_pg() {
+    use crate::handlers::catalog::rewrite_equivalence_tests::{assert_rewrites_match, seed};
+
+    let Some(base) = test_pg_url() else {
+        return;
+    };
+    let db = PgTestDb::create(&base).await;
+    seed(db.conn()).await;
+    db.conn()
+        .execute_unprepared("ANALYZE cards")
+        .await
+        .expect("analyze");
+    assert_rewrites_match(db.conn(), crate::db::Dialect::Postgres).await;
+
+    for (index, expected) in [
+        (
+            "idx_cards_game_oracle_id_set_code",
+            "(game, oracle_id, set_code)",
+        ),
+        ("idx_cards_game_oracle_id", "(game, oracle_id)"),
+    ] {
+        let row = db
+            .conn()
+            .query_one(sea_orm::Statement::from_string(
+                sea_orm::DatabaseBackend::Postgres,
+                format!("SELECT indexdef FROM pg_indexes WHERE indexname = '{index}'"),
+            ))
+            .await
+            .unwrap()
+            .unwrap_or_else(|| panic!("{index} exists"));
+        let def: String = row.try_get("", "indexdef").unwrap();
+        assert!(def.ends_with(expected), "{def}");
+    }
+    // The m..027 trigram indexes are built on the seam's expression.
+    let row = db
+        .conn()
+        .query_one(sea_orm::Statement::from_string(
+            sea_orm::DatabaseBackend::Postgres,
+            "SELECT indexdef FROM pg_indexes WHERE indexname = 'idx_cards_oracle_text_trgm'",
+        ))
+        .await
+        .unwrap()
+        .expect("idx_cards_oracle_text_trgm exists");
+    let def: String = row.try_get("", "indexdef").unwrap();
+    assert!(
+        def.contains("lower(COALESCE(oracle_text, ''::text)) gin_trgm_ops"),
+        "{def}"
     );
 
     db.teardown().await;

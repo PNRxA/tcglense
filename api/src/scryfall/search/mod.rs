@@ -47,7 +47,9 @@ use compile::compile;
 use lexer::{Token, lex};
 use parser::Parser;
 
-pub(crate) use compile::{array_member_expr, cust_vals, escape_like};
+pub(crate) use compile::{
+    TRGM_INDEXED_TEXT_COLUMNS, array_member_expr, cust_vals, escape_like, indexed_text_expr,
+};
 pub use error::SearchError;
 
 /// A sort field a query can request via `order:`. Mapped to the catalog's own
