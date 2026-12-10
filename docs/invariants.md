@@ -815,7 +815,11 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   deserialise (`-32602` — including an enum argument with an unknown value, such as
   `get_product`'s `section`, `search_precons`' `sort`, `get_deck_analysis`' `kind` or a
   holdings tool's `list`, and a non-integer `deck_id` / `folder_id`), a bad prompt call
-  (`-32602`) and a resource that is not the caller's deck (`-32002`, see below). No `unwrap`/`expect`/`panic!` on these paths.
+  (`-32602`) and a resource that is not the caller's deck (`-32002`, see below). Prompts and
+  resources have no `isError` result, so a resource core's internal failure (`resources::list`
+  / `read`) is JSON-RPC `-32603` (an `AppError::Internal` logged and reported generically), as
+  is a failure to serialise the read's result; their handlers' "no principal" answer
+  (`require_principal`, `-32600`) is defensive and unreachable — auth runs before JSON-RPC. No `unwrap`/`expect`/`panic!` on these paths.
 - **Caps.** `search_cards` 1–20 queries of 1–200 characters and/or a `filter` of ≤ 1000
   characters (at least one of the two), `limit` 1–100 for one query or a filter alone (default
   25 for a listing — a filter with at most one query — else 5), 1–10 each with several
@@ -903,9 +907,10 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   carries `SNAPSHOT_FIRST`; one that asks for the `bracket` or `combos` analysis keeps its
   caveat (`BRACKET_CAVEAT`, `COMBOS_CAVEAT`); and every backticked tool name is in
   `server::tool_list()` — a renamed or removed tool fails `cargo test`, so update the prompt with
-  it. Arguments are **data**: `sanitize_argument` (control characters → a space for
-  whitespace, else dropped; bidi controls dropped — `text::is_stripped_from_display`, the
-  OAuth client-name predicate; trimmed), capped at `MAX_ARGUMENT_CHARS` (200, after
+  it. Arguments are **data**: `sanitize_argument` (every Unicode whitespace character but a
+  plain space → a space, so U+2028/U+2029/U+0085 cannot open a line; other control characters
+  and bidi controls dropped — `text::is_stripped_from_display`, the OAuth client-name
+  predicate; the Unicode tag block U+E0000–U+E007F dropped, prompt-only; trimmed), capped at `MAX_ARGUMENT_CHARS` (200, after
   sanitising), rendered only as a quoted JSON string literal (`Args::quoted`). An unknown
   prompt, an argument the prompt does not take, a non-string value, an over-long one or a
   missing required one is `-32602` — never a panic, never silently dropped.

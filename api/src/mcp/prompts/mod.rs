@@ -4,7 +4,8 @@
 //!
 //! The registry ([`PROMPTS`]) holds each prompt's name, title, description and arguments;
 //! [`workflows`] holds the text. Arguments are user text interpolated as **data**: each is
-//! sanitised ([`sanitize_argument`] — control and bidi characters out, trimmed), capped at
+//! sanitised ([`sanitize_argument`] — whitespace to a plain space; control, bidi and tag
+//! characters out; trimmed), capped at
 //! [`MAX_ARGUMENT_CHARS`], and shown only as a quoted JSON string. A call naming an unknown
 //! prompt, missing a required argument, passing an argument the prompt does not take (MCP
 //! clients build arguments from the listed metadata, so an extra one is a client error, not
@@ -135,13 +136,17 @@ impl Args {
     }
 }
 
-/// Sanitise one argument: every control character (newlines and tabs become a space, the
-/// rest are dropped) and bidi control out, then trimmed.
+/// Sanitise one argument: every Unicode whitespace character other than a plain space
+/// (newline, tab, U+0085, U+2028/U+2029 line and paragraph separators, …) becomes a space —
+/// one each, runs not collapsed — so nothing can open a new line; every other control
+/// character, bidi control and Unicode tag character (U+E0000–U+E007F, which can carry
+/// hidden ASCII) is dropped; then trimmed.
 pub fn sanitize_argument(raw: &str) -> String {
     let cleaned: String = raw
         .chars()
         .filter_map(|c| match c {
-            c if c.is_control() && c.is_whitespace() => Some(' '),
+            c if c.is_whitespace() && c != ' ' => Some(' '),
+            '\u{E0000}'..='\u{E007F}' => None,
             c if is_stripped_from_display(c) => None,
             c => Some(c),
         })

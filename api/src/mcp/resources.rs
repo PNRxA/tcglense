@@ -2,7 +2,8 @@
 //! `resources/templates/list`, `resources/read`).
 //!
 //! A deck is `tcglense://deck/{deck_id}` — the id alone names it, as it does for every deck
-//! tool (one game today; the tools' default). A read calls the `get_deck` tool's own core
+//! tool (one game today; the tools' default — pinned by the `one_game_so_every_deck_is_covered`
+//! test, so a second game fails `cargo test` instead of hiding its decks). A read calls the `get_deck` tool's own core
 //! ([`decks::get`]: `load_deck`, `deck_detail`, the same card cap and legality summary) and
 //! serialises the tool's own output type, so the resource and the tool cannot drift; the
 //! list is the `list_decks` tool's core ([`decks::list`]), its first page only.
@@ -188,5 +189,16 @@ mod tests {
         assert!(DECK_URI_TEMPLATE.starts_with(DECK_URI_PREFIX));
         assert_eq!(templates.cache_scope, Some(CacheScope::Private));
         assert_eq!(not_found().code, rmcp::model::ErrorCode::RESOURCE_NOT_FOUND);
+    }
+
+    #[test]
+    fn one_game_so_every_deck_is_covered() {
+        assert_eq!(
+            crate::catalog::GAMES.len(),
+            1,
+            "`resources::list` and `read` pass `game: None` (the default game), which is \
+             \"all the caller's decks\" only while there is one game: with a second game they \
+             must cover every game (and the deck URI may need to name the game)"
+        );
     }
 }

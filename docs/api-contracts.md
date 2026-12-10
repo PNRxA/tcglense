@@ -684,7 +684,9 @@ public deck into a new private deck; `add_deck_to_collection` takes a `handle` t
 `compare_decks` (folded by card name; either side optionally a snapshot), the deck snapshots
 (take one with `snapshot_deck` before a multi-step deck edit — shown as the plan's first step,
 so the user's one confirmation covers both; `restore_deck_snapshot` undoes edits and takes its
-own automatic undo snapshot first; `list_deck_snapshots`, `delete_deck_snapshot`),
+own automatic undo snapshot first; `list_deck_snapshots`, `delete_deck_snapshot`), that
+the user's decks are also attachable resources (`tcglense://deck/{deck_id}`) carrying the same
+data as `get_deck` and that the prompts are canned workflows over these same tools,
 `get_needed_cards`, `get_buy_list` (a TCGplayer Mass
 Entry link to give the user; the app's analytics budget) and `find_decks_with_card`;
 `get_sharing` / `set_sharing` (sharing needs a username) and `get_public_profile`, with
@@ -723,8 +725,9 @@ counter or amount is ambiguous, and reporting the resulting totals.
 `deck_id`; an omitted `budget` makes the prompt ask for one. `prompts/get` answers
 `{ description, messages: [{ role: "user", content: { type: "text", text } }] }` — one user
 message naming the tools to call, reading no user data. Each argument is a string (`null` =
-absent), sanitised (control characters → a space or dropped, bidi controls dropped,
-trimmed), ≤ 200 characters after that (`MAX_ARGUMENT_CHARS`), and appears in the text only as
+absent), sanitised (every whitespace character but a plain space → a space, so
+U+2028/U+2029/U+0085 cannot open a line; other control characters, bidi controls and Unicode
+tag characters U+E0000–U+E007F dropped; trimmed), ≤ 200 characters after that (`MAX_ARGUMENT_CHARS`), and appears in the text only as
 a quoted JSON string. An unknown prompt, an argument the prompt does not take, a non-string
 value, an over-long value or a missing required one is JSON-RPC `-32602`.
 
@@ -740,6 +743,10 @@ value, an over-long value or a missing required one is JSON-RPC `-32602`.
 - A foreign, unknown or malformed deck id and any other URI (only the canonical form parses:
   no sign, leading zero, suffix or other scheme) are one error `{ code, message: "resource not
   found" }` — `-32002` in the legacy era, `-32602` in the 2026-07-28 era (rmcp rewrites it).
+- An internal failure (the `list_decks` / `get_deck` core's `AppError::Internal`, logged and
+  reported generically, or serialising the read's result) is JSON-RPC `-32603` — resources have
+  no `isError` result. A request with no principal would be `-32600`, but auth runs before
+  JSON-RPC, so that answer is unreachable.
 - A `read` credential may list and read; nothing writes. Prompts and resources ride the
   per-IP class and the General bucket like every request (no Analytics / Import charge). 2026-07-28 results carry `cacheScope: "private"`, `ttlMs: 0` (absent for
   legacy peers).
