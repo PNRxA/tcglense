@@ -167,6 +167,8 @@ describe('resource-kind wording', () => {
     // delete_deck / delete_deck_folder (and import_deck / copy_deck, incl. a public deck),
     expect(write).toContain('Create, import, copy, edit and delete decks and deck folders')
     expect(write).toContain('copies of other players’ public decks')
+    // create_deck's from_opening (issue #763): a deck saved from a simulated opening.
+    expect(write).toContain('decks saved from a simulated pack opening')
     // set_sharing — publishing,
     expect(write).toContain('Make your collection, wish list or decks public')
     expect(write).toContain('visible to anyone on the internet')

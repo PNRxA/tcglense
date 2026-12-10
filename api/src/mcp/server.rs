@@ -60,16 +60,20 @@ a product does not add its cards. search_precons and get_precon read published p
 decklists. To work on decks use list_decks and get_deck: a deck is addressed by its deck_id, its \
 sections by name (the deck's commander sits in the section named Commander), and a folder by its \
 folder_id from list_deck_folders; a deck is filed in at most one folder, and deleting a folder \
-keeps its decks. create_deck with from_precon starts a deck from a precon. The section tools \
+keeps its decks. create_deck with from_precon starts a deck from a precon, and with \
+from_opening saves one simulated sealed opening (get_product_analysis kind open: its product_id, \
+seed and copies) as a deck whose cards sit in a maybeboard section named Pool — one simulated \
+opening, not a real copy, and cards the user does not own. The section tools \
 create, rename, flag, move and delete a deck's sections by name; deleting one re-files its cards \
 into the deck's first remaining section. change_deck_card_printings swaps cards for another \
-printing of the same card. get_deck_analysis runs one `kind` per call (stats, legality, mana, \
-roles, bracket, tokens, combos, pricing, suggestions, goldfish) on one of the user's decks \
+printing of the same card. get_deck_analysis runs one `kind` per call (stats, odds, legality, \
+mana, roles, bracket, tokens, combos, pricing, suggestions, goldfish) on one of the user's decks \
 (deck_id), a precon (precon, a slug from search_precons, with no copy needed) or someone's \
 public deck (deck_id and handle) — suggestions only for the user's own decks, pricing not for a \
-precon: the bracket is a floor, not a verdict, and combos with `available: false` are unknown, \
-not none. add_deck_to_collection adds every card of a deck or precon to the collection: \
-additive, not idempotent. get_deck_analysis and add_deck_to_collection are rate limited (a \
+precon: the bracket is a floor, not a verdict, odds with a role group are a floor too, and \
+combos with `available: false` are unknown, not none. add_deck_to_collection adds every card of a deck or precon to the collection: \
+additive, not idempotent. get_deck_analysis, add_deck_to_collection and create_deck's \
+from_opening are rate limited (a \
 budget shared with the TCGLense app). TCGLense also tracks games with its life counter: to find \
 the game being played, call list_life_games with status \"active\" — player ids come from that \
 game (get_life_game reads one in full, get_deck_records a deck's results); a player's deck is \

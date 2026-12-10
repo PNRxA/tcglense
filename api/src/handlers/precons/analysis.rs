@@ -44,9 +44,9 @@ use crate::extract::{Path, Query};
 use crate::handlers::decks::DeckSectionResponse;
 use crate::handlers::decks::{
     AnalysisEntry, CardFacts, DeckAnalysisInput, DeckAnalytics, DeckBracketEstimate, DeckCombos,
-    DeckLegality, DeckManaBase, DeckRoles, DeckTokens, GoldfishHand, GoldfishParams, StatsParams,
-    analyse_bracket, analyse_combos, analyse_goldfish, analyse_legality, analyse_mana,
-    analyse_roles, analyse_stats, analyse_tokens,
+    DeckGroupOdds, DeckLegality, DeckManaBase, DeckRoles, DeckTokens, GoldfishHand, GoldfishParams,
+    OddsParams, OddsRequest, StatsParams, analyse_bracket, analyse_combos, analyse_goldfish,
+    analyse_legality, analyse_mana, analyse_odds, analyse_roles, analyse_stats, analyse_tokens,
 };
 use crate::handlers::shared::{DataBody, require_game};
 use crate::state::AppState;
@@ -201,6 +201,47 @@ pub(crate) async fn precon_stats_for(
 ) -> Result<DeckAnalytics, AppError> {
     let (_, input, _) = load(state, game, slug).await?;
     analyse_stats(&input, params)
+}
+
+/// Preconstructed deck group draw odds
+///
+/// `GET /api/games/{game}/precons/{slug}/odds` -> the same group draw odds a deck page reads
+/// (up to 4 conditions combined with AND), computed by the same core over the published
+/// decklist. A section group names one of "Command zone", "Deck" or "Sideboard".
+#[utoipa::path(
+    get,
+    path = "/api/games/{game}/precons/{slug}/odds",
+    tag = "Preconstructed decks",
+    params(
+        ("game" = String, Path, description = "Game id slug, e.g. `mtg`"),
+        ("slug" = String, Path, description = "Precon slug, e.g. `turtle-power-tmc`"),
+        OddsParams,
+    ),
+    responses(
+        (status = 200, description = "The joint probability, its curve, and each condition's group and odds.", body = DeckGroupOdds),
+        (status = 404, description = "Unknown game or precon."),
+        (status = 422, description = "A condition is malformed or out of bounds, `cards_seen` is outside 1–30, a malformed section list, or a section group names no section of the precon."),
+    ),
+)]
+pub async fn precon_odds(
+    State(state): State<AppState>,
+    Path((game, slug)): Path<(String, String)>,
+    Query(params): Query<OddsParams>,
+) -> Result<Json<DeckGroupOdds>, AppError> {
+    let request = params.parse()?;
+    Ok(Json(precon_odds_for(&state, &game, &slug, &request).await?))
+}
+
+/// The core behind [`precon_odds`]: the published decklist's group draw odds for `request`.
+/// `404` for an unknown game or precon, `422` for a request out of bounds.
+pub(crate) async fn precon_odds_for(
+    state: &AppState,
+    game: &str,
+    slug: &str,
+    request: &OddsRequest,
+) -> Result<DeckGroupOdds, AppError> {
+    let (_, input, _) = load(state, game, slug).await?;
+    analyse_odds(&input, request)
 }
 
 /// Preconstructed deck legality

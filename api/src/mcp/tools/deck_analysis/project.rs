@@ -17,8 +17,9 @@ use serde::Serialize;
 
 use crate::handlers::decks::{
     DeckAnalytics, DeckBracketCard, DeckBracketCategory, DeckBracketEstimate, DeckBracketSignal,
-    DeckComposition, DeckLegality, DeckManaBase, DeckManaColor, DeckManaDemandCard, DeckManaSource,
-    DeckManaStatus, DeckRole, DeckRoleCard, DeckRoleGroup, DeckRoles, DeckStatItem,
+    DeckComposition, DeckGroupOdds, DeckLegality, DeckManaBase, DeckManaColor, DeckManaDemandCard,
+    DeckManaSource, DeckManaStatus, DeckOddsGroup, DeckRole, DeckRoleCard, DeckRoleGroup,
+    DeckRoles, DeckStatItem,
 };
 use crate::mcp::tools::decks::{LegalityIssue, LegalitySummary};
 
@@ -189,6 +190,89 @@ pub fn stats(
         library_sections: sections.names(&analytics.library_section_ids),
         odds,
         card_found,
+    }
+}
+
+// ---------- odds ----------
+
+#[derive(Debug, Serialize)]
+pub struct GroupOddsOut {
+    /// P(every condition holds) after `cards_seen` cards — a floor when `is_floor`.
+    pub probability: f64,
+    /// Cards seen the headline figure assumes (after clamping to the library).
+    pub cards_seen: i64,
+    /// `curve[i]` = P(every condition holds) after `i + 1` cards, up to 30.
+    pub curve: Vec<f64>,
+    pub library_size: i64,
+    /// The sections that formed the library, by name, in display order.
+    pub library_sections: Vec<String>,
+    /// Copies in command-zone sections outside the library (by default the whole command
+    /// zone; `sections` can name it into the library): never drawn, in no group.
+    pub command_zone_copies: i64,
+    /// Each condition, in the order asked.
+    pub conditions: Vec<OddsConditionOut>,
+    /// Whether some group is a role, so every figure is a floor (the true odds can only be
+    /// higher).
+    pub is_floor: bool,
+    /// What the numbers do not cover (never empty).
+    pub caveats: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct OddsConditionOut {
+    /// "cards", "lands", "role" or "section".
+    pub group: &'static str,
+    /// The group's label: the names, "Lands", the role's label, or "Section: <name>".
+    pub label: String,
+    /// The role, for a role group.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role: Option<DeckRole>,
+    pub min: i64,
+    /// `null` = no upper bound.
+    pub max: Option<i64>,
+    /// Copies of the group in the library — what the group resolved to.
+    pub copies: i64,
+    /// This condition alone after `cards_seen` cards.
+    pub probability: f64,
+    /// For a cards group: names asked for that are not in the library.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unmatched_names: Vec<String>,
+    pub is_floor: bool,
+}
+
+pub fn odds(odds: DeckGroupOdds, sections: &AnalysisSections) -> GroupOddsOut {
+    GroupOddsOut {
+        probability: odds.probability,
+        cards_seen: odds.cards_seen,
+        curve: odds.curve,
+        library_size: odds.library_size,
+        library_sections: sections.names(&odds.library_section_ids),
+        command_zone_copies: odds.command_zone_copies,
+        conditions: odds
+            .conditions
+            .into_iter()
+            .map(|condition| {
+                let (group, role) = match &condition.group {
+                    DeckOddsGroup::Cards { .. } => ("cards", None),
+                    DeckOddsGroup::Lands => ("lands", None),
+                    DeckOddsGroup::Role { role } => ("role", Some(*role)),
+                    DeckOddsGroup::Section { .. } => ("section", None),
+                };
+                OddsConditionOut {
+                    group,
+                    label: condition.label,
+                    role,
+                    min: condition.min,
+                    max: condition.max,
+                    copies: condition.copies,
+                    probability: condition.probability,
+                    unmatched_names: condition.unmatched_names,
+                    is_floor: condition.is_floor,
+                }
+            })
+            .collect(),
+        is_floor: odds.is_floor,
+        caveats: odds.caveats,
     }
 }
 

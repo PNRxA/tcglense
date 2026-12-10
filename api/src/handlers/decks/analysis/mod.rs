@@ -22,6 +22,8 @@
 //! * **Pricing** ([`pricing`]) — where the money is: every row priced as held, the cheapest
 //!   printing of its card at the row's own finish split, and what swapping would save. The
 //!   other read that goes back to the catalog (for the sibling printings).
+//! * **Group odds** ([`odds`]) — the exact chance that several conditions on groups of cards
+//!   (names, lands, a role, a section) all hold after N cards seen, issue #763.
 //! * **Combos** ([`combos`]) — which Commander Spellbook combos the deck can assemble and
 //!   which it is one card short of, read off the synced combo database by oracle id
 //!   (issue #683). A third read that goes back to the DB, for the combo tables.
@@ -68,6 +70,7 @@ pub(crate) mod formats;
 pub(crate) mod goldfish;
 pub(crate) mod legality;
 pub(crate) mod mana;
+pub(crate) mod odds;
 pub(crate) mod pricing;
 pub(crate) mod read;
 pub(crate) mod roles;
@@ -80,15 +83,16 @@ pub(crate) mod tokens;
 pub use formats::{__path_list_deck_formats, list_deck_formats};
 pub use read::{
     __path_deck_bracket, __path_deck_combos, __path_deck_goldfish, __path_deck_legality,
-    __path_deck_mana, __path_deck_pricing, __path_deck_roles, __path_deck_stats,
+    __path_deck_mana, __path_deck_odds, __path_deck_pricing, __path_deck_roles, __path_deck_stats,
     __path_deck_suggestions, __path_deck_tokens, deck_bracket, deck_combos, deck_goldfish,
-    deck_legality, deck_mana, deck_pricing, deck_roles, deck_stats, deck_suggestions, deck_tokens,
+    deck_legality, deck_mana, deck_odds, deck_pricing, deck_roles, deck_stats, deck_suggestions,
+    deck_tokens,
 };
 // The owner's-deck cores behind those handlers (`load_deck` + load + analyse), shared with
 // the MCP deck tools so an assistant reads the analysis the deck page shows.
 pub(crate) use read::{
     owned_deck_bracket, owned_deck_combos, owned_deck_goldfish, owned_deck_legality,
-    owned_deck_mana, owned_deck_pricing, owned_deck_roles, owned_deck_stats,
+    owned_deck_mana, owned_deck_odds, owned_deck_pricing, owned_deck_roles, owned_deck_stats,
     owned_deck_suggestions_body, owned_deck_tokens,
 };
 
@@ -99,6 +103,7 @@ pub(crate) use combos::{DeckCombos, analyse_combos};
 pub(crate) use goldfish::{GoldfishHand, GoldfishParams, analyse_goldfish};
 pub(crate) use legality::{DeckLegality, analyse_legality};
 pub(crate) use mana::{DeckManaBase, analyse_mana};
+pub(crate) use odds::{DeckGroupOdds, OddsParams, OddsRequest, analyse_odds};
 pub(crate) use pricing::{DeckPricing, analyse_pricing};
 pub(crate) use roles::{DeckRoles, analyse_roles};
 pub(crate) use stats::{DeckAnalytics, StatsParams, analyse_stats};
