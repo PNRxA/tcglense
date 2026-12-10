@@ -528,7 +528,7 @@ it deliberately leaves out is listed at the end of this section.
   that do that work (`get_deck_analysis`, `get_holdings_analysis`' analytics kinds,
   `get_buy_list`, `get_shared_cards`, `get_buildable_precons`, `get_needed_cards` with a
   `precon`, and `export_holdings` → Analytics; `add_deck_to_collection`,
-  `import_collection` and `import_deck` → Import) charge the class themselves through `ratelimit::charge_user_class`,
+  `import_collection`, `import_deck` and `create_deck` with `from_opening` → Import) charge the class themselves through `ratelimit::charge_user_class`,
   which runs the middleware's own private `charge` — same switch, same
   `rl:user:<class>:<uid>` buckets, same Redis fail-open — so the assistant and the app drain
   **one** budget and an MCP connection cannot multiply a user's analysis or import rate.
@@ -1751,7 +1751,7 @@ it deliberately leaves out is listed at the end of this section.
   shapes, which only widens the gap — the memo's cold fold runs once per sync tick per replica,
   the join on every miss. No index was added: the catalog side is a full read by design, and the
   per-user part rides `idx_collection_items_user_game_card` like every collection scan.
-- **Keyed on what can change it, so it never needs an expiry.** The memo is keyed on the precon
+- **Keyed on what can change it, with the body TTL as the backstop.** The memo is keyed on the precon
   catalog's version — `MAX(precon_decks.id)`: the sealed sync rebuilds the tables wholesale and
   both backends hand out ever-increasing ids (`AUTOINCREMENT` on SQLite, a serial on Postgres),
   so every rebuild moves it — and on the game's analytics price epoch, which every pass that
@@ -1759,10 +1759,18 @@ it deliberately leaves out is listed at the end of this section.
   until the end of the tick (the epoch is bumped after all passes); keyed on the version alone,
   prices would freeze. The version is also in the response-cache key, for the same reason. A
   degraded Redis (no epoch to read) skips the memo rather than guessing a version — slower, never
-  wrong — the analytics cache's own stance. Concurrent misses wait on one fold (the per-game slot
+  wrong — the analytics cache's own stance. The keys are what invalidate it; it is also aged out
+  after the analytics cache's `BODY_TTL` (1 h), because the epoch is only as reliable as that cache:
+  a failed bump (logged, not retried) or a Redis counter that reset and climbed back would
+  otherwise leave a pre-tick fold serving every recomputed page until the next tick, where the
+  cache itself is safe only because every body expires within the TTL. An hourly refold is ~1–3 s
+  per replica. Concurrent misses wait on one fold (the per-game slot
   is an async mutex held across it); a cancelled leader just drops the lock. The memo holds slugs,
-  never ids, so a request racing a rebuild reads a consistent (if briefly old) deck, never one
-  precon's numbers under another's tile.
+  never ids, and a fold reads the slugs in the same statement as the rows (the row query already
+  joins `precon_decks`), so a fold racing a rebuild reads the old precons or the new, never old
+  slugs over new rows (which would drop every precon) nor one precon's numbers under another's
+  tile. A fold during which the catalog version moved is served to its own request but not
+  memoised, so the requests still queued on the old version refold rather than share it.
 - **The ranking is cached per page; the detail is not cached.** The ranking body is the exact
   bytes the route serves (`analytics_cache`, Collection surface), so MCP decodes the same bytes
   (`Page`, `BuildablePrecon` and the precon tile derive `Deserialize` for that) and a page is one

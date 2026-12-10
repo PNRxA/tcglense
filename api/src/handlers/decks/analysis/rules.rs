@@ -116,8 +116,11 @@ fn has_type(card: &CardFacts, words: &[&str]) -> bool {
         .all(|word| has_word(&card.front_type_line, word))
 }
 
+/// The facts-side entry to [`is_basic_land_type_line`] — one implementation of "basic". The
+/// facts' front type line is already the front face, lowercased, so the raw-line test's
+/// split and lowercasing change nothing on it.
 fn is_basic_land(card: &CardFacts) -> bool {
-    has_type(card, &["basic", "land"])
+    is_basic_land_type_line(Some(&card.front_type_line))
 }
 
 /// Whether a catalog type line names a **basic land** — the test [`card_copy_limit`] applies,

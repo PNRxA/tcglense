@@ -71,8 +71,10 @@ use tokio::sync::watch;
 
 /// TTL for cached response bodies. A backstop only — correctness comes from the
 /// version keys — bounding both Redis storage and the staleness of any entry
-/// whose invalidation path is missed by a future mutation seam.
-const BODY_TTL: Duration = Duration::from_secs(3600);
+/// whose invalidation path is missed by a future mutation seam. Also the age bound of
+/// the precon ranking's catalog memo (`handlers::collection::buildable::catalog`), which
+/// keys on this cache's price epoch and so needs the same backstop.
+pub(crate) const BODY_TTL: Duration = Duration::from_secs(3600);
 
 /// TTL for the version counters. Must far exceed [`BODY_TTL`]: an expired counter
 /// re-reads as 0, which is only safe because any body cached under the old count

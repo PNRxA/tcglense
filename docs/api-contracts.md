@@ -610,19 +610,21 @@ Content-Type: application/json
 - Rate limits: a per-IP class (600/min), checked **first**, then the user's per-user General
   bucket (300/min, shared with their session, keys and REST tokens) — so a request over the
   per-IP quota is refused before any credential lookup. A limited request is `429` with
-  `Retry-After`. Eight tools also spend a stricter per-user class, the same bucket their REST
+  `Retry-After`. Eleven tools also spend a stricter per-user class, the same bucket their REST
   routes drain (`tools/rate.rs`, one `Budget` each): the **Analytics** class (30/min — one
   budget shared with every REST analytics read, buy list and export) for `get_deck_analysis`
   (every source and kind; `ANALYSIS`), `get_holdings_analysis` (kinds `breakdown`,
   `value_history`, `value_change`, `movers` only; `HOLDINGS_ANALYSIS`), `get_buy_list`
-  (`BUY_LIST`), `get_shared_cards` (`SHARED_CARDS`) and `export_holdings` (every page;
+  (`BUY_LIST`), `get_shared_cards` (`SHARED_CARDS`), `get_buildable_precons` and
+  `get_needed_cards` **with a `precon`** (`BUILDABLE`) and `export_holdings` (every page;
   `HOLDINGS_EXPORT`); the **Import** class
   (10/min — shared with every REST import route and add-to-collection) for
   `add_deck_to_collection` (`COLLECTION_ADD`), `import_collection` (both sources;
-  `COLLECTION_IMPORT`) and `import_deck` (`DECK_IMPORT`). That refusal is a tool result with
+  `COLLECTION_IMPORT`), `import_deck` (`DECK_IMPORT`) and `create_deck` **with
+  `from_opening`** (`OPENING_DECK`). That refusal is a tool result with
   `isError: true` naming the wait in seconds (not a `429`), and nothing is computed or
-  written. Every other tool — the public `handle` reads included — rides the General bucket
-  only. Every response is `Cache-Control: no-store`.
+  written. Every other tool — the public `handle` reads, `get_needed_cards` without a
+  `precon` and `create_deck` without `from_opening` included — rides the General bucket only. Every response is `Cache-Control: no-store`.
 
 **Server.** `serverInfo.name` `"tcglense"`, capability `tools`, and `instructions` telling the
 assistant to search once for every name (the first result is the newest printing unless the

@@ -13,21 +13,37 @@
 //! * **card prices or rows moved** — only background passes write those, and each bumps the
 //!   game's analytics **price epoch** ([`crate::analytics_cache::AnalyticsCache::price_epoch`]).
 //!
-//! The memo is keyed on both, so it never outlives either. A degraded analytics backend (no
-//! epoch to key on) bypasses it: the catalog side is folded per request, which is slower,
-//! never wrong. Concurrent misses fold once: the per-game slot's async lock is held across
-//! the fold, and a cancelled leader just drops it (the next waiter folds instead).
+//! The memo is keyed on both, so it never outlives either — and it is also aged out after the
+//! analytics cache's own body TTL ([`crate::analytics_cache::BODY_TTL`]): the epoch is only as
+//! reliable as that cache, which tolerates a failed bump or a reset counter because every body
+//! expires within the TTL, so the memo takes the same backstop rather than serving a pre-tick
+//! fold until the next bump. A degraded analytics backend (no epoch to key on) bypasses it: the
+//! catalog side is folded per request, which is slower, never wrong. Concurrent misses fold
+//! once: the per-game slot's async lock is held across the fold, and a cancelled leader just
+//! drops it (the next waiter folds instead).
+//!
+//! **One snapshot per fold.** The decklists (slugs included) are one statement — the slug rides
+//! the row query's own join to `precon_decks` — so a fold racing the sealed sync's wholesale
+//! rebuild reads either the old precons or the new, never old slugs over new rows. The cheapest
+//! lookup is a later statement, but it only prices identities, so a race there is a briefly
+//! stale price, never a lost precon. And a fold whose [`catalog_version`] moved while it ran is
+//! returned to the request that folded it (it is a consistent read either way) but **not**
+//! memoised: it may be a read of a rebuild the caller's version does not name, and keeping it
+//! under that version would serve it to every request still queued on it. The next request
+//! reads the new version and folds anew.
 //!
 //! Held per-[`AppState`] (like the product card index) because the test suites build many
 //! independent states over independent databases in one process.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Instant;
 
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QuerySelect};
 
 use crate::entities::precon_deck_card::PreconBoard;
 use crate::entities::prelude::{Card, PreconDeck, PreconDeckCard};
+use crate::analytics_cache::BODY_TTL;
 use crate::entities::{card, precon_deck, precon_deck_card};
 use crate::error::AppError;
 use crate::handlers::shared::load_cheapest_by_oracle;
@@ -57,7 +73,18 @@ pub(super) async fn catalog_version(state: &AppState, game: &str) -> Result<Opti
 struct Memo {
     version: Option<i32>,
     epoch: i64,
+    /// When it was folded: a memo older than [`BODY_TTL`] is a miss whatever its keys say.
+    folded_at: Instant,
     catalog: Arc<PreconCatalog>,
+}
+
+impl Memo {
+    /// Whether this memo answers a read at `version` and `epoch` made at `now`.
+    fn answers(&self, version: Option<i32>, epoch: i64, now: Instant) -> bool {
+        self.version == version
+            && self.epoch == epoch
+            && now.saturating_duration_since(self.folded_at) < BODY_TTL
+    }
 }
 
 /// The per-process memo held in [`AppState`]: one slot per game.
@@ -68,7 +95,8 @@ pub struct PreconCatalogCache {
 
 impl PreconCatalogCache {
     /// The folded catalog side of `game` at `version` (from [`catalog_version`]), from the
-    /// memo when it was folded at this version and price epoch, else folded now (and kept).
+    /// memo when it was folded at this version and price epoch within [`BODY_TTL`], else
+    /// folded now (and kept, unless the version moved while it was folded).
     pub(super) async fn get(
         &self,
         state: &AppState,
@@ -85,39 +113,34 @@ impl PreconCatalogCache {
         let mut memo = slot.lock().await;
         if let Some(hit) = memo
             .as_ref()
-            .filter(|memo| memo.version == version && memo.epoch == epoch)
+            .filter(|memo| memo.answers(version, epoch, Instant::now()))
         {
             return Ok(hit.catalog.clone());
         }
+        let folded_at = Instant::now();
         let catalog = Arc::new(load_catalog(state, game).await?);
-        *memo = Some(Memo {
-            version,
-            epoch,
-            catalog: catalog.clone(),
-        });
+        // A rebuild committed while this folded: serve the fold, keep nothing (module docs).
+        if catalog_version(state, game).await? == version {
+            *memo = Some(Memo {
+                version,
+                epoch,
+                folded_at,
+                catalog: catalog.clone(),
+            });
+        }
         Ok(catalog)
     }
 }
 
-/// Fold every precon of `game` from the database: the slugs, the deck-proper rows joined to
-/// their catalog cards (a row whose card is gone is skipped, as every precon read skips it),
-/// and the cheapest printing of every identity they run (chunked through the shared
-/// cheapest-printing seam).
+/// Fold every precon of `game` from the database: the deck-proper rows joined to their
+/// precon's slug and their catalog cards in one statement (a row whose card is gone is
+/// skipped, as every precon read skips it), then the cheapest printing of every identity they
+/// run (chunked through the shared cheapest-printing seam).
 async fn load_catalog(state: &AppState, game: &str) -> Result<PreconCatalog, AppError> {
-    let slugs: HashMap<i32, String> = PreconDeck::find()
-        .select_only()
-        .column(precon_deck::Column::Id)
-        .column(precon_deck::Column::Slug)
-        .filter(precon_deck::Column::Game.eq(game))
-        .into_tuple::<(i32, String)>()
-        .all(&state.db)
-        .await?
-        .into_iter()
-        .collect();
-    if slugs.is_empty() {
+    let (rows, slugs) = deck_proper_catalog_rows(state, game).await?;
+    if rows.is_empty() {
         return Ok(PreconCatalog::default());
     }
-    let rows = deck_proper_catalog_rows(state, game).await?;
     let oracle_ids: HashSet<&str> = rows
         .iter()
         .filter_map(|row| row.oracle_id.as_deref().filter(|id| !id.is_empty()))
@@ -126,14 +149,17 @@ async fn load_catalog(state: &AppState, game: &str) -> Result<PreconCatalog, App
     Ok(build_catalog(rows, &slugs, &cheapest))
 }
 
-/// Every deck-proper row of `game`'s precons joined to the five card columns the fold reads.
-/// The game filter rides the join to `precon_decks` (a precon card row carries no game).
+/// Every deck-proper row of `game`'s precons joined to the five card columns the fold reads,
+/// and the slug of every precon those rows belong to — one statement, so the two can never
+/// come from two sides of a rebuild. The game filter rides the join to `precon_decks` (a
+/// precon card row carries no game).
 async fn deck_proper_catalog_rows(
     state: &AppState,
     game: &str,
-) -> Result<Vec<CatalogRow>, AppError> {
+) -> Result<(Vec<CatalogRow>, HashMap<i32, String>), AppError> {
     type Row = (
         i32,
+        String,
         i32,
         Option<String>,
         String,
@@ -144,6 +170,7 @@ async fn deck_proper_catalog_rows(
     let rows: Vec<Row> = PreconDeckCard::find()
         .select_only()
         .column(precon_deck_card::Column::PreconDeckId)
+        .column(precon_deck::Column::Slug)
         .column(precon_deck_card::Column::Quantity)
         .column(card::Column::OracleId)
         .column(card::Column::Name)
@@ -160,10 +187,12 @@ async fn deck_proper_catalog_rows(
         .into_tuple()
         .all(&state.db)
         .await?;
-    Ok(rows
+    let mut slugs = HashMap::new();
+    let rows = rows
         .into_iter()
         .map(
-            |(precon_id, quantity, oracle_id, name, type_line, price_usd, price_usd_foil)| {
+            |(precon_id, slug, quantity, oracle_id, name, type_line, price_usd, price_usd_foil)| {
+                slugs.entry(precon_id).or_insert(slug);
                 CatalogRow {
                     precon_id,
                     quantity,
@@ -175,5 +204,35 @@ async fn deck_proper_catalog_rows(
                 }
             },
         )
-        .collect())
+        .collect();
+    Ok((rows, slugs))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn memo(version: Option<i32>, epoch: i64, folded_at: Instant) -> Memo {
+        Memo {
+            version,
+            epoch,
+            folded_at,
+            catalog: Arc::new(PreconCatalog::default()),
+        }
+    }
+
+    #[test]
+    fn a_memo_answers_its_own_keys_only_within_the_body_ttl() {
+        let folded_at = Instant::now();
+        let memo = memo(Some(7), 3, folded_at);
+        assert!(memo.answers(Some(7), 3, folded_at));
+        assert!(memo.answers(Some(7), 3, folded_at + BODY_TTL / 2));
+        // A rebuild or a price bump keys past it.
+        assert!(!memo.answers(Some(8), 3, folded_at));
+        assert!(!memo.answers(None, 3, folded_at));
+        assert!(!memo.answers(Some(7), 4, folded_at));
+        // A bump that never landed (or a reset epoch climbing back) is bounded by the TTL.
+        assert!(!memo.answers(Some(7), 3, folded_at + BODY_TTL));
+        assert!(!memo.answers(Some(7), 3, folded_at + BODY_TTL * 2));
+    }
 }

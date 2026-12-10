@@ -951,7 +951,10 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `UserRoute::from_path`'s analytics class (and, if the MCP `get_holdings_analysis` exposes it,
   read the cached body through a `*_body` core and charge `rate::HOLDINGS_ANALYSIS`), starting from the shared preamble in
   `collection/analytics_inputs.rs` (the holdings reduction + a kind's newest snapshot date,
-  so the three surfaces can never disagree about which capture is "the latest") — the SPA
+  so the three surfaces can never disagree about which capture is "the latest") — except "What
+  can I build" (below): its three reads start from `decks::collection_supply` (the needed
+  list's supply, not a holdings total), and only its ranking is cached — the detail and buy list
+  are bounded one-precon reads computed per request — the SPA
   invalidates its query key alongside
   `collection-value-history`/`collection-movers` in **both** `holdingQueries.ts` and
   `productHoldingQueries.ts` (a sealed write moves the same totals). **Public sharing exposes sealed products too:** the read-only
@@ -983,8 +986,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
     side's identity, pricing or board rule must move both.
   * **Basic lands are split out, not dropped**: every row reports all-card and non-basic counts,
     and `share` is over the non-basic cards (over every card for a basics-only list). "Basic" is
-    the deck analysis's own test (`decks::is_basic_land_type_line`, shared with
-    `card_copy_limit`) — never a second list of names.
+    the deck analysis's own test (`decks::is_basic_land_type_line`, which `card_copy_limit`'s
+    `is_basic_land` delegates to — one implementation) — never a second list of names.
   * **Money**: missing copies at the cheapest printing (the needed list's `cheapest_usd` rule:
     oracle-wide via `load_cheapest_by_oracle`, else the list's own printings); an unpriced
     missing card is counted (`missing_unpriced_cards`), never $0, and the cost is `null` when
@@ -993,7 +996,11 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
     precon catalog's version — `MAX(precon_decks.id)`, which every wholesale rebuild moves — in
     the key), over a per-process memo of the folded catalog side (`buildable::catalog`, in
     `AppState::precon_catalog`) keyed on that version **and** the game's price epoch
-    (`AnalyticsCache::price_epoch`); a degraded epoch read bypasses the memo, never guesses. A
+    (`AnalyticsCache::price_epoch`) and aged out after the analytics `BODY_TTL` (the backstop
+    for a failed or reset epoch bump, as for the cache's bodies); a degraded epoch read bypasses
+    the memo, never guesses. A fold reads its slugs in the row query (one snapshot, so a fold
+    racing a rebuild never comes back empty) and is not memoised if the version moved while it
+    ran. A
     new writer of the precon tables that does not re-insert the `precon_decks` rows (so the max
     id stays put), or of card prices / oracle ids / type lines outside a sync tick, must bump the
     price epoch or the memo and the cached pages outlive it. The detail and buy
