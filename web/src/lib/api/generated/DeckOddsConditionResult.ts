@@ -31,8 +31,9 @@ copies: number,
  */
 probability: number, 
 /**
- * For a `cards` group: the names asked for that are not in the library (a typo, or a
- * card outside the shuffled sections). Empty otherwise.
+ * For a `cards` group: the names asked for that no library card answers to — by its
+ * full name or either `//` half (a typo, or a card outside the shuffled sections).
+ * Empty otherwise.
  */
 unmatched_names: Array<string>, 
 /**

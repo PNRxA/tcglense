@@ -16,7 +16,8 @@ import {
   usePreconOddsQuery,
   usePublicDeckOddsQuery,
 } from '@/composables/useDeckAnalysis'
-import type { DeckOddsParams, DeckSection } from '@/lib/api'
+import { useDebounced } from '@/composables/useDebounced'
+import { ApiError, type DeckOddsParams, type DeckSection } from '@/lib/api'
 import {
   GROUP_KIND_OPTIONS,
   MAX_CONDITION_COUNT,
@@ -72,20 +73,39 @@ const params = computed<DeckOddsParams>(() => ({
   conditions: encoded.value,
   sections: props.librarySectionIds ?? undefined,
 }))
-const enabled = computed(() => encoded.value !== '')
+// The odds read is in the server's Analytics rate class (a per-user budget shared with the
+// other deck-analysis reads), so the editor's keystrokes and spinner clicks reach the query key
+// only once they pause. The cards-seen slider never touches the key, so it stays instant.
+const ODDS_DEBOUNCE_MS = 300
+const sentParams = useDebounced(() => params.value, ODDS_DEBOUNCE_MS)
+// The request names exactly what the editor shows (not mid-debounce). `params` is a fresh
+// object on every change and the debounced ref takes that same object, so identity says it.
+const settled = computed(() => sentParams.value === params.value)
+// Asked only while the editor AND the debounced request both hold a complete condition:
+// clearing the last one disables the query at once, never sending an empty question.
+const enabled = computed(() => encoded.value !== '' && sentParams.value.conditions !== '')
 
 const game = toRef(props, 'game')
 const deckId = computed(() => props.deckId ?? 0)
 const handle = computed(() => props.handle ?? '')
 const preconSlug = computed(() => props.preconSlug ?? '')
 const oddsQuery = props.preconSlug
-  ? usePreconOddsQuery(game, preconSlug, params, enabled)
+  ? usePreconOddsQuery(game, preconSlug, sentParams, enabled)
   : props.handle
-    ? usePublicDeckOddsQuery(handle, deckId, params, enabled)
-    : useDeckOddsQuery(game, deckId, params, enabled)
+    ? usePublicDeckOddsQuery(handle, deckId, sentParams, enabled)
+    : useDeckOddsQuery(game, deckId, sentParams, enabled)
 const odds = computed(() => (enabled.value ? oddsQuery.data.value : undefined))
-const updating = computed(() => enabled.value && oddsQuery.isFetching.value)
-const failed = computed(() => enabled.value && oddsQuery.isError.value)
+// Mid-debounce counts as updating: the figure on screen answered an earlier question.
+const updating = computed(() => enabled.value && (oddsQuery.isFetching.value || !settled.value))
+/** The failure line: the server's own sentence for a refused question (422) or the rate
+ * limit (429) — both written for a person — else a generic one. */
+const failure = computed(() => {
+  if (!enabled.value || !oddsQuery.isError.value) return null
+  const error = oddsQuery.error.value
+  return error instanceof ApiError && (error.status === 422 || error.status === 429)
+    ? error.message
+    : "These odds couldn't be worked out."
+})
 
 const seenIndex = computed(() =>
   Math.min(Math.max(1, props.cardsSeen), Math.max(1, odds.value?.curve.length ?? 1)),
@@ -97,7 +117,8 @@ const jointLabel = computed(() => percentLabel(odds.value?.curve[seenIndex.value
  * rows sat in other positions — remove the first row and its answer would land on the next
  * — so no per-row result is read off it until the current request's answer lands. */
 function resultFor(condition: OddsConditionDraft) {
-  if (oddsQuery.isPlaceholderData.value) return undefined
+  // Likewise mid-debounce: the answer on hand was asked with an earlier set of rows.
+  if (!settled.value || oddsQuery.isPlaceholderData.value) return undefined
   const index = conditions.value.filter(isComplete).findIndex((c) => c.id === condition.id)
   return index < 0 ? undefined : odds.value?.conditions[index]
 }
@@ -302,7 +323,7 @@ function setMax(condition: OddsConditionDraft, raw: string | number) {
       </li>
     </ul>
 
-    <p v-if="failed" class="text-destructive text-xs">These odds couldn't be worked out.</p>
+    <p v-if="failure" class="text-destructive text-xs">{{ failure }}</p>
     <div
       v-else-if="odds"
       class="flex flex-wrap items-center gap-x-4 gap-y-2 transition-opacity"
@@ -321,7 +342,7 @@ function setMax(condition: OddsConditionDraft, raw: string | number) {
         <UpdatingCue v-if="updating" />
       </p>
     </div>
-    <ul v-if="odds && !failed" class="text-muted-foreground list-disc space-y-0.5 pl-4 text-xs">
+    <ul v-if="odds && !failure" class="text-muted-foreground list-disc space-y-0.5 pl-4 text-xs">
       <li v-for="caveat in odds.caveats" :key="caveat">{{ caveat }}</li>
     </ul>
   </div>

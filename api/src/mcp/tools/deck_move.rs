@@ -155,13 +155,17 @@ pub async fn run(
     // that must precede the write (and be part of it) goes here.
     if preview::requested(input.preview) {
         let txn = preview::begin(ctx.state).await?;
-        let mut output = write_on(ctx, &txn, &deck, &cards, planned).await?;
+        let dry_run = dry_run_on(&txn, &deck, &cards, &planned).await?;
+        let mut output = write_on(ctx, &txn, &deck, &cards, planned, dry_run).await?;
         preview::discard(txn).await?;
         output.preview = true;
         Ok(output)
     } else {
+        // The dry run — and a whole-call refusal such as the section cap — comes before the
+        // automatic snapshot, so a refused call takes none.
+        let dry_run = dry_run_on(&ctx.state.db, &deck, &cards, &planned).await?;
         let auto_snapshot = autosnapshot::before_deck_edit(ctx, &deck).await?;
-        let output = write_on(ctx, &ctx.state.db, &deck, &cards, planned).await?;
+        let output = write_on(ctx, &ctx.state.db, &deck, &cards, planned, dry_run).await?;
         Ok(DeckCardsOutput {
             auto_snapshot,
             ..output
@@ -169,21 +173,32 @@ pub async fn run(
     }
 }
 
-/// The moves and the answer, every read and write on `db` (the pool, or a preview's
-/// transaction).
-async fn write_on<C: ConnectionTrait + TransactionTrait>(
-    ctx: &ToolContext<'_>,
+/// What [`dry_run_on`] read and decided, for [`write_on`]: the deck's sections and which
+/// section holds each card (both as they stand, before any move), each item's check, and the
+/// target sections to create.
+struct DryRun {
+    sections: DeckSections,
+    holders: HashMap<i32, Vec<i32>>,
+    checks: Vec<Result<(), String>>,
+    to_create: Vec<String>,
+}
+
+/// Read the deck and resolve every move against it — writing nothing — and refuse the whole
+/// call here when its new target sections would pass the per-deck cap (the core's own
+/// refusal, [`DeckSections::check_room`]), so a real call takes its automatic snapshot only
+/// once the call is known to go ahead. On `db` (the pool, or a preview's transaction).
+async fn dry_run_on<C: ConnectionTrait>(
     db: &C,
     deck: &deck::Model,
     cards: &HashMap<String, card::Model>,
-    planned: Vec<Planned>,
-) -> Result<DeckCardsOutput, ToolFailure> {
-    let mut sections = DeckSections::load_on(db, deck).await?;
+    planned: &[Planned],
+) -> Result<DryRun, ToolFailure> {
+    let sections = DeckSections::load_on(db, deck).await?;
     let card_ids: Vec<i32> = planned
         .iter()
         .filter_map(|p| cards.get(&p.card_id).map(|c| c.id))
         .collect();
-    let mut holders = holding_sections(db, deck, card_ids).await?;
+    let holders = holding_sections(db, deck, card_ids).await?;
 
     // A dry run over copies: every item resolved against the deck as the earlier items of
     // this call leave it (a card moved twice is found where the first move put it), with a
@@ -193,7 +208,7 @@ async fn write_on<C: ConnectionTrait + TransactionTrait>(
     let mut dry_holders = holders.clone();
     let mut checks: Vec<Result<(), String>> = Vec::with_capacity(planned.len());
     let mut to_create: Vec<String> = Vec::new();
-    for item in &planned {
+    for item in planned {
         let Some(card) = cards.get(&item.card_id) else {
             checks.push(Err(unknown_card(&item.card_id)));
             continue;
@@ -226,6 +241,31 @@ async fn write_on<C: ConnectionTrait + TransactionTrait>(
         record_move(&mut dry_holders, card.id, from_id, to_id);
         checks.push(Ok(()));
     }
+    sections.check_room(to_create.len())?;
+    Ok(DryRun {
+        sections,
+        holders,
+        checks,
+        to_create,
+    })
+}
+
+/// The moves and the answer, every read and write on `db` (the pool, or a preview's
+/// transaction), after [`dry_run_on`].
+async fn write_on<C: ConnectionTrait + TransactionTrait>(
+    ctx: &ToolContext<'_>,
+    db: &C,
+    deck: &deck::Model,
+    cards: &HashMap<String, card::Model>,
+    planned: Vec<Planned>,
+    dry_run: DryRun,
+) -> Result<DeckCardsOutput, ToolFailure> {
+    let DryRun {
+        mut sections,
+        mut holders,
+        checks,
+        to_create,
+    } = dry_run;
     let created_sections = sections.create_missing(db, deck, &to_create).await?;
 
     // The moves, each resolved again at apply time against the live holder map (kept up to

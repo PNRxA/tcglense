@@ -39,6 +39,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
+use sea_orm::sea_query::{Expr, SimpleExpr};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QuerySelect};
 
 use crate::analytics_cache::BODY_TTL;
@@ -149,10 +150,12 @@ async fn load_catalog(state: &AppState, game: &str) -> Result<PreconCatalog, App
     Ok(build_catalog(rows, &slugs, &cheapest))
 }
 
-/// Every deck-proper row of `game`'s precons joined to the five card columns the fold reads,
-/// and the slug of every precon those rows belong to — one statement, so the two can never
-/// come from two sides of a rebuild. The game filter rides the join to `precon_decks` (a
-/// precon card row carries no game).
+/// Every deck-proper row of `game`'s precons joined to the card columns the fold reads, and
+/// the slug of every precon those rows belong to — one statement, so the two can never come
+/// from two sides of a rebuild. The game filter rides the join to `precon_decks` (a precon
+/// card row carries no game). `card_faces` is selected only where `type_line` is NULL (a
+/// `CASE`, `ELSE NULL`), so the basic-land test can read a reversible printing's first face
+/// without pulling every row's faces JSON into the fold.
 async fn deck_proper_catalog_rows(
     state: &AppState,
     game: &str,
@@ -166,7 +169,14 @@ async fn deck_proper_catalog_rows(
         Option<String>,
         Option<String>,
         Option<String>,
+        Option<String>,
     );
+    let faces_when_untyped: SimpleExpr = Expr::case(
+        Expr::col((card::Entity, card::Column::TypeLine)).is_null(),
+        Expr::col((card::Entity, card::Column::CardFaces)),
+    )
+    .finally(Expr::value(Option::<String>::None))
+    .into();
     let rows: Vec<Row> = PreconDeckCard::find()
         .select_only()
         .column(precon_deck_card::Column::PreconDeckId)
@@ -175,6 +185,7 @@ async fn deck_proper_catalog_rows(
         .column(card::Column::OracleId)
         .column(card::Column::Name)
         .column(card::Column::TypeLine)
+        .column_as(faces_when_untyped, "card_faces")
         .column(card::Column::PriceUsd)
         .column(card::Column::PriceUsdFoil)
         .inner_join(Card)
@@ -191,7 +202,17 @@ async fn deck_proper_catalog_rows(
     let rows = rows
         .into_iter()
         .map(
-            |(precon_id, slug, quantity, oracle_id, name, type_line, price_usd, price_usd_foil)| {
+            |(
+                precon_id,
+                slug,
+                quantity,
+                oracle_id,
+                name,
+                type_line,
+                card_faces,
+                price_usd,
+                price_usd_foil,
+            )| {
                 slugs.entry(precon_id).or_insert(slug);
                 CatalogRow {
                     precon_id,
@@ -199,6 +220,7 @@ async fn deck_proper_catalog_rows(
                     oracle_id,
                     name,
                     type_line,
+                    card_faces,
                     price_usd,
                     price_usd_foil,
                 }

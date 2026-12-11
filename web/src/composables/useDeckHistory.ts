@@ -71,9 +71,15 @@ export function useDeckHistory(game: Ref<string>, deckId: Ref<number>, open: Ref
     if (!value && !restoring.value) restoreTarget.value = null
   }
 
+  // Set synchronously on the click: the dialog button's `:disabled="restoring"` lags it by a
+  // render, and a second restore sent in that gap would take its undo snapshot of the
+  // already-restored deck — leaving "Undo restore" a no-op.
+  let restoreInFlight = false
+
   async function confirmRestore() {
     const target = restoreTarget.value
-    if (!target) return
+    if (!target || restoreInFlight) return
+    restoreInFlight = true
     restoreError.value = null
     try {
       restoreResult.value = await restoreMutation.mutateAsync({
@@ -85,6 +91,8 @@ export function useDeckHistory(game: Ref<string>, deckId: Ref<number>, open: Ref
       viewing.value = null
     } catch (error) {
       restoreError.value = messageOf(error, 'Could not restore this snapshot. Please retry.')
+    } finally {
+      restoreInFlight = false
     }
   }
 

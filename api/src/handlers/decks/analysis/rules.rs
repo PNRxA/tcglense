@@ -1,5 +1,5 @@
 //! Deck-**construction** rules per format: how many cards a deck holds, how many copies of
-//! one name, what the command zone contains, and whether the 99 stay inside the commander's
+//! one card, what the command zone contains, and whether the 99 stay inside the commander's
 //! colour identity. The per-card side of legality — the provider's banned/restricted data —
 //! is [`super::legality`], which composes the two; nothing here reaches back into it, so
 //! the dependency stays one-way.
@@ -22,6 +22,7 @@ use std::collections::{HashMap, HashSet};
 use serde::Serialize;
 
 use crate::handlers::decks::DeckSectionResponse;
+use crate::handlers::decks::needed::identity_key;
 
 use super::{AnalysisEntry, CardFacts};
 
@@ -310,7 +311,8 @@ enum DeckSize {
 #[derive(Clone, Copy, Debug)]
 struct FormatRules {
     size: DeckSize,
-    /// Copies of one card name across the deck, sideboard included (1 = singleton).
+    /// Copies of one card across the deck — every printing of it, by identity — sideboard
+    /// included (1 = singleton).
     max_copies: i64,
     /// Cards allowed in sideboard sections; `None` when the format has no sideboard.
     max_sideboard: Option<i64>,
@@ -516,7 +518,7 @@ pub(crate) struct DeckRuleCardIssue {
     pub card_id: String,
     pub name: String,
     pub status: DeckRuleCardStatus,
-    /// Total copies of that name in the deck.
+    /// Total copies of that card in the deck — every printing of it, by identity.
     pub quantity: i64,
 }
 
@@ -599,11 +601,28 @@ fn unique_in_order(values: impl IntoIterator<Item = String>) -> Vec<String> {
     seen
 }
 
-/// One card name folded across every section and printing it appears in.
-struct NameFold<'a> {
+/// One card folded across every section and printing it appears in, by **identity**
+/// (`identity_key`: the oracle id, else the name) — not by printed name, which a Secret Lair
+/// reversible printing ("Sol Ring // Sol Ring") spells differently from every other printing
+/// of the same card.
+struct CardFold<'a> {
+    /// The representative printing the fold is judged and named by: the first seen, swapped
+    /// for a printing whose name is the card's own as soon as one turns up (see
+    /// [`plainer_name`]).
     facts: &'a CardFacts,
     card_ids: Vec<String>,
     copies: i64,
+}
+
+/// Whether `candidate` names the card more plainly than `current` does — the reversible
+/// printing's `Name // Name` against the `Name` every other printing (and the rule text the
+/// player reads) uses. Only ever true for a candidate that is one of `current`'s own halves,
+/// so a split card or an MDFC, whose every printing carries the same `A // B` name, never
+/// swaps.
+pub(super) fn plainer_name(current: &CardFacts, candidate: &CardFacts) -> bool {
+    current.name.contains("//")
+        && !candidate.name.contains("//")
+        && answers_to(current, &candidate.name.to_lowercase())
 }
 
 /// Which colours a Rulebreaker's "`N` colour(s) of your choice not in your commander's
@@ -614,7 +633,7 @@ struct NameFold<'a> {
 /// Bounded by the five colours however large `count` is, so the subset scan is at most 32
 /// combinations of at most five candidates — the deck itself never enters the exponent.
 fn best_extra_colours(
-    off_colour: &[&NameFold],
+    off_colour: &[&CardFold],
     identity: &[String],
     cards: &CardMatcher,
     count: usize,
@@ -696,9 +715,11 @@ pub(crate) fn evaluate_deck_rules(
     let mut violations: Vec<DeckRuleViolation> = Vec::new();
     let mut card_issues: Vec<DeckRuleCardIssue> = Vec::new();
 
-    // Pass 1: split the deck into zones and fold copies by name (a name's total spans every
-    // section and printing, so 3 of one art plus 2 of another is five copies). Insertion
-    // order is preserved so the issue list reads in the deck's own card order.
+    // Pass 1: split the deck into zones and fold copies by card **identity** (a card's total
+    // spans every section and printing, so 3 of one art plus 2 of another is five copies —
+    // and a reversible printing, whose stored name is `Name // Name`, counts with its card
+    // rather than as a card of its own). Insertion order is preserved so the issue
+    // list reads in the deck's own card order.
     // One entry per command-zone **row** with its copy count — never one per copy. A row's
     // count is caller-controlled up to a million per finish, so expanding it here would let
     // one `GET` allocate (and then linearly scan) an arbitrarily large vector. Only the
@@ -706,8 +727,8 @@ pub(crate) fn evaluate_deck_rules(
     // places that need the cards expand it themselves, under a bound.
     let mut commanders: Vec<(&CardFacts, i64)> = Vec::new();
     let mut commander_count = 0i64;
-    let mut folds: Vec<NameFold> = Vec::new();
-    let mut fold_index: HashMap<&str, usize> = HashMap::new();
+    let mut folds: Vec<CardFold> = Vec::new();
+    let mut fold_index: HashMap<String, usize> = HashMap::new();
     let mut deck_copies = 0i64;
     let mut sideboard_copies = 0i64;
     for entry in entries {
@@ -731,14 +752,19 @@ pub(crate) fn evaluate_deck_rules(
             deck_copies += copies;
         }
 
-        match fold_index.get(entry.facts.name.as_str()) {
+        let key = identity_key(entry.facts.oracle_id.as_deref(), &entry.facts.name);
+        match fold_index.get(&key) {
             Some(&index) => {
-                folds[index].card_ids.push(entry.facts.id.clone());
-                folds[index].copies += copies;
+                let fold = &mut folds[index];
+                fold.card_ids.push(entry.facts.id.clone());
+                fold.copies += copies;
+                if plainer_name(fold.facts, &entry.facts) {
+                    fold.facts = &entry.facts;
+                }
             }
             None => {
-                fold_index.insert(entry.facts.name.as_str(), folds.len());
-                folds.push(NameFold {
+                fold_index.insert(key, folds.len());
+                folds.push(CardFold {
                     facts: &entry.facts,
                     card_ids: vec![entry.facts.id.clone()],
                     copies,
@@ -830,16 +856,21 @@ pub(crate) fn evaluate_deck_rules(
                     .iter()
                     .flat_map(|(card, _)| card.color_identity.iter().cloned()),
             );
-            // By name, not by row: the commander's own identity defines the deck's, and a
+            // By card, not by row: the commander's own identity defines the deck's, and a
             // second printing of it in the 99 is a copy-limit matter, not an off-colour one.
-            let commander_names: Vec<&str> = commanders
+            // Compared by the fold's own identity key, so a reversible printing in the zone
+            // still covers the fold its plainly-named printing in the 99 now represents.
+            let commander_keys: HashSet<String> = commanders
                 .iter()
-                .map(|(card, _)| card.name.as_str())
+                .map(|(card, _)| identity_key(card.oracle_id.as_deref(), &card.name))
                 .collect();
-            let mut off_colour: Vec<&NameFold> = folds
+            let mut off_colour: Vec<&CardFold> = folds
                 .iter()
                 .filter(|fold| {
-                    !commander_names.contains(&fold.facts.name.as_str())
+                    !commander_keys.contains(&identity_key(
+                        fold.facts.oracle_id.as_deref(),
+                        &fold.facts.name,
+                    ))
                         && fold
                             .facts
                             .color_identity
@@ -1307,6 +1338,113 @@ mod tests {
                 .iter()
                 .all(|i| i.status == DeckRuleCardStatus::OverLimit && i.quantity == 2)
         );
+    }
+
+    /// A deck row with an oracle id — the identity the copy-limit fold keys on.
+    fn printing(id: &str, name: &str, oracle: &str, quantity: i32) -> AnalysisEntry {
+        let mut row = entry(id, name, 1, quantity, 0).type_line("Artifact");
+        row.facts.oracle_id = Some(oracle.to_string());
+        row
+    }
+
+    fn over_limit(result: DeckRuleResult) -> Vec<DeckRuleCardIssue> {
+        result
+            .card_issues
+            .into_iter()
+            .filter(|i| i.status == DeckRuleCardStatus::OverLimit)
+            .collect()
+    }
+
+    #[test]
+    fn a_reversible_printing_counts_with_its_card_for_the_copy_limit() {
+        // "Sol Ring // Sol Ring" is the Secret Lair reversible printing's stored name; it
+        // shares Sol Ring's oracle id, so one of each is two Sol Rings in a singleton deck.
+        // The reversible row comes first so the plain name has to win the swap.
+        let sections = [section(1, "Ramp", false)];
+        let rows = [
+            printing("sld", "Sol Ring // Sol Ring", "o-sol", 1),
+            printing("c21", "Sol Ring", "o-sol", 1),
+        ];
+        let refs: Vec<&AnalysisEntry> = rows.iter().collect();
+        let issues = over_limit(evaluate_deck_rules("commander", &refs, &sections));
+        assert_eq!(issues.len(), 2, "one chip per printing involved");
+        assert_eq!(
+            issues
+                .iter()
+                .map(|i| i.card_id.as_str())
+                .collect::<Vec<_>>(),
+            ["sld", "c21"],
+            "in the deck's own order"
+        );
+        assert!(
+            issues
+                .iter()
+                .all(|i| i.name == "Sol Ring" && i.quantity == 2),
+            "named by the card's own name, counting both: {issues:?}"
+        );
+
+        // 3 + 2 across the two spellings is five copies of a 4-of.
+        let rows = [
+            printing("c21", "Sol Ring", "o-sol", 3),
+            printing("sld", "Sol Ring // Sol Ring", "o-sol", 2),
+        ];
+        let refs: Vec<&AnalysisEntry> = rows.iter().collect();
+        let issues = over_limit(evaluate_deck_rules("modern", &refs, &sections));
+        assert_eq!(issues.len(), 2);
+        assert!(
+            issues
+                .iter()
+                .all(|i| i.name == "Sol Ring" && i.quantity == 5)
+        );
+
+        // The reversible printing alone is one copy of one card — nothing to say.
+        let rows = [printing("sld", "Sol Ring // Sol Ring", "o-sol", 1)];
+        let refs: Vec<&AnalysisEntry> = rows.iter().collect();
+        assert!(over_limit(evaluate_deck_rules("commander", &refs, &sections)).is_empty());
+
+        // A row with no oracle id falls back to its name, as the identity seam does: the two
+        // spellings are then two cards, never one.
+        let mut bare = entry("x", "Sol Ring // Sol Ring", 1, 1, 0);
+        bare.facts.oracle_id = None;
+        let rows = [bare, entry("y", "Sol Ring", 1, 1, 0)];
+        let refs: Vec<&AnalysisEntry> = rows.iter().collect();
+        assert!(over_limit(evaluate_deck_rules("commander", &refs, &sections)).is_empty());
+    }
+
+    #[test]
+    fn a_split_card_keeps_its_own_name_and_any_number_survives_either_spelling() {
+        let sections = [section(1, "Main", false)];
+        // Every printing of a split card carries the same `A // B` name — no swap to a half.
+        let rows = [
+            printing("a", "Fire // Ice", "o-fire", 1),
+            printing("b", "Fire // Ice", "o-fire", 1),
+        ];
+        let refs: Vec<&AnalysisEntry> = rows.iter().collect();
+        let issues = over_limit(evaluate_deck_rules("commander", &refs, &sections));
+        assert!(issues.iter().all(|i| i.name == "Fire // Ice") && issues.len() == 2);
+
+        // "Any number of cards named" read off whichever printing represents the fold —
+        // the reversible one first here, its rules text joined from its faces.
+        let text = "A deck can have any number of cards named Relentless Rats.";
+        let mut sld = entry("sld", "Relentless Rats // Relentless Rats", 1, 20, 0)
+            .oracle(&format!("{text}\n{text}"));
+        sld.facts.oracle_id = Some("o-rats".into());
+        let mut plain = entry("m10", "Relentless Rats", 1, 20, 0).oracle(text);
+        plain.facts.oracle_id = Some("o-rats".into());
+        for rows in [[sld.clone(), plain.clone()], [plain, sld]] {
+            let refs: Vec<&AnalysisEntry> = rows.iter().collect();
+            assert!(over_limit(evaluate_deck_rules("commander", &refs, &sections)).is_empty());
+        }
+
+        // A basic land judged off a reversible printing's face type line stays unlimited.
+        let mut forest =
+            entry("sld", "Forest // Forest", 1, 30, 0).type_line("Basic Land — Forest");
+        forest.facts.oracle_id = Some("o-forest".into());
+        let mut plain = entry("m21", "Forest", 1, 30, 0).type_line("Basic Land — Forest");
+        plain.facts.oracle_id = Some("o-forest".into());
+        let rows = [forest, plain];
+        let refs: Vec<&AnalysisEntry> = rows.iter().collect();
+        assert!(over_limit(evaluate_deck_rules("commander", &refs, &sections)).is_empty());
     }
 
     #[test]

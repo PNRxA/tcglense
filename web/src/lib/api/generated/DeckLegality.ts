@@ -25,7 +25,7 @@ issues: Array<DeckLegalityIssue>,
  */
 violations: Array<DeckRuleViolation>, 
 /**
- * Per-**printing** status for every entry belonging to an offending name, keyed by
+ * Per-**printing** status for every entry belonging to an offending card, keyed by
  * external card id — what a deck view chips onto a tile.
  */
 card_statuses: { [key in string]: DeckIssueStatus }, 

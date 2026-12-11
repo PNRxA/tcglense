@@ -69,6 +69,7 @@ mod mcp_play;
 mod mcp_play_seal;
 mod mcp_preview_decks;
 mod mcp_preview_holdings;
+mod mcp_preview_refusals;
 mod mcp_products;
 mod mcp_prompts_resources;
 mod mcp_rules;

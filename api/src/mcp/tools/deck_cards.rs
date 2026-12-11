@@ -247,13 +247,17 @@ pub async fn run(
     // that must precede the write (and be part of it) goes here.
     if preview::requested(input.preview) {
         let txn = preview::begin(ctx.state).await?;
-        let mut output = write_on(ctx, &txn, &deck, &cards, planned, direction).await?;
+        let resolution = resolve_on(&txn, &deck, &cards, &planned, direction).await?;
+        let mut output = write_on(ctx, &txn, &deck, &cards, planned, resolution).await?;
         preview::discard(txn).await?;
         output.preview = true;
         Ok(output)
     } else {
+        // Resolved — and a whole-call refusal such as the section cap decided — before the
+        // automatic snapshot, so a refused call takes none.
+        let resolution = resolve_on(&ctx.state.db, &deck, &cards, &planned, direction).await?;
         let auto_snapshot = autosnapshot::before_deck_edit(ctx, &deck).await?;
-        let output = write_on(ctx, &ctx.state.db, &deck, &cards, planned, direction).await?;
+        let output = write_on(ctx, &ctx.state.db, &deck, &cards, planned, resolution).await?;
         Ok(DeckCardsOutput {
             auto_snapshot,
             ..output
@@ -268,9 +272,9 @@ async fn write_on<C: ConnectionTrait + TransactionTrait>(
     deck: &deck::Model,
     cards: &HashMap<String, card::Model>,
     planned: Vec<Planned>,
-    direction: Direction,
+    resolution: Resolution,
 ) -> Result<DeckCardsOutput, ToolFailure> {
-    let (created_sections, items) = apply_on(db, deck, cards, planned, direction).await?;
+    let (created_sections, items) = write_resolved_on(db, deck, cards, planned, resolution).await?;
     Ok(DeckCardsOutput {
         deck: deck_ref_on(ctx, db, deck).await?,
         created_sections,
@@ -324,7 +328,7 @@ pub async fn apply(
 }
 
 /// [`apply`] with the cards already looked up, every section read and write on `db` (the
-/// pool, or a preview's transaction).
+/// pool, or a preview's transaction): [`resolve_on`], then [`write_resolved_on`].
 async fn apply_on<C: ConnectionTrait + TransactionTrait>(
     db: &C,
     deck: &deck::Model,
@@ -332,10 +336,36 @@ async fn apply_on<C: ConnectionTrait + TransactionTrait>(
     planned: Vec<Planned>,
     direction: Direction,
 ) -> Result<(Vec<String>, Vec<DeckCardResult>), ToolFailure> {
+    let resolution = resolve_on(db, deck, cards, &planned, direction).await?;
+    write_resolved_on(db, deck, cards, planned, resolution).await
+}
+
+/// Where every planned item lands, read but not yet written: the deck's sections, the
+/// per-item failures so far (`None` = resolved), the resolved items and the target sections
+/// still to be created.
+#[derive(Default)]
+struct Resolution {
+    sections: DeckSections,
+    results: Vec<Option<DeckCardResult>>,
+    resolved: Vec<Resolved>,
+    to_create: Vec<String>,
+}
+
+/// The read half of [`apply_on`]: resolve every card's section by name — writing nothing —
+/// and refuse the whole call here when its new sections would pass the per-deck cap (the
+/// core's own refusal, [`DeckSections::check_room`]), so a real call can take its automatic
+/// snapshot between this and [`write_resolved_on`] knowing the call goes ahead.
+async fn resolve_on<C: ConnectionTrait>(
+    db: &C,
+    deck: &deck::Model,
+    cards: &HashMap<String, card::Model>,
+    planned: &[Planned],
+    direction: Direction,
+) -> Result<Resolution, ToolFailure> {
     if planned.is_empty() {
-        return Ok((Vec::new(), Vec::new()));
+        return Ok(Resolution::default());
     }
-    let mut sections = DeckSections::load_on(db, deck).await?;
+    let sections = DeckSections::load_on(db, deck).await?;
     let holders = match direction {
         Direction::Add => Default::default(),
         Direction::Remove => {
@@ -408,7 +438,32 @@ async fn apply_on<C: ConnectionTrait + TransactionTrait>(
         }
     }
 
-    // Sections first (a cap failure stops the call before any card is written), then every
+    sections.check_room(to_create.len())?;
+    Ok(Resolution {
+        sections,
+        results,
+        resolved,
+        to_create,
+    })
+}
+
+/// The write half of [`apply_on`]: create the missing target sections, then send every
+/// resolved item to the adjust core in **one** call. Returns the created section names and
+/// the per-item results, in input order.
+async fn write_resolved_on<C: ConnectionTrait + TransactionTrait>(
+    db: &C,
+    deck: &deck::Model,
+    cards: &HashMap<String, card::Model>,
+    planned: Vec<Planned>,
+    resolution: Resolution,
+) -> Result<(Vec<String>, Vec<DeckCardResult>), ToolFailure> {
+    let Resolution {
+        mut sections,
+        mut results,
+        mut resolved,
+        to_create,
+    } = resolution;
+    // Sections first (a failure stops the call before any card is written), then every
     // surviving item in one transaction.
     let created = sections.create_missing(db, deck, &to_create).await?;
     let mut deltas = Vec::with_capacity(resolved.len());

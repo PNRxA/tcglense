@@ -106,10 +106,17 @@ describe('buildableCostLine', () => {
     )
   })
 
-  it('says nothing rather than $0 when nothing missing is priced, or nothing is missing', () => {
-    expect(
-      buildableCostLine(row({ missing_cheapest_usd: null, missing_unpriced_cards: 3 }), usd),
-    ).toBeNull()
+  it('says the missing cards are unpriced rather than $0 when none of them is priced', () => {
+    const line = buildableCostLine(
+      row({ missing_cheapest_usd: null, missing_unpriced_cards: 3 }),
+      usd,
+    )
+    expect(line?.text).toBe('no prices for the missing cards')
+    expect(line?.text).not.toContain('$')
+    expect(line?.title).not.toContain('$')
+  })
+
+  it('says nothing for a complete deck', () => {
     expect(buildableCostLine(row({ missing_count: 0, missing_cheapest_usd: null }), usd)).toBeNull()
   })
 })

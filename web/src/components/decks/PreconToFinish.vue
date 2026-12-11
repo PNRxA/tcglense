@@ -48,11 +48,8 @@ const progress = computed(() => (summary.value ? buildableProgressLine(summary.v
 const cost = computed(() =>
   summary.value ? buildableCostLine(summary.value, money.formatUsd) : null,
 )
-// The money isn't priced at all, though cards are missing: say so rather than leave the
-// reader wondering whether the cost line failed to load.
-const unpricedOnly = computed(
-  () => !!summary.value && !isComplete(summary.value) && cost.value === null,
-)
+// A shortfall with nothing priced still gets a line ("no prices for the missing cards") from
+// `buildableCostLine`, so the reader never wonders whether the cost failed to load.
 
 // "Buy all" through the shared dialog, with this precon's buy-list read plugged in — the same
 // missing list as the grid below, so the cart can't disagree with it.
@@ -105,9 +102,6 @@ const buySource = computed<BuyListSource>(() => ({
               {{ progress }}
               <span v-if="cost" class="text-muted-foreground" :title="cost.title">
                 · {{ cost.text }}
-              </span>
-              <span v-else-if="unpricedOnly" class="text-muted-foreground">
-                · no prices for the missing cards
               </span>
             </p>
             <!-- Straight to a store's bulk-entry page with the missing cards. -->
