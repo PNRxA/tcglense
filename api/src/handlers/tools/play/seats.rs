@@ -16,11 +16,12 @@
 use axum::{Json, extract::State, http::HeaderMap, http::StatusCode};
 use chrono::Utc;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, Condition, EntityTrait, QueryFilter, Set, SqlErr,
+    ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, EntityTrait, QueryFilter, Set,
     TransactionTrait,
 };
 
 use crate::auth::extractor::MaybeUser;
+use crate::db::is_unique_violation;
 use crate::entities::prelude::PlaySeat;
 use crate::entities::{play_room, play_seat, user};
 use crate::error::AppError;
@@ -121,27 +122,20 @@ pub async fn join_room(
         .ok_or_else(|| AppError::Conflict("this table is full".to_string()))?;
 
     let (token, token_hash) = generate_seat_token();
-    let seat = play_seat::ActiveModel {
-        room_id: Set(room.id),
-        seat_index: Set(seat_index),
-        user_id: Set(user.as_ref().map(|u| u.id)),
-        display_name: Set(name),
-        token_hash: Set(token_hash),
-        ready: Set(false),
-        created_at: Set(Utc::now()),
-        ..Default::default()
-    }
-    .insert(&txn)
-    .await
-    .map_err(|err| {
-        // Someone took the same chair in the same instant (`idx_play_seats_room_seat_index`):
-        // a conflict to retry, not a raw database error.
-        if matches!(err.sql_err(), Some(SqlErr::UniqueConstraintViolation(_))) {
-            AppError::Conflict("that chair was just taken; try joining again".to_string())
-        } else {
-            err.into()
-        }
-    })?;
+    let seat = insert_seat(
+        &txn,
+        play_seat::ActiveModel {
+            room_id: Set(room.id),
+            seat_index: Set(seat_index),
+            user_id: Set(user.as_ref().map(|u| u.id)),
+            display_name: Set(name),
+            token_hash: Set(token_hash),
+            ready: Set(false),
+            created_at: Set(Utc::now()),
+            ..Default::default()
+        },
+    )
+    .await?;
     touch_room(&txn, room.id).await?;
     txn.commit().await?;
 
@@ -355,6 +349,29 @@ pub(crate) async fn remove_seat_for(
 }
 
 // ---------- Helpers ----------
+
+/// The answer to a join that lost its chair to another join in the same instant — the human
+/// join's and the assistant join's (`assistant::join_as_assistant_for`) alike.
+pub(crate) fn chair_taken() -> AppError {
+    AppError::Conflict("that chair was just taken; try joining again".to_string())
+}
+
+/// The insert step of a human join, on the join's transaction: someone taking the same chair
+/// in the same instant (`idx_play_seats_room_seat_index`) is a `409` to retry, not a raw
+/// database error. Split out so a test can run it against a chair already taken — the race the
+/// in-transaction re-check otherwise hides on a single SQLite connection.
+pub(crate) async fn insert_seat<C: ConnectionTrait>(
+    db: &C,
+    seat: play_seat::ActiveModel,
+) -> Result<play_seat::Model, AppError> {
+    seat.insert(db).await.map_err(|err| {
+        if is_unique_violation(&err) {
+            chair_taken()
+        } else {
+            err.into()
+        }
+    })
+}
 
 /// The `JoinResponse` every join path answers with: the room as everyone sees it, the
 /// caller's seat, and the token that seat is held by.

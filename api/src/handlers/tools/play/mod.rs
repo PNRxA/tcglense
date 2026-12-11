@@ -52,6 +52,8 @@ use crate::state::AppState;
 
 pub(crate) mod assistant;
 pub(crate) mod decks;
+#[cfg(test)]
+pub(crate) mod join_races;
 pub(crate) mod registry;
 pub(crate) mod rooms;
 pub(crate) mod seats;

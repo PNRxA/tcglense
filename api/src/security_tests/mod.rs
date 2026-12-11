@@ -83,6 +83,7 @@ mod oracle_tags;
 mod pagination;
 mod password_reset;
 mod play;
+mod play_join_races;
 mod play_ws;
 mod precons;
 mod products;

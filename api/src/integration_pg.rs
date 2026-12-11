@@ -2446,3 +2446,93 @@ async fn oauth_prunes_run_on_pg() {
 
     db.teardown().await;
 }
+
+// ---------------------------------------------------------------------------
+// Play table: the seat joins' unique-index backstops
+// ---------------------------------------------------------------------------
+
+/// The four staged collision scenarios (`handlers::tools::play::join_races`) on live
+/// Postgres: its unique-violation shape (SQLSTATE 23505, raised inside a transaction that is
+/// then aborted) must read as `db::is_unique_violation` exactly as SQLite's 2067 does, and
+/// the loser's rollback must leave the connection usable for the re-read.
+#[tokio::test]
+#[ignore = "requires a live Postgres; set TCGLENSE_TEST_POSTGRES_URL, run with --ignored"]
+async fn play_join_collisions_on_pg() {
+    use crate::handlers::tools::play::join_races;
+
+    let Some(base) = test_pg_url() else {
+        return;
+    };
+    let db = PgTestDb::create(&base).await;
+    let state = pg_state(db.conn().clone());
+    join_races::assistant_index_collision(&state, "PG").await;
+    join_races::seat_index_collision_then_retry(&state, "PG").await;
+    join_races::seat_index_collision_exhausted(&state, "PG").await;
+    join_races::human_join_collision(&state, "PG").await;
+    db.teardown().await;
+}
+
+/// A genuinely concurrent assistant join on Postgres: eight joins of the same account's
+/// assistant at once, over a pool wide enough that their transactions really overlap. Whether
+/// a loser is caught by the in-transaction re-check or by `idx_play_seats_room_assistant`,
+/// every call answers (none errors), all eight get the same seat, exactly one created it, and
+/// one row exists.
+#[tokio::test]
+#[ignore = "requires a live Postgres; set TCGLENSE_TEST_POSTGRES_URL, run with --ignored"]
+async fn concurrent_assistant_joins_seat_one_on_pg() {
+    use crate::entities::prelude::{PlaySeat, User};
+    use crate::entities::{play_room, play_seat};
+    use crate::handlers::tools::play::assistant::join_as_assistant_for;
+
+    let Some(base) = test_pg_url() else {
+        return;
+    };
+    let db = PgTestDb::create(&base).await;
+    let wide = db.wide_pool(8).await;
+    let state = pg_state(wide.clone());
+    let uid = insert_user(&wide, "play-race@x.test").await;
+    let host = User::find_by_id(uid)
+        .one(&wide)
+        .await
+        .expect("read")
+        .expect("user");
+    let now = Utc::now();
+    let room = play_room::ActiveModel {
+        code: Set("PGRACE".to_string()),
+        game: Set("mtg".to_string()),
+        host_user_id: Set(uid),
+        label: Set(String::new()),
+        format: Set("constructed".to_string()),
+        starting_life: Set(20),
+        max_players: Set(6),
+        status: Set("lobby".to_string()),
+        state: Set(None),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    }
+    .insert(&wide)
+    .await
+    .expect("room");
+
+    let joins = futures_util::future::join_all(
+        (0..8).map(|_| join_as_assistant_for(&state, "mtg", "PGRACE", &host, None)),
+    )
+    .await;
+    let joins: Vec<_> = joins
+        .into_iter()
+        .map(|join| join.expect("every concurrent join answers"))
+        .collect();
+    assert_eq!(joins.iter().filter(|join| join.created).count(), 1);
+    assert!(joins.iter().all(|join| join.seat.id == joins[0].seat.id));
+    let rows = PlaySeat::find()
+        .filter(play_seat::Column::RoomId.eq(room.id))
+        .filter(play_seat::Column::AssistantUserId.eq(uid))
+        .count(&wide)
+        .await
+        .expect("count");
+    assert_eq!(rows, 1);
+
+    wide.close().await.expect("close");
+    db.teardown().await;
+}

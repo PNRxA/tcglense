@@ -7,7 +7,7 @@ use axum::{
 use axum_extra::extract::cookie::CookieJar;
 use chrono::Utc;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set, SqlErr, TransactionTrait,
+    ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set, TransactionTrait,
     prelude::DateTimeUtc, sea_query::Expr,
 };
 use serde::{Deserialize, Serialize};
@@ -324,7 +324,7 @@ pub async fn register(
                 // unique index is the source of truth. Fall through to the row
                 // that won rather than answering differently (no 409 here — an
                 // existing account must be indistinguishable from a new one).
-                Err(err) if matches!(err.sql_err(), Some(SqlErr::UniqueConstraintViolation(_))) => {
+                Err(err) if crate::db::is_unique_violation(&err) => {
                     match User::find()
                         .filter(user::Column::Email.eq(&email))
                         .one(&state.db)
@@ -766,7 +766,7 @@ async fn assign_username(
         match active.update(db).await {
             Ok(row) => return Ok(row),
             // Lost the (lower(username), discriminator) race — re-allocate and retry.
-            Err(e) if matches!(e.sql_err(), Some(SqlErr::UniqueConstraintViolation(_))) => continue,
+            Err(e) if crate::db::is_unique_violation(&e) => continue,
             Err(e) => return Err(e.into()),
         }
     }

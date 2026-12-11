@@ -17,7 +17,7 @@ use std::borrow::Cow;
 use std::time::Duration;
 
 use sea_orm::{
-    ConnectOptions, DatabaseBackend, IdenStatic, Iterable,
+    ConnectOptions, DatabaseBackend, DbErr, IdenStatic, Iterable, SqlErr,
     sea_query::{Expr, SimpleExpr},
     sqlx::sqlite::SqliteJournalMode,
 };
@@ -247,6 +247,16 @@ where
     } else {
         pred
     })
+}
+
+/// Whether `err` is a unique-constraint violation (a unique index or primary key rejected the
+/// write) — on **either** backend: sea-orm's `sql_err` reads SQLite's extended codes (`2067`
+/// UNIQUE, `1555` PRIMARY KEY) and Postgres' SQLSTATE `23505` into the one variant. The one
+/// spelling every "a concurrent writer got there first" branch uses (the signup and username
+/// retry loops, the play table's seat joins), rather than each matching the enum itself. It
+/// does not say *which* constraint fired: a caller that must tell two apart re-reads.
+pub(crate) fn is_unique_violation(err: &DbErr) -> bool {
+    matches!(err.sql_err(), Some(SqlErr::UniqueConstraintViolation(_)))
 }
 
 #[cfg(test)]

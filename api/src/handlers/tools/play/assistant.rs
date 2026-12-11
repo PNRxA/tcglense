@@ -23,13 +23,15 @@
 //!   joining and loading a deck are lobby-only, and the host may remove it like any seat.
 
 use chrono::Utc;
-use sea_orm::{ActiveModelTrait, Set, SqlErr, TransactionTrait};
+use sea_orm::{ActiveModelTrait, DatabaseTransaction, Set, TransactionTrait};
 
+use crate::db::is_unique_violation;
 use crate::entities::{play_room, play_seat, user};
 use crate::error::AppError;
 use crate::state::AppState;
 
 use super::registry::touch_room;
+use super::seats::chair_taken;
 use super::tokens::generate_seat_token;
 use super::{load_room, load_room_on, push_lobby, require_lobby, seats_of, validate_display_name};
 
@@ -123,33 +125,38 @@ pub(crate) async fn join_as_assistant_for(
     }
 
     let name = validate_display_name(name.unwrap_or(DEFAULT_ASSISTANT_NAME))?;
-
-    // A lost race for the lowest free chair (a human joining at the same moment) is a
-    // `seat_index` unique collision: try again on the chairs that are left, a few times, and
-    // then answer a conflict rather than a raw database error.
-    for _ in 0..SEAT_ATTEMPTS {
-        match try_seat(state, game, code, user, &name).await? {
-            Some(join) => {
-                if join.created {
-                    push_lobby(state, &join.room).await?;
-                }
-                return Ok(join);
-            }
-            // The insert lost a `seat_index` race and nothing of ours exists: try again.
-            None => continue,
-        }
+    let join = seat_with_retries(|| try_seat(state, game, code, user, &name)).await?;
+    if join.created {
+        push_lobby(state, &join.room).await?;
     }
-    Err(AppError::Conflict(
-        "that chair was just taken; try joining again".to_string(),
-    ))
+    Ok(join)
 }
 
 /// How many times a join retries a chair someone else took in the same instant.
-const SEAT_ATTEMPTS: usize = 3;
+pub(crate) const SEAT_ATTEMPTS: usize = 3;
+
+/// The join's retry loop: a lost race for the lowest free chair (a human joining at the same
+/// moment) is a `seat_index` unique collision, so `attempt` (one [`try_seat`]) runs again on
+/// the chairs that are left, up to [`SEAT_ATTEMPTS`] times, and then the join answers the
+/// human join's own `409` rather than a raw database error. Generic over the attempt so a test
+/// can make one lose its chair deterministically.
+pub(crate) async fn seat_with_retries<F, Fut>(mut attempt: F) -> Result<AssistantJoin, AppError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<Option<AssistantJoin>, AppError>>,
+{
+    for _ in 0..SEAT_ATTEMPTS {
+        // `None`: the insert lost a `seat_index` race and nothing of ours exists — try again.
+        if let Some(join) = attempt().await? {
+            return Ok(join);
+        }
+    }
+    Err(chair_taken())
+}
 
 /// One transaction: re-read, then insert the assistant seat at the lowest free chair — `None`
 /// when someone else took that chair in the same instant.
-async fn try_seat(
+pub(crate) async fn try_seat(
     state: &AppState,
     game: &str,
     code: &str,
@@ -195,7 +202,32 @@ async fn try_seat(
         let _ = txn.rollback().await;
         return Err(AppError::Conflict("this table is full".to_string()));
     };
+    insert_assistant_seat(state, txn, game, code, room, user, name, seat_index).await
+}
 
+/// The insert step of [`try_seat`], on the transaction its re-check ran in, with the chair that
+/// re-check chose — and the backstop for when a concurrent writer got in between anyway:
+///
+/// - the account's own concurrent join won `idx_play_seats_room_assistant` → that join's seat,
+///   `created: false` (one assistant seat per account per room, and both callers get it);
+/// - someone else took the chair (`idx_play_seats_room_seat_index`) → `None`, for
+///   [`seat_with_retries`] to try the chairs that are left.
+///
+/// Which index fired is told apart by re-reading (is there now an assistant seat of ours?),
+/// never by parsing the backend's error text. Split out of [`try_seat`] so a test can run it
+/// against a row inserted since the re-check — on one SQLite connection the re-check always
+/// sees it first, so these branches are otherwise unreachable in a test.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn insert_assistant_seat(
+    state: &AppState,
+    txn: DatabaseTransaction,
+    game: &str,
+    code: &str,
+    room: play_room::Model,
+    user: &user::Model,
+    name: &str,
+    seat_index: i32,
+) -> Result<Option<AssistantJoin>, AppError> {
     // The column is NOT NULL and a seat token is what every other seat is held by; this one's
     // plaintext is dropped on the floor, so nothing can ever present it.
     let (_discarded, token_hash) = generate_seat_token();
@@ -226,7 +258,7 @@ async fn try_seat(
                 }));
             }
             // Someone else took the chair (`idx_play_seats_room_seat_index`).
-            if matches!(err.sql_err(), Some(SqlErr::UniqueConstraintViolation(_))) {
+            if is_unique_violation(&err) {
                 return Ok(None);
             }
             return Err(err.into());
