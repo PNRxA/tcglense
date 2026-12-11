@@ -187,8 +187,9 @@ export const OAUTH_ACCESS_DESCRIPTIONS = {
           'cards they still need or share between them, and buy lists',
         'Exports of your collection, wish list and decks, and the progress of your imports',
         'Your life-counter games and your decks’ win/loss records, and the online play tables ' +
-          'you seat it at — at the table only what its own seat may see, and none of the decks ' +
-          'loaded at the other seats until that game ends',
+          'you seat it at — at the table only what its own seat may see, and, while that game ' +
+          'is on, none of your decks loaded at the other seats (a precon is public, and a ' +
+          'table idle for 12 hours releases them)',
         'Your username and display currency, what you share publicly, and your price alerts',
         'Other players’ public profiles, collections, wish lists, sealed products and decks',
         'The card catalog: cards, prices, rulings, sets, sealed products, preconstructed ' +

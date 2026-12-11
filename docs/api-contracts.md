@@ -713,9 +713,14 @@ four player tools, which never change life); how to play a game against the user
 table (`join_play_room` takes the assistant's own seat, `load_play_deck`, then read →
 `play_action` → wait with `get_play_table`'s `since_version` + `wait_seconds`; the table
 enforces who may touch what, not Magic's rules, so play honestly, narrate with `chat`, never
-claim to see a hidden zone; the table hides the user's hand and every library's order, but the
-connection can still read the user's decklists, so during a game don't look up an opponent's
-decklist unless the user asks); and the price-alert tools, with the rule that
+claim to see a hidden zone; the table hides the user's hand and every library, and from the
+moment the assistant is seated until that game ends or the table is closed the connection can't
+read a deck loaded at another seat — a call or resource naming it is refused as in play,
+`list_decks` / `get_public_profile` show only its header, `find_decks_with_card` leaves it out,
+the cross-deck shortfalls wait; leaving before the start doesn't lift it while the table is a
+lobby, being out of the game does; the user's other decks and the assistant's own stay readable;
+a precon the user plays is public, so the assistant is asked not to look it up); and the
+price-alert tools, with the rule that
 notification channels (Discord, Telegram, email) cannot be read or changed here — when none is
 set up, the assistant tells the user to set one up in the app. **Preview first:** it names the
 fourteen tools that take `preview: true` (below) — call with it, show the user the result, and
@@ -1283,8 +1288,14 @@ a layout or a rotation, and none of the management tools writes a seat's life.
 
 **The deck seal** (`mcp/seal.rs`; rule `handlers/tools/play/seal.rs`). While the caller has an
 assistant seat in a room that is a lobby or playing (not finished, not closed, touched within
-12 hours), every deck loaded (`source: "deck"`) at **another** seat of that room is sealed for
-every credential at `/api/mcp` — the assistant's own seat's deck never is. A tool call whose
+12 hours), and the caller's assistant seat there is not out of the game (conceded or eliminated,
+read from the live table — a room not in memory keeps to its row until a `get_play_table`
+brings it back), every deck loaded (`source: "deck"`) at **another** seat of that room is sealed
+for every credential at `/api/mcp` — the assistant's own seat's deck never is. An assistant that
+gave up its seat with `leave_play_room` leaves a tombstone that keeps the room's decks sealed
+for that account while the room is still a lobby (it lifts when the room closes, idles 12 h or
+starts without the assistant; a re-join replaces it); a human removing the assistant seat
+leaves none. A tool call whose
 arguments name a sealed deck anywhere (`deck_id`, `other_deck_id`, `deck_ids`; reads, writes,
 previews, `load_play_deck`, the life tools alike) is refused before it runs with `isError`
 `"deck <id> is in play against you at play table <code>, so this connection can't read or
@@ -3205,15 +3216,23 @@ about who may call it. The seat token's header is in the CORS allow-list alongsi
 document (`INTENTIONALLY_UNDOCUMENTED`): an API key is refused outright, and the socket isn't
 JSON at all.
 
-Two tables. `entities/play_room.rs` (`play_rooms` — `code` [the public identity, unique,
+Three tables. `entities/play_room.rs` (`play_rooms` — `code` [the public identity, unique,
 stored upper-case], `game`, `host_user_id` [FK-less], `label`, `format`, `starting_life`,
 `max_players`, `status`, `state` [the whole `RoomState` as JSON, NULL while the room is a
 lobby], `created_at`/`updated_at`) and `entities/play_seat.rs` (`play_seats` — `room_id` [FK,
 `ON DELETE CASCADE`], `seat_index`, `user_id` [NULL for a guest and for an assistant seat],
 `assistant_user_id` [set only on an **assistant seat** — the account whose MCP credential
 seated its AI assistant; FK-less; unique per `(room_id, assistant_user_id)`], `display_name`,
-`token_hash`, `deck_source`/`deck_ref`/`deck_name`/`deck_json`, `ready`). Migrations
-`m20240101_000086_create_play_tables.rs` and `m20240101_000093_add_play_seats_assistant.rs`.
+`token_hash`, `deck_source`/`deck_ref`/`deck_name`/`deck_json`, `ready`; indexed by
+`assistant_user_id` alone too, `idx_play_seats_assistant_user`, for the MCP deck seal's per-call
+probe), and `entities/play_assistant_tombstone.rs` (`play_assistant_tombstones` — `room_id`
+[FK, `ON DELETE CASCADE`], `user_id` [FK-less], `created_at`; unique per `(room_id, user_id)`,
+indexed by `user_id`: the **seal tombstone** an assistant's MCP `leave_play_room` leaves, so the
+deck seal holds while the room is still a lobby; a re-join or the account's own seat leaving
+deletes it). Migrations `m20240101_000086_create_play_tables.rs`,
+`m20240101_000093_add_play_seats_assistant.rs`,
+`m20240101_000094_add_play_seats_assistant_user_index.rs` and
+`m20240101_000095_create_play_assistant_tombstones.rs`.
 
 **The two opaque strings are not the same thing.** The **invite code** is six characters from
 `ABCDEFGHJKLMNPQRSTUVWXYZ23456789` (no `0`/`O`/`1`/`I`, so a code read aloud can't be mistyped

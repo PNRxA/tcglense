@@ -404,8 +404,9 @@ the result after the user confirms, change and undo life and counters as the use
 them — and play a game against the user at the online table: the user opens a room in the
 app and asks the assistant to join it by its invite code; the assistant takes a seat of its
 own (never the user's), loads one of the user's decks or a precon, and plays its seat, waiting
-for the user's moves with a bounded read — and until that game ends (or the room is closed)
-the connection can't read the decks loaded at the other seats, the user's included (the deck
+for the user's moves with a bounded read — and until that game ends, the room is closed or the
+assistant is out of the game (leaving the lobby doesn't count), the connection can't read the
+decks loaded at the other seats, the user's included (precons excepted; the deck
 seal; tools and wire shapes: `docs/api-contracts.md` § *MCP server*).
 
 - **claude.ai / ChatGPT custom connectors:** add a custom connector with the URL

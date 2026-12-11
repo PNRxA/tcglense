@@ -3609,6 +3609,22 @@ worth knowing before changing anything:
     write and every sweep of a changed table bumps). A game paused overnight unseals and
     re-seals at its next move — acceptable for a casual table; the host can always close the
     room.
+  - **Leaving is not a way round it: a lobby tombstone.** Without one, the assistant could
+    `leave_play_room`, read the deck in the user's seat, and join again — all before Start.
+    So the MCP leave writes a row (`play_assistant_tombstones`, one per room and account,
+    written *before* the seat goes) that seals the room's other decks for that account while
+    the room is still a lobby. A separate small table rather than a flag on the seat (which
+    is deleted) or on the room (which can hold several accounts' assistants), with an FK
+    cascade so closing the room takes it. It ends where there is nothing left to protect: a
+    game started without the assistant can't be joined, so a tombstone seals only a lobby. A
+    human removing the assistant (a host's kick, the account's own seat leaving) is the
+    human's decision and leaves none.
+  - **An assistant out of the game is released.** In a duel, conceding finishes the game; in a
+    bigger one the humans play on and the assistant has nothing left to gain, so a seat that is
+    `out` in the live table lifts the seal. It is read under the table lock (the same read as
+    "finished"); a room not in memory is judged by its row and stays sealed — parsing a
+    persisted table on every MCP call was not worth it, and any `get_play_table` brings the
+    room back into memory, after which the next call is lifted.
   - **MCP only.** The block is about the assistant, not the user: REST and the SPA (session
     or API key) read the deck as ever. Any credential *at* `/api/mcp` — an OAuth token or a
     `tcgl_` key — is sealed alike, because that is the assistant's door.

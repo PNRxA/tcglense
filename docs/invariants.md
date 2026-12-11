@@ -965,8 +965,18 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   first, so a finish lifts it at once, not a sweep later), not closed (closing deletes the
   seats), with activity in the last `SEAL_IDLE_LIMIT` (12 h of `updated_at`) — and the
   assistant's **own** seat's deck never (a mirror match: the other seat's wins, so the deck is
-  sealed). The rule is `handlers::tools::play::seal::sealed_decks_for` (one index seek on
-  `idx_play_seats_assistant_user` for the common "no assistant seat" answer); the enforcement
+  sealed) — and no longer once the caller's assistant seat is **out of the game** in the live
+  table (conceded or eliminated; `registry::seal_lifted_in_memory`, under the table lock; a room
+  not in memory keeps to its row, still sealed, until a `get_play_table` hydrates it).
+  **Leaving doesn't lift it:** `leave_play_room` first writes a *tombstone*
+  (`play_assistant_tombstones`, `seal::leave_tombstone`, m..095) that keeps the room's other
+  decks sealed for the account while the room is still a **lobby** — it lifts when the room
+  closes (FK cascade), idles past the limit, or starts without the assistant (a started game
+  can't be joined); a re-join deletes it in the join's transaction, and the account's own seat
+  leaving clears it. A human removing the assistant seat (a host's REST kick, the cascade of
+  the account's own seat) writes none. The rule is `handlers::tools::play::seal::sealed_decks_for` (two index seeks —
+  `idx_play_seats_assistant_user`, `idx_play_assistant_tombstones_user` — for the common empty
+  answer); the enforcement
   is `mcp::seal::DeckSeal`, resolved **once per call** by `server.rs` (every tool call and
   resource read, before anything runs; a failed lookup fails the call) and carried in
   `ToolContext.seal`. It is enforced at exactly three seams: **(a)** the dispatch walks the
@@ -992,12 +1002,16 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   fails on a deck-ish property outside `DECK_ARGUMENTS` (a snapshot only ever beside its
   deck); `security_tests::mcp_play_seal` classifies **every** tool in `tool_list()` (a new one
   panics the walk until classified), calls each deck-naming one with its real deck argument
-  (checked against its schema) during a game, and re-runs the walk after each way the seal
-  lifts. **Limits, stated:** a precon or pasted list at a seat names no account deck and is
+  (checked against its schema) during a game and after an MCP leave, and re-runs the whole
+  walk after each way the seal lifts (game finished, assistant out of a three-seat game, room
+  closed with and without a tombstone, a host's kick, a game started without the assistant,
+  the user's seat swapped to a precon, idle past the limit); a swap to another deck moves the
+  seal (the walk on the new deck). **Limits, stated:** a precon or pasted list at a seat names no account deck and is
   not sealed (a precon is public anyway) — the instructions ask the assistant not to look one
   up; a copy, an outside list (an Archidekt link) or anything read before the seal took effect
   is not the sealed deck; an abandoned mid-game room stops sealing after 12 h idle (the host can
-  lift it at once by closing the room). The server instructions and `get_play_table`'s
+  lift it at once by closing the room); in a game of three or more the seal holds until the
+  assistant's seat is out or the game ends. The server instructions and `get_play_table`'s
   description state exactly this (pinned by test), and the consent text says the decks in play
   are held back. **(3) One choke point.** A move is
   `registry::apply_for_caller`, the body `apply_action` runs (`apply_and_fan_out`): one
@@ -2265,9 +2279,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   assistant seat in the same room in the same statement when an account's human seat goes
   (and the account does not host the room), closing both through `close_seat` so sockets and
   waiters are told. **The seats are also what the MCP deck seal reads** (§ MCP server): a
-  seat's `deck_source = "deck"` + `deck_ref` names the deck in play there, so every way a seat
-  goes (leave, kick, its account's seat leaving, the room closed) or a game ends lifts the seal
-  on it — keep `deck_ref` the deck id for a `deck` load, and the room's `updated_at` bumped by
+  seat's `deck_source = "deck"` + `deck_ref` names the deck in play there, so a seat going
+  (a kick, its account's seat leaving, the room closed — but **not** the assistant's own MCP
+  leave, which leaves a lobby-only tombstone) or a game ending lifts the seal on it — keep `deck_ref` the deck id for a `deck` load, and the room's `updated_at` bumped by
   every write and every sweep of a changed table (the seal's 12 h idle bound reads it).
 - **The live table is in memory; the row is a debounced snapshot.** `registry::PlayRegistry`
   (`AppState.play`) holds one `Room` per live table behind a `tokio::sync::Mutex`; the socket

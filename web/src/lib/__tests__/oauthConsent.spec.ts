@@ -189,8 +189,10 @@ describe('resource-kind wording', () => {
     // table that has not finished, no tool reads a deck loaded at another seat (mcp/seal.rs).
     expect(read).toContain(
       'online play tables you seat it at — at the table only what its own seat may see, ' +
-        'and none of the decks loaded at the other seats until that game ends',
+        'and, while that game is on, none of your decks loaded at the other seats',
     )
+    // Qualified, not overclaimed: the precon exception and the idle bound are said.
+    expect(read).toContain('a precon is public, and a table idle for 12 hours releases them')
     expect(read).not.toContain('it can still read your decklists')
 
     // What no tool can do is said plainly, once, for either level.
