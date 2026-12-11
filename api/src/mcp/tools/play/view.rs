@@ -5,9 +5,12 @@
 //! count plus what it revealed, and a face-down card someone else controls has no name.
 //!
 //! What a viewer may see is the view's call; how much of it fits is this file's: the table is
-//! answered within [`MAX_TABLE_BYTES`], shedding detail in a fixed order (rules text first,
-//! then the older log, then the graveyard and exile lists, which become counts) and naming
-//! every cut in `omitted`. Pure: no I/O, unit-tested below.
+//! answered within [`MAX_TABLE_BYTES`] — a hard cap, whatever the board — shedding detail in a
+//! fixed order (rules text first, then the older log, then the graveyard and exile lists, which
+//! become counts, then every card's cost, type line and stats, and as a last resort whole cards
+//! from the longest lists, each cut counted) and naming every cut in `omitted`. A peek has its
+//! own cap ([`MAX_PEEK_BYTES`]), and a `play_action` answer fits table and peek together within
+//! [`MAX_TABLE_BYTES`]. Pure: no I/O, unit-tested below.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -18,8 +21,10 @@ use crate::play::types::{
     SeatView, Snapshot, Zone,
 };
 
-/// The most bytes a table read's JSON may take (the whole answer stays a little above it).
+/// The most bytes a table read's JSON may take — `play_action`'s table and peek together too.
 pub const MAX_TABLE_BYTES: usize = 48 * 1024;
+/// The most bytes a peek's JSON may take (a whole-library search can be 400 cards).
+pub const MAX_PEEK_BYTES: usize = 24 * 1024;
 /// Default / most log lines a table read carries, newest last.
 pub const DEFAULT_LOG_ENTRIES: usize = 15;
 pub const MAX_LOG_ENTRIES: usize = 50;
@@ -85,6 +90,14 @@ fn is_zero(value: &u8) -> bool {
 }
 
 impl PlayCard {
+    /// Down to the id, name, catalog id and the card's state at the table.
+    fn compact(&mut self) {
+        self.text = None;
+        self.mana_cost = None;
+        self.type_line = None;
+        self.stats = None;
+    }
+
     /// `view` as the seat was shown it. A view with no `def` is a card this seat may not
     /// identify (a face-down permanent someone else controls): an id and its public state only.
     pub fn from_view(view: &CardView, with_text: bool) -> Self {
@@ -242,9 +255,14 @@ pub struct PlayTable {
 /// The table for `snapshot`'s viewer (the assistant seat), within [`MAX_TABLE_BYTES`], with
 /// the newest `log_entries` log lines.
 pub fn table(snapshot: &Snapshot, log_entries: usize) -> PlayTable {
+    table_within(snapshot, log_entries, MAX_TABLE_BYTES)
+}
+
+/// [`table`] within `budget` bytes (what is left of [`MAX_TABLE_BYTES`] beside a peek).
+pub fn table_within(snapshot: &Snapshot, log_entries: usize, budget: usize) -> PlayTable {
     let viewer = snapshot.viewer_seat.unwrap_or_default();
     let mut table = build(snapshot, viewer, log_entries, true);
-    fit(&mut table, snapshot, viewer);
+    fit(&mut table, snapshot, viewer, budget);
     table
 }
 
@@ -314,13 +332,15 @@ fn play_seat(
     }
 }
 
-fn size_of<T: Serialize>(value: &T) -> usize {
+/// A value's JSON size in bytes.
+pub fn size_of<T: Serialize>(value: &T) -> usize {
     serde_json::to_vec(value).map_or(usize::MAX, |bytes| bytes.len())
 }
 
-/// Shed detail until the table fits [`MAX_TABLE_BYTES`], naming each cut.
-fn fit(table: &mut PlayTable, snapshot: &Snapshot, viewer: SeatId) {
-    if size_of(table) <= MAX_TABLE_BYTES {
+/// Shed detail until the table fits `budget`, naming each cut. Steps 1–4 keep every card;
+/// step 5 is the board-size-independent last resort that makes the budget a hard cap.
+fn fit(table: &mut PlayTable, snapshot: &Snapshot, viewer: SeatId, budget: usize) {
+    if size_of(table) <= budget {
         return;
     }
     // 1. Rules text: every card keeps its card_id, so get_card reads it back.
@@ -329,7 +349,7 @@ fn fit(table: &mut PlayTable, snapshot: &Snapshot, viewer: SeatId) {
     table
         .omitted
         .push("rules text (read a card's with get_card and its card_id)".to_string());
-    if size_of(table) <= MAX_TABLE_BYTES {
+    if size_of(table) <= budget {
         return;
     }
     // 2. The older log.
@@ -337,7 +357,7 @@ fn fit(table: &mut PlayTable, snapshot: &Snapshot, viewer: SeatId) {
     if table.log.len() > keep {
         table.log.drain(..table.log.len() - keep);
         table.omitted.push("older log lines".to_string());
-        if size_of(table) <= MAX_TABLE_BYTES {
+        if size_of(table) <= budget {
             return;
         }
     }
@@ -349,6 +369,131 @@ fn fit(table: &mut PlayTable, snapshot: &Snapshot, viewer: SeatId) {
     table
         .omitted
         .push("graveyard and exile contents (their counts remain)".to_string());
+    if size_of(table) <= budget {
+        return;
+    }
+    // 4. Every card down to its id, name, catalog id and state.
+    for seat in &mut table.seats {
+        for card in seat
+            .battlefield
+            .iter_mut()
+            .chain(seat.hand.iter_mut())
+            .chain(seat.command.iter_mut())
+        {
+            card.compact();
+        }
+    }
+    table.omitted.push(
+        "mana costs, type lines and stats (read a card's with get_card and its card_id)"
+            .to_string(),
+    );
+    if size_of(table) <= budget {
+        return;
+    }
+    // 5. Last resort: whole cards from the end of the longest list, in priority order.
+    cut_cards(table, viewer, budget);
+}
+
+/// The lists step 5 may cut, in the order it cuts them: the other seats' battlefields, then
+/// yours, then the command zones and the other seats' revealed cards, then your own hand.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum CutZone {
+    Battlefield,
+    Command,
+    Hand,
+}
+
+impl CutZone {
+    fn label(self) -> &'static str {
+        match self {
+            CutZone::Battlefield => "battlefield",
+            CutZone::Command => "command zone",
+            CutZone::Hand => "hand",
+        }
+    }
+
+    fn len(self, seat: &PlaySeat) -> usize {
+        match self {
+            CutZone::Battlefield => seat.battlefield.len(),
+            CutZone::Command => seat.command.len(),
+            CutZone::Hand => seat.hand.len(),
+        }
+    }
+
+    fn list(self, seat: &mut PlaySeat) -> &mut Vec<PlayCard> {
+        match self {
+            CutZone::Battlefield => &mut seat.battlefield,
+            CutZone::Command => &mut seat.command,
+            CutZone::Hand => &mut seat.hand,
+        }
+    }
+}
+
+/// Room left for the `omitted` notes a cut writes, per cut list (a note is ~70 bytes).
+const CUT_NOTE_SLACK: usize = 128;
+
+/// Drop whole cards until the table fits, longest list first within each priority group, and
+/// name every cut list with how many of its cards are shown. If even every card is gone (a
+/// budget smaller than the seats themselves), the log goes too.
+fn cut_cards(table: &mut PlayTable, viewer: SeatId, budget: usize) {
+    let groups: [&[(bool, CutZone)]; 4] = [
+        &[(false, CutZone::Battlefield)],
+        &[(true, CutZone::Battlefield)],
+        &[
+            (false, CutZone::Command),
+            (true, CutZone::Command),
+            (false, CutZone::Hand),
+        ],
+        &[(true, CutZone::Hand)],
+    ];
+    // (seat index, zone) -> cards the list had before any cut.
+    let mut totals: BTreeMap<(usize, CutZone), usize> = BTreeMap::new();
+    let base_notes = table.omitted.len();
+    for group in groups {
+        loop {
+            let size = size_of(table);
+            if size <= budget {
+                return;
+            }
+            let mut excess = size - budget + CUT_NOTE_SLACK;
+            // The longest non-empty list in this group (the earliest seat on a tie).
+            let mut longest: Option<(usize, usize, CutZone)> = None;
+            for (index, seat) in table.seats.iter().enumerate() {
+                let yours = seat.seat_id == viewer;
+                for (mine, zone) in group {
+                    let len = zone.len(seat);
+                    if *mine == yours && len > 0 && longest.is_none_or(|(most, _, _)| len > most) {
+                        longest = Some((len, index, *zone));
+                    }
+                }
+            }
+            let Some((len, index, zone)) = longest else {
+                break;
+            };
+            totals.entry((index, zone)).or_insert(len);
+            let list = zone.list(&mut table.seats[index]);
+            // Pop until the bytes dropped cover the excess (each card costs its JSON + a comma).
+            while excess > 0
+                && let Some(card) = list.pop()
+            {
+                excess = excess.saturating_sub(size_of(&card) + 1);
+            }
+            table.omitted.truncate(base_notes);
+            for ((index, zone), total) in &totals {
+                let seat = &table.seats[*index];
+                let shown = zone.len(seat);
+                table.omitted.push(format!(
+                    "seat {}'s {}: {shown} of {total} cards shown",
+                    seat.seat_id,
+                    zone.label()
+                ));
+            }
+        }
+    }
+    if size_of(table) > budget && !table.log.is_empty() {
+        table.log.clear();
+        table.omitted.push("the log".to_string());
+    }
 }
 
 /// A private look at library cards — answered only to the call that asked for it.
@@ -359,20 +504,70 @@ pub struct PlayPeek {
     /// Shown only to you; move one with move_library_card, put the top ones back in a chosen
     /// order with reorder_top. Shuffling, drawing or a mulligan forgets them.
     pub cards: Vec<PlayCard>,
+    /// How many cards the look showed (more than `cards` when the answer was cut to fit).
+    pub total: u32,
+    /// What was cut to fit the peek's size budget (absent when nothing was).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub omitted: Vec<String>,
 }
 
 impl From<&Peek> for PlayPeek {
     fn from(peek: &Peek) -> Self {
-        // A whole-library search can be a hundred cards: names, costs and types, no text.
+        PlayPeek::within(peek, MAX_PEEK_BYTES)
+    }
+}
+
+impl PlayPeek {
+    /// The peek within `budget` bytes: text first (a whole-library search never carries it),
+    /// then costs, type lines and stats, then catalog ids, and last the cards past the ones
+    /// that fit — the top of the library is kept, and the cut is counted.
+    pub fn within(peek: &Peek, budget: usize) -> Self {
+        // A whole-library search can be four hundred cards: names, costs and types, no text.
         let with_text = peek.kind == PeekKind::LookTop;
-        PlayPeek {
+        let mut out = PlayPeek {
             kind: peek.kind,
             cards: peek
                 .cards
                 .iter()
                 .map(|view| PlayCard::from_view(view, with_text))
                 .collect(),
+            total: u32::try_from(peek.cards.len()).unwrap_or(u32::MAX),
+            omitted: Vec::new(),
+        };
+        if size_of(&out) <= budget {
+            return out;
         }
+        if with_text {
+            out.cards.iter_mut().for_each(|card| card.text = None);
+            out.omitted
+                .push("rules text (read a card's with get_card and its card_id)".to_string());
+            if size_of(&out) <= budget {
+                return out;
+            }
+        }
+        out.cards.iter_mut().for_each(PlayCard::compact);
+        out.omitted
+            .push("mana costs, type lines and stats".to_string());
+        if size_of(&out) <= budget {
+            return out;
+        }
+        out.cards.iter_mut().for_each(|card| card.card_id = None);
+        out.omitted.push("catalog ids".to_string());
+        let mut excess = size_of(&out).saturating_sub(budget);
+        if excess > 0 {
+            excess += CUT_NOTE_SLACK;
+            while excess > 0
+                && let Some(card) = out.cards.pop()
+            {
+                excess = excess.saturating_sub(size_of(&card) + 1);
+            }
+            out.omitted.push(format!(
+                "the cards after the first {} (of {})",
+                out.cards.len(),
+                out.total
+            ));
+        }
+        out
     }
 }
 
@@ -617,6 +812,94 @@ mod tests {
         assert_eq!(table.seats[0].graveyard_count, 400);
         // Every battlefield card is still there, by name and id.
         assert_eq!(table.seats[0].battlefield.len(), 120);
+    }
+
+    #[test]
+    fn a_huge_board_is_cut_to_the_cap_and_every_cut_is_counted() {
+        // Six seats with hundreds of permanents each — far past what steps 1–4 can save.
+        let long = "x".repeat(MAX_CARD_TEXT);
+        let mut cards = Vec::new();
+        let mut seats = Vec::new();
+        for seat_id in 1..=6 {
+            let mut battlefield = Vec::new();
+            let mut hand = Vec::new();
+            for n in 0..350u32 {
+                let id = seat_id as u32 * 10_000 + n;
+                let name = format!("Token Creature Number {n} Of Seat {seat_id}");
+                cards.push(view(
+                    id,
+                    seat_id,
+                    Zone::Battlefield,
+                    Some(def(&name, &long)),
+                ));
+                battlefield.push(id);
+            }
+            if seat_id == 2 {
+                for n in 0..7u32 {
+                    let id = 90_000 + n;
+                    cards.push(view(id, 2, Zone::Hand, Some(def(&format!("H{n}"), &long))));
+                    hand.push(id);
+                }
+            }
+            seats.push(seat(seat_id, Some(hand), battlefield));
+        }
+        let snapshot = snapshot(cards, seats, 50);
+        let table = table(&snapshot, MAX_LOG_ENTRIES);
+        let size = size_of(&table);
+        assert!(size <= MAX_TABLE_BYTES, "{size}");
+        // Every shedding step ran, and the last one named its counts.
+        for step in ["rules text", "older log", "graveyard", "mana costs"] {
+            assert!(
+                table.omitted.iter().any(|o| o.starts_with(step)),
+                "{step}: {:?}",
+                table.omitted
+            );
+        }
+        let cuts: Vec<&String> = table
+            .omitted
+            .iter()
+            .filter(|o| o.contains("cards shown"))
+            .collect();
+        assert!(!cuts.is_empty());
+        for cut in &cuts {
+            assert!(cut.contains(" of 350 cards shown"), "{cut}");
+        }
+        // The other seats' battlefields go first: your own hand is untouched.
+        let you = table.seats.iter().find(|s| s.is_you).unwrap();
+        assert_eq!(you.hand.len(), 7);
+        assert!(!cuts.iter().any(|c| c.contains("hand")));
+
+        // And a smaller budget (beside a peek) is a hard cap too.
+        let squeezed = table_within(&snapshot, MAX_LOG_ENTRIES, 8 * 1024);
+        assert!(size_of(&squeezed) <= 8 * 1024, "{}", size_of(&squeezed));
+    }
+
+    #[test]
+    fn a_whole_library_search_is_cut_to_its_cap_keeping_the_top() {
+        let long_name = "An Extraordinarily Long Card Name That Goes On And On, the Unending";
+        let cards: Vec<CardView> = (0..400u32)
+            .map(|id| {
+                view(
+                    id,
+                    2,
+                    Zone::Library,
+                    Some(def(&format!("{long_name} {id}"), "t")),
+                )
+            })
+            .collect();
+        let peek = PlayPeek::from(&Peek {
+            cards,
+            kind: PeekKind::SearchLibrary,
+        });
+        assert!(size_of(&peek) <= MAX_PEEK_BYTES, "{}", size_of(&peek));
+        assert_eq!(peek.total, 400);
+        assert!(peek.cards.len() < 400 && !peek.cards.is_empty());
+        assert_eq!(peek.cards[0].id, 0, "the top of the library is kept");
+        let note = peek.omitted.last().unwrap();
+        assert!(
+            note.contains(&format!("first {} (of 400)", peek.cards.len())),
+            "{note}"
+        );
     }
 
     #[test]

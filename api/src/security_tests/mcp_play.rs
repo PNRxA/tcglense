@@ -11,11 +11,15 @@
 //! - **The human's seat is never disturbed.** The assistant takes a seat of its own; joining
 //!   neither rotates nor re-takes the user's seat, and a later REST join by the user still
 //!   finds theirs.
-//! - **Authorization by account ownership.** An unknown code, a room the caller is not at, and
-//!   a room where the caller has no assistant seat are one not-found; a read-only credential
-//!   reads the table but never moves.
+//! - **Authorization by account ownership.** An unknown code, a room the caller is not (or no
+//!   longer) at, and a room where the caller has no assistant seat are one not-found — an
+//!   account kicked from the table loses its assistant seat with it; a foreign deck is "deck
+//!   not found"; a read-only credential reads the table but never moves.
 //! - **One choke point.** A move bumps the version by one and reaches a connected socket as a
-//!   patch; the bounded wait returns on a change and on its timeout.
+//!   patch; a refused move changes nothing; the bounded wait returns on a change, on its
+//!   timeout, at once when the room closes or leaves memory, and one per seat.
+//! - **Nothing is lost to eviction.** Assistant activity keeps a room in memory, a stale handle
+//!   lands its move on the live table, and a reloaded table keeps the assistant seat.
 
 use std::time::{Duration, Instant};
 
@@ -356,7 +360,6 @@ async fn the_assistant_acts_only_for_its_own_seat_and_never_as_host() {
         message.contains("no_such_card") || message.contains("not_your_card"),
         "{message}"
     );
-    // Changing the other player's life is not a move an assistant seat has: `life` is its own.
     let after = app
         .state
         .play
@@ -364,8 +367,9 @@ async fn the_assistant_acts_only_for_its_own_seat_and_never_as_host() {
         .state_in_the_clear()
         .await
         .unwrap();
-    // The failed move wrote nothing (the presence mark is the one possible bump).
-    assert!(after.version <= version + 1);
+    // The refused move wrote nothing at all — not even the presence mark, which only an
+    // accepted move (or a read) makes.
+    assert_eq!(after.version, version);
     assert_eq!(
         after
             .seats
@@ -401,6 +405,65 @@ async fn the_assistant_acts_only_for_its_own_seat_and_never_as_host() {
             .status,
         crate::play::types::RoomStatus::Playing
     );
+
+    // A permanent the user controls: a counter on it is refused (`counter` needs control)…
+    let live = app.state.play.room_for(&row);
+    app.state
+        .play
+        .apply_action(
+            &live,
+            0,
+            human as i32,
+            Action::MoveCard {
+                card: their_card,
+                zone: crate::play::types::Zone::Battlefield,
+                placement: None,
+                x: None,
+                y: None,
+                face_down: None,
+            },
+        )
+        .await
+        .expect("the user plays a card");
+    let version = live.state_in_the_clear().await.unwrap().version;
+    let refused = tool_error(
+        &call(
+            &app,
+            &key,
+            "play_action",
+            json!({ "room_code": code, "action": {
+                "type": "counter", "card": their_card, "name": "+1/+1", "delta": 1
+            } }),
+        )
+        .await,
+    );
+    assert!(refused.contains("not_your_card"), "{refused}");
+    assert_eq!(live.state_in_the_clear().await.unwrap().version, version);
+    // …while `take_control` is the one cross-seat verb the table has (it enforces ownership,
+    // not Magic's rules): it lands, one version for the move and one for the presence mark
+    // this first accepted move makes.
+    let taken = structured(
+        &call(
+            &app,
+            &key,
+            "play_action",
+            json!({ "room_code": code, "action": { "type": "take_control", "card": their_card } }),
+        )
+        .await,
+    );
+    assert_eq!(
+        taken["table"]["version"].as_u64().unwrap(),
+        u64::from(version) + 2
+    );
+    let you = taken["table"]["your_seat_id"].as_i64().unwrap();
+    let mine = seat_in(&taken["table"], you)["battlefield"]
+        .as_array()
+        .unwrap();
+    let card = mine
+        .iter()
+        .find(|c| c["id"] == their_card)
+        .expect("the card it took");
+    assert_eq!(card["controller"], you);
 
     // Its own life is its own to change.
     let moved = structured(
@@ -803,4 +866,454 @@ async fn a_wait_in_the_lobby_ends_when_the_host_starts_the_game() {
     assert!(started.elapsed() < Duration::from_secs(10));
     assert_eq!(table["status"], "playing");
     assert_eq!(table["turn"]["number"], 1);
+}
+
+/// Open a table as `host`, seat `player` over REST with their session, load both humans'
+/// decks and seat `player`'s assistant: `(code, host session, player seat id, player token)`.
+async fn table_with_a_guest_account(
+    app: &TestApp,
+    host_session: &str,
+    player_session: &str,
+    player_key: &str,
+) -> (String, i64, String) {
+    let (code, _, _) = open_table(app, host_session, 4).await;
+    let (status, _, join) = send(
+        app,
+        json_with_bearer(
+            "POST",
+            &format!("/api/tools/mtg/play/rooms/{code}/join"),
+            player_session,
+            json!({ "name": "Player" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{join:?}");
+    let seat = join["seat"]["id"].as_i64().unwrap();
+    let token = join["seat_token"].as_str().unwrap().to_string();
+    seat_assistant(app, player_key, &code).await;
+    (code, seat, token)
+}
+
+/// Every play tool, as `key`, answers `code` exactly as it answers an unknown code.
+async fn every_play_tool_reads_it_as_unknown(app: &TestApp, key: &str, code: &str) {
+    let calls: [(&str, Arguments); 5] = [
+        ("join_play_room", |c| json!({ "room_code": c })),
+        (
+            "load_play_deck",
+            |c| json!({ "room_code": c, "precon": ASSISTANT_DECK }),
+        ),
+        ("get_play_table", |c| json!({ "room_code": c })),
+        (
+            "play_action",
+            |c| json!({ "room_code": c, "action": { "type": "pass_turn" } }),
+        ),
+        ("leave_play_room", |c| json!({ "room_code": c })),
+    ];
+    for (tool, arguments) in calls {
+        let gone = tool_error(&call(app, key, tool, arguments(code)).await);
+        let unknown = tool_error(&call(app, key, tool, arguments("ZZZZZZ")).await);
+        assert!(gone.contains("room not found"), "{tool}: {gone}");
+        assert_eq!(gone, unknown, "{tool}: no existence oracle");
+    }
+}
+
+async fn assistant_seats_of(app: &TestApp, code: &str) -> u64 {
+    let row = room_row(app, code).await;
+    PlaySeat::find()
+        .filter(play_seat::Column::RoomId.eq(row.id))
+        .filter(play_seat::Column::AssistantUserId.is_not_null())
+        .count(&app.state.db)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn an_account_removed_from_the_table_keeps_no_assistant_seat_there() {
+    let app = mcp_app().await;
+    let (host, _) = user_with_key(&app, "mcp-play-kick-host@example.com", "read_write").await;
+    let (player, key) = user_with_key(&app, "mcp-play-kick-player@example.com", "read_write").await;
+
+    // The host removes the player's own seat: the assistant seat goes with it.
+    let (code, seat, _) = table_with_a_guest_account(&app, &host, &player, &key).await;
+    assert_eq!(assistant_seats_of(&app, &code).await, 1);
+    let (status, _, _) = send(
+        &app,
+        Request::builder()
+            .method("DELETE")
+            .uri(format!("/api/tools/mtg/play/rooms/{code}/seats/{seat}"))
+            .header(AUTHORIZATION, format!("Bearer {host}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(assistant_seats_of(&app, &code).await, 0);
+    every_play_tool_reads_it_as_unknown(&app, &key, &code).await;
+
+    // The player gets up with their own token: the same.
+    let (code, seat, token) = table_with_a_guest_account(&app, &host, &player, &key).await;
+    let (status, _, _) = send(
+        &app,
+        with_seat(
+            "DELETE",
+            &format!("/api/tools/mtg/play/rooms/{code}/seats/{seat}"),
+            &token,
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(assistant_seats_of(&app, &code).await, 0);
+    every_play_tool_reads_it_as_unknown(&app, &key, &code).await;
+
+    // And however the human seat went, an account no longer at the table can't use an
+    // assistant seat left behind: every call re-checks it is at the table.
+    let (code, seat, _) = table_with_a_guest_account(&app, &host, &player, &key).await;
+    PlaySeat::delete_by_id(seat as i32)
+        .exec(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(assistant_seats_of(&app, &code).await, 1);
+    every_play_tool_reads_it_as_unknown(&app, &key, &code).await;
+    assert_eq!(
+        assistant_seats_of(&app, &code).await,
+        1,
+        "nothing was seated anew"
+    );
+}
+
+#[tokio::test]
+async fn a_foreign_deck_is_deck_not_found_and_the_seat_keeps_its_deck() {
+    let app = mcp_app().await;
+    let (session, key) = user_with_key(&app, "mcp-play-deck-a@example.com", "read_write").await;
+    let (bob, _) = user_with_key(&app, "mcp-play-deck-b@example.com", "read_write").await;
+    let (status, _, deck) = send(
+        &app,
+        json_with_bearer("POST", "/api/decks/mtg", &bob, json!({ "name": "Bob's" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{deck:?}");
+
+    let (code, _, _) = open_table(&app, &session, 2).await;
+    let seat = seat_assistant(&app, &key, &code).await;
+    let before = PlaySeat::find_by_id(seat as i32)
+        .one(&app.state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    let message = tool_error(
+        &call(
+            &app,
+            &key,
+            "load_play_deck",
+            json!({ "room_code": code, "deck_id": deck["id"] }),
+        )
+        .await,
+    );
+    assert!(message.contains("deck not found"), "{message}");
+    let after = PlaySeat::find_by_id(seat as i32)
+        .one(&app.state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(after.deck_json, before.deck_json);
+    assert_eq!(after.deck_name, before.deck_name);
+    assert_eq!(after.deck_source.as_deref(), Some("precon"));
+    assert!(after.ready, "a refused load does not clear ready either");
+}
+
+#[tokio::test]
+async fn two_joins_at_once_seat_one_assistant() {
+    let app = mcp_app().await;
+    let (session, key) = user_with_key(&app, "mcp-play-race@example.com", "read_write").await;
+    let (code, _, _) = open_table(&app, &session, 4).await;
+    let (a, b) = tokio::join!(
+        call(&app, &key, "join_play_room", json!({ "room_code": code })),
+        call(&app, &key, "join_play_room", json!({ "room_code": code })),
+    );
+    let (a, b) = (structured(&a), structured(&b));
+    let mut joined = [
+        a["joined"].as_bool().unwrap(),
+        b["joined"].as_bool().unwrap(),
+    ];
+    joined.sort();
+    assert_eq!(joined, [false, true], "{a:?} {b:?}");
+    assert_eq!(a["room"]["your_seat_id"], b["room"]["your_seat_id"]);
+    assert_eq!(assistant_seats_of(&app, &code).await, 1);
+}
+
+#[tokio::test]
+async fn a_move_is_refused_in_the_lobby_and_after_the_game_is_over() {
+    let app = mcp_app().await;
+    let (session, key) = user_with_key(&app, "mcp-play-refused@example.com", "read_write").await;
+    let (code, token, host) = open_table(&app, &session, 2).await;
+    seat_assistant(&app, &key, &code).await;
+
+    // A lobby has no table to move on.
+    let lobby = tool_error(
+        &call(
+            &app,
+            &key,
+            "play_action",
+            json!({ "room_code": code, "action": { "type": "draw", "n": 1 } }),
+        )
+        .await,
+    );
+    assert!(lobby.contains("not_playing"), "{lobby}");
+
+    human_loads(&app, &code, host, &token).await;
+    start(&app, &code).await;
+    let conceded = table_of(
+        &call(
+            &app,
+            &key,
+            "play_action",
+            json!({ "room_code": code, "action": { "type": "concede" } }),
+        )
+        .await,
+    );
+    assert_eq!(conceded["status"], "finished");
+    let version = conceded["version"].as_u64().unwrap();
+
+    // After the game: refused, nothing moves, and the table (not the lobby) still answers.
+    let late = tool_error(
+        &call(
+            &app,
+            &key,
+            "play_action",
+            json!({ "room_code": code, "action": { "type": "draw", "n": 1 } }),
+        )
+        .await,
+    );
+    assert!(
+        late.contains("not_playing") || late.contains("seat_out"),
+        "{late}"
+    );
+    let table = table_of(&call(&app, &key, "get_play_table", json!({ "room_code": code })).await);
+    assert_eq!(table["status"], "finished");
+    assert_eq!(table["version"].as_u64().unwrap(), version);
+    let row = room_row(&app, &code).await;
+    let state = app
+        .state
+        .play
+        .room_for(&row)
+        .state_in_the_clear()
+        .await
+        .unwrap();
+    assert_eq!(u64::from(state.version), version);
+}
+
+#[tokio::test]
+async fn assistant_activity_keeps_a_room_in_memory_and_a_reload_keeps_its_seat() {
+    let app = mcp_app().await;
+    let (code, _, human, assistant, _, key) =
+        started_duel(&app, "mcp-play-evict@example.com").await;
+    let row = room_row(&app, &code).await;
+    let db = app.state.db.clone();
+    call(&app, &key, "get_play_table", json!({ "room_code": code })).await;
+
+    // No socket for ten minutes, but the assistant reads: still in memory.
+    let live = app.state.play.room_for(&row);
+    app.state.play.age_for_eviction(row.id);
+    call(&app, &key, "get_play_table", json!({ "room_code": code })).await;
+    app.state.play.sweep(&db).await;
+    assert!(app.state.play.holds(&live), "an assistant read is activity");
+    // …or moves.
+    app.state.play.age_for_eviction(row.id);
+    call(
+        &app,
+        &key,
+        "play_action",
+        json!({ "room_code": code, "action": { "type": "chat", "text": "still here" } }),
+    )
+    .await;
+    app.state.play.sweep(&db).await;
+    assert!(app.state.play.holds(&live), "an assistant move is activity");
+
+    // Truly idle: persisted, then evicted.
+    app.state.play.age_for_eviction(row.id);
+    app.state.play.sweep(&db).await;
+    assert!(!app.state.play.holds(&live), "an idle room is evicted");
+
+    // Reloaded from the row: still an assistant seat, and shown present again on its read.
+    let table = table_of(&call(&app, &key, "get_play_table", json!({ "room_code": code })).await);
+    let seat = seat_in(&table, assistant);
+    assert_eq!(seat["is_assistant"], true);
+    assert!(table["log"].to_string().contains("still here"), "{table:?}");
+    let reloaded = app.state.play.room_for(&row);
+    let human_view = reloaded.snapshot_for(Some(human as i32)).await.unwrap();
+    let theirs = human_view
+        .seats
+        .iter()
+        .find(|s| i64::from(s.id) == assistant)
+        .unwrap();
+    assert!(theirs.is_assistant);
+    assert!(theirs.connected, "presence came back with the read");
+}
+
+#[tokio::test]
+async fn a_move_on_a_stale_handle_lands_on_the_live_table() {
+    let app = mcp_app().await;
+    let (code, _, _, assistant, _, _) = started_duel(&app, "mcp-play-stale@example.com").await;
+    let row = room_row(&app, &code).await;
+    let db = app.state.db.clone();
+    let chat = |text: &str| Action::Chat {
+        text: text.to_string(),
+    };
+
+    // Evicted with a newer copy hydrated since: the move goes to the newer copy.
+    let stale = app.state.play.room_for(&row);
+    app.state.play.forget(row.id);
+    let fresh = app.state.play.room_for(&row);
+    let (snapshot, _) = app
+        .state
+        .play
+        .apply_for_caller(&stale, assistant as i32, chat("onto the live one"))
+        .await
+        .expect("the move");
+    assert!(app.state.play.holds(&fresh));
+    let on_fresh = fresh.state_in_the_clear().await.unwrap();
+    assert_eq!(on_fresh.version, snapshot.version);
+    assert!(
+        on_fresh
+            .log
+            .iter()
+            .any(|l| l.text.contains("onto the live one"))
+    );
+
+    // Evicted with nothing newer: the handle is put back, and the move is what gets persisted.
+    let stale = app.state.play.room_for(&row);
+    app.state.play.forget(row.id);
+    app.state
+        .play
+        .apply_for_caller(&stale, assistant as i32, chat("kept"))
+        .await
+        .expect("the move");
+    assert!(
+        app.state.play.holds(&stale),
+        "put back rather than orphaned"
+    );
+    app.state.play.sweep(&db).await;
+    app.state.play.forget(row.id);
+    let reloaded = app
+        .state
+        .play
+        .room_for(&room_row(&app, &code).await)
+        .state_in_the_clear()
+        .await
+        .unwrap();
+    assert!(
+        reloaded.log.iter().any(|l| l.text.contains("kept")),
+        "persisted"
+    );
+}
+
+#[tokio::test]
+async fn a_wait_ends_at_once_when_the_room_closes_or_leaves_memory() {
+    let app = mcp_app().await;
+    let (code, _, _, _, session, key) = started_duel(&app, "mcp-play-wake@example.com").await;
+    let row = room_row(&app, &code).await;
+    let version = table_of(&call(&app, &key, "get_play_table", json!({ "room_code": code })).await)
+        ["version"]
+        .as_u64()
+        .unwrap();
+    let wait = json!({ "room_code": code, "since_version": version, "wait_seconds": 20 });
+
+    // Out of memory (what an eviction does): the waiter wakes and re-reads the live table.
+    let started = Instant::now();
+    let (answer, ()) = tokio::join!(call(&app, &key, "get_play_table", wait.clone()), async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        app.state.play.forget(row.id);
+    });
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "it slept on an orphan"
+    );
+    assert_eq!(table_of(&answer)["version"].as_u64().unwrap(), version);
+
+    // Closed by the host: the waiter wakes to the unknown code's not-found.
+    let started = Instant::now();
+    let (answer, status) = tokio::join!(call(&app, &key, "get_play_table", wait), async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        send(
+            &app,
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/tools/mtg/play/rooms/{code}"))
+                .header(AUTHORIZATION, format!("Bearer {session}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .0
+    });
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "it waited out the clock"
+    );
+    assert!(tool_error(&answer).contains("room not found"), "{answer:?}");
+}
+
+#[tokio::test]
+async fn a_wait_in_the_lobby_ends_when_the_assistant_seat_is_removed() {
+    let app = mcp_app().await;
+    let (session, key) = user_with_key(&app, "mcp-play-kicked@example.com", "read_write").await;
+    let (code, _, _) = open_table(&app, &session, 2).await;
+    let seat = seat_assistant(&app, &key, &code).await;
+    let started = Instant::now();
+    let (answer, status) = tokio::join!(
+        call(
+            &app,
+            &key,
+            "get_play_table",
+            json!({ "room_code": code, "wait_seconds": 20 }),
+        ),
+        async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            send(
+                &app,
+                Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/api/tools/mtg/play/rooms/{code}/seats/{seat}"))
+                    .header(AUTHORIZATION, format!("Bearer {session}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .0
+        }
+    );
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(tool_error(&answer).contains("room not found"), "{answer:?}");
+}
+
+#[tokio::test]
+async fn one_wait_per_seat_a_newer_wait_ends_the_older_one() {
+    let app = mcp_app().await;
+    let (code, _, _, _, _, key) = started_duel(&app, "mcp-play-one-wait@example.com").await;
+    let version = table_of(&call(&app, &key, "get_play_table", json!({ "room_code": code })).await)
+        ["version"]
+        .as_u64()
+        .unwrap();
+    let wait = |seconds: u32| json!({ "room_code": code, "since_version": version, "wait_seconds": seconds });
+    let older = async {
+        let started = Instant::now();
+        let answer = call(&app, &key, "get_play_table", wait(20)).await;
+        (started.elapsed(), answer)
+    };
+    let newer = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let started = Instant::now();
+        let answer = call(&app, &key, "get_play_table", wait(1)).await;
+        (started.elapsed(), answer)
+    };
+    let ((older_took, older), (newer_took, newer)) = tokio::join!(older, newer);
+    // The older wait ended as soon as the newer one began, with the table as it stands…
+    assert!(older_took < Duration::from_secs(5), "{older_took:?}");
+    assert_eq!(table_of(&older)["version"].as_u64().unwrap(), version);
+    // …and the newer one waited its own (short) time out.
+    assert!(newer_took >= Duration::from_millis(900), "{newer_took:?}");
+    assert_eq!(table_of(&newer)["version"].as_u64().unwrap(), version);
 }

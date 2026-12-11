@@ -11,17 +11,20 @@
 //!   can ever resolve to it and disturb the human's own seat. Its token is minted and thrown
 //!   away (the column is NOT NULL), so no socket can ever say `hello` as it, and no token ever
 //!   reaches the model's context: a tool resolves *room code → the caller's assistant seat*.
-//! - **Only a player at the table can bring one.** The caller's account must host the room or
-//!   hold a seat in it; anyone else gets the same not-found an unknown code gets, so a code is
-//!   never an existence oracle and an assistant can't be dropped into a stranger's room.
+//! - **Only a player at the table can bring one — and keep it.** The caller's account must
+//!   host the room or hold a seat in it ([`at_the_table`]); anyone else gets the same not-found
+//!   an unknown code gets, so a code is never an existence oracle and an assistant can't be
+//!   dropped into a stranger's room. The same predicate is re-checked on **every** later call
+//!   ([`assistant_seat_for`]), and removing the account's own seat removes its assistant seat
+//!   with it (`seats::remove_seat_for`), so an account kicked from (or leaving) the table
+//!   keeps no seat there.
 //! - **One per account per room** (`idx_play_seats_room_assistant`, re-checked in the
 //!   transaction), and it is an ordinary chair otherwise: it counts towards `max_players`,
 //!   joining and loading a deck are lobby-only, and the host may remove it like any seat.
 
 use chrono::Utc;
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set, TransactionTrait};
+use sea_orm::{ActiveModelTrait, Set, SqlErr, TransactionTrait};
 
-use crate::entities::prelude::PlaySeat;
 use crate::entities::{play_room, play_seat, user};
 use crate::error::AppError;
 use crate::state::AppState;
@@ -34,8 +37,9 @@ use super::{load_room, load_room_on, push_lobby, require_lobby, seats_of, valida
 pub(crate) const DEFAULT_ASSISTANT_NAME: &str = "Assistant";
 
 /// The one answer for "no such room **for you**": an unknown code, a room the caller has no
-/// assistant seat in, and a room the caller may not bring an assistant to all read the same.
-fn room_not_found() -> AppError {
+/// assistant seat in, and a room the caller may not bring an assistant to (or is no longer
+/// at) all read the same.
+pub(crate) fn room_not_found() -> AppError {
     AppError::NotFound("room not found".to_string())
 }
 
@@ -51,8 +55,19 @@ async fn room_by_code(
     })
 }
 
+/// Whether `user_id` is at this table: it hosts the room or holds a (human) seat in it. The
+/// one predicate for bringing an assistant **and** for keeping one.
+pub(crate) fn at_the_table(
+    room: &play_room::Model,
+    seats: &[play_seat::Model],
+    user_id: i32,
+) -> bool {
+    room.host_user_id == user_id || seats.iter().any(|seat| seat.user_id == Some(user_id))
+}
+
 /// The caller's assistant seat in the room `code` names, with the room — or one not-found
-/// whether the code is unknown or the caller has no assistant seat there.
+/// whether the code is unknown, the caller is not (or no longer) at the table, or it has no
+/// assistant seat there.
 pub(crate) async fn assistant_seat_for(
     state: &AppState,
     game: &str,
@@ -60,11 +75,13 @@ pub(crate) async fn assistant_seat_for(
     user_id: i32,
 ) -> Result<(play_room::Model, play_seat::Model), AppError> {
     let room = room_by_code(state, game, code).await?;
-    let seat = PlaySeat::find()
-        .filter(play_seat::Column::RoomId.eq(room.id))
-        .filter(play_seat::Column::AssistantUserId.eq(user_id))
-        .one(&state.db)
-        .await?
+    let seats = seats_of(&state.db, room.id).await?;
+    if !at_the_table(&room, &seats, user_id) {
+        return Err(room_not_found());
+    }
+    let seat = seats
+        .into_iter()
+        .find(|seat| seat.assistant_user_id == Some(user_id))
         .ok_or_else(room_not_found)?;
     Ok((room, seat))
 }
@@ -91,9 +108,7 @@ pub(crate) async fn join_as_assistant_for(
 ) -> Result<AssistantJoin, AppError> {
     let room = room_by_code(state, game, code).await?;
     let seats = seats_of(&state.db, room.id).await?;
-    let at_the_table =
-        room.host_user_id == user.id || seats.iter().any(|seat| seat.user_id == Some(user.id));
-    if !at_the_table {
+    if !at_the_table(&room, &seats, user.id) {
         return Err(room_not_found());
     }
     if let Some(seat) = seats
@@ -109,22 +124,64 @@ pub(crate) async fn join_as_assistant_for(
 
     let name = validate_display_name(name.unwrap_or(DEFAULT_ASSISTANT_NAME))?;
 
+    // A lost race for the lowest free chair (a human joining at the same moment) is a
+    // `seat_index` unique collision: try again on the chairs that are left, a few times, and
+    // then answer a conflict rather than a raw database error.
+    for _ in 0..SEAT_ATTEMPTS {
+        match try_seat(state, game, code, user, &name).await? {
+            Some(join) => {
+                if join.created {
+                    push_lobby(state, &join.room).await?;
+                }
+                return Ok(join);
+            }
+            // The insert lost a `seat_index` race and nothing of ours exists: try again.
+            None => continue,
+        }
+    }
+    Err(AppError::Conflict(
+        "that chair was just taken; try joining again".to_string(),
+    ))
+}
+
+/// How many times a join retries a chair someone else took in the same instant.
+const SEAT_ATTEMPTS: usize = 3;
+
+/// One transaction: re-read, then insert the assistant seat at the lowest free chair — `None`
+/// when someone else took that chair in the same instant.
+async fn try_seat(
+    state: &AppState,
+    game: &str,
+    code: &str,
+    user: &user::Model,
+    name: &str,
+) -> Result<Option<AssistantJoin>, AppError> {
     let txn = state.db.begin().await?;
-    // Re-read inside the transaction, as the human join does: the lobby gate, the chair count
-    // and "already seated" are decided against the state this insert lands in.
-    let room = load_room_on(&txn, game, code).await?;
+    // Re-read inside the transaction, as the human join does: the lobby gate, the chair count,
+    // "still at the table" and "already seated" are decided against the state this insert
+    // lands in.
+    let room = load_room_on(&txn, game, code)
+        .await
+        .map_err(|err| match err {
+            AppError::NotFound(_) => room_not_found(),
+            other => other,
+        })?;
     let seats = seats_of(&txn, room.id).await?;
+    if !at_the_table(&room, &seats, user.id) {
+        let _ = txn.rollback().await;
+        return Err(room_not_found());
+    }
     if let Some(seat) = seats
         .iter()
         .find(|seat| seat.assistant_user_id == Some(user.id))
     {
         let seat = seat.clone();
         let _ = txn.rollback().await;
-        return Ok(AssistantJoin {
+        return Ok(Some(AssistantJoin {
             room,
             seat,
             created: false,
-        });
+        }));
     }
     if let Err(err) = require_lobby(&room) {
         let _ = txn.rollback().await;
@@ -147,7 +204,7 @@ pub(crate) async fn join_as_assistant_for(
         seat_index: Set(seat_index),
         user_id: Set(None),
         assistant_user_id: Set(Some(user.id)),
-        display_name: Set(name),
+        display_name: Set(name.to_string()),
         token_hash: Set(token_hash),
         ready: Set(false),
         created_at: Set(Utc::now()),
@@ -159,24 +216,27 @@ pub(crate) async fn join_as_assistant_for(
         Ok(seat) => seat,
         Err(err) => {
             let _ = txn.rollback().await;
-            // A concurrent join won the unique index: answer with the seat it made.
+            // A concurrent join of ours won `idx_play_seats_room_assistant`: answer with the
+            // seat it made.
             if let Ok((room, seat)) = assistant_seat_for(state, game, code, user.id).await {
-                return Ok(AssistantJoin {
+                return Ok(Some(AssistantJoin {
                     room,
                     seat,
                     created: false,
-                });
+                }));
+            }
+            // Someone else took the chair (`idx_play_seats_room_seat_index`).
+            if matches!(err.sql_err(), Some(SqlErr::UniqueConstraintViolation(_))) {
+                return Ok(None);
             }
             return Err(err.into());
         }
     };
     touch_room(&txn, room.id).await?;
     txn.commit().await?;
-
-    push_lobby(state, &room).await?;
-    Ok(AssistantJoin {
+    Ok(Some(AssistantJoin {
         room,
         seat,
         created: true,
-    })
+    }))
 }

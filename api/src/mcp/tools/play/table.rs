@@ -7,7 +7,9 @@
 //! as soon as the table moves past that version — the opponent's move — or the time is up. The
 //! wait is the registry's change notifier (`registry::wait_for_change`): no database
 //! connection is held while waiting (the seat is resolved before, the room re-read after) and
-//! the table lock is never held across it.
+//! the table lock is never held across it. One wait per assistant seat: a newer one supersedes
+//! (ends) an older one still in flight, and a wait ends early when the room is closed or
+//! evicted, or (in the lobby) the seat is removed — the re-read then answers what is true.
 
 use std::time::Duration;
 
@@ -18,8 +20,8 @@ use serde::{Deserialize, Serialize};
 use crate::handlers::tools::play::summary_for_viewer;
 
 use super::super::{ToolContext, ToolFailure, input_schema, read_only, resolve_game};
-use super::assistant_seat;
 use super::view::{self, DEFAULT_LOG_ENTRIES, MAX_LOG_ENTRIES, PlayLobby, PlayTable};
+use super::{assistant_seat, room_not_found};
 
 pub const NAME: &str = "get_play_table";
 /// The longest one read may wait for the table to change.
@@ -67,11 +69,15 @@ pub fn tool() -> Tool {
          life, counters, library and hand counts, battlefield, command zone, graveyard and \
          exile; your own hand; whose turn and which phase; and the newest log lines. Other \
          players' hands and every library stay hidden — a library is only a count, even yours \
-         — and a face-down card you don't control has no name. Card ids here are the table's \
+         — and a face-down card you don't control has no name. That is what the table hides; \
+         it does not stop this connection reading the user's own decklists with the deck \
+         tools, so during a game don't look up an opponent's decklist unless the user asks. \
+         Card ids here are the table's \
          own (what play_action takes); a card's card_id reads its full text with get_card. \
          Before the host starts the game this answers the lobby instead. To wait for the \
          other player, pass the version you last saw as since_version with wait_seconds (up \
-         to 20): it answers as soon as the table changes. A table that doesn't fit the size \
+         to 20): it answers as soon as the table changes. Only one wait per seat is held at a time — \
+         a new one ends the older one at once. A table that doesn't fit the size \
          budget names what it left out in `omitted`.",
         input_schema::<GetPlayTableInput>(),
     )
@@ -99,13 +105,14 @@ pub async fn run(
         )));
     }
 
-    let (room, _) = assistant_seat(ctx, &game, &input.room_code).await?;
+    let (room, seat) = assistant_seat(ctx, &game, &input.room_code).await?;
     if wait > 0 {
         let live = ctx.state.play.room_for(&room);
         ctx.state
             .play
             .wait_for_change(
                 &live,
+                seat.id,
                 input.since_version,
                 Duration::from_secs(u64::from(wait)),
             )
@@ -128,7 +135,13 @@ async fn read(
     // only a connection that may write marks the seat present — a read-only one changes
     // nothing at all.
     let mark_present = ctx.principal.can_write;
-    match ctx.state.play.read_for(&live, seat.id, mark_present).await {
+    let read = ctx
+        .state
+        .play
+        .read_for(&live, seat.id, mark_present)
+        .await
+        .map_err(|_| room_not_found())?;
+    match read {
         Some(snapshot) => Ok(GetPlayTableOutput::Table {
             table: view::table(&snapshot, log_entries),
         }),

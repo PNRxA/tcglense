@@ -157,7 +157,10 @@ sees it, play_action makes one move at a time (card ids come from the table), an
 with since_version and wait_seconds waits for the other player's move — keep waiting while it is \
 not your turn. The table enforces who may touch what, not the rules of Magic: play by the rules \
 honestly, narrate your moves with a chat action, and never claim to see what your seat cannot — \
-another player's hand, any library, a face-down card you don't control. leave_play_room gives up \
+another player's hand, any library, a face-down card you don't control. The table hides the \
+user's hand and every library's order from you, but this connection can still read the user's \
+own decklists with the deck tools, the one they are playing included: during a game, don't look \
+up an opponent's decklist unless the user asks you to. leave_play_room gives up \
 your seat before the game starts; once it has, concede with play_action. Preview first: \
 add_cards, remove_cards, change_card_printings, add_products, remove_products, \
 add_deck_to_collection, import_collection, import_deck, add_deck_cards, remove_deck_cards, \
@@ -1411,6 +1414,10 @@ mod tests {
             "The table enforces who may touch what, not the rules of Magic: play by the rules \
              honestly, narrate your moves with a chat action, and never claim to see what your \
              seat cannot",
+            // Honest about what the table does *not* hide: the credential still reads decks.
+            "The table hides the user's hand and every library's order from you, but this \
+             connection can still read the user's own decklists with the deck tools",
+            "don't look up an opponent's decklist unless the user asks you to",
         ] {
             assert!(INSTRUCTIONS.contains(phrase), "{phrase}");
         }

@@ -16,11 +16,12 @@ use rmcp::model::Tool;
 use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::handlers::tools::play::registry::CallerError;
 use crate::play::types::{Action, CardId, Phase, Placement, SeatId, Zone};
 
 use super::super::{ToolContext, ToolFailure, input_schema, resolve_game, write};
-use super::view::{self, ACTION_LOG_ENTRIES, PlayPeek, PlayTable};
-use super::{PLAY_CARVE_OUT, assistant_seat};
+use super::view::{self, ACTION_LOG_ENTRIES, MAX_TABLE_BYTES, PlayPeek, PlayTable};
+use super::{PLAY_CARVE_OUT, assistant_seat, room_not_found};
 
 pub const NAME: &str = "play_action";
 
@@ -461,10 +462,17 @@ pub async fn run(
         .play
         .apply_for_caller(&live, seat.id, action)
         .await
-        .map_err(|err| ToolFailure::new(format!("{} ({})", err, err.code())))?;
+        .map_err(|err| match err {
+            CallerError::Gone => room_not_found(),
+            CallerError::Action(err) => ToolFailure::new(format!("{} ({})", err, err.code())),
+        })?;
+    // The peek first (its own cap), then the table in what is left of the answer's budget, so
+    // the two together stay within MAX_TABLE_BYTES.
+    let peek = peek.as_ref().map(PlayPeek::from);
+    let room_left = MAX_TABLE_BYTES.saturating_sub(peek.as_ref().map_or(0, view::size_of));
     Ok(PlayActionOutput {
-        table: view::table(&snapshot, ACTION_LOG_ENTRIES),
-        peek: peek.as_ref().map(PlayPeek::from),
+        table: view::table_within(&snapshot, ACTION_LOG_ENTRIES, room_left),
+        peek,
     })
 }
 

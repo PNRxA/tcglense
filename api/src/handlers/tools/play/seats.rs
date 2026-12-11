@@ -15,7 +15,10 @@
 
 use axum::{Json, extract::State, http::HeaderMap, http::StatusCode};
 use chrono::Utc;
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set, TransactionTrait};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, Condition, EntityTrait, QueryFilter, Set, SqlErr,
+    TransactionTrait,
+};
 
 use crate::auth::extractor::MaybeUser;
 use crate::entities::prelude::PlaySeat;
@@ -129,7 +132,16 @@ pub async fn join_room(
         ..Default::default()
     }
     .insert(&txn)
-    .await?;
+    .await
+    .map_err(|err| {
+        // Someone took the same chair in the same instant (`idx_play_seats_room_seat_index`):
+        // a conflict to retry, not a raw database error.
+        if matches!(err.sql_err(), Some(SqlErr::UniqueConstraintViolation(_))) {
+            AppError::Conflict("that chair was just taken; try joining again".to_string())
+        } else {
+            err.into()
+        }
+    })?;
     touch_room(&txn, room.id).await?;
     txn.commit().await?;
 
@@ -307,16 +319,38 @@ pub async fn leave_seat(
 /// Delete a seat once the caller is known to be allowed to (its holder, or the host for
 /// someone else's): the row, the room's `updated_at`, the seat's sockets told why, and a fresh
 /// lobby for everyone else. Shared with the MCP `leave_play_room` tool.
+///
+/// **An account's assistant seat leaves with its own seat.** Only a player at the table may
+/// have one (`assistant::at_the_table`), so when an account's human seat goes — it got up, or
+/// the host removed it — and the account does not host the room, its assistant seat in the
+/// same room is deleted in the same statement and closed the same way (any waiter woken).
 pub(crate) async fn remove_seat_for(
     state: &AppState,
     room: &play_room::Model,
     seat: &play_seat::Model,
 ) -> Result<(), AppError> {
-    PlaySeat::delete_by_id(seat.id).exec(&state.db).await?;
+    let mut removed = vec![seat.id];
+    let mut condition = Condition::any().add(play_seat::Column::Id.eq(seat.id));
+    if let Some(account) = seat.user_id.filter(|id| *id != room.host_user_id) {
+        condition = condition.add(play_seat::Column::AssistantUserId.eq(account));
+        let assistants = PlaySeat::find()
+            .filter(play_seat::Column::RoomId.eq(room.id))
+            .filter(play_seat::Column::AssistantUserId.eq(account))
+            .all(&state.db)
+            .await?;
+        removed.extend(assistants.iter().map(|assistant| assistant.id));
+    }
+    PlaySeat::delete_many()
+        .filter(play_seat::Column::RoomId.eq(room.id))
+        .filter(condition)
+        .exec(&state.db)
+        .await?;
     touch_room(&state.db, room.id).await?;
-    state
-        .play
-        .close_seat(room.id, seat.id, "you were removed from this table");
+    for id in removed {
+        state
+            .play
+            .close_seat(room.id, id, "you were removed from this table");
+    }
     push_lobby(state, room).await
 }
 
