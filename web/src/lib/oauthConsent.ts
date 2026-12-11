@@ -114,7 +114,8 @@ export type OAuthAccessDescriptions = {
  *      `get_shared_cards` (owned cards several decks run in more copies than are held);
  *   4. life counter and play table — `list_life_games` / `get_life_game`, `get_deck_records`,
  *      `get_play_table` (a table the user seated their assistant at, as the assistant's own
- *      seat sees it — never the user's hand or any library);
+ *      seat sees it — never the user's hand or any library; and while it sits there, the deck
+ *      seal withholds every deck loaded at another seat from every tool until the game ends);
  *   5. account, sharing and alerts — `get_account` (the username, handle and display
  *      currency — never the email), `get_sharing` (what is public, the handle and profile
  *      link), `list_price_alerts` (the alerts, and only *whether* a delivery channel is on —
@@ -186,8 +187,8 @@ export const OAUTH_ACCESS_DESCRIPTIONS = {
           'cards they still need or share between them, and buy lists',
         'Exports of your collection, wish list and decks, and the progress of your imports',
         'Your life-counter games and your decks’ win/loss records, and the online play tables ' +
-          'you seat it at — at the table only what its own seat may see, though it can still ' +
-          'read your decklists',
+          'you seat it at — at the table only what its own seat may see, and none of the decks ' +
+          'loaded at the other seats until that game ends',
         'Your username and display currency, what you share publicly, and your price alerts',
         'Other players’ public profiles, collections, wish lists, sealed products and decks',
         'The card catalog: cards, prices, rulings, sets, sealed products, preconstructed ' +

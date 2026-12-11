@@ -20,8 +20,9 @@ const mcpEnabled = useMcpEnabled()
     <p class="text-muted-foreground mt-1">
       Connect your assistant to TCGLense, then ask it to join room
       <span class="text-foreground font-mono font-medium">{{ code }}</span> and pick a deck. It
-      takes a seat of its own, and the table shows it only what that seat may see — though it can
-      still read your own decklists.
+      takes a seat of its own, and the table shows it only what that seat may see. Until the game
+      ends it can't read the decks loaded at the other seats either — yours included (a precon is
+      public, so it is only asked not to look).
     </p>
     <RouterLink
       :to="CONNECTED_APPS_PATH"

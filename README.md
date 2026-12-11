@@ -76,7 +76,8 @@ precon to your collection, create, copy, edit and delete your decks, their secti
 folders, share your lists and decks publicly, and manage your price alerts; it can also keep
 a game's life totals on the life counter as you call them out, or sit down at one of your
 online play tables and play a game of Magic against you from a seat of its own (the table
-shows it only what that seat may see — though it can still read your own decklists). Setup:
+shows it only what that seat may see, and until that game ends it can't read the decks the
+other seats loaded — yours included; a precon is public, so it is only asked not to look). Setup:
 [`docs/operations.md`](./docs/operations.md#connecting-an-assistant-mcp).
 
 ## Documentation

@@ -112,8 +112,9 @@ handlers `api/src/handlers/oauth/`, wire shapes in
   precon-type vocabularies and data freshness included), precons and sealed
   products with their price history and expected value, the life counter's tracked games and
   per-deck win/loss records, the online play tables the user seated their assistant at — at
-  the table only what the assistant's own seat may see, while the user's decklists (the one
-  they play included) stay readable through the deck tools — and the user's price alerts with whether a notification channel
+  the table only what the assistant's own seat may see, and while it sits at a table that has
+  not finished, no deck loaded at another seat there (the deck seal, § MCP server) — and the
+  user's price alerts with whether a notification channel
   is on — never the channel itself; write — collection / wish-list card and sealed-product
   counts, importing into the collection (replace mode included, which deletes every card the
   import lacks) and importing decks, adding every card of one of the user's decks, someone's
@@ -956,15 +957,49 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   reads only the view (a card the snapshot did not carry cannot be named); a peek
   (`look_top` / `search_library`) is in the asking call's answer and goes to no socket.
   `security_tests::mcp_play` checks the assistant's answer against the table in the clear (no
-  id or name from the user's hand or any library). That is **all** the table hides: the
-  assistant plays with the user's own credential, which still reads the user's decks
-  (`list_decks` / `get_deck` / `export_deck` / the deck resource) — the one in the user's seat
-  included, so the multiset of the user's hand + library is derivable (which card is where,
-  and the order, are not). No guard withholds those reads (a deliberate trade-off,
-  `docs/tradeoffs.md`); instead the wording never claims more than `view.rs` guarantees — the
-  server instructions and `get_play_table`'s description say so plainly and tell the
-  assistant not to look up an opponent's decklist during a game unless the user asks (pinned
-  by test), and the consent text says the decklists stay readable. **(3) One choke point.** A move is
+  id or name from the user's hand or any library). **Away from the table, the deck seal.** The
+  assistant plays on the user's own credential, which could otherwise read the list in the
+  user's seat (and subtract what is visible to learn the multiset of their hand + library), so
+  every deck loaded at **another** seat of a room where the caller has an assistant seat is
+  sealed while that room is a lobby or playing — not finished (the live table's status is read
+  first, so a finish lifts it at once, not a sweep later), not closed (closing deletes the
+  seats), with activity in the last `SEAL_IDLE_LIMIT` (12 h of `updated_at`) — and the
+  assistant's **own** seat's deck never (a mirror match: the other seat's wins, so the deck is
+  sealed). The rule is `handlers::tools::play::seal::sealed_decks_for` (one index seek on
+  `idx_play_seats_assistant_user` for the common "no assistant seat" answer); the enforcement
+  is `mcp::seal::DeckSeal`, resolved **once per call** by `server.rs` (every tool call and
+  resource read, before anything runs; a failed lookup fails the call) and carried in
+  `ToolContext.seal`. It is enforced at exactly three seams: **(a)** the dispatch walks the
+  call's raw arguments at any depth for every key in `DECK_ARGUMENTS` (`deck_id`,
+  `other_deck_id`, `deck_ids`; numeric strings too) and refuses the whole call — reads, writes,
+  previews, `load_play_deck` and the life tools alike — and `resources/read` checks the URI's
+  id the same way; **(b)** the listings (`list_decks`, `get_public_profile`, the resources list
+  via `list_decks`' core) build every row through `DeckSummary::listed_for(seal)`, which turns a
+  sealed deck into `ListedDeck::InPlay` — id, name, format, visibility, `updated_at`, url,
+  folder, `in_play: true`, `room_code`; never card count, colours, commanders, value or
+  description; **(c)** the folds across the caller's decks: `find_decks_with_card` drops the
+  caller's sealed decks and lists them in `not_searched` **whatever the card** (so the answer
+  says nothing about them), and `get_needed_cards` / `get_buy_list` from the decks (any scope —
+  a scoped deck's share is computed against every deck) and `get_shared_cards` over all decks
+  or a folder refuse through `DeckSeal::check_fold` before their rate charge. The refusal is
+  an `isError` (a JSON-RPC error for `resources/read`) saying the deck "is in play against
+  you" at that table and readable when the game ends — never "not found" (the table's
+  `deck_name` already told the assistant it exists). It covers every credential `/api/mcp`
+  takes (MCP-audience `tcgo_` tokens and `tcgl_` keys); REST and the SPA never consult it. It
+  seals by deck **id** regardless of owner, so another player's public deck at the table is
+  sealed against the `handle` reads too. **Pins:** `server`'s
+  `every_deck_a_tool_can_address_is_one_the_seal_reads` walks every tool's input schema and
+  fails on a deck-ish property outside `DECK_ARGUMENTS` (a snapshot only ever beside its
+  deck); `security_tests::mcp_play_seal` classifies **every** tool in `tool_list()` (a new one
+  panics the walk until classified), calls each deck-naming one with its real deck argument
+  (checked against its schema) during a game, and re-runs the walk after each way the seal
+  lifts. **Limits, stated:** a precon or pasted list at a seat names no account deck and is
+  not sealed (a precon is public anyway) — the instructions ask the assistant not to look one
+  up; a copy, an outside list (an Archidekt link) or anything read before the seal took effect
+  is not the sealed deck; an abandoned mid-game room stops sealing after 12 h idle (the host can
+  lift it at once by closing the room). The server instructions and `get_play_table`'s
+  description state exactly this (pinned by test), and the consent text says the decks in play
+  are held back. **(3) One choke point.** A move is
   `registry::apply_for_caller`, the body `apply_action` runs (`apply_and_fan_out`): one
   version, a per-viewer patch to every socket; a move the engine refuses changes nothing (not
   even presence). **(4) The input mirrors `Action`.**
@@ -1120,6 +1155,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   malformed deck and any other URI are **one** `"resource not found"`
   (`ErrorData::resource_not_found`, `-32002`; rmcp answers a 2026-07-28 peer `-32602`) with
   nothing to tell them apart (`a_foreign_unknown_or_malformed_uri_is_one_resource_not_found`).
+  The one other refusal is the deck seal's (a deck in play against the caller's assistant —
+  `-32600` with the seal's message, never "not found"; the list shows such a deck as in play,
+  with no card count — § the play tools below).
   Read scope suffices and nothing writes; they ride the HTTP-layer limiters and charge no
   Analytics/Import class; results carry `cacheScope: private`, `ttlMs: 0` (2026-07-28 era).
   Card, precon and set reads stay tools — a new template or a non-deck resource is a new
@@ -2203,10 +2241,15 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   account that hosts the room or holds a seat in it may bring one (anyone else gets the
   unknown code's not-found, so an assistant can't be dropped into a stranger's room by code),
   at most one per account per room (`idx_play_seats_room_assistant`, re-checked in the
-  transaction, a lost race answering the winner's seat). Otherwise it is an ordinary chair: it
+  transaction, a lost race answering the winner's seat; a chair lost to a concurrent join is
+  retried `SEAT_ATTEMPTS` (3) times, then the human join's own `409` — both backstops told
+  apart by re-reading, never by error text, through `db::is_unique_violation` on SQLite and
+  Postgres alike, and executed deterministically by `join_races` on both backends). Otherwise it is an ordinary chair: it
   counts towards `max_players`, joining and loading a deck are lobby-only, `load_deck`'s
   ownership check accepts the assistant seat's account (`resolve_own_deck`, then `load_deck`
-  for that account — a foreign deck is "deck not found"), the host can remove it, and the
+  for that account — a foreign deck is "deck not found"; a deck in play against the
+  assistant at another seat is the deck seal's refusal, § MCP server), the host can remove it,
+  and the
   engine treats it like any seat — never the host, so `Start` / `SetActive`
   / `EndGame` stay with the human. The flag rides `SeatState.is_assistant` (`#[serde(default)]`
   for older persisted tables), `SeatSnapshot` and `SeatView` (ts-rs), so both lobby and table
@@ -2221,7 +2264,11 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   seat is removed by, REST leave/kick and `leave_play_room` alike — deletes the account's
   assistant seat in the same room in the same statement when an account's human seat goes
   (and the account does not host the room), closing both through `close_seat` so sockets and
-  waiters are told.
+  waiters are told. **The seats are also what the MCP deck seal reads** (§ MCP server): a
+  seat's `deck_source = "deck"` + `deck_ref` names the deck in play there, so every way a seat
+  goes (leave, kick, its account's seat leaving, the room closed) or a game ends lifts the seal
+  on it — keep `deck_ref` the deck id for a `deck` load, and the room's `updated_at` bumped by
+  every write and every sweep of a changed table (the seal's 12 h idle bound reads it).
 - **The live table is in memory; the row is a debounced snapshot.** `registry::PlayRegistry`
   (`AppState.play`) holds one `Room` per live table behind a `tokio::sync::Mutex`; the socket
   loop mutates it directly, because a tap that fans out to four players must not cost a

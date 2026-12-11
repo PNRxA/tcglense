@@ -3564,17 +3564,56 @@ worth knowing before changing anything:
   information a prompt away from the opponent; keeping the assistant on the far side of the
   same view every player gets is what keeps "the table never shows it your hand or a library's
   order" a property of `view.rs` rather than a promise.
-- **The table hides hands and library order — not the user's decklists — and says so.** The
-  assistant plays with the user's own credential, which reads the user's decks through the deck
-  tools (`get_deck`, `export_deck`, the deck resource); the user's seat shows its `deck_name`,
-  so the assistant can find the list the user is playing and subtract what is visible to learn
-  the *multiset* of the user's hand + library (never which card is in the hand, nor any order).
-  Withholding those reads while an assistant seat sits at a playing table was rejected: it
-  would put a game-state check into every deck read, refuse the user's own legitimate requests
-  ("what's in my deck?") mid-game, and still leak through a precon (public anyway) or a
-  decklist the user pasted into the chat. So the honest fix is the wording: the server
-  instructions and `get_play_table`'s description state the limit and tell the assistant not
-  to look up an opponent's decklist during a game unless the user asks; the module docs,
-  invariants and consent text claim no more than `view.rs` guarantees. It is a request to the
-  model, not an enforcement — the same standing as "play by the rules honestly", which the
-  table does not enforce either.
+- **The decks in play are sealed away from the table — by the dispatch, not by asking.** The
+  assistant plays with the user's own credential, which reads the user's decks; the user's seat
+  shows its `deck_name`, so without a guard the assistant could find the list the user is
+  playing and subtract what is visible to learn the *multiset* of their hand + library. An
+  earlier version only asked the model not to look; the seal (`mcp::seal`, rule in
+  `handlers::tools::play::seal`) makes it a property of the server. Why each part is shaped as
+  it is:
+  - **One seam, resolved once per call.** A per-tool `if` would be forgotten by the next deck
+    tool. Instead `server.rs` resolves a `DeckSeal` for every MCP call (an index seek that
+    finds nothing for almost every account — the cost every call pays) and the dispatch
+    refuses any call whose arguments name a sealed deck under a `DECK_ARGUMENTS` key *before*
+    the tool runs. Every deck tool already addresses its deck by `deck_id` / `other_deck_id`
+    / `deck_ids` (snapshots beside their deck), so a new one is covered for free, and a schema
+    walk fails on a new deck-ish argument name. What the argument guard can't see — a deck
+    read without being named — is the short, test-classified list of listings and folds.
+  - **Writes are refused too, not only reads.** Most deck writes echo the deck back (resulting
+    counts, a restore's gains and losses, a deleted section's cards); sorting echoing writes
+    from silent ones is a per-tool judgement a future change would get wrong. Refusing every
+    call that names the deck is one rule, and editing the deck you are playing against
+    mid-game is not a request worth keeping. The life tools and `load_play_deck` (a mirror
+    match) fall under the same rule.
+  - **Listings redact; folds refuse.** `list_decks` must keep working in the lobby (it is how
+    the assistant picks its own deck), so a sealed row becomes a header (`ListedDeck::InPlay`:
+    name, format, visibility, no counts, colours, commanders, value or description).
+    `find_decks_with_card` is per-deck, so it simply leaves the sealed deck out — and lists it
+    in `not_searched` *whatever the card*, so neither its absence nor the field says anything
+    about its contents. The shortfall folds (`get_needed_cards` / `get_buy_list` from the
+    decks, `get_shared_cards` over all decks or a folder) mix every deck into one answer (a
+    scoped deck's `sum` share is computed against all of them, and each row names the decks
+    that want it), so excluding one cleanly would mean threading the seal through the REST
+    cores; refusing them for the length of a game is sound and costs little. Explicit
+    `deck_ids` that leave the sealed deck out still answer.
+  - **From the lobby, not from Start.** The user picks their deck in the lobby; a seal that
+    began at Start would leave the assistant a window to read it just before.
+  - **By deck id, whoever owns it.** Sealing every deck loaded at another seat (not only the
+    caller's) costs nothing extra and also covers another player's *public* deck, which the
+    caller could otherwise read by `handle`.
+  - **It must lift, so it is bounded.** Finishing the game (the live table's status, so it
+    lifts at once), closing the room, the assistant seat leaving, or the deck leaving the seat
+    all lift it. A room abandoned mid-game is still `playing` forever and a non-host can't
+    close it, so a seal that only those events lifted could hold a deck forever: the seal
+    ignores a room idle for 12 h (`SEAL_IDLE_LIMIT`, on `play_rooms.updated_at`, which every
+    write and every sweep of a changed table bumps). A game paused overnight unseals and
+    re-seals at its next move — acceptable for a casual table; the host can always close the
+    room.
+  - **MCP only.** The block is about the assistant, not the user: REST and the SPA (session
+    or API key) read the deck as ever. Any credential *at* `/api/mcp` — an OAuth token or a
+    `tcgl_` key — is sealed alike, because that is the assistant's door.
+  - **What it can't seal, stated, not hidden.** A precon (public data — the same list is one
+    `get_precon` away for anyone) and a pasted list (no deck to name) aren't account decks;
+    the instructions ask the assistant not to look a precon up mid-game, the one place the old
+    request-to-the-model survives. A copy made earlier, the same list elsewhere (an Archidekt
+    link) and anything the assistant read before the seal began aren't the sealed deck either.

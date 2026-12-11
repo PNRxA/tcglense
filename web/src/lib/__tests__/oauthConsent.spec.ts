@@ -185,12 +185,13 @@ describe('resource-kind wording', () => {
     expect(write).toContain('Create, change and delete price alerts')
     // join_play_room / load_play_deck / play_action / leave_play_room: a seat of its own.
     expect(write).toContain('take a seat of its own at your online play tables')
-    // get_play_table: the assistant seat's view only — and honest that the deck tools still
-    // read the user's decklists (the table hides hands and library order, nothing more).
+    // get_play_table: the assistant seat's view only — and the deck seal: while it sits at a
+    // table that has not finished, no tool reads a deck loaded at another seat (mcp/seal.rs).
     expect(read).toContain(
       'online play tables you seat it at — at the table only what its own seat may see, ' +
-        'though it can still read your decklists',
+        'and none of the decks loaded at the other seats until that game ends',
     )
+    expect(read).not.toContain('it can still read your decklists')
 
     // What no tool can do is said plainly, once, for either level.
     for (const absent of [
