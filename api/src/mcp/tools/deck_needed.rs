@@ -270,6 +270,10 @@ pub async fn run(
     let user_id = ctx.principal.user.id;
     let (data, totals, deck, precon) = match request(&input)? {
         Request::Decks(params) => {
+            // The deck seal: every deck's demand is folded in (a scoped deck's share is
+            // computed against all of them), so none of it is answered while one of the
+            // user's decks is in play against the assistant.
+            ctx.seal.check_fold(user_id)?;
             let list = needed_cards_for(ctx.state, user_id, &game, &params).await?;
             let deck = list.deck.map(|deck| ScopedDeck {
                 url: ctx.links.deck_page(&game, deck.id),

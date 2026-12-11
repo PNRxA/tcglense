@@ -33,6 +33,12 @@ vi.mock('@/composables/usePrecons', async () => {
   return { usePreconsQuery: () => ({ data: ref({ data: [] }), isPending: ref(false) }) }
 })
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ isAuthenticated: true }) }))
+// Whether the deployment serves MCP (the assistant hint's gate), flipped per test.
+const mcp = vi.hoisted(() => ({ enabled: false }))
+vi.mock('@/composables/usePublicConfig', async () => {
+  const { computed } = await import('vue')
+  return { useMcpEnabled: () => computed(() => mcp.enabled) }
+})
 
 function seat(id: number, over: Partial<PlaySeatView> = {}): PlaySeatView {
   return {
@@ -41,6 +47,7 @@ function seat(id: number, over: Partial<PlaySeatView> = {}): PlaySeatView {
     display_name: `Player ${id}`,
     is_host: id === 1,
     is_user: true,
+    is_assistant: false,
     ready: false,
     connected: true,
     deck_source: 'deck',
@@ -69,12 +76,16 @@ function room(seats: PlaySeatView[], over: Partial<PlayRoomSummary> = {}): PlayR
   }
 }
 
-function mountLobby(seats: PlaySeatView[], mySeat: PlaySeatView | null = seats[0] ?? null) {
+function mountLobby(
+  seats: PlaySeatView[],
+  mySeat: PlaySeatView | null = seats[0] ?? null,
+  over: Partial<PlayRoomSummary> = {},
+) {
   return mount(PlayLobby, {
     props: {
       game: 'mtg',
       code: 'ABC234',
-      room: room(seats),
+      room: room(seats, over),
       mySeat,
       seatToken: 'seat-token',
     },
@@ -160,5 +171,47 @@ describe('PlayLobby seats', () => {
 
     await remove[0]?.trigger('click')
     expect(wrapper.emitted('remove')).toEqual([[2]])
+  })
+})
+
+describe('PlayLobby and the AI assistant', () => {
+  it('badges an assistant seat and gives it no connection dot', () => {
+    mcp.enabled = false
+    const assistant = seat(2, { is_host: false, is_user: false, is_assistant: true })
+    const wrapper = mountLobby([seat(1), assistant])
+    const rows = wrapper.findAll('li')
+    expect(rows[1]?.text()).toContain('AI assistant')
+    expect(rows[1]?.text()).not.toContain('guest')
+    expect(rows[1]?.find('[aria-label="Not connected"]').exists()).toBe(false)
+    expect(rows[0]?.find('[aria-label="Connected"]').exists()).toBe(true)
+  })
+
+  it('tells a seated player how to invite their assistant, only where MCP is served', () => {
+    mcp.enabled = true
+    const wrapper = mountLobby([seat(1)])
+    expect(wrapper.text()).toContain('Play against your AI assistant')
+    expect(wrapper.text()).toContain('ABC234')
+
+    // Not once an assistant is seated, not to a spectator, not without MCP.
+    const seated = mountLobby([seat(1), seat(2, { is_user: false, is_assistant: true })])
+    expect(seated.text()).not.toContain('Play against your AI assistant')
+    expect(mountLobby([seat(1)], null).text()).not.toContain('Play against your AI assistant')
+    mcp.enabled = false
+    expect(mountLobby([seat(1)]).text()).not.toContain('Play against your AI assistant')
+  })
+
+  it('offers the hint only to an account-backed seat (or the host) with a chair free', () => {
+    mcp.enabled = true
+    const hint = 'Play against your AI assistant'
+    // A guest seat can never bring an assistant: the server answers "room not found".
+    const guest = seat(2, { is_host: false, is_user: false })
+    expect(mountLobby([seat(1), guest], guest).text()).not.toContain(hint)
+    // A signed-in player who is not the host can.
+    const player = seat(2, { is_host: false })
+    expect(mountLobby([seat(1), player], player).text()).toContain(hint)
+    // A full table has no chair for it.
+    expect(mountLobby([seat(1), player], player, { max_players: 2 }).text()).not.toContain(hint)
+    expect(mountLobby([seat(1)], seat(1), { max_players: 2 }).text()).toContain(hint)
+    mcp.enabled = false
   })
 })

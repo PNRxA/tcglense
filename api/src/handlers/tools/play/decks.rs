@@ -102,7 +102,8 @@ pub(crate) async fn resolve_deck(
 
 /// One of the caller's own decks. The seat must be a signed-in one **and** the session must
 /// be that same account: a guest seat has no "my decks", and borrowing someone else's seat id
-/// must not let you read their library.
+/// must not let you read their library. An **assistant seat** counts as its account's
+/// (`assistant_user_id`): the assistant plays one of the decks of the user it plays for.
 async fn resolve_own_deck(
     state: &AppState,
     game: &str,
@@ -113,7 +114,7 @@ async fn resolve_own_deck(
 ) -> Result<ResolvedDeck, AppError> {
     let user = user
         .ok_or_else(|| AppError::Validation("sign in to play one of your own decks".to_string()))?;
-    if seat.user_id != Some(user.id) {
+    if seat.user_id != Some(user.id) && seat.assistant_user_id != Some(user.id) {
         // Same call `load_deck` makes for a foreign deck: a 404, never a 403.
         return Err(AppError::NotFound("deck not found".to_string()));
     }

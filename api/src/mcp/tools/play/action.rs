@@ -1,0 +1,632 @@
+//! `play_action`: one move at the assistant's own seat — the engine's [`Action`], applied
+//! through the one choke point the sockets use (`registry::apply_for_caller`), so the version
+//! bumps by exactly one and every connected browser gets its own per-viewer patch.
+//!
+//! The input is [`PlayAction`], a tagged union that **mirrors** the engine's `Action` (same
+//! `type` tags, same field names) so its JSON Schema can carry descriptions written for an
+//! assistant and keep the pure engine free of the MCP SDK. It cannot drift: the conversion into
+//! `Action` is an exhaustive `match` (a mirror variant with no engine twin does not compile),
+//! [`offered`] is an exhaustive `match` over `Action` (an engine variant nobody decided about
+//! does not compile), and a test pins every offered tag through serde both ways. Three engine
+//! actions are deliberately not offered: `set_active` and `end_game` are the host's (an
+//! assistant seat is never the host), and `set_position` only drags a card around the user's
+//! screen.
+
+use rmcp::model::Tool;
+use rmcp::schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::handlers::tools::play::registry::CallerError;
+use crate::play::types::{Action, CardId, Phase, Placement, SeatId, Zone};
+
+use super::super::{ToolContext, ToolFailure, input_schema, resolve_game, write};
+use super::view::{self, ACTION_LOG_ENTRIES, MAX_TABLE_BYTES, PlayPeek, PlayTable};
+use super::{PLAY_CARVE_OUT, assistant_seat, room_not_found};
+
+pub const NAME: &str = "play_action";
+
+/// Where a card goes (the engine's `Zone`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(rename_all = "snake_case")]
+pub enum PlayZone {
+    Library,
+    Hand,
+    Battlefield,
+    Graveyard,
+    Exile,
+    Command,
+}
+
+impl From<PlayZone> for Zone {
+    fn from(zone: PlayZone) -> Self {
+        match zone {
+            PlayZone::Library => Zone::Library,
+            PlayZone::Hand => Zone::Hand,
+            PlayZone::Battlefield => Zone::Battlefield,
+            PlayZone::Graveyard => Zone::Graveyard,
+            PlayZone::Exile => Zone::Exile,
+            PlayZone::Command => Zone::Command,
+        }
+    }
+}
+
+/// Top or bottom of an ordered zone (the engine's `Placement`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(rename_all = "snake_case")]
+pub enum PlayPlacement {
+    Top,
+    Bottom,
+}
+
+impl From<PlayPlacement> for Placement {
+    fn from(placement: PlayPlacement) -> Self {
+        match placement {
+            PlayPlacement::Top => Placement::Top,
+            PlayPlacement::Bottom => Placement::Bottom,
+        }
+    }
+}
+
+/// A step of the turn (the engine's `Phase`) — a shared pointer, nothing is enforced by it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(rename_all = "snake_case")]
+pub enum PlayPhase {
+    Untap,
+    Upkeep,
+    Draw,
+    Main1,
+    Combat,
+    Main2,
+    End,
+}
+
+impl From<PlayPhase> for Phase {
+    fn from(phase: PlayPhase) -> Self {
+        match phase {
+            PlayPhase::Untap => Phase::Untap,
+            PlayPhase::Upkeep => Phase::Upkeep,
+            PlayPhase::Draw => Phase::Draw,
+            PlayPhase::Main1 => Phase::Main1,
+            PlayPhase::Combat => Phase::Combat,
+            PlayPhase::Main2 => Phase::Main2,
+            PlayPhase::End => Phase::End,
+        }
+    }
+}
+
+/// Where on your battlefield a card lands when none is given: the middle.
+const CENTRE: f32 = 0.5;
+
+/// One move at your seat. `card` is always a card id from get_play_table (the table's own id,
+/// never a catalog id); a seat id comes from its seats.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum PlayAction {
+    /// Draw n cards (1–30) from the top of your library.
+    Draw {
+        n: u32,
+    },
+    /// Shuffle your library.
+    Shuffle,
+    /// Shuffle your hand into your library and draw hand_size.
+    Mulligan {
+        hand_size: u32,
+    },
+    /// Move a card you control to one of your zones: cast or play it (battlefield), discard
+    /// (graveyard), exile, bounce (hand), put it on top/bottom of your library (placement).
+    /// face_down puts it onto the battlefield face down. x/y (0–1) place it on your
+    /// battlefield. A token that leaves the battlefield ceases to exist.
+    MoveCard {
+        card: CardId,
+        zone: PlayZone,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "PlayPlacement")]
+        placement: Option<PlayPlacement>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "f32")]
+        x: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "f32")]
+        y: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "bool")]
+        face_down: Option<bool>,
+    },
+    /// Move a library card you were just shown by look_top / search_library (a tutor, or a
+    /// scry to the bottom).
+    MoveLibraryCard {
+        card: CardId,
+        zone: PlayZone,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "PlayPlacement")]
+        placement: Option<PlayPlacement>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "f32")]
+        x: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "f32")]
+        y: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "bool")]
+        face_down: Option<bool>,
+    },
+    /// Put the top cards you were shown back on top in this order (first = new top).
+    ReorderTop {
+        cards: Vec<CardId>,
+    },
+    /// Tap (tapped true) or untap one of your permanents.
+    Tap {
+        card: CardId,
+        tapped: bool,
+    },
+    /// Untap everything you control.
+    UntapAll,
+    /// Transform / flip a double-faced card to its other face.
+    ToggleFace {
+        card: CardId,
+    },
+    /// Turn one of your permanents face down or face up.
+    SetFaceDown {
+        card: CardId,
+        face_down: bool,
+    },
+    /// Add delta (negative removes) to a named counter on a permanent you control
+    /// ("+1/+1", "loyalty", "charge", …).
+    Counter {
+        card: CardId,
+        name: String,
+        delta: i32,
+    },
+    /// Reveal (or stop revealing) a card in your hand to the table.
+    Reveal {
+        card: CardId,
+        revealed: bool,
+    },
+    /// Attach your Aura/Equipment to a battlefield card (to), or detach it (to omitted).
+    Attach {
+        card: CardId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "u32")]
+        to: Option<CardId>,
+    },
+    /// Gain control of another seat's permanent.
+    TakeControl {
+        card: CardId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "f32")]
+        x: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "f32")]
+        y: Option<f32>,
+    },
+    /// Create count (1–20) identical tokens on your battlefield: a name, and optionally a type
+    /// line, power/toughness ("2/2") and colours (W U B R G).
+    CreateToken {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "String")]
+        card_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "String")]
+        type_line: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "String")]
+        power_toughness: Option<String>,
+        #[serde(default)]
+        colors: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "f32")]
+        x: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "f32")]
+        y: Option<f32>,
+        #[serde(default = "one")]
+        count: u32,
+    },
+    /// Make a token copy of a permanent you control.
+    CloneCard {
+        card: CardId,
+    },
+    /// Change your own life total by delta (negative = lose life).
+    Life {
+        delta: i32,
+    },
+    /// Change your own poison, energy or experience by delta.
+    PlayerCounter {
+        name: String,
+        delta: i32,
+    },
+    /// Commander damage you TOOK from from_seat's commander (it does not change life — record
+    /// that with life too).
+    CommanderDamage {
+        from_seat: SeatId,
+        delta: i32,
+    },
+    /// End your turn: the next seat still in the game becomes active.
+    PassTurn,
+    /// Move the turn's pointer to a phase.
+    SetPhase {
+        phase: PlayPhase,
+    },
+    /// Roll a die with this many sides.
+    Roll {
+        sides: u32,
+    },
+    FlipCoin,
+    /// Say something to the table (shown in the log) — narrate what you cast and why.
+    Chat {
+        text: String,
+    },
+    /// Look at the top n cards of your library (answered to you alone, in `peek`).
+    LookTop {
+        n: u32,
+    },
+    /// Look through your whole library (answered to you alone, in `peek`).
+    SearchLibrary,
+    /// Concede: you are out of the game (the last seat standing wins).
+    Concede,
+}
+
+fn one() -> u32 {
+    1
+}
+
+impl From<PlayAction> for Action {
+    fn from(action: PlayAction) -> Self {
+        match action {
+            PlayAction::Draw { n } => Action::Draw { n },
+            PlayAction::Shuffle => Action::Shuffle,
+            PlayAction::Mulligan { hand_size } => Action::Mulligan { hand_size },
+            PlayAction::MoveCard {
+                card,
+                zone,
+                placement,
+                x,
+                y,
+                face_down,
+            } => Action::MoveCard {
+                card,
+                zone: zone.into(),
+                placement: placement.map(Into::into),
+                x,
+                y,
+                face_down,
+            },
+            PlayAction::MoveLibraryCard {
+                card,
+                zone,
+                placement,
+                x,
+                y,
+                face_down,
+            } => Action::MoveLibraryCard {
+                card,
+                zone: zone.into(),
+                placement: placement.map(Into::into),
+                x,
+                y,
+                face_down,
+            },
+            PlayAction::ReorderTop { cards } => Action::ReorderTop { cards },
+            PlayAction::Tap { card, tapped } => Action::Tap { card, tapped },
+            PlayAction::UntapAll => Action::UntapAll,
+            PlayAction::ToggleFace { card } => Action::ToggleFace { card },
+            PlayAction::SetFaceDown { card, face_down } => Action::SetFaceDown { card, face_down },
+            PlayAction::Counter { card, name, delta } => Action::Counter { card, name, delta },
+            PlayAction::Reveal { card, revealed } => Action::Reveal { card, revealed },
+            PlayAction::Attach { card, to } => Action::Attach { card, to },
+            PlayAction::TakeControl { card, x, y } => Action::TakeControl {
+                card,
+                x: x.unwrap_or(CENTRE),
+                y: y.unwrap_or(CENTRE),
+            },
+            PlayAction::CreateToken {
+                name,
+                card_id,
+                type_line,
+                power_toughness,
+                colors,
+                x,
+                y,
+                count,
+            } => Action::CreateToken {
+                name,
+                card_id,
+                type_line,
+                power_toughness,
+                colors,
+                x: x.unwrap_or(CENTRE),
+                y: y.unwrap_or(CENTRE),
+                count,
+            },
+            PlayAction::CloneCard { card } => Action::CloneCard { card },
+            PlayAction::Life { delta } => Action::Life { delta },
+            PlayAction::PlayerCounter { name, delta } => Action::PlayerCounter { name, delta },
+            PlayAction::CommanderDamage { from_seat, delta } => {
+                Action::CommanderDamage { from_seat, delta }
+            }
+            PlayAction::PassTurn => Action::PassTurn,
+            PlayAction::SetPhase { phase } => Action::SetPhase {
+                phase: phase.into(),
+            },
+            PlayAction::Roll { sides } => Action::Roll { sides },
+            PlayAction::FlipCoin => Action::FlipCoin,
+            PlayAction::Chat { text } => Action::Chat { text },
+            PlayAction::LookTop { n } => Action::LookTop { n },
+            PlayAction::SearchLibrary => Action::SearchLibrary,
+            PlayAction::Concede => Action::Concede,
+        }
+    }
+}
+
+/// Whether `play_action` offers this engine action. Exhaustive on purpose — no wildcard — so a
+/// new `Action` variant fails to compile here until someone decides whether an assistant may
+/// make it (and, if so, mirrors it in [`PlayAction`]).
+pub fn offered(action: &Action) -> bool {
+    match action {
+        Action::Draw { .. }
+        | Action::Shuffle
+        | Action::Mulligan { .. }
+        | Action::MoveCard { .. }
+        | Action::MoveLibraryCard { .. }
+        | Action::ReorderTop { .. }
+        | Action::Tap { .. }
+        | Action::UntapAll
+        | Action::ToggleFace { .. }
+        | Action::SetFaceDown { .. }
+        | Action::Counter { .. }
+        | Action::Reveal { .. }
+        | Action::Attach { .. }
+        | Action::TakeControl { .. }
+        | Action::CreateToken { .. }
+        | Action::CloneCard { .. }
+        | Action::Life { .. }
+        | Action::PlayerCounter { .. }
+        | Action::CommanderDamage { .. }
+        | Action::PassTurn
+        | Action::SetPhase { .. }
+        | Action::Roll { .. }
+        | Action::FlipCoin
+        | Action::Chat { .. }
+        | Action::LookTop { .. }
+        | Action::SearchLibrary
+        | Action::Concede => true,
+        // The host's (an assistant seat never is), and a screen-only drag.
+        Action::SetActive { .. } | Action::EndGame { .. } | Action::SetPosition { .. } => false,
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct PlayActionInput {
+    /// The table's invite code (you must have joined it with join_play_room).
+    pub room_code: String,
+    /// The move, by its `type`.
+    pub action: PlayAction,
+    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    #[serde(default)]
+    #[schemars(with = "String")]
+    pub game: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PlayActionOutput {
+    /// The table after your move, as your seat sees it (with the newest log lines).
+    pub table: PlayTable,
+    /// Only for look_top / search_library: the library cards shown to you alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peek: Option<PlayPeek>,
+}
+
+pub fn tool() -> Tool {
+    Tool::new(
+        NAME,
+        format!(
+            "Make one move at your own assistant seat in a play table's game (after the host \
+             has started it): draw, play or move a card, tap, add counters, change your life, \
+             make tokens, pass the turn, chat, look at the top of your library, concede, … — \
+             `action` is one move, chosen by its `type`; card ids come from get_play_table. \
+             You can only act for your own seat: cards you control, your own life and \
+             counters. The table enforces ownership, not the rules of Magic — play by the \
+             rules honestly yourself, and narrate your moves with a chat action. Answers the \
+             table as your seat now sees it, and for look_top / search_library a `peek` shown \
+             only to you. {PLAY_CARVE_OUT}"
+        ),
+        input_schema::<PlayActionInput>(),
+    )
+    .with_title("Make a move at a play table")
+    .with_annotations(write("Make a move at a play table", true))
+}
+
+pub async fn run(
+    ctx: &ToolContext<'_>,
+    input: PlayActionInput,
+) -> Result<PlayActionOutput, ToolFailure> {
+    let game = resolve_game(input.game.as_deref())?;
+    let action: Action = input.action.into();
+    // Unreachable through the mirror, and kept so: the one gate between an assistant and the
+    // engine's host-only verbs is this predicate, not the absence of a variant alone.
+    if !offered(&action) {
+        return Err(ToolFailure::new(
+            "that move isn't available to an assistant seat",
+        ));
+    }
+    let (room, seat) = assistant_seat(ctx, &game, &input.room_code).await?;
+    let live = ctx.state.play.room_for(&room);
+    let (snapshot, peek) = ctx
+        .state
+        .play
+        .apply_for_caller(&live, seat.id, action)
+        .await
+        .map_err(|err| match err {
+            CallerError::Gone => room_not_found(),
+            CallerError::Action(err) => ToolFailure::new(format!("{} ({})", err, err.code())),
+        })?;
+    // The peek first (its own cap), then the table in what is left of the answer's budget, so
+    // the two together stay within MAX_TABLE_BYTES.
+    let peek = peek.as_ref().map(PlayPeek::from);
+    let room_left = MAX_TABLE_BYTES.saturating_sub(peek.as_ref().map_or(0, view::size_of));
+    Ok(PlayActionOutput {
+        table: view::table_within(&snapshot, ACTION_LOG_ENTRIES, room_left),
+        peek,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One of every offered move, every optional field filled.
+    fn every_offered_move() -> Vec<PlayAction> {
+        vec![
+            PlayAction::Draw { n: 1 },
+            PlayAction::Shuffle,
+            PlayAction::Mulligan { hand_size: 6 },
+            PlayAction::MoveCard {
+                card: 1,
+                zone: PlayZone::Battlefield,
+                placement: Some(PlayPlacement::Bottom),
+                x: Some(0.25),
+                y: Some(0.75),
+                face_down: Some(true),
+            },
+            PlayAction::MoveLibraryCard {
+                card: 2,
+                zone: PlayZone::Hand,
+                placement: Some(PlayPlacement::Top),
+                x: Some(0.5),
+                y: Some(0.5),
+                face_down: Some(false),
+            },
+            PlayAction::ReorderTop { cards: vec![3, 4] },
+            PlayAction::Tap {
+                card: 1,
+                tapped: true,
+            },
+            PlayAction::UntapAll,
+            PlayAction::ToggleFace { card: 1 },
+            PlayAction::SetFaceDown {
+                card: 1,
+                face_down: true,
+            },
+            PlayAction::Counter {
+                card: 1,
+                name: "+1/+1".to_string(),
+                delta: 2,
+            },
+            PlayAction::Reveal {
+                card: 1,
+                revealed: true,
+            },
+            PlayAction::Attach {
+                card: 1,
+                to: Some(2),
+            },
+            PlayAction::TakeControl {
+                card: 1,
+                x: Some(0.5),
+                y: Some(0.5),
+            },
+            PlayAction::CreateToken {
+                name: "Soldier".to_string(),
+                card_id: Some("tok".to_string()),
+                type_line: Some("Token Creature — Soldier".to_string()),
+                power_toughness: Some("1/1".to_string()),
+                colors: vec!["W".to_string()],
+                x: Some(0.5),
+                y: Some(0.5),
+                count: 2,
+            },
+            PlayAction::CloneCard { card: 1 },
+            PlayAction::Life { delta: -3 },
+            PlayAction::PlayerCounter {
+                name: "poison".to_string(),
+                delta: 1,
+            },
+            PlayAction::CommanderDamage {
+                from_seat: 7,
+                delta: 5,
+            },
+            PlayAction::PassTurn,
+            PlayAction::SetPhase {
+                phase: PlayPhase::Combat,
+            },
+            PlayAction::Roll { sides: 20 },
+            PlayAction::FlipCoin,
+            PlayAction::Chat {
+                text: "hi".to_string(),
+            },
+            PlayAction::LookTop { n: 3 },
+            PlayAction::SearchLibrary,
+            PlayAction::Concede,
+        ]
+    }
+
+    fn tag(value: &serde_json::Value) -> String {
+        value["type"].as_str().expect("a type tag").to_string()
+    }
+
+    #[test]
+    fn the_mirror_is_the_engines_action_on_the_wire() {
+        // Every offered move, converted into the engine's `Action`, serialises to the very JSON
+        // the mirror does and reads back as the same move — same tags, same field names.
+        for mirrored in every_offered_move() {
+            let action: Action = mirrored.clone().into();
+            assert!(offered(&action), "{mirrored:?}");
+            let engine_json = serde_json::to_value(&action).unwrap();
+            let mirror_json = serde_json::to_value(&mirrored).unwrap();
+            assert_eq!(engine_json, mirror_json, "{mirrored:?}");
+            let back: PlayAction = serde_json::from_value(engine_json).unwrap();
+            assert_eq!(back, mirrored);
+        }
+    }
+
+    #[test]
+    fn the_schema_offers_exactly_the_engines_actions_but_the_host_ones_and_the_drag() {
+        let schema = serde_json::Value::Object((*input_schema::<PlayActionInput>()).clone());
+        let text = schema.to_string();
+        let mut offered_tags: Vec<String> = every_offered_move()
+            .iter()
+            .map(|m| tag(&serde_json::to_value(m).unwrap()))
+            .collect();
+        offered_tags.sort();
+        offered_tags.dedup();
+        // Each offered tag appears in the schema as a `const`/enum value…
+        for tag in &offered_tags {
+            assert!(
+                text.contains(&format!("\"{tag}\"")),
+                "{tag} missing from the schema"
+            );
+        }
+        // …the samples cover every mirror variant (27), and the three left out are not offered.
+        assert_eq!(offered_tags.len(), 27);
+        for withheld in ["set_active", "end_game", "set_position"] {
+            assert!(!text.contains(&format!("\"{withheld}\"")), "{withheld}");
+        }
+        assert!(!offered(&Action::SetActive { seat: 1 }));
+        assert!(!offered(&Action::EndGame { winner: None }));
+        assert!(!offered(&Action::SetPosition {
+            card: 1,
+            x: 0.5,
+            y: 0.5
+        }));
+    }
+
+    #[test]
+    fn omitted_coordinates_and_counts_take_their_defaults() {
+        let parsed: PlayAction = serde_json::from_value(
+            serde_json::json!({ "type": "create_token", "name": "Treasure" }),
+        )
+        .unwrap();
+        match Action::from(parsed) {
+            Action::CreateToken { x, y, count, .. } => {
+                assert_eq!((x, y, count), (CENTRE, CENTRE, 1));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}

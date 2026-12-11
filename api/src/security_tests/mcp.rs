@@ -70,6 +70,10 @@ pub(super) const WRITE_TOOLS: &[&str] = &[
     "update_life_player",
     "remove_life_player",
     "reorder_life_players",
+    "join_play_room",
+    "load_play_deck",
+    "play_action",
+    "leave_play_room",
     "create_price_alert",
     "update_price_alert",
     "delete_price_alert",
@@ -558,6 +562,11 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
             "update_life_player",
             "remove_life_player",
             "reorder_life_players",
+            "join_play_room",
+            "load_play_deck",
+            "get_play_table",
+            "play_action",
+            "leave_play_room",
             "list_price_alerts",
             "create_price_alert",
             "update_price_alert",
@@ -607,20 +616,32 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
                         | "delete_life_game"
                         | "update_life_player"
                         | "remove_life_player"
+                        | "load_play_deck"
+                        | "play_action"
+                        | "leave_play_room"
                         | "update_price_alert"
                         | "delete_price_alert"
                 ),
                 "{name}"
             );
-            // The two life-change tools are the confirmation carve-out: the user's stated
-            // change is the instruction. Every other write requires explicit confirmation.
+            // The two life-change tools and the four play-table writes are the confirmation
+            // carve-outs: the user's stated change, or their request to play in a room, is
+            // the instruction. Every other write requires explicit confirmation.
             let confirms = tool["description"]
                 .as_str()
                 .unwrap()
                 .contains("explicit confirmation");
             assert_eq!(
                 confirms,
-                !matches!(name, "change_life" | "undo_life_change"),
+                !matches!(
+                    name,
+                    "change_life"
+                        | "undo_life_change"
+                        | "join_play_room"
+                        | "load_play_deck"
+                        | "play_action"
+                        | "leave_play_room"
+                ),
                 "{name}"
             );
         }
@@ -1627,6 +1648,9 @@ async fn read_only_credentials_can_read_but_never_write() {
         // `get_import_job` needs a link import's job, so its read-only call is in
         // `mcp_transfer`'s own suite (`a_read_only_credential_can_export_but_never_import`).
         covered.push("get_import_job");
+        // `get_play_table` needs a play room with an assistant seat, so its read-only call is
+        // in `mcp_play`'s own suite (`a_read_only_credential_reads_the_table_but_never_moves`).
+        covered.push("get_play_table");
         covered.extend(WRITE_TOOLS);
         for name in crate::mcp::server::tool_list()
             .iter()

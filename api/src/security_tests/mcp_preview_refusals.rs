@@ -1,12 +1,14 @@
 //! The MCP dispatch seam's argument guard (`server.rs` `refuse_undeclared_arguments`): a
 //! write tool's call carrying an argument its input schema does not declare — `preview: true`
-//! on one of the twenty-seven write tools that have no preview, a misspelled flag on one of
+//! on one of the thirty-one write tools that have no preview (the four play-table writes
+//! among them), a misspelled flag on one of
 //! the fourteen that have — or a `preview` that is not a boolean (`null`), is refused whole
 //! as a readable tool error, and **nothing is written**. Without it serde would drop the key
 //! and the call would run as the real write the assistant meant to dry-run. Driven through the
 //! real router over the seeded dummy catalog; `preview: false`, an absent flag and
 //! `preview: true` on a previewable tool still behave as before, and a read-only credential
-//! still gets the write-scope refusal first.
+//! still gets the write-scope refusal first. The play-table writes are covered against a live
+//! table: a refused call takes no seat, loads no deck, leaves no seat and moves nothing.
 
 use sea_orm::EntityTrait;
 
@@ -15,10 +17,22 @@ use super::mcp::{
     BLUE_DRAKE, WHITE_SENTINEL, call, mcp_app, structured, tool_error, user_with_key,
 };
 use super::mcp_decks::{deck_user, new_deck, rest_deck};
+use super::mcp_play::{ASSISTANT_DECK, human_loads, open_table, start};
 use crate::entities::prelude::{
     CollectionItem, CollectionVisibility, Deck, DeckCard, DeckFolder, DeckSection, DeckSnapshot,
-    LifeEvent, LifeSession, LifeSessionPlayer, PriceAlert, WishlistItem,
+    LifeEvent, LifeSession, LifeSessionPlayer, PlayAssistantTombstone, PlayRoom, PlaySeat,
+    PriceAlert, WishlistItem,
 };
+
+/// The play-table write tools, covered by
+/// [`preview_on_a_play_table_write_is_refused_and_the_table_does_not_move`] — none of them
+/// has a preview.
+const PLAY_WRITES: [&str; 4] = [
+    "join_play_room",
+    "load_play_deck",
+    "play_action",
+    "leave_play_room",
+];
 
 /// Every table a write tool in this suite could touch, row by row — what a refused call must
 /// leave exactly as it was.
@@ -221,11 +235,16 @@ async fn preview_on_a_write_tool_without_one_is_refused_and_nothing_changes() {
         ),
         ("delete_price_alert", json!({ "alert_id": alert_id })),
     ];
-    // The table is every write tool without a preview — none can be missed.
-    let mut covered: Vec<String> = calls.iter().map(|(tool, _)| tool.to_string()).collect();
+    // The table plus the play-table writes (their own test below, against a live table) is
+    // every write tool without a preview — none can be missed.
+    let mut covered: Vec<String> = calls
+        .iter()
+        .map(|(tool, _)| tool.to_string())
+        .chain(PLAY_WRITES.iter().map(|tool| tool.to_string()))
+        .collect();
     covered.sort();
     assert_eq!(covered, tools_without_preview());
-    assert_eq!(covered.len(), 27);
+    assert_eq!(covered.len(), 31);
 
     let before = tables(&app).await;
     for (tool, arguments) in &calls {
@@ -399,4 +418,120 @@ async fn a_read_only_credential_gets_the_write_scope_refusal_first() {
         assert!(!message.contains("does not take"), "{tool}: {message}");
     }
     assert_eq!(tables(&app).await, before);
+}
+
+/// Every row of the play tables, and the lobby or live table as the assistant's seat reads it
+/// (when it has one) — what a refused play call must leave exactly as it was.
+async fn play_state(app: &TestApp, key: &str, code: &str, seated: bool) -> String {
+    let db = &app.state.db;
+    // The lobby before the game, the table (version, seats, log) once it has started.
+    let table = if seated {
+        let read =
+            structured(&call(app, key, "get_play_table", json!({ "room_code": code })).await);
+        assert!(
+            read.get("lobby").is_some() || read["table"]["version"].is_u64(),
+            "{read:?}"
+        );
+        read.to_string()
+    } else {
+        String::new()
+    };
+    format!(
+        "{:?}\n{:?}\n{:?}\n{table}",
+        PlayRoom::find().all(db).await.unwrap(),
+        PlaySeat::find().all(db).await.unwrap(),
+        PlayAssistantTombstone::find().all(db).await.unwrap(),
+    )
+}
+
+/// Each `flag` value under `key` on `arguments` is refused by `tool` with nothing changed.
+async fn refused_with_flags(app: &TestApp, key: &str, tool: &str, arguments: &Value) {
+    for (flag, value) in [
+        ("preview", json!(true)),
+        ("preview", json!(false)),
+        ("preview", json!(null)),
+        ("previw", json!(true)),
+    ] {
+        let mut flagged = arguments.clone();
+        flagged[flag] = value.clone();
+        let message = tool_error(&call(app, key, tool, flagged).await);
+        assert!(
+            message.contains("nothing was changed"),
+            "{tool} {flag}={value}: {message}"
+        );
+        if flag == "preview" {
+            assert!(
+                message.contains(&format!("{tool} has no preview")),
+                "{tool}: {message}"
+            );
+        } else {
+            assert!(
+                message.contains("does not take `previw`"),
+                "{tool}: {message}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn preview_on_a_play_table_write_is_refused_and_the_table_does_not_move() {
+    let app = mcp_app().await;
+    let (session, key) = deck_user(&app, "mcp-play-no-preview@example.com").await;
+    let (code, token, host_seat) = open_table(&app, &session, 2).await;
+    human_loads(&app, &code, host_seat, &token).await;
+
+    // join_play_room: a refused join takes no seat.
+    let before = play_state(&app, &key, &code, false).await;
+    refused_with_flags(&app, &key, "join_play_room", &json!({ "room_code": code })).await;
+    assert_eq!(play_state(&app, &key, &code, false).await, before);
+    // The same arguments without the flag seat the assistant.
+    let joined =
+        structured(&call(&app, &key, "join_play_room", json!({ "room_code": code })).await);
+    assert_eq!(joined["joined"], true, "{joined:?}");
+
+    // load_play_deck: a refused load leaves the seat without a deck.
+    let load = json!({ "room_code": code, "precon": ASSISTANT_DECK });
+    let before = play_state(&app, &key, &code, true).await;
+    refused_with_flags(&app, &key, "load_play_deck", &load).await;
+    assert_eq!(play_state(&app, &key, &code, true).await, before);
+    let loaded = structured(&call(&app, &key, "load_play_deck", load).await);
+    assert_eq!(loaded["seat"]["ready"], true, "{loaded:?}");
+
+    // leave_play_room: a refused leave keeps the seat (and leaves no tombstone).
+    let before = play_state(&app, &key, &code, true).await;
+    refused_with_flags(&app, &key, "leave_play_room", &json!({ "room_code": code })).await;
+    assert_eq!(play_state(&app, &key, &code, true).await, before);
+
+    // play_action: a refused move does not move the table (version and log unchanged) — a
+    // concession above all.
+    start(&app, &code).await;
+    for action in [
+        json!({ "type": "draw", "n": 1 }),
+        json!({ "type": "concede" }),
+    ] {
+        let arguments = json!({ "room_code": code, "action": action });
+        let before = play_state(&app, &key, &code, true).await;
+        refused_with_flags(&app, &key, "play_action", &arguments).await;
+        assert_eq!(play_state(&app, &key, &code, true).await, before);
+    }
+    // Without the flag, the move is made: one version on.
+    let version = structured(
+        &call(&app, &key, "get_play_table", json!({ "room_code": code })).await,
+    )["table"]["version"]
+        .as_u64()
+        .expect("version");
+    let moved = structured(
+        &call(
+            &app,
+            &key,
+            "play_action",
+            json!({ "room_code": code, "action": { "type": "draw", "n": 1 } }),
+        )
+        .await,
+    );
+    assert_eq!(
+        moved["table"]["version"].as_u64(),
+        Some(version + 1),
+        "{moved:?}"
+    );
 }

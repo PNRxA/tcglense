@@ -15,11 +15,15 @@
 
 use axum::{Json, extract::State, http::HeaderMap, http::StatusCode};
 use chrono::Utc;
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set, TransactionTrait};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, EntityTrait, QueryFilter, Set,
+    TransactionTrait,
+};
 
 use crate::auth::extractor::MaybeUser;
+use crate::db::is_unique_violation;
 use crate::entities::prelude::PlaySeat;
-use crate::entities::{play_room, play_seat};
+use crate::entities::{play_room, play_seat, user};
 use crate::error::AppError;
 use crate::extract::{JsonBody, Path};
 use crate::handlers::shared::require_game;
@@ -118,17 +122,19 @@ pub async fn join_room(
         .ok_or_else(|| AppError::Conflict("this table is full".to_string()))?;
 
     let (token, token_hash) = generate_seat_token();
-    let seat = play_seat::ActiveModel {
-        room_id: Set(room.id),
-        seat_index: Set(seat_index),
-        user_id: Set(user.as_ref().map(|u| u.id)),
-        display_name: Set(name),
-        token_hash: Set(token_hash),
-        ready: Set(false),
-        created_at: Set(Utc::now()),
-        ..Default::default()
-    }
-    .insert(&txn)
+    let seat = insert_seat(
+        &txn,
+        play_seat::ActiveModel {
+            room_id: Set(room.id),
+            seat_index: Set(seat_index),
+            user_id: Set(user.as_ref().map(|u| u.id)),
+            display_name: Set(name),
+            token_hash: Set(token_hash),
+            ready: Set(false),
+            created_at: Set(Utc::now()),
+            ..Default::default()
+        },
+    )
     .await?;
     touch_room(&txn, room.id).await?;
     txn.commit().await?;
@@ -160,8 +166,23 @@ pub async fn load_seat_deck(
     )
     .await?;
 
-    let resolved =
-        super::decks::resolve_deck(&state, &game, &room, &seat, user.as_ref(), payload).await?;
+    Ok(Json(
+        load_seat_deck_for(&state, &game, &room, &seat, user.as_ref(), payload).await?,
+    ))
+}
+
+/// The body of [`load_seat_deck`] once the seat is authorized — shared with the MCP
+/// `load_play_deck` tool, which authorizes an assistant seat by account instead of by token.
+/// The caller has already checked the room is a lobby. Loading always clears `ready`.
+pub(crate) async fn load_seat_deck_for(
+    state: &AppState,
+    game: &str,
+    room: &play_room::Model,
+    seat: &play_seat::Model,
+    user: Option<&user::Model>,
+    payload: LoadDeckRequest,
+) -> Result<SeatView, AppError> {
+    let resolved = super::decks::resolve_deck(state, game, room, seat, user, payload).await?;
     let deck_json = serde_json::to_string(&resolved.cards)
         .map_err(|err| AppError::Internal(format!("failed to encode a play decklist: {err}")))?;
 
@@ -180,12 +201,12 @@ pub async fn load_seat_deck(
 
     touch_room(&state.db, room.id).await?;
     let view = seat_view(
-        &room,
+        room,
         &seat,
         state.play.connected_seats(room.id).contains(&seat.id),
     );
-    push_lobby(&state, &room).await?;
-    Ok(Json(view))
+    push_lobby(state, room).await?;
+    Ok(view)
 }
 
 /// `POST .../seats/{seat_id}/ready` (seat token) -> the seat.
@@ -209,7 +230,20 @@ pub async fn set_seat_ready(
     )
     .await?;
 
-    if payload.ready && seat.deck_json.is_none() {
+    Ok(Json(
+        set_seat_ready_for(&state, &room, &seat, payload.ready).await?,
+    ))
+}
+
+/// The body of [`set_seat_ready`] once the seat is authorized (shared with the MCP
+/// `load_play_deck` tool's `ready`). The caller has already checked the room is a lobby.
+pub(crate) async fn set_seat_ready_for(
+    state: &AppState,
+    room: &play_room::Model,
+    seat: &play_seat::Model,
+    ready: bool,
+) -> Result<SeatView, AppError> {
+    if ready && seat.deck_json.is_none() {
         return Err(AppError::Validation(
             "load a deck before readying up".to_string(),
         ));
@@ -217,7 +251,7 @@ pub async fn set_seat_ready(
 
     let seat = play_seat::ActiveModel {
         id: Set(seat.id),
-        ready: Set(payload.ready),
+        ready: Set(ready),
         ..Default::default()
     }
     .update(&state.db)
@@ -225,12 +259,12 @@ pub async fn set_seat_ready(
 
     touch_room(&state.db, room.id).await?;
     let view = seat_view(
-        &room,
+        room,
         &seat,
         state.play.connected_seats(room.id).contains(&seat.id),
     );
-    push_lobby(&state, &room).await?;
-    Ok(Json(view))
+    push_lobby(state, room).await?;
+    Ok(view)
 }
 
 /// Leave a seat, or (as the host) remove someone else's.
@@ -272,16 +306,76 @@ pub async fn leave_seat(
         ));
     }
 
-    PlaySeat::delete_by_id(seat.id).exec(&state.db).await?;
-    touch_room(&state.db, room.id).await?;
-    state
-        .play
-        .close_seat(room.id, seat.id, "you were removed from this table");
-    push_lobby(&state, &room).await?;
+    remove_seat_for(&state, &room, &seat).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Delete a seat once the caller is known to be allowed to (its holder, or the host for
+/// someone else's): the row, the room's `updated_at`, the seat's sockets told why, and a fresh
+/// lobby for everyone else. Shared with the MCP `leave_play_room` tool.
+///
+/// **An account's assistant seat leaves with its own seat.** Only a player at the table may
+/// have one (`assistant::at_the_table`), so when an account's human seat goes — it got up, or
+/// the host removed it — and the account does not host the room, its assistant seat in the
+/// same room is deleted in the same statement and closed the same way (any waiter woken), and
+/// any deck-seal tombstone the account's assistant left in the room is cleared. Removing a seat
+/// here never **writes** a tombstone: only the MCP leave tool does (`seal::leave_tombstone`).
+pub(crate) async fn remove_seat_for(
+    state: &AppState,
+    room: &play_room::Model,
+    seat: &play_seat::Model,
+) -> Result<(), AppError> {
+    let mut removed = vec![seat.id];
+    let mut condition = Condition::any().add(play_seat::Column::Id.eq(seat.id));
+    if let Some(account) = seat.user_id.filter(|id| *id != room.host_user_id) {
+        condition = condition.add(play_seat::Column::AssistantUserId.eq(account));
+        let assistants = PlaySeat::find()
+            .filter(play_seat::Column::RoomId.eq(room.id))
+            .filter(play_seat::Column::AssistantUserId.eq(account))
+            .all(&state.db)
+            .await?;
+        removed.extend(assistants.iter().map(|assistant| assistant.id));
+        // The account has left the table: a seal tombstone its assistant left here goes too.
+        super::seal::clear_tombstone(&state.db, room.id, account).await?;
+    }
+    PlaySeat::delete_many()
+        .filter(play_seat::Column::RoomId.eq(room.id))
+        .filter(condition)
+        .exec(&state.db)
+        .await?;
+    touch_room(&state.db, room.id).await?;
+    for id in removed {
+        state
+            .play
+            .close_seat(room.id, id, "you were removed from this table");
+    }
+    push_lobby(state, room).await
+}
+
 // ---------- Helpers ----------
+
+/// The answer to a join that lost its chair to another join in the same instant — the human
+/// join's and the assistant join's (`assistant::join_as_assistant_for`) alike.
+pub(crate) fn chair_taken() -> AppError {
+    AppError::Conflict("that chair was just taken; try joining again".to_string())
+}
+
+/// The insert step of a human join, on the join's transaction: someone taking the same chair
+/// in the same instant (`idx_play_seats_room_seat_index`) is a `409` to retry, not a raw
+/// database error. Split out so a test can run it against a chair already taken — the race the
+/// in-transaction re-check otherwise hides on a single SQLite connection.
+pub(crate) async fn insert_seat<C: ConnectionTrait>(
+    db: &C,
+    seat: play_seat::ActiveModel,
+) -> Result<play_seat::Model, AppError> {
+    seat.insert(db).await.map_err(|err| {
+        if is_unique_violation(&err) {
+            chair_taken()
+        } else {
+            err.into()
+        }
+    })
+}
 
 /// The `JoinResponse` every join path answers with: the room as everyone sees it, the
 /// caller's seat, and the token that seat is held by.

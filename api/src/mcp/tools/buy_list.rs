@@ -333,10 +333,15 @@ pub async fn run(
 ) -> Result<GetBuyListOutput, ToolFailure> {
     let game = resolve_game(input.game.as_deref())?;
     let (request, page, limit) = request(&input)?;
+    let user_id = ctx.principal.user.id;
+    // The deck seal, before the charge: the decks' shortfall folds every deck in, so it is
+    // not answered while one of the user's decks is in play against the assistant.
+    if matches!(request, Request::Decks(_)) {
+        ctx.seal.check_fold(user_id)?;
+    }
     // The REST lists' Analytics class, charged before any read.
     rate::BUY_LIST.charge(ctx, NAME).await?;
 
-    let user_id = ctx.principal.user.id;
     let list = match request {
         Request::Wishlist(params) => {
             wishlist_buy_list_for(ctx.state, user_id, &game, &params).await?

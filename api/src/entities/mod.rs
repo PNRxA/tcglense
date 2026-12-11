@@ -31,6 +31,7 @@ pub mod oauth_code;
 pub mod oauth_grant;
 pub mod oauth_token;
 pub mod oracle_tag;
+pub mod play_assistant_tombstone;
 pub mod play_room;
 pub mod play_seat;
 pub mod precon_deck;

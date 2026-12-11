@@ -31,6 +31,7 @@ pub use super::oauth_code::Entity as OauthCode;
 pub use super::oauth_grant::Entity as OauthGrant;
 pub use super::oauth_token::Entity as OauthToken;
 pub use super::oracle_tag::Entity as OracleTag;
+pub use super::play_assistant_tombstone::Entity as PlayAssistantTombstone;
 pub use super::play_room::Entity as PlayRoom;
 pub use super::play_seat::Entity as PlaySeat;
 pub use super::precon_deck::Entity as PreconDeck;

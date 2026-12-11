@@ -13,9 +13,19 @@
 //!
 //! **Hydration is lazy and one-way.** A room enters the map the first time anything touches
 //! it (a socket connecting, a REST read asking who's connected), reading `play_rooms.state`
-//! if it is set. It leaves again once it has had no connections for [`EVICT_AFTER`] **and has
-//! been written back successfully** — a failed write-back keeps the room dirty and in memory
-//! rather than trading a live table for a stale row. Connection counts are deliberately not
+//! if it is set. It leaves again once it has been **idle** for [`EVICT_AFTER`] — no socket,
+//! no assistant waiting on it, and no assistant read or move (an assistant seat has no socket,
+//! so its activity resets the same idle clock) — **and has been written back successfully**:
+//! a failed write-back keeps the room dirty and in memory rather than trading a live table for
+//! a stale row, and the eviction re-checks, under the map lock and the room's own table lock
+//! taken without waiting, that nothing landed or is landing since that write.
+//!
+//! **No write reaches an orphan.** Whoever was handed an `Arc<Room>` may find, by the time it
+//! takes the table lock, that a sweep evicted it. A socket re-validates as it registers
+//! ([`PlayRegistry::register`]); an assistant's read, move and wait re-validate under the table
+//! lock ([`PlayRegistry::apply_for_caller`], [`PlayRegistry::read_for`]) and move to the live
+//! entry if there is a newer one — so a move the assistant is told about is a move on the
+//! table the sweeper persists. Connection counts are deliberately not
 //! meaningful in the column: hydration zeroes them and `start` seeds them from the live
 //! sockets, because presence is a property of this process and nothing else.
 //!
@@ -41,9 +51,9 @@ use crate::entities::{play_room, play_seat};
 use crate::error::AppError;
 use crate::play::engine::{self, ActionError};
 use crate::play::rng::PlayRng;
-#[cfg(test)]
-use crate::play::types::Snapshot;
-use crate::play::types::{Action, RoomState, RoomStatus, RoomSummary, SeatId, ServerMessage};
+use crate::play::types::{
+    Action, Peek, RoomState, RoomStatus, RoomSummary, SeatId, ServerMessage, Snapshot,
+};
 use crate::play::view;
 
 /// How often dirty rooms are written back (and idle ones evicted).
@@ -76,10 +86,17 @@ struct Connection {
     tx: tokio::sync::mpsc::UnboundedSender<Outbound>,
 }
 
-/// A room's connection set, plus when it last became empty (for eviction).
+/// A room's connection set, plus when it last became idle (for eviction).
 struct Connections {
     entries: Vec<Connection>,
+    /// When the room last had no socket **and** last saw an assistant read, move or wait —
+    /// `None` while a socket is open. The idle clock eviction reads.
     empty_since: Option<Instant>,
+    /// The assistant seats with a bounded wait in flight: the ticket of each seat's newest
+    /// wait and the signal that ends it. At most one per seat — a newer wait supersedes the
+    /// older one ([`Room::begin_wait`]) — and a room with any is never idle.
+    waits: HashMap<SeatId, (u64, Arc<tokio::sync::Notify>)>,
+    next_wait: u64,
 }
 
 impl Connections {
@@ -87,7 +104,84 @@ impl Connections {
         Connections {
             entries: Vec::new(),
             empty_since: Some(Instant::now()),
+            waits: HashMap::new(),
+            next_wait: 0,
         }
+    }
+
+    /// Nothing has used the room for [`EVICT_AFTER`]: no socket, no assistant waiting, and no
+    /// assistant read or move since the idle clock last started.
+    fn idle(&self) -> bool {
+        self.entries.is_empty()
+            && self.waits.is_empty()
+            && self
+                .empty_since
+                .is_some_and(|since| since.elapsed() >= EVICT_AFTER)
+    }
+
+    /// An assistant used the room: restart the idle clock (a room with a socket has none).
+    fn touch(&mut self) {
+        if self.entries.is_empty() {
+            self.empty_since = Some(Instant::now());
+        }
+    }
+}
+
+/// Whether an assistant's handle on a room is still the live entry ([`PlayRegistry::adopt`]).
+enum Adopted {
+    /// It is (or it was evicted and has been put back — nothing newer existed).
+    Live,
+    /// Someone re-hydrated the room meanwhile: use that one.
+    Moved(Arc<Room>),
+    /// The room was closed.
+    Gone,
+}
+
+/// The room an assistant asked about was closed while it asked — the tool answers the same
+/// not-found an unknown code gets.
+#[derive(Debug)]
+pub(crate) struct RoomGone;
+
+/// Why an assistant's move was not applied.
+#[derive(Debug)]
+pub(crate) enum CallerError {
+    /// The room was closed under it.
+    Gone,
+    /// The engine refused the move (nothing changed).
+    Action(ActionError),
+}
+
+impl From<ActionError> for CallerError {
+    fn from(err: ActionError) -> Self {
+        CallerError::Action(err)
+    }
+}
+
+/// One assistant seat's wait in flight: registered on the room while it lives, so the room is
+/// not idle, and dropped (deregistering, restarting the idle clock) however the wait ends —
+/// the request finishing or its future being dropped with a closed connection.
+struct WaitSlot<'a> {
+    room: &'a Room,
+    seat: SeatId,
+    ticket: u64,
+    cancel: Arc<tokio::sync::Notify>,
+}
+
+impl Drop for WaitSlot<'_> {
+    fn drop(&mut self) {
+        let mut connections = self
+            .room
+            .connections
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if connections
+            .waits
+            .get(&self.seat)
+            .is_some_and(|(ticket, _)| *ticket == self.ticket)
+        {
+            connections.waits.remove(&self.seat);
+        }
+        connections.touch();
     }
 }
 
@@ -106,6 +200,15 @@ pub(crate) struct Room {
     pub id: i32,
     table: tokio::sync::Mutex<Table>,
     connections: Mutex<Connections>,
+    /// A change counter for the one reader that has no socket to be pushed to: an assistant
+    /// seat waiting over MCP ([`PlayRegistry::wait_for_change`]). Bumped by every write that
+    /// already fans out to the sockets (an applied action, a presence change, the start, a
+    /// lobby push, a seat or room closing), after that fan-out — so a waiter wakes for exactly
+    /// what a socket would have been told. The value means nothing but "it moved".
+    changed: tokio::sync::watch::Sender<u64>,
+    /// Set by [`PlayRegistry::close_room`] before it drops the room from the map, so an
+    /// assistant holding this handle never puts a closed room back ([`PlayRegistry::adopt`]).
+    closed: std::sync::atomic::AtomicBool,
 }
 
 impl Room {
@@ -118,7 +221,42 @@ impl Room {
                 dirty: false,
             }),
             connections: Mutex::new(Connections::new()),
+            changed: tokio::sync::watch::Sender::new(0),
+            closed: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// An assistant read or moved: restart the idle clock.
+    fn touch(&self) {
+        self.connections
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .touch();
+    }
+
+    /// Register `seat`'s wait, superseding (and ending) any older wait the same seat still
+    /// has in flight — so one assistant seat holds at most one parked request.
+    fn begin_wait(&self, seat: SeatId) -> WaitSlot<'_> {
+        let cancel = Arc::new(tokio::sync::Notify::new());
+        let mut connections = self.connections.lock().unwrap_or_else(|e| e.into_inner());
+        connections.next_wait = connections.next_wait.wrapping_add(1);
+        let ticket = connections.next_wait;
+        if let Some((_, older)) = connections.waits.insert(seat, (ticket, cancel.clone())) {
+            // A stored permit: the older wait ends even if it is not being polled right now.
+            older.notify_one();
+        }
+        connections.touch();
+        WaitSlot {
+            room: self,
+            seat,
+            ticket,
+            cancel,
+        }
+    }
+
+    /// Wake every assistant waiting on this room.
+    fn notify(&self) {
+        self.changed.send_modify(|n| *n = n.wrapping_add(1));
     }
 
     /// A snapshot of the table for `viewer`, or `None` while the room is a lobby.
@@ -134,6 +272,13 @@ impl Room {
             .state
             .as_ref()
             .map(|state| view::snapshot_for(state, viewer))
+    }
+
+    /// Test-only: the whole table in the clear — what a test compares a view **against** to
+    /// prove the view hid it. Never a source for anything sent.
+    #[cfg(test)]
+    pub(crate) async fn state_in_the_clear(&self) -> Option<RoomState> {
+        self.table.lock().await.state.clone()
     }
 
     /// The seats with at least one live socket.
@@ -210,6 +355,56 @@ impl PlayRegistry {
             .cloned()
     }
 
+    /// Whether the live table says the deck seal no longer has anything to protect for
+    /// `assistant_seat` — the game is over, or that assistant seat is out of it (conceded or
+    /// eliminated) — read under the table lock. The table's own state runs up to one sweep ahead
+    /// of `play_rooms.status` (a finish is persisted by the sweeper, not synchronously like the
+    /// start), so the seal (`seal::sealed_decks_for`) lifts at once rather than a sweep later.
+    /// `false` for a room that is not in memory: the seal then keeps to the row (still
+    /// `playing` = still sealed); any read of the table (`get_play_table`) hydrates it, after
+    /// which this answers. Never hydrates itself.
+    pub(crate) async fn seal_lifted_in_memory(&self, room_id: i32, assistant_seat: SeatId) -> bool {
+        let Some(room) = self.live(room_id) else {
+            return false;
+        };
+        let table = room.table.lock().await;
+        table.state.as_ref().is_some_and(|state| {
+            state.status == RoomStatus::Finished
+                || state
+                    .seats
+                    .iter()
+                    .any(|seat| seat.id == assistant_seat && seat.out)
+        })
+    }
+
+    /// Whether `room` is still the entry the map holds (it was not evicted or closed).
+    fn is_live(&self, room: &Arc<Room>) -> bool {
+        self.rooms
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&room.id)
+            .is_some_and(|existing| Arc::ptr_eq(existing, room))
+    }
+
+    /// Re-validate an assistant's handle under the map lock, as [`register`](Self::register)
+    /// does for a socket: still live, or evicted with nothing newer (put back — it was
+    /// persisted before it was evicted, so it is still the freshest copy), or superseded by a
+    /// re-hydrated room, or closed (never put back). Called with the room's table lock held by
+    /// the callers that write, which is what makes "live" still true when they write: the
+    /// eviction takes that lock without waiting and leaves a locked room alone.
+    fn adopt(&self, room: &Arc<Room>) -> Adopted {
+        let mut rooms = self.rooms.lock().unwrap_or_else(|e| e.into_inner());
+        match rooms.get(&room.id) {
+            Some(existing) if Arc::ptr_eq(existing, room) => Adopted::Live,
+            Some(existing) => Adopted::Moved(existing.clone()),
+            None if room.closed.load(Ordering::Acquire) => Adopted::Gone,
+            None => {
+                rooms.insert(room.id, room.clone());
+                Adopted::Live
+            }
+        }
+    }
+
     /// Which seats of `room_id` have a live socket. Empty for a room nobody has opened, which
     /// is exactly right: presence is a property of the process, not of the row.
     pub(crate) fn connected_seats(&self, room_id: i32) -> HashSet<SeatId> {
@@ -273,16 +468,19 @@ impl PlayRegistry {
         let Some(room) = self.live(room_id) else {
             return;
         };
-        let entries = room.connections.lock().unwrap_or_else(|e| e.into_inner());
-        for conn in &entries.entries {
-            let _ = conn.tx.send(Outbound::Frame(ServerMessage::Lobby {
-                room: RoomSummary {
+        {
+            let entries = room.connections.lock().unwrap_or_else(|e| e.into_inner());
+            for conn in &entries.entries {
+                let _ = conn.tx.send(Outbound::Frame(ServerMessage::Lobby {
+                    room: RoomSummary {
+                        viewer_seat: conn.seat,
+                        ..summary.clone()
+                    },
                     viewer_seat: conn.seat,
-                    ..summary.clone()
-                },
-                viewer_seat: conn.seat,
-            }));
+                }));
+            }
         }
+        room.notify();
     }
 
     /// Send one frame to one connection (silently dropped if its writer task has already
@@ -364,23 +562,155 @@ impl PlayRegistry {
         let Some(state) = state.as_mut() else {
             return Err(ActionError::NotPlaying);
         };
-        let rng = rng.get_or_insert_with(PlayRng::from_entropy);
-        let outcome = engine::apply(state, actor, action, rng, Utc::now())?;
-        *dirty = true;
-
-        let entries = room.connections.lock().unwrap_or_else(|e| e.into_inner());
-        for conn in &entries.entries {
-            let patch = view::patch_for(state, &outcome.changes, conn.seat);
-            let _ = conn
-                .tx
-                .send(Outbound::Frame(ServerMessage::Patch { patch }));
-        }
-        if let Some(peek) = outcome.peek
-            && let Some(conn) = entries.entries.iter().find(|c| c.id == conn_id)
-        {
-            let _ = conn.tx.send(Outbound::Frame(ServerMessage::Peek { peek }));
+        let peek = apply_and_fan_out(room, state, rng, dirty, actor, action)?;
+        if let Some(peek) = peek {
+            let entries = room.connections.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(conn) = entries.entries.iter().find(|c| c.id == conn_id) {
+                let _ = conn.tx.send(Outbound::Frame(ServerMessage::Peek { peek }));
+            }
         }
         Ok(())
+    }
+
+    /// [`apply_action`](Self::apply_action) for the one actor with no socket: an **assistant
+    /// seat** playing over MCP. The same choke point — the engine applies it, the version
+    /// bumps by one and every connected socket gets its own per-viewer patch — but the private
+    /// `peek` answer goes back to the **calling request** instead of a connection, and so does
+    /// the table as `actor` now sees it (built under the same lock, through `view.rs`, with
+    /// `actor` as the viewer — never anyone else's view).
+    ///
+    /// The handle is re-validated under the table lock first ([`adopt`](Self::adopt)), so the
+    /// move lands on the live table the sweeper persists and never on an evicted orphan, and
+    /// the room's idle clock restarts. Only a move the engine **accepted** marks the seat
+    /// present ([`mark_present_locked`], after the move: its own version and patch), so a
+    /// refused move changes nothing at all.
+    pub(crate) async fn apply_for_caller(
+        &self,
+        room: &Arc<Room>,
+        actor: SeatId,
+        action: Action,
+    ) -> Result<(Snapshot, Option<Peek>), CallerError> {
+        let mut room = room.clone();
+        loop {
+            let mut table = room.table.lock().await;
+            match self.adopt(&room) {
+                Adopted::Live => {}
+                Adopted::Moved(live) => {
+                    drop(table);
+                    room = live;
+                    continue;
+                }
+                Adopted::Gone => return Err(CallerError::Gone),
+            }
+            room.touch();
+            let Table { state, rng, dirty } = &mut *table;
+            let Some(state) = state.as_mut() else {
+                return Err(CallerError::Action(ActionError::NotPlaying));
+            };
+            let peek = apply_and_fan_out(&room, state, rng, dirty, actor, action)?;
+            mark_present_locked(&room, state, dirty, actor);
+            return Ok((view::snapshot_for(state, Some(actor)), peek));
+        }
+    }
+
+    /// The table as `viewer` sees it — `Ok(None)` while the room is still a lobby, `Err` when
+    /// it was closed. Re-validates the handle like [`apply_for_caller`](Self::apply_for_caller)
+    /// and restarts the idle clock. For an assistant seat (`mark_present`), the seat is first
+    /// shown as present: an assistant has no socket whose arrival could say so, so its first
+    /// read or accepted move after the table is built (or comes back into memory) is that
+    /// arrival, through `engine::set_connected` like any other. It is never marked gone — MCP
+    /// has no disconnect — so it stays lit until the table next leaves memory.
+    pub(crate) async fn read_for(
+        &self,
+        room: &Arc<Room>,
+        viewer: SeatId,
+        mark_present: bool,
+    ) -> Result<Option<Snapshot>, RoomGone> {
+        let mut room = room.clone();
+        loop {
+            let mut table = room.table.lock().await;
+            match self.adopt(&room) {
+                Adopted::Live => {}
+                Adopted::Moved(live) => {
+                    drop(table);
+                    room = live;
+                    continue;
+                }
+                Adopted::Gone => return Err(RoomGone),
+            }
+            room.touch();
+            let Table { state, dirty, .. } = &mut *table;
+            let Some(state) = state.as_mut() else {
+                return Ok(None);
+            };
+            if mark_present {
+                mark_present_locked(&room, state, dirty, viewer);
+            }
+            return Ok(Some(view::snapshot_for(state, Some(viewer))));
+        }
+    }
+
+    /// Wait — **without** holding the table lock or anything else — until `room` changes in a
+    /// way that would have reached a socket, or `timeout` passes. Answers immediately when the
+    /// table's version already differs from `since` (a change the caller hasn't seen); while
+    /// the room is a lobby (no table, no version) any lobby push, the start, or a seat leaving
+    /// ends the wait. The caller re-reads afterwards; this only decides *when*.
+    ///
+    /// It also ends at once when the room stops being the live entry — closed
+    /// ([`close_room`](Self::close_room) notifies) or evicted (the sweep notifies the rooms it
+    /// drops) — so the caller's re-read answers what is true now (a closed room's not-found,
+    /// or the re-hydrated table) instead of sleeping on a room nobody writes to; and when a
+    /// newer wait by the same `seat` supersedes it ([`Room::begin_wait`]: one wait per seat).
+    /// A wait in flight keeps the room from counting as idle.
+    ///
+    /// Bounded by the caller (`mcp/tools/play` caps it), and free of the database: the waiter
+    /// resolved its seat before and re-reads after, so a long wait never pins a connection.
+    pub(crate) async fn wait_for_change(
+        &self,
+        room: &Arc<Room>,
+        seat: SeatId,
+        since: Option<u32>,
+        timeout: Duration,
+    ) {
+        let room = match self.adopt(room) {
+            Adopted::Live => room.clone(),
+            Adopted::Moved(live) => live,
+            Adopted::Gone => return,
+        };
+        let slot = room.begin_wait(seat);
+        // Subscribe before looking, so a change between the look and the wait still wakes us.
+        let mut rx = room.changed.subscribe();
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            if !self.is_live(&room) {
+                return;
+            }
+            {
+                let table = room.table.lock().await;
+                if let Some(state) = table.state.as_ref()
+                    && since != Some(state.version)
+                {
+                    return;
+                }
+            }
+            tokio::select! {
+                changed = tokio::time::timeout_at(deadline, rx.changed()) => match changed {
+                    // Something moved: a lobby is done waiting (its re-read is the answer); a
+                    // table loops to re-check liveness and its version, since a change may have
+                    // been one the caller had seen.
+                    Ok(Ok(())) => {
+                        if room.table.lock().await.state.is_none() {
+                            return;
+                        }
+                    }
+                    // The time is up. (`Err` from `changed()` would mean the sender dropped,
+                    // which cannot happen while this handle holds the room — but a closed
+                    // channel is no reason to spin.)
+                    Ok(Err(_)) | Err(_) => return,
+                },
+                () = slot.cancel.notified() => return,
+            }
+        }
     }
 
     /// Lobby -> playing: build the table from the seats' loaded decks, deal, persist, and send
@@ -405,7 +735,7 @@ impl PlayRegistry {
         let seat_states = seats
             .iter()
             .map(|seat| {
-                engine::new_seat_state(
+                let mut built = engine::new_seat_state(
                     seat.id,
                     seat.seat_index,
                     seat.display_name.clone(),
@@ -413,7 +743,9 @@ impl PlayRegistry {
                     super::seat_deck(seat),
                     seat.deck_name.clone(),
                     row.starting_life,
-                )
+                );
+                built.is_assistant = seat.assistant_user_id.is_some();
+                built
             })
             .collect();
         let mut state = engine::new_room_state(&row.format, row.starting_life, seat_states);
@@ -434,7 +766,7 @@ impl PlayRegistry {
         // wait on the sweeper. It is also the one write whose failure is *not* survivable —
         // a table installed over a row that still says `lobby` would deal hands the next
         // reconnect could never resolve against — so the table is installed only after it.
-        if !persist(db, row.id, &state, RoomStatus::Playing).await {
+        if persist(db, row.id, &state, RoomStatus::Playing).await != Persisted::Written {
             return Err(ActionError::Invalid(
                 "couldn't save the table; try starting again",
             ));
@@ -452,6 +784,8 @@ impl PlayRegistry {
         }
         table.state = Some(state);
         table.dirty = false;
+        drop(table);
+        room.notify();
         Ok(())
     }
 
@@ -482,13 +816,7 @@ impl PlayRegistry {
         match engine::set_connected(state, seat, connected, Utc::now()) {
             Ok(changes) => {
                 *dirty = true;
-                let entries = room.connections.lock().unwrap_or_else(|e| e.into_inner());
-                for conn in &entries.entries {
-                    let patch = view::patch_for(state, &changes, conn.seat);
-                    let _ = conn
-                        .tx
-                        .send(Outbound::Frame(ServerMessage::Patch { patch }));
-                }
+                fan_out(room, state, &changes);
             }
             Err(err) => {
                 tracing::debug!(room = room.id, seat, error = %err, "presence update refused");
@@ -504,6 +832,8 @@ impl PlayRegistry {
         let Some(room) = self.live(room_id) else {
             return;
         };
+        // Before it leaves the map, so a handle that finds it missing knows not to put it back.
+        room.closed.store(true, Ordering::Release);
         {
             let entries = room.connections.lock().unwrap_or_else(|e| e.into_inner());
             for conn in &entries.entries {
@@ -519,17 +849,42 @@ impl PlayRegistry {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&room_id);
+        room.notify();
     }
 
     /// Test-only: drop a room from the map without touching its sockets, standing in for the
-    /// sweeper's eviction so a test can prove that what comes back out of `play_rooms.state`
-    /// is the table that was played.
+    /// sweeper's eviction (which also wakes the room's waiters) so a test can prove that what
+    /// comes back out of `play_rooms.state` is the table that was played.
     #[cfg(test)]
     pub(crate) fn forget(&self, room_id: i32) {
-        self.rooms
+        let removed = self
+            .rooms
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&room_id);
+        if let Some(room) = removed {
+            room.notify();
+        }
+    }
+
+    /// Test-only: backdate a room's idle clock past [`EVICT_AFTER`], so the next sweep evicts
+    /// it if nothing else is using it — the ten minutes a test can't wait.
+    #[cfg(test)]
+    pub(crate) fn age_for_eviction(&self, room_id: i32) {
+        if let Some(room) = self.live(room_id) {
+            let mut connections = room.connections.lock().unwrap_or_else(|e| e.into_inner());
+            if connections.entries.is_empty() {
+                connections.empty_since = Instant::now()
+                    .checked_sub(EVICT_AFTER + Duration::from_secs(1))
+                    .or(connections.empty_since);
+            }
+        }
+    }
+
+    /// Test-only: whether `room` is the entry the map holds.
+    #[cfg(test)]
+    pub(crate) fn holds(&self, room: &Arc<Room>) -> bool {
+        self.is_live(room)
     }
 
     /// Close the sockets of one seat (it was removed from the table) without disturbing the
@@ -538,24 +893,31 @@ impl PlayRegistry {
         let Some(room) = self.live(room_id) else {
             return;
         };
-        let entries = room.connections.lock().unwrap_or_else(|e| e.into_inner());
-        for conn in entries.entries.iter().filter(|c| c.seat == Some(seat)) {
-            let _ = conn.tx.send(Outbound::Close(
-                ServerMessage::Closed {
-                    reason: reason.to_string(),
-                },
-                CLOSE_ROOM_GONE,
-            ));
+        {
+            let entries = room.connections.lock().unwrap_or_else(|e| e.into_inner());
+            for conn in entries.entries.iter().filter(|c| c.seat == Some(seat)) {
+                let _ = conn.tx.send(Outbound::Close(
+                    ServerMessage::Closed {
+                        reason: reason.to_string(),
+                    },
+                    CLOSE_ROOM_GONE,
+                ));
+            }
         }
+        room.notify();
     }
 
-    /// One sweep: write back every dirty table, then drop the rooms that have been empty for
-    /// [`EVICT_AFTER`]. Called on a timer by [`spawn_sweeper`], and directly by tests.
+    /// One sweep: write back every dirty table, then drop the rooms that have been idle for
+    /// [`EVICT_AFTER`] (no socket, no assistant waiting, no assistant read or move). Called on
+    /// a timer by [`spawn_sweeper`], and directly by tests.
     ///
     /// **A room is evicted only after it has actually been persisted.** A write that fails
     /// leaves the room dirty *and* in the map, so the next tick tries again: dropping it would
     /// throw the live table away in favour of a row that is minutes stale, which is the one
-    /// way this debounce could lose a whole game rather than a couple of seconds of one.
+    /// way this debounce could lose a whole game rather than a couple of seconds of one. And
+    /// because the write and the removal are separate steps, the removal re-checks under the
+    /// map lock: a room whose table lock is held right now (someone is acting), or that is
+    /// dirty again, or no longer idle, stays — so nothing applied after the write is dropped.
     pub(crate) async fn sweep(&self, db: &DatabaseConnection) {
         let live: Vec<(i32, Arc<Room>)> = {
             let rooms = self.rooms.lock().unwrap_or_else(|e| e.into_inner());
@@ -564,20 +926,18 @@ impl PlayRegistry {
 
         let mut evict = Vec::new();
         for (id, room) in live {
-            let idle = {
-                let entries = room.connections.lock().unwrap_or_else(|e| e.into_inner());
-                entries.entries.is_empty()
-                    && entries
-                        .empty_since
-                        .is_some_and(|since| since.elapsed() >= EVICT_AFTER)
-            };
+            let idle = room
+                .connections
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .idle();
 
             let mut table = room.table.lock().await;
             let mut persisted = true;
             if table.dirty
                 && let Some(state) = table.state.as_ref()
             {
-                persisted = persist(db, id, state, state.status).await;
+                persisted = persist(db, id, state, state.status).await != Persisted::Failed;
                 if persisted {
                     table.dirty = false;
                 } else {
@@ -595,39 +955,118 @@ impl PlayRegistry {
         }
 
         if !evict.is_empty() {
-            let mut rooms = self.rooms.lock().unwrap_or_else(|e| e.into_inner());
-            for id in evict {
-                // Re-check under the map lock: a socket may have arrived since the scan.
-                let still_idle = rooms.get(&id).is_some_and(|room| {
-                    room.connections
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .entries
-                        .is_empty()
-                });
-                if still_idle {
-                    rooms.remove(&id);
+            let mut removed = Vec::new();
+            {
+                let mut rooms = self.rooms.lock().unwrap_or_else(|e| e.into_inner());
+                for id in evict {
+                    // Re-check under the map lock. The table lock is only *tried* (never
+                    // awaited under the map lock, so the order "table, then map" the assistant
+                    // path takes can't deadlock with it): a room being acted on right now, one
+                    // made dirty since its write, or one a socket or an assistant used since
+                    // the scan stays.
+                    let still_idle = rooms.get(&id).is_some_and(|room| {
+                        let Ok(table) = room.table.try_lock() else {
+                            return false;
+                        };
+                        !table.dirty
+                            && room
+                                .connections
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .idle()
+                    });
+                    if still_idle && let Some(room) = rooms.remove(&id) {
+                        removed.push(room);
+                    }
                 }
+            }
+            // Wake anything still parked on an evicted room, so it re-reads the live one.
+            for room in removed {
+                room.notify();
             }
         }
     }
 }
 
-/// Write one table back to its row, answering whether the row now holds it. A failure is
-/// logged rather than fatal — the live table is still correct — but it is *reported*, because
-/// the caller's next move depends on it: the sweeper keeps the room dirty and in memory, and
-/// `start` refuses to install a table whose `playing` status never reached the row.
+/// Apply one action under the table lock the caller holds and send every connection its own
+/// patch — the body both [`PlayRegistry::apply_action`] (a socket) and
+/// [`PlayRegistry::apply_for_caller`] (an assistant seat) run, so there is one choke point.
+/// Answers the private `peek`, for the caller to deliver to whoever asked.
+fn apply_and_fan_out(
+    room: &Room,
+    state: &mut RoomState,
+    rng: &mut Option<PlayRng>,
+    dirty: &mut bool,
+    actor: SeatId,
+    action: Action,
+) -> Result<Option<Peek>, ActionError> {
+    let rng = rng.get_or_insert_with(PlayRng::from_entropy);
+    let outcome = engine::apply(state, actor, action, rng, Utc::now())?;
+    *dirty = true;
+    fan_out(room, state, &outcome.changes);
+    Ok(outcome.peek)
+}
+
+/// Send every connection its own patch for `changes` (built per viewer by `view::patch_for`)
+/// and wake the assistant waiters. Called with the table lock held, so patches stay ordered.
+fn fan_out(room: &Room, state: &RoomState, changes: &engine::Changes) {
+    {
+        let entries = room.connections.lock().unwrap_or_else(|e| e.into_inner());
+        for conn in &entries.entries {
+            let patch = view::patch_for(state, changes, conn.seat);
+            let _ = conn
+                .tx
+                .send(Outbound::Frame(ServerMessage::Patch { patch }));
+        }
+    }
+    room.notify();
+}
+
+/// Show an assistant seat as present when the table says nobody is there — one
+/// `engine::set_connected(true)` (a version, a patch, a "connected" line), and only on that
+/// 0 → 1 edge, so repeated calls cost nothing. A seat with a live socket is never an assistant
+/// seat (its token is never shown), so this and the socket path never count the same seat.
+fn mark_present_locked(room: &Room, state: &mut RoomState, dirty: &mut bool, seat: SeatId) {
+    let absent = state
+        .seats
+        .iter()
+        .any(|s| s.id == seat && s.is_assistant && s.connections == 0);
+    if !absent {
+        return;
+    }
+    if let Ok(changes) = engine::set_connected(state, seat, true, Utc::now()) {
+        *dirty = true;
+        fan_out(room, state, &changes);
+    }
+}
+
+/// What a write-back did.
+#[derive(Debug, PartialEq, Eq)]
+enum Persisted {
+    /// The row now holds the table.
+    Written,
+    /// The row no longer exists (the room was deleted): there is nothing to keep it for, so
+    /// the sweeper may drop it rather than retrying a write that can never land.
+    RowGone,
+    /// The write failed; the live table is the only copy.
+    Failed,
+}
+
+/// Write one table back to its row, answering what happened. A failure is logged rather than
+/// fatal — the live table is still correct — but it is *reported*, because the caller's next
+/// move depends on it: the sweeper keeps the room dirty and in memory, and `start` refuses to
+/// install a table whose `playing` status never reached the row.
 async fn persist(
     db: &DatabaseConnection,
     room_id: i32,
     state: &RoomState,
     status: RoomStatus,
-) -> bool {
+) -> Persisted {
     let json = match serde_json::to_string(state) {
         Ok(json) => json,
         Err(err) => {
             tracing::warn!(room = room_id, error = %err, "failed to serialize play room state");
-            return false;
+            return Persisted::Failed;
         }
     };
     let update = play_room::ActiveModel {
@@ -637,11 +1076,20 @@ async fn persist(
         updated_at: Set(Utc::now()),
         ..Default::default()
     };
-    if let Err(err) = update.update(db).await {
-        tracing::warn!(room = room_id, error = %err, "failed to persist play room state");
-        return false;
+    match update.update(db).await {
+        Ok(_) => Persisted::Written,
+        Err(sea_orm::DbErr::RecordNotUpdated) => {
+            tracing::debug!(
+                room = room_id,
+                "play room row is gone; nothing to write back"
+            );
+            Persisted::RowGone
+        }
+        Err(err) => {
+            tracing::warn!(room = room_id, error = %err, "failed to persist play room state");
+            Persisted::Failed
+        }
     }
-    true
 }
 
 /// Touch a room's `updated_at` (the listing's sort key) after a REST write that changed its

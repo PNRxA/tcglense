@@ -10,7 +10,10 @@
 //!
 //! A foreign deck, an unknown one, a malformed id and any other URI are one indistinguishable
 //! "resource not found" (`ErrorData::resource_not_found`: `-32002`, which the SDK answers as
-//! `-32602` to a 2026-07-28 peer) — the deck tools' "deck not found" rule. Reads never write,
+//! `-32602` to a 2026-07-28 peer) — the deck tools' "deck not found" rule. A deck in play
+//! against the caller's assistant at the online table is the one other answer: the deck seal's
+//! refusal (`mcp::seal`, `-32600`, never "not found"), and the list shows it as in play with no
+//! card count. Reads never write,
 //! need only read scope, and ride the endpoint's HTTP-layer limiters like every request;
 //! they do no Analytics- or Import-class work. Results carry `cacheScope: private` (they are
 //! one user's data) with no freshness (`ttlMs: 0`); the SDK strips both for a legacy peer.
@@ -23,7 +26,7 @@ use rmcp::{
     },
 };
 
-use super::tools::decks::{self, DeckSummary, GetDeckInput, ListDecksInput, MAX_DECKS_LISTED};
+use super::tools::decks::{self, GetDeckInput, ListDecksInput, ListedDeck, MAX_DECKS_LISTED};
 use super::tools::{ToolContext, ToolFailure};
 
 /// What a deck resource's URI starts with.
@@ -92,17 +95,27 @@ pub async fn list(ctx: &ToolContext<'_>) -> Result<ListResourcesResult, ErrorDat
     )
 }
 
-/// One listed deck: its name, a short description (format and card count) and the JSON type.
-fn deck_resource(deck: &DeckSummary) -> Resource {
-    let format = deck.format.as_deref().unwrap_or("No format");
-    let copies = if deck.card_count == 1 {
-        "card"
-    } else {
-        "cards"
+/// One listed deck: its name, a short description (format and card count — or, for a deck in
+/// play against the caller's assistant, only that it is) and the JSON type.
+fn deck_resource(deck: &ListedDeck) -> Resource {
+    let format = deck.format().unwrap_or("No format");
+    let description = match deck {
+        ListedDeck::Full(deck) => {
+            let copies = if deck.card_count == 1 {
+                "card"
+            } else {
+                "cards"
+            };
+            format!("{format} deck, {} {copies}", deck.card_count)
+        }
+        ListedDeck::InPlay(deck) => format!(
+            "{format} deck, in play against you at play table {} (readable when that game ends)",
+            deck.room_code
+        ),
     };
-    Resource::new(deck_uri(deck.deck_id), deck.name.clone())
-        .with_title(deck.name.clone())
-        .with_description(format!("{format} deck, {} {copies}", deck.card_count))
+    Resource::new(deck_uri(deck.deck_id()), deck.name().to_string())
+        .with_title(deck.name().to_string())
+        .with_description(description)
         .with_mime_type(JSON)
 }
 
@@ -126,6 +139,11 @@ pub fn templates() -> ListResourceTemplatesResult {
 /// (one `application/json` text item).
 pub async fn read(ctx: &ToolContext<'_>, uri: &str) -> Result<ReadResourceResult, ErrorData> {
     let deck_id = parse_deck_uri(uri).ok_or_else(not_found)?;
+    // The deck seal (`mcp::seal`), as the tool dispatch applies it to a `deck_id` argument: a
+    // deck in play against the caller's assistant is refused, never "not found".
+    ctx.seal
+        .check(deck_id)
+        .map_err(|ToolFailure(message)| ErrorData::invalid_request(message, None))?;
     let input = GetDeckInput {
         deck_id: i64::from(deck_id),
         handle: None,

@@ -38,6 +38,7 @@ const SEAT: PlaySeatView = {
   seat_index: 0,
   display_name: 'Ada',
   is_host: true,
+  is_assistant: false,
   is_user: true,
   ready: false,
   connected: true,

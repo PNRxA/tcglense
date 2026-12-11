@@ -81,6 +81,7 @@ function seat(overrides: Partial<PlaySeatSnapshot> & { id: number }): PlaySeatSn
     seat_index: 0,
     name: 'Ana',
     is_host: false,
+    is_assistant: false,
     deck_name: null,
     life: 40,
     counters: {},
@@ -242,6 +243,26 @@ describe('PlayTable', () => {
     while (mounted.length) mounted.pop()?.unmount()
     vi.unstubAllGlobals()
     document.body.innerHTML = ''
+  })
+
+  it('marks a disconnected player, but never an assistant seat (it holds no socket)', () => {
+    const base = snapshot()
+    const away = snapshot({
+      seats: base.seats.map((s) => (s.id === THEIRS ? { ...s, connected: false } : s)),
+    })
+    const human = mountTable(away).wrapper.find('[aria-label="Bo, 37 life"]')
+    expect(human.find('[aria-label="Disconnected"]').exists()).toBe(true)
+    while (mounted.length) mounted.pop()?.unmount()
+    setActivePinia(createPinia())
+
+    const bot = snapshot({
+      seats: base.seats.map((s) =>
+        s.id === THEIRS ? { ...s, connected: false, is_assistant: true } : s,
+      ),
+    })
+    const board = mountTable(bot).wrapper.find('[aria-label="Bo, 37 life"]')
+    expect(board.find('[aria-label="AI assistant"]').exists()).toBe(true)
+    expect(board.find('[aria-label="Disconnected"]').exists()).toBe(false)
   })
 
   it('renders my own hand as cards', () => {
@@ -518,6 +539,21 @@ describe('PlayTable on a phone', () => {
     expect(sheet?.className).not.toContain('right-0')
     expect(sheet?.querySelector('button[aria-label="Hide the log"]')).toBeNull()
     expect(sheet?.querySelector('input[aria-label="Chat message"]')).not.toBeNull()
+  })
+
+  it('shows no offline mark on an assistant seat in the strip', () => {
+    const base = snapshot()
+    const withSeat = (over: Partial<PlaySeatSnapshot>) =>
+      snapshot({ seats: base.seats.map((s) => (s.id === THEIRS ? { ...s, ...over } : s)) })
+    const label = '[aria-label="Bo, 37 life — open their board"]'
+    const offline = 'svg[class*="wifi-off"]'
+    const human = mountTable(withSeat({ connected: false })).wrapper.find(label)
+    expect(human.find(offline).exists()).toBe(true)
+    while (mounted.length) mounted.pop()?.unmount()
+    setActivePinia(createPinia())
+    const bot = mountTable(withSeat({ connected: false, is_assistant: true })).wrapper.find(label)
+    expect(bot.find('[aria-label="AI assistant"]').exists()).toBe(true)
+    expect(bot.find(offline).exists()).toBe(false)
   })
 
   it('keeps the desktop opponent boards off the phone entirely', () => {
