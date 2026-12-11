@@ -36,7 +36,7 @@ const MCP_RESOURCE: &str = "https://sitemap.test/api/mcp";
 /// Two seeded eight-card decks with disjoint card names: the user plays one, the assistant the
 /// other, so a name of the user's turning up in the assistant's view could only be a leak.
 const HUMAN_DECK: &str = "dummy-base-set-jumpstart-ember-dmb";
-const ASSISTANT_DECK: &str = "dummy-base-set-jumpstart-tide-dmb";
+pub(super) const ASSISTANT_DECK: &str = "dummy-base-set-jumpstart-tide-dmb";
 
 // ---------- Fixtures ----------
 
@@ -76,7 +76,7 @@ pub(super) async fn open_table(
 }
 
 /// Load a precon into the human's seat over REST.
-async fn human_loads(app: &TestApp, code: &str, seat_id: i64, token: &str) {
+pub(super) async fn human_loads(app: &TestApp, code: &str, seat_id: i64, token: &str) {
     let (status, _, body) = send(
         app,
         with_seat(

@@ -1676,6 +1676,35 @@ mod tests {
             assert_eq!(refuse_undeclared_arguments(&tool.name, None), None);
         }
 
+        // `play_action`'s move is a tagged union under one `action` key: the top-level keys are
+        // the wrapper's, the move's own fields are serde's, and a real move passes the guard.
+        assert_eq!(
+            WRITE_TOOL_ARGUMENTS["play_action"]
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["action", "game", "room_code"]
+        );
+        assert_eq!(
+            refuse_undeclared_arguments(
+                "play_action",
+                Some(&object(json!({
+                    "room_code": "ABC123",
+                    "action": { "type": "move_card", "card": 1, "to": "battlefield" }
+                })))
+            ),
+            None
+        );
+        assert!(
+            refuse_undeclared_arguments(
+                "play_action",
+                Some(&object(
+                    json!({ "room_code": "ABC123", "action": { "type": "concede" }, "preview": true })
+                ))
+            )
+            .is_some_and(|message| message.contains("play_action has no preview"))
+        );
+
         // `preview` on a tool without one: refused, saying so, nothing changed.
         let message = refuse_undeclared_arguments(
             "delete_deck",
