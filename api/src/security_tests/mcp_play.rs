@@ -7,7 +7,9 @@
 //! - **Hidden information.** The assistant's credential is the *user's own account*, yet every
 //!   read answers the assistant seat's view only: the user's hand and every library stay
 //!   hidden (checked against the table in the clear), a peek answers only the asking call, and
-//!   the user's own view is unaffected.
+//!   the user's own view is unaffected. The `detail: "summary"` answers of both tools are held
+//!   to the same check, a summary `draw` names the drawn card to the assistant, and a card put
+//!   where the assistant can't see it is only a removed id.
 //! - **The human's seat is never disturbed.** The assistant takes a seat of its own; joining
 //!   neither rotates nor re-takes the user's seat, and a later REST join by the user still
 //!   finds theirs.
@@ -16,8 +18,10 @@
 //!   account kicked from the table loses its assistant seat with it; a foreign deck is "deck
 //!   not found"; a read-only credential reads the table but never moves.
 //! - **One choke point.** A move bumps the version by one and reaches a connected socket as a
-//!   patch; a refused move changes nothing; the bounded wait returns on a change, on its
-//!   timeout, at once when the room closes or leaves memory, and one per seat.
+//!   patch; a refused move changes nothing; the bounded wait (≤ 45 s, 46 refused) returns on
+//!   a change, on its timeout, at once when the room closes or leaves memory, and one per seat;
+//!   a `your_turn` wait answers at once on the assistant's turn and on the user's chat (its
+//!   conditions in full: `handlers::tools::play::registry`'s wait tests).
 //! - **Nothing is lost to eviction.** Assistant activity keeps a room in memory, a stale handle
 //!   lands its move on the live table, and a reloaded table keeps the assistant seat.
 
@@ -711,11 +715,11 @@ async fn the_bounded_wait_returns_on_the_opponents_move_and_on_its_timeout() {
             &app,
             &key,
             "get_play_table",
-            json!({ "room_code": code, "wait_seconds": 21 }),
+            json!({ "room_code": code, "wait_seconds": 46 }),
         )
         .await,
     );
-    assert!(refused.contains("between 0 and 20"), "{refused}");
+    assert!(refused.contains("between 0 and 45"), "{refused}");
 }
 
 #[tokio::test]
@@ -1169,12 +1173,13 @@ async fn a_move_on_a_stale_handle_lands_on_the_live_table() {
     let stale = app.state.play.room_for(&row);
     app.state.play.forget(row.id);
     let fresh = app.state.play.room_for(&row);
-    let (snapshot, _) = app
+    let snapshot = app
         .state
         .play
         .apply_for_caller(&stale, assistant as i32, chat("onto the live one"))
         .await
-        .expect("the move");
+        .expect("the move")
+        .snapshot;
     assert!(app.state.play.holds(&fresh));
     let on_fresh = fresh.state_in_the_clear().await.unwrap();
     assert_eq!(on_fresh.version, snapshot.version);
@@ -1320,4 +1325,265 @@ async fn one_wait_per_seat_a_newer_wait_ends_the_older_one() {
     // …and the newer one waited its own (short) time out.
     assert!(newer_took >= Duration::from_millis(900), "{newer_took:?}");
     assert_eq!(table_of(&newer)["version"].as_u64().unwrap(), version);
+}
+
+/// Every card id and name the assistant must not learn from `answer`: the user's hand and
+/// every library, read from the table in the clear right now.
+async fn assert_hides_the_hidden(app: &TestApp, code: &str, human: i64, answer: &Value) {
+    let row = room_row(app, code).await;
+    let state = app
+        .state
+        .play
+        .room_for(&row)
+        .state_in_the_clear()
+        .await
+        .expect("a table");
+    let mut seen = Vec::new();
+    ids_in(answer, &mut seen);
+    let text = answer.to_string();
+    for seat in &state.seats {
+        let hidden = seat.library.iter().chain(
+            (i64::from(seat.id) == human)
+                .then_some(seat.hand.iter())
+                .into_iter()
+                .flatten(),
+        );
+        for id in hidden {
+            assert!(
+                !seen.contains(&u64::from(*id)),
+                "hidden card {id} reached the assistant: {answer}"
+            );
+            let name = &state.cards[id].def.name;
+            // Names, not ids, for the user's hand — the two decks share no card name.
+            if i64::from(seat.id) == human {
+                assert!(!text.contains(name.as_str()), "{name} leaked: {answer}");
+            }
+        }
+    }
+}
+
+/// The table in the clear, made the assistant's turn (the user passes if it is theirs).
+async fn make_it_the_turn_of(app: &TestApp, code: &str, seat: i64, other: i64) {
+    let row = room_row(app, code).await;
+    let live = app.state.play.room_for(&row);
+    let active = live.state_in_the_clear().await.unwrap().turn.active_seat;
+    if active != Some(seat as i32) {
+        app.state
+            .play
+            .apply_action(&live, 0, other as i32, Action::PassTurn)
+            .await
+            .expect("the pass");
+    }
+    assert_eq!(
+        live.state_in_the_clear().await.unwrap().turn.active_seat,
+        Some(seat as i32)
+    );
+}
+
+#[tokio::test]
+async fn the_summary_answers_hide_what_the_table_hides_and_show_the_assistant_its_draw() {
+    let app = mcp_app().await;
+    let (code, _, human, assistant, _, key) =
+        started_duel(&app, "mcp-play-summary@example.com").await;
+
+    // The read in brief: counts, never cards.
+    let read = structured(
+        &call(
+            &app,
+            &key,
+            "get_play_table",
+            json!({ "room_code": code, "detail": "summary" }),
+        )
+        .await,
+    );
+    let summary = &read["summary"];
+    assert!(read.get("table").is_none(), "{read}");
+    assert_eq!(summary["your_seat_id"], assistant);
+    let theirs = seat_in(summary, human);
+    assert_eq!(theirs["hand_count"], 7);
+    assert_eq!(theirs["library_count"], 1);
+    assert!(theirs.get("hand").is_none());
+    assert_eq!(seat_in(summary, assistant)["is_you"], true);
+    assert!(summary.to_string().len() < 2048, "{summary}");
+    assert_hides_the_hidden(&app, &code, human, summary).await;
+
+    // A draw in brief: the drawn card by its table id and name, in the assistant's hand.
+    let drawn = structured(
+        &call(
+            &app,
+            &key,
+            "play_action",
+            json!({ "room_code": code, "action": { "type": "draw", "n": 1 }, "detail": "summary" }),
+        )
+        .await,
+    );
+    assert!(
+        drawn.get("table").is_none() && drawn.get("peek").is_none(),
+        "{drawn}"
+    );
+    let summary = &drawn["summary"];
+    let row = room_row(&app, &code).await;
+    let state = app
+        .state
+        .play
+        .room_for(&row)
+        .state_in_the_clear()
+        .await
+        .unwrap();
+    let mine = state
+        .seats
+        .iter()
+        .find(|s| i64::from(s.id) == assistant)
+        .unwrap();
+    let new_card = *mine.hand.last().unwrap();
+    assert_eq!(mine.hand.len(), 8);
+    let changed = summary["changed_cards"].as_array().unwrap();
+    let card = changed
+        .iter()
+        .find(|c| c["id"] == new_card)
+        .expect("the drawn card");
+    assert_eq!(card["name"], state.cards[&new_card].def.name.as_str());
+    assert_eq!(card["zone"], "hand");
+    assert_eq!(card["seat_id"], assistant);
+    assert_eq!(summary["removed_card_ids"], json!([]));
+    // The summary's version is the table's final one (the first move also marked presence).
+    assert_eq!(
+        summary["version"].as_u64().unwrap(),
+        u64::from(state.version)
+    );
+    assert_eq!(seat_in(summary, assistant)["hand_count"], 8);
+    assert_hides_the_hidden(&app, &code, human, summary).await;
+
+    // A card put where the assistant can't see it (its own library) is a removed id, never a
+    // changed card — and the library it went into stays a count.
+    let back = structured(
+        &call(
+            &app,
+            &key,
+            "play_action",
+            json!({ "room_code": code, "detail": "summary", "action": {
+                "type": "move_card", "card": new_card, "zone": "library", "placement": "bottom"
+            } }),
+        )
+        .await,
+    );
+    let summary = &back["summary"];
+    assert_eq!(summary["changed_cards"], json!([]), "{summary}");
+    assert_eq!(summary["removed_card_ids"], json!([new_card]));
+    assert_hides_the_hidden(&app, &code, human, summary).await;
+
+    // The user's own moves never show up as the assistant's changes; and a peek still rides
+    // beside the summary, only here.
+    let peeked = structured(
+        &call(
+            &app,
+            &key,
+            "play_action",
+            json!({ "room_code": code, "detail": "summary", "action": { "type": "look_top", "n": 1 } }),
+        )
+        .await,
+    );
+    assert_eq!(peeked["peek"]["cards"].as_array().unwrap().len(), 1);
+    assert_eq!(peeked["summary"]["changed_cards"], json!([]));
+}
+
+#[tokio::test]
+async fn a_your_turn_wait_answers_at_once_on_your_turn_and_on_the_users_chat() {
+    let app = mcp_app().await;
+    let (code, _, human, assistant, _, key) =
+        started_duel(&app, "mcp-play-your-turn@example.com").await;
+
+    // Already the assistant's turn: the longest wait allowed answers at once.
+    make_it_the_turn_of(&app, &code, assistant, human).await;
+    let started = Instant::now();
+    let now = structured(
+        &call(
+            &app,
+            &key,
+            "get_play_table",
+            json!({ "room_code": code, "wait_seconds": 45, "wait_until": "your_turn",
+                    "detail": "summary" }),
+        )
+        .await,
+    );
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(now["summary"]["turn"]["yours"], true, "{now}");
+    let seen = now["summary"]["log"].as_array().unwrap().last().unwrap()["id"]
+        .as_u64()
+        .unwrap();
+
+    // The user's turn: the assistant waits until the user says something at the table, and
+    // gets the lines since the one it last saw.
+    let row = room_row(&app, &code).await;
+    let live = app.state.play.room_for(&row);
+    app.state
+        .play
+        .apply_action(&live, 0, assistant as i32, Action::PassTurn)
+        .await
+        .expect("the assistant passes");
+    let play = app.state.play.clone();
+    let mover = live.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        play.apply_action(&mover, 0, human as i32, Action::Draw { n: 1 })
+            .await
+            .expect("the user's draw");
+        play.apply_action(
+            &mover,
+            0,
+            human as i32,
+            Action::Chat {
+                text: "Blocking?".to_string(),
+            },
+        )
+        .await
+        .expect("the user's chat");
+    });
+    let started = Instant::now();
+    let woke = structured(
+        &call(
+            &app,
+            &key,
+            "get_play_table",
+            json!({ "room_code": code, "wait_seconds": 45, "wait_until": "your_turn",
+                    "detail": "summary", "after_log_id": seen }),
+        )
+        .await,
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "it waited out the clock"
+    );
+    let summary = &woke["summary"];
+    assert_eq!(summary["turn"]["yours"], false);
+    let log = summary["log"].as_array().unwrap();
+    assert!(
+        log.iter().all(|l| l["id"].as_u64().unwrap() > seen),
+        "{log:?}"
+    );
+    assert!(
+        log.iter()
+            .any(|l| l["kind"] == "chat" && l["text"].as_str().unwrap().contains("Blocking?")),
+        "{log:?}"
+    );
+    assert!(summary.get("omitted").is_none(), "{summary}");
+    assert_hides_the_hidden(&app, &code, human, summary).await;
+
+    // An unknown wait mode or detail is an invalid argument, not a guess.
+    for bad in [
+        json!({ "room_code": code, "wait_until": "forever" }),
+        json!({ "room_code": code, "detail": "everything" }),
+    ] {
+        let (status, _, body) = send(
+            &app,
+            super::mcp::legacy(
+                &key,
+                "tools/call",
+                json!({ "name": "get_play_table", "arguments": bad }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["error"]["code"], -32602, "{body:?}");
+    }
 }

@@ -996,7 +996,14 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `view::snapshot_for` with the **assistant seat** as viewer — never the user's seat although
   the credential is the user's, never a `RoomState` — projected by `tools/play/view.rs`, which
   reads only the view (a card the snapshot did not carry cannot be named); a peek
-  (`look_top` / `search_library`) is in the asking call's answer and goes to no socket.
+  (`look_top` / `search_library`) is in the asking call's answer and goes to no socket. The
+  slim `detail: "summary"` answer of both tools (`tools/play/summary.rs`, `PlayTableSummary`)
+  obeys the same rule: its turn, seat headers and log come from that same snapshot, and after a
+  move its `changed_cards` / `removed_card_ids` come from the assistant seat's **own patch** of
+  that move — `view::patch_for(state, &changes, Some(actor))`, the per-viewer filter the
+  sockets get, built inside `apply_for_caller` under the table lock and returned in its
+  `CallerMove` — never from a `RoomState` in the tool (a changed card the seat may no longer
+  see is a removed id, never a card).
   `security_tests::mcp_play` checks the assistant's answer against the table in the clear (no
   id or name from the user's hand or any library). **Away from the table, the deck seal.** The
   assistant plays on the user's own credential, which could otherwise read the list in the
@@ -1063,10 +1070,20 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `match`, `action::offered` is an exhaustive `match` over `Action` (checked at run time
   too), and a test pins every offered tag through serde both ways — `set_active` / `end_game`
   (the host's; an assistant seat never is) and `set_position` (a screen drag) are never
-  offered. **(5) No push, so a bounded wait.** `get_play_table`'s `wait_seconds` (≤ 20,
-  over is refused) with `since_version` waits on the room's change notifier, holding no
-  database connection and no lock; it rides the per-user General bucket like every call (a
-  waiting assistant costs ≤ 3 calls a minute). **One wait per assistant seat**
+  offered. **(5) No push, so a bounded wait.** `get_play_table`'s `wait_seconds` (≤ 45,
+  over is refused, never clamped — `MAX_WAIT_SECONDS`) waits on the room's change notifier,
+  holding no database connection and no lock, until its `wait_until` holds
+  (`registry::WaitUntil`, one loop for both): `change` (the default) — the table's version
+  differs from `since_version`; `your_turn` — the assistant's seat is the active seat, the
+  game is no longer `playing`, the seat is out of the game, or a `chat` line from **another**
+  seat has an id above the baseline (`after_log_id`, else the newest log id when the wait
+  began; the assistant's own chat and every ordinary move keep it waiting), and it answers at
+  once when that already holds. In a lobby either mode ends on any lobby change and on the
+  start (a `your_turn` wait that began in the lobby ends on the start, whoever goes first —
+  the opening hand is to be looked at). The condition only decides *when*: it is judged under
+  the table lock on what is public at the table (version, status, turn, the seat's `out`, chat
+  lines), and the answer is the re-read through the view. It rides the per-user General bucket
+  like every call (a waiting assistant costs ≤ 2 calls a minute). **One wait per assistant seat**
   (`Room::begin_wait`): a newer wait ends the older one at once, so a credential can park at
   most one request per room it plays in. A wait ends early — and the re-read then answers what
   is true — when the room is closed (`close_room` notifies; the re-read is "room not found"),
@@ -1084,14 +1101,19 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   table read never exceeds `MAX_TABLE_BYTES` whatever the board. A peek has its own cap
   (`MAX_PEEK_BYTES`; costs, then catalog ids, then the cards past those that fit, keeping the
   top, with `total`), and `play_action` fits its table into what the peek left of
-  `MAX_TABLE_BYTES`. The four writes
+  `MAX_TABLE_BYTES`. The summary has caps of its own: `MAX_SUMMARY_BYTES` (8 KiB — chat is
+  user text, so the oldest log lines go first, counted), and a move's summary with its changed
+  cards `MAX_MOVE_SUMMARY_BYTES` (16 KiB, or less beside a peek: rules text, then costs / type
+  lines / stats, then whole changed cards from the end, counted with a pointer to the full
+  read); `after_log_id` lines cut by `log_entries` or no longer kept are counted in `omitted`
+  too (log ids are consecutive, so the count is exact). The four writes
   are the confirmation carve-out above; none takes `preview`.
 - **Errors.** A tool failure (validation, unknown card, a core's `AppError`) is a result with
   `isError: true` and the message (an `AppError::Internal` is logged and reported
   generically); JSON-RPC errors only for an unknown tool or arguments that do not
   deserialise (`-32602` — including an enum argument with an unknown value, such as
-  `get_product`'s `section`, `search_precons`' `sort`, `get_deck_analysis`' `kind` or a
-  holdings tool's `list`, and a non-integer `deck_id` / `folder_id`), a bad prompt call
+  `get_product`'s `section`, `search_precons`' `sort`, `get_deck_analysis`' `kind`, a
+  holdings tool's `list` or the play tools' `wait_until` / `detail`, and a non-integer `deck_id` / `folder_id`), a bad prompt call
   (`-32602`) and a resource that is not the caller's deck (`-32002`, see below). Prompts and
   resources have no `isError` result, so a resource core's internal failure (`resources::list`
   / `read`) is JSON-RPC `-32603` (an `AppError::Internal` logged and reported generically), as
@@ -2330,7 +2352,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   / `EndGame` stay with the human. The flag rides `SeatState.is_assistant` (`#[serde(default)]`
   for older persisted tables), `SeatSnapshot` and `SeatView` (ts-rs), so both lobby and table
   badge it. Its moves go through the same choke point as a socket's
-  (`registry::apply_for_caller` and `apply_action` share `apply_and_fan_out`), and its reads are
+  (`registry::apply_for_caller` and `apply_action` share `apply_and_fan_out`; the former also
+  hands the request its own seat's patch of the move, `CallerMove`), and its reads are
   `view::snapshot_for` with **its** seat as viewer, a peek answered to the calling request.
   Every write that fans out to the sockets also bumps the room's change notifier
   (`Room::notify`), which is what the MCP read's bounded wait sleeps on — never a poll, never

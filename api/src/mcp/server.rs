@@ -156,8 +156,14 @@ and give you its invite code; join_play_room takes your own assistant seat (neve
 load_play_deck loads the deck you will play (a deck_id from list_decks or a precon slug), and the \
 host starts the game in the app. Then play in a loop: get_play_table reads the table as your seat \
 sees it, play_action makes one move at a time (card ids come from the table), and get_play_table \
-with since_version and wait_seconds waits for the other player's move — keep waiting while it is \
-not your turn. The table enforces who may touch what, not the rules of Magic: play by the rules \
+with wait_seconds waits for the other player. Keep it cheap: read the full table once when you \
+need the whole board (at the start of your turn), make your moves with play_action and detail \
+\"summary\" (it answers the cards each move changed), then call get_play_table with wait_until \
+\"your_turn\", detail \"summary\", wait_seconds 45 and after_log_id (the newest log id you have \
+seen), again and again until it is your turn or the user chats — and keep doing this in the same \
+reply for the whole game instead of ending your reply to wait. Tell the user that a chat message \
+at the table gets your attention during their turn (to block or respond). The table enforces \
+who may touch what, not the rules of Magic: play by the rules \
 honestly, narrate your moves with a chat action, and never claim to see what your seat cannot — \
 another player's hand, any library, a face-down card you don't control. The table hides the \
 user's hand and every library from you, and from the moment you are seated until that table's \
@@ -1529,8 +1535,15 @@ mod tests {
             "need no per-move confirmation. That covers only your seat in that room — never \
              another seat, another room, or any other tool",
             "join_play_room takes your own assistant seat (never theirs)",
-            "get_play_table with since_version and wait_seconds waits for the other player's \
-             move",
+            "get_play_table with wait_seconds waits for the other player",
+            // The cheap loop: a summary per move, a your_turn wait in brief, one reply.
+            "make your moves with play_action and detail \"summary\"",
+            "call get_play_table with wait_until \"your_turn\", detail \"summary\", \
+             wait_seconds 45 and after_log_id (the newest log id you have seen), again and \
+             again until it is your turn or the user chats",
+            "keep doing this in the same reply for the whole game instead of ending your reply \
+             to wait",
+            "a chat message at the table gets your attention during their turn",
             "The table enforces who may touch what, not the rules of Magic: play by the rules \
              honestly, narrate your moves with a chat action, and never claim to see what your \
              seat cannot",
@@ -1553,9 +1566,16 @@ mod tests {
             "the decks loaded at the other seats are sealed too: the deck tools refuse them as in \
              play against you",
             "a precon an opponent plays is public, so don't look it up unless the user asks",
+            // The cheap wait, and how the user gets the assistant's attention mid-turn.
+            "pass wait_seconds (up to 45) with wait_until \"your_turn\"",
+            "or another player chats (the user gets your attention mid-turn that way",
         ] {
             assert!(table.contains(phrase), "{phrase}");
         }
+        let action = tool(play::action::NAME);
+        let action = action.description.as_deref().unwrap_or_default();
+        assert!(action.contains("With detail \"summary\""), "{action}");
+        assert!(action.contains("`changed_cards`"), "{action}");
         // Leaving states the tombstone exactly.
         let leave = tool(play::join::LEAVE_NAME);
         assert!(
@@ -1683,7 +1703,19 @@ mod tests {
                 .iter()
                 .map(String::as_str)
                 .collect::<Vec<_>>(),
-            ["action", "game", "room_code"]
+            ["action", "detail", "game", "room_code"]
+        );
+        // Its answer-size switch is declared, so it is never refused as undeclared.
+        assert_eq!(
+            refuse_undeclared_arguments(
+                "play_action",
+                Some(&object(json!({
+                    "room_code": "ABC123",
+                    "action": { "type": "draw", "n": 1 },
+                    "detail": "summary"
+                })))
+            ),
+            None
         );
         assert_eq!(
             refuse_undeclared_arguments(

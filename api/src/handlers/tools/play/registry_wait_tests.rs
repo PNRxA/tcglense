@@ -1,0 +1,298 @@
+//! Unit tests for the assistant's bounded wait ([`PlayRegistry::wait_for_change`]) and its two
+//! conditions ([`WaitUntil`]): a real registry and room, the real engine through the sockets'
+//! own choke point (`apply_action`), on tokio's paused clock — so "it kept waiting until the
+//! timeout" is a 30-second virtual wait measured exactly, never a real sleep.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use super::*;
+use crate::play::engine;
+use crate::play::rng::PlayRng;
+use crate::play::types::{CardDef, CardFace, Phase, Zone};
+
+const HUMAN: SeatId = 10;
+const ASSISTANT: SeatId = 11;
+const THIRD: SeatId = 12;
+const TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a test lets pass before it acts, so the waiter has parked first.
+const BEAT: Duration = Duration::from_secs(1);
+
+fn def(name: &str) -> CardDef {
+    CardDef {
+        card_id: Some(format!("ext-{name}")),
+        game: "mtg".to_string(),
+        name: name.to_string(),
+        faces: vec![CardFace {
+            name: name.to_string(),
+            mana_cost: None,
+            type_line: Some("Artifact".to_string()),
+            oracle_text: None,
+            power: None,
+            toughness: None,
+            loyalty: None,
+        }],
+        back_image: false,
+        has_image: true,
+        colors: Vec::new(),
+        cmc: Some(1.0),
+        is_commander: false,
+        is_token: false,
+    }
+}
+
+/// A started game of `seats` seats (the human, the assistant, then a third), the human active.
+fn started(seats: usize) -> RoomState {
+    let seat_states = [HUMAN, ASSISTANT, THIRD][..seats]
+        .iter()
+        .enumerate()
+        .map(|(index, id)| {
+            let mut seat = engine::new_seat_state(
+                *id,
+                index as i32,
+                format!("Seat {id}"),
+                *id == HUMAN,
+                (0..20).map(|n| def(&format!("Card {id}-{n}"))).collect(),
+                None,
+                20,
+            );
+            seat.is_assistant = *id == ASSISTANT;
+            seat
+        })
+        .collect();
+    let mut state = engine::new_room_state("constructed", 20, seat_states);
+    engine::start_game(&mut state, &mut PlayRng::seeded(3), Utc::now()).expect("start");
+    state.turn.active_seat = Some(HUMAN);
+    state.turn.phase = Phase::Main1;
+    state
+}
+
+fn live_room(state: Option<RoomState>) -> (Arc<PlayRegistry>, Arc<Room>) {
+    let registry = Arc::new(PlayRegistry::default());
+    let room = Arc::new(Room::new(1, state));
+    registry
+        .rooms
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(1, room.clone());
+    (registry, room)
+}
+
+/// The assistant's wait, in its own task; answers how long it waited (virtual time).
+fn wait(
+    registry: &Arc<PlayRegistry>,
+    room: &Arc<Room>,
+    until: WaitUntil,
+) -> tokio::task::JoinHandle<Duration> {
+    let (registry, room) = (registry.clone(), room.clone());
+    tokio::spawn(async move {
+        let began = tokio::time::Instant::now();
+        registry
+            .wait_for_change(&room, ASSISTANT, until, TIMEOUT)
+            .await;
+        began.elapsed()
+    })
+}
+
+async fn act(registry: &PlayRegistry, room: &Arc<Room>, actor: SeatId, action: Action) {
+    registry
+        .apply_action(room, 0, actor, action)
+        .await
+        .expect("the move is accepted");
+}
+
+fn chat(text: &str) -> Action {
+    Action::Chat {
+        text: text.to_string(),
+    }
+}
+
+const YOUR_TURN: WaitUntil = WaitUntil::YourTurn { after_log_id: None };
+
+async fn version(room: &Room) -> u32 {
+    room.table
+        .lock()
+        .await
+        .state
+        .as_ref()
+        .expect("a table")
+        .version
+}
+
+#[tokio::test(start_paused = true)]
+async fn your_turn_ends_when_the_turn_passes_to_the_seat() {
+    let (registry, room) = live_room(Some(started(2)));
+    let waiting = wait(&registry, &room, YOUR_TURN);
+    tokio::time::sleep(BEAT).await;
+    act(&registry, &room, HUMAN, Action::PassTurn).await;
+    assert_eq!(waiting.await.unwrap(), BEAT);
+}
+
+#[tokio::test(start_paused = true)]
+async fn your_turn_ends_on_another_seats_chat() {
+    let (registry, room) = live_room(Some(started(2)));
+    let waiting = wait(&registry, &room, YOUR_TURN);
+    tokio::time::sleep(BEAT).await;
+    act(&registry, &room, HUMAN, chat("block with the bear?")).await;
+    assert_eq!(waiting.await.unwrap(), BEAT);
+}
+
+#[tokio::test(start_paused = true)]
+async fn your_turn_ignores_its_own_chat_and_the_opponents_ordinary_moves() {
+    let (registry, room) = live_room(Some(started(2)));
+    let waiting = wait(&registry, &room, YOUR_TURN);
+    tokio::time::sleep(BEAT).await;
+    // The assistant narrates; the user draws, plays a card and moves the phase pointer.
+    act(&registry, &room, ASSISTANT, chat("I'll wait.")).await;
+    act(&registry, &room, HUMAN, Action::Draw { n: 1 }).await;
+    let card = room.table.lock().await.state.as_ref().unwrap().seats[0].hand[0];
+    act(
+        &registry,
+        &room,
+        HUMAN,
+        Action::MoveCard {
+            card,
+            zone: Zone::Battlefield,
+            placement: None,
+            x: None,
+            y: None,
+            face_down: None,
+        },
+    )
+    .await;
+    act(
+        &registry,
+        &room,
+        HUMAN,
+        Action::SetPhase {
+            phase: Phase::Combat,
+        },
+    )
+    .await;
+    // None of it was the assistant's to answer: it waited out the clock.
+    assert_eq!(waiting.await.unwrap(), TIMEOUT);
+}
+
+#[tokio::test(start_paused = true)]
+async fn your_turn_answers_at_once_when_it_already_holds() {
+    // Already the assistant's turn.
+    let mut state = started(2);
+    state.turn.active_seat = Some(ASSISTANT);
+    let (registry, room) = live_room(Some(state));
+    assert_eq!(
+        wait(&registry, &room, YOUR_TURN).await.unwrap(),
+        Duration::ZERO
+    );
+
+    // A chat line by the user newer than the line the assistant last saw.
+    let (registry, room) = live_room(Some(started(2)));
+    let seen = room
+        .table
+        .lock()
+        .await
+        .state
+        .as_ref()
+        .unwrap()
+        .log
+        .last()
+        .unwrap()
+        .id;
+    act(&registry, &room, HUMAN, chat("are you there?")).await;
+    let since_seen = WaitUntil::YourTurn {
+        after_log_id: Some(seen),
+    };
+    assert_eq!(
+        wait(&registry, &room, since_seen).await.unwrap(),
+        Duration::ZERO
+    );
+    // …but without a baseline, that line is old news: the wait starts after the newest line.
+    assert_eq!(wait(&registry, &room, YOUR_TURN).await.unwrap(), TIMEOUT);
+
+    // The assistant's seat is out of a three-seat game (the game goes on without it).
+    let (registry, room) = live_room(Some(started(3)));
+    act(&registry, &room, ASSISTANT, Action::Concede).await;
+    assert_eq!(
+        room.table.lock().await.state.as_ref().unwrap().status,
+        RoomStatus::Playing
+    );
+    assert_eq!(
+        wait(&registry, &room, YOUR_TURN).await.unwrap(),
+        Duration::ZERO
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn your_turn_ends_when_the_game_finishes() {
+    let (registry, room) = live_room(Some(started(2)));
+    let waiting = wait(&registry, &room, YOUR_TURN);
+    tokio::time::sleep(BEAT).await;
+    act(&registry, &room, HUMAN, Action::Concede).await;
+    assert_eq!(waiting.await.unwrap(), BEAT);
+    assert_eq!(
+        room.table.lock().await.state.as_ref().unwrap().status,
+        RoomStatus::Finished
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn your_turn_in_the_lobby_ends_on_the_start_and_on_any_lobby_change() {
+    // The start: the assistant must look at its opening hand, whoever goes first.
+    let (registry, room) = live_room(None);
+    let waiting = wait(&registry, &room, YOUR_TURN);
+    tokio::time::sleep(BEAT).await;
+    room.table.lock().await.state = Some(started(2));
+    room.notify();
+    assert_eq!(waiting.await.unwrap(), BEAT);
+
+    // A lobby push (someone joined, readied, left).
+    let (registry, room) = live_room(None);
+    let waiting = wait(&registry, &room, YOUR_TURN);
+    tokio::time::sleep(BEAT).await;
+    room.notify();
+    assert_eq!(waiting.await.unwrap(), BEAT);
+}
+
+#[tokio::test(start_paused = true)]
+async fn your_turn_still_ends_when_the_room_closes_or_a_newer_wait_begins() {
+    let (registry, room) = live_room(Some(started(2)));
+    let waiting = wait(&registry, &room, YOUR_TURN);
+    tokio::time::sleep(BEAT).await;
+    registry.close_room(1, "closed");
+    assert_eq!(waiting.await.unwrap(), BEAT);
+
+    let (registry, room) = live_room(Some(started(2)));
+    let older = wait(&registry, &room, YOUR_TURN);
+    tokio::time::sleep(BEAT).await;
+    let newer = wait(&registry, &room, YOUR_TURN);
+    assert_eq!(older.await.unwrap(), BEAT);
+    assert_eq!(newer.await.unwrap(), TIMEOUT);
+}
+
+#[tokio::test(start_paused = true)]
+async fn change_is_unchanged_any_new_version_ends_it() {
+    let (registry, room) = live_room(Some(started(2)));
+    let seen = version(&room).await;
+    let since = WaitUntil::Change { since: Some(seen) };
+
+    // Nothing moves: the clock runs out.
+    assert_eq!(wait(&registry, &room, since).await.unwrap(), TIMEOUT);
+
+    // An ordinary move by the user ends it — so does the assistant's own chat (any change).
+    let waiting = wait(&registry, &room, since);
+    tokio::time::sleep(BEAT).await;
+    act(&registry, &room, HUMAN, Action::Draw { n: 1 }).await;
+    assert_eq!(waiting.await.unwrap(), BEAT);
+    let since = WaitUntil::Change {
+        since: Some(version(&room).await),
+    };
+    let waiting = wait(&registry, &room, since);
+    tokio::time::sleep(BEAT).await;
+    act(&registry, &room, ASSISTANT, chat("hm")).await;
+    assert_eq!(waiting.await.unwrap(), BEAT);
+
+    // A version the caller hasn't seen (or none given) answers at once.
+    let stale = WaitUntil::Change { since: Some(seen) };
+    assert_eq!(wait(&registry, &room, stale).await.unwrap(), Duration::ZERO);
+    let none = WaitUntil::Change { since: None };
+    assert_eq!(wait(&registry, &room, none).await.unwrap(), Duration::ZERO);
+}

@@ -1,15 +1,18 @@
 //! `get_play_table`: the table as the assistant's own seat sees it — `view::snapshot_for` with
 //! that seat as the viewer, never the user's seat and never the raw state — or, before the
-//! game starts, the lobby.
+//! game starts, the lobby. `detail: "summary"` answers the slim [`PlayTableSummary`] instead of
+//! the whole table, and `after_log_id` only the log lines after the one the assistant last saw.
 //!
-//! MCP has no push, so the read takes an optional **bounded wait**: with `since_version` (the
-//! version the assistant last saw) and `wait_seconds` (at most [`MAX_WAIT_SECONDS`]) it returns
-//! as soon as the table moves past that version — the opponent's move — or the time is up. The
-//! wait is the registry's change notifier (`registry::wait_for_change`): no database
-//! connection is held while waiting (the seat is resolved before, the room re-read after) and
-//! the table lock is never held across it. One wait per assistant seat: a newer one supersedes
-//! (ends) an older one still in flight, and a wait ends early when the room is closed or
-//! evicted, or (in the lobby) the seat is removed — the re-read then answers what is true.
+//! MCP has no push, so the read takes an optional **bounded wait** (`wait_seconds`, at most
+//! [`MAX_WAIT_SECONDS`]) with one of two ends (`wait_until`): `change` — as soon as the table
+//! moves past `since_version` (the opponent's move) — or `your_turn` — as soon as the
+//! assistant has something to do: its turn, the game over, its seat out, another seat chatting
+//! (the user's way to get its attention mid-turn), or the lobby changing or starting. The wait
+//! is the registry's change notifier (`registry::wait_for_change`): no database connection is
+//! held while waiting (the seat is resolved before, the room re-read after) and the table lock
+//! is never held across it. One wait per assistant seat: a newer one supersedes (ends) an
+//! older one still in flight, and a wait ends early when the room is closed or evicted, or (in
+//! the lobby) the seat is removed — the re-read then answers what is true.
 
 use std::time::Duration;
 
@@ -17,32 +20,66 @@ use rmcp::model::Tool;
 use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::handlers::tools::play::registry::WaitUntil;
 use crate::handlers::tools::play::summary_for_viewer;
 
 use super::super::{ToolContext, ToolFailure, input_schema, read_only, resolve_game};
-use super::view::{self, DEFAULT_LOG_ENTRIES, MAX_LOG_ENTRIES, PlayLobby, PlayTable};
+use super::summary::{self, PlayDetail, PlayTableSummary};
+use super::view::{self, DEFAULT_LOG_ENTRIES, LogWindow, MAX_LOG_ENTRIES, PlayLobby, PlayTable};
 use super::{assistant_seat, room_not_found};
 
 pub const NAME: &str = "get_play_table";
-/// The longest one read may wait for the table to change.
-pub const MAX_WAIT_SECONDS: u32 = 20;
+/// The longest one read may wait. Under the 60-second request timeouts common on the way
+/// (the MCP TypeScript SDK's default, nginx's `proxy_read_timeout`, an AWS ALB's idle
+/// timeout) with room to spare: the transport is JSON-only and sends nothing while it waits.
+pub const MAX_WAIT_SECONDS: u32 = 45;
+
+/// What ends a wait.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(rename_all = "snake_case")]
+pub enum WaitMode {
+    /// Any change at the table past since_version (or, in the lobby, any lobby change).
+    #[default]
+    Change,
+    /// Something for you to do: your turn, the game over, you out of it, another player
+    /// chatting, or (in the lobby) any lobby change and the start. Answers at once if one
+    /// already holds; since_version is not needed.
+    YourTurn,
+}
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct GetPlayTableInput {
     /// The table's invite code (you must have joined it with join_play_room).
     pub room_code: String,
-    /// The `version` you last saw. With wait_seconds, the call returns as soon as the table
-    /// has moved past it.
+    /// The `version` you last saw. With wait_seconds and wait_until "change", the call
+    /// returns as soon as the table has moved past it.
     #[serde(default)]
     #[schemars(with = "u32")]
     pub since_version: Option<u32>,
-    /// Wait up to this many seconds (0–20, default 0) for a change before answering — the
-    /// table moving past since_version, or, before the game starts, any change in the lobby.
+    /// Wait up to this many seconds (0–45, default 0) before answering, until wait_until
+    /// holds.
     #[serde(default)]
-    #[schemars(range(min = 0, max = 20))]
+    #[schemars(range(min = 0, max = 45))]
     #[schemars(with = "u32")]
     pub wait_seconds: Option<u32>,
+    /// What ends the wait: "change" (default — the table moving past since_version) or
+    /// "your_turn" (your turn, the game over, you out, another player chatting, or a lobby
+    /// change; at once if that already holds).
+    #[serde(default)]
+    #[schemars(with = "WaitMode")]
+    pub wait_until: Option<WaitMode>,
+    /// "full" (default — the whole table) or "summary" (whose turn, each seat's life and card
+    /// counts, and the log lines: a fraction of the size, for waiting).
+    #[serde(default)]
+    #[schemars(with = "PlayDetail")]
+    pub detail: Option<PlayDetail>,
+    /// Only log lines after this id (the newest log id you have seen); with wait_until
+    /// "your_turn", also the baseline for "another player chatted".
+    #[serde(default)]
+    #[schemars(with = "u32")]
+    pub after_log_id: Option<u32>,
     /// How many of the newest log lines to include (0–50, default 15).
     #[serde(default)]
     #[schemars(range(min = 0, max = 50))]
@@ -54,12 +91,13 @@ pub struct GetPlayTableInput {
     pub game: Option<String>,
 }
 
-/// Either the lobby (no table yet) or the table.
+/// The lobby (no table yet), the table, or the table in brief.
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub enum GetPlayTableOutput {
     Lobby { lobby: PlayLobby },
     Table { table: PlayTable },
+    Summary { summary: PlayTableSummary },
 }
 
 pub fn tool() -> Tool {
@@ -76,11 +114,18 @@ pub fn tool() -> Tool {
          readable; a precon an opponent plays is public, so don't look it up unless the user \
          asks. Card ids here are the table's \
          own (what play_action takes); a card's card_id reads its full text with get_card. \
-         Before the host starts the game this answers the lobby instead. To wait for the \
-         other player, pass the version you last saw as since_version with wait_seconds (up \
-         to 20): it answers as soon as the table changes. Only one wait per seat is held at a time — \
-         a new one ends the older one at once. A table that doesn't fit the size \
-         budget names what it left out in `omitted`.",
+         Before the host starts the game this answers the lobby instead. detail \"summary\" \
+         answers only whose turn it is, each seat's life and card counts and the log lines — \
+         read the full table when you need the board (at the start of your turn). To wait for \
+         the other player, pass wait_seconds (up to 45) with wait_until \"your_turn\", \
+         detail \"summary\" and after_log_id (the newest log id you have seen): it answers as \
+         soon as it is your turn, the game ends, or another player chats (the user gets your \
+         attention mid-turn that way — to block or respond), with the log lines since; repeat \
+         it until then. wait_until \"change\" with since_version instead answers on any \
+         change — use it on your own turn when you wait for the user to respond, where \
+         \"your_turn\" would answer at once. Only one wait per seat is held at a time — a new one ends the older one at \
+         once. A table that doesn't fit the size budget names what it left out in `omitted`, \
+         and so does a log cut short after after_log_id.",
         input_schema::<GetPlayTableInput>(),
     )
     .with_title("Read a play table")
@@ -106,30 +151,45 @@ pub async fn run(
             "log_entries must be between 0 and {MAX_LOG_ENTRIES}"
         )));
     }
+    let log = LogWindow {
+        entries: log_entries,
+        after: input.after_log_id,
+    };
+    let until = match input.wait_until.unwrap_or_default() {
+        WaitMode::Change => WaitUntil::Change {
+            since: input.since_version,
+        },
+        WaitMode::YourTurn => WaitUntil::YourTurn {
+            after_log_id: input.after_log_id,
+        },
+    };
 
     let (room, seat) = assistant_seat(ctx, &game, &input.room_code).await?;
     if wait > 0 {
         let live = ctx.state.play.room_for(&room);
         ctx.state
             .play
-            .wait_for_change(
-                &live,
-                seat.id,
-                input.since_version,
-                Duration::from_secs(u64::from(wait)),
-            )
+            .wait_for_change(&live, seat.id, until, Duration::from_secs(u64::from(wait)))
             .await;
     }
-    read(ctx, &game, &input.room_code, log_entries).await
+    read(
+        ctx,
+        &game,
+        &input.room_code,
+        log,
+        input.detail.unwrap_or_default(),
+    )
+    .await
 }
 
 /// Resolve the seat afresh (it may have been removed, or the room closed, while waiting) and
-/// answer the table — or the lobby while there is none.
+/// answer the table (whole or in brief) — or the lobby while there is none.
 async fn read(
     ctx: &ToolContext<'_>,
     game: &str,
     code: &str,
-    log_entries: usize,
+    log: LogWindow,
+    detail: PlayDetail,
 ) -> Result<GetPlayTableOutput, ToolFailure> {
     let (room, seat) = assistant_seat(ctx, game, code).await?;
     let live = ctx.state.play.room_for(&room);
@@ -144,8 +204,13 @@ async fn read(
         .await
         .map_err(|_| room_not_found())?;
     match read {
-        Some(snapshot) => Ok(GetPlayTableOutput::Table {
-            table: view::table(&snapshot, log_entries),
+        Some(snapshot) => Ok(match detail {
+            PlayDetail::Full => GetPlayTableOutput::Table {
+                table: view::table(&snapshot, log),
+            },
+            PlayDetail::Summary => GetPlayTableOutput::Summary {
+                summary: summary::summary(&snapshot, log),
+            },
         }),
         None => {
             let summary = summary_for_viewer(ctx.state, &room, None).await?;

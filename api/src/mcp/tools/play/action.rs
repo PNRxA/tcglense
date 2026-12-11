@@ -20,7 +20,8 @@ use crate::handlers::tools::play::registry::CallerError;
 use crate::play::types::{Action, CardId, Phase, Placement, SeatId, Zone};
 
 use super::super::{ToolContext, ToolFailure, input_schema, resolve_game, write};
-use super::view::{self, ACTION_LOG_ENTRIES, MAX_TABLE_BYTES, PlayPeek, PlayTable};
+use super::summary::{self, PlayDetail, PlayTableSummary};
+use super::view::{self, ACTION_LOG_ENTRIES, LogWindow, MAX_TABLE_BYTES, PlayPeek, PlayTable};
 use super::{PLAY_CARVE_OUT, assistant_seat, room_not_found};
 
 pub const NAME: &str = "play_action";
@@ -407,19 +408,35 @@ pub struct PlayActionInput {
     pub room_code: String,
     /// The move, by its `type`.
     pub action: PlayAction,
+    /// "full" (default — the whole table after your move) or "summary" (whose turn, each
+    /// seat's life and card counts, the newest log lines, and the cards this move changed as
+    /// your seat sees them: a fraction of the size).
+    #[serde(default)]
+    #[schemars(with = "PlayDetail")]
+    pub detail: Option<PlayDetail>,
     /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
 }
 
+/// The table after the move (whole or in brief), and for look_top / search_library the peek.
 #[derive(Debug, Serialize)]
-pub struct PlayActionOutput {
-    /// The table after your move, as your seat sees it (with the newest log lines).
-    pub table: PlayTable,
-    /// Only for look_top / search_library: the library cards shown to you alone.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub peek: Option<PlayPeek>,
+#[serde(untagged)]
+pub enum PlayActionOutput {
+    Table {
+        /// The table after your move, as your seat sees it (with the newest log lines).
+        table: PlayTable,
+        /// Only for look_top / search_library: the library cards shown to you alone.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        peek: Option<PlayPeek>,
+    },
+    Summary {
+        /// The table in brief after your move, with the cards it changed.
+        summary: PlayTableSummary,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        peek: Option<PlayPeek>,
+    },
 }
 
 pub fn tool() -> Tool {
@@ -434,7 +451,13 @@ pub fn tool() -> Tool {
              counters. The table enforces ownership, not the rules of Magic — play by the \
              rules honestly yourself, and narrate your moves with a chat action. Answers the \
              table as your seat now sees it, and for look_top / search_library a `peek` shown \
-             only to you. {PLAY_CARVE_OUT}"
+             only to you. With detail \"summary\" it answers the table in brief instead — whose \
+             turn, each seat's life and card counts, the newest log lines — plus \
+             `changed_cards` (each card this move changed that you may see, with its table id, \
+             name, zone and seat: after a draw, the cards you drew) and `removed_card_ids` \
+             (cards it put where you can't see them or off the table): use it for your moves, \
+             and read the full table with get_play_table when you need the whole board. \
+             {PLAY_CARVE_OUT}"
         ),
         input_schema::<PlayActionInput>(),
     )
@@ -457,7 +480,7 @@ pub async fn run(
     }
     let (room, seat) = assistant_seat(ctx, &game, &input.room_code).await?;
     let live = ctx.state.play.room_for(&room);
-    let (snapshot, peek) = ctx
+    let moved = ctx
         .state
         .play
         .apply_for_caller(&live, seat.id, action)
@@ -466,13 +489,29 @@ pub async fn run(
             CallerError::Gone => room_not_found(),
             CallerError::Action(err) => ToolFailure::new(format!("{} ({})", err, err.code())),
         })?;
-    // The peek first (its own cap), then the table in what is left of the answer's budget, so
-    // the two together stay within MAX_TABLE_BYTES.
-    let peek = peek.as_ref().map(PlayPeek::from);
+    // The peek first (its own cap), then the table — or the summary and the move's changes,
+    // from the seat's own patch — in what is left of the answer's budget, so the two together
+    // stay within MAX_TABLE_BYTES.
+    let peek = moved.peek.as_ref().map(PlayPeek::from);
     let room_left = MAX_TABLE_BYTES.saturating_sub(peek.as_ref().map_or(0, view::size_of));
-    Ok(PlayActionOutput {
-        table: view::table_within(&snapshot, ACTION_LOG_ENTRIES, room_left),
-        peek,
+    Ok(match input.detail.unwrap_or_default() {
+        PlayDetail::Full => PlayActionOutput::Table {
+            table: view::table_within(
+                &moved.snapshot,
+                LogWindow::newest(ACTION_LOG_ENTRIES),
+                room_left,
+            ),
+            peek,
+        },
+        PlayDetail::Summary => PlayActionOutput::Summary {
+            summary: summary::move_summary(
+                &moved.snapshot,
+                &moved.patch,
+                ACTION_LOG_ENTRIES,
+                room_left,
+            ),
+            peek,
+        },
     })
 }
 

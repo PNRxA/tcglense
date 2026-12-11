@@ -852,12 +852,31 @@ page of its own). Two choices to keep:
   JSON transport cannot deliver the opponent's move, and a model polling a read every second
   would burn the user's per-user budget (300/min shared with their app session) and their
   tokens. SSE / a session stream was rejected for the reasons the endpoint is stateless at all
-  (the CDN, no session store). So `get_play_table` takes `since_version` + `wait_seconds` (≤ 20
-  s, a refusal above that, not a clamp): it sleeps on a `tokio::sync::watch` the registry
-  bumps wherever it already fans a change out to the sockets, holding no database connection
-  and no lock, and answers the moment the version moves. A waiting assistant then costs about
-  three calls a minute of General budget, and twenty seconds stays well inside every client's
-  request timeout. Presence follows from the same constraint: there is no disconnect to
+  (the CDN, no session store). So `get_play_table` takes `wait_seconds` (≤ 45 s, a refusal
+  above that, not a clamp): it sleeps on a `tokio::sync::watch` the registry bumps wherever it
+  already fans a change out to the sockets, holding no database connection and no lock, and
+  answers the moment its condition holds. A waiting assistant then costs at most two calls a
+  minute of General budget. **Why 45 and not 60–120:** the transport is JSON-only with no
+  keepalive bytes, so a parked request looks idle to everything on the way, and 60 s is a
+  whole family of defaults it must stay clearly under — the MCP TypeScript SDK's default
+  request timeout, nginx's `proxy_read_timeout`, an AWS ALB's idle timeout (Cloudflare's 100 s
+  is looser) — while the server itself has no request-timeout layer and Caddy's
+  `reverse_proxy` sets none. A wait that a deploy cuts (the API has no graceful drain) is a
+  failed call the assistant retries, the same as at 20 s. **Why a slim answer and
+  `your_turn` rather than a stream or push:** clients don't wake a model on a server
+  notification and the endpoint is stateless, so the only way an assistant plays a whole game
+  is to stay in one reply looping on tool calls — and what made that impossible was cost, not
+  latency: every poll and every move answered the whole table (~5k tokens). So `detail:
+  "summary"` answers turn, seat headers and new log lines (`after_log_id`), a move's summary
+  adds just the cards it changed (the seat's own patch), and `wait_until: "your_turn"` sleeps
+  through the opponent's ordinary moves instead of waking on each — one cheap call per 45 s
+  of the user's turn. **Why chat wakes a `your_turn` wait:** the table doesn't enforce Magic's
+  rules, so on the user's turn the assistant may need to act (declare blocks, respond) and has
+  no way to know it; a line typed in the table chat is the user's explicit "your attention,
+  please" — the assistant's own chat and every ordinary move don't count. **Why `full` stays
+  the default:** omitted arguments keep today's answer, and the whole board is what a model
+  must read before planning its turn — the summary is a deliberate opt-in for the loop between
+  those reads. `change` stays the default wait for the same reason. Presence follows from the same constraint: there is no disconnect to
   observe, so an assistant seat is lit by its first read or accepted move after the table is
   built or rehydrated (through `engine::set_connected`, like any arrival) and never dimmed —
   honest about "it has been here", silent about "it is still here", which the badge says
@@ -869,7 +888,7 @@ page of its own). Two choices to keep:
   second answering immediately, which a client retrying a timed-out call would turn into a
   tight loop) — so one credential parks at most one request per room it plays in, however many
   it sends; and a wait **ends early** when the room is closed or evicted (both notify), so it
-  never sleeps out its twenty seconds on a room nobody writes to.
+  never sleeps out its forty-five seconds on a room nobody writes to.
 - **An assistant's activity is activity, for eviction.** Before assistant seats, "no socket
   for ten minutes" meant "nobody can write here", so persist-then-drop was safe. An assistant
   writes and reads with no socket, so the idle clock now also restarts on every assistant

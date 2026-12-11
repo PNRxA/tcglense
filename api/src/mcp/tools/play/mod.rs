@@ -9,11 +9,14 @@
 //! - [`join`] — `join_play_room` / `leave_play_room` (over `assistant::join_as_assistant_for`
 //!   and `seats::remove_seat_for`);
 //! - [`deck`] — `load_play_deck` (over `seats::load_seat_deck_for` + `set_seat_ready_for`);
-//! - [`table`] — `get_play_table`, the seat's view with an optional bounded wait for the next
-//!   change (MCP has no push);
+//! - [`table`] — `get_play_table`, the seat's view with an optional bounded wait (≤ 45 s) for
+//!   the next change or for the seat's turn (MCP has no push);
 //! - [`action`] — `play_action`, one engine `Action` per call (a tagged union mirroring the
 //!   real enum, pinned against it);
-//! - [`view`] — the compact, byte-budgeted shapes both reads answer with.
+//! - [`view`] — the compact, byte-budgeted shapes both reads answer with;
+//! - [`summary`] — the slim `detail: "summary"` answer of both (turn, seat headers, the new
+//!   log lines, and after a move the cards it changed, from the seat's own patch), with its
+//!   own hard caps — what lets an assistant play a whole game in one reply.
 //!
 //! The load-bearing rules (`docs/invariants.md` § "Tools: the online table" and § "MCP
 //! server"):
@@ -36,7 +39,8 @@
 //!   A precon or pasted list names no account deck and is not sealed (a precon is public
 //!   anyway); the instructions ask the assistant not to look one up mid-game.
 //! - **Every move goes through the one choke point** (`registry::apply_for_caller`), so the
-//!   version bumps by one and every socket gets its own patch.
+//!   version bumps by one and every socket gets its own patch — and the assistant's own patch
+//!   of it (the same per-viewer filter) is what a summary's `changed_cards` is built from.
 //! - **The confirmation carve-out is narrow** ([`PLAY_CARVE_OUT`]): joining and loading a deck
 //!   only on the user's explicit request naming the room; after that, moves at the assistant's
 //!   own seat in that room are the game the user asked for.
@@ -44,6 +48,7 @@
 pub mod action;
 pub mod deck;
 pub mod join;
+pub mod summary;
 pub mod table;
 pub mod view;
 
