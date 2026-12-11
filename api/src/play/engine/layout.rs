@@ -37,7 +37,11 @@ use crate::play::types::{CardDef, CardId, RoomState, SeatId, Zone};
 // beyond; a lower row paints over the one above it (`battlefieldLayout` orders equal-depth
 // cards by `y`), so every card's title bar — its top edge — stays visible. The first and last
 // rows keep a card of ≈ 30% of the height (aspect ≈ 2.3) inside the board; a shorter, wider
-// board (1366×680: 766×295, aspect 2.59) clips the top row's top few pixels.
+// board (1366×680: 766×295, aspect 2.59) would put the top row's top edge off the board, and
+// `PlayBattlefield.vue` clamps every card's drawn box inside the board (render only). The
+// opponent boards are proportioned for these rows (`PlayOpponentBoard.vue`): the desktop strip
+// is 2.2:1 with 9.5% cards (398×181 px, a card ≈ 29% of the height), the phone sheet's is
+// square with 14% cards (348×348, ≈ 20%).
 
 /// The rows' centres, front to back: creatures, other permanents, artifacts, lands.
 pub(super) const ROW_Y: [f32; 4] = [0.15, 0.38, 0.61, 0.84];

@@ -3503,7 +3503,8 @@ worth knowing before changing anything:
   dragged anywhere stays there and simply takes its slot, and a position given is honoured
   exactly. The geometry is fractions measured against the real board (see the constants'
   comment): rows 0.23 apart overlap on a wide board, which is why the SPA paints lower cards
-  over higher ones — the title bar is the part that has to stay readable. **Face down goes to
+  over higher ones — the title bar is the part that has to stay readable — and why an opponent's
+  board (where a user watches their assistant play) is a fixed aspect rather than a fixed height. **Face down goes to
   the creature row** whatever the card is: positions are public, so filing a morph by its real
   type would leak through `x`/`y` exactly what `view.rs` hides — and a face-down permanent *is*
   a 2/2 creature, so that row is also the honest one.
