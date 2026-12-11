@@ -310,7 +310,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   without one answers that the tool has no preview and nothing was changed. The guard needs the
   schema's property names to be exactly the keys serde accepts: a write tool's input struct
   takes no `#[serde(alias)]` (serde would accept a key the schema does not show, and the seam
-  would refuse it). Read tools are not guarded — an ignored argument on a read changes nothing.
+  would refuse it). The check is **top-level only**: a stray key inside an item of a list
+  argument (`items: [{…, preview: true}]`) is still dropped by serde, as it always was.
+  Read tools are not guarded — an ignored argument on a read changes nothing.
   Pinned by `server.rs` `a_write_tool_refuses_an_argument_its_schema_does_not_declare` and
   `security_tests::mcp_preview_refusals` (every preview-less write tool, the database
   unchanged; `previw` and `null` on a previewable one; `false`/absent still the real write;
@@ -447,11 +449,13 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `remove_deck_cards`, `move_deck_cards`, `change_deck_card_printings`, `create_deck_section`,
   `update_deck_section`, `delete_deck_section`, `reorder_deck_sections` — once, after
   `load_deck` and every argument check, on the real branch only, in its own transaction
-  committed **before** the edit's. So every whole-call refusal the deck's already-read
-  sections decide comes **before** it, worded as the core words it: a name clash and an
-  update that changes nothing, a reorder not naming each section once, deleting the deck's only
-  section (`DeckSections::check_deletable` → `decks::last_section_error`, the core's 409 — a
-  preview answers the same), and the per-deck section cap — `create_deck_section`, and an
+  committed **before** the edit's. So every whole-call refusal the tool can decide from its
+  arguments and the deck's already-read sections comes **before** it. Three are the tool's
+  own checks, in the tool's own words (they already ran first): a name clash
+  (`DeckSections::check_new_name`), an update that changes nothing, and a reorder not naming
+  each section once. Two reuse the core's own error, so the wording cannot drift: deleting the
+  deck's only section (`DeckSections::check_deletable` → `decks::last_section_error`, the
+  core's 409 — a preview answers the same), and the per-deck section cap — `create_deck_section`, and an
   add/move whose missing target sections would pass it (`DeckSections::check_room` →
   `decks::section_cap_error`, the core's 422; `deck_cards::resolve_on` / `deck_move::dry_run_on`
   resolve every item, writing nothing, before the snapshot, and `create_missing` creates no
@@ -1183,7 +1187,11 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   * **Basic lands are split out, not dropped**: every row reports all-card and non-basic counts,
     and `share` is over the non-basic cards (over every card for a basics-only list). "Basic" is
     the deck analysis's own test (`decks::is_basic_land_type_line`, which `card_copy_limit`'s
-    `is_basic_land` delegates to — one implementation) — never a second list of names.
+    `is_basic_land` delegates to — one implementation) — never a second list of names. It is
+    decided **per precon line**, from that precon's own rows (`fold::Line.basic`; a printing
+    with no top-level `type_line` reads its first stored face, `CatalogRow::is_basic_land`),
+    never per identity across the catalog — otherwise a ranking row would depend on which
+    other precons run the card and stop matching its own page's `summary`.
   * **Money**: missing copies at the cheapest printing (the needed list's `cheapest_usd` rule:
     oracle-wide via `load_cheapest_by_oracle`, else the list's own printings); an unpriced
     missing card is counted (`missing_unpriced_cards`), never $0, and the cost is `null` when
@@ -2438,9 +2446,12 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   made the reversible printing a valid swap target and deck pricing's `cheapest` — so a deck
   can now hold it beside its plain printing, and a name-keyed count would let that deck run
   two copies of a singleton card unremarked (see § Decks). The name-keyed `fold_by_name`
-  counts such a deck's card twice in the bracket's Game Changer count and the roles' distinct
-  card count (copies, and so the mana base's sums, are unaffected) — only reachable in a deck
-  the copy limit already reports. The NULL-oracle branches (`prints`/`sets` fixed count 1,
+  still counts such a deck's card twice in the bracket's Game Changer count and the roles'
+  distinct card count (copies, and so the mana base's sums, are unaffected). For the bracket
+  that is only reachable in a deck the copy limit already reports (it is Commander-only, so
+  singleton); the roles read runs for every format and for none, so a 4-of or format-less
+  deck holding both spellings shows the card twice there with no legality issue beside it —
+  accepted, not fixed. The NULL-oracle branches (`prints`/`sets` fixed count 1,
   `unique:` own group, name-keyed `identity_key`) stay for rows that genuinely have no id
   anywhere. Stored rows heal on the next card bulk import — the first tick after the bulk
   file's `updated_at` moves (daily upstream); the column is in both halves of `flush_cards`, so
