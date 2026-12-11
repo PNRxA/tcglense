@@ -3,11 +3,8 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import PlayCard from '@/components/play/table/PlayCard.vue'
 import PlayCardMenu from '@/components/play/table/PlayCardMenu.vue'
 import { usePlayTableContext } from '@/composables/usePlayTable'
-import { battlefieldLayout } from '@/lib/playTable'
+import { battlefieldLayout, cardPlacement } from '@/lib/playTable'
 import type { PlayCardView } from '@/lib/api/play'
-
-/** A card's height over its width (`PlayCard`'s `aspect-[61/85]`). */
-const PLAY_CARD_ASPECT = 85 / 61
 
 // One seat's board.
 //
@@ -55,30 +52,6 @@ onBeforeUnmount(() => {
 })
 
 const showMenu = computed(() => props.menu ?? props.interactive)
-
-/** A card's width as a fraction of the board's width (the `cardWidth` prop, `9.5%` → 0.095). */
-const widthShare = computed(() => {
-  const share = Number.parseFloat(props.cardWidth) / 100
-  return Number.isFinite(share) && share > 0 ? share : 0.095
-})
-
-/**
- * Where a card is drawn: its centre, held far enough in that the card's box — rotated, when
- * tapped — never pokes out of the board's `overflow-hidden` edge. Render-only: the wire's
- * `x`/`y` (and every drop) are untouched; a narrow or short board just draws an edge card
- * flush with the edge instead of cut off. The box is measured in container-query units of
- * the board (`cqw`), since a card's width is a share of the board's width and its height
- * follows from the 61:85 aspect.
- */
-function placement(x: number, y: number, tapped: boolean) {
-  const halfW = (widthShare.value / 2) * 100
-  const halfH = halfW * PLAY_CARD_ASPECT
-  const [alongX, alongY] = tapped ? [halfH, halfW] : [halfW, halfH]
-  return {
-    left: `clamp(${alongX}cqw, ${x * 100}%, calc(100% - ${alongX}cqw))`,
-    top: `clamp(${alongY}cqw, ${y * 100}%, calc(100% - ${alongY}cqw))`,
-  }
-}
 
 const items = computed(() =>
   battlefieldLayout(table.store.cardsIn(props.seatId, 'battlefield') as PlayCardView[]),
@@ -129,9 +102,9 @@ function onFocus(event: FocusEvent, card: PlayCardView) {
       :key="item.card.id"
       class="absolute"
       :style="{
-        ...placement(item.x, item.y, item.card.tapped),
+        ...cardPlacement(item.x, item.y, item.card.tapped, cardWidth),
         width: cardWidth,
-        zIndex: item.z,
+        zIndex: item.zIndex,
         transform: 'translate(-50%, -50%)',
       }"
     >

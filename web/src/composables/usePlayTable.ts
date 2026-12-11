@@ -727,7 +727,9 @@ export function usePlayTable(): PlayTableApi {
         send({ type: 'clone_card', card: card.id })
         return
       case 'take_control':
-        send({ type: 'take_control', card: card.id, x: card.x, y: card.y })
+        // No position: the card's spot on *their* board is the same grid slot as one on mine,
+        // so it would land dead on my own card — the server slots it into my row instead.
+        send({ type: 'take_control', card: card.id, x: null, y: null })
         return
       case 'play':
         playCard(card)

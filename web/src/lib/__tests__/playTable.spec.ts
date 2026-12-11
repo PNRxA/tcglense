@@ -3,6 +3,7 @@ import {
   PLAY_DRAG_THRESHOLD,
   battlefieldLayout,
   cardAriaLabel,
+  cardPlacement,
   clampFraction,
   counterChips,
   exceedsDragThreshold,
@@ -154,11 +155,26 @@ describe('battlefieldLayout', () => {
     expect(attached!.z).toBeLessThan(items.find((item) => item.card.id === 1)!.z)
   })
 
-  it('paints lower cards over higher ones, so overlapping rows keep every title bar', () => {
+  it('paints lower cards over higher ones without reordering the DOM', () => {
+    // Where rows overlap, a lower card covers the bottom of the one above, so every title bar
+    // stays visible — through the z-index, not the DOM order: a drag streams positions, and
+    // moving keyed nodes mid-gesture can drop the pointer capture.
     const lower = card({ id: 1, x: 0.2, y: 0.8 })
     const upper = card({ id: 2, x: 0.2, y: 0.6 })
     const top = card({ id: 3, x: 0.2, y: 0.2 })
-    expect(battlefieldLayout([lower, upper, top]).map((item) => item.card.id)).toEqual([3, 2, 1])
+    const items = battlefieldLayout([lower, upper, top])
+    expect(items.map((item) => item.card.id)).toEqual([1, 2, 3])
+    const zIndex = new Map(items.map((item) => [item.card.id, item.zIndex]))
+    expect(zIndex.get(1)!).toBeGreaterThan(zIndex.get(2)!)
+    expect(zIndex.get(2)!).toBeGreaterThan(zIndex.get(3)!)
+  })
+
+  it('keeps an attachment painted below its host whatever their heights', () => {
+    const host = card({ id: 1, x: 0.4, y: 0.1 })
+    const aura = card({ id: 2, attached_to: 1 })
+    const items = battlefieldLayout([host, aura])
+    const zIndex = new Map(items.map((item) => [item.card.id, item.zIndex]))
+    expect(zIndex.get(2)!).toBeLessThan(zIndex.get(1)!)
   })
 
   it('survives an attachment cycle instead of looping forever', () => {
@@ -322,5 +338,29 @@ describe('zoneLabel and parseCount', () => {
     expect(parseCount('0', 1, 10)).toBe(1)
     expect(parseCount('', 1, 10)).toBeNull()
     expect(parseCount(null, 1, 10)).toBeNull()
+  })
+})
+
+describe('cardPlacement', () => {
+  it('holds an untapped card inside the board by half its width and height', () => {
+    // 9.5% wide: half is 4.75cqw across; tall by 85/61 of that, in the same width units.
+    const halfH = 4.75 * (85 / 61)
+    expect(cardPlacement(0.25, 0.5, false, '9.5%')).toEqual({
+      left: 'clamp(4.75cqw, 25%, calc(100% - 4.75cqw))',
+      top: `clamp(${halfH}cqw, 50%, calc(100% - ${halfH}cqw))`,
+    })
+  })
+
+  it('swaps the extents for a tapped (rotated) card', () => {
+    const halfH = 6 * (85 / 61)
+    expect(cardPlacement(0.1, 0.9, true, '12%')).toEqual({
+      left: `clamp(${halfH}cqw, 10%, calc(100% - ${halfH}cqw))`,
+      top: 'clamp(6cqw, 90%, calc(100% - 6cqw))',
+    })
+  })
+
+  it('reads an unparseable width as the default 9.5%', () => {
+    expect(cardPlacement(0.5, 0.5, false, 'wide')).toEqual(cardPlacement(0.5, 0.5, false, '9.5%'))
+    expect(cardPlacement(0.5, 0.5, false, '0%')).toEqual(cardPlacement(0.5, 0.5, false, '9.5%'))
   })
 })

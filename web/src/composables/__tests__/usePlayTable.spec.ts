@@ -231,6 +231,14 @@ describe('usePlayTable', () => {
     expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ x: 0.25, y: 0.75 }))
   })
 
+  it("takes control from the menu with no position, so it can't land on my own card", () => {
+    // Both boards are filled by the same grid: their card's spot is a slot on my board too.
+    const { api, send } = makeTable()
+    const theirs = { ...api.store.card(111)!, controller: 2, owner: 2, x: 0.07, y: 0.15 }
+    api.runMenuAction('take_control', theirs)
+    expect(send).toHaveBeenLastCalledWith({ type: 'take_control', card: 111, x: null, y: null })
+  })
+
   it('stands every verb down once the game is finished', () => {
     const { api, send } = makeTable(snapshot({ status: 'finished', winner: 1 }))
     api.draw(1)

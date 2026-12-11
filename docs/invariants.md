@@ -2238,9 +2238,10 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `holder_of` have exactly one definition each and keep it. A battlefield arrival **without
   a position** is placed by the one auto-layout, `engine::layout::auto_slot` — four rows by
   type (creatures at the top, then enchantments / planeswalkers / battles / the rest, then
-  artifacts, lands nearest the hand), the first slot nothing of that seat's sits on, a few
-  bounded overflow layers — inside the action, so it is atomic with the move and every client
-  (the SPA's "Play", an assistant over MCP) gets the same layout. A position given is honoured
+  artifacts, lands nearest the hand), seven slots a row a tapped card's width apart, the first
+  slot nothing of that seat's sits on, a few bounded overflow layers that never stack two
+  cards — inside the action, so it is atomic with the move and every client
+  (the SPA's "Play" and menu "Take control", an assistant over MCP) gets the same layout. A position given is honoured
   exactly; `clone_card` (beside the original) and `set_position` (a drag) never auto-place.
 - **Hidden information is filtered in `view.rs` only, and the log never leaks what the view
   hid.** The persisted state and the engine hold everything in the clear; the socket layer

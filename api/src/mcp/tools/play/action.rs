@@ -118,7 +118,8 @@ pub enum PlayAction {
     /// face_down puts it onto the battlefield face down. Omit x and y: the table files the
     /// card into the row for its type (creatures, other permanents, artifacts, lands) beside
     /// what is already there. Give x/y (0–1, the card's centre on your battlefield) only to
-    /// put a card somewhere particular. A token that leaves the battlefield ceases to exist.
+    /// put a card somewhere particular — both or neither: one alone puts the other at the
+    /// middle. A token that leaves the battlefield ceases to exist.
     MoveCard {
         card: CardId,
         zone: PlayZone,
@@ -193,7 +194,8 @@ pub enum PlayAction {
         to: Option<CardId>,
     },
     /// Gain control of another seat's permanent. Omit x and y: it joins the row for its
-    /// type on your battlefield.
+    /// type on your battlefield (give both or neither — one alone puts the other at the
+    /// middle).
     TakeControl {
         card: CardId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -205,7 +207,8 @@ pub enum PlayAction {
     },
     /// Create count (1–20) identical tokens on your battlefield: a name, and optionally a type
     /// line, power/toughness ("2/2") and colours (W U B R G). Omit x and y: each token takes
-    /// the next free place in the row for its type line, side by side.
+    /// the next free place in the row for its type line, side by side (give both or neither —
+    /// one alone puts the other at the middle).
     CreateToken {
         name: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -667,5 +670,6 @@ mod tests {
             serde_json::Value::Object((*input_schema::<PlayActionInput>()).clone()).to_string();
         assert!(text.contains("Omit x and y"), "{text}");
         assert!(text.contains("row for its type"), "{text}");
+        assert!(text.contains("both or neither"), "{text}");
     }
 }

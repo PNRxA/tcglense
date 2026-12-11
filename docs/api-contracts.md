@@ -3355,7 +3355,7 @@ every other zone by `owner`), changes only its own totals, and everything but `c
 | `counter { card, name, delta }` | Free-text counter name, `1..=24` chars (`MAX_COUNTER_NAME`), non-zero delta; a result `<= 0` removes the key |
 | `reveal { card, revealed }` | Hand only — shows a card to the table while it stays there |
 | `attach { card, to }` | Battlefield to battlefield, any controller (`to: null` detaches). Refuses self-attachment and a loop |
-| `take_control { card, x?, y? }` | The one legal reach across the table: a battlefield card another seat controls moves to the actor's battlefield (at `x`/`y`, or with neither the auto-layout's slot for its visible type). Ownership doesn't move with it |
+| `take_control { card, x?, y? }` | The one legal reach across the table: a battlefield card another seat controls moves to the actor's battlefield (at `x`/`y`, or with neither the auto-layout's slot for its visible type). Ownership doesn't move with it. The SPA's menu "Take control" sends neither (a drag onto my board sends the drop point) |
 | `create_token { name, card_id?, type_line?, power_toughness?, colors, x?, y?, count }` | `1..=20` copies (`MAX_TOKEN_COUNT`): at `x`/`y` each nudged apart, with neither each in the next free auto-layout slot of the row for its `type_line`, side by side; a number still reads and an absent field is `null` (backward compatible); `name`/`type_line` bounded at 120 chars. `card_id` is a catalog token printing when one was picked from the search, otherwise the token renders as a text card |
 | `clone_card { card }` | Copy a battlefield card the actor controls as a token beside it |
 | `life { delta }` | The actor's **own** life. Non-zero, `\|delta\| <= 1000`, total clamped to `-999..=9999` |

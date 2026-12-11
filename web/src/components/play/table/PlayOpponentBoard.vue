@@ -15,8 +15,8 @@ import type { PlayCardView, PlaySeatSnapshot, PlayZone } from '@/lib/api/play'
 // `def: null`. So this board cannot leak what it doesn't have — the privacy rule lives in
 // `view.rs`, and the UI simply renders whatever it was given.
 //
-// Their battlefield is the real thing at a third of the size (proportioned so the server's
-// four rows all fit): same layout maths, same cards,
+// Their battlefield is the real thing scaled down (proportioned so the server's four rows all
+// fit, and in the sheet with cards narrower than the server's slot pitch): same layout maths, same cards,
 // same tapped rotation, hover preview intact. Read-only for gestures, but cards keep their
 // context menu, because the one legal reach across the table — taking control of a permanent —
 // belongs on the card it is about.
@@ -140,7 +140,7 @@ function sourceName(seatId: number): string {
           :seat-id="seat.id"
           :interactive="false"
           menu
-          :card-width="full ? '14%' : '9.5%'"
+          :card-width="full ? '12%' : '9.5%'"
         />
       </div>
     </div>

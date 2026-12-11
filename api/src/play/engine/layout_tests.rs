@@ -6,7 +6,10 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
 
-use super::layout::{FIRST_X, LAYERS, NUDGE_Y, ROW_Y, Row, SLOTS, STEP_X, row_of_type_line};
+use super::layout::{
+    CARD_W, FIRST_X, NUDGE_Y, ROW_Y, Row, SLOTS, STEP_X, TAPPED_W, capacity, layers,
+    row_of_type_line,
+};
 use crate::play::engine::{self, Outcome};
 use crate::play::rng::PlayRng;
 use crate::play::types::{
@@ -210,10 +213,35 @@ fn successive_plays_of_a_type_sit_side_by_side() {
         assert!(close(x, FIRST_X + STEP_X * n as f32), "slot {n}: {x}");
         assert!(close(y, ROW_Y[3]));
     }
-    // A step apart: no two overlap.
-    for pair in lands.windows(2) {
-        assert!(at(&state, pair[1]).0 - at(&state, pair[0]).0 >= STEP_X - 1e-4);
+}
+
+#[test]
+fn neighbouring_tapped_cards_never_overlap_and_stay_on_the_board() {
+    // The constants are pinned at compile time (`layout.rs`); here, the slots actual plays
+    // get: a full row, every card tapped, is a pitch at least a tapped card wide apart and
+    // keeps every tapped card's whole width on the board.
+    let (mut state, mut rng) = started();
+    let ids: Vec<CardId> = (0..SLOTS)
+        .map(|n| play(&mut state, &mut rng, ALICE, &format!("L{n}"), "Land"))
+        .collect();
+    for id in &ids {
+        act(
+            &mut state,
+            &mut rng,
+            ALICE,
+            Action::Tap {
+                card: *id,
+                tapped: true,
+            },
+        );
     }
+    let xs: Vec<f32> = ids.iter().map(|id| at(&state, *id).0).collect();
+    for pair in xs.windows(2) {
+        assert!(pair[1] - pair[0] >= TAPPED_W - 1e-4, "{xs:?}");
+        assert!(pair[1] - pair[0] > CARD_W, "{xs:?}");
+    }
+    assert!(xs[0] - TAPPED_W / 2.0 >= 0.0, "{xs:?}");
+    assert!(xs[SLOTS - 1] + TAPPED_W / 2.0 <= 1.0, "{xs:?}");
 }
 
 #[test]
@@ -282,56 +310,173 @@ fn only_this_seats_cards_take_its_slots() {
     assert_eq!(at(&state, mine), (FIRST_X, ROW_Y[3]));
 }
 
-#[test]
-fn a_full_row_overflows_deterministically_and_in_bounds() {
-    let layered = SLOTS * LAYERS - LAYERS / 2; // half-step layers have one slot fewer
-    let run = || {
-        let (mut state, mut rng) = started();
-        let ids: Vec<CardId> = (0..layered + 6)
-            .map(|n| play(&mut state, &mut rng, ALICE, &format!("C{n}"), "Creature"))
-            .collect();
-        ids.iter().map(|id| at(&state, *id)).collect::<Vec<_>>()
-    };
-    let spots = run();
-    assert_eq!(spots, run(), "the same plays lay out the same way");
+const ROWS: [(Row, &str); 4] = [
+    (Row::Creatures, "Creature"),
+    (Row::Other, "Enchantment"),
+    (Row::Artifacts, "Artifact"),
+    (Row::Lands, "Land"),
+];
 
-    // A card's half-width (and a tapped card's) and half-height stay inside the board.
-    for (x, y) in &spots {
-        assert!((0.06..=0.94).contains(x), "x {x}");
-        assert!((0.05..=0.95).contains(y), "y {y}");
-    }
-    // Until every layer is taken, no two cards share a point.
-    let mut seen: Vec<(f32, f32)> = Vec::new();
-    for spot in &spots[..layered] {
-        assert!(
-            !seen
-                .iter()
-                .any(|s| close(s.0, spot.0) && close(s.1, spot.1)),
-            "{spot:?} reused before the layers ran out"
-        );
-        seen.push(*spot);
-    }
-    // The first overflow is half a step across, nudged off the row (never the old centre).
-    let overflow = spots[SLOTS];
-    assert!(close(overflow.0, FIRST_X + STEP_X / 2.0), "{overflow:?}");
-    assert!(close(overflow.1, ROW_Y[0] + NUDGE_Y), "{overflow:?}");
-    // Past that, cards still land on the layout's own candidates, spread over them.
-    assert!(spots[layered..].iter().all(|s| seen.contains(s)));
-    let extra: std::collections::BTreeSet<(u32, u32)> = spots[layered..]
-        .iter()
-        .map(|(x, y)| (x.to_bits(), y.to_bits()))
-        .collect();
-    assert_eq!(extra.len(), 6, "the exhausted fallback spreads, not piles");
+/// Two spots a card would visibly sit on top of each other at: same column (well under a
+/// quarter step across) and less than one nudge apart vertically.
+fn nearly_coincide(a: (f32, f32), b: (f32, f32)) -> bool {
+    (a.0 - b.0).abs() < STEP_X / 4.0 && (a.1 - b.1).abs() < NUDGE_Y * 0.75
 }
 
 #[test]
-fn the_bottom_row_overflows_toward_the_middle() {
+fn every_full_row_overflows_deterministically_toward_the_middle_and_in_bounds() {
+    for (row, type_line) in ROWS {
+        let cap = capacity(row);
+        let run = || {
+            let (mut state, mut rng) = started();
+            let ids: Vec<CardId> = (0..cap + 5)
+                .map(|n| play(&mut state, &mut rng, ALICE, &format!("C{n}"), type_line))
+                .collect();
+            ids.iter().map(|id| at(&state, *id)).collect::<Vec<_>>()
+        };
+        let spots = run();
+        assert_eq!(spots, run(), "{row:?}: the same plays lay out the same way");
+        let base = ROW_Y[row as usize];
+        let toward_middle = if base < 0.5 { 1.0 } else { -1.0 };
+        for (x, y) in &spots {
+            // Centres stay where a tapped card's half-width fits across…
+            assert!(
+                *x - TAPPED_W / 2.0 >= 0.0 && *x + TAPPED_W / 2.0 <= 1.0,
+                "{row:?} x {x}"
+            );
+            // …and within the row's own cascade, on the middle's side of it.
+            let off = (y - base) * toward_middle;
+            assert!(
+                (-1e-4..=NUDGE_Y * (layers(row) - 1) as f32 + 1e-4).contains(&off),
+                "{row:?} y {y}"
+            );
+        }
+        // Until every layer is taken, no two cards nearly coincide.
+        for (i, a) in spots[..cap].iter().enumerate() {
+            for b in &spots[..i] {
+                assert!(!nearly_coincide(*a, *b), "{row:?}: {a:?} on {b:?}");
+            }
+        }
+        // The first overflow is half a step across, one nudge toward the middle.
+        let overflow = spots[SLOTS];
+        assert!(
+            close(overflow.0, FIRST_X + STEP_X / 2.0),
+            "{row:?} {overflow:?}"
+        );
+        assert!(
+            close(overflow.1, base + toward_middle * NUDGE_Y),
+            "{row:?} {overflow:?}"
+        );
+        // Past that, cards still land on the layout's own candidates, spread over them.
+        assert!(spots[cap..].iter().all(|s| spots[..cap].contains(s)));
+        let extra: std::collections::BTreeSet<(u32, u32)> = spots[cap..]
+            .iter()
+            .map(|(x, y)| (x.to_bits(), y.to_bits()))
+            .collect();
+        assert_eq!(
+            extra.len(),
+            5,
+            "{row:?}: the exhausted fallback spreads, not piles"
+        );
+    }
+}
+
+#[test]
+fn neighbouring_rows_overflowing_together_never_stack_two_cards() {
+    // All four rows filled to capacity, interleaved: the two middle rows cascade toward each
+    // other, and no card of one may land (almost) on a card of the other.
     let (mut state, mut rng) = started();
-    let ids: Vec<CardId> = (0..SLOTS + 1)
+    let most = ROWS.iter().map(|(row, _)| capacity(*row)).max().unwrap();
+    let mut placed: Vec<(Row, (f32, f32))> = Vec::new();
+    for n in 0..most {
+        for (row, type_line) in ROWS {
+            if n < capacity(row) {
+                let id = play(
+                    &mut state,
+                    &mut rng,
+                    ALICE,
+                    &format!("{type_line} {n}"),
+                    type_line,
+                );
+                placed.push((row, at(&state, id)));
+            }
+        }
+    }
+    for (i, (row_a, a)) in placed.iter().enumerate() {
+        for (row_b, b) in &placed[..i] {
+            assert!(
+                !nearly_coincide(*a, *b),
+                "{row_a:?} {a:?} on {row_b:?} {b:?}"
+            );
+        }
+    }
+    // And each row still holds its own cards on its own side of the gap.
+    for (row, (_, y)) in &placed {
+        let base = ROW_Y[*row as usize];
+        assert!((y - base).abs() <= NUDGE_Y * 3.0 + 1e-4, "{row:?} {y}");
+    }
+}
+
+#[test]
+fn a_freed_front_row_slot_is_refilled_after_the_row_overflowed() {
+    // Into layer 2 (the grid again, two nudges off the row): those cards share the front
+    // slots' columns but must not block them.
+    let (mut state, mut rng) = started();
+    let ids: Vec<CardId> = (0..SLOTS + (SLOTS - 1) + 2)
+        .map(|n| play(&mut state, &mut rng, ALICE, &format!("C{n}"), "Creature"))
+        .collect();
+    assert!(close(
+        at(&state, ids[SLOTS * 2 - 1]).1,
+        ROW_Y[0] + 2.0 * NUDGE_Y
+    ));
+    // Slot 3 of the row leaves; the next creature takes exactly it.
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::MoveCard {
+            card: ids[3],
+            zone: Zone::Graveyard,
+            placement: None,
+            x: None,
+            y: None,
+            face_down: None,
+        },
+    );
+    let next = play(&mut state, &mut rng, ALICE, "Refill", "Creature");
+    let (x, y) = at(&state, next);
+    assert!(
+        close(x, FIRST_X + 3.0 * STEP_X) && close(y, ROW_Y[0]),
+        "{x},{y}"
+    );
+}
+
+#[test]
+fn a_slot_freed_mid_row_is_taken_after_an_overflow_too() {
+    // SLOTS + 3 lands (three into the first overflow layer), free slot 3, play one more.
+    let (mut state, mut rng) = started();
+    let ids: Vec<CardId> = (0..SLOTS + 3)
         .map(|n| play(&mut state, &mut rng, ALICE, &format!("L{n}"), "Land"))
         .collect();
-    let (_, y) = at(&state, ids[SLOTS]);
-    assert!(close(y, ROW_Y[3] - NUDGE_Y), "{y}");
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::MoveCard {
+            card: ids[3],
+            zone: Zone::Hand,
+            placement: None,
+            x: None,
+            y: None,
+            face_down: None,
+        },
+    );
+    let next = play(&mut state, &mut rng, ALICE, "Refill", "Land");
+    assert_eq!(at(&state, next), at_slot(3, ROW_Y[3]));
+}
+
+fn at_slot(n: usize, y: f32) -> (f32, f32) {
+    (FIRST_X + STEP_X * n as f32, y)
 }
 
 #[test]
@@ -633,4 +778,101 @@ fn take_control_and_create_token_read_without_a_position() {
             ..
         }
     ));
+}
+
+#[test]
+fn one_coordinate_alone_keeps_the_middle_for_the_other_and_never_auto_places() {
+    let (mut state, mut rng) = started();
+    let theirs = play(&mut state, &mut rng, BOB, "Their Bear", "Creature — Bear");
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::TakeControl {
+            card: theirs,
+            x: Some(0.3),
+            y: None,
+        },
+    );
+    assert_eq!(at(&state, theirs), (0.3, 0.5));
+    let other = play(&mut state, &mut rng, BOB, "Their Wolf", "Creature — Wolf");
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::TakeControl {
+            card: other,
+            x: None,
+            y: Some(0.2),
+        },
+    );
+    assert_eq!(at(&state, other), (0.5, 0.2));
+    let out = act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        token(Some("Land"), 1, None, Some(0.7)),
+    );
+    let id = *out.changes.cards.iter().next().unwrap();
+    assert_eq!(at(&state, id), (0.5, 0.7));
+    let out = act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        token(Some("Land"), 1, Some(0.4), None),
+    );
+    let id = *out.changes.cards.iter().next().unwrap();
+    assert_eq!(at(&state, id), (0.4, 0.5));
+}
+
+#[test]
+fn take_control_files_by_the_face_the_table_sees() {
+    // An enchantment that transformed into a creature (face 1 up) is taken as a creature.
+    let (mut state, mut rng) = started();
+    let id = in_hand(&mut state, BOB, "Saga", Some("Enchantment — Saga"));
+    if let Some(card) = state.cards.get_mut(&id) {
+        card.def.faces.push(CardFace {
+            name: "Saga Beast".to_string(),
+            mana_cost: None,
+            type_line: Some("Enchantment Creature — Beast".to_string()),
+            oracle_text: None,
+            power: None,
+            toughness: None,
+            loyalty: None,
+        });
+        card.def.back_image = true;
+    }
+    act(&mut state, &mut rng, BOB, to_battlefield(id, None));
+    assert!(
+        close(at(&state, id).1, ROW_Y[1]),
+        "the front is an enchantment"
+    );
+    act(&mut state, &mut rng, BOB, Action::ToggleFace { card: id });
+    assert_eq!(state.cards[&id].face_index, 1);
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::TakeControl {
+            card: id,
+            x: None,
+            y: None,
+        },
+    );
+    assert_eq!(at(&state, id), (FIRST_X, ROW_Y[0]));
+}
+
+#[test]
+fn a_position_less_move_within_the_battlefield_face_down_goes_to_the_creature_row() {
+    let (mut state, mut rng) = started();
+    let land = play(&mut state, &mut rng, ALICE, "Forest", "Land");
+    assert_eq!(at(&state, land), (FIRST_X, ROW_Y[3]));
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        to_battlefield(land, Some(true)),
+    );
+    assert!(state.cards[&land].face_down);
+    assert_eq!(at(&state, land), (FIRST_X, ROW_Y[0]));
 }
