@@ -264,6 +264,9 @@ pub(crate) async fn insert_assistant_seat(
             return Err(err.into());
         }
     };
+    // A re-join after the MCP leave: the live seat replaces the deck-seal tombstone, in the
+    // same transaction, so the seal never has a gap.
+    super::seal::clear_tombstone(&txn, room.id, user.id).await?;
     touch_room(&txn, room.id).await?;
     txn.commit().await?;
     Ok(Some(AssistantJoin {

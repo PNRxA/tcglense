@@ -355,20 +355,26 @@ impl PlayRegistry {
             .cloned()
     }
 
-    /// Whether the room's game is over **in memory** — the table's own status, which runs up
-    /// to one sweep ahead of `play_rooms.status` (a finish is persisted by the sweeper, not
-    /// synchronously like the start). `false` for a room that is not in memory: its row is
-    /// then the truth. Read by the deck seal (`seal::sealed_decks_for`) so a game's end lifts
-    /// the seal at once rather than a sweep later. Never hydrates.
-    pub(crate) async fn finished_in_memory(&self, room_id: i32) -> bool {
+    /// Whether the live table says the deck seal no longer has anything to protect for
+    /// `assistant_seat` — the game is over, or that assistant seat is out of it (conceded or
+    /// eliminated) — read under the table lock. The table's own state runs up to one sweep ahead
+    /// of `play_rooms.status` (a finish is persisted by the sweeper, not synchronously like the
+    /// start), so the seal (`seal::sealed_decks_for`) lifts at once rather than a sweep later.
+    /// `false` for a room that is not in memory: the seal then keeps to the row (still
+    /// `playing` = still sealed); any read of the table (`get_play_table`) hydrates it, after
+    /// which this answers. Never hydrates itself.
+    pub(crate) async fn seal_lifted_in_memory(&self, room_id: i32, assistant_seat: SeatId) -> bool {
         let Some(room) = self.live(room_id) else {
             return false;
         };
         let table = room.table.lock().await;
-        table
-            .state
-            .as_ref()
-            .is_some_and(|state| state.status == RoomStatus::Finished)
+        table.state.as_ref().is_some_and(|state| {
+            state.status == RoomStatus::Finished
+                || state
+                    .seats
+                    .iter()
+                    .any(|seat| seat.id == assistant_seat && seat.out)
+        })
     }
 
     /// Whether `room` is still the entry the map holds (it was not evicted or closed).

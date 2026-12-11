@@ -4,13 +4,16 @@
 //! `join_play_room` = `assistant::join_as_assistant_for` — the caller must host the room or
 //! hold a seat in it (anyone else is the unknown code's not-found), a repeat join hands the
 //! same seat back, and a new seat needs a lobby and a free chair. `leave_play_room` =
-//! `seats::remove_seat_for` on that seat, lobby only (in a game, concede with `play_action`).
+//! `seats::remove_seat_for` on that seat, lobby only (in a game, concede with `play_action`),
+//! after `seal::leave_tombstone` — leaving keeps the deck seal on the room while it is a lobby,
+//! and a re-join replaces the tombstone with the live seat.
 
 use rmcp::model::Tool;
 use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::handlers::tools::play::assistant::join_as_assistant_for;
+use crate::handlers::tools::play::seal::leave_tombstone;
 use crate::handlers::tools::play::seats::remove_seat_for;
 use crate::handlers::tools::play::{MAX_DISPLAY_NAME, require_lobby, summary_for_viewer};
 
@@ -86,8 +89,10 @@ pub fn leave_tool() -> Tool {
         LEAVE_NAME,
         format!(
             "Give up your assistant seat at a play table before its game starts (the user's \
-             own seat is never touched). Once a game is under way, concede with play_action \
-             instead. {PLAY_CARVE_OUT}"
+             own seat is never touched). Leaving doesn't lift the deck seal: the decks loaded at \
+             the table's other seats stay unreadable to you while it is still a lobby (until \
+             the table is closed or its game starts). Once a game is under way, concede with \
+             play_action instead. {PLAY_CARVE_OUT}"
         ),
         input_schema::<LeavePlayRoomInput>(),
     )
@@ -129,6 +134,10 @@ pub async fn leave(
              play_action (type \"concede\") instead",
         )
     })?;
+    // The deck seal survives the leave (a tombstone, written first so there is no gap): the
+    // room's other decks stay sealed for this account while the room is a lobby, so leaving
+    // is never a way to read the user's deck and join again.
+    leave_tombstone(ctx.state, room.id, ctx.principal.user.id).await?;
     remove_seat_for(ctx.state, &room, &seat).await?;
     Ok(LeavePlayRoomOutput {
         left: true,

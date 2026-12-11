@@ -317,7 +317,9 @@ pub async fn leave_seat(
 /// **An account's assistant seat leaves with its own seat.** Only a player at the table may
 /// have one (`assistant::at_the_table`), so when an account's human seat goes — it got up, or
 /// the host removed it — and the account does not host the room, its assistant seat in the
-/// same room is deleted in the same statement and closed the same way (any waiter woken).
+/// same room is deleted in the same statement and closed the same way (any waiter woken), and
+/// any deck-seal tombstone the account's assistant left in the room is cleared. Removing a seat
+/// here never **writes** a tombstone: only the MCP leave tool does (`seal::leave_tombstone`).
 pub(crate) async fn remove_seat_for(
     state: &AppState,
     room: &play_room::Model,
@@ -333,6 +335,8 @@ pub(crate) async fn remove_seat_for(
             .all(&state.db)
             .await?;
         removed.extend(assistants.iter().map(|assistant| assistant.id));
+        // The account has left the table: a seal tombstone its assistant left here goes too.
+        super::seal::clear_tombstone(&state.db, room.id, account).await?;
     }
     PlaySeat::delete_many()
         .filter(play_seat::Column::RoomId.eq(room.id))

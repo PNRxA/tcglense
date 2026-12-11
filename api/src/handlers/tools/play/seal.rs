@@ -12,7 +12,7 @@
 //!
 //! - `A` has an assistant seat in a room (`play_seats.assistant_user_id = A`);
 //! - that room is still open: its status is `lobby` or `playing` (not `finished`, neither in
-//!   the row nor in the live table — [`PlayRegistry::finished_in_memory`]), its row still exists
+//!   the row nor in the live table — [`PlayRegistry::seal_lifted_in_memory`]), its row still exists
 //!   (closing a room deletes it and its seats), and something happened there in the last
 //!   [`SEAL_IDLE_LIMIT`] (`play_rooms.updated_at`, which every REST write and every sweep of a
 //!   changed table bumps);
@@ -25,26 +25,40 @@
 //! Sealed from the **lobby** on, not from the start: the user picks their deck there, and an
 //! assistant that could read it until the host pressed Start would just read it then.
 //!
-//! **What lifts it:** the game finishing (an end-game, or all but one seat conceding — the
-//! assistant conceding a duel included), the host closing the room, `A`'s assistant seat
-//! leaving or being removed (it leaves with the account's own seat), the deck being unloaded
-//! or replaced at that seat (lobby), or the room going idle for [`SEAL_IDLE_LIMIT`] — so a room
-//! abandoned mid-game, which nobody can finish and a non-host cannot close, never seals a
-//! deck forever. The host can always lift it at once by closing the room.
+//! **What lifts it:** the game finishing (an end-game, or all but one seat conceding), `A`'s
+//! assistant seat being out of the game in the live table (conceded or eliminated — in a duel
+//! that finishes the game; in a bigger game the others play on, and the assistant has nothing
+//! left to gain), the host closing the room, `A`'s assistant seat being removed **by a human**
+//! (a host's kick, or the account's own seat leaving, which takes it along), the deck being
+//! unloaded or replaced at that seat (lobby), or the room going idle for [`SEAL_IDLE_LIMIT`] — so
+//! a room abandoned mid-game, which nobody can finish and a non-host cannot close, never seals
+//! a deck forever. The host can always lift it at once by closing the room. "Out of the game"
+//! is read from the live table only; a room not in memory keeps to its row (still sealed)
+//! until a read of the table (`get_play_table`) brings it back.
+//!
+//! **Leaving doesn't lift it.** When the assistant gives up its seat in a lobby **through the
+//! MCP leave tool**, a *tombstone* (`play_assistant_tombstones`, [`leave_tombstone`], written
+//! before the seat goes) keeps that room's other decks sealed for `A` while the room is still a
+//! lobby — otherwise leave, read the user's deck, join again would be a way round. It lifts by
+//! the same rules (closed, idle) and once the game starts without the assistant (a started game
+//! can't be joined, so nothing is left to protect); a re-join replaces it with the live seat
+//! ([`clear_tombstone`]); the account's own seat leaving clears it too.
 //!
 //! **Not sealable:** a precon (public data, readable by anyone) and a pasted list (no deck to
 //! seal) — only `deck_source = "deck"` names a deck of an account.
 //!
-//! The lookup is an index seek on `idx_play_seats_assistant_user` that finds nothing for almost
-//! every account; only an account with an assistant seat pays for the room and seat reads.
+//! The lookup is two index seeks (`idx_play_seats_assistant_user`,
+//! `idx_play_assistant_tombstones_user`) that find nothing for almost every account; only an
+//! account with an assistant seat or a tombstone pays for the room and seat reads.
 
 use std::collections::HashMap;
 
 use chrono::{Duration, Utc};
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QuerySelect};
+use sea_orm::sea_query::OnConflict;
+use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QuerySelect, Set};
 
-use crate::entities::prelude::{PlayRoom, PlaySeat};
-use crate::entities::{play_room, play_seat};
+use crate::entities::prelude::{PlayAssistantTombstone, PlayRoom, PlaySeat};
+use crate::entities::{play_assistant_tombstone, play_room, play_seat};
 use crate::error::AppError;
 use crate::play::types::RoomStatus;
 use crate::state::AppState;
@@ -74,7 +88,8 @@ pub(crate) async fn sealed_decks_for(
     state: &AppState,
     user_id: i32,
 ) -> Result<Vec<SealedDeck>, AppError> {
-    // The one probe every MCP call pays: the account's assistant seats, by the index.
+    // The probes every MCP call pays: the account's assistant seats and its tombstones, each by
+    // an index on the account.
     let own_seats: Vec<(i32, i32)> = PlaySeat::find()
         .select_only()
         .column(play_seat::Column::Id)
@@ -83,20 +98,40 @@ pub(crate) async fn sealed_decks_for(
         .into_tuple()
         .all(&state.db)
         .await?;
-    if own_seats.is_empty() {
+    let tombstones: Vec<i32> = PlayAssistantTombstone::find()
+        .select_only()
+        .column(play_assistant_tombstone::Column::RoomId)
+        .filter(play_assistant_tombstone::Column::UserId.eq(user_id))
+        .into_tuple()
+        .all(&state.db)
+        .await?;
+    if own_seats.is_empty() && tombstones.is_empty() {
         return Ok(Vec::new());
+    }
+    // Room → the account's assistant seat there (`None`: only a tombstone).
+    let mut watched: HashMap<i32, Option<i32>> =
+        tombstones.into_iter().map(|room| (room, None)).collect();
+    for (seat, room) in own_seats {
+        watched.insert(room, Some(seat));
     }
 
     let cutoff = Utc::now() - SEAL_IDLE_LIMIT;
     let rooms = PlayRoom::find()
-        .filter(play_room::Column::Id.is_in(own_seats.iter().map(|(_, room)| *room)))
+        .filter(play_room::Column::Id.is_in(watched.keys().copied()))
         .filter(play_room::Column::Status.ne(RoomStatus::Finished.as_str()))
         .filter(play_room::Column::UpdatedAt.gt(cutoff))
         .all(&state.db)
         .await?;
     let mut codes: HashMap<i32, String> = HashMap::new();
     for room in rooms {
-        if !state.play.finished_in_memory(room.id).await {
+        let sealing = match watched.get(&room.id).copied().flatten() {
+            // A live assistant seat: until the game is over or the seat is out of it.
+            Some(seat) => !state.play.seal_lifted_in_memory(room.id, seat).await,
+            // A tombstone: only while the room is still a lobby — a game started without the
+            // assistant can't be joined, so nothing is left to protect.
+            None => room.status == RoomStatus::Lobby.as_str(),
+        };
+        if sealing {
             codes.insert(room.id, room.code);
         }
     }
@@ -125,4 +160,48 @@ pub(crate) async fn sealed_decks_for(
     sealed.sort_by(|a, b| (a.deck_id, &a.room_code).cmp(&(b.deck_id, &b.room_code)));
     sealed.dedup_by_key(|deck| deck.deck_id);
     Ok(sealed)
+}
+
+/// Record that `user_id`'s assistant is leaving `room_id`'s lobby through the MCP leave tool,
+/// **before** its seat is removed, so the seal never has a gap: the room's other decks stay
+/// sealed for the account while the room is a lobby. A repeat refreshes the row (one per
+/// room and account). Only the MCP leave writes one — a human removing the assistant seat
+/// (a host's kick, or the account's own seat leaving) is a human decision and leaves none.
+pub(crate) async fn leave_tombstone(
+    state: &AppState,
+    room_id: i32,
+    user_id: i32,
+) -> Result<(), AppError> {
+    PlayAssistantTombstone::insert(play_assistant_tombstone::ActiveModel {
+        room_id: Set(room_id),
+        user_id: Set(user_id),
+        created_at: Set(Utc::now()),
+        ..Default::default()
+    })
+    .on_conflict(
+        OnConflict::columns([
+            play_assistant_tombstone::Column::RoomId,
+            play_assistant_tombstone::Column::UserId,
+        ])
+        .update_column(play_assistant_tombstone::Column::CreatedAt)
+        .to_owned(),
+    )
+    .exec(&state.db)
+    .await?;
+    Ok(())
+}
+
+/// Delete `user_id`'s tombstone in `room_id`, if any — on a re-join (the live seat replaces it,
+/// in the join's own transaction) and when the account's own seat leaves the room.
+pub(crate) async fn clear_tombstone<C: ConnectionTrait>(
+    db: &C,
+    room_id: i32,
+    user_id: i32,
+) -> Result<(), AppError> {
+    PlayAssistantTombstone::delete_many()
+        .filter(play_assistant_tombstone::Column::RoomId.eq(room_id))
+        .filter(play_assistant_tombstone::Column::UserId.eq(user_id))
+        .exec(db)
+        .await?;
+    Ok(())
 }

@@ -19,15 +19,16 @@
 //!   then passes the guard again.
 
 use chrono::Utc;
-use sea_orm::{ActiveModelTrait, Set};
+use sea_orm::{ActiveModelTrait, EntityTrait, PaginatorTrait, Set};
 
 use super::harness::*;
 use super::mcp::{
     BLUE_DRAKE, WHITE_SENTINEL, call, legacy, mcp_app, structured, token_for, tool_error,
     user_with_key,
 };
-use super::mcp_play::{open_table, room_row, start};
+use super::mcp_play::{open_table, room_row, start, with_seat};
 use crate::entities::play_room;
+use crate::entities::prelude::PlayAssistantTombstone;
 use crate::mcp::seal::IN_PLAY;
 
 const MCP_RESOURCE: &str = "https://sitemap.test/api/mcp";
@@ -56,6 +57,11 @@ struct Table {
     code: String,
     handle: String,
     ids: Ids,
+    /// The user's own seat and its token.
+    seat: i64,
+    token: String,
+    /// The assistant's seat.
+    assistant_seat: i64,
 }
 
 async fn new_deck(app: &TestApp, key: &str, name: &str, cards: Value) -> i64 {
@@ -136,6 +142,11 @@ async fn human_loads_deck(
 /// A lobby where the user has loaded `sealed` at their seat and their assistant `own` at its
 /// seat: sealed already, not yet started.
 async fn sealed_lobby(email: &str, username: &str) -> Table {
+    sealed_lobby_of(email, username, 2).await
+}
+
+/// [`sealed_lobby`] at a table of `max_players` chairs.
+async fn sealed_lobby_of(email: &str, username: &str, max_players: i32) -> Table {
     let app = mcp_app().await;
     let (session, key) = user_with_key(&app, email, "read_write").await;
     let sealed = new_deck(
@@ -163,9 +174,11 @@ async fn sealed_lobby(email: &str, username: &str) -> Table {
         .expect("snapshot_id");
     let handle = publish(&app, &session, username, sealed).await;
 
-    let (code, token, seat) = open_table(&app, &session, 2).await;
+    let (code, token, seat) = open_table(&app, &session, max_players).await;
     human_loads_deck(&app, &session, &code, seat, &token, sealed).await;
-    structured(&call(&app, &key, "join_play_room", json!({ "room_code": code })).await);
+    let joined =
+        structured(&call(&app, &key, "join_play_room", json!({ "room_code": code })).await);
+    let assistant_seat = joined["room"]["your_seat_id"].as_i64().expect("seat");
     let loaded = structured(
         &call(
             &app,
@@ -188,6 +201,9 @@ async fn sealed_lobby(email: &str, username: &str) -> Table {
             own,
             snapshot,
         },
+        seat,
+        token,
+        assistant_seat,
     }
 }
 
@@ -487,7 +503,6 @@ async fn assert_folds_sealed(table: &Table, token: &str) {
     let row = deck_row(&listed["decks"], ids.sealed);
     assert_eq!(row["in_play"], true, "{row:?}");
     assert_eq!(row["room_code"], code.as_str());
-    assert_eq!(row["name"], "Krenko");
     for hidden in [
         "card_count",
         "color_identity",
@@ -499,7 +514,7 @@ async fn assert_folds_sealed(table: &Table, token: &str) {
     }
     let spare = deck_row(&listed["decks"], ids.other);
     assert!(
-        spare.get("in_play").is_none() && spare["card_count"] == 1,
+        spare.get("in_play").is_none() && spare["card_count"].is_i64(),
         "{spare:?}"
     );
 
@@ -577,7 +592,7 @@ async fn assert_folds_lifted(table: &Table) {
     let listed = structured(&call(app, key, "list_decks", json!({})).await);
     let row = deck_row(&listed["decks"], ids.sealed);
     assert!(row.get("in_play").is_none(), "{row:?}");
-    assert_eq!(row["card_count"], 3);
+    assert!(row["card_count"].as_i64().is_some_and(|n| n > 0), "{row:?}");
     let found = structured(
         &call(
             app,
@@ -705,20 +720,10 @@ async fn every_tool_is_classified_and_every_deck_tool_refuses_the_deck_in_play()
 }
 
 #[tokio::test]
-async fn the_seal_holds_from_the_lobby_and_lifts_when_the_assistant_seat_leaves() {
+async fn the_seal_holds_from_the_lobby() {
     let table = sealed_lobby("seal-lobby@example.com", "seallobby").await;
     // Sealed before the host starts: the assistant could otherwise read it just before.
     assert_sealed(&table, &table.key).await;
-    structured(
-        &call(
-            &table.app,
-            &table.key,
-            "leave_play_room",
-            json!({ "room_code": table.code }),
-        )
-        .await,
-    );
-    assert_lifted(&table).await;
 }
 
 #[tokio::test]
@@ -781,17 +786,7 @@ async fn the_seal_lifts_when_the_room_is_closed() {
 async fn a_room_idle_past_the_limit_seals_nothing_until_it_moves_again() {
     let table = sealed_game("seal-idle@example.com", "sealidle").await;
     let row = room_row(&table.app, &table.code).await;
-    let idle = Utc::now()
-        - crate::handlers::tools::play::seal::SEAL_IDLE_LIMIT
-        - chrono::Duration::minutes(1);
-    play_room::ActiveModel {
-        id: Set(row.id),
-        updated_at: Set(idle),
-        ..Default::default()
-    }
-    .update(&table.app.state.db)
-    .await
-    .unwrap();
+    backdate_past_the_idle_limit(&table.app, row.id).await;
     structured(
         &call(
             &table.app,
@@ -815,6 +810,23 @@ async fn a_room_idle_past_the_limit_seals_nothing_until_it_moves_again() {
         .await,
     );
     assert!(refused.contains(IN_PLAY), "{refused}");
+    // Idle again: the whole walk passes the seal.
+    backdate_past_the_idle_limit(&table.app, row.id).await;
+    assert_lifted(&table).await;
+}
+
+async fn backdate_past_the_idle_limit(app: &TestApp, room_id: i32) {
+    let idle = Utc::now()
+        - crate::handlers::tools::play::seal::SEAL_IDLE_LIMIT
+        - chrono::Duration::minutes(1);
+    play_room::ActiveModel {
+        id: Set(room_id),
+        updated_at: Set(idle),
+        ..Default::default()
+    }
+    .update(&app.state.db)
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -897,4 +909,263 @@ async fn another_players_public_deck_at_the_table_is_sealed_too() {
         )
         .await,
     );
+}
+
+// ---------- Leaving, kicking, swapping decks, being out of the game ----------
+
+/// A guest (no account) takes a chair over REST and loads a precon: its seat id.
+async fn guest_sits_down(app: &TestApp, code: &str) -> i64 {
+    let (status, _, join) = send(
+        app,
+        Request::builder()
+            .method("POST")
+            .uri(format!("/api/tools/mtg/play/rooms/{code}/join"))
+            .header(CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({ "name": "Guest" }).to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{join:?}");
+    let seat = join["seat"]["id"].as_i64().unwrap();
+    let token = join["seat_token"].as_str().unwrap();
+    let (status, _, body) = send(
+        app,
+        with_seat(
+            "POST",
+            &format!("/api/tools/mtg/play/rooms/{code}/seats/{seat}/deck"),
+            token,
+            json!({ "source": "precon", "slug": PRECON }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body:?}");
+    seat
+}
+
+async fn tombstones(app: &TestApp) -> u64 {
+    PlayAssistantTombstone::find()
+        .count(&app.state.db)
+        .await
+        .unwrap()
+}
+
+async fn leave(table: &Table) {
+    structured(
+        &call(
+            &table.app,
+            &table.key,
+            "leave_play_room",
+            json!({ "room_code": table.code }),
+        )
+        .await,
+    );
+}
+
+#[tokio::test]
+async fn leaving_the_lobby_keeps_the_seal_and_a_rejoin_replaces_it_until_a_game_starts_without_it()
+{
+    let table = sealed_lobby_of("seal-rejoin@example.com", "sealrejoin", 3).await;
+    // Leave through the MCP tool: the seal stays — the whole walk is still refused.
+    leave(&table).await;
+    assert_eq!(tombstones(&table.app).await, 1);
+    assert_sealed(&table, &table.key).await;
+
+    // Rejoin: the live seat replaces the tombstone, still sealed.
+    structured(
+        &call(
+            &table.app,
+            &table.key,
+            "join_play_room",
+            json!({ "room_code": table.code }),
+        )
+        .await,
+    );
+    assert_eq!(tombstones(&table.app).await, 0);
+    let refused = tool_error(
+        &call(
+            &table.app,
+            &table.key,
+            "get_deck",
+            json!({ "deck_id": table.ids.sealed }),
+        )
+        .await,
+    );
+    assert!(refused.contains(IN_PLAY), "{refused}");
+
+    // Leave again, and the host starts the game without the assistant: nothing is left to
+    // protect (a started game can't be joined), so the tombstone no longer seals.
+    leave(&table).await;
+    guest_sits_down(&table.app, &table.code).await;
+    start(&table.app, &table.code).await;
+    assert_eq!(tombstones(&table.app).await, 1);
+    assert_lifted(&table).await;
+}
+
+#[tokio::test]
+async fn a_tombstone_lifts_when_the_room_is_closed() {
+    let table = sealed_lobby("seal-tomb-close@example.com", "sealtombclose").await;
+    leave(&table).await;
+    let refused = tool_error(
+        &call(
+            &table.app,
+            &table.key,
+            "export_deck",
+            json!({ "deck_id": table.ids.sealed }),
+        )
+        .await,
+    );
+    assert!(refused.contains(IN_PLAY), "{refused}");
+    let (status, _, _) = send(
+        &table.app,
+        Request::builder()
+            .method("DELETE")
+            .uri(format!("/api/tools/mtg/play/rooms/{}", table.code))
+            .header(AUTHORIZATION, format!("Bearer {}", table.session))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        tombstones(&table.app).await,
+        0,
+        "the tombstone goes with the room"
+    );
+    assert_lifted(&table).await;
+}
+
+#[tokio::test]
+async fn the_host_removing_the_assistant_seat_over_rest_leaves_no_tombstone() {
+    let table = sealed_lobby("seal-kick@example.com", "sealkick").await;
+    let (status, _, _) = send(
+        &table.app,
+        Request::builder()
+            .method("DELETE")
+            .uri(format!(
+                "/api/tools/mtg/play/rooms/{}/seats/{}",
+                table.code, table.assistant_seat
+            ))
+            .header(AUTHORIZATION, format!("Bearer {}", table.session))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(tombstones(&table.app).await, 0);
+    assert_lifted(&table).await;
+}
+
+#[tokio::test]
+async fn swapping_the_users_deck_moves_the_seal_and_a_precon_ends_it() {
+    let table = sealed_lobby("seal-swap@example.com", "sealswap").await;
+    // The swap's folds read the newly sealed deck by handle too: make it public.
+    let (status, _, body) = send(
+        &table.app,
+        json_with_bearer(
+            "PUT",
+            &format!("/api/decks/mtg/{}/visibility", table.ids.other),
+            &table.session,
+            json!({ "public": true }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body:?}");
+    human_loads_deck(
+        &table.app,
+        &table.session,
+        &table.code,
+        table.seat,
+        &table.token,
+        table.ids.other,
+    )
+    .await;
+    // The old deck reads again; the new one is sealed across the whole walk.
+    structured(
+        &call(
+            &table.app,
+            &table.key,
+            "get_deck",
+            json!({ "deck_id": table.ids.sealed }),
+        )
+        .await,
+    );
+    let swapped = Table {
+        ids: Ids {
+            sealed: table.ids.other,
+            other: table.ids.sealed,
+            ..table.ids
+        },
+        ..table
+    };
+    assert_sealed(&swapped, &swapped.key).await;
+
+    // A precon at the user's seat names no deck of theirs: nothing is sealed.
+    let (status, _, body) = send(
+        &swapped.app,
+        with_seat(
+            "POST",
+            &format!(
+                "/api/tools/mtg/play/rooms/{}/seats/{}/deck",
+                swapped.code, swapped.seat
+            ),
+            &swapped.token,
+            json!({ "source": "precon", "slug": PRECON }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body:?}");
+    assert_lifted(&swapped).await;
+}
+
+#[tokio::test]
+async fn an_assistant_out_of_a_bigger_game_is_no_longer_sealed() {
+    let table = sealed_lobby_of("seal-out@example.com", "sealout", 3).await;
+    guest_sits_down(&table.app, &table.code).await;
+    start(&table.app, &table.code).await;
+    let conceded = structured(
+        &call(
+            &table.app,
+            &table.key,
+            "play_action",
+            json!({ "room_code": table.code, "action": { "type": "concede" } }),
+        )
+        .await,
+    );
+    // Three seats: the game goes on without the assistant.
+    assert_eq!(conceded["table"]["status"], "playing");
+    structured(
+        &call(
+            &table.app,
+            &table.key,
+            "get_deck",
+            json!({ "deck_id": table.ids.sealed }),
+        )
+        .await,
+    );
+
+    // Not in memory, the row (still `playing`) is all the seal has: sealed again…
+    let row = room_row(&table.app, &table.code).await;
+    table.app.state.play.sweep(&table.app.state.db).await;
+    table.app.state.play.forget(row.id);
+    let refused = tool_error(
+        &call(
+            &table.app,
+            &table.key,
+            "get_deck",
+            json!({ "deck_id": table.ids.sealed }),
+        )
+        .await,
+    );
+    assert!(refused.contains(IN_PLAY), "{refused}");
+    // …until a read of the table brings it back into memory, where the seat is out.
+    structured(
+        &call(
+            &table.app,
+            &table.key,
+            "get_play_table",
+            json!({ "room_code": table.code }),
+        )
+        .await,
+    );
+    assert_lifted(&table).await;
 }

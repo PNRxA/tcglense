@@ -164,8 +164,9 @@ game ends (or it is closed), this connection can't read a deck loaded at another
 the user's or another player's: a tool call or resource read naming it is refused as in play \
 against you, list_decks and get_public_profile show only its header, find_decks_with_card \
 leaves it out, and get_needed_cards, get_buy_list from the decks and get_shared_cards over \
-every deck or a folder wait for the game to end. The user's other decks stay readable, and so \
-does the deck you play. A precon the user plays is public data the seal can't withhold: don't \
+every deck or a folder wait for the game to end. Leaving the table before its game starts \
+doesn't lift it while the table is still a lobby; once you are out of the game (conceded or \
+eliminated) it lifts. The user's other decks stay readable, and so does the deck you play. A precon the user plays is public data the seal can't withhold: don't \
 look it up during the game unless the user asks you to. leave_play_room gives up \
 your seat before the game starts; once it has, concede with play_action. Preview first: \
 add_cards, remove_cards, change_card_printings, add_products, remove_products, \
@@ -1452,6 +1453,8 @@ mod tests {
              this connection can't read a deck loaded at another seat there",
             "a tool call or resource read naming it is refused as in play against you",
             "The user's other decks stay readable, and so does the deck you play",
+            "Leaving the table before its game starts doesn't lift it while the table is still \
+             a lobby; once you are out of the game (conceded or eliminated) it lifts",
             "A precon the user plays is public data the seal can't withhold: don't look it up \
              during the game unless the user asks you to",
         ] {
@@ -1467,6 +1470,15 @@ mod tests {
         ] {
             assert!(table.contains(phrase), "{phrase}");
         }
+        // Leaving states the tombstone exactly.
+        let leave = tool(play::join::LEAVE_NAME);
+        assert!(
+            leave
+                .description
+                .as_deref()
+                .unwrap_or_default()
+                .contains("Leaving doesn't lift the deck seal")
+        );
         // Host-only verbs stay with the human host: the action schema never offers them.
         let schema = serde_json::to_string(&*tool("play_action").input_schema).unwrap();
         for withheld in ["set_active", "end_game"] {
