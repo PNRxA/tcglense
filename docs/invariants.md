@@ -111,8 +111,9 @@ handlers `api/src/handlers/oauth/`, wire shapes in
   detail, sets, its keyword glossary, Comprehensive Rules and release calendar, the format / product-type /
   precon-type vocabularies and data freshness included), precons and sealed
   products with their price history and expected value, the life counter's tracked games and
-  per-deck win/loss records, the online play tables the user seated their assistant at — only
-  what the assistant's own seat may see — and the user's price alerts with whether a notification channel
+  per-deck win/loss records, the online play tables the user seated their assistant at — at
+  the table only what the assistant's own seat may see, while the user's decklists (the one
+  they play included) stay readable through the deck tools — and the user's price alerts with whether a notification channel
   is on — never the channel itself; write — collection / wish-list card and sealed-product
   counts, importing into the collection (replace mode included, which deletes every card the
   import lacks) and importing decks, adding every card of one of the user's decks, someone's
@@ -945,17 +946,28 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `seats::load_seat_deck_for` / `set_seat_ready_for` / `remove_seat_for`, and the registry's
   `apply_for_caller` / `read_for` / `wait_for_change`), so every rule of § Tools: the online
   table holds. **(1) The seat is the account's.** A tool resolves *room code → the caller's
-  assistant seat*; an unknown code, a room the caller is not at and a room where the caller has
-  no assistant seat are one "room not found" (no existence oracle), and no seat token ever
-  reaches the model. **(2) Hidden information.** `get_play_table` and `play_action` answer
+  assistant seat*, re-checking on **every** call that the caller still hosts the room or holds
+  a seat in it (`assistant::at_the_table`, the join's own predicate); an unknown code, a room
+  the caller is not (or no longer) at and a room where the caller has no assistant seat are
+  one "room not found" (no existence oracle), and no seat token ever reaches the model.
+  **(2) Hidden information — and its limit.** `get_play_table` and `play_action` answer
   `view::snapshot_for` with the **assistant seat** as viewer — never the user's seat although
   the credential is the user's, never a `RoomState` — projected by `tools/play/view.rs`, which
   reads only the view (a card the snapshot did not carry cannot be named); a peek
   (`look_top` / `search_library`) is in the asking call's answer and goes to no socket.
   `security_tests::mcp_play` checks the assistant's answer against the table in the clear (no
-  id or name from the user's hand or any library). **(3) One choke point.** A move is
+  id or name from the user's hand or any library). That is **all** the table hides: the
+  assistant plays with the user's own credential, which still reads the user's decks
+  (`list_decks` / `get_deck` / `export_deck` / the deck resource) — the one in the user's seat
+  included, so the multiset of the user's hand + library is derivable (which card is where,
+  and the order, are not). No guard withholds those reads (a deliberate trade-off,
+  `docs/tradeoffs.md`); instead the wording never claims more than `view.rs` guarantees — the
+  server instructions and `get_play_table`'s description say so plainly and tell the
+  assistant not to look up an opponent's decklist during a game unless the user asks (pinned
+  by test), and the consent text says the decklists stay readable. **(3) One choke point.** A move is
   `registry::apply_for_caller`, the body `apply_action` runs (`apply_and_fan_out`): one
-  version, a per-viewer patch to every socket. **(4) The input mirrors `Action`.**
+  version, a per-viewer patch to every socket; a move the engine refuses changes nothing (not
+  even presence). **(4) The input mirrors `Action`.**
   `play_action`'s `action` is `PlayAction`, the engine enum's tags and fields with
   assistant-facing docs, defaulted coordinates and `count`; the conversion is an exhaustive
   `match`, `action::offered` is an exhaustive `match` over `Action` (checked at run time
@@ -964,10 +976,25 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   offered. **(5) No push, so a bounded wait.** `get_play_table`'s `wait_seconds` (≤ 20,
   over is refused) with `since_version` waits on the room's change notifier, holding no
   database connection and no lock; it rides the per-user General bucket like every call (a
-  waiting assistant costs ≤ 3 calls a minute). **(6) Presence** is lit by the assistant's
-  first read or move on a table that shows its seat absent — one `engine::set_connected`
-  (`mark_present_locked`), only for a write-capable credential — and never dimmed (MCP has no
-  disconnect); a lobby has no presence for it (the SPA shows a badge, no dot). The four writes
+  waiting assistant costs ≤ 3 calls a minute). **One wait per assistant seat**
+  (`Room::begin_wait`): a newer wait ends the older one at once, so a credential can park at
+  most one request per room it plays in. A wait ends early — and the re-read then answers what
+  is true — when the room is closed (`close_room` notifies; the re-read is "room not found"),
+  evicted (the sweep notifies what it drops; the re-read hydrates the live table), or, in the
+  lobby, on any change, a removed seat included. A wait in flight keeps the room from counting
+  as idle. **(6) Presence** is lit by the assistant's first read or *accepted* move on a table
+  that shows its seat absent — one `engine::set_connected` (`mark_present_locked`; after a move
+  it is its own version and patch), only for a write-capable credential — and never dimmed
+  (MCP has no disconnect); a lobby has no presence for it (the SPA shows a badge and no dot, on
+  the lobby and on the table). **(7) Budgets are hard caps.** `tools/play/view.rs` sheds in a
+  fixed order — rules text, older log, graveyard/exile contents, then every card's cost, type
+  line and stats — and as a last resort cuts whole cards from the end of the longest lists
+  (other seats' battlefields, then the assistant's, then command zones and revealed cards, the
+  assistant's own hand last), each cut list named in `omitted` with "N of M cards shown": a
+  table read never exceeds `MAX_TABLE_BYTES` whatever the board. A peek has its own cap
+  (`MAX_PEEK_BYTES`; costs, then catalog ids, then the cards past those that fit, keeping the
+  top, with `total`), and `play_action` fits its table into what the peek left of
+  `MAX_TABLE_BYTES`. The four writes
   are the confirmation carve-out above; none takes `preview`.
 - **Errors.** A tool failure (validation, unknown card, a core's `AppError`) is a result with
   `isError: true` and the message (an `AppError::Internal` is logged and reported
@@ -2178,8 +2205,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   at most one per account per room (`idx_play_seats_room_assistant`, re-checked in the
   transaction, a lost race answering the winner's seat). Otherwise it is an ordinary chair: it
   counts towards `max_players`, joining and loading a deck are lobby-only, `load_deck`'s
-  ownership check accepts the assistant seat's account (`resolve_own_deck`), the host can
-  remove it, and the engine treats it like any seat — never the host, so `Start` / `SetActive`
+  ownership check accepts the assistant seat's account (`resolve_own_deck`, then `load_deck`
+  for that account — a foreign deck is "deck not found"), the host can remove it, and the
+  engine treats it like any seat — never the host, so `Start` / `SetActive`
   / `EndGame` stay with the human. The flag rides `SeatState.is_assistant` (`#[serde(default)]`
   for older persisted tables), `SeatSnapshot` and `SeatView` (ts-rs), so both lobby and table
   badge it. Its moves go through the same choke point as a socket's
@@ -2187,18 +2215,29 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `view::snapshot_for` with **its** seat as viewer, a peek answered to the calling request.
   Every write that fans out to the sockets also bumps the room's change notifier
   (`Room::notify`), which is what the MCP read's bounded wait sleeps on — never a poll, never
-  holding a lock or a connection.
+  holding a lock or a connection. **It leaves with its account's own seat:** "only a player at
+  the table may have one" is checked when it is brought **and** on every later call
+  (`assistant_seat_for` re-runs `at_the_table`), and `seats::remove_seat_for` — the one path a
+  seat is removed by, REST leave/kick and `leave_play_room` alike — deletes the account's
+  assistant seat in the same room in the same statement when an account's human seat goes
+  (and the account does not host the room), closing both through `close_seat` so sockets and
+  waiters are told.
 - **The live table is in memory; the row is a debounced snapshot.** `registry::PlayRegistry`
   (`AppState.play`) holds one `Room` per live table behind a `tokio::sync::Mutex`; the socket
   loop mutates it directly, because a tap that fans out to four players must not cost a
   `SELECT` + `UPDATE` of a multi-hundred-kilobyte JSON blob. Durability is the sweeper
   (`spawn_sweeper`, from `tasks::start`, **not** the router): dirty rooms are written back to
-  `play_rooms.state` every `SWEEP_INTERVAL` (2s) and a room with no connections for
-  `EVICT_AFTER` (10 min) is persisted and dropped. **A room is only ever evicted after a write
-  that actually succeeded**: a failed write-back leaves it dirty *and* in the map so the next
-  tick tries again, because dropping it would trade the live table for a row that is minutes
+  `play_rooms.state` every `SWEEP_INTERVAL` (2s) and a room **idle** for `EVICT_AFTER`
+  (10 min) is persisted and dropped — idle meaning no socket, no assistant wait in flight and
+  no assistant read or move (an assistant seat has no socket, so its activity restarts the
+  same idle clock, `Connections::touch`). **A room is only ever evicted after a write that
+  actually succeeded**: a failed write-back leaves it dirty *and* in the map so the next tick
+  tries again, because dropping it would trade the live table for a row that is minutes
   stale — the one way this debounce could lose a whole game rather than a couple of seconds of
-  one. A crash therefore costs at most a couple of seconds of a manual game — stated, bounded,
+  one; and since the write and the removal are separate steps, the removal re-checks under the
+  map lock, with the room's table lock only *tried* (never awaited under the map lock): a room
+  locked right now, dirty again or no longer idle stays. A row that no longer exists (the room
+  was deleted) counts as written, so an orphan can't sit in memory retrying forever. A crash therefore costs at most a couple of seconds of a manual game — stated, bounded,
   and the price of the hot path. Hydration is lazy and one-way (`room_for` reads the column on
   first touch; a `state` that no longer parses yields a room with **no table** rather than a
   failed request, so the host can start again), and **presence is never read back out of the
@@ -2217,7 +2256,13 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   channel drained by that connection's writer task, so a slow client back-pressures itself and
   never the room. A socket is attached to the room the **map** holds, re-checked under the map
   lock as it registers (`register` re-inserts or adopts), so a reconnect that raced an eviction
-  can never end up on an orphaned table nobody else can reach.
+  can never end up on an orphaned table nobody else can reach — and an assistant's read, move
+  and wait do the same under the **table** lock (`registry::adopt`: still live; evicted with
+  nothing newer → put back, since it was persisted before it went; superseded → retry on the
+  live room; closed — `Room::closed`, set before `close_room` drops it — → the tool's "room not
+  found"), so a move the assistant was told about is always on the table the sweeper writes.
+  Lock order stays table → map (adopt) and map → *tried* table (eviction), never a blocking
+  map → table.
 - **The lobby and the table are one shape.** A room in `lobby` has **no `RoomState` at all** —
   it *is* its seat rows — so the socket sends `lobby` frames until the game starts and
   `snapshot`/`patch` afterwards. Both the REST reads and the pushed frames build their

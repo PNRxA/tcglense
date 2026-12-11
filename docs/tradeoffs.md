@@ -850,9 +850,28 @@ page of its own). Two choices to keep:
   and no lock, and answers the moment the version moves. A waiting assistant then costs about
   three calls a minute of General budget, and twenty seconds stays well inside every client's
   request timeout. Presence follows from the same constraint: there is no disconnect to
-  observe, so an assistant seat is lit by its first read or move after the table is built or
-  rehydrated (through `engine::set_connected`, like any arrival) and never dimmed — honest
-  about "it has been here", silent about "it is still here", which the badge says instead.
+  observe, so an assistant seat is lit by its first read or accepted move after the table is
+  built or rehydrated (through `engine::set_connected`, like any arrival) and never dimmed —
+  honest about "it has been here", silent about "it is still here", which the badge says
+  instead (so the SPA draws no offline mark on an assistant seat, lobby or table). A refused
+  move marks nothing: presence is set after the move, as its own version and patch, rather
+  than before it — one extra patch on the first accepted move, in exchange for "a refused move
+  changes nothing" holding without exception. Two follow-ons keep the wait cheap and sound:
+  **one wait per assistant seat** — a newer wait ends the older at once (rather than the
+  second answering immediately, which a client retrying a timed-out call would turn into a
+  tight loop) — so one credential parks at most one request per room it plays in, however many
+  it sends; and a wait **ends early** when the room is closed or evicted (both notify), so it
+  never sleeps out its twenty seconds on a room nobody writes to.
+- **An assistant's activity is activity, for eviction.** Before assistant seats, "no socket
+  for ten minutes" meant "nobody can write here", so persist-then-drop was safe. An assistant
+  writes and reads with no socket, so the idle clock now also restarts on every assistant
+  read, move and wait (and a wait in flight is never idle), the removal re-checks under the
+  map lock with the table lock *tried* (a locked or dirty room stays), and an assistant's
+  handle is re-validated under the table lock like a socket's is at `register` — the
+  alternative, keeping rooms in memory while any assistant seat exists, would leak every
+  abandoned game. Checking under a *tried* lock rather than awaiting it keeps the one lock
+  order (table → map on the assistant path) deadlock-free; the cost is that a room locked at
+  the instant of the sweep waits one more tick (2 s) to be evicted.
 - **Existing grants pick up the life tools without re-consent; no new scope.** The repo
   owner's call: tracked games are low-stakes records the user dictates; a `read write`
   REST/API-audience grant already covers the whole life counter; and a separate `life` scope
@@ -3543,5 +3562,19 @@ worth knowing before changing anything:
   and its reads are the same per-viewer view a socket gets. The alternative — an "AI seat" the
   server drives itself — would put a model inside the server and make the engine's hidden
   information a prompt away from the opponent; keeping the assistant on the far side of the
-  same view every player gets is what keeps "it can't see your hand" a property of `view.rs`
-  rather than a promise.
+  same view every player gets is what keeps "the table never shows it your hand or a library's
+  order" a property of `view.rs` rather than a promise.
+- **The table hides hands and library order — not the user's decklists — and says so.** The
+  assistant plays with the user's own credential, which reads the user's decks through the deck
+  tools (`get_deck`, `export_deck`, the deck resource); the user's seat shows its `deck_name`,
+  so the assistant can find the list the user is playing and subtract what is visible to learn
+  the *multiset* of the user's hand + library (never which card is in the hand, nor any order).
+  Withholding those reads while an assistant seat sits at a playing table was rejected: it
+  would put a game-state check into every deck read, refuse the user's own legitimate requests
+  ("what's in my deck?") mid-game, and still leak through a precon (public anyway) or a
+  decklist the user pasted into the chat. So the honest fix is the wording: the server
+  instructions and `get_play_table`'s description state the limit and tell the assistant not
+  to look up an opponent's decklist during a game unless the user asks; the module docs,
+  invariants and consent text claim no more than `view.rs` guarantees. It is a request to the
+  model, not an enforcement — the same standing as "play by the rules honestly", which the
+  table does not enforce either.
