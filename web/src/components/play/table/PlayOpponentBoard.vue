@@ -72,8 +72,10 @@ function sourceName(seatId: number): string {
           · {{ seat.deck_name }}</span
         >
       </p>
+      <!-- An assistant seat plays over MCP and holds no socket: no connection state to show
+           (the lobby's guard, too). -->
       <WifiOff
-        v-if="!seat.connected"
+        v-if="!seat.connected && !seat.is_assistant"
         class="text-muted-foreground size-3.5 shrink-0"
         aria-label="Disconnected"
       />

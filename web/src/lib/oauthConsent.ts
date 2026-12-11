@@ -186,7 +186,8 @@ export const OAUTH_ACCESS_DESCRIPTIONS = {
           'cards they still need or share between them, and buy lists',
         'Exports of your collection, wish list and decks, and the progress of your imports',
         'Your life-counter games and your decks’ win/loss records, and the online play tables ' +
-          'you seat it at — only what its own seat may see',
+          'you seat it at — at the table only what its own seat may see, though it can still ' +
+          'read your decklists',
         'Your username and display currency, what you share publicly, and your price alerts',
         'Other players’ public profiles, collections, wish lists, sealed products and decks',
         'The card catalog: cards, prices, rulings, sets, sealed products, preconstructed ' +

@@ -48,9 +48,17 @@ const blocker = computed<string | null>(() => {
 
 const canStart = computed(() => blocker.value === null)
 
-/** Offer the assistant hint to a seated player until an assistant has a seat here. */
+/**
+ * Offer the assistant hint only where following it can work: the server seats an assistant
+ * only for an account that hosts the room or holds a seat in it (a guest seat never can), and
+ * only into a free chair. Hidden once an assistant has a seat here.
+ */
 const showAssistantHint = computed(
-  () => props.mySeat !== null && !seats.value.some((seat) => seat.is_assistant),
+  () =>
+    props.mySeat !== null &&
+    (props.mySeat.is_user || isHost.value) &&
+    seats.value.length < props.room.max_players &&
+    !seats.value.some((seat) => seat.is_assistant),
 )
 
 const startingLifeLine = computed(() => {

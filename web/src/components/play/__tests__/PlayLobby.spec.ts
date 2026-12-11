@@ -76,12 +76,16 @@ function room(seats: PlaySeatView[], over: Partial<PlayRoomSummary> = {}): PlayR
   }
 }
 
-function mountLobby(seats: PlaySeatView[], mySeat: PlaySeatView | null = seats[0] ?? null) {
+function mountLobby(
+  seats: PlaySeatView[],
+  mySeat: PlaySeatView | null = seats[0] ?? null,
+  over: Partial<PlayRoomSummary> = {},
+) {
   return mount(PlayLobby, {
     props: {
       game: 'mtg',
       code: 'ABC234',
-      room: room(seats),
+      room: room(seats, over),
       mySeat,
       seatToken: 'seat-token',
     },
@@ -194,5 +198,20 @@ describe('PlayLobby and the AI assistant', () => {
     expect(mountLobby([seat(1)], null).text()).not.toContain('Play against your AI assistant')
     mcp.enabled = false
     expect(mountLobby([seat(1)]).text()).not.toContain('Play against your AI assistant')
+  })
+
+  it('offers the hint only to an account-backed seat (or the host) with a chair free', () => {
+    mcp.enabled = true
+    const hint = 'Play against your AI assistant'
+    // A guest seat can never bring an assistant: the server answers "room not found".
+    const guest = seat(2, { is_host: false, is_user: false })
+    expect(mountLobby([seat(1), guest], guest).text()).not.toContain(hint)
+    // A signed-in player who is not the host can.
+    const player = seat(2, { is_host: false })
+    expect(mountLobby([seat(1), player], player).text()).toContain(hint)
+    // A full table has no chair for it.
+    expect(mountLobby([seat(1), player], player, { max_players: 2 }).text()).not.toContain(hint)
+    expect(mountLobby([seat(1)], seat(1), { max_players: 2 }).text()).toContain(hint)
+    mcp.enabled = false
   })
 })

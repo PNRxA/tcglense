@@ -84,8 +84,9 @@ const openSeat = computed(() =>
             class="text-info size-3 shrink-0"
             aria-label="AI assistant"
           />
+          <!-- An assistant seat holds no socket: no connection state to show. -->
           <WifiOff
-            v-if="!seat.connected"
+            v-if="!seat.connected && !seat.is_assistant"
             class="text-muted-foreground size-3 shrink-0"
             aria-hidden="true"
           />
