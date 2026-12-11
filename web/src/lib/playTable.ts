@@ -70,7 +70,10 @@ export function exceedsDragThreshold(dx: number, dy: number, threshold = PLAY_DR
   return Math.hypot(dx, dy) >= threshold
 }
 
-/** Where a card lands when it is played without a position (double-click from hand). */
+/**
+ * The point a drop resolves to before my battlefield has mounted (no element to measure). A
+ * play *without* a point sends no position at all — the server picks the slot.
+ */
 export const PLAY_DEFAULT_DROP: PlayPoint = { x: 0.5, y: 0.5 }
 
 /** How the hand lays its cards out at a given width. */
@@ -187,8 +190,10 @@ export function battlefieldLayout(cards: PlayCardView[]): PlayBattlefieldItem[] 
       depth,
     }
   })
-  // Deepest first so a host always paints over what is attached to it.
-  return items.sort((a, b) => a.z - b.z)
+  // Deepest first so a host always paints over what is attached to it; then top to bottom,
+  // so where the server's rows overlap a lower card covers the *bottom* of the one above and
+  // every card's title bar — its top edge — stays readable.
+  return items.sort((a, b) => a.z - b.z || a.y - b.y)
 }
 
 /** Every menu entry the table can offer. The component maps these onto `PlayAction`s. */

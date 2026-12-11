@@ -154,6 +154,13 @@ describe('battlefieldLayout', () => {
     expect(attached!.z).toBeLessThan(items.find((item) => item.card.id === 1)!.z)
   })
 
+  it('paints lower cards over higher ones, so overlapping rows keep every title bar', () => {
+    const lower = card({ id: 1, x: 0.2, y: 0.8 })
+    const upper = card({ id: 2, x: 0.2, y: 0.6 })
+    const top = card({ id: 3, x: 0.2, y: 0.2 })
+    expect(battlefieldLayout([lower, upper, top]).map((item) => item.card.id)).toEqual([3, 2, 1])
+  })
+
   it('survives an attachment cycle instead of looping forever', () => {
     // Nothing is rules-enforced at this table, so the server will happily store a cycle.
     const a = card({ id: 1, attached_to: 2 })

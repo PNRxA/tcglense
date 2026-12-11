@@ -14,6 +14,7 @@ use std::collections::BTreeSet;
 
 use chrono::{DateTime, Utc};
 
+use crate::play::engine::layout::{Row, auto_slot, row_for};
 use crate::play::engine::log::{cards_phrase, move_label, push_log, zone_label};
 use crate::play::engine::table::{
     clamp01, clear_peeked, controlled, forget_peeked, holder_of, remove_from_zone, require_seat,
@@ -391,9 +392,25 @@ fn move_card_core(
         if leaving_battlefield {
             card.counters.clear();
         }
-        if to == Zone::Battlefield {
-            card.x = clamp01(x.unwrap_or(0.5));
-            card.y = clamp01(y.unwrap_or(0.5));
+    }
+    if to == Zone::Battlefield {
+        // No position at all (the menu's "Play", an assistant's move): the auto-layout files
+        // it into its type's row beside what is there — read off the face the table sees, so
+        // a face-down card takes the creature row whatever it is. One coordinate given keeps
+        // the other at the centre, as before.
+        let (x, y) = match (x, y) {
+            (None, None) => {
+                let row = state
+                    .cards
+                    .get(&id)
+                    .map_or(Row::Other, |c| row_for(&c.def, c.face_index, c.face_down));
+                auto_slot(state, destination, row, Some(id))
+            }
+            (x, y) => (clamp01(x.unwrap_or(0.5)), clamp01(y.unwrap_or(0.5))),
+        };
+        if let Some(card) = state.cards.get_mut(&id) {
+            card.x = x;
+            card.y = y;
         }
     }
 

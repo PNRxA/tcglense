@@ -598,8 +598,9 @@ describe('PlayTable hand selection', () => {
       card: 101,
       zone: 'battlefield',
       placement: null,
-      x: 0.5,
-      y: 0.5,
+      // No position: the server files it into the row for its type.
+      x: null,
+      y: null,
       face_down: null,
     })
     // ...and the bar stands down once it has been used.

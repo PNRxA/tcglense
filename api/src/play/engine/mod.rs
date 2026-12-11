@@ -52,6 +52,9 @@
 //! (`new_room_state` / `new_seat_state` / `start_game` / `set_connected`) and the dispatch.
 
 mod cards;
+mod layout;
+#[cfg(test)]
+mod layout_tests;
 mod log;
 mod moves;
 mod players;

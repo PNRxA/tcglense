@@ -171,6 +171,21 @@ describe('PlayZoneViewer, looking at the top of the library', () => {
     expect(send).toHaveBeenCalledWith({ type: 'reorder_top', cards: [1, 3] })
   })
 
+  it('plays a card it shows without a position, for the server to file into its row', async () => {
+    const { send } = await mountViewer()
+    click(buttons('Play')[0])
+    await nextTick()
+    expect(send).toHaveBeenCalledWith({
+      type: 'move_library_card',
+      card: 1,
+      zone: 'battlefield',
+      placement: null,
+      x: null,
+      y: null,
+      face_down: null,
+    })
+  })
+
   it('keeps the order the player arranged, minus the card they took', async () => {
     const { send } = await mountViewer()
 
