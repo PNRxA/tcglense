@@ -22,7 +22,10 @@
 //! row reports every card *and* the non-basic cards, and the ranking `share` is taken over the
 //! non-basic cards (over every card for a list of nothing but basics). "Basic" is the deck
 //! analysis's own test (`decks::is_basic_land_type_line`): the front type line carries both
-//! `basic` and `land` — the five basics, snow basics and Wastes.
+//! `basic` and `land` — the five basics, snow basics and Wastes — read, like deck analysis
+//! reads it, off the first stored face when the printing has no top-level line (a reversible
+//! printing). It is decided per precon **line**, from that precon's own rows, so a card is
+//! basic or not in a precon's ranking row exactly as on its own page.
 //!
 //! **Money** is the missing copies at each card's cheapest printing (the needed list's
 //! `cheapest_usd`); an unpriced missing card is counted (`missing_unpriced_cards`), never
@@ -140,7 +143,8 @@ pub(crate) enum BuildableSort {
     #[default]
     Share,
     /// Cheapest to finish: complete lists first, then by the missing cards' cost, a cost
-    /// that is only a floor after every known one.
+    /// that is only a floor after every known one, and a list with no priced missing card
+    /// at all last.
     Cost,
 }
 
@@ -218,7 +222,7 @@ impl BuildablePreconsParams {
         ("set" = Option<String>, Query, description = "Set code, e.g. `tmc`"),
         ("include_related" = Option<bool>, Query, description = "With `set`, span its whole group (root + related sub-sets)"),
         ("type" = Option<String>, Query, description = "Deck type, e.g. `Commander Deck`"),
-        ("sort" = Option<String>, Query, description = "`share` (default: share of non-basic cards held, highest first) or `cost` (cheapest to finish: complete lists first, then by the missing cards' cost, a cost that is only a floor last)"),
+        ("sort" = Option<String>, Query, description = "`share` (default: share of non-basic cards held, highest first) or `cost` (cheapest to finish: complete lists first, then by the missing cards' cost, a cost that is only a floor after those, a list with no priced missing card last)"),
     ),
     responses(
         (status = 200, description = "A page of precons with how much of each the collection holds.", body = Page<BuildablePrecon>),
@@ -510,6 +514,12 @@ async fn one_standing(
             oracle_id: card.oracle_id.clone(),
             name: card.name.clone(),
             type_line: card.type_line.clone(),
+            // As the ranking's read selects it: only where the top-level line is missing.
+            card_faces: card
+                .type_line
+                .is_none()
+                .then(|| card.card_faces.clone())
+                .flatten(),
             price_usd: card.price_usd.clone(),
             price_usd_foil: card.price_usd_foil.clone(),
         }),

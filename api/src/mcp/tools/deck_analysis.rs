@@ -206,7 +206,9 @@ pub struct GetDeckAnalysisInput {
 #[schemars(crate = "rmcp::schemars", inline)]
 #[serde(rename_all = "lowercase")]
 pub enum OddsGroupKind {
-    /// The cards named in `names` (exact card names, case-insensitive; any printing).
+    /// The cards named in `names` (card names, case-insensitive; any printing). A name
+    /// matches a card's full name or either half of a "//" name: "Fire" finds "Fire // Ice",
+    /// a double-faced card answers to its front face.
     Cards,
     /// Every land (by type line).
     Lands,
@@ -224,7 +226,7 @@ pub struct OddsConditionInput {
     /// Which cards count: "cards" (with `names`), "lands", "role" (with `role`) or "section"
     /// (with `section`).
     pub group: OddsGroupKind,
-    /// group "cards" only: 1–20 exact card names.
+    /// group "cards" only: 1–20 card names (a full name or either half of a "//" name).
     #[schemars(length(max = MAX_GROUP_NAMES))]
     #[serde(default)]
     #[schemars(with = "Vec<String>")]

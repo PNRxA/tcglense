@@ -574,6 +574,96 @@ async fn the_detail_is_the_needed_fold_and_agrees_with_the_ranking_row() {
         (&json!([]), &json!(false), &json!(4))
     );
 
+    // Basic or not is each precon's own call, so the summary still equals the ranking row
+    // when two precons run one identity through printings that disagree. Delta runs Forest
+    // as a printing with no type line anywhere (not basic for Delta) while Alpha and Charlie
+    // run the basic printing; Echo runs Wastes as a reversible printing whose type line is
+    // only on its faces (basic, read off the first face, as deck analysis reads it).
+    let db = &app.state.db;
+    let untyped = |external_id: &str, oracle: &str, name: &str, faces: Option<&str>| {
+        let now = Utc::now();
+        card::ActiveModel {
+            game: Set("mtg".to_string()),
+            external_id: Set(external_id.to_string()),
+            oracle_id: Set(Some(oracle.to_string())),
+            name: Set(name.to_string()),
+            type_line: Set(None),
+            card_faces: Set(faces.map(str::to_string)),
+            set_code: Set("bld".to_string()),
+            set_name: Set("Build Set".to_string()),
+            collector_number: Set(external_id.to_string()),
+            lang: Set("en".to_string()),
+            digital: Set(false),
+            created_at: Set(now),
+            updated_at: Set(now),
+            ..Default::default()
+        }
+    };
+    let bare_forest = untyped("bld-forest-bare", "o-forest", "Forest // Forest", None)
+        .insert(db)
+        .await
+        .expect("insert card")
+        .id;
+    let faces = r#"[{"name":"Wastes","type_line":"Basic Land"},{"name":"Wastes","type_line":"Basic Land"}]"#;
+    let reversible_wastes = untyped(
+        "bld-wastes-rev",
+        "o-wastes",
+        "Wastes // Wastes",
+        Some(faces),
+    )
+    .insert(db)
+    .await
+    .expect("insert card")
+    .id;
+    insert_precon(
+        db,
+        "delta-bare-bld",
+        "Delta Bare",
+        "Starter Deck",
+        &[("main", bare_forest, 2, false)],
+    )
+    .await;
+    insert_precon(
+        db,
+        "echo-reversible-bld",
+        "Echo Reversible",
+        "Starter Deck",
+        &[("main", reversible_wastes, 2, false)],
+    )
+    .await;
+    let (_, page) = read(&app, &access, "/api/collection/mtg/buildable/precons").await;
+    for slug in [
+        ALPHA,
+        BRAVO,
+        CHARLIE,
+        "delta-bare-bld",
+        "echo-reversible-bld",
+    ] {
+        let (status, detail) = read(
+            &app,
+            &access,
+            &format!("/api/collection/mtg/buildable/precons/{slug}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{slug}: {detail:?}");
+        assert_eq!(&detail["summary"], row(&page, slug), "{slug}");
+    }
+    // Delta's Forests are its non-basic cards (3 held cover 2); Echo's Wastes are basic.
+    let delta = row(&page, "delta-bare-bld");
+    assert_eq!(
+        (
+            &delta["nonbasic_total"],
+            &delta["nonbasic_owned"],
+            &delta["share"]
+        ),
+        (&json!(2), &json!(2), &json!(1.0))
+    );
+    let echo = row(&page, "echo-reversible-bld");
+    assert_eq!(
+        (&echo["total"], &echo["nonbasic_total"], &echo["share"]),
+        (&json!(2), &json!(0), &json!(0.0))
+    );
+
     // Unknown precon or game: the precon routes' 404.
     for uri in [
         "/api/collection/mtg/buildable/precons/no-such-deck".to_string(),

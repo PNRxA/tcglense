@@ -2,7 +2,8 @@
 import type { DeckIssueStatus } from "./DeckIssueStatus";
 
 /**
- * One offending card name in a deck (all printings of a name fold into one issue).
+ * One offending card in a deck (all printings of a card fold into one issue, by identity —
+ * the oracle id, else the name — so a reversible `Name // Name` printing joins its card's).
  */
 export type DeckLegalityIssue = { 
 /**

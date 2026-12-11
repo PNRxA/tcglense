@@ -299,8 +299,8 @@ fn group_tokens<'a>(
 /// Reporting two would inflate the badge, print the same name as two chips, and rank the
 /// token above one genuinely made by two different cards.
 ///
-/// Folding by **name** is the same identity the copy limit uses (`rules`'s `NameFold`): the
-/// catalog stores the printing's name, so two arts of a card share it. The representative
+/// Folding by **name** is the unit the analysis's `fold_by_name` counts by: the catalog
+/// stores the printing's name, so two arts of a card share it. The representative
 /// `card_id` is the lowest of the folded printings' ids, so the chip's link is stable rather
 /// than whichever printing hashed first.
 fn fold_sources_by_name(sources: HashMap<&str, (&str, i64)>) -> Vec<DeckTokenSource> {

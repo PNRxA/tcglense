@@ -1187,7 +1187,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   * **Money**: missing copies at the cheapest printing (the needed list's `cheapest_usd` rule:
     oracle-wide via `load_cheapest_by_oracle`, else the list's own printings); an unpriced
     missing card is counted (`missing_unpriced_cards`), never $0, and the cost is `null` when
-    nothing missing is priced. `sort=cost` puts a floor after every known total.
+    nothing missing is priced. `sort=cost` puts a floor after every known total, and a list
+    with no priced missing card (no floor at all — never a $0 one) after every floor.
   * **Caching**: the ranking rides `analytics_cache` (Collection surface; the params and the
     precon catalog's version — `MAX(precon_decks.id)`, which every wholesale rebuild moves — in
     the key), over a per-process memo of the folded catalog side (`buildable::catalog`, in
@@ -1491,7 +1492,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   Nothing may state **how many** of a token to bring: "create a Treasure" and "create X
   Treasures" are the same relation upstream, so the response counts *cards*, and the SPA
   panel's tests pin that it never words a token quantity. It counts **cards**, so the sources
-  fold by name (`fold_sources_by_name`) like `rules`'s `NameFold` does — a deck row addresses a
+  fold by name (`fold_sources_by_name`) like `analysis::fold_by_name` does — a deck row addresses a
   printing, and a split playset is one card making one token, not two.
   **Legality is two modules, not one:** `analysis::legality` judges each card against the
   format's Scryfall data, `analysis::rules` judges the deck (size, copy limit, command zone,
@@ -1503,6 +1504,18 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   reversible printing repeats one card either side of a `//` ("Okaun, Eye of Chaos // Okaun, Eye
   of Chaos") — a spelling no other card's oracle text ever uses, which is how a published,
   legal precon came to be told its two "Partner with" commanders couldn't lead together.
+  **The copy limit counts a card by identity, not by printed name** (`rules::CardFold`, keyed
+  on `needed::identity_key` — the oracle id, else the name): that reversible printing shares
+  its card's oracle id (issue #769), so one "Sol Ring" beside one "Sol Ring // Sol Ring" is two
+  Sol Rings in a singleton deck, and 3 + 2 across the spellings is five of a 4-of — a
+  name-keyed fold saw two cards of one copy each and passed both. The issue is named by the
+  card's plain name when the fold holds both spellings (`rules::plainer_name` — only ever a
+  swap to one of the `//` name's own halves, so a split card or an MDFC keeps its `A // B`),
+  lists every printing involved, and keeps the deck's order; the per-card limit ("any number
+  of cards named", "up to seven", a basic land) is read off that representative, whose text
+  and type line `CardFacts::from` already take off the first face. `legality`'s restricted
+  count and its one-issue-per-card fold use the same key and the same name, so the
+  per-card and deck-wide halves name one card one way.
   **A commander is not only a creature** — rule 903.3 takes "a creature card, a Vehicle card, or
   a Spacecraft card with one or more power/toughness boxes", so `can_lead` reads that box off the
   row (`CardFacts::has_power_toughness_box`) and not the station reminder text that explains it.
@@ -1550,9 +1563,13 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   paths may go per-copy.**
   **Group draw odds are exact and bounded** (`analysis/odds/`, issue #763): `/odds` answers
   P(every condition holds) for up to **4** AND-combined conditions, each "at least `min` (at
-  most `max`) of a group" — card names, `lands` (the composition's own `type_words` land
-  test), a `DeckRole` (the roles read's own `matches_role`, never a second grammar) or a
-  section by name. One concern per file: `params.rs` is the query grammar
+  most `max`) of a group" — card names (matched through `rules::own_names` — the full name
+  or either `//` half, never `facts.name` alone, so "Fire" counts "Fire // Ice", an MDFC
+  answers to its front face and a reversible `Name // Name` printing to its card; a row is
+  in a group once however many of its names the group lists, which keeps the classes
+  disjoint, and `unmatched_names` reads the same names), `lands` (the composition's own
+  `type_words` land test), a `DeckRole` (the roles read's own `matches_role`, never a second
+  grammar) or a section by name. One concern per file: `params.rs` is the query grammar
   (`<min>[-<max>]:<group>` joined by `;`, names escaped with `\`) and **every bound**
   (`MAX_ODDS_CONDITIONS` 4, `MAX_GROUP_NAMES` 20, `MAX_CONDITION_COUNT` 8, `cards_seen` 1–30 —
   each a `422` before any deck loads; the MCP tool runs the same `validate_conditions` before
@@ -2416,7 +2433,14 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   cards would join the **first** face's card (decided, like its art). Name-keyed folds are
   untouched: "Sol Ring // Sol Ring" is still its own row in the universal search's card leg,
   the deck analysis `fold_by_name` and the deck diff — `rules::answers_to` is what lets a
-  `//`-name answer for its halves. The NULL-oracle branches (`prints`/`sets` fixed count 1,
+  `//`-name answer for its halves. The one exception is **legality**: the copy limit and the
+  restricted count fold by `identity_key`, because being a member of the oracle group is what
+  made the reversible printing a valid swap target and deck pricing's `cheapest` — so a deck
+  can now hold it beside its plain printing, and a name-keyed count would let that deck run
+  two copies of a singleton card unremarked (see § Decks). The name-keyed `fold_by_name`
+  counts such a deck's card twice in the bracket's Game Changer count and the roles' distinct
+  card count (copies, and so the mana base's sums, are unaffected) — only reachable in a deck
+  the copy limit already reports. The NULL-oracle branches (`prints`/`sets` fixed count 1,
   `unique:` own group, name-keyed `identity_key`) stay for rows that genuinely have no id
   anywhere. Stored rows heal on the next card bulk import — the first tick after the bulk
   file's `updated_at` moves (daily upstream); the column is in both halves of `flush_cards`, so

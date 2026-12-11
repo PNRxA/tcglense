@@ -20,7 +20,8 @@ use super::{
 /// List deck snapshots
 ///
 /// `GET /api/decks/{game}/{deck_id}/snapshots` -> the deck's snapshots, newest first, without
-/// their contents (`{ data: DeckSnapshotSummary[] }`). At most 25 manual + 5 automatic.
+/// their contents (`{ data: DeckSnapshotSummary[] }`). At most 25 `manual` + 5 `auto` + 5
+/// `assistant`.
 #[utoipa::path(
     get,
     path = "/api/decks/{game}/{deck_id}/snapshots",

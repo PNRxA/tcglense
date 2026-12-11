@@ -2027,7 +2027,9 @@ page of its own). Two choices to keep:
   question (ranking the user's own decks by % owned is a follow-up of #762, not this read).
 - **`sort=cost` puts a floor after every known total.** A precon whose missing cards include
   one with no price has a cost that is only a lower bound; sorting by that bound would rank a
-  list of forty unpriced cards as "free". Known totals first (cheapest up), then floors.
+  list of forty unpriced cards as "free". Known totals first (cheapest up), then floors, then
+  the lists with no price for **any** missing card — those have no floor at all, and reading
+  their `null` as a $0 floor would put them ahead of every real one (fewest unpriced first).
 
 ## Data ingest & datasets
 

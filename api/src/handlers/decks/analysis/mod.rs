@@ -290,10 +290,11 @@ impl AnalysisEntry {
     }
 }
 
-/// One card **name** folded across every section and printing it appears in — the identity
-/// the copy limit, the bracket, the mana base and the role counts all count by, so a card
-/// held in two arts is one Game Changer, one source, one spell to cast, one piece of removal,
-/// rather than two.
+/// One card **name** folded across every section and printing it appears in — the unit the
+/// bracket, the mana base and the role counts all count by, so a card held in two arts is one
+/// Game Changer, one source, one spell to cast, one piece of removal, rather than two. (The
+/// copy limit is not one of them: `rules` folds by card identity, so a reversible
+/// `Name // Name` printing counts with its card — see `rules::CardFold`.)
 pub(super) struct NameFold<'a> {
     pub facts: &'a CardFacts,
     /// The **smallest** external id among the name's printings, for keys and links — not the

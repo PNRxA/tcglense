@@ -22,27 +22,34 @@ use std::collections::HashMap;
 
 use crate::handlers::decks::{identity_key, is_basic_land_type_line};
 use crate::handlers::shared::valuation::cheapest_single_cents;
+use crate::scryfall::model::StoredFace;
 
 use super::BuildableSort;
 
-/// One gameplay identity some precon runs.
+/// One gameplay identity some precon runs. Only what is the same whichever precons were
+/// folded beside it — so a precon's standing never depends on the rest of the catalog.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Identity {
-    /// Whether it is a basic land (`decks::is_basic_land_type_line` on any of its printings'
-    /// type lines — the deck analysis's own test).
-    pub basic: bool,
     /// The cheapest single (cents) of any non-folded printing anywhere in the catalog, by
     /// oracle id — `None` for a name-keyed identity or one no printing of which is priced.
     pub cheapest_cents: Option<i64>,
 }
 
 /// One identity a precon runs: how many copies (every row of it in the deck proper — any
-/// printing, both finishes) and the cheapest single among the printings those rows name.
+/// printing, both finishes), the cheapest single among the printings those rows name, and
+/// whether it is a basic land.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Line {
     pub identity: u32,
     pub wanted: i64,
     pub local_cheapest_cents: Option<i64>,
+    /// Whether any of **this precon's own** rows of the identity is a basic land
+    /// (`decks::is_basic_land_type_line` — the deck analysis's own test — on the row's
+    /// [`CatalogRow::type_line`], else its first face's). Decided per line, never per
+    /// identity across the catalog: the ranking folds every precon at once and the detail
+    /// folds one, and a flag another precon's printing could set would make the two
+    /// disagree about the same list (a reversible printing stores no top-level type line).
+    pub basic: bool,
 }
 
 /// Every precon of a game folded by identity: what [`standing`] reads.
@@ -63,8 +70,29 @@ pub(super) struct CatalogRow {
     pub oracle_id: Option<String>,
     pub name: String,
     pub type_line: Option<String>,
+    /// The card's stored faces (`cards.card_faces` JSON), read only when `type_line` is
+    /// NULL — a `reversible_card` printing keeps its type line per face, and the basic-land
+    /// test then reads the first face's, as deck analysis's `CardFacts::from` does. A reader
+    /// may leave it `None` whenever `type_line` is set.
+    pub card_faces: Option<String>,
     pub price_usd: Option<String>,
     pub price_usd_foil: Option<String>,
+}
+
+impl CatalogRow {
+    /// Whether this row's printing is a basic land: the top-level type line, else the first
+    /// stored face's (an unparseable faces column reads as no line — not basic).
+    fn is_basic_land(&self) -> bool {
+        if self.type_line.is_some() {
+            return is_basic_land_type_line(self.type_line.as_deref());
+        }
+        let faces: Vec<StoredFace> = self
+            .card_faces
+            .as_deref()
+            .and_then(|json| serde_json::from_str(json).ok())
+            .unwrap_or_default();
+        is_basic_land_type_line(faces.first().and_then(|f| f.type_line.as_deref()))
+    }
 }
 
 /// Fold deck-proper precon rows into a [`PreconCatalog`]. `slugs` names each precon id (a row
@@ -76,20 +104,15 @@ pub(super) fn build_catalog(
     cheapest_by_oracle: &HashMap<String, i128>,
 ) -> PreconCatalog {
     let mut catalog = PreconCatalog::default();
-    // (precon id, identity) -> (copies, cheapest single among the rows' printings).
-    let mut lines: HashMap<(i32, u32), (i64, Option<i64>)> = HashMap::new();
+    // (precon id, identity) -> its line, `identity` filled in when the map is drained.
+    let mut lines: HashMap<(i32, u32), Line> = HashMap::new();
     for row in rows {
         if !slugs.contains_key(&row.precon_id) {
             continue;
         }
         let key = identity_key(row.oracle_id.as_deref(), &row.name);
-        let basic = is_basic_land_type_line(row.type_line.as_deref());
         let identity = match catalog.index.get(&key) {
-            Some(&index) => {
-                let entry = &mut catalog.identities[index as usize];
-                entry.basic |= basic;
-                index
-            }
+            Some(&index) => index,
             None => {
                 let index = catalog.identities.len() as u32;
                 let cheapest_cents = row
@@ -98,32 +121,31 @@ pub(super) fn build_catalog(
                     .filter(|id| !id.is_empty())
                     .and_then(|id| cheapest_by_oracle.get(id))
                     .and_then(|&cents| i64::try_from(cents).ok());
-                catalog.identities.push(Identity {
-                    basic,
-                    cheapest_cents,
-                });
+                catalog.identities.push(Identity { cheapest_cents });
                 catalog.index.insert(key, index);
                 index
             }
         };
         let local = cheapest_single_cents(row.price_usd.as_deref(), row.price_usd_foil.as_deref())
             .and_then(|cents| i64::try_from(cents).ok());
-        let line = lines.entry((row.precon_id, identity)).or_default();
-        line.0 += i64::from(row.quantity);
-        line.1 = match (line.1, local) {
+        let line = lines.entry((row.precon_id, identity)).or_insert(Line {
+            identity,
+            wanted: 0,
+            local_cheapest_cents: None,
+            basic: false,
+        });
+        line.wanted += i64::from(row.quantity);
+        line.local_cheapest_cents = match (line.local_cheapest_cents, local) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
+        line.basic |= row.is_basic_land();
     }
-    for ((precon_id, identity), (wanted, local_cheapest_cents)) in lines {
+    for ((precon_id, _), line) in lines {
         let Some(slug) = slugs.get(&precon_id) else {
             continue;
         };
-        catalog.precons.entry(slug.clone()).or_default().push(Line {
-            identity,
-            wanted,
-            local_cheapest_cents,
-        });
+        catalog.precons.entry(slug.clone()).or_default().push(line);
     }
     // A stable line order, so a fold over them is deterministic however the map iterated.
     for lines in catalog.precons.values_mut() {
@@ -211,7 +233,7 @@ pub(super) fn standing(lines: &[Line], identities: &[Identity], held: &[i64]) ->
         let covered = have.clamp(0, line.wanted.max(0));
         out.total += line.wanted;
         out.owned += covered;
-        if !identity.basic {
+        if !line.basic {
             out.nonbasic_total += line.wanted;
             out.nonbasic_owned += covered;
         }
@@ -244,9 +266,11 @@ pub(super) struct RankKey<'a> {
 ///   cross-multiplying), then the fewest missing copies, then name and slug.
 /// * **`cost`** ("cheapest to finish") — first the lists with nothing missing, then those
 ///   whose missing cards are all priced, cheapest first, then those whose cost is only a
-///   floor (an unpriced missing card), by that floor and then the fewest unpriced cards; ties
-///   by share (as above), then name and slug. A list with an unpriced missing card never
-///   ranks as cheap on the strength of the price it doesn't have.
+///   floor (an unpriced missing card): by that floor and then the fewest unpriced cards, and
+///   after every list with a floor at all, the lists none of whose missing cards is priced
+///   (no floor), by the fewest unpriced cards; ties by share (as above), then name and slug.
+///   A list with an unpriced missing card never ranks as cheap on the strength of the price
+///   it doesn't have — and a list with no price at all is no $0 floor.
 pub(super) fn order(a: &RankKey<'_>, b: &RankKey<'_>, sort: BuildableSort) -> Ordering {
     let by_share = |a: &Standing, b: &Standing| {
         let (a_owned, a_total) = a.share_basis();
@@ -265,13 +289,16 @@ pub(super) fn order(a: &RankKey<'_>, b: &RankKey<'_>, sort: BuildableSort) -> Or
                 (_, 0) => 1,
                 _ => 2,
             };
+            // Within a tier: a known cost (or floor) ascending, and no cost at all after every
+            // known one — only tier 2 can hold a `None` beside a `Some` (tier 0 is always
+            // `None`, tier 1 always `Some`), so this changes nothing for the other two.
+            let floor = |s: &Standing| match s.missing_cents {
+                Some(cents) => (false, cents),
+                None => (true, 0),
+            };
             tier(sa)
                 .cmp(&tier(sb))
-                .then_with(|| {
-                    sa.missing_cents
-                        .unwrap_or(0)
-                        .cmp(&sb.missing_cents.unwrap_or(0))
-                })
+                .then_with(|| floor(sa).cmp(&floor(sb)))
                 .then_with(|| sa.missing_unpriced.cmp(&sb.missing_unpriced))
                 .then_with(|| by_share(sa, sb))
         }
@@ -300,6 +327,7 @@ mod tests {
             oracle_id: oracle.map(str::to_string),
             name: name.to_string(),
             type_line: Some(type_line.to_string()),
+            card_faces: None,
             price_usd: usd.map(str::to_string),
             price_usd_foil: usd_foil.map(str::to_string),
         }
@@ -406,12 +434,73 @@ mod tests {
             line("n:Odd Card").map(|l| (l.wanted, l.local_cheapest_cents)),
             Some((1, None))
         );
+        assert_eq!(line("o:forest").map(|l| l.basic), Some(true));
+        assert_eq!(line("o:sol").map(|l| l.basic), Some(false));
         let forest = &catalog.identities[catalog.index["o:forest"] as usize];
-        assert!(forest.basic);
         assert_eq!(forest.cheapest_cents, None, "absent from the oracle lookup");
         let sol = &catalog.identities[catalog.index["o:sol"] as usize];
-        assert!(!sol.basic);
         assert_eq!(sol.cheapest_cents, Some(99));
+    }
+
+    #[test]
+    fn basic_is_decided_by_each_precons_own_rows_never_another_precons() {
+        // The same identity in three precons: alpha runs a normal basic printing, beta a
+        // reversible one whose top-level type line is NULL and whose faces say "Basic Land",
+        // and gamma one whose faces can't be read (so: not basic). Each line is judged by
+        // its own rows, so folding them together or one at a time answers the same.
+        let faces = r#"[{"name":"Forest","type_line":"Basic Land — Forest"},{"name":"Forest","type_line":"Basic Land — Forest"}]"#;
+        let faced = |precon_id: i32, faces: &str| CatalogRow {
+            type_line: None,
+            card_faces: Some(faces.to_string()),
+            ..row(
+                precon_id,
+                1,
+                Some("forest"),
+                "Forest // Forest",
+                "",
+                None,
+                None,
+            )
+        };
+        let rows = || {
+            vec![
+                row(
+                    1,
+                    5,
+                    Some("forest"),
+                    "Forest",
+                    "Basic Land — Forest",
+                    None,
+                    None,
+                ),
+                faced(2, faces),
+                faced(3, "not json"),
+            ]
+        };
+        let slugs = HashMap::from([
+            (1, "alpha".to_string()),
+            (2, "beta".to_string()),
+            (3, "gamma".to_string()),
+        ]);
+        let all = build_catalog(rows(), &slugs, &HashMap::new());
+        for (id, slug, basic) in [(1, "alpha", true), (2, "beta", true), (3, "gamma", false)] {
+            assert_eq!(all.precons[slug][0].basic, basic, "{slug}");
+            let alone = build_catalog(
+                rows().into_iter().filter(|r| r.precon_id == id),
+                &slugs,
+                &HashMap::new(),
+            );
+            let held = held(&alone, &[]);
+            assert_eq!(
+                standing(&alone.precons[slug], &alone.identities, &held),
+                standing(
+                    &all.precons[slug],
+                    &all.identities,
+                    &held_by_identity(&all, &HashMap::new())
+                ),
+                "{slug}: folded alone it is the ranking's standing"
+            );
+        }
     }
 
     #[test]
@@ -548,8 +637,36 @@ mod tests {
                 "done",
                 "known-cheap",
                 "known-dear",
-                "floor-none",
-                "floor-cheap"
+                "floor-cheap",
+                "floor-none"
+            ]
+        );
+    }
+
+    #[test]
+    fn cost_never_reads_a_list_with_no_price_as_a_zero_floor() {
+        // 40 missing, none priced: no floor at all, so it follows the $1 floor (one priced
+        // card, one unpriced) rather than leading it as "$0". Among lists with no price, the
+        // fewer unpriced cards first.
+        let entries = [
+            ("nothing-priced-40", standing_of(100, 60, None, 40)),
+            ("nothing-priced-2", standing_of(100, 98, None, 2)),
+            ("floor-1-dollar", standing_of(100, 98, Some(100), 1)),
+            ("floor-2-dollar", standing_of(100, 98, Some(200), 1)),
+            ("floor-1-dollar-more", standing_of(100, 97, Some(100), 2)),
+            ("known-5-dollar", standing_of(100, 99, Some(500), 0)),
+            ("complete", standing_of(100, 100, None, 0)),
+        ];
+        assert_eq!(
+            ranked(&entries, BuildableSort::Cost),
+            [
+                "complete",
+                "known-5-dollar",
+                "floor-1-dollar",
+                "floor-1-dollar-more",
+                "floor-2-dollar",
+                "nothing-priced-2",
+                "nothing-priced-40",
             ]
         );
     }
