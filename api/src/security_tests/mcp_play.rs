@@ -1485,6 +1485,58 @@ async fn the_summary_answers_hide_what_the_table_hides_and_show_the_assistant_it
     );
     assert_eq!(peeked["peek"]["cards"].as_array().unwrap().len(), 1);
     assert_eq!(peeked["summary"]["changed_cards"], json!([]));
+
+    // A move with after_log_id answers only the lines since — and counts the ones its five
+    // lines had to leave out, so chat between moves can't slip by unnoticed.
+    let seen = peeked["summary"]["log"].as_array().unwrap().last().unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    for detail in ["summary", "full"] {
+        let moved = structured(
+            &call(
+                &app,
+                &key,
+                "play_action",
+                json!({ "room_code": code, "detail": detail, "after_log_id": seen,
+                        "action": { "type": "chat", "text": "Your go." } }),
+            )
+            .await,
+        );
+        let answer = if detail == "summary" {
+            &moved["summary"]
+        } else {
+            &moved["table"]
+        };
+        let log = answer["log"].as_array().unwrap();
+        assert!(
+            log.iter().all(|l| l["id"].as_u64().unwrap() > seen),
+            "{log:?}"
+        );
+        assert!(answer.get("omitted").is_none(), "{answer}");
+        let missed = structured(
+            &call(
+                &app,
+                &key,
+                "play_action",
+                json!({ "room_code": code, "detail": detail, "after_log_id": 0,
+                        "action": { "type": "chat", "text": "Still there?" } }),
+            )
+            .await,
+        );
+        let answer = if detail == "summary" {
+            &missed["summary"]
+        } else {
+            &missed["table"]
+        };
+        assert_eq!(answer["log"].as_array().unwrap().len(), 5);
+        assert!(
+            answer["omitted"][0]
+                .as_str()
+                .unwrap()
+                .starts_with("log lines after id 0: 5 of "),
+            "{answer}"
+        );
+    }
 }
 
 #[tokio::test]

@@ -154,14 +154,18 @@ the user to set one up in the TCGLense app, or no alert reaches them. The user c
 game of Magic against you at TCGLense's online play table: they open a table in the TCGLense app \
 and give you its invite code; join_play_room takes your own assistant seat (never theirs), \
 load_play_deck loads the deck you will play (a deck_id from list_decks or a precon slug), and the \
-host starts the game in the app. Then play in a loop: get_play_table reads the table as your seat \
+host starts the game in the app. When the game starts, read the full table once and decide any \
+mulligan before waiting for your turn. Then play in a loop: get_play_table reads the table as your seat \
 sees it, play_action makes one move at a time (card ids come from the table), and get_play_table \
 with wait_seconds waits for the other player. Keep it cheap: read the full table once when you \
 need the whole board (at the start of your turn), make your moves with play_action and detail \
-\"summary\" (it answers the cards each move changed), then call get_play_table with wait_until \
+\"summary\" (it answers the cards each move changed; pass after_log_id on your moves too), then \
+call get_play_table with wait_until \
 \"your_turn\", detail \"summary\", wait_seconds 45 and after_log_id (the newest log id you have \
 seen), again and again until it is your turn or the user chats — and keep doing this in the same \
-reply for the whole game instead of ending your reply to wait. Tell the user that a chat message \
+reply for the whole game instead of ending your reply to wait. Stop waiting once the game has \
+finished or your seat is out: the wait then answers at once (use wait_until \"change\" if the \
+user wants you to keep watching). Tell the user that a chat message \
 at the table gets your attention during their turn (to block or respond). The table enforces \
 who may touch what, not the rules of Magic: play by the rules \
 honestly, narrate your moves with a chat action, and never claim to see what your seat cannot — \
@@ -1544,6 +1548,12 @@ mod tests {
             "keep doing this in the same reply for the whole game instead of ending your reply \
              to wait",
             "a chat message at the table gets your attention during their turn",
+            "When the game starts, read the full table once and decide any mulligan before \
+             waiting for your turn",
+            "pass after_log_id on your moves too",
+            "Stop waiting once the game has finished or your seat is out: the wait then \
+             answers at once (use wait_until \"change\" if the user wants you to keep \
+             watching)",
             "The table enforces who may touch what, not the rules of Magic: play by the rules \
              honestly, narrate your moves with a chat action, and never claim to see what your \
              seat cannot",
@@ -1568,6 +1578,9 @@ mod tests {
             "a precon an opponent plays is public, so don't look it up unless the user asks",
             // The cheap wait, and how the user gets the assistant's attention mid-turn.
             "pass wait_seconds (up to 45) with wait_until \"your_turn\"",
+            "Pass after_log_id (or since_version), or a your_turn wait on a table you haven't \
+             read answers at once",
+            "Stop waiting once the game has finished or your seat is out",
             "or another player chats (the user gets your attention mid-turn that way",
         ] {
             assert!(table.contains(phrase), "{phrase}");
@@ -1576,6 +1589,7 @@ mod tests {
         let action = action.description.as_deref().unwrap_or_default();
         assert!(action.contains("With detail \"summary\""), "{action}");
         assert!(action.contains("`changed_cards`"), "{action}");
+        assert!(action.contains("Pass after_log_id"), "{action}");
         // Leaving states the tombstone exactly.
         let leave = tool(play::join::LEAVE_NAME);
         assert!(
@@ -1703,7 +1717,7 @@ mod tests {
                 .iter()
                 .map(String::as_str)
                 .collect::<Vec<_>>(),
-            ["action", "detail", "game", "room_code"]
+            ["action", "after_log_id", "detail", "game", "room_code"]
         );
         // Its answer-size switch is declared, so it is never refused as undeclared.
         assert_eq!(
@@ -1712,7 +1726,8 @@ mod tests {
                 Some(&object(json!({
                     "room_code": "ABC123",
                     "action": { "type": "draw", "n": 1 },
-                    "detail": "summary"
+                    "detail": "summary",
+                    "after_log_id": 41
                 })))
             ),
             None

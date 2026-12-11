@@ -414,6 +414,12 @@ pub struct PlayActionInput {
     #[serde(default)]
     #[schemars(with = "PlayDetail")]
     pub detail: Option<PlayDetail>,
+    /// The newest log id you have seen: the answer's log lines (at most 5) are then only those
+    /// after it, and when more came after it than fit, `omitted` counts the ones left out —
+    /// so pass it on your moves too, or chat between your moves can go unseen.
+    #[serde(default)]
+    #[schemars(with = "u32")]
+    pub after_log_id: Option<u32>,
     /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
     #[serde(default)]
     #[schemars(with = "String")]
@@ -456,7 +462,9 @@ pub fn tool() -> Tool {
              `changed_cards` (each card this move changed that you may see, with its table id, \
              name, zone and seat: after a draw, the cards you drew) and `removed_card_ids` \
              (cards it put where you can't see them or off the table): use it for your moves, \
-             and read the full table with get_play_table when you need the whole board. \
+             and read the full table with get_play_table when you need the whole board. Pass \
+             after_log_id (the newest log id you have seen) on your moves too: the log is then \
+             only the lines since, and `omitted` counts any it had to leave out. \
              {PLAY_CARVE_OUT}"
         ),
         input_schema::<PlayActionInput>(),
@@ -494,22 +502,17 @@ pub async fn run(
     // stay within MAX_TABLE_BYTES.
     let peek = moved.peek.as_ref().map(PlayPeek::from);
     let room_left = MAX_TABLE_BYTES.saturating_sub(peek.as_ref().map_or(0, view::size_of));
+    let log = LogWindow {
+        entries: ACTION_LOG_ENTRIES,
+        after: input.after_log_id,
+    };
     Ok(match input.detail.unwrap_or_default() {
         PlayDetail::Full => PlayActionOutput::Table {
-            table: view::table_within(
-                &moved.snapshot,
-                LogWindow::newest(ACTION_LOG_ENTRIES),
-                room_left,
-            ),
+            table: view::table_within(&moved.snapshot, log, room_left),
             peek,
         },
         PlayDetail::Summary => PlayActionOutput::Summary {
-            summary: summary::move_summary(
-                &moved.snapshot,
-                &moved.patch,
-                ACTION_LOG_ENTRIES,
-                room_left,
-            ),
+            summary: summary::move_summary(&moved.snapshot, &moved.patch, log, room_left),
             peek,
         },
     })

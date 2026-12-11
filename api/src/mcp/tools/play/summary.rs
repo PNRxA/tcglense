@@ -19,7 +19,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::play::types::{CardId, CardView, Patch, RoomStatus, SeatId, Snapshot, Zone};
 
-use super::view::{LogWindow, PlayCard, PlayLogLine, PlayTurn, log_lines, size_of, turn_of};
+use super::view::{
+    LogWindow, PlayCard, PlayLogLine, PlayTurn, log_lines, recount_missed, size_of, turn_of,
+};
 
 /// The most bytes a summary's JSON may take (a two-seat game's is a few hundred bytes before
 /// its log).
@@ -145,41 +147,55 @@ pub fn summary(snapshot: &Snapshot, log: LogWindow) -> PlayTableSummary {
         removed_card_ids: None,
         omitted: missed.into_iter().collect(),
     };
-    shed_log(&mut out, MAX_SUMMARY_BYTES);
+    shed_log(&mut out, MAX_SUMMARY_BYTES, snapshot, log.after);
     out
 }
 
-/// Drop the oldest log lines until the summary fits `budget`, counting them.
-fn shed_log(out: &mut PlayTableSummary, budget: usize) {
+/// Drop the oldest log lines until the summary fits `budget`, counting them — and keep the
+/// "lines after id N" note ([`recount_missed`]) true to the log that is left, re-checking the
+/// size with both notes in place.
+fn shed_log(out: &mut PlayTableSummary, budget: usize, snapshot: &Snapshot, after: Option<u32>) {
     if size_of(out) <= budget {
         return;
     }
     let total = out.log.len();
-    let mut excess = size_of(out).saturating_sub(budget) + NOTE_SLACK;
     let mut dropped = 0;
+    // A first guess from the bytes over, then one line at a time until it fits.
+    let mut excess = size_of(out).saturating_sub(budget) + NOTE_SLACK;
     while excess > 0 && dropped < total {
         excess = excess.saturating_sub(size_of(&out.log[dropped]) + 1);
         dropped += 1;
     }
-    out.log.drain(..dropped);
-    out.omitted.push(format!(
-        "the {dropped} oldest of the {total} log lines asked for (cut to fit; read them with \
-         get_play_table and a smaller log_entries)"
-    ));
+    let all = std::mem::take(&mut out.log);
+    let notes = std::mem::take(&mut out.omitted);
+    loop {
+        out.log = all[dropped..].to_vec();
+        out.omitted = notes.clone();
+        out.omitted.push(format!(
+            "the {dropped} oldest of the {total} log lines asked for (cut to fit; read them \
+             with get_play_table and a smaller log_entries)"
+        ));
+        let shown = out.log.len();
+        recount_missed(&mut out.omitted, snapshot, after, shown);
+        if size_of(out) <= budget || dropped >= total {
+            return;
+        }
+        dropped += 1;
+    }
 }
 
-/// The summary after a move: [`summary`] (the newest `log_entries` lines) plus the cards the
+/// The summary after a move: [`summary`] (the log lines `log` selects) plus the cards the
 /// move changed as `patch` — the actor's own patch of it — shows them, within `budget` bytes
 /// (at most [`MAX_MOVE_SUMMARY_BYTES`]; less when a peek shares the answer).
 pub fn move_summary(
     snapshot: &Snapshot,
     patch: &Patch,
-    log_entries: usize,
+    log: LogWindow,
     budget: usize,
 ) -> PlayTableSummary {
     let budget = budget.min(MAX_MOVE_SUMMARY_BYTES);
     let viewer = snapshot.viewer_seat.unwrap_or_default();
-    let mut out = summary(snapshot, LogWindow::newest(log_entries));
+    let mut out = summary(snapshot, log);
     out.changed_cards = Some(
         patch
             .cards
@@ -188,13 +204,13 @@ pub fn move_summary(
             .collect(),
     );
     out.removed_card_ids = Some(patch.removed.clone());
-    fit_changes(&mut out, budget);
+    fit_changes(&mut out, budget, snapshot, log.after);
     out
 }
 
 /// Shed the changed cards' detail, then whole cards from the end, until the move's summary
 /// fits; then, if it still doesn't (a budget smaller than the summary itself), the log.
-fn fit_changes(out: &mut PlayTableSummary, budget: usize) {
+fn fit_changes(out: &mut PlayTableSummary, budget: usize, snapshot: &Snapshot, after: Option<u32>) {
     if size_of(out) <= budget {
         return;
     }
@@ -231,7 +247,7 @@ fn fit_changes(out: &mut PlayTableSummary, budget: usize) {
     ));
     if size_of(out) > budget {
         // Only a budget smaller than the summary itself gets here.
-        shed_log(out, budget);
+        shed_log(out, budget, snapshot, after);
     }
 }
 
@@ -428,6 +444,59 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_to_fit_recounts_the_lines_after_id_note() {
+        // Forty long chat lines (ids 1–40): every one after id 20 is selected, so the
+        // selection writes no note — then the cap cuts the oldest, and the note appears with
+        // the count of what is finally shown.
+        let lines = (1..=40)
+            .map(|id| line(id, LogKind::Chat, 1, "y".repeat(500)))
+            .collect();
+        let snap = duel(lines);
+        let notes = |out: &PlayTableSummary| -> Vec<String> {
+            out.omitted
+                .iter()
+                .filter(|o| o.starts_with("log lines after id"))
+                .cloned()
+                .collect()
+        };
+        let out = summary(
+            &snap,
+            LogWindow {
+                entries: 50,
+                after: Some(20),
+            },
+        );
+        assert!(size_of(&out) <= MAX_SUMMARY_BYTES, "{}", size_of(&out));
+        let shown = out.log.len();
+        assert!(shown < 20);
+        let found = notes(&out);
+        assert_eq!(found.len(), 1, "{:?}", out.omitted);
+        assert!(
+            found[0].contains(&format!("{shown} of 20 shown")),
+            "{}",
+            found[0]
+        );
+        // A note the selection wrote (15 of the 30 after id 10) is recounted, not left stale.
+        let out = summary(
+            &snap,
+            LogWindow {
+                entries: 15,
+                after: Some(10),
+            },
+        );
+        let shown = out.log.len();
+        assert!(shown < 15);
+        let found = notes(&out);
+        assert_eq!(found.len(), 1, "{:?}", out.omitted);
+        assert!(
+            found[0].contains(&format!("{shown} of 30 shown")),
+            "{}",
+            found[0]
+        );
+        assert!(size_of(&out) <= MAX_SUMMARY_BYTES);
+    }
+
+    #[test]
     fn the_summary_never_exceeds_its_cap_whatever_the_chat() {
         // Six seats with the longest names, fifty of the longest chat lines in the most
         // expensive characters JSON has to escape.
@@ -448,7 +517,12 @@ mod tests {
         );
         // And a move's summary beside the largest peek stays within its own budget too.
         let cards = (0..300).map(|id| view(id, 2, Zone::Battlefield)).collect();
-        let moved = move_summary(&snap, &patch(cards, Vec::new()), 5, 4 * 1024);
+        let moved = move_summary(
+            &snap,
+            &patch(cards, Vec::new()),
+            LogWindow::newest(5),
+            4 * 1024,
+        );
         assert!(size_of(&moved) <= 4 * 1024, "{}", size_of(&moved));
     }
 
@@ -462,7 +536,7 @@ mod tests {
         let out = move_summary(
             &duel(Vec::new()),
             &patch(vec![drawn, taken], vec![9]),
-            5,
+            LogWindow::newest(5),
             1 << 20,
         );
         let json = serde_json::to_value(&out).unwrap();
@@ -486,7 +560,12 @@ mod tests {
     #[test]
     fn a_mass_change_is_cut_from_the_end_and_counted() {
         let cards = (0..400).map(|id| view(id, 2, Zone::Battlefield)).collect();
-        let out = move_summary(&duel(Vec::new()), &patch(cards, Vec::new()), 5, 1 << 20);
+        let out = move_summary(
+            &duel(Vec::new()),
+            &patch(cards, Vec::new()),
+            LogWindow::newest(5),
+            1 << 20,
+        );
         assert!(size_of(&out) <= MAX_MOVE_SUMMARY_BYTES, "{}", size_of(&out));
         let shown = out.changed_cards.as_ref().unwrap().len();
         assert!(shown > 0 && shown < 400);

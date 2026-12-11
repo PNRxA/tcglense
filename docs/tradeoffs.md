@@ -855,8 +855,9 @@ page of its own). Two choices to keep:
   (the CDN, no session store). So `get_play_table` takes `wait_seconds` (≤ 45 s, a refusal
   above that, not a clamp): it sleeps on a `tokio::sync::watch` the registry bumps wherever it
   already fans a change out to the sockets, holding no database connection and no lock, and
-  answers the moment its condition holds. A waiting assistant then costs at most two calls a
-  minute of General budget. **Why 45 and not 60–120:** the transport is JSON-only with no
+  answers the moment its condition holds. An idle `your_turn` wait then costs one call per
+  45 s of General budget; a `change` wait costs one per move and a `your_turn` wait one per
+  chat line — still bounded by what the humans do, never a poll. **Why 45 and not 60–120:** the transport is JSON-only with no
   keepalive bytes, so a parked request looks idle to everything on the way, and 60 s is a
   whole family of defaults it must stay clearly under — the MCP TypeScript SDK's default
   request timeout, nginx's `proxy_read_timeout`, an AWS ALB's idle timeout (Cloudflare's 100 s
@@ -873,7 +874,12 @@ page of its own). Two choices to keep:
   of the user's turn. **Why chat wakes a `your_turn` wait:** the table doesn't enforce Magic's
   rules, so on the user's turn the assistant may need to act (declare blocks, respond) and has
   no way to know it; a line typed in the table chat is the user's explicit "your attention,
-  please" — the assistant's own chat and every ordinary move don't count. **Why `full` stays
+  please" — the assistant's own chat and every ordinary move don't count. A `your_turn` wait
+  that names neither `after_log_id` nor `since_version` answers at once on a table: the
+  caller has never seen it (the host may have started between its lobby read and the wait),
+  and sleeping through the opening hand is worse than one extra read. The flip side — a
+  finished game or an out seat makes every `your_turn` wait answer at once — is handled by
+  wording (stop waiting then), not by a server-side sleep that would hide the end. **Why `full` stays
   the default:** omitted arguments keep today's answer, and the whole board is what a model
   must read before planning its turn — the summary is a deliberate opt-in for the loop between
   those reads. `change` stays the default wait for the same reason. Presence follows from the same constraint: there is no disconnect to

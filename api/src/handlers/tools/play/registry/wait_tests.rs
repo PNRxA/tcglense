@@ -107,7 +107,13 @@ fn chat(text: &str) -> Action {
     }
 }
 
-const YOUR_TURN: WaitUntil = WaitUntil::YourTurn { after_log_id: None };
+/// A `your_turn` wait by a caller that has read the table: it names the version it saw (the
+/// value is not part of this condition — naming one says "I have seen this table"), and no
+/// log line, so the chat baseline is the newest line when the wait begins.
+const YOUR_TURN: WaitUntil = WaitUntil::YourTurn {
+    after_log_id: None,
+    since: Some(1),
+};
 
 async fn version(room: &Room) -> u32 {
     room.table
@@ -200,6 +206,7 @@ async fn your_turn_answers_at_once_when_it_already_holds() {
     act(&registry, &room, HUMAN, chat("are you there?")).await;
     let since_seen = WaitUntil::YourTurn {
         after_log_id: Some(seen),
+        since: None,
     };
     assert_eq!(
         wait(&registry, &room, since_seen).await.unwrap(),
@@ -295,4 +302,42 @@ async fn change_is_unchanged_any_new_version_ends_it() {
     assert_eq!(wait(&registry, &room, stale).await.unwrap(), Duration::ZERO);
     let none = WaitUntil::Change { since: None };
     assert_eq!(wait(&registry, &room, none).await.unwrap(), Duration::ZERO);
+}
+
+#[tokio::test(start_paused = true)]
+async fn your_turn_on_a_table_the_caller_never_named_answers_at_once() {
+    // The host started the game between the assistant's lobby read and its wait: the wait's
+    // first look finds a table, and the caller named neither a version nor a log line of it —
+    // it hasn't seen the opening hand, so it reads now rather than sleeping through it.
+    let (registry, room) = live_room(Some(started(2)));
+    let unseen = WaitUntil::YourTurn {
+        after_log_id: None,
+        since: None,
+    };
+    assert_eq!(
+        wait(&registry, &room, unseen).await.unwrap(),
+        Duration::ZERO
+    );
+    // Naming either one says it has read the table: the wait parks.
+    let newest = room
+        .table
+        .lock()
+        .await
+        .state
+        .as_ref()
+        .unwrap()
+        .log
+        .last()
+        .unwrap()
+        .id;
+    let after = WaitUntil::YourTurn {
+        after_log_id: Some(newest),
+        since: None,
+    };
+    assert_eq!(wait(&registry, &room, after).await.unwrap(), TIMEOUT);
+    let since = WaitUntil::YourTurn {
+        after_log_id: None,
+        since: Some(version(&room).await),
+    };
+    assert_eq!(wait(&registry, &room, since).await.unwrap(), TIMEOUT);
 }

@@ -181,8 +181,14 @@ pub(crate) enum WaitUntil {
     /// The waiting seat has something to do: it is the active seat; the game is no longer
     /// `playing`; the seat is out of the game; or another seat said something in chat after
     /// `after_log_id` (when absent, after the newest log line at the moment the wait began).
-    /// Answers at once when that already holds.
-    YourTurn { after_log_id: Option<u32> },
+    /// Answers at once when that already holds — and when the wait finds a table but the
+    /// caller named neither `after_log_id` nor `since` (the version it last saw): it has not
+    /// seen this table (the host may have started the game between its lobby read and this
+    /// wait), so it must read it before it waits for anything.
+    YourTurn {
+        after_log_id: Option<u32>,
+        since: Option<u32>,
+    },
 }
 
 /// A [`WaitUntil`] resolved against the room as the wait began (the first look, under the
@@ -194,8 +200,10 @@ enum Condition {
     YourTurn {
         /// Chat lines with a greater id end the wait.
         chat_after: u32,
-        /// The wait began in the lobby: the start (the opening hand) ends it.
-        began_in_lobby: bool,
+        /// The caller hasn't seen a table yet: the wait began in the lobby (the start — the
+        /// opening hand — ends it), or it found a table the caller named no version or log
+        /// line of (it answers at once).
+        unseen_table: bool,
     },
 }
 
@@ -203,13 +211,16 @@ impl Condition {
     fn resolve(until: WaitUntil, state: Option<&RoomState>) -> Self {
         match until {
             WaitUntil::Change { since } => Condition::Change { since },
-            WaitUntil::YourTurn { after_log_id } => Condition::YourTurn {
+            WaitUntil::YourTurn {
+                after_log_id,
+                since,
+            } => Condition::YourTurn {
                 chat_after: after_log_id.unwrap_or_else(|| {
                     state
                         .and_then(|state| state.log.last())
                         .map_or(0, |entry| entry.id)
                 }),
-                began_in_lobby: state.is_none(),
+                unseen_table: state.is_none() || (after_log_id.is_none() && since.is_none()),
             },
         }
     }
@@ -226,9 +237,9 @@ impl Condition {
             Condition::Change { since } => since != Some(state.version),
             Condition::YourTurn {
                 chat_after,
-                began_in_lobby,
+                unseen_table,
             } => {
-                began_in_lobby
+                unseen_table
                     || state.status != RoomStatus::Playing
                     || state.turn.active_seat == Some(seat)
                     || state.seats.iter().any(|s| s.id == seat && s.out)
@@ -1223,5 +1234,4 @@ pub fn spawn_sweeper(registry: Arc<PlayRegistry>, db: DatabaseConnection) {
 }
 
 #[cfg(test)]
-#[path = "registry_wait_tests.rs"]
 mod wait_tests;

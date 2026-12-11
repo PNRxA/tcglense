@@ -1078,12 +1078,18 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   game is no longer `playing`, the seat is out of the game, or a `chat` line from **another**
   seat has an id above the baseline (`after_log_id`, else the newest log id when the wait
   began; the assistant's own chat and every ordinary move keep it waiting), and it answers at
-  once when that already holds. In a lobby either mode ends on any lobby change and on the
+  once when that already holds — and when its first look finds a table but the caller named
+  **neither** `after_log_id` nor `since_version` (it hasn't read this table: the host may have
+  started between its lobby read and the wait, and the opening hand must not be slept
+  through). Once the game is finished or the seat is out it answers at once every time, so
+  the instructions and the description tell the assistant to stop waiting then (or wait on
+  `change` if the user wants it watching). In a lobby either mode ends on any lobby change and on the
   start (a `your_turn` wait that began in the lobby ends on the start, whoever goes first —
   the opening hand is to be looked at). The condition only decides *when*: it is judged under
   the table lock on what is public at the table (version, status, turn, the seat's `out`, chat
   lines), and the answer is the re-read through the view. It rides the per-user General bucket
-  like every call (a waiting assistant costs ≤ 2 calls a minute). **One wait per assistant seat**
+  like every call: an idle `your_turn` wait costs one call per 45 s, but a `change` wait costs
+  one call per move and a `your_turn` wait one per chat line. **One wait per assistant seat**
   (`Room::begin_wait`): a newer wait ends the older one at once, so a credential can park at
   most one request per room it plays in. A wait ends early — and the re-read then answers what
   is true — when the room is closed (`close_room` notifies; the re-read is "room not found"),
@@ -1105,8 +1111,11 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   user text, so the oldest log lines go first, counted), and a move's summary with its changed
   cards `MAX_MOVE_SUMMARY_BYTES` (16 KiB, or less beside a peek: rules text, then costs / type
   lines / stats, then whole changed cards from the end, counted with a pointer to the full
-  read); `after_log_id` lines cut by `log_entries` or no longer kept are counted in `omitted`
-  too (log ids are consecutive, so the count is exact). The four writes
+  read); `after_log_id` (on `get_play_table` and on `play_action`, both details) lines cut by
+  `log_entries` / the move's five, by a later cut to fit, or no longer kept are counted in
+  `omitted` — one note, recounted (`view::recount_missed`) after the last cut that drops log
+  lines, so it states what the answer finally carries (log ids are consecutive, so the count
+  is exact). The four writes
   are the confirmation carve-out above; none takes `preview`.
 - **Errors.** A tool failure (validation, unknown card, a core's `AppError`) is a result with
   `isError: true` and the message (an `AppError::Internal` is logged and reported

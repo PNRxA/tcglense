@@ -44,7 +44,8 @@ pub enum WaitMode {
     Change,
     /// Something for you to do: your turn, the game over, you out of it, another player
     /// chatting, or (in the lobby) any lobby change and the start. Answers at once if one
-    /// already holds; since_version is not needed.
+    /// already holds — and on a table when you named neither after_log_id nor since_version
+    /// (you haven't read it yet).
     YourTurn,
 }
 
@@ -66,7 +67,8 @@ pub struct GetPlayTableInput {
     pub wait_seconds: Option<u32>,
     /// What ends the wait: "change" (default — the table moving past since_version) or
     /// "your_turn" (your turn, the game over, you out, another player chatting, or a lobby
-    /// change; at once if that already holds).
+    /// change; at once if that already holds, or on a table when neither after_log_id nor
+    /// since_version is given).
     #[serde(default)]
     #[schemars(with = "WaitMode")]
     pub wait_until: Option<WaitMode>,
@@ -121,10 +123,13 @@ pub fn tool() -> Tool {
          detail \"summary\" and after_log_id (the newest log id you have seen): it answers as \
          soon as it is your turn, the game ends, or another player chats (the user gets your \
          attention mid-turn that way — to block or respond), with the log lines since; repeat \
-         it until then. wait_until \"change\" with since_version instead answers on any \
-         change — use it on your own turn when you wait for the user to respond, where \
-         \"your_turn\" would answer at once. Only one wait per seat is held at a time — a new one ends the older one at \
-         once. A table that doesn't fit the size budget names what it left out in `omitted`, \
+         it until then. Pass after_log_id (or since_version), or a your_turn wait on a table \
+         you haven't read answers at once. Stop waiting once the game has finished or your \
+         seat is out — the wait then answers at once; use wait_until \"change\" if the user \
+         wants you to keep watching. wait_until \"change\" with since_version instead answers \
+         on any change — use it on your own turn when you wait for the user to respond, where \
+         \"your_turn\" would answer at once. Only one wait per seat is held at a time — a new \
+         one ends the older one at once. A table that doesn't fit the size budget names what it left out in `omitted`, \
          and so does a log cut short after after_log_id.",
         input_schema::<GetPlayTableInput>(),
     )
@@ -161,6 +166,7 @@ pub async fn run(
         },
         WaitMode::YourTurn => WaitUntil::YourTurn {
             after_log_id: input.after_log_id,
+            since: input.since_version,
         },
     };
 
