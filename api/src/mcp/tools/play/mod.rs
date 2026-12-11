@@ -25,13 +25,16 @@
 //!   token ever reaches the model.
 //! - **At the table, the assistant sees only what its own seat may see.** Every read is
 //!   `view::snapshot_for` with the assistant seat as the viewer — never the user's seat, even
-//!   though the credential is the user's — and a peek answers only the call that asked. That
-//!   is the table's promise and no more: the same credential still reads the user's decks
-//!   through the deck tools (the one in the user's seat included, so the *multiset* of the
-//!   user's hand and library is derivable; which card is where, and the order, are not). No
-//!   guard withholds those reads — the server instructions and `get_play_table`'s description
-//!   say so plainly and ask the assistant not to look up an opponent's list mid-game unless
-//!   the user asks.
+//!   though the credential is the user's — and a peek answers only the call that asked.
+//! - **Away from the table, the decks in play are sealed** (`mcp::seal`, the rule in
+//!   `handlers::tools::play::seal`). The assistant runs on the user's own credential, which
+//!   could otherwise read the list in the user's seat and derive the *multiset* of their hand
+//!   and library. So from the moment the assistant is seated until the game finishes (or the
+//!   room is closed, or goes idle for 12 hours), every deck loaded at another seat of that room
+//!   is refused to every tool call and resource read that names it, shown header-only by the
+//!   listings and kept out of the cross-deck folds — the dispatch enforces it, not these tools.
+//!   A precon or pasted list names no account deck and is not sealed (a precon is public
+//!   anyway); the instructions ask the assistant not to look one up mid-game.
 //! - **Every move goes through the one choke point** (`registry::apply_for_caller`), so the
 //!   version bumps by one and every socket gets its own patch.
 //! - **The confirmation carve-out is narrow** ([`PLAY_CARVE_OUT`]): joining and loading a deck

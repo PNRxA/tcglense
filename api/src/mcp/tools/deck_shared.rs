@@ -176,6 +176,11 @@ pub async fn run(
 ) -> Result<GetSharedCardsOutput, ToolFailure> {
     let game = resolve_game(input.game.as_deref())?;
     let (scope, page, limit) = request(&input)?;
+    // The deck seal, before the charge: named `deck_ids` were checked by the dispatch; every
+    // deck or a folder's decks would fold in a deck in play against the assistant.
+    if input.deck_ids.is_none() {
+        ctx.seal.check_fold(ctx.principal.user.id)?;
+    }
     // The REST route's Analytics class, charged before any read.
     rate::SHARED_CARDS.charge(ctx, NAME).await?;
     let list = shared_cards_for(ctx.state, ctx.principal.user.id, &game, &scope).await?;

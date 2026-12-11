@@ -41,7 +41,7 @@ const ASSISTANT_DECK: &str = "dummy-base-set-jumpstart-tide-dmb";
 // ---------- Fixtures ----------
 
 /// A JSON request carrying a seat token (and, optionally, the session it belongs to).
-fn with_seat(method: &str, uri: &str, seat_token: &str, body: Value) -> Request<Body> {
+pub(super) fn with_seat(method: &str, uri: &str, seat_token: &str, body: Value) -> Request<Body> {
     Request::builder()
         .method(method)
         .uri(uri)
@@ -52,7 +52,11 @@ fn with_seat(method: &str, uri: &str, seat_token: &str, body: Value) -> Request<
 }
 
 /// The user's table, as the REST create answers it: `(code, host seat token, host seat id)`.
-async fn open_table(app: &TestApp, session: &str, max_players: i32) -> (String, String, i64) {
+pub(super) async fn open_table(
+    app: &TestApp,
+    session: &str,
+    max_players: i32,
+) -> (String, String, i64) {
     let (status, _, join) = send(
         app,
         json_with_bearer(
@@ -105,7 +109,7 @@ async fn seat_assistant(app: &TestApp, key: &str, code: &str) -> i64 {
     seat
 }
 
-async fn room_row(app: &TestApp, code: &str) -> play_room::Model {
+pub(super) async fn room_row(app: &TestApp, code: &str) -> play_room::Model {
     PlayRoom::find()
         .filter(play_room::Column::Code.eq(code))
         .one(&app.state.db)
@@ -115,7 +119,7 @@ async fn room_row(app: &TestApp, code: &str) -> play_room::Model {
 }
 
 /// What the host's "start" frame does: build the table from the seats and deal.
-async fn start(app: &TestApp, code: &str) {
+pub(super) async fn start(app: &TestApp, code: &str) {
     let row = room_row(app, code).await;
     let seats = crate::handlers::tools::play::seats_of(&app.state.db, row.id)
         .await

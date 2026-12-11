@@ -355,6 +355,22 @@ impl PlayRegistry {
             .cloned()
     }
 
+    /// Whether the room's game is over **in memory** — the table's own status, which runs up
+    /// to one sweep ahead of `play_rooms.status` (a finish is persisted by the sweeper, not
+    /// synchronously like the start). `false` for a room that is not in memory: its row is
+    /// then the truth. Read by the deck seal (`seal::sealed_decks_for`) so a game's end lifts
+    /// the seal at once rather than a sweep later. Never hydrates.
+    pub(crate) async fn finished_in_memory(&self, room_id: i32) -> bool {
+        let Some(room) = self.live(room_id) else {
+            return false;
+        };
+        let table = room.table.lock().await;
+        table
+            .state
+            .as_ref()
+            .is_some_and(|state| state.status == RoomStatus::Finished)
+    }
+
     /// Whether `room` is still the entry the map holds (it was not evicted or closed).
     fn is_live(&self, room: &Arc<Room>) -> bool {
         self.rooms

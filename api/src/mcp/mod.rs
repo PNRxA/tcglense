@@ -40,6 +40,7 @@ pub mod auth;
 pub mod dto;
 pub mod prompts;
 pub mod resources;
+pub mod seal;
 pub mod server;
 pub mod tools;
 

@@ -22,6 +22,7 @@ use crate::state::AppState;
 
 use super::auth::{CredentialKind, McpPrincipal};
 use super::dto::Links;
+use super::seal::DeckSeal;
 use super::tools::{
     ToolContext, ToolFailure, account,
     adjust::{self, Direction},
@@ -158,9 +159,14 @@ with since_version and wait_seconds waits for the other player's move — keep w
 not your turn. The table enforces who may touch what, not the rules of Magic: play by the rules \
 honestly, narrate your moves with a chat action, and never claim to see what your seat cannot — \
 another player's hand, any library, a face-down card you don't control. The table hides the \
-user's hand and every library's order from you, but this connection can still read the user's \
-own decklists with the deck tools, the one they are playing included: during a game, don't look \
-up an opponent's decklist unless the user asks you to. leave_play_room gives up \
+user's hand and every library from you, and from the moment you are seated until that table's \
+game ends (or it is closed), this connection can't read a deck loaded at another seat there — \
+the user's or another player's: a tool call or resource read naming it is refused as in play \
+against you, list_decks and get_public_profile show only its header, find_decks_with_card \
+leaves it out, and get_needed_cards, get_buy_list from the decks and get_shared_cards over \
+every deck or a folder wait for the game to end. The user's other decks stay readable, and so \
+does the deck you play. A precon the user plays is public data the seal can't withhold: don't \
+look it up during the game unless the user asks you to. leave_play_room gives up \
 your seat before the game starts; once it has, concede with play_action. Preview first: \
 add_cards, remove_cards, change_card_printings, add_products, remove_products, \
 add_deck_to_collection, import_collection, import_deck, add_deck_cards, remove_deck_cards, \
@@ -437,13 +443,30 @@ fn finish<T: Serialize>(outcome: Result<T, ToolFailure>) -> Result<CallToolResul
 }
 
 impl TcgLenseMcp {
-    /// What a tool call or a resource read runs with.
-    fn context<'a>(&'a self, principal: &'a McpPrincipal) -> ToolContext<'a> {
-        ToolContext {
+    /// What a tool call or a resource read runs with — the caller's [`DeckSeal`] resolved here,
+    /// once per call, for every tool and resource (one indexed probe that finds nothing for
+    /// almost every account). A failed lookup fails the call closed.
+    async fn context<'a>(
+        &'a self,
+        principal: &'a McpPrincipal,
+    ) -> Result<ToolContext<'a>, ToolFailure> {
+        let seal = DeckSeal::resolve(&self.state, principal.user.id).await?;
+        Ok(ToolContext {
             state: &self.state,
             principal,
             links: &self.links,
-        }
+            seal,
+        })
+    }
+
+    /// [`context`](Self::context) for the resource handlers, whose failure is a JSON-RPC error.
+    async fn resource_context<'a>(
+        &'a self,
+        principal: &'a McpPrincipal,
+    ) -> Result<ToolContext<'a>, ErrorData> {
+        self.context(principal)
+            .await
+            .map_err(|ToolFailure(message)| ErrorData::internal_error(message, None))
     }
 
     async fn dispatch(
@@ -464,7 +487,15 @@ impl TcgLenseMcp {
             return Ok(failure(read_only_message(principal.via)));
         }
 
-        let ctx = self.context(principal);
+        // The deck seal: a call naming a deck in play against the caller's assistant is
+        // refused here, before the tool reads or writes anything (`mcp::seal`).
+        let ctx = match self.context(principal).await {
+            Ok(ctx) => ctx,
+            Err(ToolFailure(message)) => return Ok(failure(message)),
+        };
+        if let Err(ToolFailure(message)) = ctx.seal.check_arguments(request.arguments.as_ref()) {
+            return Ok(failure(message));
+        }
         let arguments = request.arguments;
         match name {
             // The card catalog.
@@ -710,7 +741,7 @@ impl ServerHandler for TcgLenseMcp {
         context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, ErrorData> {
         let principal = require_principal(&context)?;
-        resources::list(&self.context(&principal)).await
+        resources::list(&self.resource_context(&principal).await?).await
     }
 
     async fn list_resource_templates(
@@ -728,9 +759,11 @@ impl ServerHandler for TcgLenseMcp {
         context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
         let principal = require_principal(&context)?;
-        Ok(resources::read(&self.context(&principal), &request.uri)
-            .await?
-            .into())
+        Ok(
+            resources::read(&self.resource_context(&principal).await?, &request.uri)
+                .await?
+                .into(),
+        )
     }
 }
 
@@ -1414,18 +1447,90 @@ mod tests {
             "The table enforces who may touch what, not the rules of Magic: play by the rules \
              honestly, narrate your moves with a chat action, and never claim to see what your \
              seat cannot",
-            // Honest about what the table does *not* hide: the credential still reads decks.
-            "The table hides the user's hand and every library's order from you, but this \
-             connection can still read the user's own decklists with the deck tools",
-            "don't look up an opponent's decklist unless the user asks you to",
+            // The deck seal, stated as enforced — and its one gap, a public precon.
+            "from the moment you are seated until that table's game ends (or it is closed), \
+             this connection can't read a deck loaded at another seat there",
+            "a tool call or resource read naming it is refused as in play against you",
+            "The user's other decks stay readable, and so does the deck you play",
+            "A precon the user plays is public data the seal can't withhold: don't look it up \
+             during the game unless the user asks you to",
         ] {
             assert!(INSTRUCTIONS.contains(phrase), "{phrase}");
+        }
+        // The one play read states the deck seal as enforced, and the precon gap.
+        let table = tool(play::table::NAME);
+        let table = table.description.as_deref().unwrap_or_default();
+        for phrase in [
+            "the decks loaded at the other seats are sealed too: the deck tools refuse them as in \
+             play against you",
+            "a precon an opponent plays is public, so don't look it up unless the user asks",
+        ] {
+            assert!(table.contains(phrase), "{phrase}");
         }
         // Host-only verbs stay with the human host: the action schema never offers them.
         let schema = serde_json::to_string(&*tool("play_action").input_schema).unwrap();
         for withheld in ["set_active", "end_game"] {
             assert!(!schema.contains(withheld), "{withheld}");
         }
+    }
+
+    /// Every property name in a JSON schema, at any depth (`properties`, `items`, `$defs`,
+    /// `anyOf` … — whatever nests).
+    fn property_names(schema: &serde_json::Value, out: &mut Vec<String>) {
+        match schema {
+            serde_json::Value::Object(map) => {
+                if let Some(serde_json::Value::Object(properties)) = map.get("properties") {
+                    out.extend(properties.keys().cloned());
+                }
+                map.values().for_each(|inner| property_names(inner, out));
+            }
+            serde_json::Value::Array(items) => {
+                items.iter().for_each(|inner| property_names(inner, out));
+            }
+            _ => {}
+        }
+    }
+
+    /// The deck seal's structural pin (`mcp::seal`): the dispatch refuses a call naming a
+    /// sealed deck by reading the argument keys in `DECK_ARGUMENTS`, so a tool must never
+    /// address a deck under any other name. Every input property that mentions a deck is one
+    /// of those keys or a known non-address (a precon's `deck_type` string); a snapshot is
+    /// only ever addressed beside the deck it belongs to. A new tool taking, say, `source_deck`
+    /// fails here until the seal reads that key.
+    #[test]
+    fn every_deck_a_tool_can_address_is_one_the_seal_reads() {
+        use crate::mcp::seal::DECK_ARGUMENTS;
+        /// Deck-ish property names that address no deck of an account.
+        const NOT_A_DECK: &[&str] = &["deck_type"];
+        let mut addressing = 0;
+        for tool in tool_list() {
+            let schema = serde_json::Value::Object((*tool.input_schema).clone());
+            let mut names = Vec::new();
+            property_names(&schema, &mut names);
+            for name in &names {
+                if name.contains("deck") {
+                    assert!(
+                        DECK_ARGUMENTS.contains(&name.as_str())
+                            || NOT_A_DECK.contains(&name.as_str()),
+                        "{}: input property `{name}` names a deck under a key the seal does not \
+                         read — add it to mcp::seal::DECK_ARGUMENTS",
+                        tool.name
+                    );
+                }
+                if name.contains("snapshot") {
+                    assert!(
+                        names.iter().any(|n| n == "deck_id" || n == "other_deck_id"),
+                        "{}: `{name}` addresses a snapshot without its deck",
+                        tool.name
+                    );
+                }
+            }
+            if names.iter().any(|n| DECK_ARGUMENTS.contains(&n.as_str())) {
+                addressing += 1;
+            }
+        }
+        // A sanity floor: the walk really sees the deck tools' arguments.
+        assert!(addressing >= 25, "{addressing}");
     }
 
     #[test]

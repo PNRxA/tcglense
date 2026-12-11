@@ -69,10 +69,12 @@ pub fn tool() -> Tool {
          life, counters, library and hand counts, battlefield, command zone, graveyard and \
          exile; your own hand; whose turn and which phase; and the newest log lines. Other \
          players' hands and every library stay hidden — a library is only a count, even yours \
-         — and a face-down card you don't control has no name. That is what the table hides; \
-         it does not stop this connection reading the user's own decklists with the deck \
-         tools, so during a game don't look up an opponent's decklist unless the user asks. \
-         Card ids here are the table's \
+         — and a face-down card you don't control has no name. While you sit at a table that \
+         has not finished, the decks loaded at the other seats are sealed too: the deck tools \
+         refuse them as in play against you (list_decks shows only their header) until the \
+         game ends or the table is closed, while the user's other decks and your own stay \
+         readable; a precon an opponent plays is public, so don't look it up unless the user \
+         asks. Card ids here are the table's \
          own (what play_action takes); a card's card_id reads its full text with get_card. \
          Before the host starts the game this answers the lobby instead. To wait for the \
          other player, pass the version you last saw as since_version with wait_seconds (up \

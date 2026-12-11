@@ -17,7 +17,7 @@ use crate::handlers::sharing::decks::public_decks_for;
 use crate::handlers::sharing::public::public_profile_for;
 
 use super::super::dto::Links;
-use super::decks::DeckSummary;
+use super::decks::{DeckSummary, ListedDeck};
 use super::public_handle::{MAX_HANDLE_CHARS, PublicSurface, not_public, public_handle};
 use super::{ToolContext, ToolFailure, input_schema, read_only, resolve_game};
 
@@ -51,8 +51,9 @@ pub struct GetPublicProfileOutput {
     pub collection: Option<PublicListSummary>,
     /// The public wish list for the game (`null` when it is not shared).
     pub wishlist: Option<PublicListSummary>,
-    /// The public decks for the game, most recently updated first (up to 25).
-    pub decks: Vec<DeckSummary>,
+    /// The public decks for the game, most recently updated first (up to 25; a deck in play
+    /// against you at the online table: its header only, with `in_play: true`).
+    pub decks: Vec<ListedDeck>,
     /// How many public decks the game has in all.
     pub deck_count: usize,
     /// Whether there were more public decks than were listed (list_decks with this handle
@@ -150,7 +151,7 @@ pub async fn run(
         .map(|deck| {
             DeckSummary::new(ctx.links, deck)
                 .public(ctx.links, &canonical)
-                .listed()
+                .listed_for(&ctx.seal)
         })
         .collect();
 

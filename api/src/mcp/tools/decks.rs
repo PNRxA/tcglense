@@ -33,6 +33,7 @@ use crate::handlers::decks::{
 use crate::handlers::sharing::decks::public_decks_for;
 
 use super::super::dto::{CardLine, Links, truncate_chars};
+use super::super::seal::DeckSeal;
 use super::deck_analysis::legality_summary;
 use super::deck_sections::find_by_name;
 use super::public_handle::{
@@ -179,6 +180,27 @@ impl DeckSummary {
         self
     }
 
+    /// The summary as a deck listing shows it to this call ([`listed`](Self::listed)) — or,
+    /// for a deck in play against the caller's assistant ([`DeckSeal`]), its header only. The
+    /// one way a listing (`list_decks`, `get_public_profile`, `find_decks_with_card`, the
+    /// resources list) shapes a deck row.
+    pub fn listed_for(self, seal: &DeckSeal) -> ListedDeck {
+        match seal.get(self.deck_id) {
+            None => ListedDeck::Full(self.listed()),
+            Some(sealed) => ListedDeck::InPlay(InPlayDeck {
+                deck_id: self.deck_id,
+                name: self.name,
+                format: self.format,
+                is_public: self.is_public,
+                updated_at: self.updated_at,
+                url: self.url,
+                folder_id: self.folder_id,
+                in_play: true,
+                room_code: sealed.room_code.clone(),
+            }),
+        }
+    }
+
     /// The header of one deck row ([`deck_header`], the deck list's own shaping).
     pub async fn of(ctx: &ToolContext<'_>, deck: &deck::Model) -> Result<Self, ToolFailure> {
         Ok(Self::new(
@@ -186,6 +208,56 @@ impl DeckSummary {
             deck_header(&ctx.state.db, deck).await?,
         ))
     }
+}
+
+/// One deck row of a listing: the whole summary, or only the header of a deck in play
+/// against your assistant seat ([`DeckSummary::listed_for`]).
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum ListedDeck {
+    Full(DeckSummary),
+    InPlay(InPlayDeck),
+}
+
+impl ListedDeck {
+    pub fn deck_id(&self) -> i32 {
+        match self {
+            Self::Full(deck) => deck.deck_id,
+            Self::InPlay(deck) => deck.deck_id,
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Full(deck) => &deck.name,
+            Self::InPlay(deck) => &deck.name,
+        }
+    }
+
+    pub fn format(&self) -> Option<&str> {
+        match self {
+            Self::Full(deck) => deck.format.as_deref(),
+            Self::InPlay(deck) => deck.format.as_deref(),
+        }
+    }
+}
+
+/// A deck in play against your assistant seat at the online table (`mcp::seal`): its header
+/// only — no card count, colours, commanders, value or description — until that game ends.
+#[derive(Debug, Serialize)]
+pub struct InPlayDeck {
+    pub deck_id: i32,
+    pub name: String,
+    pub format: Option<String>,
+    pub is_public: bool,
+    pub updated_at: DateTimeUtc,
+    pub url: String,
+    pub folder_id: Option<i32>,
+    /// Always true: this deck is in play against you at the play table `room_code`, so its
+    /// contents can't be read through this connection until that game ends (or the table is
+    /// closed).
+    pub in_play: bool,
+    pub room_code: String,
 }
 
 /// One section of a deck: every section, in order, empty ones included.
@@ -222,8 +294,9 @@ pub fn section_summaries(detail: &DeckDetail) -> Vec<SectionSummary> {
 
 #[derive(Debug, Serialize)]
 pub struct ListDecksOutput {
-    /// This page, most recently updated first.
-    pub decks: Vec<DeckSummary>,
+    /// This page, most recently updated first (a deck in play against you: its header only,
+    /// with `in_play: true`).
+    pub decks: Vec<ListedDeck>,
     pub page: u32,
     /// How many decks match in all (the query, the folder).
     pub total: usize,
@@ -301,7 +374,9 @@ pub fn list_tool() -> Tool {
          public handle, e.g. \"alice-0001\") it lists that player's public decks instead — \
          read-only to you: pass the same `handle` to get_deck, `url` is the public page and \
          `folder_id` is always null (folders are private, so `folder_id` cannot go with \
-         `handle`); an unknown handle and one with no public deck answer the same not-found.",
+         `handle`); an unknown handle and one with no public deck answer the same not-found. \
+         A deck in play against you at an online play table is listed by its header only \
+         (`in_play: true` and its `room_code`, no contents) until that game ends.",
         input_schema::<ListDecksInput>(),
     )
     .with_title("List decks")
@@ -388,7 +463,7 @@ pub async fn list(
                     Some(handle) => summary.public(ctx.links, handle),
                     None => summary,
                 }
-                .listed()
+                .listed_for(&ctx.seal)
             })
             .collect(),
         page,

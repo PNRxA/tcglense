@@ -56,6 +56,7 @@ pub(crate) mod decks;
 pub(crate) mod join_races;
 pub(crate) mod registry;
 pub(crate) mod rooms;
+pub(crate) mod seal;
 pub(crate) mod seats;
 pub(crate) mod tokens;
 pub(crate) mod ws;

@@ -73,6 +73,7 @@ use crate::state::AppState;
 
 use super::auth::McpPrincipal;
 use super::dto::Links;
+use super::seal::DeckSeal;
 
 /// The game a tool works on when the call names none.
 pub const DEFAULT_GAME: &str = "mtg";
@@ -150,6 +151,10 @@ pub struct ToolContext<'a> {
     pub state: &'a AppState,
     pub principal: &'a McpPrincipal,
     pub links: &'a Links,
+    /// The decks in play against the caller's assistant, resolved once for this call
+    /// ([`DeckSeal`]): the dispatch has already refused a call naming one; a listing or a fold
+    /// across the caller's decks consults it.
+    pub seal: DeckSeal,
 }
 
 /// A tool-level failure: reported to the assistant as `isError: true` with this message.
