@@ -102,6 +102,65 @@ describe('SaveOpeningAsDeck', () => {
     expect(wrapper.find('[role="alert"]').text()).toBe('you can have at most 1000 decks per game')
   })
 
+  it('stays disabled until the lazily-loaded deck page has been reached', async () => {
+    mutation.mutateAsync.mockResolvedValue({ deck: { id: 42, game: 'mtg' }, opening: {} })
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const auth = useAuthStore()
+    auth.sessionResolved = true
+    auth.accessToken = 'token'
+    // The deck route's chunk loads only when told to — the window a second click used to hit.
+    let loadChunk!: () => void
+    const chunk = new Promise<{ template: string }>((resolve) => {
+      loadChunk = () => resolve({ template: '<div />' })
+    })
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/', component: { template: '<div />' } },
+        { path: '/decks/:game/:id', component: () => chunk },
+      ],
+    })
+    await router.push('/')
+    await router.isReady()
+    const wrapper = mount(SaveOpeningAsDeck, {
+      props: { game: 'mtg', productId: '900001', seed: 7, copies: 1 },
+      global: { plugins: [pinia, router] },
+    })
+
+    const button = wrapper.find('button')
+    await button.trigger('click')
+    // A second click in the same tick, before any re-render, is ignored too.
+    await button.trigger('click')
+    await flushPromises()
+    expect(mutation.mutateAsync).toHaveBeenCalledTimes(1)
+    expect(router.currentRoute.value.fullPath).toBe('/')
+    expect(button.attributes('disabled')).toBeDefined()
+    expect(button.text()).toBe('Saving…')
+    await button.trigger('click')
+    expect(mutation.mutateAsync).toHaveBeenCalledTimes(1)
+
+    loadChunk()
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/decks/mtg/42')
+    expect(mutation.mutateAsync).toHaveBeenCalledTimes(1)
+  })
+
+  it('becomes usable again after a failed save', async () => {
+    mutation.mutateAsync.mockRejectedValueOnce(new ApiError('slow down', 429))
+    const { wrapper } = await mountWith({ seed: 3 })
+    await wrapper.find('button').trigger('click')
+    await flushPromises()
+    const button = wrapper.find('button')
+    expect(button.attributes('disabled')).toBeUndefined()
+    expect(button.text()).toBe('Save as deck')
+
+    mutation.mutateAsync.mockResolvedValue({ deck: { id: 5, game: 'mtg' }, opening: {} })
+    await button.trigger('click')
+    await flushPromises()
+    expect(mutation.mutateAsync).toHaveBeenCalledTimes(2)
+  })
+
   it('waits while the opener is mid-deal', async () => {
     const { wrapper } = await mountWith({ seed: 1, disabled: true })
     expect(wrapper.find('button').attributes('disabled')).toBeDefined()

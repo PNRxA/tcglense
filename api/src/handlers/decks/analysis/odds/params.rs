@@ -11,7 +11,7 @@
 //! * `<count>` is `min` ("at least min") or `min-max` ("between min and max", inclusive).
 //! * `<group>` is one of `lands`, `role:<role>` (`ramp`, `card_draw`, `removal`, …),
 //!   `section:<section name>` or `cards:<name>|<name>|…` (card names, matched
-//!   case-insensitively).
+//!   case-insensitively against a card's full name or either `//` half).
 //!
 //! The count comes first so a card or section name — the only free text — is the tail, and
 //! may itself contain `:` (`Circle of Protection: Red`) or `-`. A `;`, `|` or `\` inside a
@@ -53,7 +53,9 @@ pub(crate) const DEFAULT_CARDS_SEEN: i64 = 7;
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DeckOddsGroup {
-    /// Any of these card names (case-insensitive), every printing.
+    /// Any of these card names (case-insensitive), every printing. A name matches a card's
+    /// full name or either half of a `//` name — a split card's half, a double-faced card's
+    /// face, the card a reversible `Name // Name` printing repeats.
     Cards { names: Vec<String> },
     /// Every land — the type-line test the composition's land count uses.
     Lands,

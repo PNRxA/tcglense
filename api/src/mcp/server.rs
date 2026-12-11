@@ -4,7 +4,8 @@
 //! extractor the way it is on REST). It also wires the prompts ([`super::prompts`]) and the
 //! deck resources ([`super::resources`]), both read-only, to the same request principal.
 
-use std::sync::Arc;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, LazyLock};
 
 use rmcp::{
     ErrorData, RoleServer, ServerHandler,
@@ -155,8 +156,9 @@ move_deck_cards, change_deck_card_printings, delete_deck_section and restore_dec
 `preview: true` — call with it, show the user the result, and make the real call only after \
 their explicit confirmation. A preview writes nothing and returns what the real call would, \
 marked `preview: true`; it still needs a write-capable connection and counts against the same \
-rate limits. import_collection and import_deck preview pasted content only: a link import \
-cannot be previewed, so for one show the source and mode as below. Before every call that \
+rate limits. No other tool takes `preview`: a tool that changes anything refuses an argument \
+it does not list, and changes nothing. import_collection and import_deck preview pasted content \
+only: a link import cannot be previewed, so for one show the source and mode as below. Before every call that \
 changes anything (add_cards, remove_cards, change_card_printings, add_products, \
 remove_products, import_collection, import_deck, create_deck, update_deck, delete_deck, \
 copy_deck, add_deck_cards, \
@@ -381,6 +383,84 @@ pub(crate) fn is_write_tool(name: &str) -> bool {
     )
 }
 
+/// The argument a write tool's dry run is asked for with (`tools::preview`).
+const PREVIEW_ARGUMENT: &str = "preview";
+
+/// Every write tool's argument names: the top-level `properties` of its advertised input
+/// schema, read once off [`tool_list`] — so the keys [`refuse_undeclared_arguments`] admits
+/// are exactly the ones the assistant was shown, and a tool that gains or loses an argument
+/// cannot drift from it. (A schema property is the serde name, `rename` included; no write
+/// tool's input uses `alias` — serde would accept a key the schema does not show, and it would
+/// be refused here — or `flatten`, whose fields schemars lists as properties all the same.)
+static WRITE_TOOL_ARGUMENTS: LazyLock<HashMap<String, BTreeSet<String>>> = LazyLock::new(|| {
+    tool_list()
+        .into_iter()
+        .filter(|tool| is_write_tool(&tool.name))
+        .map(|tool| {
+            let properties = tool
+                .input_schema
+                .get("properties")
+                .and_then(|p| p.as_object())
+                .map(|p| p.keys().cloned().collect())
+                .unwrap_or_default();
+            (tool.name.to_string(), properties)
+        })
+        .collect()
+});
+
+/// The guard against a write that was never meant to happen: a **write** tool's call whose
+/// arguments carry a key its input schema does not declare — `preview` on a tool that has no
+/// preview, a misspelled flag (`previw`) on one that has — or a `preview` that is present but
+/// not `true`/`false` (`null`), is refused whole, with nothing written. Serde alone would drop
+/// the unknown key (and read `null` as absent), and the call would run as a **real** write —
+/// the very call an assistant meant as a dry run before asking for confirmation.
+///
+/// `Some(message)` is the refusal (a tool-level `isError` the assistant can read); `None`
+/// lets the call through. A read tool is never refused here: an ignored argument on a read
+/// changes nothing.
+fn refuse_undeclared_arguments(name: &str, arguments: Option<&JsonObject>) -> Option<String> {
+    let declared = WRITE_TOOL_ARGUMENTS.get(name)?;
+    let arguments = arguments?;
+    let unknown: Vec<&str> = arguments
+        .keys()
+        .map(String::as_str)
+        .filter(|key| !declared.contains(*key))
+        .collect();
+    if unknown.contains(&PREVIEW_ARGUMENT) {
+        return Some(format!(
+            "{name} has no preview (it does not take `preview`), so nothing was changed. Show \
+             the user exactly what the call will change, get their explicit confirmation, then \
+             call {name} again without `preview`."
+        ));
+    }
+    if !unknown.is_empty() {
+        let mut unknown = unknown;
+        unknown.sort_unstable();
+        let listed = declared.iter().map(String::as_str).collect::<Vec<_>>();
+        return Some(format!(
+            "{name} does not take {}, so nothing was changed. Its arguments are: {}.",
+            unknown
+                .iter()
+                .map(|key| format!("`{key}`"))
+                .collect::<Vec<_>>()
+                .join(", "),
+            listed.join(", "),
+        ));
+    }
+    let kind = match arguments.get(PREVIEW_ARGUMENT)? {
+        serde_json::Value::Bool(_) => return None,
+        serde_json::Value::Null => "null",
+        serde_json::Value::String(_) => "a string",
+        serde_json::Value::Number(_) => "a number",
+        serde_json::Value::Array(_) => "an array",
+        serde_json::Value::Object(_) => "an object",
+    };
+    Some(format!(
+        "`preview` must be true or false, not {kind}, so nothing was changed. Call {name} with \
+         `preview: true` to preview it, or without `preview` to make the change."
+    ))
+}
+
 /// A successful result: `structuredContent` plus the same JSON as a text block.
 fn success<T: Serialize>(value: T) -> Result<CallToolResult, ErrorData> {
     let value = serde_json::to_value(value)
@@ -434,6 +514,11 @@ impl TcgLenseMcp {
         // before its arguments are even read — so nothing can be written.
         if is_write_tool(name) && !principal.can_write {
             return Ok(failure(read_only_message(principal.via)));
+        }
+        // Then a write tool's arguments must be the ones its schema declares, and `preview`
+        // a boolean — or a dry run the tool cannot do would run as the real write.
+        if let Some(message) = refuse_undeclared_arguments(name, request.arguments.as_ref()) {
+            return Ok(failure(message));
         }
 
         let ctx = self.context(principal);
@@ -735,6 +820,7 @@ mod tests {
         CARD_CONFIRMATION, COLLECTION_ADD_CONFIRMATION, DECK_CONFIRMATION, FOLDER_CONFIRMATION,
         PRODUCT_CONFIRMATION, SECTION_CONFIRMATION,
     };
+    use serde_json::json;
 
     /// The listed tool called `name`.
     fn tool(name: &str) -> Tool {
@@ -1315,5 +1401,96 @@ mod tests {
             assert!(message.contains("nothing was changed"));
             assert!(message.contains("To make changes"));
         }
+    }
+
+    /// `arguments` as the JSON object a `tools/call` carries.
+    fn object(arguments: serde_json::Value) -> JsonObject {
+        arguments.as_object().cloned().expect("an object")
+    }
+
+    #[test]
+    fn a_write_tool_refuses_an_argument_its_schema_does_not_declare() {
+        // Every write tool has a schema of named properties to check against, and every one of
+        // its own properties passes.
+        let writes: Vec<Tool> = tool_list()
+            .into_iter()
+            .filter(|tool| is_write_tool(&tool.name))
+            .collect();
+        assert_eq!(writes.len(), WRITE_TOOL_ARGUMENTS.len());
+        for tool in &writes {
+            let declared = &WRITE_TOOL_ARGUMENTS[tool.name.as_ref()];
+            assert!(!declared.is_empty(), "{}", tool.name);
+            let all: JsonObject = declared
+                .iter()
+                .map(|key| (key.clone(), serde_json::Value::Bool(true)))
+                .collect();
+            assert_eq!(refuse_undeclared_arguments(&tool.name, Some(&all)), None);
+            assert_eq!(refuse_undeclared_arguments(&tool.name, None), None);
+        }
+
+        // `preview` on a tool without one: refused, saying so, nothing changed.
+        let message = refuse_undeclared_arguments(
+            "delete_deck",
+            Some(&object(json!({ "deck_id": 1, "preview": true }))),
+        )
+        .expect("refused");
+        assert!(message.contains("delete_deck has no preview"), "{message}");
+        assert!(message.contains("nothing was changed"), "{message}");
+        assert!(message.contains("without `preview`"), "{message}");
+        // So is `preview: false` there — the key is undeclared whatever its value.
+        assert!(
+            refuse_undeclared_arguments(
+                "delete_deck",
+                Some(&object(json!({ "deck_id": 1, "preview": false })))
+            )
+            .is_some()
+        );
+
+        // A misspelled flag on a tool that has a preview: named, nothing changed.
+        let message = refuse_undeclared_arguments(
+            "add_cards",
+            Some(&object(json!({ "items": [], "previw": true }))),
+        )
+        .expect("refused");
+        assert!(message.contains("`previw`"), "{message}");
+        assert!(message.contains("nothing was changed"), "{message}");
+        assert!(message.contains("preview"), "{message}");
+
+        // `preview` must be a boolean when given: `null` is not "no preview".
+        for value in [json!(null), json!("true"), json!(1)] {
+            let message = refuse_undeclared_arguments(
+                "add_cards",
+                Some(&object(json!({ "items": [], "preview": value }))),
+            )
+            .expect("refused");
+            assert!(message.contains("must be true or false"), "{message}");
+            assert!(message.contains("nothing was changed"), "{message}");
+        }
+        for value in [json!(true), json!(false)] {
+            assert_eq!(
+                refuse_undeclared_arguments(
+                    "add_cards",
+                    Some(&object(json!({ "items": [], "preview": value })))
+                ),
+                None
+            );
+        }
+
+        // A read tool is left alone: an ignored argument on a read changes nothing.
+        assert_eq!(
+            refuse_undeclared_arguments(
+                "search_cards",
+                Some(&object(
+                    json!({ "queries": ["x"], "preview": true, "bogus": 1 })
+                ))
+            ),
+            None
+        );
+
+        // The instructions tell the assistant so, next to the preview list.
+        assert!(INSTRUCTIONS.contains(
+            "No other tool takes `preview`: a tool that changes anything refuses an argument it \
+             does not list, and changes nothing."
+        ));
     }
 }

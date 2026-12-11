@@ -17,7 +17,10 @@ use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder
 use crate::entities::prelude::{DeckCard, DeckSection};
 use crate::entities::{deck, deck_card, deck_section};
 use crate::error::AppError;
-use crate::handlers::decks::{create_section_on, is_maybeboard_section_name};
+use crate::handlers::decks::{
+    MAX_SECTIONS_PER_DECK, create_section_on, is_maybeboard_section_name, last_section_error,
+    section_cap_error,
+};
 use crate::state::AppState;
 
 use super::ToolFailure;
@@ -26,7 +29,7 @@ use super::ToolFailure;
 pub const FALLBACK_SECTION: &str = "Mainboard";
 
 /// A deck's sections, in display order, looked up by name.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct DeckSections {
     sections: Vec<deck_section::Model>,
 }
@@ -50,6 +53,29 @@ impl DeckSections {
             .await
             .map_err(|e| ToolFailure::from(AppError::from(e)))?;
         Ok(Self { sections })
+    }
+
+    /// Whether `new` more sections fit under the per-deck cap — the refusal
+    /// [`create_section_on`] would answer while creating them, decided up front from the
+    /// sections already read, so a call it refuses is refused before the automatic snapshot
+    /// a real deck edit takes first (`super::deck_snapshots::autosnapshot`) and before any
+    /// section is created. Creating none never fails.
+    pub fn check_room(&self, new: usize) -> Result<(), ToolFailure> {
+        let cap = usize::try_from(MAX_SECTIONS_PER_DECK).unwrap_or(usize::MAX);
+        if new > 0 && self.sections.len().saturating_add(new) > cap {
+            return Err(section_cap_error().into());
+        }
+        Ok(())
+    }
+
+    /// Whether section `id` may be deleted: refused, as
+    /// [`crate::handlers::decks::delete_section_on`] refuses it, when it is the deck's only
+    /// section — decided up front for the same reason as [`Self::check_room`].
+    pub fn check_deletable(&self, id: i32) -> Result<(), ToolFailure> {
+        match self.fallback_for(id) {
+            Some(_) => Ok(()),
+            None => Err(last_section_error().into()),
+        }
     }
 
     /// The section called `name` ([`find_by_name`]'s rule): `Ok(None)` when there is none,

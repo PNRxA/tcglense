@@ -298,7 +298,25 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   a publish cannot be taken back from whoever saw it), `undo_life_change` (it removes a
   recorded change), `update_life_game`, `delete_life_game`, `update_life_player`,
   `remove_life_player`, `update_price_alert` and `delete_price_alert`; `security_tests::mcp`
-  pins the same lists over the wire). Every read that spends a stricter budget
+  pins the same lists over the wire). Right after that check — so a read-only credential still
+  gets its own refusal — the same seam refuses a **write** tool's call whose arguments carry a
+  key its advertised input schema does not declare, or a `preview` that is present but not a
+  boolean (`null` included), with `isError: true`, the key named and nothing written
+  (`server.rs` `refuse_undeclared_arguments`, the allowed keys read once off `tool_list()`'s
+  schemas into `WRITE_TOOL_ARGUMENTS` — never a hand-kept list). Serde alone ignores an unknown
+  key and reads `null` as absent, so `preview: true` on one of the twenty-seven write tools that
+  have no preview, a misspelled `previw`, or `preview: null` would otherwise run as the **real**
+  write the assistant meant to dry-run before asking for confirmation; `preview` on a tool
+  without one answers that the tool has no preview and nothing was changed. The guard needs the
+  schema's property names to be exactly the keys serde accepts: a write tool's input struct
+  takes no `#[serde(alias)]` (serde would accept a key the schema does not show, and the seam
+  would refuse it). The check is **top-level only**: a stray key inside an item of a list
+  argument (`items: [{…, preview: true}]`) is still dropped by serde, as it always was.
+  Read tools are not guarded — an ignored argument on a read changes nothing.
+  Pinned by `server.rs` `a_write_tool_refuses_an_argument_its_schema_does_not_declare` and
+  `security_tests::mcp_preview_refusals` (every preview-less write tool, the database
+  unchanged; `previw` and `null` on a previewable one; `false`/absent still the real write;
+  the read-only refusal first). Every read that spends a stricter budget
   (`get_deck_analysis`, `get_holdings_analysis`, `get_buy_list`, `get_shared_cards`,
   `get_buildable_precons`, `get_needed_cards` with a `precon`, `export_holdings`) is still a
   **read** tool.
@@ -412,7 +430,10 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (`restore_deck_snapshot` omits `undo_snapshot`, `import_deck` answers `deck_id` / `url`
   `null`); a preview is still a write call — refused for a read-only credential by the
   dispatch before its arguments are read, and charging the real call's rate class (Import for
-  the three import-class tools). A new previewable tool keeps all of that, takes
+  the three import-class tools). `preview` on any other write tool, a misspelled flag, or a
+  non-boolean `preview` is refused by the dispatch with nothing written — never run as the
+  real call (`refuse_undeclared_arguments`, above); the instructions say so beside the
+  `Preview first:` list. A new previewable tool keeps all of that, takes
   `preview: Option<bool>`, says `preview: true` in its description and ends with a
   preview-first confirmation sentence, and gets a case in `security_tests::mcp_preview_holdings`
   / `mcp_preview_decks` (the preview answers what the real call then answers from the same
@@ -428,7 +449,19 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `remove_deck_cards`, `move_deck_cards`, `change_deck_card_printings`, `create_deck_section`,
   `update_deck_section`, `delete_deck_section`, `reorder_deck_sections` — once, after
   `load_deck` and every argument check, on the real branch only, in its own transaction
-  committed **before** the edit's. It takes an `assistant` snapshot (§ Decks) unless the deck's
+  committed **before** the edit's. So every whole-call refusal the tool can decide from its
+  arguments and the deck's already-read sections comes **before** it. Three are the tool's
+  own checks, in the tool's own words (they already ran first): a name clash
+  (`DeckSections::check_new_name`), an update that changes nothing, and a reorder not naming
+  each section once. Two reuse the core's own error, so the wording cannot drift: deleting the
+  deck's only section (`DeckSections::check_deletable` → `decks::last_section_error`, the
+  core's 409 — a preview answers the same), and the per-deck section cap — `create_deck_section`, and an
+  add/move whose missing target sections would pass it (`DeckSections::check_room` →
+  `decks::section_cap_error`, the core's 422; `deck_cards::resolve_on` / `deck_move::dry_run_on`
+  resolve every item, writing nothing, before the snapshot, and `create_missing` creates no
+  section of a refused call). A refusal the tool cannot decide from what it has read — the
+  core's per-card quantity cap, read inside the adjust transaction — can still follow a
+  snapshot; per-item failures inside a batch never refuse the call. It takes an `assistant` snapshot (§ Decks) unless the deck's
   newest one is younger than `ASSISTANT_SNAPSHOT_QUIET` (30 minutes from that snapshot, not
   from the last edit), and the tool returns it as
   `auto_snapshot` (absent when none was taken). Never by a preview, by
@@ -438,7 +471,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   the eight descriptions carries `autosnapshot::AUTO_SNAPSHOT_RULE` before its closing
   confirmation sentence (pinned by `server.rs`' tests, as is the instructions' "a preview takes
   none"); `security_tests::mcp_deck_autosnapshot` pins one per window per tool, the
-  budgets, the undo, and none for a preview, the other deck tools, REST or a refused call.
+  budgets, the undo, and none for a preview, the other deck tools, REST or a refused call
+  (a read-only credential, a foreign deck, a bad argument, and each section-decided refusal
+  above — after which the next real edit still takes its snapshot).
 - **Tools call the in-process cores, never HTTP and never a copy.** `search_cards` without a
   `filter` = the universal search's card leg (`handlers::catalog::search_cards`), with each hit the query
   matched by name alone (every word in the card's name) swapped for the newest non-★
@@ -477,8 +512,11 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   universal search's keyword leg — no second matcher; each entry's `rule` / `rule_url` is
   `KeywordEntry::rule`), `search_rules` = the rulebook's own cores (`catalog::rules`:
   `Rulebook::lookup` for a query shaped like a rule number — via `lookup::normalize_number`,
-  `rule ` / `CR ` prefix tolerated — and `Rulebook::search` for words; no second parser or
-  matcher; the lookup's own 32 KB children bound kept). A number-shaped query the rulebook
+  after `tools::rules::as_rule_number`'s thin pre-trim of a `rule` / `CR` / `§` prefix (with a
+  space, a colon or nothing) and the brackets, quotes and trailing `, ; : ) .` a pasted number
+  carries, so `(702.19b)`, `702.19b,` and `CR702.19b` take the number path too while a word
+  query holding digits (`draw 2 cards`) stays words — and `Rulebook::search` for words; no
+  second parser or matcher; the lookup's own 32 KB children bound kept). A number-shaped query the rulebook
   lacks is a per-query `error`, **never** a fallback word search (its hits would be rules
   that merely mention the digits, read as the rule asked for). Every answer carries the
   rulebook's `effective_date` and `source`, which the description and `INSTRUCTIONS` tell the
@@ -1149,11 +1187,16 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   * **Basic lands are split out, not dropped**: every row reports all-card and non-basic counts,
     and `share` is over the non-basic cards (over every card for a basics-only list). "Basic" is
     the deck analysis's own test (`decks::is_basic_land_type_line`, which `card_copy_limit`'s
-    `is_basic_land` delegates to — one implementation) — never a second list of names.
+    `is_basic_land` delegates to — one implementation) — never a second list of names. It is
+    decided **per precon line**, from that precon's own rows (`fold::Line.basic`; a printing
+    with no top-level `type_line` reads its first stored face, `CatalogRow::is_basic_land`),
+    never per identity across the catalog — otherwise a ranking row would depend on which
+    other precons run the card and stop matching its own page's `summary`.
   * **Money**: missing copies at the cheapest printing (the needed list's `cheapest_usd` rule:
     oracle-wide via `load_cheapest_by_oracle`, else the list's own printings); an unpriced
     missing card is counted (`missing_unpriced_cards`), never $0, and the cost is `null` when
-    nothing missing is priced. `sort=cost` puts a floor after every known total.
+    nothing missing is priced. `sort=cost` puts a floor after every known total, and a list
+    with no priced missing card (no floor at all — never a $0 one) after every floor.
   * **Caching**: the ranking rides `analytics_cache` (Collection surface; the params and the
     precon catalog's version — `MAX(precon_decks.id)`, which every wholesale rebuild moves — in
     the key), over a per-process memo of the folded catalog side (`buildable::catalog`, in
@@ -1457,7 +1500,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   Nothing may state **how many** of a token to bring: "create a Treasure" and "create X
   Treasures" are the same relation upstream, so the response counts *cards*, and the SPA
   panel's tests pin that it never words a token quantity. It counts **cards**, so the sources
-  fold by name (`fold_sources_by_name`) like `rules`'s `NameFold` does — a deck row addresses a
+  fold by name (`fold_sources_by_name`) like `analysis::fold_by_name` does — a deck row addresses a
   printing, and a split playset is one card making one token, not two.
   **Legality is two modules, not one:** `analysis::legality` judges each card against the
   format's Scryfall data, `analysis::rules` judges the deck (size, copy limit, command zone,
@@ -1469,6 +1512,18 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   reversible printing repeats one card either side of a `//` ("Okaun, Eye of Chaos // Okaun, Eye
   of Chaos") — a spelling no other card's oracle text ever uses, which is how a published,
   legal precon came to be told its two "Partner with" commanders couldn't lead together.
+  **The copy limit counts a card by identity, not by printed name** (`rules::CardFold`, keyed
+  on `needed::identity_key` — the oracle id, else the name): that reversible printing shares
+  its card's oracle id (issue #769), so one "Sol Ring" beside one "Sol Ring // Sol Ring" is two
+  Sol Rings in a singleton deck, and 3 + 2 across the spellings is five of a 4-of — a
+  name-keyed fold saw two cards of one copy each and passed both. The issue is named by the
+  card's plain name when the fold holds both spellings (`rules::plainer_name` — only ever a
+  swap to one of the `//` name's own halves, so a split card or an MDFC keeps its `A // B`),
+  lists every printing involved, and keeps the deck's order; the per-card limit ("any number
+  of cards named", "up to seven", a basic land) is read off that representative, whose text
+  and type line `CardFacts::from` already take off the first face. `legality`'s restricted
+  count and its one-issue-per-card fold use the same key and the same name, so the
+  per-card and deck-wide halves name one card one way.
   **A commander is not only a creature** — rule 903.3 takes "a creature card, a Vehicle card, or
   a Spacecraft card with one or more power/toughness boxes", so `can_lead` reads that box off the
   row (`CardFacts::has_power_toughness_box`) and not the station reminder text that explains it.
@@ -1516,9 +1571,13 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   paths may go per-copy.**
   **Group draw odds are exact and bounded** (`analysis/odds/`, issue #763): `/odds` answers
   P(every condition holds) for up to **4** AND-combined conditions, each "at least `min` (at
-  most `max`) of a group" — card names, `lands` (the composition's own `type_words` land
-  test), a `DeckRole` (the roles read's own `matches_role`, never a second grammar) or a
-  section by name. One concern per file: `params.rs` is the query grammar
+  most `max`) of a group" — card names (matched through `rules::own_names` — the full name
+  or either `//` half, never `facts.name` alone, so "Fire" counts "Fire // Ice", an MDFC
+  answers to its front face and a reversible `Name // Name` printing to its card; a row is
+  in a group once however many of its names the group lists, which keeps the classes
+  disjoint, and `unmatched_names` reads the same names), `lands` (the composition's own
+  `type_words` land test), a `DeckRole` (the roles read's own `matches_role`, never a second
+  grammar) or a section by name. One concern per file: `params.rs` is the query grammar
   (`<min>[-<max>]:<group>` joined by `;`, names escaped with `\`) and **every bound**
   (`MAX_ODDS_CONDITIONS` 4, `MAX_GROUP_NAMES` 20, `MAX_CONDITION_COUNT` 8, `cards_seen` 1–30 —
   each a `422` before any deck loads; the MCP tool runs the same `validate_conditions` before
@@ -2382,7 +2441,17 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   cards would join the **first** face's card (decided, like its art). Name-keyed folds are
   untouched: "Sol Ring // Sol Ring" is still its own row in the universal search's card leg,
   the deck analysis `fold_by_name` and the deck diff — `rules::answers_to` is what lets a
-  `//`-name answer for its halves. The NULL-oracle branches (`prints`/`sets` fixed count 1,
+  `//`-name answer for its halves. The one exception is **legality**: the copy limit and the
+  restricted count fold by `identity_key`, because being a member of the oracle group is what
+  made the reversible printing a valid swap target and deck pricing's `cheapest` — so a deck
+  can now hold it beside its plain printing, and a name-keyed count would let that deck run
+  two copies of a singleton card unremarked (see § Decks). The name-keyed `fold_by_name`
+  still counts such a deck's card twice in the bracket's Game Changer count and the roles'
+  distinct card count (copies, and so the mana base's sums, are unaffected). For the bracket
+  that is only reachable in a deck the copy limit already reports (it is Commander-only, so
+  singleton); the roles read runs for every format and for none, so a 4-of or format-less
+  deck holding both spellings shows the card twice there with no legality issue beside it —
+  accepted, not fixed. The NULL-oracle branches (`prints`/`sets` fixed count 1,
   `unique:` own group, name-keyed `identity_key`) stay for rows that genuinely have no id
   anywhere. Stored rows heal on the next card bulk import — the first tick after the bulk
   file's `updated_at` moves (daily upstream); the column is in both halves of `flush_cards`, so

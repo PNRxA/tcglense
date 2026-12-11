@@ -18,8 +18,10 @@ import { useAuthedMutation, useAuthedQuery } from '@/lib/queries'
 
 // ---------- Deck snapshot queries + mutations (issue #764) ----------
 //
-// Two read families, both private to the deck's owner and both under the `deck` key head (so
-// `useAuthCacheReset` wipes them on an identity change):
+// Two read families, both private to the deck's owner. Both read through `useAuthedQuery`,
+// which tags them `meta.authed`, so `useAuthCacheReset` (`clearAuthedQueries`) wipes them on
+// an identity change — their key heads are not in `isPerUserQueryKey`'s prefix list, so that
+// tag is the only thing that drops them:
 //
 // * `['deck-snapshots', game, deckId]` — the list. Changes only through the three snapshot
 //   writes below (a restore adds its automatic undo snapshot and may prune an old one).

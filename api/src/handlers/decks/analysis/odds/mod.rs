@@ -34,7 +34,7 @@ use serde::Serialize;
 use crate::error::AppError;
 
 use super::roles::{DeckRole, matches_role};
-use super::rules::{DeckZone, deck_zone};
+use super::rules::{DeckZone, deck_zone, own_names};
 use super::stats::{MAX_CARDS_SEEN, default_library_section_ids, parse_section_ids, type_words};
 use super::{AnalysisEntry, DeckAnalysisInput};
 
@@ -93,8 +93,9 @@ pub struct DeckOddsConditionResult {
     pub copies: i64,
     /// This condition **alone** after `cards_seen` cards.
     pub probability: f64,
-    /// For a `cards` group: the names asked for that are not in the library (a typo, or a
-    /// card outside the shuffled sections). Empty otherwise.
+    /// For a `cards` group: the names asked for that no library card answers to — by its
+    /// full name or either `//` half (a typo, or a card outside the shuffled sections).
+    /// Empty otherwise.
     pub unmatched_names: Vec<String>,
     /// Whether the count is a floor (a role group) — the true odds can only be higher.
     pub is_floor: bool,
@@ -180,15 +181,21 @@ fn label(input: &DeckAnalysisInput, group: &DeckOddsGroup) -> String {
     }
 }
 
-/// Whether one deck row counts towards a resolved group. `role_cache` memoises the role
-/// grammar per card name — every printing of a name has the same rules text.
+/// Whether one deck row counts towards a resolved group. `own` is the row's
+/// [`own_names`] — its printed name and each `//` half, lowercased — so a `cards` group
+/// finds "Fire // Ice" by "Fire", an MDFC by its front face, and a reversible printing
+/// ("Okaun, Eye of Chaos // Okaun, Eye of Chaos") by the card's own name. A yes/no per row,
+/// never a count: a group listing both "Fire" and "Fire // Ice" still holds the row once,
+/// which is what keeps the membership classes below disjoint. `role_cache` memoises the
+/// role grammar per card name — every printing of a name has the same rules text.
 fn counts_towards(
     group: &Resolved,
     entry: &AnalysisEntry,
+    own: &[String],
     role_cache: &mut HashMap<(String, DeckRole), bool>,
 ) -> bool {
     match group {
-        Resolved::Names(names) => names.contains(&entry.facts.name.to_lowercase()),
+        Resolved::Names(names) => own.iter().any(|name| names.contains(name)),
         Resolved::Lands => type_words(entry.facts.type_line.as_deref()).contains("Land"),
         Resolved::Role(role) => *role_cache
             .entry((entry.facts.name.clone(), *role))
@@ -245,10 +252,12 @@ pub(crate) fn analyse_odds(
             continue;
         }
         library_size = library_size.saturating_add(copies);
-        library_names.insert(entry.facts.name.to_lowercase());
+        let own = own_names(&entry.facts);
+        // Every name the row answers to, so `unmatched_names` agrees with what counted.
+        library_names.extend(own.iter().cloned());
         let mut mask = 0u32;
         for (bit, group) in resolved.iter().enumerate() {
-            if counts_towards(group, entry, &mut role_cache) {
+            if counts_towards(group, entry, &own, &mut role_cache) {
                 mask |= 1 << bit;
                 group_copies[bit] = group_copies[bit].saturating_add(copies);
             }
@@ -464,6 +473,60 @@ mod tests {
             odds.conditions[0].unmatched_names,
             vec!["Tatyova".to_string(), "Sol Rnig".to_string()],
             "the commander is not in the library"
+        );
+    }
+
+    #[test]
+    fn a_name_matches_a_card_by_any_of_its_own_names() {
+        let multi = deck(
+            sections(),
+            vec![
+                entry("fi", "Fire // Ice", MAIN, 4, 0).type_line("Instant // Instant"),
+                entry("bg", "Bala Ged Recovery // Bala Ged Sanctuary", MAIN, 2, 0)
+                    .type_line("Sorcery // Land"),
+                entry(
+                    "ok",
+                    "Okaun, Eye of Chaos // Okaun, Eye of Chaos",
+                    MAIN,
+                    1,
+                    0,
+                )
+                .type_line("Legendary Creature — Cyclops Berserker"),
+                entry("b", "Grizzly Bears", MAIN, 33, 0).type_line("Creature — Bear"),
+            ],
+        );
+        // Either half of a split card, its full name, in any case.
+        for name in ["Fire", "ice", "Fire // Ice", "FIRE // ICE"] {
+            let odds = analyse_odds(&multi, &request(&format!("1:cards:{name}"))).unwrap();
+            assert_eq!(odds.conditions[0].copies, 4, "{name}");
+            assert!(odds.conditions[0].unmatched_names.is_empty(), "{name}");
+            assert!(odds.probability > 0.0, "{name}");
+        }
+        // An MDFC by its front face; a reversible printing by the card's own name.
+        let odds = analyse_odds(&multi, &request("1:cards:Bala Ged Recovery")).unwrap();
+        assert_eq!(odds.conditions[0].copies, 2);
+        let odds = analyse_odds(&multi, &request("1:cards:Okaun, Eye of Chaos")).unwrap();
+        assert_eq!(odds.conditions[0].copies, 1);
+        assert!(odds.conditions[0].unmatched_names.is_empty());
+
+        // A group naming one card twice over holds its row once: the classes stay a
+        // partition, so this is exactly the four-copy single-name curve.
+        let odds = analyse_odds(&multi, &request("1:cards:Fire|Fire // Ice|Ice|Okaun")).unwrap();
+        assert_eq!(odds.conditions[0].copies, 4);
+        assert_eq!(
+            odds.conditions[0].unmatched_names,
+            vec!["Okaun".to_string()]
+        );
+        for (index, p) in odds.curve.iter().enumerate() {
+            let expected = draw_probability(40, 4, index as i64 + 1);
+            assert!((p - expected).abs() < 1e-12, "{index}: {p} vs {expected}");
+        }
+        // A name the deck genuinely lacks is still reported.
+        let odds = analyse_odds(&multi, &request("1:cards:Ice|Lightning Bolt")).unwrap();
+        assert_eq!(odds.conditions[0].copies, 4);
+        assert_eq!(
+            odds.conditions[0].unmatched_names,
+            vec!["Lightning Bolt".to_string()]
         );
     }
 

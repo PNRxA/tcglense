@@ -320,6 +320,73 @@ describe('RuleView', () => {
     await flushPromises()
     expect(router.currentRoute.value.path).toBe('/rules/mtg/702.19b')
   })
+
+  it('keeps the hash and query on the canonicalising replace', async () => {
+    api.getRule.mockResolvedValue(subruleLookup())
+    await mountAt('/rules/mtg/702.19B?from=search#702.19b', RuleView)
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/rules/mtg/702.19b')
+    expect(router.currentRoute.value.hash).toBe('#702.19b')
+    expect(router.currentRoute.value.query).toEqual({ from: 'search' })
+  })
+
+  it('looks up the hash as vue-router decoded it, never decoding twice', async () => {
+    api.getRule.mockResolvedValue(trampleLookup())
+    const lookups = vi.spyOn(document, 'getElementById')
+    const errors: unknown[] = []
+    try {
+      router = createRouter({
+        history: createMemoryHistory(),
+        routes: [{ path: '/rules/:game/:number', component: RuleView, props: true }],
+      })
+      // `#%25` is a literal `%` once decoded; a second decode would throw a URIError.
+      await router.push('/rules/mtg/702.19#%25')
+      await router.isReady()
+      expect(router.currentRoute.value.hash).toBe('#%')
+      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      mount(RuleView, {
+        props: { game: 'mtg', number: '702.19' },
+        global: {
+          plugins: [router, createPinia(), [VueQueryPlugin, { queryClient }]],
+          config: { errorHandler: (error) => void errors.push(error) },
+        },
+      })
+      await flushPromises()
+      await flushPromises()
+      expect(errors).toEqual([])
+      expect(lookups).toHaveBeenCalledWith('%')
+    } finally {
+      lookups.mockRestore()
+    }
+  })
+
+  it('scrolls a deep-linked child into view once the lookup lands', async () => {
+    api.getRule.mockResolvedValue(trampleLookup())
+    const scrolled: string[] = []
+    const original = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolled.push(this.id)
+    }
+    try {
+      router = createRouter({
+        history: createMemoryHistory(),
+        routes: [{ path: '/rules/:game/:number', component: RuleView, props: true }],
+      })
+      await router.push('/rules/mtg/702.19#702.19b')
+      await router.isReady()
+      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      mount(RuleView, {
+        props: { game: 'mtg', number: '702.19' },
+        attachTo: document.body,
+        global: { plugins: [router, createPinia(), [VueQueryPlugin, { queryClient }]] },
+      })
+      await flushPromises()
+      await flushPromises()
+      expect(scrolled).toEqual(['702.19b'])
+    } finally {
+      Element.prototype.scrollIntoView = original
+    }
+  })
 })
 
 describe('KeywordView rule link', () => {

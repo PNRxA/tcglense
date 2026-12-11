@@ -27,10 +27,13 @@ export function useRulesQuery(game: Ref<string>, q: Ref<string>) {
   })
 
   const searching = computed(() => trimmed.value.length > 0)
+  /** The answer is the *current* query's: `trimmed` rides the key, so anything but
+   * `keepPreviousData`'s placeholder answered this very query. Never compared against the
+   * server's echoed `query` — JS `trim` and Rust's `str::trim` disagree on a few code points
+   * (U+0085, U+FEFF), and such a query would never match its own echo. */
+  const current = computed(() => searching.value && !query.isPlaceholderData.value)
   /** The hits for the *current* query — never a previous query's while the new one loads. */
-  const hits = computed(() =>
-    searching.value && query.data.value?.query === trimmed.value ? query.data.value.data : [],
-  )
+  const hits = computed(() => (current.value ? (query.data.value?.data ?? []) : []))
   /** A rejected query (over 200 characters or 32 words) answers 422 with a reason. */
   const searchError = computed(() => {
     const error = query.error.value
@@ -45,7 +48,7 @@ export function useRulesQuery(game: Ref<string>, q: Ref<string>) {
     ),
     searching,
     hits,
-    total: computed(() => (searching.value ? (query.data.value?.total ?? null) : null)),
+    total: computed(() => (current.value ? (query.data.value?.total ?? null) : null)),
     sections: computed(() => query.data.value?.sections ?? []),
     source: computed(() => query.data.value?.source),
     effectiveDate: computed(() => query.data.value?.effective_date),

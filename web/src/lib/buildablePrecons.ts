@@ -64,16 +64,22 @@ export function buildableProgressLine(
   return basics > 0 ? `${pct} · ${cards} + ${basicLands(basics)} to go` : `${pct} · ${cards} to go`
 }
 
-/** The cost to finish as the tile states it: "$41.20 to finish", or "at least $41.20 to
- *  finish" when an unpriced missing card makes the sum a floor. `null` when there is nothing
- *  to say — a complete deck, or a shortfall with no price anywhere (never "$0"). */
+/** The cost to finish as the tile and the precon page state it: "$41.20 to finish", or "at
+ *  least $41.20 to finish" when an unpriced missing card makes the sum a floor. A shortfall
+ *  with no price anywhere says so — "no prices for the missing cards", never "$0" and never a
+ *  blank that reads as a value that failed to load. `null` only for a complete deck. */
 export function buildableCostLine(
   row: Pick<BuildablePrecon, 'missing_count' | 'missing_cheapest_usd' | 'missing_unpriced_cards'>,
   formatUsd: (raw: string | null | undefined) => string | null,
 ): { text: string; title: string } | null {
   if (isComplete(row)) return null
   const cost = formatUsd(row.missing_cheapest_usd)
-  if (!cost) return null
+  if (!cost) {
+    return {
+      text: 'no prices for the missing cards',
+      title: 'None of the missing cards has a price yet, so there is no cost to finish to show.',
+    }
+  }
   const unpriced = row.missing_unpriced_cards
   const floor = unpriced > 0
   return {

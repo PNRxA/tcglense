@@ -15,9 +15,10 @@ use serde::Serialize;
 
 use super::rules::{
     DeckRuleCardStatus, DeckRuleSeverity, DeckRuleViolation, command_zone_section_ids,
-    evaluate_deck_rules,
+    evaluate_deck_rules, plainer_name,
 };
 use super::{CardFacts, DeckAnalysisInput};
+use crate::handlers::decks::needed::identity_key;
 
 /// A legality value as the provider writes it. Anything else is treated as unknown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,7 +55,8 @@ impl From<DeckRuleCardStatus> for DeckIssueStatus {
     }
 }
 
-/// One offending card name in a deck (all printings of a name fold into one issue).
+/// One offending card in a deck (all printings of a card fold into one issue, by identity —
+/// the oracle id, else the name — so a reversible `Name // Name` printing joins its card's).
 #[derive(Clone, Debug, Serialize, utoipa::ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct DeckLegalityIssue {
@@ -79,7 +81,7 @@ pub struct DeckLegality {
     pub issues: Vec<DeckLegalityIssue>,
     /// Deck-wide construction breaches (size, command zone, colour identity).
     pub violations: Vec<DeckRuleViolation>,
-    /// Per-**printing** status for every entry belonging to an offending name, keyed by
+    /// Per-**printing** status for every entry belonging to an offending card, keyed by
     /// external card id — what a deck view chips onto a tile.
     pub card_statuses: BTreeMap<String, DeckIssueStatus>,
     /// Cards whose catalog row carries no legality data at all (not counted as issues).
@@ -102,25 +104,38 @@ pub(crate) fn status_of(card: &CardFacts, format_key: &str) -> Option<LegalitySt
 /// Evaluate a deck against a format key. Per-card semantics:
 ///
 /// - `banned` / `not_legal` in the format -> an issue, always.
-/// - `restricted` -> an issue only when more than one total copy of that name is in the
+/// - `restricted` -> an issue only when more than one total copy of that card is in the
 ///   deck (Vintage's "max 1 copy" rule). Pauper Commander is the exception: the provider
 ///   writes `restricted` there to mean "legal only as the commander" (an uncommon
 ///   creature), so it's an issue when the card sits anywhere *but* the command zone.
 /// - A card with no legality data, or a legalities object missing this format's key, is
 ///   counted in `unknown_count` and never flagged.
 ///
-/// Copy counts fold across sections **and** printings by card name, so 2x of one printing
-/// of a restricted card plus 1x of another printing is still a breach.
+/// Copy counts fold across sections **and** printings by card identity (`identity_key`, as
+/// the construction rules' copy limit does), so 2x of one printing of a restricted card plus
+/// 1x of another printing — a reversible `Name // Name` one included — is still a breach.
 pub(crate) fn evaluate_deck_legality(format_key: &str, input: &DeckAnalysisInput) -> DeckLegality {
     // The deck proper: a maybeboard card is under consideration, not played, so it is no
     // more part of the legality verdict than it is of the card count (issue #570).
     let entries = input.deck_proper();
 
-    // Pass 1: fold total copies per card name (restricted needs cross-printing totals).
-    let mut copies_by_name: HashMap<&str, i64> = HashMap::new();
+    // Pass 1: fold total copies per card identity (restricted needs cross-printing totals),
+    // with the name the card is reported under — the plain one when a reversible printing's
+    // `Name // Name` sits beside it, as the copy-limit fold names it.
+    let mut by_card: HashMap<String, (&CardFacts, i64)> = HashMap::new();
+    let mut key_by_printing: HashMap<&str, String> = HashMap::new();
     for entry in &entries {
-        *copies_by_name.entry(entry.facts.name.as_str()).or_default() += entry.signed_copies();
+        let key = identity_key(entry.facts.oracle_id.as_deref(), &entry.facts.name);
+        key_by_printing.insert(entry.facts.id.as_str(), key.clone());
+        let (facts, copies) = by_card.entry(key).or_insert((&entry.facts, 0));
+        *copies += entry.signed_copies();
+        if plainer_name(facts, &entry.facts) {
+            *facts = &entry.facts;
+        }
     }
+    let card_of = |card_id: &str| -> Option<&(&CardFacts, i64)> {
+        by_card.get(key_by_printing.get(card_id)?)
+    };
 
     // Pass 2: judge each printing against the card's own legality data.
     let command_zone = command_zone_section_ids(&input.sections);
@@ -131,10 +146,7 @@ pub(crate) fn evaluate_deck_legality(format_key: &str, input: &DeckAnalysisInput
             unknown_count += 1;
             continue;
         };
-        let quantity = copies_by_name
-            .get(entry.facts.name.as_str())
-            .copied()
-            .unwrap_or(0);
+        let quantity = card_of(&entry.facts.id).map_or(0, |(_, copies)| *copies);
         let issue = match status {
             LegalityStatus::Banned => Some(DeckIssueStatus::Banned),
             LegalityStatus::NotLegal => Some(DeckIssueStatus::NotLegal),
@@ -167,12 +179,20 @@ pub(crate) fn evaluate_deck_legality(format_key: &str, input: &DeckAnalysisInput
         quantity: issue.quantity,
     }));
 
-    // Fold to one issue per name and one chip per printing, keeping the worst status of
-    // each. First seen wins a tie, so the list reads in the deck's own card order.
+    // Fold to one issue per card and one chip per printing, keeping the worst status of
+    // each. First seen wins a tie, so the list reads in the deck's own card order. Keyed by
+    // the printing's identity (every issue names a deck printing), named as pass 1 named it.
     let mut card_statuses: BTreeMap<String, DeckIssueStatus> = BTreeMap::new();
     let mut issue_order: Vec<String> = Vec::new();
-    let mut issue_by_name: HashMap<String, DeckLegalityIssue> = HashMap::new();
-    for issue in found {
+    let mut issue_by_card: HashMap<String, DeckLegalityIssue> = HashMap::new();
+    for mut issue in found {
+        if let Some((facts, _)) = card_of(&issue.card_id) {
+            issue.name = facts.name.clone();
+        }
+        let key = key_by_printing
+            .get(issue.card_id.as_str())
+            .cloned()
+            .unwrap_or_else(|| issue.name.clone());
         card_statuses
             .entry(issue.card_id.clone())
             .and_modify(|previous| {
@@ -181,21 +201,21 @@ pub(crate) fn evaluate_deck_legality(format_key: &str, input: &DeckAnalysisInput
                 }
             })
             .or_insert(issue.status);
-        match issue_by_name.get_mut(&issue.name) {
+        match issue_by_card.get_mut(&key) {
             Some(existing) => {
                 if issue.status < existing.status {
                     *existing = issue;
                 }
             }
             None => {
-                issue_order.push(issue.name.clone());
-                issue_by_name.insert(issue.name.clone(), issue);
+                issue_order.push(key.clone());
+                issue_by_card.insert(key, issue);
             }
         }
     }
     let mut issues: Vec<DeckLegalityIssue> = issue_order
         .into_iter()
-        .filter_map(|name| issue_by_name.remove(&name))
+        .filter_map(|key| issue_by_card.remove(&key))
         .collect();
     issues.sort_by(|left, right| {
         left.status.cmp(&right.status).then_with(|| {
@@ -307,6 +327,44 @@ mod tests {
         assert_eq!(result.issues[0].status, DeckIssueStatus::Restricted);
         assert_eq!(result.issues[0].quantity, 2);
         assert_eq!(result.card_statuses.len(), 2, "one chip per printing");
+    }
+
+    #[test]
+    fn a_reversible_printing_is_one_card_with_its_plain_printing() {
+        // Sol Ring is restricted in Vintage; the Secret Lair reversible printing shares its
+        // oracle id, so one of each is two copies — one issue, under the card's own name.
+        let mut sld = entry("sld", "Sol Ring // Sol Ring", 1, 1, 0).legal("vintage", "restricted");
+        sld.facts.oracle_id = Some("o-sol".into());
+        let mut plain = entry("c21", "Sol Ring", 1, 1, 0).legal("vintage", "restricted");
+        plain.facts.oracle_id = Some("o-sol".into());
+        let result = analyse_legality(
+            Some("Vintage"),
+            &deck(vec![section(1, "Main", false)], vec![sld, plain]),
+        )
+        .unwrap();
+        assert_eq!(result.issues.len(), 1, "{:?}", result.issues);
+        assert_eq!(result.issues[0].name, "Sol Ring");
+        assert_eq!(result.issues[0].status, DeckIssueStatus::Restricted);
+        assert_eq!(result.issues[0].quantity, 2);
+        assert_eq!(result.card_statuses.len(), 2, "one chip per printing");
+
+        // And the singleton rule names it once in Commander too (the rules' own issue).
+        let mut sld = entry("sld", "Sol Ring // Sol Ring", 1, 1, 0).legal("commander", "legal");
+        sld.facts.oracle_id = Some("o-sol".into());
+        let mut plain = entry("c21", "Sol Ring", 1, 1, 0).legal("commander", "legal");
+        plain.facts.oracle_id = Some("o-sol".into());
+        let result = analyse_legality(
+            Some("Commander"),
+            &deck(vec![section(1, "Main", false)], vec![sld, plain]),
+        )
+        .unwrap();
+        let over: Vec<_> = result
+            .issues
+            .iter()
+            .filter(|i| i.status == DeckIssueStatus::OverLimit)
+            .collect();
+        assert_eq!(over.len(), 1);
+        assert_eq!((over[0].name.as_str(), over[0].quantity), ("Sol Ring", 2));
     }
 
     #[test]

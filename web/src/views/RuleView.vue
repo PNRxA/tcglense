@@ -36,20 +36,28 @@ const { query, lookup, notFound, rule, children } = useRuleLookup(game, number)
 const gameName = useGameName(game)
 
 // A non-canonical spelling the API still resolved (`/rules/mtg/702.19B`, a trailing dot) is
-// replaced with the canonical URL, so one rule never renders at two addresses.
+// replaced with the canonical URL, so one rule never renders at two addresses. The hash (and
+// any query) rides along, so `/rules/mtg/702.19B#702.19b` still lands on its anchor.
 watchEffect(() => {
   const found = rule.value
-  if (found && found.number !== props.number) router.replace(rulePath(props.game, found.number))
+  if (found && found.number !== props.number) {
+    router.replace({
+      path: rulePath(props.game, found.number),
+      query: route.query,
+      hash: route.hash,
+    })
+  }
 })
 
 // A deep link to a child (`/rules/mtg/702.19#702.19b`) lands on it once the list exists — the
-// router's own hash scroll runs before the lookup answers.
+// router's own hash scroll runs before the lookup answers. vue-router already decodes
+// `route.hash`, so it is used as given: decoding again would throw on a literal `%`.
 watch(
   () => query.isSuccess.value,
   async (loaded) => {
     if (!loaded || !route.hash) return
     await nextTick()
-    document.getElementById(decodeURIComponent(route.hash.slice(1)))?.scrollIntoView()
+    document.getElementById(route.hash.slice(1))?.scrollIntoView()
   },
   { immediate: true },
 )
