@@ -198,7 +198,7 @@ pub struct PlaySeat {
 }
 
 /// One log line.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct PlayLogLine {
     pub id: u32,
     /// `action`, `chat` or `system`.
@@ -252,43 +252,121 @@ pub struct PlayTable {
     pub omitted: Vec<String>,
 }
 
+/// Which log lines an answer carries: the newest `entries` of those with an id greater than
+/// `after` (every line the snapshot carries when `after` is absent).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LogWindow {
+    pub entries: usize,
+    pub after: Option<u32>,
+}
+
+impl LogWindow {
+    /// The newest `entries` lines, whatever the caller saw before (the tests' window; the
+    /// tools always pass the caller's `after_log_id`).
+    #[cfg(test)]
+    pub fn newest(entries: usize) -> Self {
+        LogWindow {
+            entries,
+            after: None,
+        }
+    }
+}
+
+/// The log lines `window` selects from `snapshot` (oldest first), and — when the caller named
+/// the line it last saw and some lines newer than it are not among them (cut by `entries`, or
+/// already gone from the table's stored log) — a counted note saying so ([`missed_note`]).
+pub fn log_lines(snapshot: &Snapshot, window: LogWindow) -> (Vec<PlayLogLine>, Option<String>) {
+    let newer: Vec<&LogEntry> = snapshot
+        .log
+        .iter()
+        .filter(|entry| window.after.is_none_or(|after| entry.id > after))
+        .collect();
+    let from = newer.len().saturating_sub(window.entries);
+    let lines: Vec<PlayLogLine> = newer[from..]
+        .iter()
+        .map(|e| PlayLogLine::from(*e))
+        .collect();
+    let note = missed_note(snapshot, window.after, lines.len());
+    (lines, note)
+}
+
+/// How every "lines after id N" note starts — what [`recount_missed`] finds it by.
+const MISSED_PREFIX: &str = "log lines after id ";
+
+/// The counted note for a caller who last saw log line `after` and is shown `shown` of the
+/// lines after it. Log ids are consecutive within a room (the engine mints them one by one and
+/// trims only the oldest), so how many lines came after `after` is exact. `None` when nothing
+/// newer was left out (or the caller named no line).
+pub fn missed_note(snapshot: &Snapshot, after: Option<u32>, shown: usize) -> Option<String> {
+    let after = after?;
+    let newest = snapshot.log.last()?.id;
+    let total = newest.saturating_sub(after) as usize;
+    (total > shown).then(|| {
+        format!(
+            "{MISSED_PREFIX}{after}: {shown} of {total} shown (the older ones were cut; read \
+             more with a larger log_entries — lines the table no longer keeps are gone)"
+        )
+    })
+}
+
+/// Make `omitted`'s "lines after id N" note match the log an answer finally carries: called
+/// once after the last cut that can drop log lines, it replaces the note the selection wrote
+/// (or adds one a later cut made necessary, or drops one that no longer applies), first in
+/// the list where the selection put it.
+pub fn recount_missed(
+    omitted: &mut Vec<String>,
+    snapshot: &Snapshot,
+    after: Option<u32>,
+    shown: usize,
+) {
+    omitted.retain(|note| !note.starts_with(MISSED_PREFIX));
+    if let Some(note) = missed_note(snapshot, after, shown) {
+        omitted.insert(0, note);
+    }
+}
+
+/// Whose turn it is, for `viewer`.
+pub fn turn_of(snapshot: &Snapshot, viewer: SeatId) -> PlayTurn {
+    PlayTurn {
+        number: snapshot.turn.number,
+        active_seat_id: snapshot.turn.active_seat,
+        yours: snapshot.turn.active_seat == Some(viewer),
+        phase: snapshot.turn.phase,
+    }
+}
+
 /// The table for `snapshot`'s viewer (the assistant seat), within [`MAX_TABLE_BYTES`], with
-/// the newest `log_entries` log lines.
-pub fn table(snapshot: &Snapshot, log_entries: usize) -> PlayTable {
-    table_within(snapshot, log_entries, MAX_TABLE_BYTES)
+/// the log lines `log` selects.
+pub fn table(snapshot: &Snapshot, log: LogWindow) -> PlayTable {
+    table_within(snapshot, log, MAX_TABLE_BYTES)
 }
 
 /// [`table`] within `budget` bytes (what is left of [`MAX_TABLE_BYTES`] beside a peek).
-pub fn table_within(snapshot: &Snapshot, log_entries: usize, budget: usize) -> PlayTable {
+pub fn table_within(snapshot: &Snapshot, log: LogWindow, budget: usize) -> PlayTable {
     let viewer = snapshot.viewer_seat.unwrap_or_default();
-    let mut table = build(snapshot, viewer, log_entries, true);
-    fit(&mut table, snapshot, viewer, budget);
+    let mut table = build(snapshot, viewer, log, true);
+    fit(&mut table, snapshot, viewer, log, budget);
     table
 }
 
-fn build(snapshot: &Snapshot, viewer: SeatId, log_entries: usize, with_text: bool) -> PlayTable {
+fn build(snapshot: &Snapshot, viewer: SeatId, log: LogWindow, with_text: bool) -> PlayTable {
     let cards: HashMap<CardId, &CardView> = snapshot.cards.iter().map(|c| (c.id, c)).collect();
     let seats = snapshot
         .seats
         .iter()
         .map(|seat| play_seat(seat, viewer, &cards, with_text))
         .collect();
-    let from = snapshot.log.len().saturating_sub(log_entries);
+    let (log, missed) = log_lines(snapshot, log);
     PlayTable {
         version: snapshot.version,
         status: snapshot.status,
         format: snapshot.format.clone(),
         your_seat_id: viewer,
-        turn: PlayTurn {
-            number: snapshot.turn.number,
-            active_seat_id: snapshot.turn.active_seat,
-            yours: snapshot.turn.active_seat == Some(viewer),
-            phase: snapshot.turn.phase,
-        },
+        turn: turn_of(snapshot, viewer),
         winner: snapshot.winner,
         seats,
-        log: snapshot.log[from..].iter().map(PlayLogLine::from).collect(),
-        omitted: Vec::new(),
+        log,
+        omitted: missed.into_iter().collect(),
     }
 }
 
@@ -339,13 +417,19 @@ pub fn size_of<T: Serialize>(value: &T) -> usize {
 
 /// Shed detail until the table fits `budget`, naming each cut. Steps 1–4 keep every card;
 /// step 5 is the board-size-independent last resort that makes the budget a hard cap.
-fn fit(table: &mut PlayTable, snapshot: &Snapshot, viewer: SeatId, budget: usize) {
+fn fit(
+    table: &mut PlayTable,
+    snapshot: &Snapshot,
+    viewer: SeatId,
+    window: LogWindow,
+    budget: usize,
+) {
     if size_of(table) <= budget {
         return;
     }
     // 1. Rules text: every card keeps its card_id, so get_card reads it back.
     let log = table.log.len();
-    *table = build(snapshot, viewer, log, false);
+    *table = build(snapshot, viewer, window, false);
     table
         .omitted
         .push("rules text (read a card's with get_card and its card_id)".to_string());
@@ -357,6 +441,10 @@ fn fit(table: &mut PlayTable, snapshot: &Snapshot, viewer: SeatId, budget: usize
     if table.log.len() > keep {
         table.log.drain(..table.log.len() - keep);
         table.omitted.push("older log lines".to_string());
+        // The selection's "lines after id N" count is stale now: recount on what is left,
+        // before the size is checked, so the cap still holds with the note.
+        let shown = table.log.len();
+        recount_missed(&mut table.omitted, snapshot, window.after, shown);
         if size_of(table) <= budget {
             return;
         }
@@ -392,6 +480,9 @@ fn fit(table: &mut PlayTable, snapshot: &Snapshot, viewer: SeatId, budget: usize
     }
     // 5. Last resort: whole cards from the end of the longest list, in priority order.
     cut_cards(table, viewer, budget);
+    // The last resort may have dropped the log too: recount the "lines after id N" note.
+    let shown = table.log.len();
+    recount_missed(&mut table.omitted, snapshot, window.after, shown);
 }
 
 /// The lists step 5 may cut, in the order it cuts them: the other seats' battlefields, then
@@ -763,7 +854,10 @@ mod tests {
             seat(1, Some(vec![]), vec![2]),
             seat(2, Some(vec![1]), vec![]),
         ];
-        let table = table(&snapshot(cards, seats, 3), DEFAULT_LOG_ENTRIES);
+        let table = table(
+            &snapshot(cards, seats, 3),
+            LogWindow::newest(DEFAULT_LOG_ENTRIES),
+        );
         let json = serde_json::to_string(&table).unwrap();
         assert_eq!(table.your_seat_id, 2);
         assert!(table.turn.yours);
@@ -778,8 +872,8 @@ mod tests {
         assert!(!json.contains("\"x\""), "no layout coordinates");
     }
 
-    #[test]
-    fn an_oversized_table_sheds_text_then_log_then_piles_and_says_so() {
+    /// Seat 1 with 120 permanents and a 400-card graveyard, every card with long rules text.
+    fn oversized_board() -> (Vec<CardView>, Vec<SeatSnapshot>) {
         let long = "x".repeat(MAX_CARD_TEXT);
         let mut cards = Vec::new();
         let mut battlefield = Vec::new();
@@ -804,14 +898,53 @@ mod tests {
         }
         let mut one = seat(1, Some(vec![]), battlefield);
         one.graveyard = graveyard;
-        let seats = vec![one, seat(2, Some(vec![]), vec![])];
-        let table = table(&snapshot(cards, seats, 50), MAX_LOG_ENTRIES);
+        (cards, vec![one, seat(2, Some(vec![]), vec![])])
+    }
+
+    #[test]
+    fn an_oversized_table_sheds_text_then_log_then_piles_and_says_so() {
+        let (cards, seats) = oversized_board();
+        let table = table(
+            &snapshot(cards, seats, 50),
+            LogWindow::newest(MAX_LOG_ENTRIES),
+        );
         assert!(size_of(&table) <= MAX_TABLE_BYTES, "{}", size_of(&table));
         assert!(table.omitted.iter().any(|o| o.starts_with("rules text")));
         assert!(table.seats[0].battlefield.iter().all(|c| c.text.is_none()));
         assert_eq!(table.seats[0].graveyard_count, 400);
         // Every battlefield card is still there, by name and id.
         assert_eq!(table.seats[0].battlefield.len(), 120);
+        assert!(table.omitted.iter().any(|o| o.starts_with("older log")));
+
+        // The "lines after id N" count follows the log the fit leaves, not the selection's:
+        // all nineteen lines after id 30 were selected (no note), the fit kept five — the note
+        // appears with the final count…
+        let (cards, seats) = oversized_board();
+        let snap = snapshot(cards, seats, 50);
+        let after = |after, entries| LogWindow {
+            entries,
+            after: Some(after),
+        };
+        let cut = table_within(&snap, after(30, 50), MAX_TABLE_BYTES);
+        assert_eq!(cut.log.len(), ACTION_LOG_ENTRIES);
+        let notes: Vec<&String> = cut
+            .omitted
+            .iter()
+            .filter(|o| o.starts_with("log lines after id"))
+            .collect();
+        assert_eq!(notes.len(), 1, "{:?}", cut.omitted);
+        assert!(notes[0].contains("5 of 19 shown"), "{}", notes[0]);
+        // …and a note the selection wrote (20 of the 39 after id 10) is recounted, never kept
+        // stale beside the new one.
+        let cut = table_within(&snap, after(10, 20), MAX_TABLE_BYTES);
+        let notes: Vec<&String> = cut
+            .omitted
+            .iter()
+            .filter(|o| o.starts_with("log lines after id"))
+            .collect();
+        assert_eq!(notes.len(), 1, "{:?}", cut.omitted);
+        assert!(notes[0].contains("5 of 39 shown"), "{}", notes[0]);
+        assert!(size_of(&cut) <= MAX_TABLE_BYTES);
     }
 
     #[test]
@@ -844,7 +977,7 @@ mod tests {
             seats.push(seat(seat_id, Some(hand), battlefield));
         }
         let snapshot = snapshot(cards, seats, 50);
-        let table = table(&snapshot, MAX_LOG_ENTRIES);
+        let table = table(&snapshot, LogWindow::newest(MAX_LOG_ENTRIES));
         let size = size_of(&table);
         assert!(size <= MAX_TABLE_BYTES, "{size}");
         // Every shedding step ran, and the last one named its counts.
@@ -870,7 +1003,7 @@ mod tests {
         assert!(!cuts.iter().any(|c| c.contains("hand")));
 
         // And a smaller budget (beside a peek) is a hard cap too.
-        let squeezed = table_within(&snapshot, MAX_LOG_ENTRIES, 8 * 1024);
+        let squeezed = table_within(&snapshot, LogWindow::newest(MAX_LOG_ENTRIES), 8 * 1024);
         assert!(size_of(&squeezed) <= 8 * 1024, "{}", size_of(&squeezed));
     }
 
