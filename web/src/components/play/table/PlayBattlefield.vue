@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import PlayCard from '@/components/play/table/PlayCard.vue'
 import PlayCardMenu from '@/components/play/table/PlayCardMenu.vue'
 import { usePlayTableContext } from '@/composables/usePlayTable'
-import { battlefieldLayout } from '@/lib/playTable'
+import { battlefieldLayout, cardPlacement } from '@/lib/playTable'
 import type { PlayCardView } from '@/lib/api/play'
 
 // One seat's board.
@@ -82,7 +82,7 @@ function onFocus(event: FocusEvent, card: PlayCardView) {
     ref="el"
     :data-play-drop="interactive ? 'battlefield' : undefined"
     :data-play-seat="seatId"
-    class="border-border/60 relative h-full w-full touch-none overflow-hidden rounded-lg border"
+    class="border-border/60 relative h-full w-full touch-none overflow-hidden rounded-lg border [container-type:size]"
     :class="
       interactive
         ? 'bg-card [background-image:linear-gradient(to_right,var(--color-border)_1px,transparent_1px),linear-gradient(to_bottom,var(--color-border)_1px,transparent_1px)] [background-size:6.25%_12.5%] [background-blend-mode:soft-light]'
@@ -102,10 +102,9 @@ function onFocus(event: FocusEvent, card: PlayCardView) {
       :key="item.card.id"
       class="absolute"
       :style="{
-        left: `${item.x * 100}%`,
-        top: `${item.y * 100}%`,
+        ...cardPlacement(item.x, item.y, item.card.tapped, cardWidth),
         width: cardWidth,
-        zIndex: item.z,
+        zIndex: item.zIndex,
         transform: 'translate(-50%, -50%)',
       }"
     >

@@ -206,6 +206,39 @@ describe('usePlayTable', () => {
     expect(api.selectedHandCard.value).toBeNull()
   })
 
+  it('plays without a position, so the server files the card into its row', () => {
+    // The menu's "Play" and "Play face down" (and a double-click) send no x/y at all: the
+    // engine picks the first free slot of the card's type row — a face-down one the creature
+    // row — instead of piling every card on the board's centre.
+    const { api, send } = makeTable()
+    const card = api.store.card(101)!
+    api.runMenuAction('play', card)
+    expect(send).toHaveBeenLastCalledWith({
+      type: 'move_card',
+      card: 101,
+      zone: 'battlefield',
+      placement: null,
+      x: null,
+      y: null,
+      face_down: null,
+    })
+    api.runMenuAction('play_face_down', card)
+    expect(send).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'move_card', x: null, y: null, face_down: true }),
+    )
+    // A point given (a drop) still rides through exactly.
+    api.playCard(card, { x: 0.25, y: 0.75 })
+    expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ x: 0.25, y: 0.75 }))
+  })
+
+  it("takes control from the menu with no position, so it can't land on my own card", () => {
+    // Both boards are filled by the same grid: their card's spot is a slot on my board too.
+    const { api, send } = makeTable()
+    const theirs = { ...api.store.card(111)!, controller: 2, owner: 2, x: 0.07, y: 0.15 }
+    api.runMenuAction('take_control', theirs)
+    expect(send).toHaveBeenLastCalledWith({ type: 'take_control', card: 111, x: null, y: null })
+  })
+
   it('stands every verb down once the game is finished', () => {
     const { api, send } = makeTable(snapshot({ status: 'finished', winner: 1 }))
     api.draw(1)

@@ -431,7 +431,9 @@ pub enum Action {
         hand_size: u32,
     },
     /// Move a visible card the actor controls to another zone of the **actor's** table.
-    /// Battlefield placement uses `x`/`y`; ordered zones use `placement` (default top).
+    /// Battlefield placement uses `x`/`y` (with neither, the first free slot of the row for
+    /// the card's type — a face-down card the creature row); ordered zones use `placement`
+    /// (default top).
     /// A token leaving the battlefield is deleted.
     MoveCard {
         card: CardId,
@@ -492,11 +494,11 @@ pub enum Action {
         to: Option<CardId>,
     },
     /// Take control of a battlefield card another seat controls (it moves to the actor's
-    /// battlefield at `x`/`y`).
+    /// battlefield at `x`/`y`; with neither, the first free slot of its type's row).
     TakeControl {
         card: CardId,
-        x: f32,
-        y: f32,
+        x: Option<f32>,
+        y: Option<f32>,
     },
     /// Make a token under the actor's control. `card_id` = a catalog token printing when
     /// picked from the search; otherwise a typed text card.
@@ -506,8 +508,10 @@ pub enum Action {
         type_line: Option<String>,
         power_toughness: Option<String>,
         colors: Vec<String>,
-        x: f32,
-        y: f32,
+        /// Where on the actor's battlefield; with neither `x` nor `y`, each token takes the
+        /// next free slot of its type's row (a missing field reads as no position).
+        x: Option<f32>,
+        y: Option<f32>,
         /// How many identical tokens (1..=20).
         count: u32,
     },

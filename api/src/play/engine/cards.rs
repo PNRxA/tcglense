@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
 
+use crate::play::engine::layout::{auto_slot, row_for};
 use crate::play::engine::log::{hidden_label, push_log};
 use crate::play::engine::table::{
     clamp01, controlled, remove_from_zone, require_seat, seat_name, seat_pos,
@@ -28,7 +29,8 @@ const MAX_TOKEN_CARD_ID: usize = 64;
 const MAX_TOKEN_PT: usize = 16;
 /// The colour letters a token may carry, at most one of each.
 const COLOR_LETTERS: [&str; 5] = ["W", "U", "B", "R", "G"];
-/// How far each extra copy of a token is nudged so a stack of them is separable.
+/// How far each extra copy of a token made *at a given position* is nudged so a stack of
+/// them is separable (without a position each copy takes its own slot instead).
 const TOKEN_SPREAD: f32 = 0.02;
 /// The game slug an empty table falls back to when a token is made before any card exists.
 const DEFAULT_GAME: &str = "mtg";
@@ -330,8 +332,8 @@ pub(super) fn take_control(
     state: &mut RoomState,
     actor: SeatId,
     card: CardId,
-    x: f32,
-    y: f32,
+    x: Option<f32>,
+    y: Option<f32>,
     now: DateTime<Utc>,
     changes: &mut Changes,
 ) -> Result<(), ActionError> {
@@ -345,11 +347,18 @@ pub(super) fn take_control(
     }
     let from = instance.controller;
     let label = hidden_label(instance);
+    let row = row_for(&instance.def, instance.face_index, instance.face_down);
+    // No position: the first free slot of the card's row on the actor's board (read off the
+    // face the table sees — a face-down card is a creature).
+    let (x, y) = match (x, y) {
+        (None, None) => auto_slot(state, actor, row, Some(card)),
+        (x, y) => (clamp01(x.unwrap_or(0.5)), clamp01(y.unwrap_or(0.5))),
+    };
     remove_from_zone(state, from, Zone::Battlefield, card);
     if let Some(instance) = state.cards.get_mut(&card) {
         instance.controller = actor;
-        instance.x = clamp01(x);
-        instance.y = clamp01(y);
+        instance.x = x;
+        instance.y = y;
     }
     if let Some(pos) = seat_pos(state, actor) {
         state.seats[pos].battlefield.push(card);
@@ -385,8 +394,8 @@ pub(super) fn create_token(
     type_line: Option<String>,
     power_toughness: Option<String>,
     colors: Vec<String>,
-    x: f32,
-    y: f32,
+    x: Option<f32>,
+    y: Option<f32>,
     count: u32,
     rng: &mut PlayRng,
     now: DateTime<Utc>,
@@ -438,7 +447,19 @@ pub(super) fn create_token(
         is_commander: false,
         is_token: true,
     };
+    // No position: each copy takes the next free slot of the token's row (the previous copy
+    // is on the board by then, so they line up side by side). A position given keeps the
+    // small cascade from that point.
+    let row = row_for(&def, 0, false);
+    let explicit = match (x, y) {
+        (None, None) => None,
+        (x, y) => Some((x.unwrap_or(0.5), y.unwrap_or(0.5))),
+    };
     for i in 0..count {
+        let (x, y) = match explicit {
+            Some((x, y)) => (clamp01(x + TOKEN_SPREAD * i as f32), clamp01(y)),
+            None => auto_slot(state, actor, row, None),
+        };
         let id = rng.card_id(&state.cards);
         let instance = CardInstance {
             id,
@@ -451,8 +472,8 @@ pub(super) fn create_token(
             face_index: 0,
             revealed: false,
             counters: BTreeMap::new(),
-            x: clamp01(x + TOKEN_SPREAD * i as f32),
-            y: clamp01(y),
+            x,
+            y,
             attached_to: None,
             power_toughness: power_toughness.clone(),
         };

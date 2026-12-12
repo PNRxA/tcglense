@@ -132,11 +132,8 @@ function take(card: PlayCardView, zone: PlayZone) {
 }
 
 function pull(card: PlayCardView, zone: PlayZone, placement: 'top' | 'bottom' | null = null) {
-  table.moveLibraryCard(card.id, zone, {
-    placement,
-    x: zone === 'battlefield' ? 0.5 : null,
-    y: zone === 'battlefield' ? 0.5 : null,
-  })
+  // No position onto the battlefield: the server files it into the row for its type.
+  table.moveLibraryCard(card.id, zone, { placement })
   // It has left the library (or the top of it): drop it from both this dialog's lists, so
   // what is on screen is what a `reorder_top` may still name.
   ordered.value = ordered.value.filter((entry) => entry.id !== card.id)

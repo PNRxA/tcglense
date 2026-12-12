@@ -3491,6 +3491,31 @@ worth knowing before changing anything:
   has actually been persisted, because dropping a live table in favour of a row minutes stale
   turns "lose two seconds" into "lose the game" — and the same reasoning makes `start`
   install its table only after the `playing` status has reached the row.
+- **Placing a position-less card in the client (or the MCP layer) — rejected; the engine
+  picks the slot.** A play with no `x`/`y` (the menu's "Play", a double-click, the token
+  dialog, and every move an assistant makes over MCP, which never knows where anything is
+  drawn) used to land on the board's centre, so an assistant's whole board piled on one spot.
+  The fix had three possible homes. The SPA can't serve the assistant, and an MCP-side layout
+  would read the table, pick a slot and then apply — a read-then-write that a concurrent move
+  can invalidate, and a second layout the browser's plays wouldn't share. So
+  `engine::layout` decides inside the action, under the table lock: atomic with the move, one
+  layout for every client, pure and pinned by tests. It is a *default*, never a rule — a card
+  dragged anywhere stays there and simply takes its slot, and a position given is honoured
+  exactly. The geometry is fractions measured against the real board (see the constants'
+  comment): rows 0.23 apart overlap on a wide board, which is why the SPA paints lower cards
+  over higher ones (in the z-index, never the DOM order, which must not move under a drag) —
+  the title bar is the part that has to stay readable — and why an opponent's board (where a
+  user watches their assistant play) is a fixed aspect rather than a fixed height. The slot
+  pitch is wider than a *tapped* card, because lands are tapped every turn and a tapped card's
+  name runs down the edge a nearer neighbour would cover; the price is seven slots a row
+  rather than eight. Overflow layers cascade toward the board's middle, and since the two
+  middle rows share one gap they get three layers each (the outer rows four) so the cascades
+  never interleave into two cards on one spot. The menu's "Take control" sends no position
+  for the same grid reason: their slot k is my slot k, so it would land on my own card.
+  **Face down goes to
+  the creature row** whatever the card is: positions are public, so filing a morph by its real
+  type would leak through `x`/`y` exactly what `view.rs` hides — and a face-down permanent *is*
+  a 2/2 creature, so that row is also the honest one.
 - **Requiring an account to sit down — rejected; a seat is held by a token.** The feature is
   "send your friend a link", and every field between that link and the table is a friend who
   doesn't arrive. So a seat needs only a display name, and the credential is a per-seat token

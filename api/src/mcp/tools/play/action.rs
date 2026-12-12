@@ -97,9 +97,6 @@ impl From<PlayPhase> for Phase {
     }
 }
 
-/// Where on your battlefield a card lands when none is given: the middle.
-const CENTRE: f32 = 0.5;
-
 /// One move at your seat. `card` is always a card id from get_play_table (the table's own id,
 /// never a catalog id); a seat id comes from its seats.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -118,8 +115,11 @@ pub enum PlayAction {
     },
     /// Move a card you control to one of your zones: cast or play it (battlefield), discard
     /// (graveyard), exile, bounce (hand), put it on top/bottom of your library (placement).
-    /// face_down puts it onto the battlefield face down. x/y (0–1) place it on your
-    /// battlefield. A token that leaves the battlefield ceases to exist.
+    /// face_down puts it onto the battlefield face down. Omit x and y: the table files the
+    /// card into the row for its type (creatures, other permanents, artifacts, lands) beside
+    /// what is already there. Give x/y (0–1, the card's centre on your battlefield) only to
+    /// put a card somewhere particular — both or neither: one alone puts the other at the
+    /// middle. A token that leaves the battlefield ceases to exist.
     MoveCard {
         card: CardId,
         zone: PlayZone,
@@ -137,7 +137,7 @@ pub enum PlayAction {
         face_down: Option<bool>,
     },
     /// Move a library card you were just shown by look_top / search_library (a tutor, or a
-    /// scry to the bottom).
+    /// scry to the bottom). Onto the battlefield, omit x and y as for move_card.
     MoveLibraryCard {
         card: CardId,
         zone: PlayZone,
@@ -193,7 +193,9 @@ pub enum PlayAction {
         #[schemars(with = "u32")]
         to: Option<CardId>,
     },
-    /// Gain control of another seat's permanent.
+    /// Gain control of another seat's permanent. Omit x and y: it joins the row for its
+    /// type on your battlefield (give both or neither — one alone puts the other at the
+    /// middle).
     TakeControl {
         card: CardId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -204,7 +206,9 @@ pub enum PlayAction {
         y: Option<f32>,
     },
     /// Create count (1–20) identical tokens on your battlefield: a name, and optionally a type
-    /// line, power/toughness ("2/2") and colours (W U B R G).
+    /// line, power/toughness ("2/2") and colours (W U B R G). Omit x and y: each token takes
+    /// the next free place in the row for its type line, side by side (give both or neither —
+    /// one alone puts the other at the middle).
     CreateToken {
         name: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -319,11 +323,7 @@ impl From<PlayAction> for Action {
             PlayAction::Counter { card, name, delta } => Action::Counter { card, name, delta },
             PlayAction::Reveal { card, revealed } => Action::Reveal { card, revealed },
             PlayAction::Attach { card, to } => Action::Attach { card, to },
-            PlayAction::TakeControl { card, x, y } => Action::TakeControl {
-                card,
-                x: x.unwrap_or(CENTRE),
-                y: y.unwrap_or(CENTRE),
-            },
+            PlayAction::TakeControl { card, x, y } => Action::TakeControl { card, x, y },
             PlayAction::CreateToken {
                 name,
                 card_id,
@@ -339,8 +339,8 @@ impl From<PlayAction> for Action {
                 type_line,
                 power_toughness,
                 colors,
-                x: x.unwrap_or(CENTRE),
-                y: y.unwrap_or(CENTRE),
+                x,
+                y,
                 count,
             },
             PlayAction::CloneCard { card } => Action::CloneCard { card },
@@ -617,16 +617,59 @@ mod tests {
     }
 
     #[test]
-    fn omitted_coordinates_and_counts_take_their_defaults() {
+    fn omitted_coordinates_pass_through_for_the_table_to_place() {
+        // No position is `None` all the way to the engine — the table's auto-layout files the
+        // card into its type's row — never a made-up centre that piles every card on one spot.
         let parsed: PlayAction = serde_json::from_value(
             serde_json::json!({ "type": "create_token", "name": "Treasure" }),
         )
         .unwrap();
         match Action::from(parsed) {
             Action::CreateToken { x, y, count, .. } => {
-                assert_eq!((x, y, count), (CENTRE, CENTRE, 1));
+                assert_eq!((x, y, count), (None, None, 1));
             }
             other => panic!("{other:?}"),
         }
+        let parsed: PlayAction =
+            serde_json::from_value(serde_json::json!({ "type": "take_control", "card": 9 }))
+                .unwrap();
+        assert_eq!(
+            Action::from(parsed),
+            Action::TakeControl {
+                card: 9,
+                x: None,
+                y: None
+            }
+        );
+        let parsed: PlayAction = serde_json::from_value(
+            serde_json::json!({ "type": "move_card", "card": 4, "zone": "battlefield" }),
+        )
+        .unwrap();
+        match Action::from(parsed) {
+            Action::MoveCard { x, y, .. } => assert_eq!((x, y), (None, None)),
+            other => panic!("{other:?}"),
+        }
+        // A position given still rides through untouched.
+        let parsed: PlayAction = serde_json::from_value(
+            serde_json::json!({ "type": "take_control", "card": 9, "x": 0.25, "y": 0.75 }),
+        )
+        .unwrap();
+        assert_eq!(
+            Action::from(parsed),
+            Action::TakeControl {
+                card: 9,
+                x: Some(0.25),
+                y: Some(0.75)
+            }
+        );
+    }
+
+    #[test]
+    fn the_schema_tells_the_assistant_to_omit_positions() {
+        let text =
+            serde_json::Value::Object((*input_schema::<PlayActionInput>()).clone()).to_string();
+        assert!(text.contains("Omit x and y"), "{text}");
+        assert!(text.contains("row for its type"), "{text}");
+        assert!(text.contains("both or neither"), "{text}");
     }
 }
