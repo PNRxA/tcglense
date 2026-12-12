@@ -58,8 +58,9 @@ function createFromCard(card: Card) {
     type_line: card.type_line ?? null,
     power_toughness: card.power && card.toughness ? `${card.power}/${card.toughness}` : null,
     colors: (card.colors ?? []).slice(),
-    x: 0.5,
-    y: 0.65,
+    // No position: each token takes the next free slot of its type's row, side by side.
+    x: null,
+    y: null,
     count: clampedCount(),
   })
   close()
@@ -78,8 +79,9 @@ function createFromText() {
       .toUpperCase()
       .split('')
       .filter((letter) => 'WUBRG'.includes(letter)),
-    x: 0.5,
-    y: 0.65,
+    // No position: each token takes the next free slot of its type's row, side by side.
+    x: null,
+    y: null,
     count: clampedCount(),
   })
   close()

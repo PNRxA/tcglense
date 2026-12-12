@@ -70,7 +70,10 @@ export function exceedsDragThreshold(dx: number, dy: number, threshold = PLAY_DR
   return Math.hypot(dx, dy) >= threshold
 }
 
-/** Where a card lands when it is played without a position (double-click from hand). */
+/**
+ * The point a drop resolves to before my battlefield has mounted (no element to measure). A
+ * play *without* a point sends no position at all — the server picks the slot.
+ */
 export const PLAY_DEFAULT_DROP: PlayPoint = { x: 0.5, y: 0.5 }
 
 /** How the hand lays its cards out at a given width. */
@@ -142,8 +145,16 @@ export interface PlayBattlefieldItem {
   /** 0..1 fractions, already offset for an attachment. */
   x: number
   y: number
-  /** Paint order: higher paints later (on top). */
+  /** Attachment depth order: higher is nearer the top of an attachment pile (the DOM order). */
   z: number
+  /**
+   * The painted `z-index`: {@link z} first (a host above what is attached to it), then `y`, so
+   * where the server's rows overlap a lower card covers the *bottom* of the one above and every
+   * title bar stays readable. Folded into the z-index rather than the DOM order on purpose: a
+   * drag streams `set_position`, and re-ordering keyed nodes mid-gesture can drop the pointer
+   * capture.
+   */
+  zIndex: number
   /** How deep in an attachment chain this card is (0 = a free permanent). */
   depth: number
 }
@@ -179,16 +190,42 @@ export function battlefieldLayout(cards: PlayCardView[]): PlayBattlefieldItem[] 
       y = host.y + ATTACH_OFFSET_Y * depth
       host = host.attached_to === null ? undefined : byId.get(host.attached_to)
     }
-    return {
-      card,
-      x: clampFraction(x),
-      y: clampFraction(y),
-      z: MAX_ATTACH_DEPTH + 1 - depth,
-      depth,
-    }
+    const z = MAX_ATTACH_DEPTH + 1 - depth
+    const fy = clampFraction(y)
+    return { card, x: clampFraction(x), y: fy, z, zIndex: z * 1000 + Math.round(fy * 999), depth }
   })
-  // Deepest first so a host always paints over what is attached to it.
+  // Deepest first (a stable sort, so equal depths keep the store's order — nothing moves in
+  // the DOM while a card is dragged); the y order lives in `zIndex`.
   return items.sort((a, b) => a.z - b.z)
+}
+
+/** A card's height over its width (`PlayCard`'s `aspect-[61/85]`). */
+export const PLAY_CARD_ASPECT = 85 / 61
+
+/**
+ * Where a battlefield card is drawn, as CSS `left` / `top`: its centre (`x`/`y` fractions),
+ * held far enough in that the card's box — rotated, when tapped — never pokes out of the
+ * board's `overflow-hidden` edge. Render-only: the wire's `x`/`y` (and every drop) are
+ * untouched; a narrow or short board just draws an edge card flush with the edge instead of
+ * cut off. The box is measured in container-query units of the board (`cqw`, the board is a
+ * size container), since a card's width is a share of the board's width (`cardWidth`, e.g.
+ * `'9.5%'`; anything unreadable counts as 9.5%) and its height follows from the 61:85 aspect.
+ */
+export function cardPlacement(
+  x: number,
+  y: number,
+  tapped: boolean,
+  cardWidth: string,
+): { left: string; top: string } {
+  const parsed = Number.parseFloat(cardWidth)
+  const widthPct = Number.isFinite(parsed) && parsed > 0 ? parsed : 9.5
+  const halfW = widthPct / 2
+  const halfH = halfW * PLAY_CARD_ASPECT
+  const [alongX, alongY] = tapped ? [halfH, halfW] : [halfW, halfH]
+  return {
+    left: `clamp(${alongX}cqw, ${x * 100}%, calc(100% - ${alongX}cqw))`,
+    top: `clamp(${alongY}cqw, ${y * 100}%, calc(100% - ${alongY}cqw))`,
+  }
 }
 
 /** Every menu entry the table can offer. The component maps these onto `PlayAction`s. */

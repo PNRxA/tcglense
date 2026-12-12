@@ -150,7 +150,7 @@ export interface PlayTableApi {
   closeViewer: () => void
   send: (action: PlayAction) => void
   tapCard: (card: PlayCardView) => void
-  playCard: (card: PlayCardView, at?: PlayPoint) => void
+  playCard: (card: PlayCardView, at?: PlayPoint | null, faceDown?: boolean) => void
   moveCard: (card: PlayCardView, zone: PlayZone, opts?: MoveOptions) => void
   moveLibraryCard: (cardId: number, zone: PlayZone, opts?: MoveOptions) => void
   runMenuAction: (id: PlayMenuActionId, card: PlayCardView) => void
@@ -345,8 +345,17 @@ export function usePlayTable(): PlayTableApi {
     })
   }
 
-  function playCard(card: PlayCardView, at: PlayPoint = PLAY_DEFAULT_DROP, faceDown = false) {
-    moveCard(card, 'battlefield', { x: at.x, y: at.y, faceDown: faceDown ? true : null })
+  /**
+   * Put a card onto my battlefield. Without a point (the menu's "Play", a double-click) no
+   * position is sent at all: the server files the card into the row for its type beside what
+   * is already there — a face-down card into the creature row, so its row can't give it away.
+   */
+  function playCard(card: PlayCardView, at: PlayPoint | null = null, faceDown = false) {
+    moveCard(card, 'battlefield', {
+      x: at?.x ?? null,
+      y: at?.y ?? null,
+      faceDown: faceDown ? true : null,
+    })
   }
 
   function tapCard(card: PlayCardView) {
@@ -718,13 +727,15 @@ export function usePlayTable(): PlayTableApi {
         send({ type: 'clone_card', card: card.id })
         return
       case 'take_control':
-        send({ type: 'take_control', card: card.id, x: card.x, y: card.y })
+        // No position: the card's spot on *their* board is the same grid slot as one on mine,
+        // so it would land dead on my own card — the server slots it into my row instead.
+        send({ type: 'take_control', card: card.id, x: null, y: null })
         return
       case 'play':
         playCard(card)
         return
       case 'play_face_down':
-        playCard(card, PLAY_DEFAULT_DROP, true)
+        playCard(card, null, true)
         return
       case 'to_hand':
         moveCard(card, 'hand')

@@ -1066,7 +1066,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   version, a per-viewer patch to every socket; a move the engine refuses changes nothing (not
   even presence). **(4) The input mirrors `Action`.**
   `play_action`'s `action` is `PlayAction`, the engine enum's tags and fields with
-  assistant-facing docs, defaulted coordinates and `count`; the conversion is an exhaustive
+  assistant-facing docs and a defaulted `count`; an omitted `x`/`y` passes through as absent
+  (never a made-up centre) so the engine's auto-layout files the card into its type's row —
+  the descriptions tell the assistant to omit them; the conversion is an exhaustive
   `match`, `action::offered` is an exhaustive `match` over `Action` (checked at run time
   too), and a test pins every offered tag through serde both ways — `set_active` / `end_game`
   (the host's; an assistant seat never is) and `set_position` (a screen drag) are never
@@ -2264,7 +2266,14 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   action. A new action goes in the arm's own module (`engine::moves` zones + the two library
   reads, `engine::cards` permanents + tokens, `engine::players` life/turn/chat/endings) over
   the shared lookups in `engine::table`; the ownership check `controlled` and the holder rule
-  `holder_of` have exactly one definition each and keep it.
+  `holder_of` have exactly one definition each and keep it. A battlefield arrival **without
+  a position** is placed by the one auto-layout, `engine::layout::auto_slot` — four rows by
+  type (creatures at the top, then enchantments / planeswalkers / battles / the rest, then
+  artifacts, lands nearest the hand), seven slots a row a tapped card's width apart, the first
+  slot nothing of that seat's sits on, a few bounded overflow layers that never stack two
+  cards — inside the action, so it is atomic with the move and every client
+  (the SPA's "Play" and menu "Take control", an assistant over MCP) gets the same layout. A position given is honoured
+  exactly; `clone_card` (beside the original) and `set_position` (a drag) never auto-place.
 - **Hidden information is filtered in `view.rs` only, and the log never leaks what the view
   hid.** The persisted state and the engine hold everything in the clear; the socket layer
   never sends a `RoomState`, only a `Snapshot`/`Patch`/`Peek` built by `view::snapshot_for` /
@@ -2285,7 +2294,13 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   face-down card" / "a card" for anything the view hides (a face-down permanent, an
   unrevealed hand card, any library card), a draw says how many and never what, and
   `look_top` / `search_library` log only that they happened. A new action that can name a card
-  must go through those two helpers. The library is addressable only through a **peek**:
+  must go through those two helpers. **Where a card lands is information too:** a card that
+  reaches a battlefield with no position (`move_card` / `move_library_card` with neither `x`
+  nor `y`, `take_control` / `create_token` without them) is filed by `engine::layout` into the
+  row for its **visible** face's type, and a card going on **face down** always takes the
+  creature row (a face-down permanent is a 2/2 creature) — filing it by its real type would
+  tell every viewer whether the morph is a land, a leak no view filter could catch because
+  `x`/`y` are public (`engine/layout_tests.rs` pins it). The library is addressable only through a **peek**:
   `move_library_card` / `reorder_top` accept only ids the seat was shown (`SeatState::peeked`,
   cleared by a shuffle, mulligan or draw) and answer `NoSuchCard` for anything else — the same
   answer a made-up id gets, so a guessed id is never an oracle.

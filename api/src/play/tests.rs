@@ -581,8 +581,8 @@ fn a_token_leaving_the_battlefield_is_deleted() {
             type_line: Some("Token Artifact — Treasure".to_string()),
             power_toughness: None,
             colors: vec![],
-            x: 0.4,
-            y: 0.4,
+            x: Some(0.4),
+            y: Some(0.4),
             count: 1,
         },
     );
@@ -1202,8 +1202,8 @@ fn take_control_moves_the_card_between_battlefields() {
             BOB,
             Action::TakeControl {
                 card: id,
-                x: 0.1,
-                y: 0.1
+                x: Some(0.1),
+                y: Some(0.1),
             }
         ),
         ActionError::Invalid(_)
@@ -1214,8 +1214,8 @@ fn take_control_moves_the_card_between_battlefields() {
         ALICE,
         Action::TakeControl {
             card: id,
-            x: 0.1,
-            y: 0.9,
+            x: Some(0.1),
+            y: Some(0.9),
         },
     );
     let card = card_of(&state, id);
@@ -1238,8 +1238,8 @@ fn a_borrowed_permanent_leaves_to_its_owners_zone() {
         ALICE,
         Action::TakeControl {
             card: id,
-            x: 0.5,
-            y: 0.5,
+            x: Some(0.5),
+            y: Some(0.5),
         },
     );
     let out = act(&mut state, &mut rng, ALICE, mv(id, Zone::Graveyard));
@@ -1264,8 +1264,8 @@ fn create_token_mints_the_requested_count_and_is_bounded() {
         type_line: Some("Token Creature — Soldier".to_string()),
         power_toughness: Some("1/1".to_string()),
         colors: vec!["W".to_string()],
-        x: 0.5,
-        y: 0.5,
+        x: Some(0.5),
+        y: Some(0.5),
         count,
     };
     assert!(matches!(
@@ -1334,8 +1334,8 @@ fn create_token_bounds_every_field_it_is_given() {
         type_line: None,
         power_toughness,
         colors,
-        x: 0.5,
-        y: 0.5,
+        x: Some(0.5),
+        y: Some(0.5),
         count: 1,
     };
     for action in [
@@ -2000,8 +2000,8 @@ fn a_removed_token_reaches_every_viewer_as_removed() {
             type_line: None,
             power_toughness: Some("3/3".to_string()),
             colors: vec!["G".to_string()],
-            x: 0.5,
-            y: 0.5,
+            x: Some(0.5),
+            y: Some(0.5),
             count: 1,
         },
     );
