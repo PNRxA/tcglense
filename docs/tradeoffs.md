@@ -3674,7 +3674,7 @@ worth knowing before changing anything:
   so the absolute positions the peek showed no longer hold. And `move_from_library` exists so a
   mill or "exile the top card" never needs a look first: before it, the only door into a
   library card was a peek, so milling meant privately seeing cards the table had not.
-- **Card ids are re-minted on randomisation — and only there.** A `CardId` is stable for the
+- **Card ids are re-minted on randomisation and across a face-down boundary — and only there.** A `CardId` is stable for the
   life of a room, and that is what lets a patch be small and a client keep a map; but an id
   the table has seen names a card, and the library is not the only place one comes from — a
   revealed top goes to everyone whole, a hand card's id is in its owner's map, a graveyard card
@@ -3690,6 +3690,26 @@ worth knowing before changing anything:
   id swap for no gain. Only the old ids a client may actually hold go into `removed` (the
   seat's shown top, the action's own changed cards) — listing a whole library of ids nobody
   holds would grow every shuffle's patch by the library's size and say nothing.
+  The one other place is a **face-down boundary** (`moves::relocate`, through the same
+  `engine::Remint` record, one per-viewer rule in `view::patch_for`): a card going face down
+  (battlefield or exile) out of a hidden zone, and a face-down card going back into one. There
+  the table is *not* entitled to follow the card — a foretold card is one of several in a hand,
+  and a face-down exiled card is "a face-down card" to everyone but its looker — so an id kept
+  across either crossing would be the leak. A shown top card or a revealed hand card going
+  face down keeps its id: the table watched it go. The old id goes only to the viewers who held
+  it (`HeldBy`), and a new id is never in `removed` — telling a viewer who can't see the card
+  its new id would link the two as surely as keeping the old one.
+- **A face-down exiled card takes no counters and no casts — refused by who asks, never by
+  what it is.** Counters and a commander's cast count are public trackers on public cards;
+  a face-down exiled card is public only as an id. Letting its looker count on it would make
+  the looker's view differ from the scrub by them (so turning one face down sheds them, and
+  they don't come back face up), and every answer `counter` / `commander_cast` could give
+  after reading the card — "that card isn't a commander", "already at zero" — is an oracle
+  to the seats that may not look (its owner included). So `table::tracked_card` refuses it
+  first, `wrong_zone` to the seats it answers to and `not_your_card` to the rest — a function
+  of public facts (`owner`, `visible_to`) alone. A foretold commander's tax is still the
+  owner's to record: turn it face up (or move it) first. Its `commander_casts` stay on the
+  instance throughout — the scrub zeroes them, re-mints carry them.
 - **A per-connection token bucket, not the shared limiter — and it meters frames, not
   actions.** The per-IP and per-user middlewares are request middlewares; after the upgrade
   the socket is outside both of them, and one tab could otherwise drive the room's mutex at

@@ -137,7 +137,9 @@ pub fn tool() -> Tool {
          sideboards and every library stay hidden — a library is only a count, even yours, \
          except the top cards a seat reveals to the whole table (its library_top, yours \
          included), which are public and may be used — \
-         and a face-down card you don't control has no name. While you sit at a table that \
+         and a face-down card you don't control has no name, nor does a face-down card in \
+         exile unless its visible_to is your seat (it shows no counters or casts either). \
+         While you sit at a table that \
          has not finished, the decks loaded at the other seats are sealed too: the deck tools \
          refuse them as in play against you (list_decks shows only their header) until the \
          game ends or the table is closed, while the user's other decks and your own stay \

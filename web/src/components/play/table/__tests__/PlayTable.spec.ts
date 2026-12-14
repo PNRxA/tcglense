@@ -76,6 +76,7 @@ function view(
     attached_to: null,
     power_toughness: null,
     commander_casts: 0,
+    visible_to: null,
     ...overrides,
   }
 }
@@ -1460,6 +1461,18 @@ describe('PlayTable, the library without looking', () => {
       zone: 'exile',
       from: 'top',
       face_down: false,
+    })
+
+    // The top card into exile face down, unseen: no count prompt, and nobody may look at it.
+    prompt.mockClear()
+    await pickLibrary(wrapper, 'Exile top card face down')
+    expect(prompt).not.toHaveBeenCalled()
+    expect(send).toHaveBeenLastCalledWith({
+      type: 'move_from_library',
+      n: 1,
+      zone: 'exile',
+      from: 'top',
+      face_down: true,
     })
 
     await pickLibrary(wrapper, 'Play top card face down')

@@ -4,8 +4,9 @@
 //!
 //! Every one of these starts with the same ownership question — [`controlled`] — and most
 //! then insist on the battlefield, which is the only zone where these concepts mean
-//! anything. Counters (and a commander's cast count) are the exception: they are recorded on
-//! a card in any public zone.
+//! anything. The exceptions: counters (and a commander's cast count) are recorded on a card in
+//! any public zone — but never on a face-down card in exile — and `set_face_down` works in
+//! exile too, where `let_look` hands the look at a face-down exiled card to another seat.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -136,7 +137,9 @@ pub(super) fn toggle_face(
 ) -> Result<(), ActionError> {
     let who = seat_name(state, actor);
     let instance = controlled(state, card, actor)?;
-    if instance.zone == Zone::Sideboard {
+    // Not in a sideboard; and a face-down card in exile has no face to show — the log's
+    // "transformed" / "turned over" would tell the table whether it is double-faced.
+    if instance.zone == Zone::Sideboard || (instance.zone == Zone::Exile && instance.face_down) {
         return Err(ActionError::WrongZone);
     }
     let label = hidden_label(instance);
@@ -158,6 +161,10 @@ pub(super) fn toggle_face(
     Ok(())
 }
 
+/// Turn a card face down or face up in place: a permanent (its controller), or an exiled
+/// card. In exile, turning a face-up card face down (its owner — a face-up exiled card
+/// answers to its owner alone) makes the actor its `visible_to` seat; turning a face-down
+/// one face up (its owner or its `visible_to` seat) makes it public and ends the look.
 pub(super) fn set_face_down(
     state: &mut RoomState,
     actor: SeatId,
@@ -168,12 +175,14 @@ pub(super) fn set_face_down(
 ) -> Result<(), ActionError> {
     let who = seat_name(state, actor);
     let instance = controlled(state, card, actor)?;
-    if instance.zone != Zone::Battlefield {
+    let zone = instance.zone;
+    if !matches!(zone, Zone::Battlefield | Zone::Exile) {
         return Err(ActionError::WrongZone);
     }
+    let was_face_down = instance.face_down;
     // Going face down, the label is what the table can see *now* — so an already-hidden
-    // card is not named on the way down. Coming face up, the card becomes public with this
-    // very action, so it is named.
+    // card is not named on the way down (and a face-up one, public until this action, is).
+    // Coming face up, the card becomes public with this very action, so it is named.
     let label = if face_down {
         hidden_label(instance)
     } else {
@@ -183,6 +192,23 @@ pub(super) fn set_face_down(
         instance.face_down = face_down;
         if face_down {
             instance.face_index = 0;
+        }
+        if zone == Zone::Exile {
+            // A card turned down in exile: the actor (its owner) is the one who may look —
+            // one already face down keeps whoever may look. Face up, nobody needs to.
+            instance.visible_to = match (face_down, was_face_down) {
+                (true, true) => instance.visible_to,
+                (true, false) => Some(actor),
+                (false, _) => None,
+            };
+            // A face-down exiled card carries no counters (none may be put on it, and every
+            // non-looker's scrubbed view shows none): turning one down sheds the counters it
+            // had face up, so the looker's view can't differ from the others' by them and they
+            // don't come back when it is turned up. (`commander_casts` is not a counter: it is
+            // kept, and hidden by the scrub.)
+            if face_down {
+                instance.counters.clear();
+            }
         }
     }
     changes.cards.insert(card);
@@ -194,6 +220,60 @@ pub(super) fn set_face_down(
         Some(actor),
         format!("{who} turned {label} {verb}"),
     );
+
+    Ok(())
+}
+
+/// Hand the look at a face-down card in exile to another seat (`Some`), to the actor itself,
+/// or to nobody (`None`). Its owner or its current `visible_to` seat only ([`controlled`]);
+/// anything but a face-down exiled card is `WrongZone`, a seat that isn't at the table
+/// `NoSuchSeat`, a seat out of the game `Invalid` — the rule `give_control` and `set_active`
+/// apply to a seat they name (a looker who concedes later keeps the look: the card is still
+/// exiled, and its owner can take it back). Handing the look to whoever already has it is
+/// refused with an "already …" `Invalid`, like every no-op. The log names the seats, never the
+/// card.
+pub(super) fn let_look(
+    state: &mut RoomState,
+    actor: SeatId,
+    card: CardId,
+    seat: Option<SeatId>,
+    now: DateTime<Utc>,
+    changes: &mut Changes,
+) -> Result<(), ActionError> {
+    let who = seat_name(state, actor);
+    let instance = controlled(state, card, actor)?;
+    if instance.zone != Zone::Exile || !instance.face_down {
+        return Err(ActionError::WrongZone);
+    }
+    let current = instance.visible_to;
+    if let Some(seat) = seat {
+        let pos = require_seat(state, seat)?;
+        if state.seats[pos].out {
+            return Err(ActionError::Invalid("that seat is out of the game"));
+        }
+    }
+    if current == seat {
+        return Err(ActionError::Invalid(match seat {
+            Some(seat) if seat == actor => "you may already look at that card",
+            Some(_) => "that seat may already look at that card",
+            None => "nobody may look at that card already",
+        }));
+    }
+    if let Some(instance) = state.cards.get_mut(&card) {
+        instance.visible_to = seat;
+    }
+    changes.cards.insert(card);
+    let text = match seat {
+        Some(seat) if seat == actor => {
+            format!("{who} may now look at a face-down card in exile")
+        }
+        Some(seat) => {
+            let name = seat_name(state, seat);
+            format!("{who} let {name} look at a face-down card in exile")
+        }
+        None => format!("{who} let nobody look at a face-down card in exile"),
+    };
+    push_log(state, now, LogKind::Action, Some(actor), text);
 
     Ok(())
 }
@@ -225,8 +305,9 @@ pub(super) fn counter(
     if !valid_delta(delta) {
         return Err(ActionError::Invalid("that counter change is out of bounds"));
     }
-    // The view's readability rule first (`tracked_card`), then who may count on it: the
-    // controller on the battlefield, the owner everywhere else (`holder_of`).
+    // The view's readability rule first (`tracked_card`; a face-down card in exile is refused
+    // there, by who is asking alone), then who may count on it: the controller on the
+    // battlefield, the owner everywhere else (`holder_of`).
     let instance = tracked_card(state, card, actor)?;
     if holder_of(instance) != actor {
         return Err(ActionError::NotYourCard);
@@ -286,8 +367,10 @@ pub(super) fn commander_cast(
         ));
     }
     // The view's readability rule first (`tracked_card`: an unreadable card is `NoSuchCard`,
-    // a readable one in a hidden zone — a revealed library top included — `WrongZone`), then
-    // the owner's alone, wherever the card sits.
+    // a readable one in a hidden zone — a revealed library top included — `WrongZone`, a
+    // face-down card in exile refused by who is asking alone), then the owner's alone,
+    // wherever the card sits — and only then anything about the card (face down, a commander,
+    // a no-op), so no refusal says what a hidden card is.
     let instance = tracked_card(state, card, actor)?;
     if instance.owner != actor {
         return Err(ActionError::NotYourCard);
@@ -629,6 +712,7 @@ pub(super) fn create_token(
             y,
             attached_to: None,
             power_toughness: power_toughness.clone(),
+            visible_to: None,
             commander_casts: 0,
         };
         state.cards.insert(id, instance);
@@ -670,6 +754,14 @@ pub(super) fn create_token(
 /// copy is the actor's (owner and controller); a copy of the actor's own permanent lands
 /// beside it, anything else takes the first free slot of its row on the actor's battlefield.
 /// It is a token, so leaving the battlefield deletes it.
+///
+/// A **face-down card in exile** follows the same one rule: [`sees_def`] lets only its
+/// `visible_to` seat read it, so everyone else — its owner too, when the owner may not look —
+/// gets `NoSuchCard`, exactly like a face-down permanent of another seat's. The seat that may
+/// look may copy it, and the copy — a face-up token, public like every copy of a card off the
+/// battlefield — shows the table what the card is: the looker chose to reveal it, as turning
+/// it face up would, so the log names it too (never "a face-down card" beside a named token).
+/// The original stays face down, its `visible_to` untouched.
 pub(super) fn clone_card(
     state: &mut RoomState,
     actor: SeatId,
@@ -708,7 +800,13 @@ pub(super) fn clone_card(
     def.is_commander = false;
     def.is_companion = false;
     def.is_sideboard = false;
-    let label = hidden_label(instance);
+    // A face-down exiled card is readable here only by its `visible_to` seat (`sees_def`
+    // above), and its copy is public: the copy reveals it, so the line names it.
+    let label = if instance.zone == Zone::Exile && instance.face_down {
+        instance.def.name.clone()
+    } else {
+        hidden_label(instance)
+    };
     let on_battlefield = instance.zone == Zone::Battlefield;
     let beside_own = on_battlefield && instance.controller == actor;
     let (face_down, face_index, power_toughness) = if on_battlefield {
@@ -760,6 +858,7 @@ pub(super) fn clone_card(
         y,
         attached_to: None,
         power_toughness,
+        visible_to: None,
         // A copy is a new object, and never a commander: it has been cast from nowhere.
         commander_casts: 0,
     };

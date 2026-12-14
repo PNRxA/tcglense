@@ -21,6 +21,14 @@
 //!   `def: None`, no `face_index`, no `power_toughness` and no `commander_casts` (its
 //!   `counters` stay: they are public on a face-down permanent in paper too). Counters on a
 //!   card in a graveyard, exile or the command zone are public like the card.
+//! - **A face-down card in exile** is seen whole by its one `visible_to` seat and by nobody
+//!   else — its owner included when the owner is not that seat, every other seat and every
+//!   spectator get an id with no identity and nothing stale ([`scrubbed_exile_view`]: no
+//!   `def`, face 0, no P/T, no counters, no `commander_casts`, `x`/`y` 0, untapped,
+//!   unrevealed, unattached, controller = owner). `visible_to` itself rides every view: *who*
+//!   may look is public. It is still *known of* by everyone ([`knows_of`]: it sits in a
+//!   public zone), so the card trackers answer it `wrong_zone`, never `no_such_card`. The
+//!   graveyard has no face-down state and stays public.
 //! - **Sideboard**: the owner sees ids + cards; everyone else — opponents, spectators, an
 //!   assistant seat — a count (`sideboard_count`) and nothing more. Never revealed, so unlike
 //!   a hand there is no exception: another seat's sideboard card has no view at all (so no
@@ -29,6 +37,11 @@
 //! - **The table-wide state** (`TableState`: monarch, initiative, day/night) and every seat's
 //!   `flags` and player counters are public, and ride every snapshot and patch.
 //! - A spectator (`viewer == None`) sees what "everyone else" sees.
+//! - **Re-mints** (`Changes::reminted`, the one mechanism: a library randomisation, a card
+//!   going face down out of a hidden zone, a face-down card going back into one):
+//!   [`patch_for`] tells the old id (in `removed`) only to the viewers whose view could hold
+//!   it (`Remint::held_by`), and the new id only as a visible card — never in `removed` — so
+//!   no patch links an id a viewer once saw to the card it became.
 
 use std::collections::BTreeSet;
 
@@ -57,7 +70,36 @@ pub fn full_card_view(card: &CardInstance) -> CardView {
         y: card.y,
         attached_to: card.attached_to,
         power_toughness: card.power_toughness.clone(),
+        visible_to: card.visible_to,
         commander_casts: card.commander_casts,
+    }
+}
+
+/// A face-down exiled card for anyone but its `visible_to` seat: the id, its owner and zone,
+/// that it is face down and who may look — and nothing else, not even a stale field (a card
+/// bounced from the battlefield and later exiled face down would otherwise carry its old
+/// coordinates, a fingerprint of what it was). Built field by field (no `..` spread), so a
+/// new `CardView` field is a compile error here until it is decided: `commander_casts` is 0
+/// (a cast count says "this is a commander"; the instance keeps it), `counters` empty (none
+/// can be put on it while it is face down, and turning one face down clears them).
+fn scrubbed_exile_view(card: &CardInstance) -> CardView {
+    CardView {
+        id: card.id,
+        def: None,
+        owner: card.owner,
+        controller: card.owner,
+        zone: card.zone,
+        tapped: false,
+        face_down: true,
+        face_index: 0,
+        revealed: false,
+        counters: Default::default(),
+        x: 0.0,
+        y: 0.0,
+        attached_to: None,
+        power_toughness: None,
+        visible_to: card.visible_to,
+        commander_casts: 0,
     }
 }
 
@@ -95,13 +137,16 @@ pub fn shown_library_cards(state: &RoomState) -> BTreeSet<CardId> {
 /// - a sideboard card: its owner only, never revealed (seeing it is not copying it —
 ///   `clone_card` refuses its owner as `wrong_zone`, and every other seat as `no_such_card`);
 /// - a face-down battlefield card: its controller only;
-/// - everything else (battlefield face up, graveyard, exile, command zone): everyone.
+/// - a face-down card in exile: its one `visible_to` seat only — not its owner unless the
+///   owner is that seat, nobody at all while it is `None` (a spectator never);
+/// - everything else (battlefield face up, graveyard, exile face up, command zone): everyone.
 pub fn sees_def(card: &CardInstance, viewer: Option<SeatId>, shown: &BTreeSet<CardId>) -> bool {
     match card.zone {
         Zone::Library => shown.contains(&card.id),
         Zone::Hand => viewer == Some(card.owner) || card.revealed,
         Zone::Sideboard => viewer == Some(card.owner),
         Zone::Battlefield if card.face_down => viewer == Some(card.controller),
+        Zone::Exile if card.face_down => viewer.is_some() && viewer == card.visible_to,
         Zone::Battlefield | Zone::Graveyard | Zone::Exile | Zone::Command => true,
     }
 }
@@ -155,8 +200,10 @@ pub fn card_view_with(
         // its owner's alone — nothing there is ever revealed, so it has no exception; a
         // library card outside its owner's shown top is a count to everyone).
         Zone::Library | Zone::Hand | Zone::Sideboard => None,
+        // A face-down card in exile the viewer may not look at: nothing stale either.
+        Zone::Exile => Some(scrubbed_exile_view(card)),
         // A public zone holding a card the viewer may not read: an id with no identity.
-        Zone::Battlefield | Zone::Graveyard | Zone::Exile | Zone::Command => {
+        Zone::Battlefield | Zone::Graveyard | Zone::Command => {
             let mut view = full_card_view(card);
             view.def = None;
             view.face_index = 0;
@@ -254,6 +301,13 @@ pub fn snapshot_for(state: &RoomState, viewer: Option<SeatId>) -> Snapshot {
 /// The delta `changes` produced, as `viewer` sees it: every changed seat in full, every
 /// changed card that is visible, every changed-but-not-visible or removed card in
 /// `removed`, the log entries from `changes.log_from`.
+///
+/// **Re-mints** ([`Changes::reminted`]) are the one exception to "not visible → `removed`":
+/// - the **old** id goes into `removed` only for a viewer whose view could hold it
+///   ([`crate::play::engine::Remint::held_by`]: everyone, one seat, or nobody) — telling anyone else would link
+///   an id they once saw public (and had already dropped) to the card it now is;
+/// - the **new** id is sent in `cards` when the viewer may see it and is otherwise skipped,
+///   never put in `removed` — that would hand the viewer the new id of a card it can't see.
 pub fn patch_for(state: &RoomState, changes: &Changes, viewer: Option<SeatId>) -> Patch {
     let seats = ordered_seats(state)
         .into_iter()
@@ -264,13 +318,24 @@ pub fn patch_for(state: &RoomState, changes: &Changes, viewer: Option<SeatId>) -
     let shown = shown_library_cards(state);
     let mut cards = Vec::new();
     let mut removed: Vec<CardId> = changes.removed.iter().copied().collect();
+    removed.extend(
+        changes
+            .reminted
+            .iter()
+            .filter(|r| r.held_by.includes(viewer))
+            .map(|r| r.old),
+    );
+    let fresh: BTreeSet<CardId> = changes.reminted.iter().map(|r| r.new).collect();
     for id in &changes.cards {
         match state.cards.get(id) {
             // A card that changed into a zone this viewer can't see reads the same as one
-            // that left the table: drop it from their local map. (`engine::apply` puts every
-            // card that entered or left a seat's shown library top into `changes.cards`.)
+            // that left the table: drop it from their local map — unless it is a re-minted
+            // card's new id, which this viewer never had and must not be told. (`engine::apply`
+            // puts every card that entered or left a seat's shown library top into
+            // `changes.cards`.)
             Some(card) => match card_view_with(card, viewer, &shown) {
                 Some(view) => cards.push(view),
+                None if fresh.contains(id) => {}
                 None => removed.push(*id),
             },
             None => removed.push(*id),

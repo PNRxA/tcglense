@@ -13,6 +13,8 @@ use super::types::{
 };
 use super::view;
 
+mod face_down_exile;
+
 pub(super) const ALICE: SeatId = 10;
 pub(super) const BOB: SeatId = 11;
 pub(super) const CARA: SeatId = 12;
@@ -156,6 +158,17 @@ pub(super) fn fails(
     action: Action,
 ) -> ActionError {
     engine::apply(state, actor, action, rng, now()).expect_err("action refused")
+}
+
+/// The id a moved card ended under: a card re-minted by the move (face down out of a hand
+/// or a library, or face down back into a hand or library) is recorded in
+/// `Changes::reminted`; anything else keeps its id.
+pub(super) fn landed(out: &engine::Outcome, old: CardId) -> CardId {
+    out.changes
+        .reminted
+        .iter()
+        .find(|r| r.old == old)
+        .map_or(old, |r| r.new)
 }
 
 pub(super) fn last_log(state: &RoomState) -> String {
@@ -1227,7 +1240,7 @@ fn the_log_never_names_a_card_that_stayed_hidden() {
     assert!(!last_log(&state).contains(&name));
 
     let hidden = seat_of(&state, ALICE).hand[0];
-    act(
+    let out = act(
         &mut state,
         &mut rng,
         ALICE,
@@ -1241,6 +1254,7 @@ fn the_log_never_names_a_card_that_stayed_hidden() {
             face: None,
         },
     );
+    let hidden = landed(&out, hidden);
     assert_eq!(last_log(&state), "Alice moved a card to the battlefield");
     assert!(card_of(&state, hidden).face_down);
 }
@@ -1388,7 +1402,7 @@ fn toggle_face_never_names_a_card_the_view_hides() {
     // the revealed Delver, so take the next card along).
     let hidden = seat_of(&state, ALICE).hand[1];
     let name = card_of(&state, hidden).def.name.clone();
-    act(
+    let out = act(
         &mut state,
         &mut rng,
         ALICE,
@@ -1402,6 +1416,7 @@ fn toggle_face_never_names_a_card_the_view_hides() {
             face: None,
         },
     );
+    let hidden = landed(&out, hidden);
     act(
         &mut state,
         &mut rng,
@@ -1802,7 +1817,7 @@ fn cloning_a_face_down_card_copies_it_face_down_and_unnamed() {
     let (mut state, mut rng) = started(2);
     let id = seat_of(&state, ALICE).hand[0];
     let name = card_of(&state, id).def.name.clone();
-    act(
+    let out = act(
         &mut state,
         &mut rng,
         ALICE,
@@ -1816,6 +1831,7 @@ fn cloning_a_face_down_card_copies_it_face_down_and_unnamed() {
             face: None,
         },
     );
+    let id = landed(&out, id);
     let out = act(&mut state, &mut rng, ALICE, Action::CloneCard { card: id });
     let copy_id = *out
         .changes
@@ -2137,7 +2153,7 @@ fn my_own_face_down_permanent_still_copies_face_down_beside_it() {
     let (mut state, mut rng) = started(2);
     let id = seat_of(&state, ALICE).hand[0];
     let name = card_of(&state, id).def.name.clone();
-    step(
+    let out = step(
         &mut state,
         &mut rng,
         ALICE,
@@ -2151,6 +2167,7 @@ fn my_own_face_down_permanent_still_copies_face_down_beside_it() {
             face: None,
         },
     );
+    let id = landed(&out, id);
     let out = step(&mut state, &mut rng, ALICE, Action::CloneCard { card: id });
     let copy_id = created(&state, &out);
     let copy = card_of(&state, copy_id);
@@ -2327,7 +2344,7 @@ fn a_face_down_card_given_away_is_seen_whole_by_its_new_controller_only() {
     let (mut state, mut rng) = started(3);
     let id = seat_of(&state, ALICE).hand[0];
     let name = card_of(&state, id).def.name.clone();
-    step(
+    let out = step(
         &mut state,
         &mut rng,
         ALICE,
@@ -2341,6 +2358,7 @@ fn a_face_down_card_given_away_is_seen_whole_by_its_new_controller_only() {
             face: None,
         },
     );
+    let id = landed(&out, id);
     step(&mut state, &mut rng, ALICE, give(id, BOB));
     assert!(card_of(&state, id).face_down, "it stays face down");
     assert!(
@@ -2488,7 +2506,7 @@ fn face_is_ignored_off_the_battlefield_and_face_down() {
     let (mut state, mut rng) = started(2);
     let (mdfc, _) = put_mdfc_in_hand(&mut state, ALICE);
     // Face down: a face-down card shows no face at all.
-    step(
+    let out = step(
         &mut state,
         &mut rng,
         ALICE,
@@ -2502,6 +2520,7 @@ fn face_is_ignored_off_the_battlefield_and_face_down() {
             face: Some(1),
         },
     );
+    let mdfc = landed(&out, mdfc);
     let card = card_of(&state, mdfc);
     assert_eq!((card.face_down, card.face_index), (true, 0));
     assert_eq!(last_log(&state), "Alice moved a card to the battlefield");
@@ -3326,7 +3345,7 @@ fn a_revealed_hand_card_becomes_public() {
 fn a_face_down_permanent_hides_its_definition_from_everyone_else() {
     let (mut state, mut rng) = started(2);
     let id = seat_of(&state, ALICE).hand[0];
-    act(
+    let out = act(
         &mut state,
         &mut rng,
         ALICE,
@@ -3340,6 +3359,7 @@ fn a_face_down_permanent_hides_its_definition_from_everyone_else() {
             face: None,
         },
     );
+    let id = landed(&out, id);
     let mine = view::card_view(card_of(&state, id), Some(ALICE)).expect("visible to me");
     assert!(mine.def.is_some());
     for viewer in [Some(BOB), None] {

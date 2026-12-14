@@ -33,12 +33,12 @@ use chrono::{DateTime, Utc};
 use crate::play::engine::log::{library_move_text, move_label, push_log, reveal_top_text};
 use crate::play::engine::moves::{going_face_down, relocate};
 use crate::play::engine::table::{require_seat, seat_name};
-use crate::play::engine::{ActionError, Changes};
+use crate::play::engine::{ActionError, Changes, HeldBy, Remint};
 use crate::play::rng::PlayRng;
 use crate::play::types::{
     CardId, CardInstance, LibraryEnd, LogKind, MAX_DRAW, RoomState, SeatId, Zone,
 };
-use crate::play::view::shown_top;
+use crate::play::view::{shown_library_cards, shown_top};
 
 /// Move `n` cards straight off the top (default) or bottom of the actor's own library into
 /// `zone`, without looking: no peek, nothing answered privately. Clamped to what is there
@@ -47,6 +47,13 @@ use crate::play::view::shown_top;
 /// milled one at a time; from the bottom the bottom-most leaves first. Battlefield arrivals
 /// are auto-placed (face down: the creature row, whatever they are). Each moved id drops out
 /// of the peek and the one-shot reveal alone (`relocate` → `forget_peeked`).
+///
+/// **Face down into exile** is the honest "exile the top card face down without looking":
+/// each card lands in the actor's exile face down with `visible_to: None` — nobody may look,
+/// the actor included, since nobody saw it (its owner, or a later `let_look`, decides who
+/// may). Like every card going face down out of a hidden zone it gets a new id (`relocate`),
+/// and the log says only how many — "a card". A card the table was shown on top
+/// (`view::shown_top`, judged as the action began) keeps its id: everyone watched it go.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn move_from_library(
     state: &mut RoomState,
@@ -55,6 +62,7 @@ pub(super) fn move_from_library(
     zone: Zone,
     from: Option<LibraryEnd>,
     face_down: Option<bool>,
+    rng: &mut PlayRng,
     now: DateTime<Utc>,
     changes: &mut Changes,
 ) -> Result<(), ActionError> {
@@ -73,15 +81,18 @@ pub(super) fn move_from_library(
             ));
         }
     }
-    if face_down == Some(true) && zone != Zone::Battlefield {
+    if face_down == Some(true) && !matches!(zone, Zone::Battlefield | Zone::Exile) {
         return Err(ActionError::Invalid(
-            "only the battlefield takes cards face down",
+            "only the battlefield and exile take cards face down",
         ));
     }
     let pos = require_seat(state, actor)?;
     let who = seat_name(state, actor);
     let end = from.unwrap_or_default();
-    let face_down_now = going_face_down(zone, face_down);
+    let face_down_now = going_face_down(Zone::Library, false, zone, face_down);
+    // What the table was shown as the action began: a card that becomes the shown top only
+    // because the ones above it left in this same action was never seen.
+    let shown = shown_library_cards(state);
 
     let library = &state.seats[pos].library;
     let take = (n as usize).min(library.len());
@@ -101,8 +112,9 @@ pub(super) fn move_from_library(
 
     for id in &leaving {
         // Each onto the top of an ordered zone in turn; the hand and the battlefield append.
+        // Nobody looked: a face-down exile arrival has no `visible_to`.
         relocate(
-            state, actor, *id, zone, None, None, None, face_down, None, changes,
+            state, actor, *id, zone, None, None, None, face_down, None, false, &shown, rng, changes,
         );
     }
     changes.seats.insert(actor);
@@ -200,16 +212,36 @@ pub(super) fn keep_top_revealed(
 ///
 /// The `state.cards` entry is re-keyed and its `id` field set; the old id is replaced in the
 /// library in place (so the caller's order is kept) and dropped from `peeked` /
-/// `revealed_top`. Which old ids reach `changes.removed`: only those a client may hold — the
-/// seat's shown top before the call (every viewer has it) and any id this action already put
-/// in `changes.cards` (a mulligan's old hand, moved into the library first) — which leaves
-/// that set in turn. No client holds any other library card (a card entering the library from
-/// another zone was already sent to everyone as `removed` by that action's patch), so
-/// listing them all would only grow every patch by the library's size and tell nothing.
-/// (`apply`'s `note_shown` also lists the shown ones, as a card that left the shown top and
-/// is no longer in `state.cards`; recording them here keeps the rule in one place.) Nothing
-/// else holds a library id across an action: a library card carries no attachment, no other
-/// card points at it, and no layer caches ids between calls.
+/// `revealed_top`. Each re-mint is recorded as a [`Remint`] in `changes.reminted` — the one
+/// mechanism `moves::relocate`'s face-down re-mints use too, filtered per viewer by
+/// `view::patch_for`. Whose view holds the old id ([`HeldBy`]): every viewer's for the seat's
+/// shown top before the call and for any id this action already put in `changes.cards` (a
+/// mulligan's old hand, moved into the library first — which leaves that set in turn: every
+/// viewer's patch of its draw carried the id); nobody's for any other library card (a card
+/// entering the library from another zone was already sent to everyone as `removed` by that
+/// action's patch), so sending them all would only grow every patch by the library's size and
+/// tell nothing. (`apply`'s `note_shown` also lists the shown ones, as a card that left the
+/// shown top and is no longer in `state.cards`.) The new ids are never in `changes.cards`
+/// here — a library card is nobody's to see, unless `note_shown` finds it on a shown top.
+/// Nothing else holds a library id across an action: a library card carries no attachment,
+/// no other card points at it, and no layer caches ids between calls.
+/// Give the card `old` a fresh id: the **whole** instance moves to the new key (its `id`
+/// field set) — so whatever belongs to the card for the game (`commander_casts`) survives
+/// every re-mint, a shuffle's and `moves::relocate`'s alike, and whatever the caller already
+/// cleared (a zone change's counters) stays cleared. The one re-keying body; recording the
+/// [`Remint`] and fixing up the zone lists is the caller's. `None` for an unknown id.
+pub(super) fn rekey(state: &mut RoomState, old: CardId, rng: &mut PlayRng) -> Option<CardId> {
+    if !state.cards.contains_key(&old) {
+        return None;
+    }
+    // Drawn while the old entry is still in the map, so the fresh id can never be the old one.
+    let fresh = rng.card_id(&state.cards);
+    let mut card = state.cards.remove(&old)?;
+    card.id = fresh;
+    state.cards.insert(fresh, card);
+    Some(fresh)
+}
+
 pub(super) fn remint(
     state: &mut RoomState,
     pos: usize,
@@ -223,19 +255,23 @@ pub(super) fn remint(
         let Some(at) = state.seats[pos].library.iter().position(|c| c == old) else {
             continue;
         };
-        let Some(mut card) = state.cards.remove(old) else {
+        let Some(fresh) = rekey(state, *old, rng) else {
             continue;
         };
-        let fresh = rng.card_id(&state.cards);
-        card.id = fresh;
-        state.cards.insert(fresh, card);
         let seat = &mut state.seats[pos];
         seat.library[at] = fresh;
         seat.peeked.retain(|c| c != old);
         seat.revealed_top.retain(|c| c != old);
-        if changes.cards.remove(old) || shown.contains(old) {
-            changes.removed.insert(*old);
-        }
+        let held_by = if changes.cards.remove(old) || shown.contains(old) {
+            HeldBy::Everyone
+        } else {
+            HeldBy::Nobody
+        };
+        changes.reminted.push(Remint {
+            old: *old,
+            new: fresh,
+            held_by,
+        });
         minted.push(fresh);
     }
     minted

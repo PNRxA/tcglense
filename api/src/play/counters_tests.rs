@@ -7,8 +7,8 @@
 use super::engine::{self, ActionError};
 use super::rng::PlayRng;
 use super::tests::{
-    ALICE, BOB, act, card_def, card_of, commander_of, fails, last_log, mv, now, play_from_hand,
-    seat_of, started,
+    ALICE, BOB, act, card_def, card_of, commander_of, fails, landed, last_log, mv, now,
+    play_from_hand, seat_of, started,
 };
 use super::types::{
     Action, CardId, MAX_COMMANDER_CASTS, MAX_COUNTER_NAME, MAX_PLAYER_COUNTER_NAME_BYTES,
@@ -16,11 +16,17 @@ use super::types::{
 };
 use super::view;
 
-/// Apply an action that must succeed: one version, at most one log line.
-pub(super) fn step(state: &mut RoomState, rng: &mut PlayRng, actor: SeatId, action: Action) {
+/// Apply an action that must succeed: one version, at most one log line. Answers the
+/// outcome, for a step that re-mints a card ([`landed`]).
+pub(super) fn step(
+    state: &mut RoomState,
+    rng: &mut PlayRng,
+    actor: SeatId,
+    action: Action,
+) -> engine::Outcome {
     let version = state.version;
     let next_log = state.next_log_id;
-    act(state, rng, actor, action);
+    let out = act(state, rng, actor, action);
     assert_eq!(
         state.version,
         version.wrapping_add(1),
@@ -30,6 +36,7 @@ pub(super) fn step(state: &mut RoomState, rng: &mut PlayRng, actor: SeatId, acti
         state.next_log_id.wrapping_sub(next_log) <= 1,
         "at most one log line per step"
     );
+    out
 }
 
 /// Apply an action that must be refused, and prove it changed nothing.
@@ -241,7 +248,7 @@ fn a_face_down_permanents_counters_are_logged_without_its_name() {
     let (mut state, mut rng) = started(2);
     let card = seat_of(&state, ALICE).hand[0];
     let name = card_of(&state, card).def.name.clone();
-    step(
+    let out = step(
         &mut state,
         &mut rng,
         ALICE,
@@ -255,6 +262,8 @@ fn a_face_down_permanents_counters_are_logged_without_its_name() {
             face: None,
         },
     );
+    // Face down out of an unrevealed hand: the card is re-minted.
+    let card = landed(&out, card);
     step(&mut state, &mut rng, ALICE, counter(card, "+1/+1", 1));
     assert_eq!(
         last_log(&state),
@@ -1086,6 +1095,7 @@ fn every_no_look_library_move_clears_counters_and_keeps_casts() {
         (Zone::Graveyard, None),
         (Zone::Exile, None),
         (Zone::Battlefield, Some(true)),
+        (Zone::Exile, Some(true)),
         (Zone::Hand, None),
     ] {
         let (mut state, mut rng) = started(2);
@@ -1114,7 +1124,7 @@ fn every_no_look_library_move_clears_counters_and_keeps_casts() {
             .unwrap()
             .counters
             .insert("x".to_string(), 1);
-        step(
+        let out = step(
             &mut state,
             &mut rng,
             ALICE,
@@ -1125,15 +1135,26 @@ fn every_no_look_library_move_clears_counters_and_keeps_casts() {
                 face_down,
             },
         );
+        // Face down out of the library, the card is re-minted — the whole instance, so its
+        // casts come along.
+        let general = landed(&out, general);
+        assert_eq!(
+            out.changes.reminted.len(),
+            usize::from(face_down == Some(true))
+        );
         let card = card_of(&state, general);
         assert_eq!(card.zone, zone);
         assert!(card.counters.is_empty(), "{zone:?}");
         assert_eq!(card.commander_casts, 2, "{zone:?}");
         if face_down == Some(true) {
-            // A manifested commander is face down: its casts hidden from the other seats.
-            let seen = view::card_view(card, Some(BOB)).expect("an id on the battlefield");
+            // A manifested commander is face down: its casts hidden from the other seats —
+            // and, exiled face down unseen, from its owner too (nobody may look).
+            let seen = view::card_view(card, Some(BOB)).expect("an id on the table");
             assert!(seen.def.is_none());
             assert_eq!(seen.commander_casts, 0);
+            let own = view::card_view(card, Some(ALICE)).expect("an id on the table");
+            assert_eq!(own.def.is_none(), zone == Zone::Exile, "{zone:?}");
+            assert_eq!(own.commander_casts, if zone == Zone::Exile { 0 } else { 2 });
         }
     }
 }

@@ -188,8 +188,17 @@ export function commanderTax(card: Pick<PlayCardView, 'commander_casts'>): numbe
   return 2 * (card.commander_casts ?? 0)
 }
 
-/** Whether a card carries anything worth a hint on a pile (counters, or recorded casts). */
-export function cardHasMarks(card: Pick<PlayCardView, 'counters' | 'commander_casts'>): boolean {
+/**
+ * Whether a card carries anything worth a hint on a pile (counters, or recorded casts). A
+ * face-down card in exile never does: the engine clears its counters as it goes face down and
+ * refuses `counter` / `commander_cast` on it, and the view scrubs both for a seat that may not
+ * look — so even a stale count must not make the pile single it out.
+ */
+export function cardHasMarks(
+  card: Pick<PlayCardView, 'counters' | 'commander_casts'> &
+    Partial<Pick<PlayCardView, 'zone' | 'face_down'>>,
+): boolean {
+  if (card.zone === 'exile' && card.face_down) return false
   return (
     (card.commander_casts ?? 0) > 0 || Object.values(card.counters).some((value) => value !== 0)
   )

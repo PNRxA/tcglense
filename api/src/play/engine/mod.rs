@@ -6,6 +6,11 @@
 //!
 //! - A seat acts only on cards it **controls**. Hand / library / graveyard / exile / command
 //!   / sideboard are always controlled by their owner; a battlefield card by its `controller`.
+//!   The one widening: a **face-down card in exile** answers to its owner *and* to its
+//!   `visible_to` seat — the one seat that may look at it (`move_card` / `move_library_card`
+//!   with `face_down` into exile set it to the actor, `move_from_library` face down into exile
+//!   to nobody, `let_look` hands it on, turning the card face up or moving it out of exile
+//!   ends it).
 //! - The **sideboard** is hidden like a hand but never revealed: another seat's sideboard card
 //!   answers `NoSuchCard` to every action, exactly like an id that never existed. Its owner
 //!   moves cards out of it with plain `MoveCard`; into it goes only a card the actor **owns**
@@ -51,15 +56,19 @@
 //!   so an `i32::MIN` / `i32::MAX` input can neither panic nor wrap. **A change that leaves its
 //!   total where it was** (a `-1` at zero, a `+1` at a cap) is refused — its arm's own
 //!   "already at …" `Invalid`, no version, no log line — as is a designation / flag /
-//!   day-night set to what it already is.
+//!   day-night set to what it already is, or a `let_look` to the seat that already may look.
 //! - Counters live only on cards in a **public** zone (battlefield, graveyard, exile, command)
 //!   and are cleared by **every** zone change (CR 400.7: a card that changes zones is a new
-//!   object) — so no card in a hand or a library ever carries one. `commander_casts` is not a
-//!   counter and survives every move.
+//!   object) — so no card in a hand or a library ever carries one. A **face-down card in
+//!   exile** carries none either: turning one down (`set_face_down`, or a move that leaves it
+//!   face down in exile) clears them, and `counter` / `commander_cast` refuse it before
+//!   looking at the card — `WrongZone` to its owner and its `visible_to` seat, `NotYourCard`
+//!   to everyone else. `commander_casts` is not a counter and survives every move and every
+//!   re-mint (`library::rekey` moves the whole instance).
 //!
 //! The log is third-person and leak-free: a card nobody was shown is "a card" (hand →
-//! library, library → hand, anything going face down), a draw says how many rather than
-//! what, and `look_top` / `search_library` say only that they happened — the cards
+//! library, library → hand, anything going face down — onto the battlefield or into exile), a
+//! draw says how many rather than what, and `look_top` / `search_library` say only that they happened — the cards
 //! themselves ride the private [`Outcome::peek`]. **One hidden-label helper**: a line that
 //! names a card is built by `log::hidden_label` (the card where it sits) or
 //! `log::move_label` (the card crossing zones) — never by formatting `def.name` in an arm,
@@ -76,12 +85,22 @@
 //! of a library is derived by `view::shown_top`, and `apply` normalises the one-shot reveal
 //! and patches every card that came into or out of view after every action.
 //!
-//! `CardId`s never change, with one exception: **every action that randomises a library's
-//! order re-mints the ids it randomises** (`library::remint` — `Shuffle` / `Mulligan` the
-//! whole library, `BottomRandom` the cards it moves), so an id the table knew (a revealed
-//! top, a hand card, a public card put into the library) cannot be followed through the
-//! randomisation. Viewers get the old ids they may hold as `removed`.
+//! `CardId`s never change, except through **one re-mint mechanism** ([`Remint`] in
+//! [`Changes::reminted`]) wherever an id the table knew could follow a card somewhere it must
+//! not be followed:
+//! - **every action that randomises a library's order re-mints the ids it randomises**
+//!   (`library::remint` — `Shuffle` / `Mulligan` the whole library, `BottomRandom` the cards
+//!   it moves), so an id the table knew (a revealed top, a hand card, a public card put into
+//!   the library) cannot be followed through the randomisation;
+//! - a card going **face down out of a hidden zone** (a library outside its shown top, an
+//!   unrevealed hand, a sideboard) — the table may have seen it under that id before;
+//! - a **face-down card** (exile or battlefield) going back into a hand, a library or a
+//!   sideboard — every seat held its scrubbed id, which would otherwise name it later.
 //!
+//! The old id reaches only the viewers who could hold it ([`Remint::held_by`]); the new id
+//! never rides `removed`. Both face-down directions are decided in the one move body,
+//! `moves::relocate`.
+
 //! Pure: no I/O, no clocks (`now` is passed in), randomness through [`PlayRng`].
 //!
 //! The reducer is split by what an action touches: [`moves`] (zones, the library and the
@@ -142,13 +161,61 @@ pub(super) fn valid_delta(delta: i32) -> bool {
 pub struct Changes {
     /// Cards whose instance changed (moved, tapped, countered, …) or were created.
     pub cards: BTreeSet<CardId>,
-    /// Cards that no longer exist (tokens that left the battlefield).
+    /// Cards that no longer exist (tokens that left the battlefield). **Never** a re-minted
+    /// card's old id — that rides [`Changes::reminted`], so `view::patch_for` can tell it only
+    /// to the viewers who could hold it.
     pub removed: BTreeSet<CardId>,
+    /// Cards re-keyed under a fresh id by this action (see [`Remint`]). A new id is in
+    /// `cards` when some viewer may see the card where it landed (a hand, a face-down arrival),
+    /// never otherwise (a card re-minted inside a library).
+    pub reminted: Vec<Remint>,
     /// Seats whose snapshot changed (zones, life, counters, connection …).
     pub seats: BTreeSet<SeatId>,
     /// Index into `state.log` of the first entry this action appended (`state.log.len()`
     /// when it appended none). The log is capped, so this is computed *after* trimming.
     pub log_from: usize,
+}
+
+/// One card re-keyed under a fresh id — the one re-mint mechanism: a library randomised
+/// (`library::remint`), a hidden card going face down, or a face-down card going back into
+/// a hidden zone (`moves::relocate`) — so the id the table knew it by can't name it later.
+///
+/// `old` is gone from the room (and from `Changes::cards`). `held_by` says whose view could
+/// still hold `old`; `view::patch_for` sends `old` in `removed` only to those viewers, and
+/// never sends `new` in `removed` (a viewer that may not see the new card is told nothing
+/// about it), so no patch links the two ids for anyone who did not already know the card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Remint {
+    pub old: CardId,
+    pub new: CardId,
+    pub held_by: HeldBy,
+}
+
+/// Whose view could hold a re-minted card's old id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeldBy {
+    /// Every viewer, spectators included: a shown library top, a face-down card (exile or
+    /// battlefield — its scrubbed id was on every table), a card an action moved into the
+    /// library and re-minted in the same breath (a mulligan's old hand: every viewer's patch
+    /// of its draw already carried the id).
+    Everyone,
+    /// One seat — the owner of a card that went face down out of a hidden zone (its hand,
+    /// its sideboard, a peek of its library).
+    Seat(SeatId),
+    /// No viewer: a library card nobody was shown (a shuffle's unseen cards). Nothing is
+    /// sent; the record only keeps the mechanism whole.
+    Nobody,
+}
+
+impl HeldBy {
+    /// Does `viewer`'s view hold the old id?
+    pub fn includes(self, viewer: Option<SeatId>) -> bool {
+        match self {
+            HeldBy::Everyone => true,
+            HeldBy::Seat(seat) => viewer == Some(seat),
+            HeldBy::Nobody => false,
+        }
+    }
 }
 
 /// Why an action was refused. `code()` is the wire `error.code`; `Display` is the message.
@@ -338,6 +405,7 @@ pub fn start_game(
                 y: 0.5,
                 attached_to: None,
                 power_toughness: None,
+                visible_to: None,
                 commander_casts: 0,
             };
             state.cards.insert(id, instance);
@@ -511,7 +579,7 @@ fn dispatch(
             face_down,
             face,
         } => moves::move_card(
-            state, actor, card, zone, placement, x, y, face_down, face, now, changes,
+            state, actor, card, zone, placement, x, y, face_down, face, rng, now, changes,
         )
         .map(|()| None),
         Action::MoveLibraryCard {
@@ -522,7 +590,7 @@ fn dispatch(
             y,
             face_down,
         } => moves::move_library_card(
-            state, actor, card, zone, placement, x, y, face_down, now, changes,
+            state, actor, card, zone, placement, x, y, face_down, rng, now, changes,
         )
         .map(|()| None),
         Action::ReorderTop { cards } => {
@@ -536,7 +604,7 @@ fn dispatch(
             zone,
             from,
             face_down,
-        } => library::move_from_library(state, actor, n, zone, from, face_down, now, changes)
+        } => library::move_from_library(state, actor, n, zone, from, face_down, rng, now, changes)
             .map(|()| None),
         Action::RevealTop { n } => {
             library::reveal_top(state, actor, n, now, changes).map(|()| None)
@@ -559,6 +627,9 @@ fn dispatch(
         }
         Action::SetFaceDown { card, face_down } => {
             cards::set_face_down(state, actor, card, face_down, now, changes).map(|()| None)
+        }
+        Action::LetLook { card, seat } => {
+            cards::let_look(state, actor, card, seat, now, changes).map(|()| None)
         }
         Action::Counter { card, name, delta } => {
             cards::counter(state, actor, card, name, delta, now, changes).map(|()| None)

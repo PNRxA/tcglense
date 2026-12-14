@@ -65,6 +65,7 @@ function card(id: number, name: string): PlayCardView {
     attached_to: null,
     power_toughness: null,
     commander_casts: 0,
+    visible_to: null,
   }
 }
 
@@ -403,6 +404,267 @@ describe('PlayZoneViewer, looking at the top of the library', () => {
   })
 })
 
+describe('PlayZoneViewer, a face-down card in exile', () => {
+  // Seats: Ana (1, the default viewer), Bo (2), Cy (3). Every fixture is the card as *that*
+  // viewer's socket carries it: the def only for the `visible_to` seat, the scrubbed id for
+  // everyone else — so "is the name anywhere on screen" is a real leak test.
+  const BO = 2
+  const CY = 3
+
+  function exiled(
+    id: number,
+    owner: number,
+    visibleTo: number | null,
+    viewer: number | null,
+  ): PlayCardView {
+    return {
+      ...card(id, 'Lightning Bolt'),
+      owner,
+      controller: owner,
+      zone: 'exile',
+      face_down: true,
+      visible_to: visibleTo,
+      def: viewer !== null && viewer === visibleTo ? def('Lightning Bolt') : null,
+    }
+  }
+
+  async function mountExile(opts: {
+    viewer: number | null
+    owner: number
+    visibleTo: number | null
+  }) {
+    const store = usePlayRoomStore()
+    const subject = exiled(9, opts.owner, opts.visibleTo, opts.viewer)
+    const seats = [MINE, BO, CY].map((id, index) => ({
+      ...seat(),
+      id,
+      seat_index: index,
+      name: ['Ana', 'Bo', 'Cy'][index]!,
+      hand: id === opts.viewer ? [] : null,
+      exile: id === opts.owner ? [9] : [],
+    }))
+    store.handleMessage({
+      type: 'snapshot',
+      snapshot: { ...snapshot(), viewer_seat: opts.viewer, seats, cards: [subject] },
+    })
+    const send = vi.spyOn(store, 'send').mockReturnValue(1)
+    let table: ReturnType<typeof usePlayTable> | undefined
+    const Host = defineComponent({
+      setup() {
+        table = usePlayTable()
+        return () => h(PlayZoneViewer)
+      },
+    })
+    mounted.push(
+      mount(Host, { global: { plugins: [[VueQueryPlugin, { queryClient: new QueryClient() }]] } }),
+    )
+    table!.openViewer({ kind: 'zone', seatId: opts.owner, zone: 'exile' })
+    await nextTick()
+    await nextTick()
+    return { store, send, table: table! }
+  }
+
+  function cardEl(): HTMLElement | null {
+    return document.body.querySelector('[data-play-card="9"]')
+  }
+
+  async function openMenu(): Promise<string[]> {
+    const el = cardEl()
+    el?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 5, clientY: 5 }))
+    await nextTick()
+    await nextTick()
+    return [...document.body.querySelectorAll('[role="menuitem"]')].map(
+      (item) => item.textContent?.trim() ?? '',
+    )
+  }
+
+  it('shows the looker who owns it the face, marked face down, and says only they may look', async () => {
+    await mountExile({ viewer: MINE, owner: MINE, visibleTo: MINE })
+    expect(cardEl()?.getAttribute('aria-label')).toBe(
+      'Lightning Bolt, face down, only you can see it',
+    )
+    expect(cardEl()?.textContent).toContain('Face down')
+    expect(document.body.textContent).toContain('Only you may look')
+    expect(buttons('Play')).toHaveLength(1)
+    expect(buttons('Hand')).toHaveLength(1)
+    expect(buttons('Face up')).toHaveLength(1)
+  })
+
+  it('shows the owner who may not look a back, but still its verbs', async () => {
+    const { send } = await mountExile({ viewer: MINE, owner: MINE, visibleTo: BO })
+    expect(cardEl()?.getAttribute('aria-label')).toBe('Face-down card, face down')
+    expect(document.body.textContent).not.toContain('Lightning Bolt')
+    expect(document.body.textContent).toContain('Only Bo may look')
+    click(buttons('Face up')[0])
+    expect(send).toHaveBeenLastCalledWith({ type: 'set_face_down', card: 9, face_down: false })
+  })
+
+  it("gives the looker of an opponent's card its verbs, sending it to the owner's hand", async () => {
+    const { send } = await mountExile({ viewer: MINE, owner: BO, visibleTo: MINE })
+    expect(cardEl()?.textContent).toContain('Face down')
+    expect(document.body.textContent).toContain('Only you may look')
+    expect(buttons('Hand')).toHaveLength(0)
+    click(buttons("Owner's hand")[0])
+    expect(send).toHaveBeenLastCalledWith({
+      type: 'move_card',
+      card: 9,
+      zone: 'hand',
+      placement: null,
+      x: null,
+      y: null,
+      face_down: null,
+    })
+  })
+
+  it('offers the owner-looker the whole menu: turn up, play, the looks, the moves', async () => {
+    const { send } = await mountExile({ viewer: MINE, owner: MINE, visibleTo: MINE })
+    const items = await openMenu()
+    expect(items).toEqual([
+      'Turn face up',
+      'Play',
+      'Play face down',
+      'Let Bo look',
+      'Let Cy look',
+      'Let nobody look',
+      'Make a token copy',
+      'To hand',
+      'To top of library',
+      'To bottom of library',
+      'Into library, N-th from top…',
+      'To graveyard',
+      'To command zone',
+      'To sideboard',
+      'View larger',
+    ])
+    const letCy = [...document.body.querySelectorAll('[role="menuitem"]')].find(
+      (item) => item.textContent?.trim() === 'Let Cy look',
+    ) as HTMLElement
+    letCy.click()
+    await nextTick()
+    expect(send).toHaveBeenLastCalledWith({ type: 'let_look', card: 9, seat: CY })
+  })
+
+  it('offers the owner who may not look the look back, and no view', async () => {
+    await mountExile({ viewer: MINE, owner: MINE, visibleTo: BO })
+    const items = await openMenu()
+    expect(items).toContain('Look at it myself')
+    expect(items).not.toContain('View larger')
+    expect(items).not.toContain('Transform')
+  })
+
+  it("words a looker's menu as the owner's zones", async () => {
+    await mountExile({ viewer: MINE, owner: BO, visibleTo: MINE })
+    const items = await openMenu()
+    expect(items).toEqual(
+      expect.arrayContaining(["To owner's hand", "To owner's graveyard", 'Let Bo look']),
+    )
+    expect(items).not.toContain('Look at it myself')
+    // Only the owner may file it into a sideboard; give-control is a battlefield verb.
+    expect(items).not.toContain('To sideboard')
+    expect(items.some((item) => item.startsWith('Give control'))).toBe(false)
+  })
+
+  it('shows a third seat a back with no verbs and no menu', async () => {
+    await mountExile({ viewer: CY, owner: BO, visibleTo: MINE })
+    expect(cardEl()?.getAttribute('aria-label')).toBe('Face-down card, face down')
+    expect(document.body.textContent).not.toContain('Lightning Bolt')
+    expect(document.body.textContent).toContain('Only Ana may look')
+    expect(buttons('Play')).toHaveLength(0)
+    expect(buttons('Face up')).toHaveLength(0)
+    expect(await openMenu()).toEqual([])
+  })
+
+  it('shows a spectator a back with no verbs', async () => {
+    await mountExile({ viewer: null, owner: BO, visibleTo: BO })
+    expect(cardEl()?.getAttribute('aria-label')).toBe('Face-down card, face down')
+    expect(document.body.textContent).not.toContain('Lightning Bolt')
+    expect(document.body.textContent).toContain('Only Bo may look')
+    expect(buttons('Play')).toHaveLength(0)
+    expect(await openMenu()).toEqual([])
+  })
+
+  it('updates in place when the looker hands the look away', async () => {
+    const { store } = await mountExile({ viewer: MINE, owner: MINE, visibleTo: MINE })
+    expect(cardEl()?.textContent).toContain('Face down')
+    store.handleMessage({
+      type: 'patch',
+      patch: {
+        version: 2,
+        status: 'playing',
+        seats: [],
+        cards: [exiled(9, MINE, BO, MINE)],
+        removed: [],
+        turn: { number: 1, active_seat: MINE, phase: 'main1' },
+        table: { monarch: null, initiative: null, day_night: null },
+        log: [],
+        winner: null,
+      },
+    })
+    await nextTick()
+    expect(cardEl()?.getAttribute('aria-label')).toBe('Face-down card, face down')
+    expect(document.body.textContent).not.toContain('Lightning Bolt')
+    expect(document.body.textContent).toContain('Only Bo may look')
+  })
+
+  it('offers turning a face-up exiled card of mine face down', async () => {
+    const { store } = await mountExile({ viewer: MINE, owner: MINE, visibleTo: MINE })
+    store.handleMessage({
+      type: 'patch',
+      patch: {
+        version: 2,
+        status: 'playing',
+        seats: [],
+        cards: [{ ...exiled(9, MINE, null, MINE), def: def('Opt'), face_down: false }],
+        removed: [],
+        turn: { number: 1, active_seat: MINE, phase: 'main1' },
+        table: { monarch: null, initiative: null, day_night: null },
+        log: [],
+        winner: null,
+      },
+    })
+    await nextTick()
+    expect(cardEl()?.textContent).not.toContain('Face down')
+    const items = await openMenu()
+    expect(items).toContain('Turn face down')
+  })
+})
+
+describe('PlayZoneViewer, exiling face down out of a look', () => {
+  it('lists the "more" moves as one row: exile face up, exile face down, play face down, N-th', async () => {
+    await mountViewer()
+    const trigger = byLabel('More for Brainstorm')
+    trigger?.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0 }))
+    await nextTick()
+    await nextTick()
+    const items = [...document.body.querySelectorAll('[role="menuitem"]')].map(
+      (item) => item.textContent?.trim() ?? '',
+    )
+    expect(items).toEqual(['Exile', 'Exile face down', 'Play face down', 'N-th from the top…'])
+    // The four commonest moves stay buttons, and none of them goes face down.
+    expect(buttons('Exile face down')).toHaveLength(0)
+    expect(buttons('Hand')).toHaveLength(3)
+  })
+
+  it('sends the library move face down and drops the card from the photograph', async () => {
+    const { send } = await mountViewer()
+    await pickFromMenu(byLabel('More for Brainstorm'), 'Exile face down')
+    expect(send).toHaveBeenLastCalledWith({
+      type: 'move_library_card',
+      card: 2,
+      zone: 'exile',
+      placement: 'top',
+      x: null,
+      y: null,
+      face_down: true,
+    })
+    // The server re-mints it (2 comes back in `removed`); the look never names 2 again.
+    expect(buttons('Hand')).toHaveLength(2)
+    expect(byLabel('More for Brainstorm')).toBeNull()
+    click(buttons('Put back in this order')[0])
+    expect(send).toHaveBeenLastCalledWith({ type: 'reorder_top', cards: [1, 3] })
+  })
+})
+
 describe('PlayZoneViewer, counters and commander tax off the battlefield', () => {
   const THEIRS = 2
 
@@ -522,6 +784,108 @@ describe('PlayZoneViewer, counters and commander tax off the battlefield', () =>
     expect(document.body.textContent).toContain('time +4')
     expect(byLabel('Remove a time counter')).toBeNull()
     expect(send).not.toHaveBeenCalled()
+  })
+})
+
+describe('PlayZoneViewer, a face-down exiled card beside a counted one', () => {
+  // The engine refuses `counter` / `commander_cast` on a face-down exiled card for every seat
+  // and the view scrubs both for a seat that may not look — so the card shows no counter, no
+  // cast, no tax and no stepper, even if its data still carried some, while the card beside it
+  // keeps all of main's counter UI. Both chips render, neither on top of the other.
+  const BO = 2
+
+  async function mountMixed(visibleTo: number | null) {
+    const store = usePlayRoomStore()
+    const suspended = { ...card(10, 'Lotus Bloom'), zone: 'exile' as const, counters: { time: 3 } }
+    const looks = visibleTo === MINE
+    const faceDown: PlayCardView = {
+      ...card(9, 'Atraxa'),
+      zone: 'exile',
+      face_down: true,
+      visible_to: visibleTo,
+      def: looks ? { ...def('Atraxa'), is_commander: true } : null,
+      // Stale data the server would never send: the UI must not show it anyway.
+      counters: { time: 2 },
+      commander_casts: 2,
+    }
+    store.handleMessage({
+      type: 'snapshot',
+      snapshot: {
+        ...snapshot(),
+        seats: [
+          { ...seat(), exile: [10, 9] },
+          { ...seat(), id: BO, seat_index: 1, name: 'Bo' },
+        ],
+        cards: [suspended, faceDown],
+      },
+    })
+    const send = vi.spyOn(store, 'send').mockReturnValue(1)
+    let table!: ReturnType<typeof usePlayTable>
+    const Host = defineComponent({
+      setup() {
+        table = usePlayTable()
+        return () => h(PlayZoneViewer)
+      },
+    })
+    mounted.push(
+      mount(Host, { global: { plugins: [[VueQueryPlugin, { queryClient: new QueryClient() }]] } }),
+    )
+    table.openViewer({ kind: 'zone', seatId: MINE, zone: 'exile' })
+    await nextTick()
+    await nextTick()
+    return { store, send }
+  }
+
+  function cardEl(id: number): HTMLElement | null {
+    return document.body.querySelector(`[data-play-card="${id}"]`)
+  }
+
+  async function menuOf(id: number): Promise<string[]> {
+    cardEl(id)?.dispatchEvent(
+      new MouseEvent('contextmenu', { bubbles: true, clientX: 5, clientY: 5 }),
+    )
+    await nextTick()
+    await nextTick()
+    return [...document.body.querySelectorAll('[role="menuitem"]')].map(
+      (item) => item.textContent?.trim() ?? '',
+    )
+  }
+
+  it('marks the looked-at card face down and keeps the neighbour’s counters and steppers', async () => {
+    await mountMixed(MINE)
+    // Our chip on the face-down card, main's counter chip on the suspended one.
+    expect(cardEl(9)?.textContent).toContain('Face down')
+    expect(cardEl(9)?.textContent).not.toContain('time')
+    expect(cardEl(10)?.textContent).toContain('time +3')
+    expect(cardEl(10)?.textContent).not.toContain('Face down')
+    // Exactly one set of steppers: the suspended card's.
+    expect(document.body.querySelectorAll('[aria-label="Remove a time counter"]')).toHaveLength(1)
+    expect(document.body.querySelectorAll('[data-play-card-counters]')).toHaveLength(1)
+    // No tax and no cast stepper for a commander that is face down in exile.
+    expect(document.body.querySelector('[data-play-tax]')).toBeNull()
+    expect(byLabel('Record a cast from the command zone')).toBeNull()
+    expect(cardEl(9)?.getAttribute('aria-label')).toBe('Atraxa, face down, only you can see it')
+    expect(document.body.textContent).toContain('Only you may look')
+  })
+
+  it('offers the looker no counter or commander-cast entry on it', async () => {
+    await mountMixed(MINE)
+    const items = await menuOf(9)
+    expect(items).toContain('Turn face up')
+    for (const item of items) expect(item).not.toMatch(/counter|cast|tax|Loyalty|\+1\/\+1/i)
+  })
+
+  it('shows the owner who may not look a bare back: no chip, no counter, no cast', async () => {
+    await mountMixed(BO)
+    expect(cardEl(9)?.getAttribute('aria-label')).toBe('Face-down card, face down')
+    expect(cardEl(9)?.textContent).not.toContain('Face down')
+    expect(cardEl(9)?.textContent).not.toContain('time')
+    expect(document.body.querySelector('[data-play-tax]')).toBeNull()
+    expect(document.body.querySelectorAll('[data-play-card-counters]')).toHaveLength(1)
+    expect(document.body.textContent).toContain('Only Bo may look')
+    const items = await menuOf(9)
+    expect(items).toContain('Look at it myself')
+    for (const item of items) expect(item).not.toMatch(/counter|cast|tax/i)
   })
 })
 

@@ -204,7 +204,14 @@ pub enum PlayAction {
     /// Move a card you control to one of your zones: cast or play it (battlefield), discard
     /// (graveyard), exile, bounce (hand), put it into your library (placement "top", "bottom" or
     /// {"from_top": n} — n-th from the top, 1 = the top).
-    /// face_down puts it onto the battlefield face down. Omit x and y: the table files the
+    /// face_down puts it onto the battlefield face down, or with zone exile into its owner's
+    /// exile face down (foretell, hideaway): only you may then look at it, until you hand the
+    /// look on with let_look (moving a card already face down within exile keeps whoever had the
+    /// look, or nobody). A face-down exiled card whose visible_to is you is yours to move
+    /// even if another seat owns it (onto your battlefield; any other zone is its owner's).
+    /// Going face down from your library, an unrevealed hand card or your sideboard gives the
+    /// card a new id, and so does a face-down card returning to a hand, library or sideboard:
+    /// read the new id from the answer (the old id is in removed_card_ids). Omit x and y: the table files the
     /// card into the row for its type (creatures, other permanents, artifacts, lands) beside
     /// what is already there. Give x/y (0–1, the card's centre on your battlefield) only to
     /// put a card somewhere particular — both or neither: one alone puts the other at the
@@ -235,7 +242,9 @@ pub enum PlayAction {
     },
     /// Move a library card you were just shown by look_top / search_library, or one on top of
     /// your library that you show the table (library_top) — a tutor, a scry to the bottom,
-    /// playing the revealed top card. Onto the battlefield, omit x and y as for move_card.
+    /// playing the revealed top card. Onto the battlefield, omit x and y as for move_card;
+    /// face_down with zone exile exiles it face down (hideaway) as for move_card (a card the
+    /// table was not shown gets a new id).
     MoveLibraryCard {
         card: CardId,
         zone: PlayZone,
@@ -266,8 +275,11 @@ pub enum PlayAction {
     },
     /// Move n cards (1–30) straight off the top (from omitted or "top") or the bottom of your
     /// library without looking at them first: mill (graveyard), "exile the top card" (exile),
-    /// put it onto the battlefield (face_down true to manifest or cloak — battlefield only), or
-    /// into your hand. Battlefield cards are placed for you. Nothing is shown to you privately.
+    /// put it onto the battlefield (face_down true to manifest or cloak), or into your hand.
+    /// With zone exile, face_down true exiles them face down without anyone looking — nobody,
+    /// you included, may look at them (their visible_to is absent) until let_look names a seat;
+    /// each gets a new id. Battlefield cards are placed for you. Nothing is shown to you
+    /// privately.
     MoveFromLibrary {
         n: u32,
         zone: PlayZone,
@@ -300,16 +312,29 @@ pub enum PlayAction {
     ToggleFace {
         card: CardId,
     },
-    /// Turn one of your permanents face down or face up.
+    /// Turn one of your permanents face down or face up — or a card in exile: face down (your
+    /// own, then only you may look at it) or face up (a face-down one you own or may look at;
+    /// it becomes public).
     SetFaceDown {
         card: CardId,
         face_down: bool,
     },
+    /// Let one seat look at a face-down card in exile (seat; yourself included), or nobody
+    /// (seat omitted). Only its owner or the seat that may look at it now (its visible_to)
+    /// can; that seat may then look at, move and turn up the card. The log never names it.
+    /// Refused for a seat out of the game, or for the seat that may already look.
+    LetLook {
+        card: CardId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "SeatId")]
+        seat: Option<SeatId>,
+    },
     /// Add delta (negative removes) to a named counter ("+1/+1", "loyalty", "charge", "time",
     /// …) on a card you control on the battlefield, or one of your own in your graveyard,
     /// exile or command zone (a suspended card's time counters go on after it is exiled) —
-    /// never in a hand, library or sideboard. Counters fall off whenever a card changes zones. A change that leaves the count where
-    /// it was (removing one at zero) is refused.
+    /// never in a hand, library or sideboard, nor on a face-down card in exile. Counters fall
+    /// off whenever a card changes zones (and when one is turned face down in exile). A change
+    /// that leaves the count where it was (removing one at zero) is refused.
     Counter {
         card: CardId,
         name: String,
@@ -510,6 +535,7 @@ impl From<PlayAction> for Action {
             PlayAction::UntapAll => Action::UntapAll,
             PlayAction::ToggleFace { card } => Action::ToggleFace { card },
             PlayAction::SetFaceDown { card, face_down } => Action::SetFaceDown { card, face_down },
+            PlayAction::LetLook { card, seat } => Action::LetLook { card, seat },
             PlayAction::Counter { card, name, delta } => Action::Counter { card, name, delta },
             PlayAction::CommanderCast { card, delta } => Action::CommanderCast { card, delta },
             PlayAction::Reveal { card, revealed } => Action::Reveal { card, revealed },
@@ -585,6 +611,7 @@ pub fn offered(action: &Action) -> bool {
         | Action::UntapAll
         | Action::ToggleFace { .. }
         | Action::SetFaceDown { .. }
+        | Action::LetLook { .. }
         | Action::Counter { .. }
         | Action::CommanderCast { .. }
         | Action::Reveal { .. }
@@ -716,16 +743,21 @@ pub fn tool() -> Tool {
              the lands that pay for it and move_card it, in one call. Each move writes its own \
              log line the whole table sees (\"Assistant tapped Mountain\"), so a chat — in the \
              same call — is for what the log can't say (targets, choices, reasons), not a \
-             restatement. You can only act for your own seat: cards you control, your own life \
-             and counters (a player counter takes any name — the usual ones are {suggested}). \
-             The table enforces ownership, not the rules of Magic — play by the rules honestly \
+             restatement. You can only act for your own seat: cards you control (and a \
+             face-down card in exile whose visible_to is you), your own life and counters (a \
+             player counter takes any name — the usual ones are {suggested}). The table \
+             enforces ownership, not the rules of Magic — play by the rules honestly \
              yourself. Answers the table as your seat now sees it, and for \
              look_top / search_library a `peek` shown only to you. With detail \"summary\" it \
              answers the table in brief instead — whose turn, each seat's life and card counts, \
              the newest log lines — plus `changed_cards` (each card your moves changed that \
              you may see, as it is now, with its table id, name, zone and seat: after a draw, \
              the cards you drew) and `removed_card_ids` (cards they put where you can't see \
-             them or off the table): use it for your moves, and read the full table with \
+             them or off the table, and the old id of a card given a new one: a shuffle, going \
+             face down from a library, an unrevealed hand or your sideboard, or a face-down \
+             card returning to a hand or library — read the new id from the answer; a later \
+             move in the same batch naming the old id is refused as an unknown card, so end \
+             the batch there): use it for your moves, and read the full table with \
              get_play_table when you need the whole board. Pass after_log_id (the newest log \
              id you have seen) on your moves too: the log is then only the lines since, and \
              `omitted` counts any it had to leave out. {PLAY_CARVE_OUT}",
@@ -920,6 +952,10 @@ mod tests {
                 card: 1,
                 face_down: true,
             },
+            PlayAction::LetLook {
+                card: 1,
+                seat: Some(7),
+            },
             PlayAction::Counter {
                 card: 1,
                 name: "+1/+1".to_string(),
@@ -1022,8 +1058,8 @@ mod tests {
                 "{tag} missing from the schema"
             );
         }
-        // …the samples cover every mirror variant (36), and the three left out are not offered.
-        assert_eq!(offered_tags.len(), 36);
+        // …the samples cover every mirror variant (37), and the three left out are not offered.
+        assert_eq!(offered_tags.len(), 37);
         // The placement's `from_top` form is in the schema too.
         assert!(text.contains("from_top"), "{text}");
         for withheld in ["set_active", "end_game", "set_position"] {

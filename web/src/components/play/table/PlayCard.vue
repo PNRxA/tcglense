@@ -2,8 +2,14 @@
 import { computed } from 'vue'
 import { cardImageUrl, type ImageSize } from '@/lib/api'
 import { SITE_NAME } from '@/lib/seo'
-import { cardAriaLabel, cardName, counterChips, isCompanionInCommand } from '@/lib/playTable'
-import { commanderTax } from '@/lib/playCounters'
+import {
+  cardAriaLabel,
+  cardName,
+  commanderCastsShown,
+  counterChips,
+  isCompanionInCommand,
+  isFaceDownExile,
+} from '@/lib/playTable'
 import type { PlayCardView } from '@/lib/api/play'
 
 // One card, anywhere on the table.
@@ -48,8 +54,14 @@ const props = withDefaults(
 )
 
 const def = computed(() => props.card.def)
-/** A back: face down, or an identity this viewer was never given. */
-const back = computed(() => props.card.face_down || !def.value)
+/**
+ * A face-down exiled card this viewer may look at (the server sent its def only to the one seat
+ * in `visible_to`). Drawn face up — looking at it is the whole point of being allowed to — and
+ * marked, so nobody mistakes it for a public card.
+ */
+const markedFaceDown = computed(() => isFaceDownExile(props.card) && def.value !== null)
+/** A back: face down (bar the marked case), or an identity this viewer was never given. */
+const back = computed(() => !def.value || (props.card.face_down && !markedFaceDown.value))
 /** Rendered as text: an ad-hoc token, or a printing the catalog has no image for. */
 const textCard = computed(
   () => !back.value && def.value !== null && (def.value.card_id === null || !def.value.has_image),
@@ -71,8 +83,12 @@ const imageUrl = computed(() => {
 
 const label = computed(() => cardAriaLabel(props.card))
 const chips = computed(() => (props.marks ? counterChips(props.card) : []))
-/** The commander tax (twice its recorded casts), shown wherever the card is. */
-const tax = computed(() => (props.marks ? commanderTax(props.card) : 0))
+/**
+ * The commander tax (twice its recorded casts), shown wherever the card is — never on a card
+ * this viewer can't read or one face down in exile (`commanderCastsShown`), so the "Face down"
+ * chip has the top-right corner to itself.
+ */
+const tax = computed(() => (props.marks ? 2 * commanderCastsShown(props.card) : 0))
 /**
  * A companion in the command zone is labelled, so nobody reads it as a commander — on a card
  * you can operate; a pile's or a chip's thumb is too small to letter (its label still says it).
@@ -175,6 +191,12 @@ const powerToughness = computed(() => {
       aria-hidden="true"
       data-play-tax
       >Tax {{ tax }}</span
+    >
+    <span
+      v-if="markedFaceDown"
+      class="bg-warning text-warning-foreground pointer-events-none absolute top-0.5 right-0.5 rounded px-1 text-[0.5rem] font-semibold uppercase shadow-sm"
+      aria-hidden="true"
+      >Face down</span
     >
     <span
       v-if="card.revealed"

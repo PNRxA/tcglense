@@ -1898,6 +1898,118 @@ async fn a_batch_stops_at_the_first_refused_move_and_refuses_nothing_applied_as_
     assert_eq!(peeked["peek"]["cards"].as_array().unwrap().len(), 1);
 }
 
+/// A batch that exiles a card face down and hands the look on (`let_look`): the hand card is
+/// re-minted on the way down, so a later move in the same batch naming its old id is refused
+/// as an unknown card (the moves before it stay made); the old id rides the assistant's own
+/// `removed_card_ids` (its hand held it) and never the user's patch, and the user's patch of
+/// the `let_look` shows them the card under its new id.
+#[tokio::test]
+async fn a_batch_exiles_face_down_lets_the_user_look_and_stops_on_the_old_id() {
+    let app = mcp_app().await;
+    let (code, _, human, assistant, _, key) =
+        started_duel(&app, "mcp-play-batch-let-look@example.com").await;
+    make_it_the_turn_of(&app, &code, assistant, human).await;
+    call(&app, &key, "get_play_table", json!({ "room_code": code })).await;
+    let hand = hand_in_the_clear(&app, &code, assistant).await;
+    let old = hand[0];
+    let row = room_row(&app, &code).await;
+    let live = app.state.play.room_for(&row);
+    let (_, _conn, mut rx) = app.state.play.register(&live, Some(human as i32));
+
+    let answer = structured(
+        &call(
+            &app,
+            &key,
+            "play_action",
+            json!({ "room_code": code, "detail": "summary", "actions": [
+                { "type": "move_card", "card": old, "zone": "exile", "face_down": true },
+                { "type": "let_look", "card": old, "seat": human },
+            ] }),
+        )
+        .await,
+    );
+    // The new id is not known before the call: a `let_look` naming the old one is refused as
+    // an unknown card, after the exile was made.
+    assert_eq!(answer["applied"], 1, "{answer}");
+    assert_eq!(answer["refused"]["index"], 1, "{answer}");
+    assert!(
+        answer["refused"]["error"]
+            .as_str()
+            .unwrap()
+            .ends_with("(no_such_card)"),
+        "{answer}"
+    );
+    let state = live.state_in_the_clear().await.unwrap();
+    let seat = state
+        .seats
+        .iter()
+        .find(|s| i64::from(s.id) == assistant)
+        .unwrap();
+    let new = seat.exile[0];
+    assert_ne!(new, old, "re-minted on the way down");
+    let summary = &answer["summary"];
+    assert!(
+        summary["removed_card_ids"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(old)),
+        "{summary}"
+    );
+    assert!(
+        summary["changed_cards"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["id"] == new && c["visible_to"] == assistant),
+        "{summary}"
+    );
+
+    // With the new id from the answer: the look handed to the user, in a batch.
+    let answer = structured(
+        &call(
+            &app,
+            &key,
+            "play_action",
+            json!({ "room_code": code, "detail": "summary", "actions": [
+                { "type": "let_look", "card": new, "seat": human },
+                { "type": "chat", "text": "Yours to see." },
+            ] }),
+        )
+        .await,
+    );
+    assert_eq!(answer["applied"], 2, "{answer}");
+    assert!(answer.get("refused").is_none(), "{answer}");
+    // The assistant no longer sees what it is; who may look rides along.
+    let changed = answer["summary"]["changed_cards"].as_array().unwrap();
+    let card = changed.iter().find(|c| c["id"] == new).expect("changed");
+    assert_eq!(card["visible_to"], human, "{card}");
+    assert!(card.get("card_id").is_none(), "{card}");
+    let log = answer["summary"]["log"].as_array().unwrap();
+    assert!(
+        log.iter().any(|l| l["text"]
+            .as_str()
+            .unwrap()
+            .ends_with(" look at a face-down card in exile")),
+        "{log:?}"
+    );
+
+    // The user's socket: the exile's patch never names the old id; the let_look's patch
+    // shows them the card whole.
+    let mut saw_whole = false;
+    while let Ok(frame) = rx.try_recv() {
+        if let Outbound::Frame(ServerMessage::Patch { patch }) = frame {
+            assert!(!patch.removed.contains(&old), "{patch:?}");
+            assert!(!patch.cards.iter().any(|c| c.id == old), "{patch:?}");
+            if let Some(card) = patch.cards.iter().find(|c| c.id == new)
+                && card.def.is_some()
+            {
+                saw_whole = true;
+            }
+        }
+    }
+    assert!(saw_whole, "the user is shown the card it may look at");
+}
+
 #[tokio::test]
 async fn a_read_only_credential_is_refused_a_batch_too() {
     let app = mcp_app().await;

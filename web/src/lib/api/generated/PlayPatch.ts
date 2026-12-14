@@ -10,7 +10,8 @@ import type { PlayTurn } from "./PlayTurn";
  * The delta one applied action produced, as one viewer sees it. `seats` carries every
  * changed seat in full (they're small); `cards` every changed card the viewer may see;
  * `removed` every changed card the viewer may no longer see (left the table, or went
- * somewhere hidden). `turn`/`status`/`winner`/`table` ride every patch — they're a few words.
+ * somewhere hidden) — and a re-minted card's old id only for a viewer whose view held it,
+ * never its new id. `turn`/`status`/`winner`/`table` ride every patch — they're a few words.
  */
 export type PlayPatch = { version: number, status: PlayRoomStatus, seats: Array<PlaySeatSnapshot>, cards: Array<PlayCardView>, removed: Array<number>, turn: PlayTurn, 
 /**

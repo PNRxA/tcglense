@@ -82,6 +82,7 @@ function card(id: number, zone: PlayCardView['zone'], owner = ME): PlayCardView 
     y: 0.5,
     attached_to: null,
     power_toughness: null,
+    visible_to: null,
   }
 }
 
@@ -178,6 +179,21 @@ describe('usePlayLibrary, moving cards without looking', () => {
       zone: 'exile',
       from: 'top',
       face_down: false,
+    })
+  })
+
+  it('exiles the top card face down without looking — nobody, me included, may look', () => {
+    const { api, send } = makeTable()
+    const prompt = vi.spyOn(window, 'prompt')
+    api.exileTopFaceDown()
+    // One card, no count prompt: the server lands it with `visible_to: null`.
+    expect(prompt).not.toHaveBeenCalled()
+    expect(send).toHaveBeenLastCalledWith({
+      type: 'move_from_library',
+      n: 1,
+      zone: 'exile',
+      from: 'top',
+      face_down: true,
     })
   })
 

@@ -11,13 +11,21 @@
 //!   ever reaches a client directly.
 //! - **Views** ([`Snapshot`], [`Patch`], [`SeatSnapshot`], [`CardView`]) — what one viewer
 //!   is allowed to see, computed by `view.rs`. A library is a count, another seat's hand is
-//!   a count, a face-down card someone else controls is an id with no `def`.
+//!   a count, a face-down card someone else controls is an id with no `def`, and a face-down
+//!   card in exile is an id with no `def` for everyone but its one `visible_to` seat.
 //! - **Messages** ([`ClientMessage`], [`Action`], [`ServerMessage`]) — the socket frames.
 //!
 //! Ids: a [`SeatId`] is the `play_seats.id` row id (stable across restarts, and what the
 //! REST side hands out); a [`CardId`] is a random `u32` unique within the room, minted by
 //! the engine when a game starts or a token is made — never a catalog id, so a client
-//! can't address a card it hasn't been shown.
+//! can't address a card it hasn't been shown. A card is **re-minted** (a fresh id, one
+//! mechanism: `engine::Remint`) whenever an id the table knew could follow it somewhere it
+//! must not be followed: every library randomisation (shuffle, mulligan, `bottom_random`),
+//! a card going face down out of a hidden zone (a library outside its shown top, an
+//! unrevealed hand, a sideboard), and a face-down card (exile or battlefield) going back into
+//! a hand, library or sideboard. The old id rides `Patch::removed` only for the viewers whose
+//! view could hold it; the new id never rides `removed` (a viewer that may not see the card
+//! is told nothing about it).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -263,6 +271,11 @@ pub struct CardInstance {
     pub attached_to: Option<CardId>,
     /// Free-text P/T override for tokens typed in at the table (`3/3`).
     pub power_toughness: Option<String>,
+    /// The one seat that may look at this card while it is **face down in exile** (`None` =
+    /// nobody may). Meaningful only while `zone == Exile && face_down`; the engine keeps it
+    /// `None` in every other state. Absent in a table persisted before the field existed.
+    #[serde(default)]
+    pub visible_to: Option<SeatId>,
     /// How many times this commander has been cast from the command zone (the commander tax
     /// is twice it). **Not a counter**: it belongs to the card for the whole game and survives
     /// every zone change (counters are cleared by one). Only a `def.is_commander` card ever
@@ -445,7 +458,8 @@ pub struct RoomState {
 // ---------- Views ----------
 
 /// A card as one viewer sees it. `def: None` means the viewer may know the card exists (a
-/// face-down permanent someone else controls) but not what it is.
+/// face-down permanent someone else controls, or a face-down card in exile the viewer is not
+/// the `visible_to` seat of) but not what it is.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export, rename = "PlayCardView"))]
 pub struct CardView {
@@ -463,8 +477,13 @@ pub struct CardView {
     pub y: f32,
     pub attached_to: Option<CardId>,
     pub power_toughness: Option<String>,
+    /// For a face-down card in exile: the one seat that may look at it (`None` = nobody may).
+    /// Sent to every viewer — *who* may look is public, *what* the card is is not. `None` in
+    /// every other state.
+    pub visible_to: Option<SeatId>,
     /// Times this commander was cast from the command zone (tax = 2 × it); `0` for every
-    /// other card, and for a face-down card someone else controls.
+    /// other card, for a face-down card someone else controls, and for a face-down card in
+    /// exile to every viewer but its `visible_to` seat.
     #[serde(default)]
     pub commander_casts: i32,
 }
@@ -538,7 +557,8 @@ pub struct Snapshot {
 /// The delta one applied action produced, as one viewer sees it. `seats` carries every
 /// changed seat in full (they're small); `cards` every changed card the viewer may see;
 /// `removed` every changed card the viewer may no longer see (left the table, or went
-/// somewhere hidden). `turn`/`status`/`winner`/`table` ride every patch — they're a few words.
+/// somewhere hidden) — and a re-minted card's old id only for a viewer whose view held it,
+/// never its new id. `turn`/`status`/`winner`/`table` ride every patch — they're a few words.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export, rename = "PlayPatch"))]
 pub struct Patch {
@@ -582,7 +602,9 @@ pub enum LibraryEnd {
 /// Everything a seat can do at the table. Validated by `engine::apply` against the actor:
 /// a seat may only move/tap/counter cards it **controls** (hand + library + graveyard +
 /// exile + command + sideboard are owner-controlled zones), only change its **own** life/counters, and
-/// only the host may `start`, `set_active` and `end_game`.
+/// only the host may `start`, `set_active` and `end_game`. The one widening: a **face-down
+/// card in exile** answers to its owner *and* to its `visible_to` seat (move it, turn it face
+/// up, `let_look`).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export, rename = "PlayAction"))]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -602,7 +624,14 @@ pub enum Action {
     /// the card's type — a face-down card the creature row); ordered zones use `placement`
     /// (default top). Into the `sideboard` only a card the actor **owns** that is not a token
     /// (`not_sideboardable` otherwise); out of it, any card of the actor's own sideboard.
-    /// A token leaving the battlefield is deleted.
+    /// A token leaving the battlefield is deleted. `face_down: true` is honoured onto the
+    /// battlefield and into **exile** (the card lands in its owner's exile face down, and the
+    /// actor becomes its `visible_to` seat); anywhere else it is ignored (and so is `face`).
+    /// A card going face down out of a hidden zone (a library outside its shown top, an
+    /// unrevealed hand, a sideboard) gets a **new id**, and so does a face-down card (exile or
+    /// battlefield) going to a hand, library or sideboard (the old id is `removed` for the
+    /// viewers who held it; the new one is never in `removed`). An exile → exile move of a
+    /// face-down card keeps it face down and keeps its `visible_to` unless `face_down: false`.
     MoveCard {
         card: CardId,
         zone: Zone,
@@ -641,7 +670,10 @@ pub enum Action {
     /// (default) or bottom of the actor's own library into `zone` (graveyard, exile,
     /// battlefield or hand) without looking — mill, "exile the top card", manifest. Nothing is
     /// answered privately. `face_down: true` only with the battlefield (each card arrives face
-    /// down, in the creature row); battlefield arrivals are auto-placed.
+    /// down, in the creature row) or exile (each card lands in the actor's exile face down
+    /// with **nobody** allowed to look — `visible_to: None`: the actor did not see it either;
+    /// `let_look` decides later); battlefield arrivals are auto-placed. Every card going face
+    /// down that the table was not shown gets a new id, as for `move_card`.
     MoveFromLibrary {
         n: u32,
         zone: Zone,
@@ -674,13 +706,30 @@ pub enum Action {
     ToggleFace {
         card: CardId,
     },
+    /// Battlefield, or exile: turning an exiled card face down makes the actor (its owner)
+    /// its `visible_to` seat; turning a face-down exiled card face up (its owner or its
+    /// `visible_to` seat) makes it public. The ownership check runs first: a card the actor
+    /// neither holds nor may look at is `NotYourCard`, a library id `NoSuchCard`, and
+    /// `WrongZone` only a card the actor holds in another zone.
     SetFaceDown {
         card: CardId,
         face_down: bool,
     },
+    /// Hand the look at a face-down card in exile to `seat` (or to nobody, `None`). Its owner
+    /// or its current `visible_to` seat only. The ownership check runs first: a card the actor
+    /// neither holds nor may look at is `NotYourCard`, a library id `NoSuchCard`; `WrongZone`
+    /// is only a card the actor holds that is not face down in exile; an unknown seat is
+    /// `NoSuchSeat`, a seat out of the game `Invalid` (like `give_control`), and handing the
+    /// look to whoever already has it (`None` to nobody included) `Invalid` ("already …").
+    LetLook {
+        card: CardId,
+        seat: Option<SeatId>,
+    },
     /// Add `delta` to a named counter on a card the actor controls in a **public** zone —
     /// battlefield, graveyard, exile, command (a suspended card's time counters) — result ≤ 0
-    /// removes it. Counters are cleared whenever the card changes zones.
+    /// removes it. Counters are cleared whenever the card changes zones. Never on a face-down
+    /// card in exile (`wrong_zone` to its owner and its `visible_to` seat, `not_your_card` to
+    /// anyone else).
     Counter {
         card: CardId,
         name: String,
@@ -688,7 +737,8 @@ pub enum Action {
     },
     /// Record a cast of the actor's own commander from the command zone (`delta` +1, or −1 to
     /// correct a mis-tap): `commander_casts` moves, floored at 0 and capped at
-    /// [`MAX_COMMANDER_CASTS`]. The card must be a commander in a public zone, face up.
+    /// [`MAX_COMMANDER_CASTS`]. The card must be a commander in a public zone, face up (a
+    /// face-down card in exile is refused like `Counter`, before anything about the card).
     CommanderCast {
         card: CardId,
         delta: i32,
@@ -734,8 +784,10 @@ pub enum Action {
     },
     /// Copy, as a token under the actor's control, any card the actor can see in a public
     /// zone — any seat's battlefield, graveyard, exile or command zone (never a hand, a
-    /// library or a sideboard). A copy of the actor's own permanent lands beside it; anything else takes
-    /// the first free slot of its type's row on the actor's battlefield.
+    /// library or a sideboard). A face-down card in exile is copyable only by its `visible_to`
+    /// seat (`view::sees_def`; anyone else `no_such_card`), and the copy, a public token, shows
+    /// the table what it is. A copy of the actor's own permanent lands beside it; anything
+    /// else takes the first free slot of its type's row on the actor's battlefield.
     CloneCard {
         card: CardId,
     },

@@ -21,9 +21,12 @@ import {
   canSideboard,
   controlReceivers,
   exceedsDragThreshold,
+  isFaceDownExile,
+  mayActOn as mayActOnCard,
   menuActionsFor,
   parseCount,
   pointToFraction,
+  type PlayMenuAction,
   type PlayMenuActionId,
   type PlayPoint,
 } from '@/lib/playTable'
@@ -180,8 +183,12 @@ export interface PlayTableApi extends PlayLibraryApi {
   moveCard: (card: PlayCardView, zone: PlayZone, opts?: MoveOptions) => void
   /** The action id of the move, so a peek can attribute a refusal to it; null if not sent. */
   moveLibraryCard: (cardId: number, zone: PlayZone, opts?: MoveOptions) => number | null
-  /** `counter` names the counter a per-counter entry (`counter_up` / `counter_down`) steps. */
-  runMenuAction: (id: PlayMenuActionId, card: PlayCardView, counter?: string) => void
+  /**
+   * `entry` carries what a per-target entry names: `seat` is a `let_look` entry's target
+   * (`null` = nobody), `counter` the counter a `counter_up` / `counter_down` entry steps; every
+   * other id ignores both.
+   */
+  runMenuAction: (id: PlayMenuActionId, card: PlayCardView, entry?: PlayMenuTarget) => void
   menuFor: (card: PlayCardView, zone: PlayZone) => ReturnType<typeof menuActionsFor>
   draw: (n: number) => void
   untapAll: () => void
@@ -203,7 +210,15 @@ export interface PlayTableApi extends PlayLibraryApi {
   setDayNight: (value: PlayDayNight | null) => void
   /** Whether a card belongs to the viewer's own seat (so it may be acted on). */
   isMine: (card: PlayCardView) => boolean
+  /**
+   * Whether the viewer may act on a card at all — `isMine`, widened by exactly one case: a
+   * face-down exiled card also answers to the seat that may look at it (`visible_to`).
+   */
+  mayActOn: (card: PlayCardView) => boolean
 }
+
+/** What a per-target menu entry names beside its id (see `PlayMenuAction`). */
+export type PlayMenuTarget = Pick<PlayMenuAction, 'seat' | 'counter'>
 
 export interface MoveOptions {
   placement?: PlayPlacement | null
@@ -374,6 +389,14 @@ export function usePlayTable(): PlayTableApi {
 
   function isMine(card: PlayCardView): boolean {
     return store.mySeatId !== null && card.controller === store.mySeatId
+  }
+
+  function mayActOn(card: PlayCardView): boolean {
+    // A seat out of the game is a spectator to the engine (note 5), so it acts on nothing — the
+    // same collapse `menuActionsFor` makes. A finished game is `canAct`'s: the card is still
+    // "mine to act on", its verbs just go flat, as on my own piles.
+    const seat = store.mySeat
+    return seat !== null && !seat.out && mayActOnCard(card, seat.id)
   }
 
   // ---- moves -------------------------------------------------------------------------
@@ -663,6 +686,30 @@ export function usePlayTable(): PlayTableApi {
     preview.value = null
   }
 
+  // A preview holds a copy of the card it was opened on, so it follows the store: a card that
+  // lost its identity for this viewer (a `let_look` handed the look away) shows what the store
+  // now says, and a card that left the table under it — including a face-down move that came
+  // back re-minted under a new id, the old one in `removed` — closes it instead of leaving a
+  // picture of a card nobody can find. A peek's photograph is a library card that was never in
+  // the store, so its absence there means nothing — but a revealed library top *is* the
+  // store's (`library_top`), so a card the store held and then dropped closes it, whatever zone.
+  watch(
+    (): [number | undefined, PlayCardView | null] => {
+      const id = preview.value?.card.id
+      return [id, id === undefined ? null : (store.card(id) ?? null)]
+    },
+    ([id, fresh], [previousId, previous]) => {
+      const current = preview.value
+      if (!current) return
+      if (fresh === null) {
+        const dropped = previousId === id && previous !== null
+        if (dropped || current.card.zone !== 'library') preview.value = null
+        return
+      }
+      if (fresh && fresh !== current.card) preview.value = { ...current, card: fresh }
+    },
+  )
+
   // ---- zone viewer -------------------------------------------------------------------
 
   function openViewer(state: PlayViewerState) {
@@ -746,7 +793,8 @@ export function usePlayTable(): PlayTableApi {
   }
 
   function commanderCast(card: PlayCardView, delta: number) {
-    if (!canAct.value) return
+    // The engine refuses a cast on a face-down exiled card for every seat (looker included).
+    if (!canAct.value || isFaceDownExile(card)) return
     send({ type: 'commander_cast', card: card.id, delta })
   }
 
@@ -783,13 +831,15 @@ export function usePlayTable(): PlayTableApi {
       seats: store.seats,
     })
     // `canAct` is the one gate (note 5): a finished game, a spectator and a conceded seat are
-    // left only a closer look. `ctx` is passed for what the entries depend on (the copy and
-    // give-control rules); its own spectator/out collapse is the same predicate, so the two
-    // can't disagree.
+    // left only a closer look. `ctx` is passed for what the entries depend on (the copy,
+    // give-control and face-down-exile `let_look` rules); its own spectator/out collapse is the
+    // same predicate, so the two can't disagree.
     return canAct.value ? actions : actions.filter((action) => action.id === 'view')
   }
 
   function addCounter(card: PlayCardView, name: string, delta: number) {
+    // Refused by the engine for every seat on a face-down exiled card — never sent.
+    if (isFaceDownExile(card)) return
     send({ type: 'counter', card: card.id, name, delta })
   }
 
@@ -800,7 +850,9 @@ export function usePlayTable(): PlayTableApi {
    * second source of truth for "where is this" is exactly the kind of thing that drifts one
    * refactor later into a move from a zone the card already left.
    */
-  function runMenuAction(id: PlayMenuActionId, card: PlayCardView, counter?: string) {
+  function runMenuAction(id: PlayMenuActionId, card: PlayCardView, entry: PlayMenuTarget = {}) {
+    const { counter } = entry
+    const seat = entry.seat ?? null
     // "View larger" is not a game action, so it survives the end of the game.
     if (!canAct.value && id !== 'view') return
     switch (id) {
@@ -904,6 +956,14 @@ export function usePlayTable(): PlayTableApi {
         return
       case 'to_exile':
         moveCard(card, 'exile', { placement: 'top' })
+        return
+      case 'to_exile_face_down':
+        // Lands in the owner's exile, face down, with only me allowed to look (the server sets
+        // `visible_to`). From an unrevealed hand it comes back under a new id.
+        moveCard(card, 'exile', { placement: 'top', faceDown: true })
+        return
+      case 'let_look':
+        send({ type: 'let_look', card: card.id, seat })
         return
       case 'to_command':
         moveCard(card, 'command')
@@ -1095,6 +1155,7 @@ export function usePlayTable(): PlayTableApi {
     setSeatFlag,
     setDayNight,
     isMine,
+    mayActOn,
   }
   provide(PLAY_TABLE_KEY, api)
   return api

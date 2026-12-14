@@ -24,6 +24,7 @@ function shown(id: number): PlayCardView {
     y: 0.5,
     attached_to: null,
     power_toughness: null,
+    visible_to: null,
   }
 }
 

@@ -80,5 +80,11 @@ describe('seatMarkers and card marks', () => {
     expect(cardHasMarks({ counters: {}, commander_casts: 0 })).toBe(false)
     expect(cardHasMarks({ counters: { time: 1 }, commander_casts: 0 })).toBe(true)
     expect(cardHasMarks({ counters: {}, commander_casts: 1 })).toBe(true)
+    // A face-down exiled card never marks its pile, whatever stale data it carries.
+    const faceDown = { zone: 'exile' as const, face_down: true }
+    expect(cardHasMarks({ ...faceDown, counters: { time: 1 }, commander_casts: 1 })).toBe(false)
+    expect(
+      cardHasMarks({ ...faceDown, face_down: false, counters: { time: 1 }, commander_casts: 0 }),
+    ).toBe(true)
   })
 })
