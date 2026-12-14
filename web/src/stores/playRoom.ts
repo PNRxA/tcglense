@@ -42,7 +42,20 @@ export interface PlayError {
   id: number | null
   code: string
   message: string
+  /**
+   * Which refusal this is, counting from 1 per store. Two identical refusals in a row are two
+   * things that went wrong, and the banner keys on this so the second one shows (and is
+   * announced) too, rather than reading as "nothing changed".
+   */
+  seq: number
 }
+
+/**
+ * How long a refusal stays on screen. The timer is the store's own, not a component's: a
+ * refusal must clear on schedule whether or not whatever renders it is mounted, or it turns
+ * up later, stale, the next time that surface opens.
+ */
+export const PLAY_ERROR_TTL_MS = 6000
 
 export const usePlayRoomStore = defineStore('playRoom', () => {
   // ---- identity ----
@@ -88,6 +101,8 @@ export const usePlayRoomStore = defineStore('playRoom', () => {
   const announcements = ref<PlayLogEntry[]>([])
   /** The highest log id already accounted for — a snapshot's backlog moves it silently. */
   let logWatermark = 0
+  let errorSeq = 0
+  let errorTimer: ReturnType<typeof setTimeout> | undefined
   /** A monotonically increasing id stamped on outgoing actions, echoed on `error`. */
   let nextActionId = 1
   /**
@@ -130,11 +145,24 @@ export const usePlayRoomStore = defineStore('playRoom', () => {
     return cards.value.get(id)
   }
 
-  /** The visible cards of one seat's zone, in the zone's stored order. */
+  /**
+   * The visible cards of one seat's zone, in the zone's stored order.
+   *
+   * For a library that is only its **revealed top** (`library_top`, top first) — the one part of
+   * a library anyone may see, shown to every viewer alike. Everything else in a library is a
+   * count. Those cards sit in the map with `zone: 'library'`; every other reader goes through a
+   * seat's own id list for its zone, so they never turn up anywhere but here, and a patch that
+   * stops showing one both drops it from the map (`removed`) and shrinks `library_top`.
+   */
   function cardsIn(seatId: number, zone: PlayZone): PlayCardView[] {
     const seat = seatById(seatId)
     if (!seat) return []
-    const ids = zone === 'hand' ? (seat.hand ?? []) : zone === 'library' ? [] : seat[zone]
+    const ids =
+      zone === 'hand'
+        ? (seat.hand ?? [])
+        : zone === 'library'
+          ? (seat.library_top ?? [])
+          : seat[zone]
     const out: PlayCardView[] = []
     for (const id of ids) {
       const c = cards.value.get(id)
@@ -172,7 +200,7 @@ export const usePlayRoomStore = defineStore('playRoom', () => {
         peek.value = message.peek
         return
       case 'error':
-        lastError.value = { id: message.id, code: message.code, message: message.message }
+        showError({ id: message.id, code: message.code, message: message.message })
         return
       case 'pong':
         return
@@ -180,6 +208,17 @@ export const usePlayRoomStore = defineStore('playRoom', () => {
         closedReason.value = message.reason
         return
     }
+  }
+
+  /** Record a refusal and (re)start the one timer that clears it. */
+  function showError(error: Omit<PlayError, 'seq'>): void {
+    errorSeq += 1
+    lastError.value = { ...error, seq: errorSeq }
+    if (errorTimer !== undefined) clearTimeout(errorTimer)
+    errorTimer = setTimeout(() => {
+      errorTimer = undefined
+      lastError.value = null
+    }, PLAY_ERROR_TTL_MS)
   }
 
   function applySnapshot(snapshot: PlaySnapshot): void {
@@ -268,6 +307,9 @@ export const usePlayRoomStore = defineStore('playRoom', () => {
     socket?.disconnect()
     socket = null
     connection.value = 'idle'
+    // A refusal is about a button just pressed on *this* connection; it means nothing once
+    // the connection is gone, and its timer must not outlive the page.
+    clearError()
   }
 
   /** Forget everything (leaving the room page). */
@@ -292,7 +334,7 @@ export const usePlayRoomStore = defineStore('playRoom', () => {
     announcements.value = []
     winner.value = null
     peek.value = null
-    lastError.value = null
+    clearError()
   }
 
   /** Send a table action. Returns the action id (echoed on a rejection), or null if offline. */
@@ -321,6 +363,8 @@ export const usePlayRoomStore = defineStore('playRoom', () => {
   }
 
   function clearError(): void {
+    if (errorTimer !== undefined) clearTimeout(errorTimer)
+    errorTimer = undefined
     lastError.value = null
   }
 
@@ -353,6 +397,7 @@ export const usePlayRoomStore = defineStore('playRoom', () => {
     peek,
     lastError,
     announcements,
+    showError,
     mySeat,
     isHost,
     opponents,

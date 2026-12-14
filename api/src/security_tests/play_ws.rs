@@ -484,6 +484,90 @@ async fn a_draw_patches_both_seats_but_only_one_learns_the_card() {
 }
 
 #[tokio::test]
+async fn a_revealed_library_top_reaches_the_other_seat_and_a_draw_takes_it_away() {
+    let (served, code, (host_token, host_seat), (guest_token, _)) = table_ready().await;
+
+    let mut host = Client::connect(&served, &code).await;
+    host.hello(Some(&host_token)).await;
+    let mut guest = Client::connect(&served, &code).await;
+    guest.hello(Some(&guest_token)).await;
+    host.send(json!({ "type": "start" })).await;
+    host.next_of("snapshot").await;
+    guest.next_of("snapshot").await;
+
+    host.send(json!({ "type": "action", "id": 1, "action": { "type": "reveal_top", "n": 1 } }))
+        .await;
+    let patch = guest
+        .next_matching("patch", |f| {
+            !seat_in(f, "patch", host_seat)["library_top"]
+                .as_array()
+                .expect("library_top")
+                .is_empty()
+        })
+        .await;
+    let top = seat_in(&patch, "patch", host_seat)["library_top"][0].clone();
+    let card = patch["patch"]["cards"]
+        .as_array()
+        .expect("cards")
+        .iter()
+        .find(|c| c["id"] == top)
+        .unwrap_or_else(|| panic!("the revealed card rides the other seat's patch: {patch:?}"))
+        .clone();
+    assert_eq!(card["zone"], "library");
+    assert_eq!(card["revealed"], true);
+    assert!(card["def"].is_object(), "{card:?}");
+    assert!(
+        patch["patch"]["log"]
+            .as_array()
+            .expect("log")
+            .iter()
+            .any(|l| l["text"]
+                .as_str()
+                .unwrap()
+                .contains("revealed the top card")),
+        "{patch:?}"
+    );
+
+    // A fresh snapshot (a resync) shows it too.
+    guest.send(json!({ "type": "resync" })).await;
+    let snapshot = guest.next_of("snapshot").await;
+    assert_eq!(
+        seat_in(&snapshot, "snapshot", host_seat)["library_top"][0],
+        top
+    );
+    assert!(
+        snapshot["snapshot"]["cards"]
+            .as_array()
+            .expect("cards")
+            .iter()
+            .any(|c| c["id"] == top && c["zone"] == "library")
+    );
+
+    // The owner draws it: a one-shot reveal ends, and the other seat loses sight of it.
+    host.send(json!({ "type": "action", "id": 2, "action": { "type": "draw", "n": 1 } }))
+        .await;
+    let patch = guest
+        .next_matching("patch", |f| {
+            f["patch"]["removed"]
+                .as_array()
+                .is_some_and(|r| r.contains(&top))
+        })
+        .await;
+    assert_eq!(
+        seat_in(&patch, "patch", host_seat)["library_top"],
+        json!([])
+    );
+    assert!(
+        !patch["patch"]["cards"]
+            .as_array()
+            .expect("cards")
+            .iter()
+            .any(|c| c["id"] == top),
+        "{patch:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_spectator_sees_the_table_but_no_hand_and_cannot_act() {
     let (served, code, (host_token, host_seat), (guest_token, _)) = table_ready().await;
 
@@ -660,7 +744,7 @@ async fn a_flood_of_pings_is_metered_like_an_action_and_then_closed() {
     // writing into a socket nobody reads — otherwise the close (and its code) is lost to a
     // reset rather than delivered.
     let bound = crate::handlers::tools::play::ws::MAX_CONSECUTIVE_REJECTS as usize
-        + crate::handlers::tools::play::ws::FRAME_BURST as usize;
+        + crate::handlers::tools::play::bucket::FRAME_BURST as usize;
     let (mut writes, mut frames) = client.split_reading();
     for _ in 0..bound * 2 {
         if writes

@@ -181,7 +181,7 @@ pub(crate) use analysis::{
 // its own section names and must be able to prove they land in the zones they claim: the
 // command zone and the sideboard are found by NAME, so a rename that still compiles would
 // silently report "no commander" for every Commander precon.
-pub(crate) use analysis::rules::{DeckZone, deck_zone};
+pub(crate) use analysis::rules::{DeckZone, deck_zone, is_companion_section_name};
 // The legality verdict's parts, named by the MCP `get_deck` tool, which folds the
 // `/legality` read into its answer (compactly: no per-printing `card_statuses`).
 pub(crate) use analysis::legality::DeckIssueStatus;

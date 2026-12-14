@@ -4,23 +4,31 @@
 //! propose), and announces it in **one** [`LogKind::Random`] line the whole table reads.
 //!
 //! - [`random_from_hand`] — the actor's **own** hand only: `count` cards drawn without
-//!   replacement, then discarded / exiled through the ordinary move (`moves::relocate`, so
-//!   every side effect of a move holds) or revealed. The log names them — they land
-//!   somewhere public or are revealed — through `log::move_label` / `log::hidden_label`.
+//!   replacement, then discarded / exiled through the ordinary log-free move
+//!   (`moves::relocate`, so every side effect of a move holds) or revealed. The outcomes are
+//!   exactly those three — never the sideboard, the library or the battlefield. The log names
+//!   the picks — they land somewhere public or are revealed — through `log::move_label` /
+//!   `log::hidden_label`.
 //! - [`random_card`] — any seat's graveyard or exile, the whole zone or a proposed subset of
-//!   it, only among cards the table can see (`log::is_shown`). It **only announces**: nothing
+//!   it, only among cards the public may read (`view::sees_def` with no viewer — the view's
+//!   one readability rule, so a card the view hides can never be a candidate or be named).
+//!   An id the actor cannot know is there (a library card, another seat's hand or sideboard
+//!   card) answers `NoSuchCard`, exactly like a made-up id. It **only announces**: nothing
 //!   moves and no card changes, whoever's zone it is; the owner then moves the named card.
 //! - [`random_player`] — a seat still in the game (or an opponent). Announces only.
+//!
+//! Who may act is `apply`'s gate, as for every action: a seat that is `out` is refused
+//! (`SeatOut`) and a spectator has no seat to act from.
 
 use chrono::{DateTime, Utc};
 
-use crate::play::engine::log::{hidden_label, is_shown, move_label, push_log, zone_label};
+use crate::play::engine::log::{hidden_label, move_label, push_log, zone_label};
 use crate::play::engine::moves::relocate;
 use crate::play::engine::table::{require_seat, seat_name, seat_pos, turn_order};
 use crate::play::engine::{ActionError, Changes, MAX_RANDOM_CANDIDATES, MAX_RANDOM_CARDS};
 use crate::play::rng::PlayRng;
 use crate::play::types::{CardId, LogKind, Placement, RandomHandOutcome, RoomState, SeatId, Zone};
-use crate::play::view::card_view;
+use crate::play::view::{card_view_with, sees_def, shown_library_cards};
 
 /// "a card" / "3 cards" — the at-random lines' count.
 fn count_phrase(n: usize) -> String {
@@ -80,13 +88,14 @@ pub(super) fn random_from_hand(
                 if let Some(card) = state.cards.get(id) {
                     names.push(move_label(&card.def.name, Zone::Hand, to, false, false));
                 }
-                // The move's own line is dropped: this action logs once, below.
-                let _ = relocate(
+                // The log-free move: this action logs once, below.
+                relocate(
                     state,
                     actor,
                     *id,
                     to,
                     Some(Placement::Top),
+                    None,
                     None,
                     None,
                     None,
@@ -137,7 +146,16 @@ pub(super) fn random_card(
         Zone::Graveyard => state.seats[pos].graveyard.clone(),
         _ => state.seats[pos].exile.clone(),
     };
-    let shown = |id: &CardId| state.cards.get(id).is_some_and(is_shown);
+    // The view's own shown-library-top set, for `sees_def` / `card_view_with`.
+    let library_shown = shown_library_cards(state);
+    // A candidate is a card the *public* may read where it sits — `sees_def` for a
+    // spectator — so the pick can be named to the whole table.
+    let shown = |id: &CardId| {
+        state
+            .cards
+            .get(id)
+            .is_some_and(|card| sees_def(card, None, &library_shown))
+    };
 
     let candidates: Vec<CardId> = match &cards {
         None => pile.iter().copied().filter(shown).collect(),
@@ -154,13 +172,12 @@ pub(super) fn random_card(
             }
             for id in given {
                 if !pile.contains(id) {
-                    // A card the actor can see elsewhere is in the wrong zone; one it cannot
-                    // (a library card, another seat's hand) reads as unknown — never an
-                    // existence oracle over a hidden zone.
-                    let visible = state
-                        .cards
-                        .get(id)
-                        .is_some_and(|card| card_view(card, Some(actor)).is_some());
+                    // A card the actor knows is there (the view gives it one) is in the wrong
+                    // zone; one it does not (a library card, another seat's hand or sideboard
+                    // card) reads as unknown — never an existence oracle over a hidden zone.
+                    let visible = state.cards.get(id).is_some_and(|card| {
+                        card_view_with(card, Some(actor), &library_shown).is_some()
+                    });
                     return Err(if visible {
                         ActionError::WrongZone
                     } else {

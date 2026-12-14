@@ -6,6 +6,7 @@ import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import PlayAnnouncements from '../PlayAnnouncements.vue'
 import PlayDiceMenu from '../PlayDiceMenu.vue'
 import PlayRollDialog from '../PlayRollDialog.vue'
+import PlayTableBanners from '../PlayTableBanners.vue'
 import PlayZoneRail from '../PlayZoneRail.vue'
 import PlayZoneViewer from '../PlayZoneViewer.vue'
 import { usePlayTable } from '@/composables/usePlayTable'
@@ -54,6 +55,8 @@ function view(id: number, zone: PlayZone, seat: number, typeLine: string | null)
             cmc: 1,
             is_commander: false,
             is_token: false,
+            is_companion: false,
+            is_sideboard: false,
           },
     owner: seat,
     controller: seat,
@@ -83,12 +86,16 @@ function seat(over: Partial<PlaySeatSnapshot> & { id: number }): PlaySeatSnapsho
     out: false,
     connected: true,
     library_count: 80,
+    library_top: [],
+    keeps_top_revealed: false,
     hand_count: 0,
     hand: null,
     battlefield: [],
     graveyard: [],
     exile: [],
     command: [],
+    sideboard_count: 0,
+    sideboard: [],
     ...over,
   }
 }
@@ -385,6 +392,72 @@ describe('picking a card at random from a pile', () => {
 
     const watcher = mountTable(snapshot({ viewer_seat: null }))
     expect((await openPile(watcher.table, MINE))?.disabled).toBe(true)
+  })
+})
+
+describe('the sideboard viewer', () => {
+  it('never offers a pick at random', async () => {
+    const base = snapshot()
+    const { table } = mountTable(
+      snapshot({
+        seats: base.seats.map((s) =>
+          s.id === MINE ? { ...s, sideboard: [131], sideboard_count: 1 } : s,
+        ),
+        cards: [...base.cards, view(131, 'sideboard', MINE, 'Creature')],
+      }),
+    )
+    table.openViewer({ kind: 'zone', seatId: MINE, zone: 'sideboard' })
+    await nextTick()
+    await nextTick()
+    expect(document.body.textContent).toContain('Card 131')
+    const pickButton = [...document.body.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Pick at random'),
+    )
+    expect(pickButton).toBeUndefined()
+  })
+})
+
+describe('the banners together', () => {
+  it('stacks a refusal and a live outcome in one column, the refusal first', async () => {
+    const store = usePlayRoomStore()
+    store.game = 'mtg'
+    store.handleMessage({ type: 'snapshot', snapshot: snapshot() })
+    const Host = defineComponent({
+      setup() {
+        usePlayTable()
+        return () => h(PlayTableBanners)
+      },
+    })
+    mounted.push(
+      mount(Host, {
+        attachTo: document.body,
+        global: { plugins: [[VueQueryPlugin, { queryClient: new QueryClient() }]] },
+      }),
+    )
+    store.handleMessage({
+      type: 'patch',
+      patch: patch(2, [logEntry(8, 'random', 'Ana rolled a d20: 17')]),
+    })
+    store.showError({ id: 3, code: 'not_your_card', message: "That card isn't yours" })
+    await nextTick()
+
+    const column = document.body.querySelector('[data-play-banners]')
+    expect(column).not.toBeNull()
+    // One fixed column, in flow: the two can grow but never overlap.
+    expect(column?.className).toContain('fixed')
+    expect(column?.className).toContain('flex-col')
+    const regions = [...(column?.children ?? [])]
+    expect(regions.map((r) => r.hasAttribute('data-play-error-region'))).toEqual([true, false])
+    expect(regions[1]?.hasAttribute('data-play-announcements')).toBe(true)
+    for (const region of regions) {
+      expect(region.className).not.toMatch(/\b(absolute|fixed)\b/)
+    }
+    expect(column?.querySelector('[data-play-error]')?.textContent).toContain(
+      "That card isn't yours",
+    )
+    expect(column?.querySelector('[data-play-announcements]')?.textContent).toContain(
+      'Ana rolled a d20: 17',
+    )
   })
 })
 

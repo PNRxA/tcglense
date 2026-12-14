@@ -895,6 +895,37 @@ page of its own). Two choices to keep:
   tight loop) — so one credential parks at most one request per room it plays in, however many
   it sends; and a wait **ends early** when the room is closed or evicted (both notify), so it
   never sleeps out its forty-five seconds on a room nobody writes to.
+- **A game's cost is its round trips: batch the moves, settle the wait, send text once — and
+  stop there.** An assistant re-reads its whole context on every MCP call, so what a game
+  costs is the *number* of calls, not their size: one cast was seven (five taps, the move, a
+  chat), a turn's start three, and a wait on its own turn woke once per point of life the user
+  tapped off. Three changes, each the smallest that removes a class of calls. **`actions`**
+  (≤ 20) makes several moves in one call — charged move by move to the seat's copy of the
+  socket's own bucket, so it saves round trips and never rate (the HTTP limiters charge a call)
+  — under one table lock, each move through the very
+  choke point a socket's takes, so the engine and the sockets see exactly the moves they would
+  have seen one call at a time (each its own version, log line and patch). The log line each
+  move writes is why the description demotes chat to "what the log can't say". **A peek only
+  last:** what follows a look depends on what it shows, and an answer carries one peek under
+  one cap. **`settle_seconds`** (≤ 15) keeps a wait whose end has come going until the table
+  has been quiet that long — a burst of the user's taps is one answer — inside the same
+  bounded wait. **Rules text once per distinct card face per table (or move summary), never a
+  basic land's** (a peek is separate and carries each card's text),
+  and `card_text: false` for a re-read: the fourth copy of a creature and every
+  "({T}: Add {G}.)" were the bulk of a full read. **Deliberately not done:** *an auto-pay
+  `cast`* — the table enforces ownership, not Magic's rules, and doesn't know what mana a land
+  makes (a dual, a Treasure, a cost reducer, a land that taps for two); solving payment would
+  make it a rules engine that is sometimes wrong, so the supported form is the assistant's own
+  taps plus the move, batched. *A longer wait than 45 s* — the cap is the 60-second request
+  timeouts on the way (the MCP SDK's, nginx's, an ALB's) over a JSON-only transport that sends
+  nothing while it waits; a settle lives inside it, never past it. *An atomic batch* — the
+  engine isn't transactional and each move must reach the sockets as its own versioned patch
+  the moment it lands (a socket can't be told "never mind"), so a batch stops at the first
+  refused move and keeps the ones before it, saying where it stopped (`applied` / `refused`);
+  only a batch whose first move is refused is an `isError`, exactly as a single refused move
+  is — the same "no call is atomic as a whole" the deck tools state. *No new engine actions*
+  and *no board-diff read* (a "what changed since version N" read): the moves a batch makes are
+  the engine's own, and a summary's changed cards already say what one call did.
 - **An assistant's activity is activity, for eviction.** Before assistant seats, "no socket
   for ten minutes" meant "nobody can write here", so persist-then-drop was safe. An assistant
   writes and reads with no socket, so the idle clock now also restarts on every assistant
@@ -3594,6 +3625,42 @@ worth knowing before changing anything:
   record (it is the only thing that remembers the die came up 17), the client refuses to
   *offer* actions the server would reject (`menuActionsFor`), and the server validates
   ownership and shape and nothing else.
+- **A revealed library top is derived, not a stored visibility flag — and a draw ends a
+  one-shot reveal.** `reveal_top` stores only the ids the seat showed (`revealed_top`), and
+  `keep_top_revealed` only a boolean; what the table sees is `view::shown_top` — the prefix of
+  the library those ids still form, plus the top card under the standing rule — recomputed by
+  the view on every read. A flag on the card instance would have to be cleared by every action
+  that can move, shuffle or reorder a library (draw, mill, shuffle, mulligan, a card put in from
+  another zone, `reorder_top`, `bottom_random`, a sibling session's next action…), and the one
+  that forgot would leak an order the table never saw. Derived, a stale id simply stops
+  showing; `engine::apply` normalises it away and diffs the shown set before and after every
+  action, so the patches stay right without each arm knowing. The one-shot reveal shows an
+  *order*, so it follows the peek's rule through the same helpers: a draw clears it like it
+  clears a peek (the cards that stay are not "the top 3" any more; re-reveal is one click), a
+  mill or playing the top card drops just that card, a reorder makes the order private again,
+  and a random bottom hides just the cards it moves (the rest stays shown while it still forms
+  the top). The standing rule (Future Sight, Courser) is a property of the seat, not
+  of a set of cards, so nothing clears it — the next top card simply shows. A `from_top`
+  placement from another zone clears the peek like `top` does: the cards below it moved down,
+  so the absolute positions the peek showed no longer hold. And `move_from_library` exists so a
+  mill or "exile the top card" never needs a look first: before it, the only door into a
+  library card was a peek, so milling meant privately seeing cards the table had not.
+- **Card ids are re-minted on randomisation — and only there.** A `CardId` is stable for the
+  life of a room, and that is what lets a patch be small and a client keep a map; but an id
+  the table has seen names a card, and the library is not the only place one comes from — a
+  revealed top goes to everyone whole, a hand card's id is in its owner's map, a graveyard card
+  put back into the library keeps the id the whole table knew it by. A shuffle that kept those
+  ids would be a shuffle the table could see through: the next draw's `removed` says "that one
+  was drawn", a face-down permanent keeps its id. So every action that **randomises** an order
+  (`shuffle`, `mulligan`, `bottom_random`) gives the cards it randomises fresh ids
+  (`engine::library::remint`), and viewers drop the old ones. It is *not* done on every entry
+  into a hidden zone: a known card put on top of a library (or n-th from the top, or on the
+  bottom by choice) **is** legitimately known to be there — in paper everyone watched it go
+  there, and tracking it until the next shuffle is exactly what a real table does. Re-minting
+  there would hide nothing the table is not entitled to, and would cost every patch an
+  id swap for no gain. Only the old ids a client may actually hold go into `removed` (the
+  seat's shown top, the action's own changed cards) — listing a whole library of ids nobody
+  holds would grow every shuffle's patch by the library's size and say nothing.
 - **A per-connection token bucket, not the shared limiter — and it meters frames, not
   actions.** The per-IP and per-user middlewares are request middlewares; after the upgrade
   the socket is outside both of them, and one tab could otherwise drive the room's mutex at
@@ -3693,3 +3760,37 @@ worth knowing before changing anything:
     the instructions ask the assistant not to look a precon up mid-game, the one place the old
     request-to-the-model survives. A copy made earlier, the same list elsewhere (an Archidekt
     link) and anything the assistant read before the seal began aren't the sealed deck either.
+- **Cards that start outside the deck: a companion in the command zone, a sideboard as a
+  hidden zone.** Wishes, Lessons, companions and every "from outside the game" card need the
+  cards a player brought beside the deck to be *at* the table; skipping them at load (as before)
+  made those cards impossible. The shape of it:
+  - **The companion sits in the command zone in every format, *not* flagged as a commander.**
+    A companion is public and played from outside the game, and the command zone already exists
+    in every format and is already public — a new public zone would have bought nothing but a
+    second place the UI has to render. It carries its own flag (`is_companion`) rather than
+    `is_commander`, because a commander means commander damage, the lobby's `commanders` and
+    the tax a player tracks; a companion is none of those. The cost: a constructed table's
+    command zone is no longer always empty.
+  - **The sideboard is a zone of its own, hidden like a hand but never revealed.** Its owner
+    sees it whole (no peek — "move a card out" is plain `MoveCard`); everyone else, an
+    assistant seat included, sees only `sideboard_count`, as across a real table. Another
+    seat's sideboard id is `NoSuchCard` to every action, *before* any zone answer — tighter than
+    the hand (whose foreign ids still answer `NotYourCard`), deliberately: other seats only
+    ever learn such an id as a `removed` entry in a patch (a card moving into the sideboard),
+    never with a view, and every action on it answers like a made-up id. Only an owned, non-token card may go in, so a borrowed permanent goes home
+    and a token is never parked outside the game.
+  - **The cap counts everything a seat brings** (deck, command zone, companion, sideboard):
+    `MAX_DECK_CARDS` bounds the memory and the snapshot a seat puts on the table, and a
+    sideboard is on the table. A 400-card cap leaves any real list room. A list that is *only*
+    a sideboard still has "no cards to play with".
+  - **A sideboard or companion name is now resolved, and an unknown one fails the load**
+    (it used to be skipped like the maybeboard). Sitting down without the Wish target you
+    meant to fetch is the same failure as sitting down with 97 cards. The maybeboard keeps its
+    old rule: never resolved, never an error.
+  - **A precon has no companion.** MTGJSON's decks have a `sideBoard` but no companion board,
+    so a precon's `side` board becomes its sideboard and nothing is guessed into the command
+    zone; a user who wants one copies the precon into a deck and adds a Companion section.
+  - **No migration.** Both new `CardDef` flags and `SeatState.sideboard` are
+    `#[serde(default)]`: a seat's stored list and a persisted table from before load as "all
+    deck" and "empty sideboard". `deck_zone` is left as it is (the deck analysis rightly files a
+    companion beside the sideboard); the table asks `is_companion_section_name` on top of it.

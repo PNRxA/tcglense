@@ -3,11 +3,11 @@ import { computed } from 'vue'
 import { MessageSquare } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
-import PlayAnnouncements from '@/components/play/table/PlayAnnouncements.vue'
 import PlayAttachDialog from '@/components/play/table/PlayAttachDialog.vue'
 import PlayBattlefield from '@/components/play/table/PlayBattlefield.vue'
 import PlayCard from '@/components/play/table/PlayCard.vue'
 import PlayCardPreview from '@/components/play/table/PlayCardPreview.vue'
+import PlayGiveControlDialog from '@/components/play/table/PlayGiveControlDialog.vue'
 import PlayHand from '@/components/play/table/PlayHand.vue'
 import PlayLifePanel from '@/components/play/table/PlayLifePanel.vue'
 import PlayLifeSheet from '@/components/play/table/PlayLifeSheet.vue'
@@ -15,6 +15,7 @@ import PlayLog from '@/components/play/table/PlayLog.vue'
 import PlayOpponentBoard from '@/components/play/table/PlayOpponentBoard.vue'
 import PlayOpponentStrip from '@/components/play/table/PlayOpponentStrip.vue'
 import PlayRollDialog from '@/components/play/table/PlayRollDialog.vue'
+import PlayTableBanners from '@/components/play/table/PlayTableBanners.vue'
 import PlayTokenDialog from '@/components/play/table/PlayTokenDialog.vue'
 import PlayTurnBar from '@/components/play/table/PlayTurnBar.vue'
 import PlayZoneRail from '@/components/play/table/PlayZoneRail.vue'
@@ -77,9 +78,6 @@ const ghostStyle = computed(() => {
 
     <div class="flex min-h-0 flex-1">
       <div class="relative flex min-h-0 min-w-0 flex-1 flex-col gap-1 p-1 sm:gap-1.5 sm:p-1.5">
-        <!-- Rolls and at-random picks as they land, over the top of the board for everyone
-          (the log is a closed sheet on a phone). An overlay: it moves nothing below it. -->
-        <PlayAnnouncements />
         <!-- Across the table. On a laptop, boards that scroll sideways rather than shrinking:
           four opponents are four boards you scroll to, not four too small to read. On a phone,
           a chip each — and on a phone held sideways, not even that. -->
@@ -163,10 +161,14 @@ const ghostStyle = computed(() => {
     </div>
 
     <PlayCardPreview />
+    <!-- A refusal, and rolls / at-random picks as they land (the log is a closed sheet on a
+      phone): one column over the top of the screen, so neither covers the other. -->
+    <PlayTableBanners />
     <PlayLifeSheet />
     <PlayZoneViewer />
     <PlayTokenDialog />
     <PlayRollDialog />
     <PlayAttachDialog />
+    <PlayGiveControlDialog />
   </div>
 </template>

@@ -12,10 +12,11 @@ import type { PlayLogEntry } from '@/lib/api/play'
 // roll, a coin, an at-random pick) that arrives **live**, to every viewer, for a few seconds.
 // The log stays the record; this is the moment.
 //
-// It is an overlay over the top of the board — never in the flow, so it shifts nothing — and
-// `pointer-events-none`, so a card under it is still a card you can press. The live region is
-// always mounted (a region that appears with its content is one a screen reader may not
-// announce).
+// It is an overlay at the top of the screen — `PlayTableBanners` places it, never in the flow,
+// so it shifts nothing — under a refusal banner when there is one (the same column, so neither
+// covers the other), and `pointer-events-none`, so a card under it is still a card you can
+// press. The live region is always mounted (a region that appears with its content is one a
+// screen reader may not announce).
 const table = usePlayTableContext()
 const { entries } = usePlayAnnouncements(table.store)
 
@@ -28,7 +29,7 @@ function colorFor(entry: PlayLogEntry): string | undefined {
 
 <template>
   <div
-    class="pointer-events-none absolute inset-x-0 top-1 z-40 flex flex-col items-center gap-1 px-2"
+    class="pointer-events-none flex w-full flex-col items-center gap-1"
     aria-live="polite"
     aria-atomic="false"
     role="status"

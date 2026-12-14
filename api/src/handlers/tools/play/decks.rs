@@ -1,35 +1,44 @@
 //! Turning "the deck I want to play" into the cards on the table.
 //!
 //! Three sources, one answer. One of the caller's own decks, any published precon, or a
-//! pasted decklist all resolve to a `Vec<CardDef>` — name, faces, colours, and the two flags
-//! the table cares about (`is_commander`, `is_token`). The resolution happens **once**, here,
+//! pasted decklist all resolve to a `Vec<CardDef>` — name, faces, colours, and the flags the
+//! table cares about (`is_commander`, `is_token`, and where a card starts outside the library:
+//! `is_companion`, `is_sideboard`). The resolution happens **once**, here,
 //! when the deck is loaded into a seat; `engine::start_game` then builds the library from
 //! that stored list with no catalog query on the path, which is what keeps starting a
 //! four-player game a pure in-memory operation.
 //!
-//! The three sources differ only in where the command zone comes from, and each reads it off
-//! the structure the rest of the app already uses rather than inventing a rule:
+//! The three sources differ only in where each card starts (a [`Slot`]), and each reads it
+//! off the structure the rest of the app already uses rather than inventing a rule:
 //!
-//! - a **deck** splits by section name through [`deck_zone`] — the same function the deck
-//!   analysis reads a commander off, so a deck that shows a commander on its page seats one
-//!   here (and a sideboard / maybeboard section is skipped, because you don't shuffle those);
+//! - a **deck** splits by section name through [`slot_of_section`] — [`deck_zone`] (the same
+//!   function the deck analysis reads a commander off, so a deck that shows a commander on its
+//!   page seats one here) plus [`is_companion_section_name`] for the companion that
+//!   `deck_zone` files beside the sideboard — after its `is_maybeboard` **column** has dropped
+//!   the maybeboard (whatever that section is called);
 //! - a **precon** splits by `precon_deck_cards.board`, the column the ingest folds upstream's
-//!   boards into (`commander` -> command zone, `side` -> skipped);
+//!   boards into (`commander` -> command zone, `side` -> sideboard); MTGJSON has no companion
+//!   board, so a precon never seats a companion;
 //! - a **text list** splits by the section headers the shared `deck_import` text grammar
-//!   already parses, so the exact list you'd paste into a deck import behaves the same here.
+//!   already parses, so the exact list you'd paste into a deck import behaves the same here
+//!   (`Commander`, `Sideboard`, `Companion`; `Maybeboard` dropped by name).
 //!
-//! Outside Commander there is no command zone, so the split is simply not applied — a
-//! `constructed` room shuffles the commander section into the library like any other card.
+//! Outside Commander there is no command zone for a *commander*, so that split is simply not
+//! applied — a `constructed` room shuffles the commander section into the library like any
+//! other card. A companion starts in the command zone in every format (it exists in every
+//! format, and a companion is played from there), and a sideboard in the hidden sideboard zone.
 //!
-//! A section that isn't shuffled in is skipped **before** anything else is decided about it:
-//! its cards are not counted, not resolved, and a name in it that the catalog doesn't know is
-//! not an error — a maybeboard is a shortlist of cards you are *not* sitting down with, and a
-//! list that carries one must still load.
+//! A maybeboard is skipped **before** anything else is decided about it: its cards are not
+//! counted, not resolved, and a name in it that the catalog doesn't know is not an error — a
+//! maybeboard is a shortlist of cards you are *not* sitting down with, and a list that carries
+//! one must still load. A sideboard and a companion *are* brought to the table, so they are
+//! resolved, counted against the cap, and an unknown name there fails the load like any other.
 //!
 //! Unresolved names are a **422 listing them**, never a silently shorter deck: sitting down
 //! with 97 of your 100 cards and finding out mid-game is worse than being told now.
 //!
-//! The cap is counted from the **quantities**, before a single [`CardDef`] is built: a pasted
+//! The cap is counted from the **quantities** of everything the seat brings (deck, command
+//! zone, companion and sideboard together), before a single [`CardDef`] is built: a pasted
 //! `9999x Island` must be refused by arithmetic, not by first allocating what it asked for.
 
 use std::collections::HashMap;
@@ -44,7 +53,9 @@ use crate::entities::{
     card, deck_card, deck_section, play_room, play_seat, precon_deck_card, user,
 };
 use crate::error::AppError;
-use crate::handlers::decks::{DeckZone, deck_zone, is_maybeboard_section_name, load_deck};
+use crate::handlers::decks::{
+    DeckZone, deck_zone, is_companion_section_name, is_maybeboard_section_name, load_deck,
+};
 use crate::handlers::precons::load_precon;
 use crate::handlers::shared::dto::stored_faces;
 use crate::play::types::{CardDef, CardFace, FORMAT_COMMANDER, MAX_DECK_CARDS};
@@ -91,8 +102,13 @@ pub(crate) async fn resolve_deck(
     };
 
     // The cap itself is enforced inside `materialise`, on the summed quantities, so nothing
-    // oversized is ever built; this is only the "there is nothing to play with" half.
-    if resolved.cards.is_empty() {
+    // oversized is ever built; this is only the "there is nothing to play with" half — and a
+    // list that is only a sideboard (or a companion) has nothing to play with either.
+    if !resolved
+        .cards
+        .iter()
+        .any(|card| !card.is_sideboard && !card.is_companion)
+    {
         return Err(AppError::Validation(
             "that deck has no cards to play with".to_string(),
         ));
@@ -143,16 +159,16 @@ async fn resolve_own_deck(
         let Some(section) = sections.get(&row.section_id) else {
             continue;
         };
-        // A maybeboard is a shortlist, not part of the deck; a sideboard isn't shuffled in.
-        if section.is_maybeboard || deck_zone(&section.name) == DeckZone::Sideboard {
+        // A maybeboard is a shortlist, not part of the deck — and the column says so, whatever
+        // the section is called (a flagged section named "Sideboard" stays out too).
+        if section.is_maybeboard {
             continue;
         }
-        let is_commander = uses_command_zone && deck_zone(&section.name) == DeckZone::Command;
         // Both finishes of a printing are the same card at a manual table.
         let copies = row.quantity.saturating_add(row.foil_quantity);
         counted.push(CountedRow {
             card,
-            is_commander,
+            slot: slot_of_section(&section.name, uses_command_zone),
             copies: copies_of(copies),
         });
     }
@@ -186,13 +202,17 @@ async fn resolve_precon(
     let mut counted: Vec<CountedRow<'_>> = Vec::new();
     for (row, card) in &rows {
         let Some(card) = card else { continue };
-        if row.board == PreconBoard::Side.as_str() {
-            continue;
-        }
-        let is_commander = uses_command_zone && row.board == PreconBoard::Commander.as_str();
+        // Upstream has no companion board, so a precon's slots are these three.
+        let slot = if row.board == PreconBoard::Side.as_str() {
+            Slot::Sideboard
+        } else if uses_command_zone && row.board == PreconBoard::Commander.as_str() {
+            Slot::Commander
+        } else {
+            Slot::Main
+        };
         counted.push(CountedRow {
             card,
-            is_commander,
+            slot,
             copies: copies_of(row.quantity),
         });
     }
@@ -232,12 +252,12 @@ async fn resolve_text(
 
     // A pasted list has no printing key, so every line resolves by name to the newest
     // printing — the same fallback a name-only deck-import row takes. Only the sections that
-    // are actually shuffled in are looked up: a name nobody is going to play is neither a
-    // catalog query nor, below, an error.
+    // are actually brought to the table are looked up: a maybeboard name nobody is going to
+    // play is neither a catalog query nor, below, an error.
     let names: Vec<String> = parsed
         .rows
         .iter()
-        .filter(|row| !is_skipped_section(&row.section))
+        .filter(|row| !is_maybeboard_section_name(&row.section))
         .map(|row| row.card_name.clone())
         .filter(|name| !name.is_empty())
         .collect();
@@ -257,10 +277,11 @@ async fn resolve_text(
     let mut unresolved: Vec<String> = Vec::new();
     let mut counted: Vec<CountedRow<'_>> = Vec::new();
     for row in &parsed.rows {
-        // The section decides first: a maybeboard / sideboard / companion line is not part of
-        // this deck, so it is neither counted nor held against the list when the catalog has
-        // never heard of it.
-        if is_skipped_section(&row.section) {
+        // The section decides first: a maybeboard line is not part of what this seat brings,
+        // so it is neither counted nor held against the list when the catalog has never heard
+        // of it. (The text grammar normalises `Maybeboard` / `Considering` to a header; a stored
+        // deck keeps that fact in its `is_maybeboard` column instead.)
+        if is_maybeboard_section_name(&row.section) {
             continue;
         }
         let resolved = by_name
@@ -272,10 +293,9 @@ async fn resolve_text(
             }
             continue;
         };
-        let is_commander = uses_command_zone && deck_zone(&row.section) == DeckZone::Command;
         counted.push(CountedRow {
             card,
-            is_commander,
+            slot: slot_of_section(&row.section, uses_command_zone),
             copies: copies_of(row.quantity),
         });
     }
@@ -310,10 +330,23 @@ async fn resolve_text(
 
 // ---------- CardDef ----------
 
+/// Where a loaded card starts at the table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Slot {
+    /// Shuffled into the library.
+    Main,
+    /// The command zone, as a commander (Commander tables only).
+    Commander,
+    /// The command zone, as a companion — every format; public, not a commander.
+    Companion,
+    /// The hidden sideboard zone, outside the game.
+    Sideboard,
+}
+
 /// A resolved line of a decklist, still counted rather than expanded.
 struct CountedRow<'a> {
     card: &'a card::Model,
-    is_commander: bool,
+    slot: Slot,
     copies: usize,
 }
 
@@ -322,20 +355,27 @@ fn copies_of(quantity: i32) -> usize {
     usize::try_from(quantity).unwrap_or(0)
 }
 
-/// Whether a section of a **pasted list** sits beside the deck rather than in it.
-///
-/// The text grammar normalises its headers (`known_section_header`), so `Sideboard` and
-/// `Companion` arrive as the spellings [`deck_zone`] already calls a sideboard and
-/// `Maybeboard` / `Considering` arrive as `Maybeboard` — which `deck_zone` would otherwise
-/// read as an ordinary main-deck section, because a stored deck keeps that fact in its
-/// `is_maybeboard` **column** rather than in the section's name. Both halves are read through
-/// the seams that own them, so "not shuffled in" means one thing across all three sources.
-fn is_skipped_section(section: &str) -> bool {
-    deck_zone(section) == DeckZone::Sideboard || is_maybeboard_section_name(section)
+/// Where a (non-maybeboard) section's cards start, by its name — one rule for a stored deck
+/// and a pasted list. The text grammar normalises its headers (`known_section_header`), so
+/// `Companion(s)` and `Sideboard` arrive as the spellings these seams already know: the
+/// companion first ([`is_companion_section_name`] — [`deck_zone`] files it beside the
+/// sideboard, which is right for the deck analysis and wrong for a table), then
+/// [`deck_zone`]'s sideboard and command zone. The maybeboard is decided *before* this, by
+/// the caller (a stored deck's column, a pasted list's header).
+fn slot_of_section(section: &str, uses_command_zone: bool) -> Slot {
+    if is_companion_section_name(section) {
+        return Slot::Companion;
+    }
+    match deck_zone(section) {
+        DeckZone::Sideboard => Slot::Sideboard,
+        DeckZone::Command if uses_command_zone => Slot::Commander,
+        _ => Slot::Main,
+    }
 }
 
 /// Expand counted rows into the flat `Vec<CardDef>` a seat stores — **after** checking the
-/// total against [`MAX_DECK_CARDS`].
+/// total (every slot: deck, command zone, companion and sideboard alike — everything the seat
+/// brings to the table) against [`MAX_DECK_CARDS`].
 ///
 /// The order matters: a pasted `9999x Island` is refused by summing the quantities, so the
 /// vector that would have held them is never allocated. Each copy is its own card at the table
@@ -346,7 +386,8 @@ fn materialise(rows: &[CountedRow<'_>]) -> Result<Vec<CardDef>, AppError> {
         .fold(0usize, |sum, row| sum.saturating_add(row.copies));
     if total > MAX_DECK_CARDS {
         return Err(AppError::Validation(format!(
-            "a deck may hold at most {MAX_DECK_CARDS} cards; this one has {total}"
+            "a deck may bring at most {MAX_DECK_CARDS} cards to the table (sideboard and \
+             companion included); this one has {total}"
         )));
     }
     let mut out = Vec::with_capacity(total);
@@ -354,7 +395,7 @@ fn materialise(rows: &[CountedRow<'_>]) -> Result<Vec<CardDef>, AppError> {
         if row.copies == 0 {
             continue;
         }
-        let def = card_def(row.card, row.is_commander);
+        let def = card_def(row.card, row.slot);
         for _ in 0..row.copies {
             out.push(def.clone());
         }
@@ -364,7 +405,7 @@ fn materialise(rows: &[CountedRow<'_>]) -> Result<Vec<CardDef>, AppError> {
 
 /// A catalog row as the table sees it. Lean on purpose — the image is fetched through the
 /// catalog proxy by `card_id`, and the faces carry just enough text for the hover preview.
-fn card_def(card: &card::Model, is_commander: bool) -> CardDef {
+fn card_def(card: &card::Model, slot: Slot) -> CardDef {
     let stored = stored_faces(card);
     // A double-faced card only has its own back image when the stored face carries one; the
     // SPA uses that to decide whether `?face=1` is worth requesting.
@@ -423,12 +464,14 @@ fn card_def(card: &card::Model, is_commander: bool) -> CardDef {
             })
             .unwrap_or_default(),
         cmc: card.cmc,
-        is_commander,
+        is_commander: slot == Slot::Commander,
         // A token printing in a decklist is still a token at the table: it ceases to exist
         // when it leaves the battlefield rather than going to a graveyard.
         is_token: card
             .type_line
             .as_deref()
             .is_some_and(|line| line.contains("Token")),
+        is_companion: slot == Slot::Companion,
+        is_sideboard: slot == Slot::Sideboard,
     }
 }

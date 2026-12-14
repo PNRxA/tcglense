@@ -828,3 +828,173 @@ fn the_random_actions_round_trip_on_the_wire() {
         serde_json::json!("random")
     );
 }
+
+// ---------- the sideboard and the readability rule ----------
+
+#[test]
+fn a_random_hand_outcome_is_exactly_discard_exile_or_reveal() {
+    // Exhaustive on purpose: a new outcome (a sideboard, a library, the battlefield…) fails to
+    // compile here until someone decides it — none of those is a destination today.
+    let to = |outcome: RandomHandOutcome| match outcome {
+        RandomHandOutcome::Discard => Some(Zone::Graveyard),
+        RandomHandOutcome::Exile => Some(Zone::Exile),
+        RandomHandOutcome::Reveal => None,
+    };
+    let all = [
+        RandomHandOutcome::Discard,
+        RandomHandOutcome::Exile,
+        RandomHandOutcome::Reveal,
+    ];
+    assert!(all.iter().all(|o| to(*o) != Some(Zone::Sideboard)));
+    for name in ["sideboard", "library", "hand", "battlefield", "command"] {
+        let parsed = serde_json::from_value::<Action>(
+            serde_json::json!({ "type": "random_from_hand", "count": 1, "outcome": name }),
+        );
+        assert!(parsed.is_err(), "{name}");
+    }
+}
+
+#[test]
+fn a_random_hand_pick_never_touches_the_sideboard() {
+    for (seed, outcome) in [
+        RandomHandOutcome::Discard,
+        RandomHandOutcome::Exile,
+        RandomHandOutcome::Reveal,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (mut state, _) = started(2);
+        let mut rng = PlayRng::seeded(seed as u64);
+        // Two hand cards to the sideboard; the hand still holds five.
+        let side: Vec<CardId> = seat_of(&state, ALICE).hand[0..2].to_vec();
+        for id in &side {
+            act(&mut state, &mut rng, ALICE, mv(*id, Zone::Sideboard));
+        }
+        act(&mut state, &mut rng, ALICE, from_hand(20, outcome));
+        let alice = seat_of(&state, ALICE);
+        assert_eq!(alice.sideboard, side, "{outcome:?}");
+        for id in &side {
+            let card = card_of(&state, *id);
+            assert_eq!(card.zone, Zone::Sideboard);
+            assert!(!card.revealed);
+            assert!(!last_log(&state).contains(card.def.name.as_str()));
+        }
+    }
+}
+
+#[test]
+fn a_random_card_never_reaches_into_a_sideboard() {
+    let (mut state, mut rng) = started(2);
+    let pile = bin_from_hand(&mut state, &mut rng, BOB, 2);
+    let alices_side = seat_of(&state, ALICE).hand[0];
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        mv(alices_side, Zone::Sideboard),
+    );
+    let bobs_side = seat_of(&state, BOB).hand[0];
+    act(&mut state, &mut rng, BOB, mv(bobs_side, Zone::Sideboard));
+    let snapshot = state.clone();
+
+    // The zone itself is not a pile.
+    for seat in [ALICE, BOB] {
+        assert_eq!(
+            fails(
+                &mut state,
+                &mut rng,
+                ALICE,
+                pick_card(seat, Zone::Sideboard, None)
+            ),
+            ActionError::Invalid("pick at random from a graveyard or exile")
+        );
+    }
+    // Another seat's sideboard id answers exactly like an id that never existed — and like a
+    // library card — so `cards` is no existence oracle over a hidden zone.
+    let made_up = fails(
+        &mut state,
+        &mut rng,
+        ALICE,
+        pick_card(BOB, Zone::Graveyard, Some(vec![pile[0], 4_000_000_003])),
+    );
+    let library = seat_of(&state, BOB).library[0];
+    let in_library = fails(
+        &mut state,
+        &mut rng,
+        ALICE,
+        pick_card(BOB, Zone::Graveyard, Some(vec![pile[0], library])),
+    );
+    let in_sideboard = fails(
+        &mut state,
+        &mut rng,
+        ALICE,
+        pick_card(BOB, Zone::Graveyard, Some(vec![pile[0], bobs_side])),
+    );
+    assert_eq!(made_up, ActionError::NoSuchCard);
+    assert_eq!(in_library, made_up);
+    assert_eq!(in_sideboard, made_up);
+    // The actor's own sideboard card it knows is there: the wrong zone, like its own hand.
+    assert_eq!(
+        fails(
+            &mut state,
+            &mut rng,
+            ALICE,
+            pick_card(BOB, Zone::Graveyard, Some(vec![pile[0], alices_side]))
+        ),
+        ActionError::WrongZone
+    );
+    assert_eq!(state, snapshot, "a refusal changed the table");
+
+    // And the whole-zone pick never names a sideboard card, whatever the draw.
+    for seed in 0..16 {
+        let mut rng = PlayRng::seeded(seed);
+        act(
+            &mut state,
+            &mut rng,
+            ALICE,
+            pick_card(BOB, Zone::Graveyard, None),
+        );
+        let line = last_log(&state);
+        for id in [alices_side, bobs_side] {
+            assert!(
+                !line.contains(card_of(&state, id).def.name.as_str()),
+                "{line}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_random_card_candidate_is_exactly_what_a_spectator_may_read() {
+    // The candidates are the view's own rule (`view::sees_def` for nobody in particular): a
+    // pile card forced unreadable — a stand-in for a future face-down exile card — is never
+    // a candidate, while every readable one is.
+    let (mut state, mut rng) = started(2);
+    let pile = bin_from_hand(&mut state, &mut rng, ALICE, 3);
+    let hidden = pile[1];
+    state.cards.get_mut(&hidden).unwrap().zone = Zone::Sideboard;
+    let shown = view::shown_library_cards(&state);
+    for id in &pile {
+        let readable = view::sees_def(card_of(&state, *id), None, &shown);
+        assert_eq!(readable, *id != hidden);
+    }
+    let mut named = BTreeSet::new();
+    for seed in 0..48 {
+        let mut rng = PlayRng::seeded(seed);
+        act(
+            &mut state,
+            &mut rng,
+            BOB,
+            pick_card(ALICE, Zone::Graveyard, None),
+        );
+        named.insert(last_log(&state));
+    }
+    assert_eq!(named.len(), 2, "{named:?}");
+    let hidden_name = card_of(&state, hidden).def.name.clone();
+    assert!(
+        named
+            .iter()
+            .all(|line| !line.contains(hidden_name.as_str()))
+    );
+}

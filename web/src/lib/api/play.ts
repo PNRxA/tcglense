@@ -8,6 +8,7 @@ export type {
   PlayCardView,
   PlayClientMessage,
   PlayJoinResponse,
+  PlayLibraryEnd,
   PlayLogEntry,
   PlayLogKind,
   PlayPatch,
