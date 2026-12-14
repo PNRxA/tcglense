@@ -3625,6 +3625,42 @@ worth knowing before changing anything:
   record (it is the only thing that remembers the die came up 17), the client refuses to
   *offer* actions the server would reject (`menuActionsFor`), and the server validates
   ownership and shape and nothing else.
+- **A revealed library top is derived, not a stored visibility flag — and a draw ends a
+  one-shot reveal.** `reveal_top` stores only the ids the seat showed (`revealed_top`), and
+  `keep_top_revealed` only a boolean; what the table sees is `view::shown_top` — the prefix of
+  the library those ids still form, plus the top card under the standing rule — recomputed by
+  the view on every read. A flag on the card instance would have to be cleared by every action
+  that can move, shuffle or reorder a library (draw, mill, shuffle, mulligan, a card put in from
+  another zone, `reorder_top`, `bottom_random`, a sibling session's next action…), and the one
+  that forgot would leak an order the table never saw. Derived, a stale id simply stops
+  showing; `engine::apply` normalises it away and diffs the shown set before and after every
+  action, so the patches stay right without each arm knowing. The one-shot reveal shows an
+  *order*, so it follows the peek's rule through the same helpers: a draw clears it like it
+  clears a peek (the cards that stay are not "the top 3" any more; re-reveal is one click), a
+  mill or playing the top card drops just that card, a reorder makes the order private again,
+  and a random bottom hides just the cards it moves (the rest stays shown while it still forms
+  the top). The standing rule (Future Sight, Courser) is a property of the seat, not
+  of a set of cards, so nothing clears it — the next top card simply shows. A `from_top`
+  placement from another zone clears the peek like `top` does: the cards below it moved down,
+  so the absolute positions the peek showed no longer hold. And `move_from_library` exists so a
+  mill or "exile the top card" never needs a look first: before it, the only door into a
+  library card was a peek, so milling meant privately seeing cards the table had not.
+- **Card ids are re-minted on randomisation — and only there.** A `CardId` is stable for the
+  life of a room, and that is what lets a patch be small and a client keep a map; but an id
+  the table has seen names a card, and the library is not the only place one comes from — a
+  revealed top goes to everyone whole, a hand card's id is in its owner's map, a graveyard card
+  put back into the library keeps the id the whole table knew it by. A shuffle that kept those
+  ids would be a shuffle the table could see through: the next draw's `removed` says "that one
+  was drawn", a face-down permanent keeps its id. So every action that **randomises** an order
+  (`shuffle`, `mulligan`, `bottom_random`) gives the cards it randomises fresh ids
+  (`engine::library::remint`), and viewers drop the old ones. It is *not* done on every entry
+  into a hidden zone: a known card put on top of a library (or n-th from the top, or on the
+  bottom by choice) **is** legitimately known to be there — in paper everyone watched it go
+  there, and tracking it until the next shuffle is exactly what a real table does. Re-minting
+  there would hide nothing the table is not entitled to, and would cost every patch an
+  id swap for no gain. Only the old ids a client may actually hold go into `removed` (the
+  seat's shown top, the action's own changed cards) — listing a whole library of ids nobody
+  holds would grow every shuffle's patch by the library's size and say nothing.
 - **A per-connection token bucket, not the shared limiter — and it meters frames, not
   actions.** The per-IP and per-user middlewares are request middlewares; after the upgrade
   the socket is outside both of them, and one tab could otherwise drive the room's mutex at

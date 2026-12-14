@@ -8,15 +8,21 @@
 //! **One hidden-label helper.** Every log line that names a card goes through
 //! [`hidden_label`] (the card as it stands) or [`move_label`] (the card as it crosses
 //! zones, which decides on the source and destination instead). No arm may format
-//! `card.def.name` into a log line itself: the one exception is `cards::reveal`, where
-//! naming the card *is* the action, and it names it only in the `revealed: true`
-//! branch. A new action that can name a card is a new caller of these two, never a new
+//! `card.def.name` into a log line itself: the exceptions are `cards::reveal` and
+//! [`reveal_top_text`] (`reveal_top`), where naming the card *is* the action, and only in
+//! the direction that makes it public. A new action that can name a card is a new caller of these two, never a new
 //! rule — the view (`view::card_view`) hides exactly what they hide, and the two must stay
 //! in step.
 
 use chrono::{DateTime, Utc};
 
-use crate::play::types::{CardInstance, LogEntry, LogKind, MAX_LOG, RoomState, SeatId, Zone};
+use crate::play::types::{
+    CardInstance, LibraryEnd, LogEntry, LogKind, MAX_LOG, RoomState, SeatId, Zone,
+};
+
+/// How many cards one log line names before it says "and N more" — a 30-card mill or
+/// reveal stays one bounded line (the MCP answers carry log lines under byte caps).
+pub(super) const MAX_NAMED_IN_LINE: usize = 10;
 
 /// How the log names a card *where it sits*: anything the table has not been shown is
 /// unnamed. A face-down permanent is "a face-down card" (everyone can see something is
@@ -96,5 +102,146 @@ pub(super) fn move_label(
         "a card".to_string()
     } else {
         name.to_string()
+    }
+}
+
+/// `1st`, `2nd`, `3rd`, `4th`, … `11th`, `12th`, `13th`, … `21st`, `22nd`, `23rd`, `111th`.
+pub(super) fn ordinal(n: usize) -> String {
+    let suffix = match (n % 10, n % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("{n}{suffix}")
+}
+
+/// Where in a library (of `len` cards, the moved one included) a card landed at `index` —
+/// the end of "put a card … their library": `on top of`, `on the bottom of`, or
+/// `7th from the top of`. The *actual* landing place, so a clamped position that ends up last
+/// reads "on the bottom".
+pub(super) fn library_position_phrase(index: usize, len: usize) -> String {
+    if index == 0 {
+        "on top of".to_string()
+    } else if index + 1 >= len {
+        "on the bottom of".to_string()
+    } else {
+        format!("{} from the top of", ordinal(index + 1))
+    }
+}
+
+/// `A, B, C`, or past [`MAX_NAMED_IN_LINE`] `A, …, J and 20 more`.
+fn name_list(names: &[String]) -> String {
+    if names.len() <= MAX_NAMED_IN_LINE {
+        return names.join(", ");
+    }
+    format!(
+        "{} and {} more",
+        names[..MAX_NAMED_IN_LINE].join(", "),
+        names.len() - MAX_NAMED_IN_LINE
+    )
+}
+
+/// `the top card` / `the bottom 3 cards`.
+fn end_phrase(end: LibraryEnd, n: usize) -> String {
+    let end = match end {
+        LibraryEnd::Top => "top",
+        LibraryEnd::Bottom => "bottom",
+    };
+    if n == 1 {
+        format!("the {end} card")
+    } else {
+        format!("the {end} {n} cards")
+    }
+}
+
+/// The one line of a no-look `move_from_library`. `labels` are the moved cards in the order
+/// they left, each already through [`move_label`] (library → `to`): a public destination
+/// (graveyard, exile, the battlefield face up) names them — at most [`MAX_NAMED_IN_LINE`] —
+/// a hidden one (the hand, the battlefield face down) gives only the count. `asked` is the
+/// request's `n`, for the empty-library line.
+pub(super) fn library_move_text(
+    who: &str,
+    end: LibraryEnd,
+    to: Zone,
+    face_down: bool,
+    asked: u32,
+    labels: &[String],
+) -> String {
+    if labels.is_empty() {
+        let what = cards_phrase(asked as usize);
+        return match to {
+            Zone::Exile => format!("{who} tried to exile {what} from an empty library"),
+            Zone::Battlefield => {
+                format!("{who} tried to put {what} from an empty library onto the battlefield")
+            }
+            other => format!(
+                "{who} tried to put {what} from an empty library into their {}",
+                zone_label(other)
+            ),
+        };
+    }
+    let what = format!("{} of their library", end_phrase(end, labels.len()));
+    let line = match to {
+        Zone::Exile => format!("{who} exiled {what}"),
+        Zone::Battlefield if face_down => {
+            format!("{who} put {what} onto the battlefield face down")
+        }
+        Zone::Battlefield => format!("{who} put {what} onto the battlefield"),
+        other => format!("{who} put {what} into their {}", zone_label(other)),
+    };
+    let hidden = face_down || matches!(to, Zone::Hand | Zone::Library);
+    if hidden {
+        line
+    } else {
+        format!("{line}: {}", name_list(labels))
+    }
+}
+
+/// The line of a `reveal_top` — the deliberate exception to "never format `def.name`", like
+/// `cards::reveal`: the cards are being shown to the table, so naming them is the action.
+/// `cards` top first; an empty slice is the "stopped revealing" line.
+pub(super) fn reveal_top_text(who: &str, cards: &[&CardInstance]) -> String {
+    if cards.is_empty() {
+        return format!("{who} stopped revealing the top of their library");
+    }
+    let names: Vec<String> = cards.iter().map(|c| c.def.name.clone()).collect();
+    format!(
+        "{who} revealed {} of their library: {}",
+        end_phrase(LibraryEnd::Top, cards.len()),
+        name_list(&names)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ordinals_and_library_positions() {
+        let cases = [
+            (1, "1st"),
+            (2, "2nd"),
+            (3, "3rd"),
+            (4, "4th"),
+            (10, "10th"),
+            (11, "11th"),
+            (12, "12th"),
+            (13, "13th"),
+            (21, "21st"),
+            (22, "22nd"),
+            (23, "23rd"),
+            (101, "101st"),
+            (111, "111th"),
+            (112, "112th"),
+        ];
+        for (n, expected) in cases {
+            assert_eq!(ordinal(n), expected);
+        }
+        assert_eq!(library_position_phrase(0, 1), "on top of");
+        assert_eq!(library_position_phrase(0, 10), "on top of");
+        assert_eq!(library_position_phrase(9, 10), "on the bottom of");
+        assert_eq!(library_position_phrase(6, 10), "7th from the top of");
     }
 }

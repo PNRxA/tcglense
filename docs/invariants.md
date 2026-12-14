@@ -1104,9 +1104,15 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (never a made-up centre) so the engine's auto-layout files the card into its type's row —
   the descriptions tell the assistant to omit them; the conversion is an exhaustive
   `match`, `action::offered` is an exhaustive `match` over `Action` (checked at run time
-  too), and a test pins every offered tag through serde both ways — `set_active` / `end_game`
+  too), and a test pins every offered tag through serde both ways (31 of them, the no-look
+  `move_from_library`, `reveal_top` and `keep_top_revealed` and the `{ from_top: n }`
+  placement included) — `set_active` / `end_game`
   (the host's; an assistant seat never is) and `set_position` (a screen drag) are never
-  offered. **(5) No push, so a bounded wait.** `get_play_table`'s `wait_seconds` (≤ 45,
+  offered. A seat's revealed library top is public, so the table answer carries it as cards
+  (`PlaySeat::library_top`, top first, shed like the other cards and, as a last resort, cut
+  from its bottom with a "seat N's revealed library top: K of M cards shown" note) and the
+  summary as ids (`PlaySeatHeader::library_top`, dropped with a counted note only once the
+  log is gone and the budget still does not hold). **(5) No push, so a bounded wait.** `get_play_table`'s `wait_seconds` (≤ 45,
   over is refused, never clamped — `MAX_WAIT_SECONDS`) waits on the room's change notifier,
   holding no database connection and no lock, until its `wait_until` holds
   (`registry::WaitUntil`, one loop for both): `change` (the default) — the table's version
@@ -1150,15 +1156,15 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   the lobby and on the table). **(7) Budgets are hard caps.** Before any cut, a card's rules
   text is given **once per distinct card face per table (or move summary)** (`view::TextOnce`: catalog id +
   face up, a name for a card with no catalog id; the first copy in reading order — seat by
-  seat, hand, battlefield, command zone — carries it, later copies none; a move summary's
+  seat, revealed library top, hand, battlefield, command zone — carries it, later copies none; a move summary's
   changed cards too; a peek is separate and carries each of its cards' text), and **never for a basic land** (`decks::is_basic_land_type_line` on the
   face shown — table, summary and peek alike); `get_play_table`'s `card_text: false` answers the
   full table with no text at all — the caller's choice, not a cut, so no `omitted` note (no
   effect on `detail: "summary"`). `tools/play/view.rs` then sheds in a
   fixed order — rules text, older log, graveyard/exile contents, then every card's cost, type
   line and stats — and as a last resort cuts whole cards from the end of the longest lists
-  (other seats' battlefields, then the assistant's, then command zones and revealed cards, the
-  assistant's own hand last), each cut list named in `omitted` with "N of M cards shown": a
+  (other seats' battlefields, then the assistant's, then command zones, revealed library tops
+  and revealed cards, the assistant's own hand last), each cut list named in `omitted` with "N of M cards shown": a
   table read never exceeds `MAX_TABLE_BYTES` whatever the board. A peek has its own cap
   (`MAX_PEEK_BYTES`; costs, then catalog ids, then the cards past those that fit, keeping the
   top, with `total`), and `play_action` fits its table into what the peek left of
@@ -2336,20 +2342,53 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   inside the state lock). The rules: a **library is a count to everyone, its owner included**
   (`card_view` answers `None` for `Zone::Library` — the order is the secret, and a `look_top`
   / `search_library` answer is a one-off private `Peek` to the *asking socket*, not a change
-  in visibility); a **hand** is ids for its own seat and a count (`hand_count`) plus whatever
+  in visibility) — **except its shown top**: `view::shown_top(seat)`, the one definition (the
+  engine uses it too), is the longest prefix of the library whose ids are all in the one-shot
+  `SeatState::revealed_top` (`reveal_top`), extended to the top card while the standing
+  `keeps_top_revealed` holds (`keep_top_revealed`), and those cards — and **no other library
+  card, whatever `revealed_top` holds** — go to **every** viewer alike (owner, other seats,
+  spectators) as whole `CardView`s with `zone: library`, `revealed: true`, listed top first in
+  `SeatSnapshot::library_top`; `snapshot_for` / `patch_for` compute the shown set once per call
+  (`view::shown_library_cards`) and thread it (`card_view_with`). The shown set is an input of
+  the **one** visibility predicate, `view::sees_def(card, viewer, shown)` — a library card is
+  readable iff it is in `shown` — so the view and `clone_card` (which builds the same set) can
+  never disagree about a shown top; `card_view` (no set: every library card `None`) is
+  test-only. Because it is derived, it is kept honest in
+  `engine::apply`: every seat's `shown_top` is captured before the action and after it, every
+  card in the symmetric difference goes into `Changes::cards` (and its seat into
+  `Changes::seats`), so each viewer's patch sends a newly shown card and puts one no longer
+  shown in `removed`; and after every successful action `revealed_top` is normalised to the
+  prefix it still forms — the safety net for an action that forgot to clear it; a **hand** is ids for its own seat and a count (`hand_count`) plus whatever
   that seat `revealed` for everyone else; a **sideboard** (`Zone::Sideboard`,
   `SeatState.sideboard` — the cards a seat brought from outside the game) is ids for its own
   seat and only a count (`sideboard_count`) for everyone else, spectators and an assistant seat
-  included — never revealed, so `card_view` answers `None` for any viewer but the owner, and an
+  included — never revealed, so `card_view_with` answers `None` for any viewer but the owner
+  (a shown library top never makes a sideboard card visible: `shown` only ever matches a
+  `Zone::Library` card), and an
   action naming another seat's sideboard card answers `NoSuchCard` **before** any zone or
-  ownership answer (`table::unseen_sideboard`, in `controlled` and the three paths that look a
-  card up without it: `move_library_card`, `take_control`, an `attach` target) — exactly a
+  ownership answer (`table::unseen_sideboard`, in `controlled` and the paths that look a
+  card up without it: `take_control`, an `attach` target, `clone_card`; `move_library_card`
+  answers `NoSuchCard` for **any** card the actor does not own before its zone check, which
+  covers another seat's sideboard too) — exactly a
   made-up id, no existence oracle; `CardDef.is_sideboard` is load-time only — `start_game`
   reads it off `SeatState.deck` and clears it on the seated instance, so no table card ever
   says it came from a sideboard (a revealed or played one has a main-deck copy's def); a **face-down battlefield card** is a `CardView`
   with `def: None` for everyone but its controller — an id with no identity, which is why
   `CardId`s are random `u32`s minted per room by `rng::card_id` and **never catalog ids**; a
-  **spectator** (`viewer == None`) sees exactly what "everyone else" sees. `patch_for` puts a
+  **CardId is re-minted whenever the engine randomises a library's order** —
+  `engine::library::remint`, the one helper: `shuffle` and `mulligan` over the whole library
+  (a mulligan's merged library **before** the new hand is drawn, so the redrawn hand is fresh
+  too), `bottom_random` over the cards it moves; it re-keys `state.cards`, sets `card.id`,
+  replaces the id in the library in place, drops the old one from `peeked` / `revealed_top`,
+  and puts an old id into `Changes::removed` only if a client may hold it (it was in the seat's
+  shown top before the action, or the action already put it in `Changes::cards` — a
+  mulligan's old hand), since no client holds any other library card. Ids are otherwise
+  stable, and a library id is not always secret (a shown top went to everyone whole, a public
+  card put into the library keeps the id the table knew it by): kept through a randomisation,
+  it would let the table follow the card — a later draw's `removed` would say "that one was
+  drawn", a face-down permanent would keep it. A new action that randomises an order must
+  call `remint` (`library_tests.rs` pins it from every viewer's side, patched client model ==
+  fresh snapshot); a **spectator** (`viewer == None`) sees exactly what "everyone else" sees. `patch_for` puts a
   card that changed *into* a zone this viewer may not see into `removed` alongside cards that
   actually left the table — indistinguishable on the wire on purpose. The log is the same
   rule in prose (`engine::log`): `move_label` says "a card" whenever the source and
@@ -2357,7 +2396,13 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `hidden_label` says "a face-down card" / "a card" for anything the view hides (a face-down
   permanent, an unrevealed hand card, any library or sideboard card), a draw says how many and never what, and
   `look_top` / `search_library` log only that they happened. A new action that can name a card
-  must go through those two helpers. **Where a card lands is information too:** a card that
+  must go through those two helpers (or a `log.rs` helper built on `move_label`, like
+  `move_from_library`'s `library_move_text`, which names the cards only for a public
+  destination and at most ten, "… and N more"; `reveal_top`'s `reveal_top_text` names them
+  because showing them is the action, the same deliberate direction as `cards::reveal`). A move
+  into a library says where it **actually** landed — "on top of", "on the bottom of", or "7th
+  from the top of" (`log::library_position_phrase` + `ordinal`), still "a card" for a hidden
+  one. **Where a card lands is information too:** a card that
   reaches a battlefield with no position (`move_card` / `move_library_card` with neither `x`
   nor `y`, `take_control` / `create_token` without them, `give_control`, a `clone_card` not
   beside its own original) is filed by `engine::layout` into the row for its **visible**
@@ -2367,11 +2412,39 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `x`/`y` are public (`engine/layout_tests.rs` pins it). The library is addressable only through a **peek**:
   `move_library_card` / `reorder_top` / `bottom_random` accept only ids the seat was shown
   (`SeatState::peeked` — cleared by a shuffle, a mulligan, a draw or a card entering the
-  library from another zone; a peeked card that leaves the library, is moved within it or is
+  library from another zone, wherever it lands, a `from_top` placement included; a peeked card
+  that leaves the library, is moved within it or is
   bottomed at random drops out of it alone, the rest still addressable in the relative order
-  shown — their absolute positions may shift, and `reorder_top` still needs the current top n) and answer
+  shown — their absolute positions may shift, and `reorder_top` still needs the current top n)
+  **or that it shows the whole table** (its own `view::shown_top`: the owner has seen a
+  revealed card exactly as the table has — `table::was_peeked` is the one predicate) and answer
   `NoSuchCard` for anything else — the same answer a made-up id gets, so a guessed id is never
-  an oracle. `bottom_random`'s order is drawn by the engine's RNG, never the client's.
+  an oracle; another seat's revealed card is still `NoSuchCard` to it. `move_library_card`
+  answers `NoSuchCard` for **any** card the actor does not own *before* it looks at the zone
+  (`WrongZone` only for the actor's own card outside the library), so the error never says
+  where another seat's card is. `bottom_random`'s order
+  is drawn by the engine's RNG, never the client's. The one-shot reveal is an order the table was
+  shown, so it lives and dies by the **same** helpers as the peek (`table::clear_peeked` clears
+  it, `forget_peeked` trims it — draw, shuffle and mulligan route through `clear_peeked`), and
+  `reorder_top` / `bottom_random` take the cards they rearrange out of it (a fully revealed
+  short library must not show where a random bottom put each card) — a `bottom_random` drops
+  only the cards it moves, and the rest of the reveal stays shown while it still forms the top; the standing
+  `keeps_top_revealed` is never cleared by any of them — the derived top card just changes.
+  **`move_from_library`** (`engine::library`) is the no-look door: `n` 1..=30 off the top or
+  bottom of the actor's own library into graveyard / exile / battlefield / hand (library,
+  command **and sideboard** `invalid`, refused before anything moves — the zone check is an
+  exhaustive `match` on `Zone`, so a new zone must be decided there, never let through by a
+  wildcard; a blind move never fills the sideboard, while a card the actor was *shown* —
+  peeked, or on its shown top — may go there through `move_library_card`, held to the same
+  `may_enter` rule as `move_card` (owned, not a token) and landing on face `0`; `face_down`
+  only with the battlefield, which then takes the creature row)
+  — no peek is made or answered, each moved id drops out of the peek and the reveal alone, and
+  whether a card goes face down is decided in one place (`moves::going_face_down`). A
+  **placement** is `top` / `bottom` / `{ from_top: n }` (1-based, clamped to the bottom, `0` or
+  past `MAX_DECK_CARDS` refused by **both** move doors before anything moves); it applies to
+  the ordered zones — library, graveyard, exile, command — and is **ignored** by the sideboard,
+  which (like a hand) keeps the order cards arrive in (still validated: a `from_top: 0` into
+  the sideboard is refused like any other).
 - **Ownership and shape are the only rules the engine enforces.** A seat acts on cards it
   **controls** — the battlefield by `controller`, every other zone by `owner` — and a move to
   a non-battlefield zone lands in the **owner's** list (`move_card_core`'s `destination`), so
@@ -2384,11 +2457,18 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   as they were, so a face-down card handed over is then seen whole by its new controller
   alone (the view's controller rule). **A copy is of what the actor can see:** `clone_card`
   takes any seat's battlefield / graveyard / exile / command-zone card, gated by
-  `view::sees_def` — the one predicate `view::card_view` filters with, so a new kind of
-  hidden card is one change there and copying follows — and a card the actor may not read
-  (another seat's face-down permanent, an unrevealed hand card, any library card) answers
-  `no_such_card`, the answer a made-up id gets, never an oracle; a hand card it may see is
-  `wrong_zone` (a copied spell has been cast — it is on a battlefield or in a graveyard). The
+  `view::sees_def` — the one predicate `view::card_view_with` filters with, given the same
+  shown-library-top set (`view::shown_library_cards`), so a new kind of hidden card is one
+  change there and copying follows — and a card the actor may not read (another seat's
+  face-down permanent, an unrevealed hand card, any library card outside its owner's shown
+  top) answers `no_such_card`, the answer a made-up id gets, never an oracle; a hand card it
+  may see is `wrong_zone` (a copied spell has been cast — it is on a battlefield or in a
+  graveyard). **The copy's zones are the four public ones, not "anything readable":** a card
+  shown on top of a library (`reveal_top` / `keep_top_revealed`) is readable by every seat
+  (`sees_def` true, the view sends it whole) but is `wrong_zone` to `clone_card`, like a
+  revealed hand card — the zone check is an exhaustive `match` (`library_tests.rs` pins it:
+  shown top → `wrong_zone` for its owner and another seat, the unshown card below →
+  `no_such_card`). The
   copy is the actor's token: the `def` (never a commander), plus `face_index`,
   `power_toughness` and face-down-ness only from a battlefield source — never counters,
   attachments or tapped state.

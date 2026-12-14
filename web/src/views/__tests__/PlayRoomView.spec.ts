@@ -92,6 +92,8 @@ function seat(): PlaySeatSnapshot {
     out: false,
     connected: true,
     library_count: 92,
+    library_top: [],
+    keeps_top_revealed: false,
     hand_count: 0,
     hand: [],
     battlefield: [],

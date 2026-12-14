@@ -128,6 +128,8 @@ function seat(overrides: Partial<PlaySeatSnapshot> & { id: number }): PlaySeatSn
     out: false,
     connected: true,
     library_count: 53,
+    library_top: [],
+    keeps_top_revealed: false,
     hand_count: 0,
     hand: null,
     battlefield: [],
@@ -400,7 +402,10 @@ describe('the moves a sideboard card offers', () => {
     const { store, table } = mountEngine()
     const card = store.card(301)!
     const offered = table.menuFor(card, 'sideboard').map((action) => action.id)
-    expect(offered).toEqual([...expected.map(([id]) => id), 'view'])
+    // "Into library, N-th from top…" sits after the bottom (it prompts, so it isn't run here).
+    const ids = expected.map(([id]) => id)
+    const nth = ids.indexOf('to_library_bottom') + 1
+    expect(offered).toEqual([...ids.slice(0, nth), 'to_library_nth', ...ids.slice(nth), 'view'])
     for (const [id] of expected) table.runMenuAction(id, card)
     expect(socket.moves()).toEqual(
       expected.map(([, want]) => ({

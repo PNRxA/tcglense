@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { ChevronDown } from '@lucide/vue'
+import { computed } from 'vue'
+import { ChevronDown, Eye } from '@lucide/vue'
 import PlayCard from '@/components/play/table/PlayCard.vue'
-import { zoneLabel } from '@/lib/playTable'
+import { revealedTopLabel, zoneLabel } from '@/lib/playTable'
 import type { PlayCardView, PlayZone } from '@/lib/api/play'
 
 // One pile on the rail: a library, a graveyard, an exile.
@@ -15,15 +16,17 @@ import type { PlayCardView, PlayZone } from '@/lib/api/play'
 // The thumb earns its place only where the picture is the information:
 //
 // - a **graveyard** shows its top card, because "what just died" is read across the table;
-// - a **library** has nothing to show by definition, so it shows a card back — a face-down
-//   stack is what it is;
+// - a **library** shows a card back — a face-down stack is what it is — unless its top is
+//   revealed (`reveal_top`, or the standing "play with the top card revealed"): then the top
+//   card shows face up with an `info` chip counting what is showing, because the whole table
+//   is meant to be able to read it;
 // - an **empty** pile shows a dashed outline, which is the difference between "nothing in
 //   here" and "something in here I'm not showing you".
 //
 // It stays a `<button>` with a real label: dragging a card onto the graveyard is the fast path
 // and clicking it is the keyboard-and-screen-reader path, and `data-play-drop` is what the
 // drag machine hit-tests for.
-withDefaults(
+const props = withDefaults(
   defineProps<{
     zone: PlayZone
     count: number
@@ -38,6 +41,8 @@ withDefaults(
     label?: string | null
     /** Trim the tile for a short viewport, where every row competes with the battlefield. */
     dense?: boolean
+    /** A library's revealed top (`library_top`), top first — shown face up for everyone. */
+    revealed?: PlayCardView[]
     /**
      * Show the thumb column. Off only where the tiles are too narrow for a thumb *and* the
      * zone's name — the phone's row once it holds five piles (a sideboard beside a command
@@ -45,8 +50,24 @@ withDefaults(
      */
     thumb?: boolean
   }>(),
-  { top: null, droppable: true, menu: false, label: null, dense: false, thumb: true },
+  {
+    top: null,
+    droppable: true,
+    menu: false,
+    label: null,
+    dense: false,
+    revealed: () => [],
+    thumb: true,
+  },
 )
+
+/** What the thumb shows: the revealed top of a library, else whatever the caller passed. */
+const shown = computed(() => props.revealed[0] ?? props.top)
+
+const ariaLabel = computed(() => {
+  const base = `${zoneLabel(props.zone)}, ${props.count} ${props.count === 1 ? 'card' : 'cards'}`
+  return props.revealed.length > 0 ? `${base}, ${revealedTopLabel(props.revealed)}` : base
+})
 </script>
 
 <template>
@@ -55,11 +76,11 @@ withDefaults(
     :data-play-drop="droppable ? zone : undefined"
     class="hover:border-ring/60 hover:bg-accent/40 flex w-full items-center gap-1.5 rounded-lg border px-1.5 text-left transition-colors"
     :class="dense ? 'py-0.5' : 'py-1'"
-    :aria-label="`${zoneLabel(zone)}, ${count} ${count === 1 ? 'card' : 'cards'}`"
+    :aria-label="ariaLabel"
   >
     <!-- Fixed-width thumb column, so three tiles line their text up whatever they show. -->
     <span v-if="thumb" class="shrink-0" :class="dense ? 'w-5' : 'w-7'">
-      <PlayCard v-if="top" :card="top" :game="game" size="small" :interactive="false" />
+      <PlayCard v-if="shown" :card="shown" :game="game" size="small" :interactive="false" />
       <span
         v-else-if="count > 0"
         class="bg-muted border-border/60 block aspect-[61/85] w-full rounded-sm border"
@@ -75,7 +96,17 @@ withDefaults(
       <span class="text-muted-foreground block truncate text-[0.65rem] leading-tight">
         {{ label ?? zoneLabel(zone) }}
       </span>
-      <span class="block text-sm leading-tight font-semibold tabular-nums">{{ count }}</span>
+      <span class="flex items-center gap-1">
+        <span class="text-sm leading-tight font-semibold tabular-nums">{{ count }}</span>
+        <span
+          v-if="revealed.length > 0"
+          class="bg-info/15 text-info inline-flex items-center gap-0.5 rounded px-1 text-[0.6rem] leading-tight tabular-nums"
+          data-play-revealed
+          aria-hidden="true"
+        >
+          <Eye class="size-2.5" />{{ revealed.length }}
+        </span>
+      </span>
     </span>
     <ChevronDown v-if="menu" class="text-muted-foreground/70 size-3 shrink-0" aria-hidden="true" />
   </button>

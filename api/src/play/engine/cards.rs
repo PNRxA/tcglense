@@ -20,7 +20,7 @@ use crate::play::rng::PlayRng;
 use crate::play::types::{
     CardDef, CardFace, CardId, CardInstance, LogKind, MAX_COUNTER_NAME, RoomState, SeatId, Zone,
 };
-use crate::play::view::sees_def;
+use crate::play::view::{sees_def, shown_library_cards};
 
 /// A typed-in token's name / type line bound.
 const MAX_TOKEN_TEXT: usize = 120;
@@ -580,14 +580,17 @@ pub(super) fn create_token(
 /// zone: a battlefield, graveyard, exile or command zone, any seat's.
 ///
 /// What the actor may copy is exactly what the view lets it read — [`sees_def`], the one
-/// predicate `view::card_view` filters with — so a card whose `def` the actor may not see
-/// (another seat's face-down permanent, another seat's unrevealed hand card, any library
-/// card) answers [`ActionError::NoSuchCard`], the very answer a made-up id gets: refusing it
-/// any other way would turn the copy into an oracle over what the view hides. A card it may
-/// see but that sits in a hand (its own, or one revealed to it) is [`ActionError::WrongZone`]:
-/// a copied spell has been cast, so on this table it is on a battlefield or in a graveyard
-/// already, and copying out of a hand would only ever show the table a hidden card. The
-/// same for the actor's **own** sideboard card (another seat's is `NoSuchCard`, above all).
+/// predicate `view::card_view_with` filters with, given the same shown-library-top set — so a
+/// card whose `def` the actor may not see (another seat's face-down permanent, another seat's
+/// unrevealed hand card, any library card outside its owner's shown top) answers
+/// [`ActionError::NoSuchCard`], the very answer a made-up id gets: refusing it any other way
+/// would turn the copy into an oracle over what the view hides. A card it may see but that
+/// sits in a hand (its own, or one revealed to it) is [`ActionError::WrongZone`]: a copied
+/// spell has been cast, so on this table it is on a battlefield or in a graveyard already,
+/// and copying out of a hand would only ever show the table a hidden card. The same for the
+/// actor's **own** sideboard card (another seat's is `NoSuchCard`, above all) and for a card
+/// shown on top of a library (`reveal_top` / `keep_top_revealed`): readable by every seat, but
+/// not clonable — the copy's zones are the four public ones, never "any card it can read".
 ///
 /// The copy carries the source's `def` (as a token, never a commander) and — only when the
 /// source is on a battlefield — its `face_index`, its typed `power_toughness` override and,
@@ -610,13 +613,24 @@ pub(super) fn clone_card(
     // Another seat's sideboard card answers like an id that never existed — checked first,
     // ahead of any zone answer (`sees_def` already says no to it; this keeps the order
     // explicit, like every other card-addressed arm).
-    if unseen_sideboard(instance, actor) || !sees_def(instance, Some(actor)) {
+    // `shown_library_cards` is the view's own set: a card on top of a library that its owner
+    // shows the table (`view::shown_top`) is readable by every seat, exactly as the view
+    // renders it — so an unshown library card stays `NoSuchCard` (no existence oracle) while
+    // a shown one gets the zone answer below.
+    let shown = shown_library_cards(state);
+    if unseen_sideboard(instance, actor) || !sees_def(instance, Some(actor), &shown) {
         return Err(ActionError::NoSuchCard);
     }
-    // The actor's own sideboard is not a public zone either: a token copied from it would
-    // show the table a hidden card, and nothing but a move applies there.
-    if matches!(instance.zone, Zone::Hand | Zone::Library | Zone::Sideboard) {
-        return Err(ActionError::WrongZone);
+    // Copying is limited to the public zones — battlefield, graveyard, exile, command —
+    // **not** "any card whose def the actor can see". A readable card in a hidden zone is
+    // `WrongZone`: a hand card (its owner's, or revealed), the actor's own sideboard card
+    // (a token copied from it would show the table a hidden card, and nothing but a move
+    // applies there), and a library card shown on top (`reveal_top` / `keep_top_revealed`):
+    // readable by everyone, but a library is not a zone a copy comes out of. Exhaustive on
+    // purpose — a new zone is decided here.
+    match instance.zone {
+        Zone::Hand | Zone::Library | Zone::Sideboard => return Err(ActionError::WrongZone),
+        Zone::Battlefield | Zone::Graveyard | Zone::Exile | Zone::Command => {}
     }
     let pos = require_seat(state, actor)?;
     let mut def = instance.def.clone();

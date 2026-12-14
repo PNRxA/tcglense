@@ -1,6 +1,6 @@
 import { computed, ref, watch, type ComputedRef, type Ref } from 'vue'
 import type { PlayTableApi } from '@/composables/usePlayTable'
-import { PLAY_LOOK_TOP_MAX, PLAY_PEEK_STALE_CODES } from '@/lib/playTable'
+import { PLAY_LIBRARY_COUNT_MAX, PLAY_PEEK_STALE_CODES } from '@/lib/playTable'
 import type { PlayCardView, PlayPeek, PlayPlacement, PlayZone } from '@/lib/api/play'
 
 /**
@@ -10,7 +10,9 @@ import type { PlayCardView, PlayPeek, PlayPlacement, PlayZone } from '@/lib/api/
  * A peek is a photograph of the library taken when the server answered, and the server can
  * invalidate it at any moment — a shuffle, a draw, a mulligan or a card put into the library
  * clears the seat's peek (`SeatState::peeked`), after which every `move_library_card` naming
- * a card from it answers `no_such_card`. Four rules follow:
+ * a card from it answers `no_such_card` — as does every id a shuffle, mulligan or random
+ * bottoming re-minted (the old ids arrive in `patch.removed` and are simply unknown after it).
+ * Four rules follow:
  *
  * 1. **A pull is optimistic, and a refusal undoes it.** Pulling a card drops it from the lists
  *    at once (so "put back in this order" never names a card that left), but the action id
@@ -47,7 +49,16 @@ export interface PlayPeekSession {
   stale: Ref<boolean>
   /** Whether a move out of this peek may be offered right now. */
   canMove: ComputedRef<boolean>
-  pull: (card: PlayCardView, zone: PlayZone, placement?: PlayPlacement | null) => void
+  /**
+   * Move one of my library cards out of the look (or off my own revealed top, which the same
+   * dialog lists): `faceDown` puts it onto the battlefield face down.
+   */
+  pull: (
+    card: PlayCardView,
+    zone: PlayZone,
+    placement?: PlayPlacement | null,
+    faceDown?: boolean,
+  ) => void
   moveUp: (index: number, delta: number) => void
   /** Ask the server for a fresh peek of the same kind (and size). */
   lookAgain: () => void
@@ -113,10 +124,16 @@ export function usePlayPeek(table: PlayTableApi): PlayPeekSession {
 
   const canMove = computed(() => !stale.value && table.canAct.value)
 
-  function pull(card: PlayCardView, zone: PlayZone, placement: PlayPlacement | null = null) {
+  function pull(
+    card: PlayCardView,
+    zone: PlayZone,
+    placement: PlayPlacement | null = null,
+    faceDown = false,
+  ) {
     if (!canMove.value) return
-    // No position onto the battlefield: the server files it into the row for its type.
-    const id = table.moveLibraryCard(card.id, zone, { placement })
+    // No position onto the battlefield: the server files it into the row for its type — a
+    // face-down card into the creature row, so its row can't give it away.
+    const id = table.moveLibraryCard(card.id, zone, { placement, faceDown: faceDown ? true : null })
     // Not sent (offline, or the gate said no): nothing moved, so nothing changes on screen.
     if (id === null) return
     const leaves = zone !== 'library'
@@ -143,7 +160,9 @@ export function usePlayPeek(table: PlayTableApi): PlayPeekSession {
       const back = new Set(pulled.value)
       back.delete(sent.card.id)
       pulled.value = back
-      if (PLAY_PEEK_STALE_CODES.has(error.code)) stale.value = true
+      // Stale is a property of a peek: a refused pull off my revealed top (no peek open) has
+      // nothing to go stale — the store's list is already the server's.
+      if (PLAY_PEEK_STALE_CODES.has(error.code) && peek.value) stale.value = true
     },
   )
 
@@ -158,7 +177,7 @@ export function usePlayPeek(table: PlayTableApi): PlayPeekSession {
       if (previous !== 'open' || state === 'open' || pending.size === 0) return
       pending = new Map()
       leaving = 0
-      stale.value = true
+      if (peek.value) stale.value = true
     },
   )
 
@@ -186,7 +205,7 @@ export function usePlayPeek(table: PlayTableApi): PlayPeekSession {
     const current = peek.value
     if (!current || !table.canAct.value) return
     if (current.kind === 'look_top') {
-      const n = Math.min(PLAY_LOOK_TOP_MAX, Math.max(1, shown))
+      const n = Math.min(PLAY_LIBRARY_COUNT_MAX, Math.max(1, shown))
       table.send({ type: 'look_top', n })
     } else {
       table.searchLibrary()

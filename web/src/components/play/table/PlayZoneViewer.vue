@@ -1,8 +1,14 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { ChevronDown, ChevronUp } from '@lucide/vue'
+import { ChevronDown, ChevronUp, MoreHorizontal } from '@lucide/vue'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import PlayCard from '@/components/play/table/PlayCard.vue'
 import PlayCardMenu from '@/components/play/table/PlayCardMenu.vue'
@@ -11,7 +17,7 @@ import { usePlayPeek } from '@/composables/usePlayPeek'
 import { cardName, zoneLabel } from '@/lib/playTable'
 import type { PlayCardView, PlayPlacement, PlayZone } from '@/lib/api/play'
 
-// Looking through a pile — three jobs that are the same dialog.
+// Looking through a pile — four jobs that are the same dialog.
 //
 // 1. **A public zone** (anyone's graveyard, exile or command zone; my own hand). A list, every
 //    card carrying its context menu — the owner's the full one, anyone else's "Make a token
@@ -23,11 +29,19 @@ import type { PlayCardView, PlayPlacement, PlayZone } from '@/lib/api/play'
 //    "bottom in random order" (`bottom_random`: the server draws the order, so the player
 //    neither picks nor learns it). Cards can also be pulled straight out to hand / battlefield
 //    / graveyard / bottom one at a time; the rest of the look stays usable after each.
+//    The four commonest moves are buttons; the rest (exile, face down, N-th from the top) sit
+//    behind a per-card "more" menu, so a card's row stays two short lines on a phone instead
+//    of seven buttons wrapping into a column taller than the card.
 // 3. **Searching my library** (`search_library`). The whole library by name with a filter, each
 //    card movable. It ends with a shuffle reminder rather than an automatic shuffle: the
 //    engine enforces nothing, and silently reordering someone's library would be worse than
 //    trusting them to press the button. That button shuffles **and closes**: the shuffle
 //    clears the server's peek, so every card still listed would be refused if pressed.
+// 4. **A revealed library top** (`library_top`, a `zone` view of `library`). The cards every
+//    viewer can see on top of a seat's library, top first. Read-only for anyone else's; on my
+//    own each card gets the look's per-card moves — the engine lets an owner move a revealed
+//    card without a peek. The list is the store's, so a card that stops being shown simply
+//    leaves it, and the engine closes the viewer when the last one goes.
 //
 // My **sideboard** is case 1 too — its cards are only ever sent to me, so it is never someone
 // else's to open — with the same two buttons ("Play" and "Hand", a Wish) and the rest of the
@@ -81,6 +95,10 @@ const title = computed(() => {
   }
   const seat = table.store.seatById(current.seatId)
   const owner = seat && seat.id !== table.store.mySeatId ? `${seat.name}'s ` : 'Your '
+  if (current.zone === 'library') {
+    const whose = seat && seat.id !== table.store.mySeatId ? `${seat.name}'s` : 'your'
+    return `Revealed on top of ${whose} library`
+  }
   return `${owner}${zoneLabel(current.zone).toLowerCase()}`
 })
 
@@ -92,6 +110,20 @@ const ownZone = computed(() => {
 const viewerZone = computed<PlayZone>(() =>
   state.value?.kind === 'zone' ? state.value.zone : 'library',
 )
+
+/** My own revealed library top: its cards move like a look's (`move_library_card`). */
+const ownRevealedTop = computed(() => ownZone.value && viewerZone.value === 'library')
+/** One of my own public piles, whose cards carry their ordinary menu and buttons. */
+const ownPublicZone = computed(() => ownZone.value && viewerZone.value !== 'library')
+/** Cards still in my library, which move through `move_library_card`. */
+const libraryMoves = computed(() => isPeek.value || ownRevealedTop.value)
+/**
+ * A pile whose cards carry their context menu: any public zone (the owner's the full menu,
+ * anyone else's "Make a token copy") and my own hand or sideboard — never a peek, and never a
+ * revealed library top, which is readable but not a zone a copy comes out of (the engine
+ * answers `wrong_zone`); my own top's moves are the look's buttons instead.
+ */
+const cardMenu = computed(() => !isPeek.value && viewerZone.value !== 'library')
 
 function putBack() {
   // Nothing to send while the table can't act — and keep the look open rather than throw it away.
@@ -149,6 +181,33 @@ const PULLS: { label: string; zone: PlayZone; placement: PlayPlacement | null }[
   { label: 'Bottom', zone: 'library', placement: 'bottom' },
 ]
 
+/**
+ * Put a card back N-th from the top — the same prompt as every other "N-th from the top…".
+ *
+ * In a look at the top, a position inside the listed cards is just a reorder: those cards
+ * *are* the top of the library, so sending the move would leave the card among them while
+ * the list dropped it, and the closing `reorder_top` / `bottom_random` (which must name exactly
+ * the current top cards) would be refused. So it moves locally, like the arrows, and "put back
+ * in this order" carries it. Deeper than the list, it really leaves the looked-at range: send
+ * it, and the cards still listed remain exactly the top ones.
+ *
+ * The search and the revealed-top viewer have no put-back to keep consistent (the search's
+ * one follow-up is a shuffle, which any position survives), so they always send the move.
+ */
+function pullNth(card: PlayCardView) {
+  if (!session.canMove.value) return
+  const placement = table.askFromTop()
+  if (placement === null || typeof placement !== 'object') return
+  const position = placement.from_top
+  if (isLookTop.value && position <= ordered.value.length) {
+    const rest = ordered.value.filter((entry) => entry.id !== card.id)
+    rest.splice(position - 1, 0, card)
+    ordered.value = rest
+    return
+  }
+  session.pull(card, 'library', placement)
+}
+
 function onOpenChange(value: boolean) {
   if (!value) table.closeViewer()
 }
@@ -168,6 +227,9 @@ function onOpenChange(value: boolean) {
         </template>
         <template v-else-if="isPeek">
           Everything in your library. Take what you need, then shuffle.
+        </template>
+        <template v-else-if="viewerZone === 'library'">
+          Showing to the whole table, top card first.
         </template>
         <template v-else>
           {{ cards.length }} {{ cards.length === 1 ? 'card' : 'cards' }}.
@@ -210,13 +272,13 @@ function onOpenChange(value: boolean) {
           :class="isLookTop ? 'sm:grid-cols-[repeat(auto-fill,minmax(8rem,1fr))]' : ''"
         >
           <li v-for="(card, index) in cards" :key="card.id" class="space-y-1">
-            <PlayCardMenu v-if="!isPeek" :card="card" :zone="viewerZone">
+            <PlayCardMenu v-if="cardMenu" :card="card" :zone="viewerZone">
               <PlayCard :card="card" :game="table.store.game" size="small" />
             </PlayCardMenu>
             <PlayCard v-else :card="card" :game="table.store.game" size="small" />
 
             <!-- My own pile: the two moves worth a button, so touch never needs the menu. -->
-            <div v-if="ownZone && !isPeek" class="flex justify-center gap-1">
+            <div v-if="ownPublicZone" class="flex justify-center gap-1">
               <Button
                 variant="ghost"
                 size="sm"
@@ -238,11 +300,11 @@ function onOpenChange(value: boolean) {
             </div>
 
             <!-- Someone else's pile: the one thing I may do with their card is copy it. -->
-            <div v-else-if="!ownZone && !isPeek && copyable(card)" class="flex justify-center">
+            <div v-else-if="!ownZone && cardMenu && copyable(card)" class="flex justify-center">
               <Button variant="ghost" size="sm" class="px-1.5" @click="copy(card)">Copy</Button>
             </div>
 
-            <template v-if="isPeek">
+            <template v-if="libraryMoves">
               <div v-if="isLookTop" class="flex justify-center gap-1">
                 <Button
                   variant="outline"
@@ -275,6 +337,27 @@ function onOpenChange(value: boolean) {
                 >
                   {{ move.label }}
                 </Button>
+                <DropdownMenu>
+                  <DropdownMenuTrigger as-child>
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      :disabled="!session.canMove.value"
+                      :aria-label="`More for ${cardName(card)}`"
+                    >
+                      <MoreHorizontal class="size-4" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuItem @select="session.pull(card, 'exile', 'top')">
+                      Exile
+                    </DropdownMenuItem>
+                    <DropdownMenuItem @select="session.pull(card, 'battlefield', null, true)">
+                      Play face down
+                    </DropdownMenuItem>
+                    <DropdownMenuItem @select="pullNth(card)">N-th from the top…</DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
               </div>
             </template>
           </li>

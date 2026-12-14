@@ -92,6 +92,8 @@ function seat(overrides: Partial<PlaySeatSnapshot> & { id: number }): PlaySeatSn
     out: false,
     connected: true,
     library_count: 92,
+    library_top: [],
+    keeps_top_revealed: false,
     hand_count: 0,
     hand: null,
     battlefield: [],
@@ -1324,5 +1326,367 @@ describe('PlayTable dragging an attached card', () => {
     const { wrapper, send } = mountTable(equipped())
     drag(wrapper.get('[aria-label="Llanowar Elves"]').element)
     expect(send).toHaveBeenCalledWith(expect.objectContaining({ type: 'set_position', card: 111 }))
+  })
+})
+
+describe('PlayTable, the library without looking', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+  })
+
+  afterEach(() => {
+    while (mounted.length) mounted.pop()?.unmount()
+    vi.restoreAllMocks()
+    document.body.innerHTML = ''
+  })
+
+  /** A patch with this version, as the server sends one. */
+  function patchAt(version: number, over: Partial<PlayPatch> = {}): PlayPatch {
+    return {
+      version,
+      status: 'playing',
+      seats: [],
+      cards: [],
+      removed: [],
+      turn: { number: 3, active_seat: THEIRS, phase: 'main1' },
+      log: [],
+      winner: null,
+      ...over,
+    }
+  }
+
+  /** A seat from the fixture snapshot, with its revealed library top replaced. */
+  function seatWithTop(id: number, libraryTop: number[], keepsTop = false): PlaySeatSnapshot {
+    const base = snapshot().seats.find((s) => s.id === id)!
+    return { ...base, library_top: libraryTop, keeps_top_revealed: keepsTop }
+  }
+
+  /** Every library menu entry, plain or checkable. */
+  const MENU_ITEMS = '[role="menuitem"], [role="menuitemcheckbox"]'
+
+  /** Open my library pile's menu (the desktop rail) and pick an entry by its text. */
+  async function pickLibrary(wrapper: ReturnType<typeof mount>, label: string) {
+    const pile = wrapper.find('aside[aria-label="Your zones"] [data-play-drop="library"]')
+    pile.element.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0 }))
+    await nextTick()
+    await nextTick()
+    const item = [...document.body.querySelectorAll(MENU_ITEMS)].find(
+      (el) => el.textContent?.trim() === label,
+    )
+    if (!(item instanceof HTMLElement)) throw new Error(`no library menu entry "${label}"`)
+    item.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await nextTick()
+    await nextTick()
+  }
+
+  /** Every entry the library menu currently lists. */
+  async function libraryEntries(wrapper: ReturnType<typeof mount>): Promise<string[]> {
+    const pile = wrapper.find('aside[aria-label="Your zones"] [data-play-drop="library"]')
+    pile.element.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0 }))
+    await nextTick()
+    await nextTick()
+    const entries = [...document.body.querySelectorAll(MENU_ITEMS)].map(
+      (el) => el.textContent?.trim() ?? '',
+    )
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await nextTick()
+    return entries
+  }
+
+  it('sends each no-look library move exactly as the engine reads it', async () => {
+    const { wrapper, send } = mountTable()
+    const prompt = vi.spyOn(window, 'prompt')
+
+    prompt.mockReturnValueOnce('3')
+    await pickLibrary(wrapper, 'Mill…')
+    expect(send).toHaveBeenLastCalledWith({
+      type: 'move_from_library',
+      n: 3,
+      zone: 'graveyard',
+      from: 'top',
+      face_down: false,
+    })
+
+    prompt.mockReturnValueOnce('2')
+    await pickLibrary(wrapper, 'Exile from the top…')
+    expect(send).toHaveBeenLastCalledWith({
+      type: 'move_from_library',
+      n: 2,
+      zone: 'exile',
+      from: 'top',
+      face_down: false,
+    })
+
+    await pickLibrary(wrapper, 'Play top card face down')
+    expect(send).toHaveBeenLastCalledWith({
+      type: 'move_from_library',
+      n: 1,
+      zone: 'battlefield',
+      from: 'top',
+      face_down: true,
+    })
+
+    await pickLibrary(wrapper, 'Bottom card to graveyard')
+    expect(send).toHaveBeenLastCalledWith({
+      type: 'move_from_library',
+      n: 1,
+      zone: 'graveyard',
+      from: 'bottom',
+      face_down: false,
+    })
+
+    await pickLibrary(wrapper, 'Draw from the bottom')
+    expect(send).toHaveBeenLastCalledWith({
+      type: 'move_from_library',
+      n: 1,
+      zone: 'hand',
+      from: 'bottom',
+      face_down: false,
+    })
+
+    prompt.mockReturnValueOnce('4')
+    await pickLibrary(wrapper, 'Reveal the top…')
+    expect(send).toHaveBeenLastCalledWith({ type: 'reveal_top', n: 4 })
+
+    await pickLibrary(wrapper, 'Play with the top card revealed')
+    expect(send).toHaveBeenLastCalledWith({ type: 'keep_top_revealed', on: true })
+
+    prompt.mockReturnValueOnce('30')
+    await pickLibrary(wrapper, 'Look at the top…')
+    expect(send).toHaveBeenLastCalledWith({ type: 'look_top', n: 30 })
+  })
+
+  it('mills nothing for an out-of-range count, and says so on the table', async () => {
+    const { wrapper, store, send } = mountTable()
+    vi.spyOn(window, 'prompt').mockReturnValueOnce('0')
+    await pickLibrary(wrapper, 'Mill…')
+    expect(send).not.toHaveBeenCalled()
+    // The same path a server refusal takes: the store's banner, teleported to the body.
+    expect(store.lastError).toMatchObject({ id: null, code: 'invalid_count' })
+    expect(store.lastError?.message).toBe('Enter a number from 1 to 30')
+    await nextTick()
+    expect(document.body.querySelector('[data-play-error]')?.textContent).toContain(
+      'Enter a number from 1 to 30',
+    )
+  })
+
+  it('offers "stop revealing" and the revealed view only while my top is showing', async () => {
+    const { wrapper, store, send } = mountTable()
+    expect(await libraryEntries(wrapper)).not.toContain('Stop revealing')
+
+    store.handleMessage({
+      type: 'patch',
+      patch: patchAt(2, {
+        seats: [seatWithTop(MINE, [141])],
+        cards: [view(141, 'library', MINE, def('Ponder'), { revealed: true })],
+      }),
+    })
+    await nextTick()
+    const entries = await libraryEntries(wrapper)
+    expect(entries).toContain('Stop revealing')
+    expect(entries).toContain('View revealed cards')
+
+    await pickLibrary(wrapper, 'Stop revealing')
+    expect(send).toHaveBeenLastCalledWith({ type: 'reveal_top', n: 0 })
+  })
+
+  it('goes flat for a seat that conceded, all but viewing its revealed top', async () => {
+    const { wrapper, store, send } = mountTable()
+    const prompt = vi.spyOn(window, 'prompt')
+    store.handleMessage({
+      type: 'patch',
+      patch: patchAt(2, {
+        seats: [{ ...seatWithTop(MINE, [141]), out: true }],
+        cards: [view(141, 'library', MINE, def('Ponder'), { revealed: true })],
+      }),
+    })
+    await nextTick()
+    const pile = wrapper.find('aside[aria-label="Your zones"] [data-play-drop="library"]')
+    pile.element.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0 }))
+    await nextTick()
+    await nextTick()
+    const items = [...document.body.querySelectorAll(MENU_ITEMS)]
+    const enabled = items
+      .filter((el) => !el.hasAttribute('data-disabled'))
+      .map((el) => el.textContent?.trim())
+    expect(enabled).toEqual(['View revealed cards'])
+    for (const label of ['Mill…', 'Reveal the top…', 'Play with the top card revealed']) {
+      expect(items.some((el) => el.textContent?.trim() === label)).toBe(true)
+    }
+    // Picking a flat entry asks nothing and sends nothing.
+    const mill = items.find((el) => el.textContent?.trim() === 'Mill…') as HTMLElement
+    mill.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await nextTick()
+    expect(prompt).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  /** The standing-reveal entry's checked state, read off an opened menu. */
+  async function standingRevealChecked(wrapper: ReturnType<typeof mount>): Promise<string | null> {
+    const pile = wrapper.find('aside[aria-label="Your zones"] [data-play-drop="library"]')
+    pile.element.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0 }))
+    await nextTick()
+    await nextTick()
+    const item = [...document.body.querySelectorAll('[role="menuitemcheckbox"]')].find(
+      (el) => el.textContent?.trim() === 'Play with the top card revealed',
+    )
+    const checked = item?.getAttribute('aria-checked') ?? null
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await nextTick()
+    return checked
+  }
+
+  it('does not offer "stop revealing" for the standing reveal alone', async () => {
+    const { wrapper, store } = mountTable()
+    store.handleMessage({
+      type: 'patch',
+      patch: patchAt(2, {
+        seats: [seatWithTop(MINE, [141], true)],
+        cards: [view(141, 'library', MINE, def('Ponder'), { revealed: true })],
+      }),
+    })
+    await nextTick()
+    const entries = await libraryEntries(wrapper)
+    // The one card showing is the standing rule's: `reveal_top { n: 0 }` would be refused.
+    expect(entries).not.toContain('Stop revealing')
+    expect(entries).toContain('View revealed cards')
+    // One entry for the standing reveal, never a second "stop playing with…" twin.
+    expect(entries.filter((e) => e.includes('top card revealed'))).toEqual([
+      'Play with the top card revealed',
+    ])
+  })
+
+  it('offers "stop revealing" for a one-shot on top of the standing reveal', async () => {
+    const { wrapper, store, send } = mountTable()
+    store.handleMessage({
+      type: 'patch',
+      patch: patchAt(2, {
+        seats: [seatWithTop(MINE, [141, 142], true)],
+        cards: [
+          view(141, 'library', MINE, def('Ponder'), { revealed: true }),
+          view(142, 'library', MINE, def('Opt'), { revealed: true }),
+        ],
+      }),
+    })
+    await nextTick()
+    expect(await libraryEntries(wrapper)).toContain('Stop revealing')
+    await pickLibrary(wrapper, 'Stop revealing')
+    expect(send).toHaveBeenLastCalledWith({ type: 'reveal_top', n: 0 })
+  })
+
+  it("checks the standing reveal from the server's flag, and asks for the opposite", async () => {
+    const { wrapper, store, send } = mountTable()
+    expect(await standingRevealChecked(wrapper)).toBe('false')
+    await pickLibrary(wrapper, 'Play with the top card revealed')
+    expect(send).toHaveBeenLastCalledWith({ type: 'keep_top_revealed', on: true })
+
+    // The server turns it on (from this tab or any other): the check follows the patch.
+    store.handleMessage({
+      type: 'patch',
+      patch: patchAt(2, {
+        seats: [seatWithTop(MINE, [141], true)],
+        cards: [view(141, 'library', MINE, def('Ponder'), { revealed: true })],
+      }),
+    })
+    await nextTick()
+    expect(await standingRevealChecked(wrapper)).toBe('true')
+    await pickLibrary(wrapper, 'Play with the top card revealed')
+    expect(send).toHaveBeenLastCalledWith({ type: 'keep_top_revealed', on: false })
+
+    // And off again.
+    store.handleMessage({
+      type: 'patch',
+      patch: patchAt(3, { seats: [seatWithTop(MINE, [])], removed: [141] }),
+    })
+    await nextTick()
+    expect(await standingRevealChecked(wrapper)).toBe('false')
+  })
+
+  it('shows my revealed top on my own pile, and the card back again once it is hidden', async () => {
+    const { wrapper, store } = mountTable()
+    const pile = () =>
+      wrapper.find('aside[aria-label="Your zones"] [data-play-drop="library"]').element
+    expect(pile().querySelector('[data-play-card]')).toBeNull()
+
+    store.handleMessage({
+      type: 'patch',
+      patch: patchAt(2, {
+        seats: [seatWithTop(MINE, [141])],
+        cards: [view(141, 'library', MINE, def('Ponder'), { revealed: true })],
+      }),
+    })
+    await nextTick()
+    expect(pile().getAttribute('aria-label')).toBe('Library, 92 cards, top card revealed: Ponder')
+    expect(pile().querySelector('[data-play-card]')?.getAttribute('aria-label')).toBe('Ponder')
+    expect(pile().querySelector('[data-play-revealed]')?.textContent?.trim()).toBe('1')
+
+    // I draw it: the server drops it from everyone's view and my library top empties.
+    store.handleMessage({
+      type: 'patch',
+      patch: patchAt(3, {
+        seats: [{ ...seatWithTop(MINE, []), hand: [101, 102, 141], hand_count: 3 }],
+        cards: [view(141, 'hand', MINE, def('Ponder'))],
+      }),
+    })
+    await nextTick()
+    expect(pile().querySelector('[data-play-card]')).toBeNull()
+    expect(pile().querySelector('[data-play-revealed]')).toBeNull()
+    expect(pile().getAttribute('aria-label')).toBe('Library, 92 cards')
+  })
+
+  it("shows an opponent's revealed top to me, opens it, and forgets it when it is hidden", async () => {
+    const { wrapper, store } = mountTable()
+    const board = () => wrapper.find('[aria-label="Bo, 37 life"]')
+    expect(board().find('[data-play-revealed]').exists()).toBe(false)
+
+    // Bo reveals the top two (a one-shot reveal): every viewer gets the cards.
+    store.handleMessage({
+      type: 'patch',
+      patch: patchAt(2, {
+        seats: [seatWithTop(THEIRS, [251, 252])],
+        cards: [
+          view(251, 'library', THEIRS, def('Brainstorm'), { revealed: true }),
+          view(252, 'library', THEIRS, def('Counterspell'), { revealed: true }),
+        ],
+        log: [
+          {
+            id: 3,
+            at: '2026-01-01T00:00:02Z',
+            kind: 'action',
+            seat: THEIRS,
+            text: 'Bo revealed the top 2 cards of their library: Brainstorm, Counterspell',
+          },
+        ],
+      }),
+    })
+    await nextTick()
+    const chip = board().find('[data-play-revealed]')
+    expect(chip.attributes('aria-label')).toBe(
+      'Library 88, top 2 revealed: Brainstorm, Counterspell',
+    )
+    // The top card face up, in place of a count alone.
+    expect(chip.find('[data-play-card]').attributes('aria-label')).toBe('Brainstorm')
+
+    await chip.trigger('click')
+    await nextTick()
+    await nextTick()
+    expect(document.body.textContent).toContain("Revealed on top of Bo's library")
+    expect(
+      document.body.querySelector('[role="dialog"] [aria-label="Counterspell"]'),
+    ).not.toBeNull()
+
+    // Bo shuffles: the reveal ends, both cards leave everyone's view.
+    store.handleMessage({
+      type: 'patch',
+      patch: patchAt(3, { seats: [seatWithTop(THEIRS, [])], removed: [251, 252] }),
+    })
+    await nextTick()
+    await nextTick()
+    expect(board().find('[data-play-revealed]').exists()).toBe(false)
+    expect(board().text()).toContain('Library 88')
+    expect(store.card(251)).toBeUndefined()
+    expect(document.body.querySelector('[aria-label="Counterspell"]')).toBeNull()
+    // The viewer on them closed itself (reka keeps the node a moment to animate it out).
+    expect(document.body.querySelector('[role="dialog"][data-state="open"]')).toBeNull()
   })
 })

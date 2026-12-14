@@ -312,7 +312,10 @@ fn a_sideboard_card_to_the_library_bottom_is_a_card_and_forgets_the_peek() {
             face: None,
         },
     );
-    assert_eq!(last_log(&state), "Alice moved a card to the library");
+    assert_eq!(
+        last_log(&state),
+        "Alice put a card on the bottom of their library"
+    );
     let alice = seat(&state, ALICE);
     assert_eq!(*alice.library.last().unwrap(), side);
     assert_eq!(alice.library.len(), library_before + 1);
@@ -937,9 +940,10 @@ fn nobody_sees_or_copies_a_sideboard_card_but_its_owner_sees_it() {
     let side = seat(&state, ALICE).sideboard[0];
     let card = state.cards[&side].clone();
     // The one visibility predicate: the owner alone, never another seat or a spectator.
-    assert!(view::sees_def(&card, Some(ALICE)));
-    assert!(!view::sees_def(&card, Some(BOB)));
-    assert!(!view::sees_def(&card, None));
+    let shown = view::shown_library_cards(&state);
+    assert!(view::sees_def(&card, Some(ALICE), &shown));
+    assert!(!view::sees_def(&card, Some(BOB), &shown));
+    assert!(!view::sees_def(&card, None, &shown));
     // Seeing it is not copying it: the owner's copy is `wrong_zone`, Bob's is a made-up id.
     assert_eq!(
         refused(

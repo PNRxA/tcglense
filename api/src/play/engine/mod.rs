@@ -28,9 +28,12 @@
 //!   face 0 (or the `face` a `move_card` names); moving it off the battlefield does the
 //!   same reset. Cards attached to a card
 //!   that leaves the battlefield are detached (they stay where they are).
-//! - Ordered zones: `placement` `Top` (default) inserts at index 0, `Bottom` pushes.
-//!   `library[0]` / `graveyard[0]` are the tops. `hand` appends at the end.
-//! - Bounds: `Draw.n`/`LookTop.n` ≤ `MAX_DRAW` (clamped to what is there), `Mulligan.hand_size`
+//! - Ordered zones: `placement` `Top` (default) inserts at index 0, `Bottom` pushes,
+//!   `FromTop(n)` inserts at `n - 1` (1-based; clamped to the bottom; 0 or past
+//!   `MAX_DECK_CARDS` refused by both move doors). `library[0]` / `graveyard[0]` are the
+//!   tops. `hand` appends at the end.
+//! - Bounds: `Draw.n` / `LookTop.n` / `MoveFromLibrary.n` 1..=`MAX_DRAW` (clamped to what is
+//!   there), `RevealTop.n` 0..=`MAX_DRAW` (0 stops it), `Mulligan.hand_size`
 //!   ≤ `MAX_HAND_SIZE`, `Roll.sides` in 2..=1000, `Chat.text` 1..=`MAX_CHAT` chars after
 //!   trim, `Counter.name` 1..=`MAX_COUNTER_NAME`, `CreateToken.count` 1..=20 (its text
 //!   fields and colour letters bounded in `cards::create_token`), `x`/`y` clamped into
@@ -52,13 +55,24 @@
 //! The library is the one zone a client can address without being able to read it, so
 //! `MoveLibraryCard` / `ReorderTop` / `BottomRandom` are restricted to the ids a peek
 //! actually showed the actor (`SeatState::peeked`, kept by `table`'s `set_peeked` /
-//! `clear_peeked` / `forget_peeked`); anything else answers `NoSuchCard`, exactly as a
-//! made-up id does.
+//! `clear_peeked` / `forget_peeked`) or that the actor shows the whole table
+//! (`view::shown_top`); anything else answers `NoSuchCard`, exactly as a made-up id does.
+//! `MoveFromLibrary` needs no id at all — it takes the top or bottom n blind — and
+//! `RevealTop` / `KeepTopRevealed` show the top in place (see [`library`]): what the table sees
+//! of a library is derived by `view::shown_top`, and `apply` normalises the one-shot reveal
+//! and patches every card that came into or out of view after every action.
+//!
+//! `CardId`s never change, with one exception: **every action that randomises a library's
+//! order re-mints the ids it randomises** (`library::remint` — `Shuffle` / `Mulligan` the
+//! whole library, `BottomRandom` the cards it moves), so an id the table knew (a revealed
+//! top, a hand card, a public card put into the library) cannot be followed through the
+//! randomisation. Viewers get the old ids they may hold as `removed`.
 //!
 //! Pure: no I/O, no clocks (`now` is passed in), randomness through [`PlayRng`].
 //!
 //! The reducer is split by what an action touches: [`moves`] (zones, the library and the
-//! two private peeks), [`cards`] (a permanent's tap / counters / faces / attachments /
+//! two private peeks), [`library`] (the no-look library moves and the revealed top),
+//! [`cards`] (a permanent's tap / counters / faces / attachments /
 //! control, and minting tokens), [`players`] (life, counters, the turn, dice, chat and the
 //! two endings), with [`table`] holding the shared lookups and [`log`] the phrasing. This
 //! file keeps the vocabulary ([`Changes`], [`ActionError`], [`Outcome`]), the lifecycle
@@ -68,6 +82,7 @@ mod cards;
 mod layout;
 #[cfg(test)]
 mod layout_tests;
+mod library;
 mod log;
 mod moves;
 mod players;
@@ -233,6 +248,8 @@ pub fn new_seat_state(
         commander_damage: BTreeMap::new(),
         out: false,
         peeked: Vec::new(),
+        revealed_top: Vec::new(),
+        keeps_top_revealed: false,
         connections: 0,
         library: Vec::new(),
         hand: Vec::new(),
@@ -385,7 +402,13 @@ pub fn apply(
 
     let log_len = state.log.len();
     let mut changes = Changes::default();
+    let shown_before = library::shown_tops(state);
     let peek = dispatch(state, actor, action, rng, now, &mut changes)?;
+    // What the table sees of each library is derived (`view::shown_top`); keep the one-shot
+    // reveals honest whatever the action did, and patch every card that came into or went out
+    // of view.
+    library::normalise_reveals(state);
+    library::note_shown(&shown_before, &library::shown_tops(state), &mut changes);
 
     state.version = state.version.wrapping_add(1);
     changes.log_from = settle_log(state, log_len);
@@ -487,6 +510,19 @@ fn dispatch(
         }
         Action::BottomRandom { cards } => {
             moves::bottom_random(state, actor, cards, rng, now, changes).map(|()| None)
+        }
+        Action::MoveFromLibrary {
+            n,
+            zone,
+            from,
+            face_down,
+        } => library::move_from_library(state, actor, n, zone, from, face_down, now, changes)
+            .map(|()| None),
+        Action::RevealTop { n } => {
+            library::reveal_top(state, actor, n, now, changes).map(|()| None)
+        }
+        Action::KeepTopRevealed { on } => {
+            library::keep_top_revealed(state, actor, on, now, changes).map(|()| None)
         }
         Action::LookTop { n } => moves::look_top(state, actor, n, now).map(Some),
         Action::SearchLibrary => moves::search_library(state, actor, now).map(Some),

@@ -148,7 +148,7 @@ pub const MAX_CHAT: usize = 500;
 pub const MAX_LOG: usize = 300;
 /// How much of the log a fresh snapshot carries (the rest is history the client never had).
 pub const SNAPSHOT_LOG: usize = 100;
-/// Bounds on a `look_top` / `draw` request.
+/// Bounds on a `look_top` / `draw` / `move_from_library` / `reveal_top` request.
 pub const MAX_DRAW: u32 = 30;
 pub const MIN_PLAYERS: i32 = 2;
 pub const MAX_PLAYERS: i32 = 6;
@@ -272,6 +272,18 @@ pub struct SeatState {
     /// Never leaves the server: no view carries it.
     #[serde(default)]
     pub peeked: Vec<CardId>,
+    /// A one-shot `reveal_top`: the library ids this seat showed the table, top first. Only
+    /// the prefix of `library` they still form is shown (`view::shown_top`, the one
+    /// definition), it is cleared or trimmed by the same helpers as `peeked`, and
+    /// `engine::apply` normalises it to that prefix after every action. Never on the wire
+    /// directly — the views carry `SeatSnapshot::library_top`.
+    #[serde(default)]
+    pub revealed_top: Vec<CardId>,
+    /// The standing "play with the top card of your library revealed" (Future Sight,
+    /// Courser of Kruphix): while set, `view::shown_top` always includes `library[0]`,
+    /// whichever card that is now. A standing rule — no shuffle, draw or move clears it.
+    #[serde(default)]
+    pub keeps_top_revealed: bool,
     /// Live socket count, maintained by the registry (not persisted meaningfully).
     pub connections: u32,
     pub library: Vec<CardId>,
@@ -378,6 +390,15 @@ pub struct SeatSnapshot {
     pub out: bool,
     pub connected: bool,
     pub library_count: u32,
+    /// The library cards this seat shows the table, top first (`view::shown_top`: a
+    /// `reveal_top`, or the top card while it plays with it revealed) — the same for every
+    /// viewer, the owner and spectators included. Each is in `cards` with `zone: library`
+    /// and `revealed: true`; every other library card stays a count.
+    pub library_top: Vec<CardId>,
+    /// The seat plays with the top card of its library revealed (`SeatState::
+    /// keeps_top_revealed`, a standing rule the log announces) — public, the same for every
+    /// viewer.
+    pub keeps_top_revealed: bool,
     pub hand_count: u32,
     /// `Some` only for the viewer's own seat (the full hand, in order); for other seats it
     /// lists just the cards they've revealed.
@@ -430,11 +451,24 @@ pub struct Patch {
 
 // ---------- Actions (client → server) ----------
 
-/// Where in an ordered zone a card goes.
+/// Where in an ordered zone a card goes: `"top"`, `"bottom"`, or `{ "from_top": n }` —
+/// 1-based (1 = the top, 7 = six cards above it), clamped to the bottom of a shorter zone;
+/// 0 or more than `MAX_DECK_CARDS` is refused.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export, rename = "PlayPlacement"))]
 #[serde(rename_all = "snake_case")]
 pub enum Placement {
+    Top,
+    Bottom,
+    FromTop(u32),
+}
+
+/// Which end of the library a no-look `move_from_library` takes from (default the top).
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, rename = "PlayLibraryEnd"))]
+#[serde(rename_all = "snake_case")]
+pub enum LibraryEnd {
+    #[default]
     Top,
     Bottom,
 }
@@ -496,6 +530,27 @@ pub enum Action {
     /// draws — "the rest on the bottom in a random order".
     BottomRandom {
         cards: Vec<CardId>,
+    },
+    /// Move `n` cards (1..=`MAX_DRAW`, clamped to what is there) straight off the top
+    /// (default) or bottom of the actor's own library into `zone` (graveyard, exile,
+    /// battlefield or hand) without looking — mill, "exile the top card", manifest. Nothing is
+    /// answered privately. `face_down: true` only with the battlefield (each card arrives face
+    /// down, in the creature row); battlefield arrivals are auto-placed.
+    MoveFromLibrary {
+        n: u32,
+        zone: Zone,
+        from: Option<LibraryEnd>,
+        face_down: Option<bool>,
+    },
+    /// Reveal the top `n` cards of the actor's library to the table, in place (1..=`MAX_DRAW`,
+    /// replacing an earlier reveal); `n: 0` stops revealing. The reveal lasts while those
+    /// cards stay on top, in that order — a draw, shuffle or reorder ends it.
+    RevealTop {
+        n: u32,
+    },
+    /// Turn the standing "play with the top card of your library revealed" on or off.
+    KeepTopRevealed {
+        on: bool,
     },
     /// Battlefield only; not logged.
     SetPosition {

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   PLAY_DRAG_THRESHOLD,
+  PLAY_LIBRARY_COUNT_MAX,
+  PLAY_LIBRARY_POSITION_MAX,
   battlefieldLayout,
   boardHost,
   canCopy,
@@ -19,7 +21,10 @@ import {
   logLine,
   menuActionsFor,
   parseCount,
+  parseFromTop,
+  parseLibraryCount,
   pointToFraction,
+  revealedTopLabel,
   zoneLabel,
 } from '@/lib/playTable'
 import type { PlayCardView, PlayLogEntry, PlaySeatSnapshot, PlayZone } from '@/lib/api/play'
@@ -323,6 +328,7 @@ describe('menuActionsFor, the sideboard and the companion', () => {
     'to_hand',
     'to_library_top',
     'to_library_bottom',
+    'to_library_nth',
     'to_graveyard',
     'to_exile',
     'to_command',
@@ -337,6 +343,7 @@ describe('menuActionsFor, the sideboard and the companion', () => {
       'to_hand',
       'to_library_top',
       'to_library_bottom',
+      'to_library_nth',
       'to_graveyard',
       'to_exile',
       'to_command',
@@ -699,6 +706,66 @@ describe('zoneLabel and parseCount', () => {
     expect(parseCount('0', 1, 10)).toBe(1)
     expect(parseCount('', 1, 10)).toBeNull()
     expect(parseCount(null, 1, 10)).toBeNull()
+  })
+})
+
+describe('library bounds and positions', () => {
+  it("bounds every library count prompt by the engine's MAX_DRAW and positions by its deck cap", () => {
+    // One number for look, mill, exile and reveal: `api/src/play/types.rs` `MAX_DRAW`.
+    expect(PLAY_LIBRARY_COUNT_MAX).toBe(30)
+    expect(PLAY_LIBRARY_POSITION_MAX).toBe(400)
+  })
+
+  it('reads an N-th-from-the-top answer strictly, 1-based', () => {
+    expect(parseFromTop('1')).toBe(1)
+    expect(parseFromTop(' 7 ')).toBe(7)
+    expect(parseFromTop('3rd')).toBe(3)
+    expect(parseFromTop('400')).toBe(400)
+    // A position is not a count: nothing is clamped into range, a bad answer is no answer.
+    expect(parseFromTop('0')).toBeNull()
+    expect(parseFromTop('401')).toBeNull()
+    expect(parseFromTop('-2')).toBeNull()
+    expect(parseFromTop('2.5')).toBeNull()
+    expect(parseFromTop('seven')).toBeNull()
+    expect(parseFromTop('')).toBeNull()
+    expect(parseFromTop(null)).toBeNull()
+  })
+
+  it('reads a public library count strictly: 1 to 30, never clamped', () => {
+    expect(parseLibraryCount('1')).toBe(1)
+    expect(parseLibraryCount(' 3 ')).toBe(3)
+    expect(parseLibraryCount('30')).toBe(PLAY_LIBRARY_COUNT_MAX)
+    // Mill / exile / reveal move cards in front of the table: a bad answer moves nothing.
+    expect(parseLibraryCount('0')).toBeNull()
+    expect(parseLibraryCount('-2')).toBeNull()
+    expect(parseLibraryCount('31')).toBeNull()
+    expect(parseLibraryCount('50')).toBeNull()
+    expect(parseLibraryCount('2.5')).toBeNull()
+    expect(parseLibraryCount('3rd')).toBeNull()
+    expect(parseLibraryCount('lots')).toBeNull()
+    expect(parseLibraryCount('')).toBeNull()
+    expect(parseLibraryCount(null)).toBeNull()
+  })
+
+  it('names what a library is showing on top', () => {
+    const ponder = card({ id: 1, zone: 'library', revealed: true })
+    expect(revealedTopLabel([])).toBe('')
+    expect(revealedTopLabel([ponder])).toBe('top card revealed: Sol Ring')
+    expect(revealedTopLabel([ponder, { ...ponder, id: 2 }])).toBe(
+      'top 2 revealed: Sol Ring, Sol Ring',
+    )
+  })
+
+  it('offers N-th from the top wherever top and bottom of the library are offered', () => {
+    for (const zone of ['battlefield', 'hand', 'graveyard', 'exile', 'command'] as PlayZone[]) {
+      const actions = ids(zone)
+      expect(actions).toContain('to_library_top')
+      expect(actions).toContain('to_library_nth')
+    }
+    // The sideboard offers top and bottom of the library, so N-th too (a plain `move_card`).
+    const fromSideboard = ids('sideboard', true, 'commander', { zone: 'sideboard' })
+    expect(fromSideboard).toContain('to_library_top')
+    expect(fromSideboard).toContain('to_library_nth')
   })
 })
 
