@@ -7,11 +7,12 @@
 use super::engine::{self, ActionError, NOTHING_TO_CHANGE};
 use super::rng::PlayRng;
 use super::tests::{
-    ALICE, BOB, act, card_of, commander_of, fails, last_log, mv, play_from_hand, seat_of, started,
+    ALICE, BOB, act, card_def, card_of, commander_of, fails, last_log, mv, now, play_from_hand,
+    seat_of, started,
 };
 use super::types::{
     Action, CardId, MAX_COMMANDER_CASTS, MAX_COUNTER_NAME, MAX_PLAYER_COUNTER_NAME_BYTES,
-    MAX_PLAYER_COUNTERS, PLAYER_COUNTERS, Placement, RoomState, SeatId, Zone,
+    MAX_PLAYER_COUNTERS, PLAYER_COUNTERS, Patch, Placement, RoomState, SeatId, Zone,
 };
 use super::view;
 
@@ -509,6 +510,179 @@ fn a_copy_give_control_and_a_back_face_keep_the_counter_rules() {
     );
     assert_eq!(card_of(&state, card).face_index, 1);
     assert!(card_of(&state, card).counters.is_empty());
+}
+
+// ---------- The sideboard and the companion (#793) ----------
+
+/// A started duel whose decks bring a commander, a companion and a two-card sideboard.
+fn started_with_sideboards() -> (RoomState, PlayRng) {
+    let deck = |who: &str| {
+        let mut deck = Vec::new();
+        let mut general = card_def(&format!("{who} General"));
+        general.is_commander = true;
+        deck.push(general);
+        let mut companion = card_def(&format!("{who} Companion"));
+        companion.is_companion = true;
+        deck.push(companion);
+        for n in 0..20 {
+            deck.push(card_def(&format!("{who} Main {n}")));
+        }
+        for n in 0..2 {
+            let mut side = card_def(&format!("{who} Side {n}"));
+            side.is_sideboard = true;
+            deck.push(side);
+        }
+        deck
+    };
+    let seats = vec![
+        engine::new_seat_state(ALICE, 0, "Alice".into(), true, deck("Alice"), None, 40),
+        engine::new_seat_state(BOB, 1, "Bob".into(), false, deck("Bob"), None, 40),
+    ];
+    let mut state = engine::new_room_state("commander", 40, seats);
+    let mut rng = PlayRng::seeded(7);
+    engine::start_game(&mut state, &mut rng, now()).expect("start");
+    state.turn.active_seat = Some(ALICE);
+    (state, rng)
+}
+
+fn named(state: &RoomState, name: &str) -> CardId {
+    state
+        .cards
+        .values()
+        .find(|c| c.def.name == name)
+        .unwrap_or_else(|| panic!("{name}"))
+        .id
+}
+
+/// Apply an accepted step and answer the patch `viewer` receives for it.
+fn step_seen_by(
+    state: &mut RoomState,
+    rng: &mut PlayRng,
+    actor: SeatId,
+    action: Action,
+    viewer: Option<SeatId>,
+) -> Patch {
+    let version = state.version;
+    let outcome = act(state, rng, actor, action);
+    assert_eq!(state.version, version.wrapping_add(1));
+    view::patch_for(state, &outcome.changes, viewer)
+}
+
+/// Neither `viewer`'s snapshot nor anything else it is sent has a view of `card`.
+fn unseen_by(state: &RoomState, card: CardId, viewer: Option<SeatId>) {
+    assert!(view::card_view(card_of(state, card), viewer).is_none());
+    let snapshot = view::snapshot_for(state, viewer);
+    assert!(snapshot.cards.iter().all(|c| c.id != card), "{card} leaked");
+}
+
+#[test]
+fn the_companion_counts_like_the_command_zone_and_the_sideboard_never_carries_a_counter() {
+    let (mut state, mut rng) = started_with_sideboards();
+    let companion = named(&state, "Alice Companion");
+    let general = named(&state, "Alice General");
+    let side = named(&state, "Alice Side 0");
+    let made_up: CardId = (1..)
+        .find(|id| !state.cards.contains_key(id))
+        .expect("a free id");
+    assert_eq!(card_of(&state, companion).zone, Zone::Command);
+    assert_eq!(card_of(&state, side).zone, Zone::Sideboard);
+
+    // The companion is a public command-zone card: its owner counts on it, every viewer sees
+    // the counter, another seat may not touch it — and it is no commander, so no cast count.
+    step(&mut state, &mut rng, ALICE, counter(companion, "+1/+1", 2));
+    for viewer in [Some(ALICE), Some(BOB), None] {
+        let seen = view::card_view(card_of(&state, companion), viewer).expect("public");
+        assert_eq!(seen.counters.get("+1/+1"), Some(&2));
+    }
+    assert_eq!(
+        refused(&mut state, &mut rng, BOB, counter(companion, "+1/+1", 1)),
+        ActionError::NotYourCard
+    );
+    assert_eq!(
+        refused(&mut state, &mut rng, ALICE, cast(companion, 1)),
+        ActionError::Invalid("that card isn't a commander")
+    );
+    // Cast from the command zone: a zone change, so the counter falls off.
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        mv(companion, Zone::Battlefield),
+    );
+    assert!(card_of(&state, companion).counters.is_empty());
+
+    // A sideboard card takes no counter and no cast — its owner gets `wrong_zone`, any other
+    // seat exactly what a made-up id gets (no existence oracle).
+    assert_eq!(
+        refused(&mut state, &mut rng, ALICE, counter(side, "+1/+1", 1)),
+        ActionError::WrongZone
+    );
+    assert_eq!(
+        refused(&mut state, &mut rng, ALICE, cast(side, 1)),
+        ActionError::WrongZone
+    );
+    for action in [counter(side, "+1/+1", 1), cast(side, 1)] {
+        let on_fake = match &action {
+            Action::Counter { .. } => counter(made_up, "+1/+1", 1),
+            _ => cast(made_up, 1),
+        };
+        let real = refused(&mut state, &mut rng, BOB, action);
+        assert_eq!(real, refused(&mut state, &mut rng, BOB, on_fake));
+        assert_eq!(real, ActionError::NoSuchCard);
+    }
+
+    // Into the sideboard and out: a permanent with counters loses them going in, and — for
+    // everyone but its owner — simply leaves the table (`removed`, no view anywhere).
+    step(&mut state, &mut rng, ALICE, counter(companion, "+1/+1", 3));
+    let patch = step_seen_by(
+        &mut state,
+        &mut rng,
+        ALICE,
+        mv(companion, Zone::Sideboard),
+        Some(BOB),
+    );
+    assert!(patch.removed.contains(&companion));
+    assert!(patch.cards.iter().all(|c| c.id != companion));
+    assert!(card_of(&state, companion).counters.is_empty());
+    unseen_by(&state, companion, Some(BOB));
+    unseen_by(&state, companion, None);
+    // A wish: sideboard → hand → battlefield, a counter there, then back to the sideboard.
+    step(&mut state, &mut rng, ALICE, mv(side, Zone::Hand));
+    step(&mut state, &mut rng, ALICE, mv(side, Zone::Battlefield));
+    step(&mut state, &mut rng, ALICE, counter(side, "charge", 1));
+    step(&mut state, &mut rng, ALICE, mv(side, Zone::Sideboard));
+    assert!(card_of(&state, side).counters.is_empty());
+
+    // A commander parked in the sideboard: its counters go, its cast count (not a counter)
+    // stays — but nobody else is sent it while it is there, and nothing changes it there.
+    step(&mut state, &mut rng, ALICE, cast(general, 2));
+    step(&mut state, &mut rng, ALICE, counter(general, "time", 1));
+    let patch = step_seen_by(
+        &mut state,
+        &mut rng,
+        ALICE,
+        mv(general, Zone::Sideboard),
+        Some(BOB),
+    );
+    assert!(patch.removed.contains(&general));
+    assert!(card_of(&state, general).counters.is_empty());
+    assert_eq!(card_of(&state, general).commander_casts, 2);
+    unseen_by(&state, general, Some(BOB));
+    let own = view::card_view(card_of(&state, general), Some(ALICE)).expect("the owner's");
+    assert_eq!(own.commander_casts, 2);
+    assert_eq!(
+        refused(&mut state, &mut rng, ALICE, cast(general, 1)),
+        ActionError::WrongZone
+    );
+    assert_eq!(
+        refused(&mut state, &mut rng, BOB, cast(general, 1)),
+        ActionError::NoSuchCard
+    );
+    // Back to the command zone: public again, with its casts and no counter.
+    step(&mut state, &mut rng, ALICE, mv(general, Zone::Command));
+    let seen = view::card_view(card_of(&state, general), Some(BOB)).expect("public");
+    assert_eq!(seen.commander_casts, 2);
+    assert!(seen.counters.is_empty());
 }
 
 // ---------- Player counters ----------

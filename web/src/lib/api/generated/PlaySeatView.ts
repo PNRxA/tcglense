@@ -24,4 +24,14 @@ deck_source: string | null, deck_name: string | null, deck_card_count: number | 
 /**
  * Names of the cards loaded into the command zone (empty outside Commander).
  */
-commanders: Array<string>, };
+commanders: Array<string>, 
+/**
+ * How many cards the loaded list brings in its sideboard (not in `deck_card_count`; 0
+ * while nothing is loaded).
+ */
+sideboard_count: number, 
+/**
+ * Names of the loaded list's companions (public; they start in the command zone in every
+ * format and are not in `deck_card_count` or `commanders`).
+ */
+companions: Array<string>, };

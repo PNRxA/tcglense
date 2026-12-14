@@ -115,6 +115,14 @@ function sourceName(seatId: number): string {
       <span class="bg-muted text-muted-foreground rounded px-1.5 py-0.5">
         Library {{ seat.library_count }}
       </span>
+      <!-- A count only: their sideboard's cards are never sent, so there is nothing to open. -->
+      <span
+        v-if="seat.sideboard_count > 0"
+        class="bg-muted text-muted-foreground rounded px-1.5 py-0.5"
+        data-play-sideboard-count
+      >
+        Sideboard {{ seat.sideboard_count }}
+      </span>
       <button
         type="button"
         class="bg-muted text-muted-foreground hover:text-foreground rounded px-1.5 py-0.5"

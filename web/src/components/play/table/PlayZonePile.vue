@@ -44,8 +44,22 @@ withDefaults(
      * suspended card under a newer exile), so the tile says "something in here is marked".
      */
     marked?: number
+    /**
+     * Show the thumb column. Off only where the tiles are too narrow for a thumb *and* the
+     * zone's name — the phone's row once it holds five piles (a sideboard beside a command
+     * zone), where the name is what identifies the tile.
+     */
+    thumb?: boolean
   }>(),
-  { top: null, droppable: true, menu: false, label: null, dense: false, marked: 0 },
+  {
+    top: null,
+    droppable: true,
+    menu: false,
+    label: null,
+    dense: false,
+    marked: 0,
+    thumb: true,
+  },
 )
 
 function pileLabel(zone: PlayZone, count: number, marked: number): string {
@@ -63,7 +77,7 @@ function pileLabel(zone: PlayZone, count: number, marked: number): string {
     :aria-label="pileLabel(zone, count, marked)"
   >
     <!-- Fixed-width thumb column, so three tiles line their text up whatever they show. -->
-    <span class="shrink-0" :class="dense ? 'w-5' : 'w-7'">
+    <span v-if="thumb" class="shrink-0" :class="dense ? 'w-5' : 'w-7'">
       <PlayCard
         v-if="top"
         :card="top"

@@ -18,6 +18,7 @@ import {
   PLAY_LONG_PRESS_MS,
   PLAY_LOOK_TOP_MAX,
   boardHost,
+  canSideboard,
   controlReceivers,
   exceedsDragThreshold,
   menuActionsFor,
@@ -551,6 +552,9 @@ export function usePlayTable(): PlayTableApi {
     }
     if (!isMine(card)) return
     if (target.zone === state.zone) return
+    // The engine refuses a token or a borrowed card into the sideboard (`not_sideboardable`);
+    // such a drop is a drop on nothing — the card stays where it was.
+    if (target.zone === 'sideboard' && !canSideboard(card, store.mySeatId)) return
     moveCard(card, target.zone, { placement: 'top' })
   }
 
@@ -909,6 +913,9 @@ export function usePlayTable(): PlayTableApi {
         return
       case 'to_command':
         moveCard(card, 'command')
+        return
+      case 'to_sideboard':
+        moveCard(card, 'sideboard')
         return
       case 'view':
         pinPreview(card, null)

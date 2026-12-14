@@ -43,6 +43,8 @@ function seat(over: Partial<PlaySeatSnapshot> & { id: number }): PlaySeatSnapsho
     graveyard: [],
     exile: [],
     command: [],
+    sideboard_count: 0,
+    sideboard: [],
     ...over,
   }
 }

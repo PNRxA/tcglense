@@ -43,6 +43,8 @@ fn def(name: &str, type_line: Option<&str>) -> CardDef {
         cmc: None,
         is_commander: false,
         is_token: false,
+        is_companion: false,
+        is_sideboard: false,
     }
 }
 

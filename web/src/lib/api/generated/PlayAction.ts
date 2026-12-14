@@ -9,7 +9,7 @@ import type { PlayZone } from "./PlayZone";
 /**
  * Everything a seat can do at the table. Validated by `engine::apply` against the actor:
  * a seat may only move/tap/counter cards it **controls** (hand + library + graveyard +
- * exile + command are owner-controlled zones), only change its **own** life/counters, and
+ * exile + command + sideboard are owner-controlled zones), only change its **own** life/counters, and
  * only the host may `start`, `set_active` and `end_game`.
  */
 export type PlayAction = { "type": "draw", n: number, } | { "type": "shuffle" } | { "type": "mulligan", hand_size: number, } | { "type": "move_card", card: number, zone: PlayZone, placement: PlayPlacement | null, x: number | null, y: number | null, face_down: boolean | null, 

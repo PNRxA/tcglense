@@ -32,7 +32,10 @@ pub type SeatId = i32;
 // ---------- Vocabularies ----------
 
 /// Where a card is. The command zone exists in every format (it's simply empty outside
-/// Commander); the stack is not modelled — a manual table resolves spells by hand.
+/// Commander unless a companion sits there); the stack is not modelled — a manual table
+/// resolves spells by hand. The **sideboard** is the cards a seat brought that start outside
+/// the game (Wishes, Lessons, "outside the game"): hidden like a hand, but never revealed —
+/// its owner sees it whole, everyone else a count.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export, rename = "PlayZone"))]
 #[serde(rename_all = "snake_case")]
@@ -43,6 +46,7 @@ pub enum Zone {
     Graveyard,
     Exile,
     Command,
+    Sideboard,
 }
 
 impl Zone {
@@ -54,6 +58,7 @@ impl Zone {
             Zone::Graveyard => "graveyard",
             Zone::Exile => "exile",
             Zone::Command => "command",
+            Zone::Sideboard => "sideboard",
         }
     }
 }
@@ -220,6 +225,17 @@ pub struct CardDef {
     pub is_commander: bool,
     /// A token: ceases to exist when it leaves the battlefield.
     pub is_token: bool,
+    /// Loaded from the deck's companion section: starts in the command zone in **every**
+    /// format, public, and is *not* a commander (no commander damage, not in the lobby's
+    /// `commanders`). Absent in a decklist stored before companions were seated.
+    #[serde(default)]
+    pub is_companion: bool,
+    /// Loaded from the deck's sideboard: starts in the owner's hidden `sideboard` zone instead
+    /// of the library. Load-time only — read off the stored decklist when the game starts and
+    /// never true on a table card (so it can't tell anyone where a card came from). Absent in
+    /// a decklist stored before sideboards were seated.
+    #[serde(default)]
+    pub is_sideboard: bool,
 }
 
 // ---------- Authoritative state ----------
@@ -300,6 +316,11 @@ pub struct SeatState {
     pub graveyard: Vec<CardId>,
     pub exile: Vec<CardId>,
     pub command: Vec<CardId>,
+    /// The cards that started outside the game (the deck's sideboard), in the order they were
+    /// put there. Hidden: its owner sees it, everyone else a count. Absent in a table persisted
+    /// before the zone existed.
+    #[serde(default)]
+    pub sideboard: Vec<CardId>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -465,6 +486,11 @@ pub struct SeatSnapshot {
     pub graveyard: Vec<CardId>,
     pub exile: Vec<CardId>,
     pub command: Vec<CardId>,
+    /// How many cards are in the seat's sideboard — public, as in paper.
+    pub sideboard_count: u32,
+    /// The sideboard's ids, in order — for the viewer's own seat only; empty for everyone else
+    /// (nothing in a sideboard is ever revealed).
+    pub sideboard: Vec<CardId>,
 }
 
 /// The full view for one connection, sent on hello and on resync.
@@ -521,7 +547,7 @@ pub enum Placement {
 
 /// Everything a seat can do at the table. Validated by `engine::apply` against the actor:
 /// a seat may only move/tap/counter cards it **controls** (hand + library + graveyard +
-/// exile + command are owner-controlled zones), only change its **own** life/counters, and
+/// exile + command + sideboard are owner-controlled zones), only change its **own** life/counters, and
 /// only the host may `start`, `set_active` and `end_game`.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export, rename = "PlayAction"))]
@@ -540,7 +566,8 @@ pub enum Action {
     /// Move a visible card the actor controls to another zone of the **actor's** table.
     /// Battlefield placement uses `x`/`y` (with neither, the first free slot of the row for
     /// the card's type — a face-down card the creature row); ordered zones use `placement`
-    /// (default top).
+    /// (default top). Into the `sideboard` only a card the actor **owns** that is not a token
+    /// (`not_sideboardable` otherwise); out of it, any card of the actor's own sideboard.
     /// A token leaving the battlefield is deleted.
     MoveCard {
         card: CardId,
@@ -651,8 +678,8 @@ pub enum Action {
         count: u32,
     },
     /// Copy, as a token under the actor's control, any card the actor can see in a public
-    /// zone — any seat's battlefield, graveyard, exile or command zone (never a hand or a
-    /// library). A copy of the actor's own permanent lands beside it; anything else takes
+    /// zone — any seat's battlefield, graveyard, exile or command zone (never a hand, a
+    /// library or a sideboard). A copy of the actor's own permanent lands beside it; anything else takes
     /// the first free slot of its type's row on the actor's battlefield.
     CloneCard {
         card: CardId,
@@ -779,6 +806,12 @@ pub struct SeatView {
     pub deck_card_count: Option<u32>,
     /// Names of the cards loaded into the command zone (empty outside Commander).
     pub commanders: Vec<String>,
+    /// How many cards the loaded list brings in its sideboard (not in `deck_card_count`; 0
+    /// while nothing is loaded).
+    pub sideboard_count: u32,
+    /// Names of the loaded list's companions (public; they start in the command zone in every
+    /// format and are not in `deck_card_count` or `commanders`).
+    pub companions: Vec<String>,
 }
 
 /// A room as the REST reads and the socket's `lobby` frame describe it — one shape for both

@@ -30,6 +30,10 @@ import type { PlayCardView, PlayPlacement, PlayZone } from '@/lib/api/play'
 //    trusting them to press the button. That button shuffles **and closes**: the shuffle
 //    clears the server's peek, so every card still listed would be refused if pressed.
 //
+// My **sideboard** is case 1 too — its cards are only ever sent to me, so it is never someone
+// else's to open — with the same two buttons ("Play" and "Hand", a Wish) and the rest of the
+// moves on the card's own menu.
+//
 // A peek is private and one-shot; closing the dialog is what consumes it (`clearPeek`), which
 // is why every exit funnels through `table.closeViewer()`. The lists behind cases 2 and 3 —
 // and how they stay true when the server's peek goes stale — are `usePlayPeek`'s.
@@ -168,6 +172,7 @@ function onOpenChange(value: boolean) {
         </template>
         <template v-else>
           {{ cards.length }} {{ cards.length === 1 ? 'card' : 'cards' }}.
+          <template v-if="viewerZone === 'sideboard'">Only you can see them.</template>
         </template>
       </DialogDescription>
 

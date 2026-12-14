@@ -166,10 +166,10 @@ reply to wait. On your turn, await the user's response with wait_until \"change\
 since_version (the version you last saw) and settle_seconds 3–5. Stop waiting once the game has finished or your seat is out: the wait then \
 answers at once (use wait_until \"change\" if the user wants you to keep watching). Tell the \
 user a chat message at the table gets your attention during their turn. The table enforces who may touch what, not the rules of Magic: play by the rules \
-honestly, never claim to see what your seat cannot — another player's hand, any library, a \
+honestly, never claim to see what your seat cannot — another player's hand or sideboard, any library, a \
 face-down card you don't control — and as the log says each move, chat (in the same call) only \
 what it can't. The table hides the \
-user's hand and every library from you, and from the moment you are seated until that table's \
+user's hand and sideboard (you see only its count) and every library from you, and from the moment you are seated until that table's \
 game ends (or it is closed), this connection can't read a deck loaded at another seat there — \
 the user's or another player's: a tool call or resource read naming it is refused as in play \
 against you, list_decks and get_public_profile show only its header, find_decks_with_card \

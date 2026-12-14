@@ -66,6 +66,10 @@ pub struct PlaySeatHeader {
     /// The seat's flags (`citys_blessing`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub flags: Vec<SeatFlag>,
+    /// Cards in the seat's sideboard (outside the game; absent at 0) — only a count, yours
+    /// included: read the whole table for your own sideboard's cards.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub sideboard_count: u32,
     /// Conceded or out of the game.
     #[serde(skip_serializing_if = "is_false")]
     pub out: bool,
@@ -73,6 +77,10 @@ pub struct PlaySeatHeader {
 
 fn is_false(value: &bool) -> bool {
     !*value
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 /// A card a move changed, as your seat sees it now, and where it is.
@@ -157,6 +165,7 @@ pub fn summary(snapshot: &Snapshot, log: LogWindow) -> PlayTableSummary {
                 library_count: seat.library_count,
                 counters: seat.counters.clone(),
                 flags: seat.flags.clone(),
+                sideboard_count: seat.sideboard_count,
                 out: seat.out,
             })
             .collect(),
@@ -336,6 +345,8 @@ mod tests {
             cmc: Some(3.0),
             is_commander: false,
             is_token: false,
+            is_companion: false,
+            is_sideboard: false,
         }
     }
 
@@ -380,6 +391,8 @@ mod tests {
             graveyard: Vec::new(),
             exile: Vec::new(),
             command: Vec::new(),
+            sideboard_count: 0,
+            sideboard: Vec::new(),
         }
     }
 
@@ -598,7 +611,19 @@ mod tests {
             "{note}"
         );
         // And a move's summary beside the largest peek stays within its own budget too.
-        let cards = (0..300).map(|id| view(id, 2, Zone::Battlefield)).collect();
+        // Each changed card as costly as it may be: a companion (#793's flag) in the command
+        // zone with the most counters it may carry and a commander's cast count beside them.
+        let cards = (0..300)
+            .map(|id| {
+                let mut card = view(id, 2, Zone::Command);
+                if let Some(def) = card.def.as_mut() {
+                    def.is_companion = true;
+                }
+                card.counters = super::super::view::tests::worst_counters();
+                card.commander_casts = 99;
+                card
+            })
+            .collect();
         let moved = move_summary(
             &snap,
             &[patch(cards, Vec::new())],
@@ -621,6 +646,8 @@ mod tests {
                 let mut one = seat(id, name.clone());
                 one.counters = counters.clone();
                 one.flags = vec![SeatFlag::CitysBlessing];
+                // #793's per-seat addition: a sideboard count (a whole 400-card list's worth).
+                one.sideboard_count = 400;
                 one
             })
             .collect();
@@ -654,7 +681,19 @@ mod tests {
         assert!(out.omitted.iter().any(|o| o.contains("oldest of the 50")));
         // A move's summary within the smallest budget a play_action answer can give it
         // (beside the largest peek, the full 16 KiB remains).
-        let cards = (0..300).map(|id| view(id, 2, Zone::Battlefield)).collect();
+        // Each changed card as costly as it may be: a companion (#793's flag) in the command
+        // zone with the most counters it may carry and a commander's cast count beside them.
+        let cards = (0..300)
+            .map(|id| {
+                let mut card = view(id, 2, Zone::Command);
+                if let Some(def) = card.def.as_mut() {
+                    def.is_companion = true;
+                }
+                card.counters = super::super::view::tests::worst_counters();
+                card.commander_casts = 99;
+                card
+            })
+            .collect();
         let moved = move_summary(
             &snap,
             &[patch(cards, Vec::new())],
