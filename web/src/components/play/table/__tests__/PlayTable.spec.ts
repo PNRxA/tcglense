@@ -8,10 +8,11 @@ import PlayCardMenu from '../PlayCardMenu.vue'
 import PlayTableMenu from '../PlayTableMenu.vue'
 import PlayHandActionBar from '../PlayHandActionBar.vue'
 import PlayOpponentStrip from '../PlayOpponentStrip.vue'
-import { usePlayRoomStore } from '@/stores/playRoom'
+import { PLAY_ERROR_TTL_MS, usePlayRoomStore } from '@/stores/playRoom'
 import type {
   PlayCardDef,
   PlayCardView,
+  PlayPatch,
   PlaySeatSnapshot,
   PlaySnapshot,
   PlayZone,
@@ -617,5 +618,414 @@ describe('PlayTable hand selection', () => {
     await wrapper.vm.$nextTick()
     // The preview is a fixed overlay; on touch it must never appear at all.
     expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+  })
+})
+
+/** A patch as the server sends it: only the fields a test cares about differ. */
+function patch(version: number, over: Partial<PlayPatch> = {}): PlayPatch {
+  return {
+    version,
+    status: 'playing',
+    seats: [],
+    cards: [],
+    removed: [],
+    turn: { number: 3, active_seat: THEIRS, phase: 'main1' },
+    log: [],
+    winner: null,
+    ...over,
+  }
+}
+
+type MenuVm = {
+  items: { id: string; enabled: boolean }[]
+  select: (id: string) => void
+  activeCandidates: { id: number }[]
+}
+
+describe('PlayTable after a concede', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+  })
+
+  afterEach(() => {
+    while (mounted.length) mounted.pop()?.unmount()
+    document.body.innerHTML = ''
+  })
+
+  it('leaves an out host the table verbs, and only the seats still in the game', async () => {
+    // Three seats, my turn. I concede; the engine marks me out and moves the turn on.
+    const base = snapshot()
+    const third = seat({ id: 3, seat_index: 2, name: 'Cy' })
+    const { wrapper, store, send } = mountTable(
+      snapshot({
+        seats: [...base.seats, third],
+        turn: { number: 3, active_seat: MINE, phase: 'main1' },
+      }),
+    )
+    const menu = () => wrapper.findComponent(PlayTableMenu).vm as unknown as MenuVm
+    menu().select('concede')
+    await nextTick()
+    document.body
+      .querySelector('[data-play-confirm="concede"]')
+      ?.dispatchEvent(new Event('click', { bubbles: true }))
+    expect(send).toHaveBeenLastCalledWith({ type: 'concede' })
+
+    const me = store.seatById(MINE)!
+    store.handleMessage({
+      type: 'patch',
+      patch: patch(2, {
+        seats: [{ ...me, out: true }],
+        turn: { number: 3, active_seat: THEIRS, phase: 'untap' },
+      }),
+    })
+    await nextTick()
+
+    // Nothing to concede twice; ending the game and moving the turn are still mine to do.
+    expect(menu().items.map((i) => [i.id, i.enabled])).toEqual([
+      ['end_game', true],
+      ['set_active', true],
+    ])
+    // The turn is not offered back to a seat that is out — the engine refuses it.
+    expect(menu().activeCandidates.map((s) => s.id)).toEqual([THEIRS, 3])
+    menu().select('set_active')
+    await nextTick()
+    const picks = [...document.body.querySelectorAll('[data-play-active-seat]')].map((el) =>
+      Number((el as HTMLElement).dataset.playActiveSeat),
+    )
+    expect(picks).toEqual([THEIRS, 3])
+    document.body
+      .querySelector('[data-play-active-seat="3"]')
+      ?.dispatchEvent(new Event('click', { bubbles: true }))
+    expect(send).toHaveBeenLastCalledWith({ type: 'set_active', seat: 3 })
+
+    // And every other verb is flat: pass, draw, life — the engine answers `seat_out`.
+    const button = (text: string) => wrapper.findAll('button').find((b) => b.text().includes(text))
+    expect(button('Pass turn')?.attributes('disabled')).toBeDefined()
+    expect(button('Draw')?.attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[aria-label="Gain a life"]').attributes('disabled')).toBeDefined()
+    // ...but not the chat: a seat that scooped still talks.
+    expect(wrapper.find('input[aria-label="Chat message"]').exists()).toBe(true)
+
+    menu().select('end_game')
+    await nextTick()
+    document.body
+      .querySelector('[data-play-confirm="end-game"]')
+      ?.dispatchEvent(new Event('click', { bubbles: true }))
+    expect(send).toHaveBeenLastCalledWith({ type: 'end_game', winner: null })
+  })
+
+  it('offers a guest who conceded nothing from the menu', () => {
+    const { wrapper } = mountTable(
+      snapshot({
+        viewer_seat: THEIRS,
+        seats: [
+          seat({ id: MINE, seat_index: 0, name: 'Ana', is_host: true }),
+          seat({ id: THEIRS, seat_index: 1, name: 'Bo', out: true }),
+        ],
+        cards: [],
+      }),
+    )
+    const menu = wrapper.findComponent(PlayTableMenu).vm as unknown as MenuVm
+    expect(menu.items).toEqual([])
+  })
+})
+
+describe('PlayTable for a spectator', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+  })
+
+  afterEach(() => {
+    while (mounted.length) mounted.pop()?.unmount()
+    document.body.innerHTML = ''
+  })
+
+  it('offers no verb, no take-control and no chat box — the socket refuses them all', async () => {
+    const { wrapper, send } = mountTable(snapshot({ viewer_seat: null }))
+    const button = (text: string) => wrapper.findAll('button').find((b) => b.text().includes(text))
+    expect(button('Draw')?.attributes('disabled')).toBeDefined()
+    expect(button('Untap all')?.attributes('disabled')).toBeDefined()
+    expect(button('Shuffle')?.attributes('disabled')).toBeDefined()
+    expect(button('Token')?.attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[aria-label="Roll a die"]').attributes('disabled')).toBeDefined()
+
+    // A board you watch offers a closer look at a card, never "take control".
+    const menus = wrapper.findAllComponents(PlayCardMenu)
+    for (const menu of menus) {
+      const ids = (menu.vm as unknown as { actions: { id: string }[] }).actions.map((a) => a.id)
+      expect(ids.filter((id) => id !== 'view')).toEqual([])
+    }
+
+    // The keyboard is just as inert.
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'd' }))
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'u' }))
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 's' }))
+    expect(send).not.toHaveBeenCalled()
+
+    expect(wrapper.find('input[aria-label="Chat message"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('Spectators can read the log but not chat.')
+  })
+})
+
+describe('PlayTable refusals', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    while (mounted.length) mounted.pop()?.unmount()
+    vi.useRealTimers()
+    Reflect.deleteProperty(window, 'matchMedia')
+    document.body.innerHTML = ''
+  })
+
+  const banner = () => document.body.querySelector('[data-play-error]')
+  const region = () => document.body.querySelector('[data-play-error-region]')
+
+  it('shows a refusal above an open dialog, then clears it on its own', async () => {
+    const { store, wrapper } = mountTable()
+    // The library search is up — the place the most refusals come from.
+    store.handleMessage({
+      type: 'peek',
+      peek: { kind: 'search_library', cards: [view(901, 'library', MINE, def('Island'))] },
+    })
+    await nextTick()
+    await nextTick()
+    expect(document.body.querySelector('[role="dialog"]')).not.toBeNull()
+
+    store.handleMessage({ type: 'error', id: 9, code: 'no_such_card', message: 'Not there' })
+    await nextTick()
+    // Outside the table (so a dialog can't sit on it) and stacked above the dialogs' z-50.
+    expect(banner()?.textContent).toContain('Not there')
+    expect(wrapper.element.contains(banner())).toBe(false)
+    expect(region()?.className).toContain('z-[60]')
+    expect(region()?.contains(banner())).toBe(true)
+
+    vi.advanceTimersByTime(PLAY_ERROR_TTL_MS)
+    await nextTick()
+    expect(banner()).toBeNull()
+  })
+
+  it('keeps one live region mounted for the whole table, so each refusal is announced', async () => {
+    // A `role="status"` node created already holding its text is often not read out; the
+    // region has to be there, empty, before the text arrives.
+    const { store } = mountTable()
+    await nextTick()
+    const live = region()
+    expect(live?.getAttribute('role')).toBe('status')
+    expect(live?.getAttribute('aria-live')).toBe('polite')
+    expect(live?.textContent?.trim()).toBe('')
+
+    store.handleMessage({ type: 'error', id: 1, code: 'invalid', message: 'No' })
+    await nextTick()
+    expect(region()).toBe(live)
+    expect(live?.textContent).toContain('No')
+
+    vi.advanceTimersByTime(PLAY_ERROR_TTL_MS)
+    await nextTick()
+    expect(region()).toBe(live)
+    expect(live?.textContent?.trim()).toBe('')
+  })
+
+  it('shows the same refusal twice as two refusals', async () => {
+    const { store } = mountTable()
+    store.handleMessage({ type: 'error', id: 1, code: 'invalid', message: 'No' })
+    await nextTick()
+    const first = banner()
+    store.handleMessage({ type: 'error', id: 2, code: 'invalid', message: 'No' })
+    await nextTick()
+    // A fresh element added to the live region, so it is announced again — not one message
+    // that seems to linger.
+    expect(banner()).not.toBeNull()
+    expect(banner()).not.toBe(first)
+  })
+
+  it('reaches a phone whose log is a closed sheet, and never turns up there later', async () => {
+    stubMatchMedia(PHONE)
+    const { store, wrapper } = mountTable()
+    store.handleMessage({ type: 'error', id: 1, code: 'seat_out', message: 'You are out' })
+    await nextTick()
+    expect(banner()?.textContent).toContain('You are out')
+
+    vi.advanceTimersByTime(PLAY_ERROR_TTL_MS)
+    await wrapper.get('button[aria-label="Open the log"]').trigger('click')
+    await nextTick()
+    await nextTick()
+    expect(document.body.textContent).not.toContain('You are out')
+  })
+})
+
+describe('PlayTable life and counters', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+  })
+
+  afterEach(() => {
+    while (mounted.length) mounted.pop()?.unmount()
+    document.body.innerHTML = ''
+  })
+
+  function lifeBox(wrapper: ReturnType<typeof mount>) {
+    return wrapper.get('input[aria-label="Set life total"]')
+  }
+
+  async function setLife(wrapper: ReturnType<typeof mount>, value: string) {
+    await lifeBox(wrapper).setValue(value)
+    lifeBox(wrapper)
+      .element.closest('form')
+      ?.dispatchEvent(new Event('submit', { bubbles: true }))
+    await nextTick()
+  }
+
+  it("won't send a life jump the engine would refuse, and says why", async () => {
+    const { wrapper, send } = mountTable()
+    await setLife(wrapper, '2000')
+    expect(send).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('Change life by at most 1000 at a time.')
+    const set = wrapper.findAll('button').find((b) => b.text() === 'Set')
+    expect(set?.attributes('disabled')).toBeDefined()
+  })
+
+  it('shows the real total right after a set, then the patched one, and keeps a typed draft', async () => {
+    const { wrapper, store, send } = mountTable()
+    await setLife(wrapper, '43')
+    expect(send).toHaveBeenLastCalledWith({ type: 'life', delta: 3 })
+    // Back to the total the table has, before any patch — so if the set is refused, there is
+    // no phantom 43 in the box to begin with.
+    expect((lifeBox(wrapper).element as HTMLInputElement).value).toBe('40')
+
+    // Applied: the patch brings the new total into the box.
+    store.handleMessage({
+      type: 'patch',
+      patch: patch(2, { seats: [{ ...store.seatById(MINE)!, life: 43 }] }),
+    })
+    await nextTick()
+    expect((lifeBox(wrapper).element as HTMLInputElement).value).toBe('43')
+
+    // A number still being typed is not clobbered by a refusal of something else.
+    await lifeBox(wrapper).setValue('50')
+    store.handleMessage({ type: 'error', id: 7, code: 'too_fast', message: 'Slow down' })
+    await nextTick()
+    expect((lifeBox(wrapper).element as HTMLInputElement).value).toBe('50')
+  })
+
+  it('disables a "−" on a total at zero, and enables it once there is something to take', async () => {
+    const { wrapper, store, send } = mountTable()
+    const less = wrapper.get('[aria-label="Less poison"]')
+    const lessDamage = wrapper.get('[aria-label="Less commander damage from Bo"]')
+    expect(less.attributes('disabled')).toBeDefined()
+    expect(lessDamage.attributes('disabled')).toBeDefined()
+    await less.trigger('click')
+    expect(send).not.toHaveBeenCalled()
+
+    store.handleMessage({
+      type: 'patch',
+      patch: patch(2, {
+        seats: [
+          { ...store.seatById(MINE)!, counters: { poison: 1 }, commander_damage: { [THEIRS]: 2 } },
+        ],
+      }),
+    })
+    await nextTick()
+    expect(wrapper.get('[aria-label="Less poison"]').attributes('disabled')).toBeUndefined()
+    expect(
+      wrapper.get('[aria-label="Less commander damage from Bo"]').attributes('disabled'),
+    ).toBeUndefined()
+    await wrapper.get('[aria-label="Less poison"]').trigger('click')
+    expect(send).toHaveBeenLastCalledWith({ type: 'player_counter', name: 'poison', delta: -1 })
+  })
+})
+
+describe('PlayTable dragging an attached card', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+  })
+
+  afterEach(() => {
+    while (mounted.length) mounted.pop()?.unmount()
+    document.body.innerHTML = ''
+  })
+
+  /** My Elves wearing an equipment. */
+  function equipped(): PlaySnapshot {
+    const base = snapshot()
+    return snapshot({
+      seats: base.seats.map((s) => (s.id === MINE ? { ...s, battlefield: [111, 141] } : s)),
+      cards: [
+        ...base.cards,
+        view(141, 'battlefield', MINE, def('Bonesplitter'), { attached_to: 111, x: 0.9, y: 0.9 }),
+      ],
+    })
+  }
+
+  /** My Pacifism on *their* Birds: attached, but drawn on my board at its own place. */
+  function pacifyingTheirs(): PlaySnapshot {
+    const base = snapshot()
+    return snapshot({
+      seats: base.seats.map((s) => (s.id === MINE ? { ...s, battlefield: [111, 141] } : s)),
+      cards: [
+        ...base.cards,
+        view(141, 'battlefield', MINE, def('Pacifism'), { attached_to: 211, x: 0.8, y: 0.8 }),
+      ],
+    })
+  }
+
+  /**
+   * Drag a card and drop it. `onto` is what the document reports under the pointer at the
+   * drop (jsdom has no layout, so `elementFromPoint` is stubbed): nothing, or a board.
+   */
+  function drag(el: Element, onto: Element | null = null) {
+    let asked = 0
+    Object.defineProperty(document, 'elementFromPoint', {
+      configurable: true,
+      value: () => {
+        asked += 1
+        return onto
+      },
+    })
+    try {
+      pointer(el, 'pointerdown', 40, 40)
+      pointer(window, 'pointermove', 140, 140)
+      pointer(window, 'pointerup', 140, 140)
+    } finally {
+      delete (document as { elementFromPoint?: unknown }).elementFromPoint
+    }
+    // The drop really asked the document what was under it.
+    expect(asked).toBeGreaterThan(0)
+  }
+
+  function myBoard(wrapper: ReturnType<typeof mount>): Element {
+    return wrapper.get(`[data-play-drop="battlefield"][data-play-seat="${MINE}"]`).element
+  }
+
+  function positionsFor(send: ReturnType<typeof vi.fn>, card: number) {
+    return send.mock.calls.filter(
+      ([action]) => action.type === 'set_position' && action.card === card,
+    )
+  }
+
+  it('sends no position for an attached card — it is drawn under its host regardless', () => {
+    const { wrapper, send } = mountTable(equipped())
+    drag(wrapper.get('[aria-label="Bonesplitter, attached"]').element)
+    drag(wrapper.get('[aria-label="Bonesplitter, attached"]').element, myBoard(wrapper))
+    expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'set_position' }))
+  })
+
+  it("still drags a card attached to another seat's permanent — it is drawn at its own place", () => {
+    // Their Birds is laid out on their board, not mine, so my Pacifism is drawn at its own
+    // x/y: a drag has to move it, on the stream and on the drop, whatever the drop lands on.
+    const { wrapper, send } = mountTable(pacifyingTheirs())
+    drag(wrapper.get('[aria-label="Pacifism, attached"]').element)
+    expect(positionsFor(send, 141)).toHaveLength(2)
+    send.mockClear()
+    drag(wrapper.get('[aria-label="Pacifism, attached"]').element, myBoard(wrapper))
+    expect(positionsFor(send, 141).length).toBeGreaterThanOrEqual(1)
+  })
+
+  it('still moves the host, and its attachments with it', () => {
+    const { wrapper, send } = mountTable(equipped())
+    drag(wrapper.get('[aria-label="Llanowar Elves"]').element)
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ type: 'set_position', card: 111 }))
   })
 })
