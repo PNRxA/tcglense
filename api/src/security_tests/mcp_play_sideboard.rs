@@ -204,6 +204,7 @@ async fn the_assistant_lists_its_own_sideboard_and_only_counts_the_users() {
                 x: None,
                 y: None,
                 face_down: None,
+                face: None,
             },
         )
         .await

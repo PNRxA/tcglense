@@ -13,8 +13,9 @@ import type { PlayCardView, PlayPlacement, PlayZone } from '@/lib/api/play'
 
 // Looking through a pile — three jobs that are the same dialog.
 //
-// 1. **A public zone** (anyone's graveyard, exile or command zone; my own hand). A list, with
-//    the owner's own cards carrying their normal context menu.
+// 1. **A public zone** (anyone's graveyard, exile or command zone; my own hand). A list, every
+//    card carrying its context menu — the owner's the full one, anyone else's "Make a token
+//    copy" (and a Copy button, so touch needs no long press).
 // 2. **The top of my library** (`look_top`). Order is the whole point — a scry or a Brainstorm
 //    is "these three, in *this* order" — so the list is reorderable and ends in one explicit
 //    "put them back in this order" (`reorder_top`) — or, for the other half of Magic's
@@ -123,6 +124,16 @@ function take(card: PlayCardView, zone: PlayZone) {
   table.closeViewer()
 }
 
+/** Whether a card in someone else's pile offers a token copy (the menu's own rule). */
+function copyable(card: PlayCardView): boolean {
+  return table.menuFor(card, viewerZone.value).some((action) => action.id === 'clone')
+}
+
+function copy(card: PlayCardView) {
+  table.runMenuAction('clone', card)
+  table.closeViewer()
+}
+
 /** "Search, then shuffle": the search is over once the library is shuffled. */
 function shuffleAndClose() {
   if (!table.canAct.value) return
@@ -199,7 +210,7 @@ function onOpenChange(value: boolean) {
           :class="isLookTop ? 'sm:grid-cols-[repeat(auto-fill,minmax(8rem,1fr))]' : ''"
         >
           <li v-for="(card, index) in cards" :key="card.id" class="space-y-1">
-            <PlayCardMenu v-if="ownZone" :card="card" :zone="viewerZone">
+            <PlayCardMenu v-if="!isPeek" :card="card" :zone="viewerZone">
               <PlayCard :card="card" :game="table.store.game" size="small" />
             </PlayCardMenu>
             <PlayCard v-else :card="card" :game="table.store.game" size="small" />
@@ -224,6 +235,11 @@ function onOpenChange(value: boolean) {
               >
                 Hand
               </Button>
+            </div>
+
+            <!-- Someone else's pile: the one thing I may do with their card is copy it. -->
+            <div v-else-if="!ownZone && !isPeek && copyable(card)" class="flex justify-center">
+              <Button variant="ghost" size="sm" class="px-1.5" @click="copy(card)">Copy</Button>
             </div>
 
             <template v-if="isPeek">

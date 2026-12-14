@@ -10,8 +10,9 @@
 //!   answers `NoSuchCard` to every action, exactly like an id that never existed. Its owner
 //!   moves cards out of it with plain `MoveCard`; into it goes only a card the actor **owns**
 //!   that is not a token (`NotSideboardable` otherwise). Nothing else applies there (no tap,
-//!   counter, face, reveal or attachment), and draws, shuffles, mulligans and library reads
-//!   never touch it.
+//!   counter, face, reveal, attachment, copy or change of control — `WrongZone`; a move out
+//!   of it takes `face` like a hand card's, a move into it lands on face 0), and draws,
+//!   shuffles, mulligans and library reads never touch it.
 //! - A seat changes only its **own** life, counters and commander damage taken.
 //! - `start`, `set_active`, `end_game` are host-only, and the last two stay open to a host
 //!   who is out; `set_active` never hands the turn to an out seat. `concede` with one seat
@@ -24,7 +25,8 @@
 //! - A token (`def.is_token`) leaving the battlefield is deleted (`Changes::removed`).
 //! - Moving a card onto the battlefield untaps it, clears `attached_to` on it and on
 //!   anything attached to it, and (unless `face_down` says otherwise) turns it face up on
-//!   face 0; moving it off the battlefield does the same reset. Cards attached to a card
+//!   face 0 (or the `face` a `move_card` names); moving it off the battlefield does the
+//!   same reset. Cards attached to a card
 //!   that leaves the battlefield are detached (they stay where they are).
 //! - Ordered zones: `placement` `Top` (default) inserts at index 0, `Bottom` pushes.
 //!   `library[0]` / `graveyard[0]` are the tops. `hand` appends at the end.
@@ -464,8 +466,9 @@ fn dispatch(
             x,
             y,
             face_down,
+            face,
         } => moves::move_card(
-            state, actor, card, zone, placement, x, y, face_down, now, changes,
+            state, actor, card, zone, placement, x, y, face_down, face, now, changes,
         )
         .map(|()| None),
         Action::MoveLibraryCard {
@@ -512,6 +515,9 @@ fn dispatch(
         }
         Action::TakeControl { card, x, y } => {
             cards::take_control(state, actor, card, x, y, now, changes).map(|()| None)
+        }
+        Action::GiveControl { card, to } => {
+            cards::give_control(state, actor, card, to, now, changes).map(|()| None)
         }
         Action::CreateToken {
             name,

@@ -45,6 +45,26 @@ pub fn full_card_view(card: &CardInstance) -> CardView {
     }
 }
 
+/// May `viewer` see what this card **is** (its `def`)? The one visibility predicate: both
+/// [`card_view`] and the engine's `clone_card` (a seat may copy only a card it can see) call
+/// it, so a new kind of hidden card is one change here and every reader follows.
+///
+/// - a library card: nobody (its owner included — the order is the secret);
+/// - a hand card: its owner, or everyone once it is `revealed`;
+/// - a sideboard card: its owner only, never revealed (seeing it is not copying it —
+///   `clone_card` refuses its owner as `wrong_zone`, and every other seat as `no_such_card`);
+/// - a face-down battlefield card: its controller only;
+/// - everything else (battlefield face up, graveyard, exile, command zone): everyone.
+pub fn sees_def(card: &CardInstance, viewer: Option<SeatId>) -> bool {
+    match card.zone {
+        Zone::Library => false,
+        Zone::Hand => viewer == Some(card.owner) || card.revealed,
+        Zone::Sideboard => viewer == Some(card.owner),
+        Zone::Battlefield if card.face_down => viewer == Some(card.controller),
+        _ => true,
+    }
+}
+
 /// The card as `viewer` sees it; `None` when the viewer may not know it is there at all
 /// (in a library, in someone else's hand and not revealed, or in someone else's sideboard).
 ///
@@ -54,26 +74,21 @@ pub fn full_card_view(card: &CardInstance) -> CardView {
 /// `power_toughness` (a printed 3/3 on a morph is a tell). Its `counters` stay: counters
 /// sit on top of the card in paper and everyone can count them.
 pub fn card_view(card: &CardInstance, viewer: Option<SeatId>) -> Option<CardView> {
+    if sees_def(card, viewer) {
+        return Some(full_card_view(card));
+    }
     match card.zone {
-        // A library is a count to everyone, its owner included — the order is the secret.
-        Zone::Library => None,
-        Zone::Hand => {
-            if viewer == Some(card.owner) || card.revealed {
-                Some(full_card_view(card))
-            } else {
-                None
-            }
-        }
-        // A sideboard is its owner's alone — nothing there is ever revealed.
-        Zone::Sideboard => (viewer == Some(card.owner)).then(|| full_card_view(card)),
-        Zone::Battlefield if card.face_down && viewer != Some(card.controller) => {
+        // A hidden zone: the viewer may not know the card is there at all (a sideboard is
+        // its owner's alone — nothing there is ever revealed, so it has no exception).
+        Zone::Library | Zone::Hand | Zone::Sideboard => None,
+        // A public zone holding a card the viewer may not read: an id with no identity.
+        _ => {
             let mut view = full_card_view(card);
             view.def = None;
             view.face_index = 0;
             view.power_toughness = None;
             Some(view)
         }
-        _ => Some(full_card_view(card)),
     }
 }
 

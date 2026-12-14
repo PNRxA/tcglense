@@ -96,6 +96,7 @@ fn mv(card: CardId, zone: Zone) -> Action {
         x: None,
         y: None,
         face_down: None,
+        face: None,
     }
 }
 
@@ -308,6 +309,7 @@ fn a_sideboard_card_to_the_library_bottom_is_a_card_and_forgets_the_peek() {
             x: None,
             y: None,
             face_down: None,
+            face: None,
         },
     );
     assert_eq!(last_log(&state), "Alice moved a card to the library");
@@ -401,6 +403,7 @@ fn face_down_from_the_sideboard_stays_a_card() {
             x: None,
             y: None,
             face_down: Some(true),
+            face: None,
         },
     );
     assert_eq!(last_log(&state), "Alice moved a card to the battlefield");
@@ -511,6 +514,17 @@ fn another_seats_sideboard_id_answers_exactly_like_a_made_up_one() {
                 y: None,
             },
             Action::CloneCard { card },
+            Action::GiveControl { card, to: ALICE },
+            Action::GiveControl { card, to: BOB },
+            Action::MoveCard {
+                card,
+                zone: Zone::Battlefield,
+                placement: None,
+                x: None,
+                y: None,
+                face_down: None,
+                face: Some(1),
+            },
         ]
     };
     for (real, fake) in every_action(theirs).into_iter().zip(every_action(MADE_UP)) {
@@ -581,6 +595,13 @@ fn nothing_but_a_move_applies_to_your_own_sideboard_card() {
             ActionError::WrongZone,
         ),
         (Action::CloneCard { card: mine }, ActionError::WrongZone),
+        (
+            Action::GiveControl {
+                card: mine,
+                to: BOB,
+            },
+            ActionError::WrongZone,
+        ),
         (
             Action::TakeControl {
                 card: mine,
@@ -822,4 +843,200 @@ fn a_conceded_seat_keeps_its_sideboard_hidden_and_moves_nothing_in_or_out() {
     let bobs_hand = seat(&state, BOB).hand[0];
     step(&mut state, &mut rng, BOB, mv(bobs_hand, Zone::Sideboard));
     step(&mut state, &mut rng, BOB, mv(bobs_side, Zone::Hand));
+}
+
+/// Give a sideboard card a real back face (a modal double-faced card), in place.
+fn make_mdfc(state: &mut RoomState, id: CardId, back: &str) {
+    let card = state.cards.get_mut(&id).expect("card");
+    let mut back_face = card.def.faces[0].clone();
+    back_face.name = back.to_string();
+    back_face.type_line = Some("Land".to_string());
+    card.def.faces.push(back_face);
+    card.def.back_image = true;
+}
+
+fn mv_face(card: CardId, zone: Zone, face_down: Option<bool>, face: Option<u8>) -> Action {
+    Action::MoveCard {
+        card,
+        zone,
+        placement: None,
+        x: None,
+        y: None,
+        face_down,
+        face,
+    }
+}
+
+#[test]
+fn a_sideboard_card_plays_its_back_face_like_a_hand_card() {
+    let (mut state, mut rng) = started();
+    let side = seat(&state, ALICE).sideboard[0];
+    make_mdfc(&mut state, side, "Alice Secret Back");
+
+    // A face the card doesn't have: refused before anything moves.
+    let err = refused(
+        &mut state,
+        &mut rng,
+        ALICE,
+        mv_face(side, Zone::Battlefield, None, Some(2)),
+    );
+    assert_eq!(err.code(), "invalid");
+
+    // Face up on its back: public on arrival, so the log names it and the face it shows.
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        mv_face(side, Zone::Battlefield, None, Some(1)),
+    );
+    assert_eq!(state.cards[&side].face_index, 1);
+    assert_eq!(
+        last_log(&state),
+        "Alice moved Alice Secret Side 0 to the battlefield as Alice Secret Back"
+    );
+
+    // Back into the sideboard: `face` is ignored there and the card waits on its front.
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        mv_face(side, Zone::Sideboard, None, Some(1)),
+    );
+    assert_eq!(state.cards[&side].face_index, 0);
+
+    // Face down with a `face`: the face is ignored, and nobody is told what it was.
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        mv_face(side, Zone::Battlefield, Some(true), Some(1)),
+    );
+    assert_eq!(last_log(&state), "Alice moved a card to the battlefield");
+    let card = &state.cards[&side];
+    assert!(card.face_down && card.face_index == 0);
+    step(&mut state, &mut rng, ALICE, mv(side, Zone::Sideboard));
+
+    // Turned over in hand, then sideboarded: it doesn't wait stuck on its back (nothing can
+    // turn it over in there), and the hand → sideboard trip is still "a card".
+    step(&mut state, &mut rng, ALICE, mv(side, Zone::Hand));
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::ToggleFace { card: side },
+    );
+    assert_eq!(state.cards[&side].face_index, 1);
+    step(&mut state, &mut rng, ALICE, mv(side, Zone::Sideboard));
+    assert_eq!(last_log(&state), "Alice moved a card to the sideboard");
+    assert_eq!(state.cards[&side].face_index, 0);
+}
+
+#[test]
+fn nobody_sees_or_copies_a_sideboard_card_but_its_owner_sees_it() {
+    let (mut state, mut rng) = started();
+    let side = seat(&state, ALICE).sideboard[0];
+    let card = state.cards[&side].clone();
+    // The one visibility predicate: the owner alone, never another seat or a spectator.
+    assert!(view::sees_def(&card, Some(ALICE)));
+    assert!(!view::sees_def(&card, Some(BOB)));
+    assert!(!view::sees_def(&card, None));
+    // Seeing it is not copying it: the owner's copy is `wrong_zone`, Bob's is a made-up id.
+    assert_eq!(
+        refused(
+            &mut state,
+            &mut rng,
+            ALICE,
+            Action::CloneCard { card: side }
+        ),
+        ActionError::WrongZone
+    );
+    assert_eq!(
+        refused(&mut state, &mut rng, BOB, Action::CloneCard { card: side }),
+        refused(
+            &mut state,
+            &mut rng,
+            BOB,
+            Action::CloneCard { card: MADE_UP }
+        ),
+    );
+}
+
+#[test]
+fn nothing_the_token_dialog_or_a_copy_makes_goes_into_a_sideboard() {
+    let (mut state, mut rng) = started();
+    let token = |name: &str, card_id: Option<&str>, type_line: &str| Action::CreateToken {
+        name: name.into(),
+        card_id: card_id.map(str::to_string),
+        type_line: Some(type_line.into()),
+        power_toughness: None,
+        colors: Vec::new(),
+        x: None,
+        y: None,
+        count: 1,
+    };
+    // An emblem, a dungeon, a helper card, a token copy of "any card" from the catalog…
+    for action in [
+        token("Emblem — Ajani", Some("emblem-ajani"), "Emblem — Ajani"),
+        token("Tomb of Annihilation", Some("dungeon-tomb"), "Dungeon"),
+        token("The Monarch", Some("helper-monarch"), "Card"),
+        token("Lightning Bolt", Some("ext-bolt"), "Instant"),
+    ] {
+        step(&mut state, &mut rng, ALICE, action);
+        let made = *seat(&state, ALICE).battlefield.last().unwrap();
+        let err = refused(&mut state, &mut rng, ALICE, mv(made, Zone::Sideboard));
+        assert_eq!(
+            err.code(),
+            "not_sideboardable",
+            "{}",
+            state.cards[&made].def.name
+        );
+    }
+    // …and a `clone_card` copy, of her own permanent and of a card in Bob's graveyard.
+    let mine = seat(&state, ALICE).hand[0];
+    step(&mut state, &mut rng, ALICE, mv(mine, Zone::Battlefield));
+    let bobs = seat(&state, BOB).hand[0];
+    step(&mut state, &mut rng, BOB, mv(bobs, Zone::Graveyard));
+    for source in [mine, bobs] {
+        step(
+            &mut state,
+            &mut rng,
+            ALICE,
+            Action::CloneCard { card: source },
+        );
+        let copy = *seat(&state, ALICE).battlefield.last().unwrap();
+        assert!(state.cards[&copy].def.is_token);
+        let err = refused(&mut state, &mut rng, ALICE, mv(copy, Zone::Sideboard));
+        assert_eq!(err.code(), "not_sideboardable");
+    }
+}
+
+#[test]
+fn a_permanent_given_away_goes_into_nobodys_sideboard_until_it_comes_home() {
+    let (mut state, mut rng) = started();
+    let mine = seat(&state, ALICE).hand[0];
+    step(&mut state, &mut rng, ALICE, mv(mine, Zone::Battlefield));
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::GiveControl {
+            card: mine,
+            to: BOB,
+        },
+    );
+    // Bob controls it but doesn't own it: never his sideboard (nor Alice's, by him).
+    let err = refused(&mut state, &mut rng, BOB, mv(mine, Zone::Sideboard));
+    assert_eq!(err.code(), "not_sideboardable");
+    // Alice owns it but doesn't control it: she can't move it at all while it's lent.
+    let err = refused(&mut state, &mut rng, ALICE, mv(mine, Zone::Sideboard));
+    assert_eq!(err, ActionError::NotYourCard);
+    // Once it is home — Bob puts it in a graveyard, which is Alice's — she may sideboard it.
+    step(&mut state, &mut rng, BOB, mv(mine, Zone::Graveyard));
+    assert_eq!(state.cards[&mine].owner, ALICE);
+    step(&mut state, &mut rng, ALICE, mv(mine, Zone::Sideboard));
+    let name = state.cards[&mine].def.name.clone();
+    assert_eq!(
+        last_log(&state),
+        format!("Alice moved {name} to the sideboard")
+    );
 }

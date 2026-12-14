@@ -127,10 +127,12 @@ pub enum PlayAction {
     /// card into the row for its type (creatures, other permanents, artifacts, lands) beside
     /// what is already there. Give x/y (0–1, the card's centre on your battlefield) only to
     /// put a card somewhere particular — both or neither: one alone puts the other at the
-    /// middle. A token that leaves the battlefield ceases to exist. Your sideboard (cards
+    /// middle. A token that leaves the battlefield ceases to exist. face (battlefield, face
+    /// up only) plays a double-faced card showing that face: 1 = its back (a modal
+    /// double-faced card cast as its back face); omitted = its front. Your sideboard (cards
     /// outside the game — a companion is in the command zone instead): move a card from it
-    /// with its id (a wish → hand, a companion-style cast → battlefield), or put one of your
-    /// own non-token cards into it.
+    /// with its id (a wish → hand, a companion-style cast → battlefield, face as above), or
+    /// put one of your own non-token cards into it.
     MoveCard {
         card: CardId,
         zone: PlayZone,
@@ -146,6 +148,9 @@ pub enum PlayAction {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(with = "bool")]
         face_down: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "u8")]
+        face: Option<u8>,
     },
     /// Move a library card you were just shown by look_top / search_library (a tutor, or a
     /// scry to the bottom). Onto the battlefield, omit x and y as for move_card.
@@ -222,6 +227,12 @@ pub enum PlayAction {
         #[schemars(with = "f32")]
         y: Option<f32>,
     },
+    /// Hand one of your permanents to another seat still in the game (to = its seat id): it
+    /// joins the row for its type on their battlefield. Its owner never changes.
+    GiveControl {
+        card: CardId,
+        to: SeatId,
+    },
     /// Create count (1–20) identical tokens on your battlefield: a name, and optionally a type
     /// line, power/toughness ("2/2") and colours (W U B R G). Omit x and y: each token takes
     /// the next free place in the row for its type line, side by side (give both or neither —
@@ -248,7 +259,11 @@ pub enum PlayAction {
         #[serde(default = "one")]
         count: u32,
     },
-    /// Make a token copy of a permanent you control.
+    /// Make a token copy of any card you can see on a battlefield or in a graveyard, exile or
+    /// command zone — any seat's, never a hand, a library or a sideboard. The copy is yours,
+    /// on your battlefield (beside the original when that is your own permanent), and as a
+    /// token it ceases to exist when it leaves the battlefield. It has no counters: add them
+    /// yourself.
     CloneCard {
         card: CardId,
     },
@@ -310,6 +325,7 @@ impl From<PlayAction> for Action {
                 x,
                 y,
                 face_down,
+                face,
             } => Action::MoveCard {
                 card,
                 zone: zone.into(),
@@ -317,6 +333,7 @@ impl From<PlayAction> for Action {
                 x,
                 y,
                 face_down,
+                face,
             },
             PlayAction::MoveLibraryCard {
                 card,
@@ -343,6 +360,7 @@ impl From<PlayAction> for Action {
             PlayAction::Reveal { card, revealed } => Action::Reveal { card, revealed },
             PlayAction::Attach { card, to } => Action::Attach { card, to },
             PlayAction::TakeControl { card, x, y } => Action::TakeControl { card, x, y },
+            PlayAction::GiveControl { card, to } => Action::GiveControl { card, to },
             PlayAction::CreateToken {
                 name,
                 card_id,
@@ -402,6 +420,7 @@ pub fn offered(action: &Action) -> bool {
         | Action::Reveal { .. }
         | Action::Attach { .. }
         | Action::TakeControl { .. }
+        | Action::GiveControl { .. }
         | Action::CreateToken { .. }
         | Action::CloneCard { .. }
         | Action::Life { .. }
@@ -686,6 +705,7 @@ mod tests {
                 x: Some(0.25),
                 y: Some(0.75),
                 face_down: Some(true),
+                face: Some(1),
             },
             PlayAction::MoveLibraryCard {
                 card: 2,
@@ -725,6 +745,7 @@ mod tests {
                 x: Some(0.5),
                 y: Some(0.5),
             },
+            PlayAction::GiveControl { card: 1, to: 7 },
             PlayAction::CreateToken {
                 name: "Soldier".to_string(),
                 card_id: Some("tok".to_string()),
@@ -796,8 +817,8 @@ mod tests {
                 "{tag} missing from the schema"
             );
         }
-        // …the samples cover every mirror variant (28), and the three left out are not offered.
-        assert_eq!(offered_tags.len(), 28);
+        // …the samples cover every mirror variant (29), and the three left out are not offered.
+        assert_eq!(offered_tags.len(), 29);
         for withheld in ["set_active", "end_game", "set_position"] {
             assert!(!text.contains(&format!("\"{withheld}\"")), "{withheld}");
         }
@@ -840,7 +861,7 @@ mod tests {
         )
         .unwrap();
         match Action::from(parsed) {
-            Action::MoveCard { x, y, .. } => assert_eq!((x, y), (None, None)),
+            Action::MoveCard { x, y, face, .. } => assert_eq!((x, y, face), (None, None, None)),
             other => panic!("{other:?}"),
         }
         // A position given still rides through untouched.

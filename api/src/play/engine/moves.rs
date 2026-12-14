@@ -145,6 +145,13 @@ pub(super) fn mulligan(
 }
 
 /// Move a card the actor controls and can see.
+///
+/// `face` picks the face a card enters the battlefield showing (a modal double-faced card
+/// played as its back). It is honoured only where it means something — the battlefield,
+/// face up — and ignored elsewhere, as `face_down` is off the battlefield and `placement`
+/// on it; where it is honoured it must name one of the card's faces (`def.faces`, the same
+/// list `toggle_face` flips through: a second face exists iff `faces.len() > 1`), or the
+/// move is refused before anything changes.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn move_card(
     state: &mut RoomState,
@@ -155,6 +162,7 @@ pub(super) fn move_card(
     x: Option<f32>,
     y: Option<f32>,
     face_down: Option<bool>,
+    face: Option<u8>,
     now: DateTime<Utc>,
     changes: &mut Changes,
 ) -> Result<(), ActionError> {
@@ -163,8 +171,20 @@ pub(super) fn move_card(
     // seat's sideboard card.
     let instance = controlled(state, card, actor)?;
     may_enter(instance, actor, zone)?;
+    // Only the battlefield, face up, honours `face` — a move into the sideboard (or any other
+    // zone) ignores it and lands on face 0 like every zone reset.
+    let face = if zone == Zone::Battlefield && face_down != Some(true) {
+        match face {
+            Some(index) if usize::from(index) >= instance.def.faces.len() => {
+                return Err(ActionError::Invalid("that card has no such face"));
+            }
+            face => face,
+        }
+    } else {
+        None
+    };
     move_card_core(
-        state, actor, card, zone, placement, x, y, face_down, now, changes,
+        state, actor, card, zone, placement, x, y, face_down, face, now, changes,
     );
 
     Ok(())
@@ -204,7 +224,7 @@ pub(super) fn move_library_card(
     }
     may_enter(instance, actor, zone)?;
     move_card_core(
-        state, actor, card, zone, placement, x, y, face_down, now, changes,
+        state, actor, card, zone, placement, x, y, face_down, None, now, changes,
     );
 
     Ok(())
@@ -405,7 +425,8 @@ pub(super) fn search_library(
 }
 
 /// The shared body of `move_card` / `move_library_card`, after the caller has established
-/// that `id` exists and the actor may move it.
+/// that `id` exists and the actor may move it (and, for `face`, that it is one of the card's
+/// faces and the move is onto the battlefield face up — `None` otherwise).
 #[allow(clippy::too_many_arguments)]
 fn move_card_core(
     state: &mut RoomState,
@@ -416,6 +437,7 @@ fn move_card_core(
     x: Option<f32>,
     y: Option<f32>,
     face_down: Option<bool>,
+    face: Option<u8>,
     now: DateTime<Utc>,
     changes: &mut Changes,
 ) {
@@ -432,7 +454,19 @@ fn move_card_core(
 
     let going_face_down = to == Zone::Battlefield && face_down == Some(true);
     let label = move_label(&name, from, to, was_face_down, going_face_down);
-    let text = format!("{who} moved {label} to the {}", zone_label(to));
+    // Entering face up on another face: the card is public on arrival (`move_label` named
+    // it), so the face it shows is too.
+    let back_face = face
+        .filter(|index| *index > 0 && label == name)
+        .and_then(|index| card.def.faces.get(usize::from(index)))
+        .map(|f| f.name.clone());
+    let text = match back_face {
+        Some(face_name) => format!(
+            "{who} moved {label} to the {} as {face_name}",
+            zone_label(to)
+        ),
+        None => format!("{who} moved {label} to the {}", zone_label(to)),
+    };
 
     // Only the battlefield is the *controller's*: every other zone belongs to the card's
     // owner, so a borrowed permanent goes to its owner's graveyard and the loan ends there.
@@ -478,11 +512,20 @@ fn move_card_core(
         if touching_battlefield {
             card.tapped = false;
             card.attached_to = None;
-            card.face_index = 0;
+            card.face_index = if to == Zone::Battlefield {
+                face.unwrap_or(0)
+            } else {
+                0
+            };
             card.face_down = going_face_down;
         }
         if leaving_battlefield {
             card.counters.clear();
+        }
+        // Nothing turns a card over inside a sideboard (`toggle_face` refuses it there), so
+        // it waits on its front face — a card flipped in hand doesn't arrive stuck on its back.
+        if to == Zone::Sideboard {
+            card.face_index = 0;
         }
     }
     if to == Zone::Battlefield {

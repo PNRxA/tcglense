@@ -2326,7 +2326,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   slot nothing of that seat's sits on, a few bounded overflow layers that never stack two
   cards — inside the action, so it is atomic with the move and every client
   (the SPA's "Play" and menu "Take control", an assistant over MCP) gets the same layout. A position given is honoured
-  exactly; `clone_card` (beside the original) and `set_position` (a drag) never auto-place.
+  exactly; `clone_card` of the actor's own permanent (beside the original) and `set_position`
+  (a drag) never auto-place — a copy of anything else, and `give_control`, always do.
 - **Hidden information is filtered in `view.rs` only, and the log never leaks what the view
   hid.** The persisted state and the engine hold everything in the clear; the socket layer
   never sends a `RoomState`, only a `Snapshot`/`Patch`/`Peek` built by `view::snapshot_for` /
@@ -2358,8 +2359,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `look_top` / `search_library` log only that they happened. A new action that can name a card
   must go through those two helpers. **Where a card lands is information too:** a card that
   reaches a battlefield with no position (`move_card` / `move_library_card` with neither `x`
-  nor `y`, `take_control` / `create_token` without them) is filed by `engine::layout` into the
-  row for its **visible** face's type, and a card going on **face down** always takes the
+  nor `y`, `take_control` / `create_token` without them, `give_control`, a `clone_card` not
+  beside its own original) is filed by `engine::layout` into the row for its **visible**
+  face's type (for `move_card`'s optional `face`, the face it enters showing), and a card going on **face down** always takes the
   creature row (a face-down permanent is a 2/2 creature) — filing it by its real type would
   tell every viewer whether the morph is a land, a leak no view filter could catch because
   `x`/`y` are public (`engine/layout_tests.rs` pins it). The library is addressable only through a **peek**:
@@ -2374,7 +2376,23 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   **controls** — the battlefield by `controller`, every other zone by `owner` — and a move to
   a non-battlefield zone lands in the **owner's** list (`move_card_core`'s `destination`), so
   a permanent taken with `TakeControl` goes to its own owner's graveyard and the loan ends
-  there. The **sideboard** is reached by plain `MoveCard` only (its owner sees it whole, so no
+  there. Control moves both ways through **one body**, `cards::change_controller`:
+  `take_control` (a battlefield card another seat controls, to the actor) and `give_control`
+  (a battlefield card the actor controls — `controlled`'s answer otherwise — to another seat
+  that exists, `no_such_seat`, and is not `out`, `invalid`) change only `controller` and the
+  position; ownership, tapped state, counters, face, face-down-ness and attachments are left
+  as they were, so a face-down card handed over is then seen whole by its new controller
+  alone (the view's controller rule). **A copy is of what the actor can see:** `clone_card`
+  takes any seat's battlefield / graveyard / exile / command-zone card, gated by
+  `view::sees_def` — the one predicate `view::card_view` filters with, so a new kind of
+  hidden card is one change there and copying follows — and a card the actor may not read
+  (another seat's face-down permanent, an unrevealed hand card, any library card) answers
+  `no_such_card`, the answer a made-up id gets, never an oracle; a hand card it may see is
+  `wrong_zone` (a copied spell has been cast — it is on a battlefield or in a graveyard). The
+  copy is the actor's token: the `def` (never a commander), plus `face_index`,
+  `power_toughness` and face-down-ness only from a battlefield source — never counters,
+  attachments or tapped state.
+  The **sideboard** is reached by plain `MoveCard` only (its owner sees it whole, so no
   peek): out of it to any zone, and into it only a card the actor **owns** that is not a token
   (`moves::may_enter` → `NotSideboardable`, nothing changed) — a borrowed permanent or a token
   never waits outside the game. Every other card action is refused on a sideboard card —
@@ -2382,7 +2400,14 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `BottomRandom` (their ids must come from the last peek, which never holds one); `ToggleFace`
   is `WrongZone` too (the owner already sees both faces, and a flip nobody can see would only
   put a hidden id in everyone else's patch). Draws, shuffles, mulligans and the two library
-  reads never touch it, and a card put into the library from it clears the peek like any other. A seat changes only its **own** life, player counters and commander damage taken
+  reads never touch it, and a card put into the library from it clears the peek like any other.
+  Nor is it a public zone for the reaches across the table: `view::sees_def` is true there
+  for the owner alone, `clone_card` checks `unseen_sideboard` first (another seat's =
+  `NoSuchCard`) and refuses the actor's own as `WrongZone` (a token copy would show the table
+  a hidden card), `TakeControl`/`GiveControl` answer the same pair, every token (the token
+  dialog's emblems, dungeons and helper cards, every copy) is `NotSideboardable`, a `MoveCard`
+  out of it honours `face` exactly as from a hand, and one into it lands on face `0`. A seat
+  changes only its **own** life, player counters and commander damage taken
   (the damage map is keyed by the *source* seat but written by the seat that took it, as at a
   real table). Host-only verbs are `Start` (a socket frame, not an `Action` — it needs the
   database), `SetActive` and `EndGame`; `Concede` finishes the game when it leaves one seat
