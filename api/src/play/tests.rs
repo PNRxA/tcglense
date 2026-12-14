@@ -13,6 +13,8 @@ use super::types::{
 };
 use super::view;
 
+mod face_down_exile;
+
 const ALICE: SeatId = 10;
 const BOB: SeatId = 11;
 const CARA: SeatId = 12;
@@ -130,6 +132,16 @@ fn act(state: &mut RoomState, rng: &mut PlayRng, actor: SeatId, action: Action) 
 
 fn fails(state: &mut RoomState, rng: &mut PlayRng, actor: SeatId, action: Action) -> ActionError {
     engine::apply(state, actor, action, rng, now()).expect_err("action refused")
+}
+
+/// The id a moved card ended under: a card that went face down out of a hand or a library is
+/// re-minted (the old id in `removed`, the new one the only changed card).
+fn landed(out: &engine::Outcome, old: CardId) -> CardId {
+    if out.changes.removed.contains(&old) {
+        *out.changes.cards.iter().next().expect("the re-minted card")
+    } else {
+        old
+    }
 }
 
 fn last_log(state: &RoomState) -> String {
@@ -1141,7 +1153,7 @@ fn the_log_never_names_a_card_that_stayed_hidden() {
     assert!(!last_log(&state).contains(&name));
 
     let hidden = seat_of(&state, ALICE).hand[0];
-    act(
+    let out = act(
         &mut state,
         &mut rng,
         ALICE,
@@ -1154,6 +1166,7 @@ fn the_log_never_names_a_card_that_stayed_hidden() {
             face_down: Some(true),
         },
     );
+    let hidden = landed(&out, hidden);
     assert_eq!(last_log(&state), "Alice moved a card to the battlefield");
     assert!(card_of(&state, hidden).face_down);
 }
@@ -1301,7 +1314,7 @@ fn toggle_face_never_names_a_card_the_view_hides() {
     // the revealed Delver, so take the next card along).
     let hidden = seat_of(&state, ALICE).hand[1];
     let name = card_of(&state, hidden).def.name.clone();
-    act(
+    let out = act(
         &mut state,
         &mut rng,
         ALICE,
@@ -1314,6 +1327,7 @@ fn toggle_face_never_names_a_card_the_view_hides() {
             face_down: Some(true),
         },
     );
+    let hidden = landed(&out, hidden);
     act(
         &mut state,
         &mut rng,
@@ -1712,7 +1726,7 @@ fn cloning_a_face_down_card_copies_it_face_down_and_unnamed() {
     let (mut state, mut rng) = started(2);
     let id = seat_of(&state, ALICE).hand[0];
     let name = card_of(&state, id).def.name.clone();
-    act(
+    let out = act(
         &mut state,
         &mut rng,
         ALICE,
@@ -1725,6 +1739,7 @@ fn cloning_a_face_down_card_copies_it_face_down_and_unnamed() {
             face_down: Some(true),
         },
     );
+    let id = landed(&out, id);
     let out = act(&mut state, &mut rng, ALICE, Action::CloneCard { card: id });
     let copy_id = *out
         .changes
@@ -2225,7 +2240,7 @@ fn a_revealed_hand_card_becomes_public() {
 fn a_face_down_permanent_hides_its_definition_from_everyone_else() {
     let (mut state, mut rng) = started(2);
     let id = seat_of(&state, ALICE).hand[0];
-    act(
+    let out = act(
         &mut state,
         &mut rng,
         ALICE,
@@ -2238,6 +2253,7 @@ fn a_face_down_permanent_hides_its_definition_from_everyone_else() {
             face_down: Some(true),
         },
     );
+    let id = landed(&out, id);
     let mine = view::card_view(card_of(&state, id), Some(ALICE)).expect("visible to me");
     assert!(mine.def.is_some());
     for viewer in [Some(BOB), None] {

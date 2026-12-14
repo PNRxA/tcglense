@@ -2,7 +2,8 @@
 //! decided the assistant seat may see — a [`Snapshot`] with that seat as the viewer, a [`Peek`]
 //! answered to that seat, or the lobby's [`RoomSummary`]. Nothing here reads a `RoomState`, so
 //! nothing here can widen what the seat sees: a library is a count, another seat's hand is a
-//! count plus what it revealed, and a face-down card someone else controls has no name.
+//! count plus what it revealed, and a face-down card someone else controls — or one in exile
+//! this seat is not the `visible_to` seat of — has no name.
 //!
 //! What a viewer may see is the view's call; how much of it fits is this file's: the table is
 //! answered within [`MAX_TABLE_BYTES`] — a hard cap, whatever the board — shedding detail in a
@@ -79,6 +80,11 @@ pub struct PlayCard {
     /// The seat controlling it, when that is not its owner (gained control).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub controller: Option<SeatId>,
+    /// A face-down card in exile: the one seat that may look at it (and move it, turn it face
+    /// up or let_look another seat); absent on such a card = nobody may. When it is your seat
+    /// you see the card; otherwise it is a "face-down card" with no name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub visible_to: Option<SeatId>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -99,7 +105,8 @@ impl PlayCard {
     }
 
     /// `view` as the seat was shown it. A view with no `def` is a card this seat may not
-    /// identify (a face-down permanent someone else controls): an id and its public state only.
+    /// identify (a face-down permanent someone else controls, a face-down card in exile it may
+    /// not look at): an id and its public state only.
     pub fn from_view(view: &CardView, with_text: bool) -> Self {
         let mut card = PlayCard {
             id: view.id,
@@ -118,6 +125,7 @@ impl PlayCard {
             counters: view.counters.clone(),
             attached_to: view.attached_to,
             controller: (view.controller != view.owner).then_some(view.controller),
+            visible_to: view.visible_to,
         };
         let Some(def) = view.def.as_ref() else {
             return card;
@@ -780,6 +788,7 @@ mod tests {
             y: 0.5,
             attached_to: None,
             power_toughness: None,
+            visible_to: None,
         }
     }
 
@@ -1051,5 +1060,129 @@ mod tests {
         });
         assert!(search.cards[0].text.is_none());
         assert_eq!(search.cards[0].name, "Top");
+    }
+
+    /// A face-down card in exile, as the assistant seat is shown it through the real engine
+    /// and view: a "face-down card" with no name, catalog id or text unless the assistant is
+    /// its `visible_to` seat — and who may look rides along either way.
+    #[test]
+    fn a_face_down_exiled_card_shows_only_to_the_seat_that_may_look() {
+        use crate::play::engine;
+        use crate::play::rng::PlayRng;
+        use crate::play::types::Action;
+        use crate::play::view as play_view;
+
+        const USER: SeatId = 1;
+        const ASSISTANT: SeatId = 2;
+        let deck = |seat: SeatId| -> Vec<CardDef> {
+            (0..10)
+                .map(|n| def(&format!("Secret{seat}x{n}"), "hidden text"))
+                .collect()
+        };
+        let seats = vec![
+            engine::new_seat_state(USER, 0, "User".into(), true, deck(USER), None, 20),
+            engine::new_seat_state(ASSISTANT, 1, "Bot".into(), false, deck(ASSISTANT), None, 20),
+        ];
+        let mut state = engine::new_room_state("constructed", 20, seats);
+        let mut rng = PlayRng::seeded(3);
+        engine::start_game(&mut state, &mut rng, chrono::Utc::now()).expect("start");
+        let mut apply = |state: &mut crate::play::types::RoomState, actor, action| {
+            engine::apply(state, actor, action, &mut rng, chrono::Utc::now()).expect("accepted")
+        };
+
+        // The user foretells a card: the assistant sees an id, never the card.
+        let old = state.seats[0].hand[0];
+        let name = state.cards[&old].def.name.clone();
+        let out = apply(
+            &mut state,
+            USER,
+            Action::MoveCard {
+                card: old,
+                zone: Zone::Exile,
+                placement: None,
+                x: None,
+                y: None,
+                face_down: Some(true),
+            },
+        );
+        let id = state.seats[0].exile[0];
+        assert_ne!(id, old);
+        let snapshot = play_view::snapshot_for(&state, Some(ASSISTANT));
+        let table = super::table(&snapshot, LogWindow::newest(5));
+        let user = &table.seats[0];
+        let exiled = &user.exile.as_ref().expect("exile listed")[0];
+        assert_eq!(exiled.id, id);
+        assert_eq!(exiled.name, HIDDEN_CARD);
+        assert!(exiled.face_down && exiled.card_id.is_none() && exiled.text.is_none());
+        assert_eq!(exiled.visible_to, Some(USER));
+        let json = serde_json::to_string(&table).expect("json");
+        assert!(
+            !json.contains(&name) && !json.contains(&format!("id-{name}")),
+            "{json}"
+        );
+        assert!(json.contains("\"visible_to\":1"), "{json}");
+        // Its own patch of that move, in brief: the card as an id, the old id removed.
+        let patch = play_view::patch_for(&state, &out.changes, Some(ASSISTANT));
+        let brief = super::super::summary::move_summary(
+            &snapshot,
+            &patch,
+            LogWindow::newest(5),
+            MAX_TABLE_BYTES,
+        );
+        assert!(brief.removed_card_ids.as_ref().expect("ids").contains(&old));
+        let changed = brief.changed_cards.as_ref().expect("cards");
+        assert_eq!(changed.len(), 1);
+        assert_eq!(changed[0].card.name, HIDDEN_CARD);
+        assert!(!serde_json::to_string(&brief).expect("json").contains(&name));
+
+        // The user lets the assistant look: now it sees the card, by name and catalog id.
+        let out = apply(
+            &mut state,
+            USER,
+            Action::LetLook {
+                card: id,
+                seat: Some(ASSISTANT),
+            },
+        );
+        let snapshot = play_view::snapshot_for(&state, Some(ASSISTANT));
+        let table = super::table(&snapshot, LogWindow::newest(5));
+        let exiled = &table.seats[0].exile.as_ref().expect("exile listed")[0];
+        assert_eq!(exiled.name, name);
+        assert_eq!(
+            exiled.card_id.as_deref(),
+            Some(format!("id-{name}").as_str())
+        );
+        assert_eq!(exiled.visible_to, Some(ASSISTANT));
+        let patch = play_view::patch_for(&state, &out.changes, Some(ASSISTANT));
+        let brief = super::super::summary::move_summary(
+            &snapshot,
+            &patch,
+            LogWindow::newest(5),
+            MAX_TABLE_BYTES,
+        );
+        let changed = brief.changed_cards.as_ref().expect("cards");
+        assert_eq!(changed[0].card.name, name);
+        assert_eq!(changed[0].seat_id, USER, "still in its owner's exile");
+        // The user's own view of its card is now the id alone.
+        let users = play_view::snapshot_for(&state, Some(USER));
+        let theirs = users.cards.iter().find(|c| c.id == id).expect("listed");
+        assert!(theirs.def.is_none());
+
+        // The assistant hands the look on to nobody: it is a face-down card again.
+        apply(
+            &mut state,
+            ASSISTANT,
+            Action::LetLook {
+                card: id,
+                seat: None,
+            },
+        );
+        let snapshot = play_view::snapshot_for(&state, Some(ASSISTANT));
+        let table = super::table(&snapshot, LogWindow::newest(5));
+        let exiled = &table.seats[0].exile.as_ref().expect("exile listed")[0];
+        assert_eq!(exiled.name, HIDDEN_CARD);
+        assert_eq!(exiled.visible_to, None);
+        let json = serde_json::to_string(&table).expect("json");
+        assert!(!json.contains(&name), "{json}");
     }
 }

@@ -111,7 +111,8 @@ pub struct PlayTableSummary {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub changed_cards: Option<Vec<PlayChangedCard>>,
     /// After a move: the ids of cards it changed that your seat can no longer see (into a
-    /// library or another seat's hand) or that left the table (a token).
+    /// library or another seat's hand), that left the table (a token), or that went face
+    /// down from a hand or library under a new id (the new one is in `changed_cards`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub removed_card_ids: Option<Vec<CardId>>,
     /// What was cut (absent when nothing was).
@@ -299,6 +300,7 @@ mod tests {
             y: 0.5,
             attached_to: None,
             power_toughness: None,
+            visible_to: None,
         }
     }
 

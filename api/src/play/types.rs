@@ -11,13 +11,16 @@
 //!   ever reaches a client directly.
 //! - **Views** ([`Snapshot`], [`Patch`], [`SeatSnapshot`], [`CardView`]) — what one viewer
 //!   is allowed to see, computed by `view.rs`. A library is a count, another seat's hand is
-//!   a count, a face-down card someone else controls is an id with no `def`.
+//!   a count, a face-down card someone else controls is an id with no `def`, and a face-down
+//!   card in exile is an id with no `def` for everyone but its one `visible_to` seat.
 //! - **Messages** ([`ClientMessage`], [`Action`], [`ServerMessage`]) — the socket frames.
 //!
 //! Ids: a [`SeatId`] is the `play_seats.id` row id (stable across restarts, and what the
 //! REST side hands out); a [`CardId`] is a random `u32` unique within the room, minted by
 //! the engine when a game starts or a token is made — never a catalog id, so a client
-//! can't address a card it hasn't been shown.
+//! can't address a card it hasn't been shown. A card that goes face down out of a library or
+//! an unrevealed hand is re-minted (a fresh id; the old one rides `Patch::removed`), so the
+//! id it had when the table last saw it can't name it.
 
 use std::collections::BTreeMap;
 
@@ -222,6 +225,11 @@ pub struct CardInstance {
     pub attached_to: Option<CardId>,
     /// Free-text P/T override for tokens typed in at the table (`3/3`).
     pub power_toughness: Option<String>,
+    /// The one seat that may look at this card while it is **face down in exile** (`None` =
+    /// nobody may). Meaningful only while `zone == Exile && face_down`; the engine keeps it
+    /// `None` in every other state. Absent in a table persisted before the field existed.
+    #[serde(default)]
+    pub visible_to: Option<SeatId>,
 }
 
 /// One seat's table: its zones (ordered id lists; `library[0]` is the **top**), its life and
@@ -319,7 +327,8 @@ pub struct RoomState {
 // ---------- Views ----------
 
 /// A card as one viewer sees it. `def: None` means the viewer may know the card exists (a
-/// face-down permanent someone else controls) but not what it is.
+/// face-down permanent someone else controls, or a face-down card in exile the viewer is not
+/// the `visible_to` seat of) but not what it is.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export, rename = "PlayCardView"))]
 pub struct CardView {
@@ -337,6 +346,10 @@ pub struct CardView {
     pub y: f32,
     pub attached_to: Option<CardId>,
     pub power_toughness: Option<String>,
+    /// For a face-down card in exile: the one seat that may look at it (`None` = nobody may).
+    /// Sent to every viewer — *who* may look is public, *what* the card is is not. `None` in
+    /// every other state.
+    pub visible_to: Option<SeatId>,
 }
 
 /// One seat as a viewer sees it: public zones as id lists, the library as a count, the hand
@@ -416,7 +429,9 @@ pub enum Placement {
 /// Everything a seat can do at the table. Validated by `engine::apply` against the actor:
 /// a seat may only move/tap/counter cards it **controls** (hand + library + graveyard +
 /// exile + command are owner-controlled zones), only change its **own** life/counters, and
-/// only the host may `start`, `set_active` and `end_game`.
+/// only the host may `start`, `set_active` and `end_game`. The one widening: a **face-down
+/// card in exile** answers to its owner *and* to its `visible_to` seat (move it, turn it face
+/// up, `let_look`).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export, rename = "PlayAction"))]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -435,7 +450,12 @@ pub enum Action {
     /// Battlefield placement uses `x`/`y` (with neither, the first free slot of the row for
     /// the card's type — a face-down card the creature row); ordered zones use `placement`
     /// (default top).
-    /// A token leaving the battlefield is deleted.
+    /// A token leaving the battlefield is deleted. `face_down: true` is honoured onto the
+    /// battlefield and into **exile** (the card lands in its owner's exile face down, and the
+    /// actor becomes its `visible_to` seat); anywhere else it is ignored. A card going face
+    /// down out of a library or an unrevealed hand gets a **new id** (the old one is
+    /// `removed`). An exile → exile move of a face-down card keeps it face down and keeps its
+    /// `visible_to` unless `face_down: false`.
     MoveCard {
         card: CardId,
         zone: Zone,
@@ -480,9 +500,19 @@ pub enum Action {
     ToggleFace {
         card: CardId,
     },
+    /// Battlefield, or exile: turning an exiled card face down makes the actor (its owner)
+    /// its `visible_to` seat; turning a face-down exiled card face up (its owner or its
+    /// `visible_to` seat) makes it public.
     SetFaceDown {
         card: CardId,
         face_down: bool,
+    },
+    /// Hand the look at a face-down card in exile to `seat` (or to nobody, `None`). Its owner
+    /// or its current `visible_to` seat only; any other zone or a face-up card is
+    /// `WrongZone`, an unknown seat `NoSuchSeat`.
+    LetLook {
+        card: CardId,
+        seat: Option<SeatId>,
     },
     /// Add `delta` to a named counter on a card (result ≤ 0 removes it).
     Counter {

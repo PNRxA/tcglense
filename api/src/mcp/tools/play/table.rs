@@ -109,7 +109,8 @@ pub fn tool() -> Tool {
          life, counters, library and hand counts, battlefield, command zone, graveyard and \
          exile; your own hand; whose turn and which phase; and the newest log lines. Other \
          players' hands and every library stay hidden — a library is only a count, even yours \
-         — and a face-down card you don't control has no name. While you sit at a table that \
+         — and a face-down card you don't control has no name, nor does a face-down card in \
+         exile unless its visible_to is your seat. While you sit at a table that \
          has not finished, the decks loaded at the other seats are sealed too: the deck tools \
          refuse them as in play against you (list_decks shows only their header) until the \
          game ends or the table is closed, while the user's other decks and your own stay \

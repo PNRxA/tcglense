@@ -5,7 +5,14 @@
 //! Rules of the road (the engine enforces *ownership and shape*, never Magic's rules):
 //!
 //! - A seat acts only on cards it **controls**. Hand / library / graveyard / exile / command
-//!   are always controlled by their owner; a battlefield card by its `controller`.
+//!   are always controlled by their owner; a battlefield card by its `controller`. The one
+//!   widening: a **face-down card in exile** answers to its owner *and* to its `visible_to`
+//!   seat — the one seat that may look at it (`move_card` / `move_library_card` with
+//!   `face_down` into exile set it to the actor, `let_look` hands it on, turning the card
+//!   face up or moving it out of exile ends it).
+//! - A card that goes face down out of a library or an unrevealed hand is **re-minted** (a
+//!   fresh id, the old one in `Changes::removed`), so the id the table once knew it by can't
+//!   name it.
 //! - A seat changes only its **own** life, counters and commander damage taken.
 //! - `start`, `set_active`, `end_game` are host-only; `concede` with one seat left finishes
 //!   the game with that seat as winner.
@@ -29,7 +36,7 @@
 //!   panic nor wrap.
 //!
 //! The log is third-person and leak-free: a card nobody was shown is "a card" (hand →
-//! library, library → hand, anything going face down), a draw says how many rather than
+//! library, library → hand, anything going face down — onto the battlefield or into exile), a draw says how many rather than
 //! what, and `look_top` / `search_library` say only that they happened — the cards
 //! themselves ride the private [`Outcome::peek`]. **One hidden-label helper**: a line that
 //! names a card is built by `log::hidden_label` (the card where it sits) or
@@ -101,7 +108,8 @@ pub(super) fn valid_delta(delta: i32) -> bool {
 pub struct Changes {
     /// Cards whose instance changed (moved, tapped, countered, …) or were created.
     pub cards: BTreeSet<CardId>,
-    /// Cards that no longer exist (tokens that left the battlefield).
+    /// Cards that no longer exist (tokens that left the battlefield), and the old id of a card
+    /// re-minted on going face down (its new id is in `cards`).
     pub removed: BTreeSet<CardId>,
     /// Seats whose snapshot changed (zones, life, counters, connection …).
     pub seats: BTreeSet<SeatId>,
@@ -277,6 +285,7 @@ pub fn start_game(
                 y: 0.5,
                 attached_to: None,
                 power_toughness: None,
+                visible_to: None,
             };
             state.cards.insert(id, instance);
             changes.cards.insert(id);
@@ -432,7 +441,7 @@ fn dispatch(
             y,
             face_down,
         } => moves::move_card(
-            state, actor, card, zone, placement, x, y, face_down, now, changes,
+            state, actor, card, zone, placement, x, y, face_down, rng, now, changes,
         )
         .map(|()| None),
         Action::MoveLibraryCard {
@@ -443,7 +452,7 @@ fn dispatch(
             y,
             face_down,
         } => moves::move_library_card(
-            state, actor, card, zone, placement, x, y, face_down, now, changes,
+            state, actor, card, zone, placement, x, y, face_down, rng, now, changes,
         )
         .map(|()| None),
         Action::ReorderTop { cards } => {
@@ -467,6 +476,9 @@ fn dispatch(
         }
         Action::SetFaceDown { card, face_down } => {
             cards::set_face_down(state, actor, card, face_down, now, changes).map(|()| None)
+        }
+        Action::LetLook { card, seat } => {
+            cards::let_look(state, actor, card, seat, now, changes).map(|()| None)
         }
         Action::Counter { card, name, delta } => {
             cards::counter(state, actor, card, name, delta, now, changes).map(|()| None)

@@ -51,6 +51,12 @@ pub(super) fn holder_of(card: &CardInstance) -> SeatId {
 
 /// Look up a card `actor` controls. A library card is never addressable this way — the
 /// actor was not shown it, so it reads as unknown.
+///
+/// The one widening: a **face-down card in exile** answers to its owner *and* to its
+/// `visible_to` seat (the one seat that may look at it — a Gonti player may play the card it
+/// exiled from an opponent). Every caller that is not about exile insists on its own zone
+/// (the battlefield, the hand) after this check, and `toggle_face` refuses a face-down exiled
+/// card outright, so the widening reaches only a move, `set_face_down` and `let_look`.
 pub(super) fn controlled(
     state: &RoomState,
     id: CardId,
@@ -60,7 +66,8 @@ pub(super) fn controlled(
     if card.zone == Zone::Library {
         return Err(ActionError::NoSuchCard);
     }
-    if holder_of(card) != actor {
+    let looker = card.zone == Zone::Exile && card.face_down && card.visible_to == Some(actor);
+    if holder_of(card) != actor && !looker {
         return Err(ActionError::NotYourCard);
     }
     Ok(card)

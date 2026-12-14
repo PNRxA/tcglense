@@ -1003,7 +1003,10 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   that move — `view::patch_for(state, &changes, Some(actor))`, the per-viewer filter the
   sockets get, built inside `apply_for_caller` under the table lock and returned in its
   `CallerMove` — never from a `RoomState` in the tool (a changed card the seat may no longer
-  see is a removed id, never a card).
+  see is a removed id, never a card). A face-down card in exile is therefore a nameless
+  "face-down card" to the assistant unless the assistant seat is its `visible_to` (the
+  projection's `PlayCard.visible_to` says who may look either way), and a card re-minted on
+  going face down is its old id in `removed_card_ids` and its new one in `changed_cards`.
   `security_tests::mcp_play` checks the assistant's answer against the table in the clear (no
   id or name from the user's hand or any library). **Away from the table, the deck seal.** The
   assistant plays on the user's own credential, which could otherwise read the list in the
@@ -2286,13 +2289,33 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   that seat `revealed` for everyone else; a **face-down battlefield card** is a `CardView`
   with `def: None` for everyone but its controller — an id with no identity, which is why
   `CardId`s are random `u32`s minted per room by `rng::card_id` and **never catalog ids**; a
-  **spectator** (`viewer == None`) sees exactly what "everyone else" sees. `patch_for` puts a
+  **spectator** (`viewer == None`) sees exactly what "everyone else" sees.
+  A **face-down card in exile** (`move_card` / `move_library_card` with `zone: exile,
+  face_down: true`, or `set_face_down` on a face-up exiled card by its owner — the graveyard,
+  hand, library and command zone have no face-down state, `face_down` there is ignored) is
+  seen whole by exactly one seat, its `CardInstance::visible_to` (set to the actor; `None` =
+  nobody), and by nobody else — **its owner included** when it is not that seat, every other
+  seat and every spectator get `view::scrubbed_exile_view`: an id, `owner`, `zone`,
+  `face_down`, `visible_to` and nothing else (no `def`, face 0, no P/T, no counters, `x`/`y` 0,
+  untapped, unrevealed, unattached, `controller` = owner — a stale field would fingerprint
+  it). `visible_to` rides every view (*who* may look is public, *what* it is is not). It is
+  handed on (or to nobody, or back) only by `let_look` (owner or current looker; logged
+  naming the seats, never the card), and it ends — `visible_to` back to `None` — when the card
+  is turned face up (public, named) or leaves exile; an exile → exile re-order keeps it unless
+  `face_down: false`. A card that goes face down (exile **or** battlefield) out of a library
+  or an **unrevealed** hand is **re-minted** in `move_card_core` (`rng::card_id`, the old id
+  into `Changes::removed` and out of `peeked`), because the table may have seen that instance
+  under its old id before; a revealed hand card and a public source keep their id.
+  `toggle_face` refuses a face-down exiled card (`WrongZone`: "transformed" vs "turned over"
+  would say whether it is double-faced). `patch_for` puts a
   card that changed *into* a zone this viewer may not see into `removed` alongside cards that
   actually left the table — indistinguishable on the wire on purpose. The log is the same
   rule in prose (`engine::log`): `move_label` says "a card" whenever the source and
   destination are both hidden or the card is going face down, `hidden_label` says "a
   face-down card" / "a card" for anything the view hides (a face-down permanent, an
-  unrevealed hand card, any library card), a draw says how many and never what, and
+  unrevealed hand card, any library card, a face-down exiled card — whose arrival reads
+  "moved a card to the exile face down", and which as a source is hidden: "a card" into a
+  hand or library, named anywhere public), a draw says how many and never what, and
   `look_top` / `search_library` log only that they happened. A new action that can name a card
   must go through those two helpers. **Where a card lands is information too:** a card that
   reaches a battlefield with no position (`move_card` / `move_library_card` with neither `x`
@@ -2312,7 +2335,11 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   **controls** — the battlefield by `controller`, every other zone by `owner` — and a move to
   a non-battlefield zone lands in the **owner's** list (`move_card_core`'s `destination`), so
   a permanent taken with `TakeControl` goes to its own owner's graveyard and the loan ends
-  there. A seat changes only its **own** life, player counters and commander damage taken
+  there. The one widening of `table::controlled`: a **face-down card in exile** answers to
+  its owner **and** to its `visible_to` seat (a Gonti player plays the opponent's card onto its
+  own battlefield, owner unchanged; any other destination is still the owner's zone) — only
+  for a move, `set_face_down` and `let_look`, since every other caller insists on its own zone
+  after the check; a third seat is `NotYourCard`. A seat changes only its **own** life, player counters and commander damage taken
   (the damage map is keyed by the *source* seat but written by the seat that took it, as at a
   real table). Host-only verbs are `Start` (a socket frame, not an `Action` — it needs the
   database), `SetActive` and `EndGame`; `Concede` finishes the game when it leaves one seat

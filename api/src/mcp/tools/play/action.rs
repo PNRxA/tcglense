@@ -116,7 +116,12 @@ pub enum PlayAction {
     },
     /// Move a card you control to one of your zones: cast or play it (battlefield), discard
     /// (graveyard), exile, bounce (hand), put it on top/bottom of your library (placement).
-    /// face_down puts it onto the battlefield face down. Omit x and y: the table files the
+    /// face_down puts it onto the battlefield face down, or with zone exile into its owner's
+    /// exile face down (foretell, hideaway): only you may then look at it, until you hand the
+    /// look on with let_look. A face-down exiled card whose visible_to is you is yours to move
+    /// even if another seat owns it (onto your battlefield; any other zone is its owner's).
+    /// Going face down from your hand or library gives the card a new id: read it from the
+    /// answer (the old id is in removed_card_ids). Omit x and y: the table files the
     /// card into the row for its type (creatures, other permanents, artifacts, lands) beside
     /// what is already there. Give x/y (0–1, the card's centre on your battlefield) only to
     /// put a card somewhere particular — both or neither: one alone puts the other at the
@@ -138,7 +143,8 @@ pub enum PlayAction {
         face_down: Option<bool>,
     },
     /// Move a library card you were just shown by look_top / search_library (a tutor, or a
-    /// scry to the bottom). Onto the battlefield, omit x and y as for move_card.
+    /// scry to the bottom). Onto the battlefield, omit x and y as for move_card; face_down
+    /// with zone exile exiles it face down (hideaway) under a new id, as for move_card.
     MoveLibraryCard {
         card: CardId,
         zone: PlayZone,
@@ -176,10 +182,21 @@ pub enum PlayAction {
     ToggleFace {
         card: CardId,
     },
-    /// Turn one of your permanents face down or face up.
+    /// Turn one of your permanents face down or face up — or a card in exile: face down (your
+    /// own, then only you may look at it) or face up (a face-down one you own or may look at;
+    /// it becomes public).
     SetFaceDown {
         card: CardId,
         face_down: bool,
+    },
+    /// Let one seat look at a face-down card in exile (seat; yourself included), or nobody
+    /// (seat omitted). Only its owner or the seat that may look at it now (its visible_to)
+    /// can; that seat may then look at, move and turn up the card. The log never names it.
+    LetLook {
+        card: CardId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "SeatId")]
+        seat: Option<SeatId>,
     },
     /// Add delta (negative removes) to a named counter on a permanent you control
     /// ("+1/+1", "loyalty", "charge", …).
@@ -328,6 +345,7 @@ impl From<PlayAction> for Action {
             PlayAction::UntapAll => Action::UntapAll,
             PlayAction::ToggleFace { card } => Action::ToggleFace { card },
             PlayAction::SetFaceDown { card, face_down } => Action::SetFaceDown { card, face_down },
+            PlayAction::LetLook { card, seat } => Action::LetLook { card, seat },
             PlayAction::Counter { card, name, delta } => Action::Counter { card, name, delta },
             PlayAction::Reveal { card, revealed } => Action::Reveal { card, revealed },
             PlayAction::Attach { card, to } => Action::Attach { card, to },
@@ -387,6 +405,7 @@ pub fn offered(action: &Action) -> bool {
         | Action::UntapAll
         | Action::ToggleFace { .. }
         | Action::SetFaceDown { .. }
+        | Action::LetLook { .. }
         | Action::Counter { .. }
         | Action::Reveal { .. }
         | Action::Attach { .. }
@@ -461,15 +480,17 @@ pub fn tool() -> Tool {
              has started it): draw, play or move a card, tap, add counters, change your life, \
              make tokens, pass the turn, chat, look at the top of your library, concede, … — \
              `action` is one move, chosen by its `type`; card ids come from get_play_table. \
-             You can only act for your own seat: cards you control, your own life and \
-             counters. The table enforces ownership, not the rules of Magic — play by the \
-             rules honestly yourself, and narrate your moves with a chat action. Answers the \
+             You can only act for your own seat: cards you control (and a face-down card in \
+             exile whose visible_to is you), your own life and counters. The table enforces \
+             ownership, not the rules of Magic — play by the rules honestly yourself, and \
+             narrate your moves with a chat action. Answers the \
              table as your seat now sees it, and for look_top / search_library a `peek` shown \
              only to you. With detail \"summary\" it answers the table in brief instead — whose \
              turn, each seat's life and card counts, the newest log lines — plus \
              `changed_cards` (each card this move changed that you may see, with its table id, \
              name, zone and seat: after a draw, the cards you drew) and `removed_card_ids` \
-             (cards it put where you can't see them or off the table): use it for your moves, \
+             (cards it put where you can't see them or off the table, and the old id of a card \
+             that went face down from a hand or library under a new id): use it for your moves, \
              and read the full table with get_play_table when you need the whole board. Pass \
              after_log_id (the newest log id you have seen) on your moves too: the log is then \
              only the lines since, and `omitted` counts any it had to leave out. \
@@ -564,6 +585,10 @@ mod tests {
                 card: 1,
                 face_down: true,
             },
+            PlayAction::LetLook {
+                card: 1,
+                seat: Some(7),
+            },
             PlayAction::Counter {
                 card: 1,
                 name: "+1/+1".to_string(),
@@ -653,8 +678,8 @@ mod tests {
                 "{tag} missing from the schema"
             );
         }
-        // …the samples cover every mirror variant (28), and the three left out are not offered.
-        assert_eq!(offered_tags.len(), 28);
+        // …the samples cover every mirror variant (29), and the three left out are not offered.
+        assert_eq!(offered_tags.len(), 29);
         for withheld in ["set_active", "end_game", "set_position"] {
             assert!(!text.contains(&format!("\"{withheld}\"")), "{withheld}");
         }

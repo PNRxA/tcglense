@@ -4,7 +4,8 @@
 //!
 //! Every one of these starts with the same ownership question — [`controlled`] — and most
 //! then insist on the battlefield, which is the only zone where these concepts mean
-//! anything.
+//! anything. The exceptions are about exile's face-down cards: `set_face_down` works in
+//! exile too, and `let_look` hands the look at a face-down exiled card to another seat.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -130,6 +131,11 @@ pub(super) fn toggle_face(
 ) -> Result<(), ActionError> {
     let who = seat_name(state, actor);
     let instance = controlled(state, card, actor)?;
+    // A face-down card in exile has no face to show: and the log's "transformed" / "turned
+    // over" would tell the table whether it is double-faced.
+    if instance.zone == Zone::Exile && instance.face_down {
+        return Err(ActionError::WrongZone);
+    }
     let label = hidden_label(instance);
     let mut flipped = false;
     if let Some(instance) = state.cards.get_mut(&card)
@@ -149,6 +155,10 @@ pub(super) fn toggle_face(
     Ok(())
 }
 
+/// Turn a card face down or face up in place: a permanent (its controller), or an exiled
+/// card. In exile, turning a face-up card face down (its owner — a face-up exiled card
+/// answers to its owner alone) makes the actor its `visible_to` seat; turning a face-down
+/// one face up (its owner or its `visible_to` seat) makes it public and ends the look.
 pub(super) fn set_face_down(
     state: &mut RoomState,
     actor: SeatId,
@@ -159,12 +169,14 @@ pub(super) fn set_face_down(
 ) -> Result<(), ActionError> {
     let who = seat_name(state, actor);
     let instance = controlled(state, card, actor)?;
-    if instance.zone != Zone::Battlefield {
+    let zone = instance.zone;
+    if !matches!(zone, Zone::Battlefield | Zone::Exile) {
         return Err(ActionError::WrongZone);
     }
+    let was_face_down = instance.face_down;
     // Going face down, the label is what the table can see *now* — so an already-hidden
-    // card is not named on the way down. Coming face up, the card becomes public with this
-    // very action, so it is named.
+    // card is not named on the way down (and a face-up one, public until this action, is).
+    // Coming face up, the card becomes public with this very action, so it is named.
     let label = if face_down {
         hidden_label(instance)
     } else {
@@ -174,6 +186,15 @@ pub(super) fn set_face_down(
         instance.face_down = face_down;
         if face_down {
             instance.face_index = 0;
+        }
+        if zone == Zone::Exile {
+            // A card turned down in exile: the actor (its owner) is the one who may look —
+            // one already face down keeps whoever may look. Face up, nobody needs to.
+            instance.visible_to = match (face_down, was_face_down) {
+                (true, true) => instance.visible_to,
+                (true, false) => Some(actor),
+                (false, _) => None,
+            };
         }
     }
     changes.cards.insert(card);
@@ -185,6 +206,46 @@ pub(super) fn set_face_down(
         Some(actor),
         format!("{who} turned {label} {verb}"),
     );
+
+    Ok(())
+}
+
+/// Hand the look at a face-down card in exile to another seat (`Some`), to the actor itself,
+/// or to nobody (`None`). Its owner or its current `visible_to` seat only ([`controlled`]);
+/// anything but a face-down exiled card is `WrongZone`, a seat that isn't at the table
+/// `NoSuchSeat`. Setting the value it already has is still an action (a version, a line).
+/// The log names the seats, never the card.
+pub(super) fn let_look(
+    state: &mut RoomState,
+    actor: SeatId,
+    card: CardId,
+    seat: Option<SeatId>,
+    now: DateTime<Utc>,
+    changes: &mut Changes,
+) -> Result<(), ActionError> {
+    let who = seat_name(state, actor);
+    let instance = controlled(state, card, actor)?;
+    if instance.zone != Zone::Exile || !instance.face_down {
+        return Err(ActionError::WrongZone);
+    }
+    if let Some(seat) = seat {
+        require_seat(state, seat)?;
+    }
+    if let Some(instance) = state.cards.get_mut(&card) {
+        instance.visible_to = seat;
+    }
+    changes.cards.insert(card);
+    let text = match seat {
+        Some(seat) if seat == actor => {
+            format!("{who} may now look at a face-down card in exile")
+        }
+        Some(seat) => {
+            let name = seat_name(state, seat);
+            format!("{who} let {name} look at a face-down card in exile")
+        }
+        None => format!("{who} let nobody look at a face-down card in exile"),
+    };
+    push_log(state, now, LogKind::Action, Some(actor), text);
 
     Ok(())
 }
@@ -476,6 +537,7 @@ pub(super) fn create_token(
             y,
             attached_to: None,
             power_toughness: power_toughness.clone(),
+            visible_to: None,
         };
         state.cards.insert(id, instance);
         state.seats[pos].battlefield.push(id);
@@ -531,6 +593,7 @@ pub(super) fn clone_card(
         y: clamp01(y),
         attached_to: None,
         power_toughness,
+        visible_to: None,
     };
     state.cards.insert(id, copy);
     state.seats[pos].battlefield.push(id);

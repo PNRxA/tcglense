@@ -3,7 +3,8 @@
 //!
 //! The log is public — every seat and every spectator reads the same lines — so the two
 //! naming helpers here are the seam that keeps hidden information hidden. A card the table
-//! was never shown is "a card"; a face-down permanent is "a face-down card".
+//! was never shown is "a card"; a face-down permanent, and a face-down card in exile, is
+//! "a face-down card".
 //!
 //! **One hidden-label helper.** Every log line that names a card goes through
 //! [`hidden_label`] (the card as it stands) or [`move_label`] (the card as it crosses
@@ -21,11 +22,12 @@ use crate::play::types::{CardInstance, LogEntry, LogKind, MAX_LOG, RoomState, Se
 /// How the log names a card *where it sits*: anything the table has not been shown is
 /// unnamed. A face-down permanent is "a face-down card" (everyone can see something is
 /// there); a card in a hand that its seat has not `revealed`, and any library card, are
-/// "a card". Everything else — the battlefield face up, a graveyard, exile, the command
-/// zone — is public, and named.
+/// "a card". A face-down card in exile is "a face-down card" too — even the seat that may
+/// look at it is not the table. Everything else — the battlefield face up, a graveyard,
+/// exile face up, the command zone — is public, and named.
 pub(super) fn hidden_label(card: &CardInstance) -> String {
     match card.zone {
-        Zone::Battlefield if card.face_down => "a face-down card".to_string(),
+        Zone::Battlefield | Zone::Exile if card.face_down => "a face-down card".to_string(),
         Zone::Hand if !card.revealed => "a card".to_string(),
         Zone::Library => "a card".to_string(),
         _ => card.def.name.clone(),
@@ -79,8 +81,11 @@ pub(super) fn settle_log(state: &mut RoomState, len_before: usize) -> usize {
 
 /// How the log names a card that moved, without leaking what nobody was shown — the
 /// crossing-zones half of [`hidden_label`]: a card whose source *and* destination are both
-/// hidden (or that is going face down) was never shown to the table and stays "a card",
-/// while one landing somewhere public is named, because everyone is about to see it.
+/// hidden (or that is going face down — onto the battlefield or into exile) was never shown to
+/// the table and stays "a card", while one landing somewhere public is named, because
+/// everyone is about to see it. `was_face_down` covers both face-down zones: a face-down
+/// exiled card is a hidden source, so it is "a card" into a hand or a library and named
+/// into a graveyard, the command zone, or face up onto the battlefield or into exile.
 pub(super) fn move_label(
     name: &str,
     from: Zone,

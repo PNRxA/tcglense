@@ -7,7 +7,9 @@ import type { PlayZone } from "./PlayZone";
  * Everything a seat can do at the table. Validated by `engine::apply` against the actor:
  * a seat may only move/tap/counter cards it **controls** (hand + library + graveyard +
  * exile + command are owner-controlled zones), only change its **own** life/counters, and
- * only the host may `start`, `set_active` and `end_game`.
+ * only the host may `start`, `set_active` and `end_game`. The one widening: a **face-down
+ * card in exile** answers to its owner *and* to its `visible_to` seat (move it, turn it face
+ * up, `let_look`).
  */
 export type PlayAction = { "type": "draw", n: number, } | { "type": "shuffle" } | { "type": "mulligan", hand_size: number, } | { "type": "move_card", card: number, zone: PlayZone, placement: PlayPlacement | null, x: number | null, y: number | null, face_down: boolean | null, } | { "type": "move_library_card", card: number, zone: PlayZone, placement: PlayPlacement | null, x: number | null, y: number | null, face_down: boolean | null, } | { "type": "reorder_top", cards: Array<number>, } | { "type": "bottom_random", cards: Array<number>, } | { "type": "set_position", card: number, x: number, y: number, } | { "type": "tap", card: number, tapped: boolean, } | { "type": "untap_all" } | { "type": "toggle_face", card: number, } | { "type": "set_face_down", card: number, face_down: boolean, } | { "type": "let_look", card: number, seat: number | null, } | { "type": "counter", card: number, name: string, delta: number, } | { "type": "reveal", card: number, revealed: boolean, } | { "type": "attach", card: number, to: number | null, } | { "type": "take_control", card: number, x: number | null, y: number | null, } | { "type": "create_token", name: string, card_id: string | null, type_line: string | null, power_toughness: string | null, colors: Array<string>, 
 /**

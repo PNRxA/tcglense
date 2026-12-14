@@ -11,6 +11,12 @@
 //!   battlefield card, which its controller sees whole and everyone else sees as an id with
 //!   `def: None`, no `face_index` and no `power_toughness` (its `counters` stay: they are
 //!   public on a face-down permanent in paper too).
+//! - **A face-down card in exile** is seen whole by its one `visible_to` seat and by nobody
+//!   else — its owner included when the owner is not that seat, every other seat and every
+//!   spectator get an id with no identity and nothing stale ([`scrubbed_exile_view`]: no
+//!   `def`, face 0, no P/T, no counters, `x`/`y` 0, untapped, unrevealed, unattached,
+//!   controller = owner). `visible_to` itself rides every view: *who* may look is public.
+//!   The graveyard has no face-down state and stays public.
 //! - A spectator (`viewer == None`) sees what "everyone else" sees.
 
 use crate::play::engine::Changes;
@@ -38,6 +44,31 @@ pub fn full_card_view(card: &CardInstance) -> CardView {
         y: card.y,
         attached_to: card.attached_to,
         power_toughness: card.power_toughness.clone(),
+        visible_to: card.visible_to,
+    }
+}
+
+/// A face-down exiled card for anyone but its `visible_to` seat: the id, its owner and zone,
+/// that it is face down and who may look — and nothing else, not even a stale field (a card
+/// bounced from the battlefield and later exiled face down would otherwise carry its old
+/// coordinates, a fingerprint of what it was).
+fn scrubbed_exile_view(card: &CardInstance) -> CardView {
+    CardView {
+        id: card.id,
+        def: None,
+        owner: card.owner,
+        controller: card.owner,
+        zone: card.zone,
+        tapped: false,
+        face_down: true,
+        face_index: 0,
+        revealed: false,
+        counters: Default::default(),
+        x: 0.0,
+        y: 0.0,
+        attached_to: None,
+        power_toughness: None,
+        visible_to: card.visible_to,
     }
 }
 
@@ -66,6 +97,13 @@ pub fn card_view(card: &CardInstance, viewer: Option<SeatId>) -> Option<CardView
             view.face_index = 0;
             view.power_toughness = None;
             Some(view)
+        }
+        Zone::Exile if card.face_down => {
+            if viewer.is_some() && viewer == card.visible_to {
+                Some(full_card_view(card))
+            } else {
+                Some(scrubbed_exile_view(card))
+            }
         }
         _ => Some(full_card_view(card)),
     }
