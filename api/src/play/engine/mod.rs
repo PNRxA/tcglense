@@ -244,7 +244,7 @@ pub fn new_seat_state(
 /// order, everything else → library), shuffles each library, draws 7
 /// (or the whole library if smaller), picks a random starting seat, sets turn 1 / `Untap`,
 /// logs "game started", and bumps the version. `SeatState::deck` is left in place (it is
-/// the record of what was loaded).
+/// the record of what was loaded); the seated instances' `def.is_sideboard` is cleared.
 pub fn start_game(
     state: &mut RoomState,
     rng: &mut PlayRng,
@@ -269,7 +269,7 @@ pub fn start_game(
         let mut library = Vec::with_capacity(deck.len());
         let mut command = Vec::new();
         let mut sideboard = Vec::new();
-        for def in deck {
+        for mut def in deck {
             let id = rng.card_id(&state.cards);
             // A companion is in the command zone in every format (public, not a commander); a
             // sideboard card starts outside the game. Neither is shuffled into the library.
@@ -280,6 +280,10 @@ pub fn start_game(
             } else {
                 Zone::Library
             };
+            // Provenance is load-time only: the zone above is all it decides. A table card
+            // never carries it, so a sideboard card that is later revealed or reaches a public
+            // zone has the same def as a main-deck copy (the stored `SeatState::deck` keeps it).
+            def.is_sideboard = false;
             let instance = CardInstance {
                 id,
                 def,

@@ -3708,8 +3708,9 @@ worth knowing before changing anything:
     sees it whole (no peek — "move a card out" is plain `MoveCard`); everyone else, an
     assistant seat included, sees only `sideboard_count`, as across a real table. Another
     seat's sideboard id is `NoSuchCard` to every action, *before* any zone answer — tighter than
-    the hand (whose foreign ids still answer `NotYourCard`), deliberately: nothing else ever
-    shows those ids. Only an owned, non-token card may go in, so a borrowed permanent goes home
+    the hand (whose foreign ids still answer `NotYourCard`), deliberately: other seats only
+    ever learn such an id as a `removed` entry in a patch (a card moving into the sideboard),
+    never with a view, and every action on it answers like a made-up id. Only an owned, non-token card may go in, so a borrowed permanent goes home
     and a token is never parked outside the game.
   - **The cap counts everything a seat brings** (deck, command zone, companion, sideboard):
     `MAX_DECK_CARDS` bounds the memory and the snapshot a seat puts on the table, and a

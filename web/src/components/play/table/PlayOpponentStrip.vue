@@ -56,7 +56,9 @@ const openSeat = computed(() =>
         store.turn?.active_seat === seat.id ? 'border-primary/60' : '',
         seat.out ? 'opacity-60' : '',
       ]"
-      :aria-label="`${seat.name}, ${seat.life} life — open their board`"
+      :aria-label="`${seat.name}, ${seat.life} life${
+        seat.sideboard_count > 0 ? `, sideboard ${seat.sideboard_count}` : ''
+      } — open their board`"
       @click="table.openOpponent.value = seat.id"
     >
       <span class="w-7 shrink-0">
@@ -106,8 +108,7 @@ const openSeat = computed(() =>
             <Layers class="ml-0.5 size-2.5" aria-hidden="true" />{{ seat.library_count }}
             <!-- Their sideboard: a count and nothing more — not one card of it is ever sent. -->
             <template v-if="seat.sideboard_count > 0">
-              <span class="ml-0.5" aria-hidden="true">SB</span
-              ><span class="sr-only">sideboard </span>{{ seat.sideboard_count }}
+              <span class="ml-0.5" aria-hidden="true">SB</span>{{ seat.sideboard_count }}
             </template>
           </span>
         </span>

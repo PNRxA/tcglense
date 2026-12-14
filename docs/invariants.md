@@ -2293,7 +2293,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   action naming another seat's sideboard card answers `NoSuchCard` **before** any zone or
   ownership answer (`table::unseen_sideboard`, in `controlled` and the three paths that look a
   card up without it: `move_library_card`, `take_control`, an `attach` target) — exactly a
-  made-up id, no existence oracle; a **face-down battlefield card** is a `CardView`
+  made-up id, no existence oracle; `CardDef.is_sideboard` is load-time only — `start_game`
+  reads it off `SeatState.deck` and clears it on the seated instance, so no table card ever
+  says it came from a sideboard (a revealed or played one has a main-deck copy's def); a **face-down battlefield card** is a `CardView`
   with `def: None` for everyone but its controller — an id with no identity, which is why
   `CardId`s are random `u32`s minted per room by `rng::card_id` and **never catalog ids**; a
   **spectator** (`viewer == None`) sees exactly what "everyone else" sees. `patch_for` puts a
@@ -2325,9 +2327,11 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   there. The **sideboard** is reached by plain `MoveCard` only (its owner sees it whole, so no
   peek): out of it to any zone, and into it only a card the actor **owns** that is not a token
   (`moves::may_enter` → `NotSideboardable`, nothing changed) — a borrowed permanent or a token
-  never waits outside the game. Every other card action is `WrongZone` on a sideboard card
-  (`toggle_face` too: the owner already sees both faces, and a flip nobody can see would only
-  put a hidden id in everyone else's patch); draws, shuffles, mulligans and the two library
+  never waits outside the game. Every other card action is refused on a sideboard card —
+  `WrongZone` for those that address a card where it sits, `NoSuchCard` for `ReorderTop` /
+  `BottomRandom` (their ids must come from the last peek, which never holds one); `ToggleFace`
+  is `WrongZone` too (the owner already sees both faces, and a flip nobody can see would only
+  put a hidden id in everyone else's patch). Draws, shuffles, mulligans and the two library
   reads never touch it, and a card put into the library from it clears the peek like any other. A seat changes only its **own** life, player counters and commander damage taken
   (the damage map is keyed by the *source* seat but written by the seat that took it, as at a
   real table). Host-only verbs are `Start` (a socket frame, not an `Action` — it needs the

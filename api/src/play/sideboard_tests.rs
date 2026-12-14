@@ -691,3 +691,88 @@ fn a_table_and_a_decklist_stored_before_the_sideboard_still_load() {
     let deck: Vec<CardDef> = serde_json::from_value(json["seats"][0]["deck"].clone()).unwrap();
     assert!(deck.iter().all(|d| !d.is_companion && !d.is_sideboard));
 }
+
+#[test]
+fn a_card_from_the_sideboard_looks_exactly_like_a_main_deck_copy() {
+    // The same card in the main deck and (twice) in the sideboard.
+    let mut alice = deck("Alice");
+    alice.push(def("Shared Card"));
+    for _ in 0..2 {
+        let mut side = def("Shared Card");
+        side.is_sideboard = true;
+        alice.push(side);
+    }
+    let seats = vec![
+        engine::new_seat_state(ALICE, 0, "Alice".into(), true, alice, None, 40),
+        engine::new_seat_state(BOB, 1, "Bob".into(), false, deck("Bob"), None, 40),
+    ];
+    let mut state = engine::new_room_state("commander", 40, seats);
+    let mut rng = PlayRng::seeded(11);
+    engine::start_game(&mut state, &mut rng, now()).expect("start");
+    state.turn.active_seat = Some(ALICE);
+
+    // Provenance is load-time only: the stored decklist keeps it, no table card carries it.
+    assert_eq!(
+        seat(&state, ALICE)
+            .deck
+            .iter()
+            .filter(|d| d.is_sideboard)
+            .count(),
+        5
+    );
+    assert!(state.cards.values().all(|c| !c.def.is_sideboard));
+    let sides: Vec<CardId> = seat(&state, ALICE)
+        .sideboard
+        .iter()
+        .copied()
+        .filter(|id| state.cards[id].def.name == "Shared Card")
+        .collect();
+    assert_eq!(sides.len(), 2);
+    let main = state
+        .cards
+        .values()
+        .find(|c| c.def.name == "Shared Card" && c.zone != Zone::Sideboard)
+        .expect("the main-deck copy")
+        .id;
+    let main_def = state.cards[&main].def.clone();
+    assert!(!main_def.is_sideboard);
+
+    // The owner's own view of a sideboard card says nothing about where it came from.
+    let own = view::snapshot_for(&state, Some(ALICE));
+    for id in &sides {
+        let shown = own.cards.iter().find(|c| c.id == *id).expect("own card");
+        assert_eq!(shown.zone, Zone::Sideboard);
+        assert_eq!(shown.def.as_ref(), Some(&main_def));
+    }
+
+    // Every viewer that receives the card gets the main-deck copy's def, in the snapshot and
+    // the patch alike.
+    let same_everywhere = |state: &RoomState, changes: &Changes, id: CardId| {
+        for viewer in [Some(ALICE), Some(BOB), None] {
+            let snapshot = view::snapshot_for(state, viewer);
+            let shown = snapshot.cards.iter().find(|c| c.id == id).expect("shown");
+            assert_eq!(shown.def.as_ref(), Some(&main_def), "snapshot {viewer:?}");
+            let patch = view::patch_for(state, changes, viewer);
+            let shown = patch.cards.iter().find(|c| c.id == id).expect("patched");
+            assert_eq!(shown.def.as_ref(), Some(&main_def), "patch {viewer:?}");
+        }
+    };
+
+    // Sideboard → hand → reveal.
+    step(&mut state, &mut rng, ALICE, mv(sides[0], Zone::Hand));
+    let changes = step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::Reveal {
+            card: sides[0],
+            revealed: true,
+        },
+    );
+    same_everywhere(&state, &changes, sides[0]);
+
+    // Sideboard → hand → battlefield.
+    step(&mut state, &mut rng, ALICE, mv(sides[1], Zone::Hand));
+    let changes = step(&mut state, &mut rng, ALICE, mv(sides[1], Zone::Battlefield));
+    same_everywhere(&state, &changes, sides[1]);
+}

@@ -1141,63 +1141,100 @@ mod tests {
         assert!(json["seats"][0].get("sideboard_count").is_none());
     }
 
+    /// A table that is all your own hand and sideboard (long names, no text or stats, so
+    /// steps 1–4 shed nothing from them) beside two short opponent permanents.
+    fn hand_and_sideboard_table() -> Snapshot {
+        let bare = |name: &str| {
+            let mut card = def(name, "");
+            card.faces[0] = CardFace {
+                name: name.to_string(),
+                mana_cost: None,
+                type_line: None,
+                oracle_text: None,
+                power: None,
+                toughness: None,
+                loyalty: None,
+            };
+            card
+        };
+        let mut cards = vec![
+            view(1, 1, Zone::Battlefield, Some(bare("B0"))),
+            view(2, 1, Zone::Battlefield, Some(bare("B1"))),
+        ];
+        let theirs = seat(1, Some(Vec::new()), vec![1, 2]);
+        let mut mine = seat(2, Some(Vec::new()), Vec::new());
+        for n in 0..20u32 {
+            let id = 90_000 + n;
+            let name = format!("A Hand Card With A Rather Long Name To Weigh It Down {n}");
+            cards.push(view(id, 2, Zone::Hand, Some(bare(&name))));
+            mine.hand.as_mut().unwrap().push(id);
+        }
+        mine.hand_count = 20;
+        for n in 0..30u32 {
+            let id = 95_000 + n;
+            let name = format!("A Sideboard Card With A Rather Long Name To Weigh It {n}");
+            cards.push(view(id, 2, Zone::Sideboard, Some(bare(&name))));
+            mine.sideboard.push(id);
+        }
+        mine.sideboard_count = 30;
+        snapshot(cards, vec![theirs, mine], 0)
+    }
+
     #[test]
     fn a_huge_board_cuts_your_sideboard_before_your_hand_and_counts_it() {
-        let long = "x".repeat(MAX_CARD_TEXT);
-        let mut cards = Vec::new();
-        let mut seats = Vec::new();
-        for seat_id in 1..=6 {
-            let mut battlefield = Vec::new();
-            for n in 0..350u32 {
-                let id = seat_id as u32 * 10_000 + n;
-                let name = format!("Token Creature Number {n} Of Seat {seat_id}");
-                cards.push(view(
-                    id,
-                    seat_id,
-                    Zone::Battlefield,
-                    Some(def(&name, &long)),
-                ));
-                battlefield.push(id);
-            }
-            let mut one = seat(seat_id, Some(Vec::new()), battlefield);
-            if seat_id == 2 {
-                for n in 0..7u32 {
-                    let id = 90_000 + n;
-                    cards.push(view(id, 2, Zone::Hand, Some(def(&format!("H{n}"), &long))));
-                    one.hand.as_mut().unwrap().push(id);
-                }
-                for n in 0..15u32 {
-                    let id = 95_000 + n;
-                    let name = format!("A Sideboard Card With A Long Name {n}");
-                    cards.push(view(id, 2, Zone::Sideboard, Some(def(&name, &long))));
-                    one.sideboard.push(id);
-                }
-                one.sideboard_count = 15;
-            }
-            seats.push(one);
-        }
-        let snapshot = snapshot(cards, seats, 50);
-        let squeezed = table_within(&snapshot, LogWindow::newest(MAX_LOG_ENTRIES), 8 * 1024);
-        assert!(size_of(&squeezed) <= 8 * 1024, "{}", size_of(&squeezed));
+        let snapshot = hand_and_sideboard_table();
+        let window = LogWindow::newest(0);
+        let whole = table_within(&snapshot, window, usize::MAX);
+        let you = whole.seats.iter().find(|s| s.is_you).unwrap();
+        assert_eq!((you.hand.len(), you.sideboard.len()), (20, 30));
+        assert!(whole.omitted.is_empty());
+        let (full, sideboard, hand) =
+            (size_of(&whole), size_of(&you.sideboard), size_of(&you.hand));
+
+        // A budget a third of the sideboard under the table: the sideboard is cut (and named,
+        // with its count), the hand is whole.
+        let budget = full - sideboard / 3;
+        let squeezed = table_within(&snapshot, window, budget);
+        assert!(size_of(&squeezed) <= budget, "{}", size_of(&squeezed));
         let you = squeezed.seats.iter().find(|s| s.is_you).unwrap();
-        assert_eq!(you.sideboard_count, 15, "the count survives every cut");
-        if you.sideboard.len() < 15 {
-            assert!(
-                squeezed
-                    .omitted
-                    .iter()
-                    .any(|o| o.contains("sideboard") && o.contains("of 15 cards shown")),
-                "{:?}",
-                squeezed.omitted
-            );
+        let shown = you.sideboard.len();
+        assert!(0 < shown && shown < 30, "{shown}");
+        assert!(
+            squeezed
+                .omitted
+                .contains(&format!("seat 2's sideboard: {shown} of 30 cards shown")),
+            "{:?}",
+            squeezed.omitted
+        );
+        assert_eq!(you.sideboard_count, 30, "the count survives every cut");
+        assert_eq!(
+            you.hand.len(),
+            20,
+            "the hand is whole while the sideboard lasts"
+        );
+        assert!(!squeezed.omitted.iter().any(|o| o.contains("hand")));
+        assert!(squeezed.seats[0].battlefield.is_empty(), "cut before yours");
+
+        // Tighter — past the whole sideboard and into half the hand: the hand is cut only once
+        // the sideboard list is empty.
+        let budget = full - sideboard - hand / 2;
+        let tighter = table_within(&snapshot, window, budget);
+        assert!(size_of(&tighter) <= budget, "{}", size_of(&tighter));
+        let you = tighter.seats.iter().find(|s| s.is_you).unwrap();
+        assert!(you.sideboard.is_empty());
+        assert_eq!(you.sideboard_count, 30);
+        let held = you.hand.len();
+        assert!(0 < held && held < 20, "{held}");
+        for note in [
+            "seat 2's sideboard: 0 of 30 cards shown".to_string(),
+            format!("seat 2's hand: {held} of 20 cards shown"),
+        ] {
+            assert!(tighter.omitted.contains(&note), "{:?}", tighter.omitted);
         }
-        // Your hand goes last of all: cut only once your sideboard is gone.
-        if you.hand.len() < 7 {
-            assert!(you.sideboard.is_empty());
-        }
+
+        // A 48 KiB answer keeps both whole.
         let roomy = table(&snapshot, LogWindow::newest(MAX_LOG_ENTRIES));
         let you = roomy.seats.iter().find(|s| s.is_you).unwrap();
-        assert_eq!(you.sideboard.len(), 15, "a 48 KiB answer keeps it whole");
-        assert_eq!(you.hand.len(), 7);
+        assert_eq!((you.hand.len(), you.sideboard.len()), (20, 30));
     }
 }

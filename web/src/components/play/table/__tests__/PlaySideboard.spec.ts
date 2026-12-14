@@ -194,8 +194,8 @@ function snapshot(overrides: Partial<PlaySnapshot> = {}): PlaySnapshot {
         y: 0.4,
       }),
       view(131, 'command', MINE, LURRUS),
-      view(301, 'sideboard', MINE, def('Pyroblast', { is_sideboard: true })),
-      view(302, 'sideboard', MINE, def('Duress', { is_sideboard: true })),
+      view(301, 'sideboard', MINE, def('Pyroblast')),
+      view(302, 'sideboard', MINE, def('Duress')),
       view(221, 'graveyard', THEIRS, def('Opt')),
       view(231, 'command', THEIRS, JEGANTHA),
     ],
@@ -558,7 +558,8 @@ describe('on a phone', () => {
 
   it("puts an opponent's sideboard count on their chip", () => {
     const { wrapper } = mountTable()
-    const chip = wrapper.find('[aria-label="Bo, 20 life — open their board"]')
+    const chip = wrapper.find('[aria-label="Bo, 20 life, sideboard 15 — open their board"]')
+    expect(chip.exists()).toBe(true)
     expect(chip.text()).toContain('SB')
     expect(chip.text()).toContain('15')
   })
@@ -584,7 +585,7 @@ describe('a sideboard round trip through the store', () => {
       patch: patch({
         version: 2,
         seats: [mine({ hand: [101, 301], hand_count: 2, sideboard: [302], sideboard_count: 1 })],
-        cards: [view(301, 'hand', MINE, def('Pyroblast', { is_sideboard: true }))],
+        cards: [view(301, 'hand', MINE, def('Pyroblast'))],
       }),
     })
     await settle()

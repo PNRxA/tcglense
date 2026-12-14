@@ -206,7 +206,9 @@ pub struct CardDef {
     #[serde(default)]
     pub is_companion: bool,
     /// Loaded from the deck's sideboard: starts in the owner's hidden `sideboard` zone instead
-    /// of the library. Absent in a decklist stored before sideboards were seated.
+    /// of the library. Load-time only — read off the stored decklist when the game starts and
+    /// never true on a table card (so it can't tell anyone where a card came from). Absent in
+    /// a decklist stored before sideboards were seated.
     #[serde(default)]
     pub is_sideboard: bool,
 }
