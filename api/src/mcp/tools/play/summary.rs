@@ -6,7 +6,9 @@
 //! seat may see: the [`Snapshot`] with that seat as the viewer, and — for a move — that seat's
 //! own [`Patch`] of each move (`view::patch_for` with the actor as viewer, the filter its socket
 //! would have got) — a batch's patches folded into their net effect ([`fold_patches`]). Nothing here reads a `RoomState`, so nothing here can widen what the seat
-//! sees: a changed card it may not see is a removed id, never a card.
+//! sees: a changed card it may not see is a removed id, never a card, and another seat's hand
+//! is its count plus `visible_hand_count` — how many of its cards were revealed to the table or
+//! shown to this seat (the full table names them), a fixed-size number whatever the hand.
 //!
 //! It has hard caps of its own, well under the full table's: [`MAX_SUMMARY_BYTES`] for the
 //! summary (log text is user-typed chat, so the oldest log lines go first, counted in
@@ -60,6 +62,10 @@ pub struct PlaySeatHeader {
     pub is_you: bool,
     pub life: i32,
     pub hand_count: u32,
+    /// Another seat's hand cards you may see — revealed to the table, or shown to your seat
+    /// alone — read them with get_play_table (absent when none).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub visible_hand_count: u32,
     pub library_count: u32,
     /// Player counters by name (poison, energy, rad, ring, …).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -175,6 +181,14 @@ pub fn summary(snapshot: &Snapshot, log: LogWindow) -> PlayTableSummary {
                 is_you: seat.id == viewer,
                 life: seat.life,
                 hand_count: seat.hand_count,
+                // Your own hand is yours whole; another seat's lists only what you may see.
+                visible_hand_count: if seat.id == viewer {
+                    0
+                } else {
+                    seat.hand
+                        .as_ref()
+                        .map_or(0, |ids| u32::try_from(ids.len()).unwrap_or(u32::MAX))
+                },
                 library_count: seat.library_count,
                 counters: seat.counters.clone(),
                 flags: seat.flags.clone(),
@@ -391,6 +405,7 @@ mod tests {
             face_down: false,
             face_index: 0,
             revealed: false,
+            shown_to: Vec::new(),
             counters: BTreeMap::new(),
             x: 0.5,
             y: 0.5,

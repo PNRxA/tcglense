@@ -3,7 +3,8 @@ import type { PlaySeatFlag } from "./PlaySeatFlag";
 
 /**
  * One seat as a viewer sees it: public zones as id lists, the library as a count, the hand
- * as ids for the seat's own viewer (plus any revealed card) and a count for everyone else.
+ * as ids for the seat's own viewer and a count for everyone else (plus the ids of the cards
+ * that viewer may see: revealed to the table, or shown to its seat).
  */
 export type PlaySeatSnapshot = { id: number, seat_index: number, name: string, is_host: boolean, 
 /**
@@ -28,8 +29,9 @@ library_top: Array<number>,
  */
 keeps_top_revealed: boolean, hand_count: number, 
 /**
- * `Some` only for the viewer's own seat (the full hand, in order); for other seats it
- * lists just the cards they've revealed.
+ * The viewer's own seat: the full hand, in order. Another seat: just the hand cards this
+ * viewer may see — revealed to the table, or shown to the viewer's seat by `show_hand` —
+ * in hand order (a spectator gets only the revealed ones).
  */
 hand: Array<number> | null, battlefield: Array<number>, graveyard: Array<number>, exile: Array<number>, command: Array<number>, 
 /**

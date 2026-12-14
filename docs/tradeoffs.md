@@ -3724,6 +3724,42 @@ worth knowing before changing anything:
   can open a socket. Hence every frame costs a token, a snapshot request costs an additional
   two-second cooldown, and the upgrade caps a message at 64 KiB rather than letting
   tungstenite's 64 MiB default stand behind a connection no HTTP limiter can see.
+- **Showing a hand to one seat is a per-card flag in the state, not a one-off `peek` routed
+  to that seat.** Gitaxian Probe, Peek, "target opponent looks at your hand" — the obvious
+  build is the library's: answer the action with a private frame for the *target* seat. But a
+  `peek` goes to the socket that asked; the registry has no way to route a frame to another
+  seat's sockets, a seat with no live socket (reconnecting, or an assistant seat over MCP,
+  which never has one) would simply never receive it, and a one-off frame is gone on the next
+  `resync`. So the grant lives where everything else visible lives — `CardInstance::shown_to`,
+  in the persisted state — and `view.rs` filters it like `revealed`: the same rule then holds
+  for snapshots, patches, reconnects and the assistant seat's `snapshot_for` alike, with no
+  second delivery path and no second idea of "who may see this". It is per card and ends where
+  `revealed` ends (`table::conceal`, on leaving the hand), so it can never cover a later draw.
+  And **revealing a whole hand is one action (`reveal_hand`), not N `reveal`s**: N actions
+  would be N versions and N log lines, observably non-atomic in between, and a big hand would
+  run straight into the socket's 20/s bucket above.
+- **A hand card keeps its id while it is only revealed or shown — what still tracks an id,
+  and what no longer does.** The re-mint above covers randomisation and the face-down
+  boundary; everything else keeps its id. So a viewer who has seen a card once — on the
+  battlefield, in a graveyard, revealed, revealed with its hand, or shown to it — can still
+  follow it: a card it saw that goes back to its owner's hand or on top of the library (by
+  choice, not shuffled) shows up in its patch's `removed` under the same id, a draw of it
+  later does too, and a public or revealed card turned face down keeps its id (the table
+  watched it go). What no longer tracks: any randomised library (a shuffle, a mulligan — so a
+  shown or revealed hand card mulliganed away can't be followed, and the old ids go to every
+  viewer alike, shown or not, since each saw them drawn — and `bottom_random`'s cards), any
+  hidden card going face down (a foretold card out of an unrevealed hand — one shown to
+  particular seats included: their old id reaches those seats and the owner, never anyone
+  else, `Changes::private_to` widening `Remint::held_by`), and a face-down card going back
+  into hiding. A reveal or a show is never carried across a re-mint: `table::conceal` clears
+  `revealed`/`shown_to` on every move out of the hand before `library::rekey` moves the
+  instance, so a new id starts unrevealed and unshown, and a face-down exiled card coming back
+  to hand does not regain an old show (nor does its `visible_to` reach the hand —
+  `relocate` clears it). The show's own ids never reach an uninvolved viewer
+  (`Changes::private_to` — a `show_hand`, or a concede ending one), since naming them would say
+  *which* cards were shown. Re-keying on every entry into a hidden zone (a hand card put on
+  top of the library) stays undone for the reason above: the table is entitled to know it is
+  there.
 - **`has_image` on the card definition, rather than letting the image 404.** A table renders
   a hundred thumbnails through the catalog image proxy, and a printing the catalog has no art
   for would be a hundred failed requests and a hundred broken frames. So the flag is resolved

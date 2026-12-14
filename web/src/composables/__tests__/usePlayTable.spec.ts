@@ -81,6 +81,7 @@ function card(id: number, zone: PlayCardView['zone'], owner = 1): PlayCardView {
     y: 0.5,
     attached_to: null,
     power_toughness: null,
+    shown_to: [],
     commander_casts: 0,
     visible_to: null,
   }
@@ -189,6 +190,40 @@ describe('usePlayTable', () => {
     expect(api.preview.value).toBeNull()
     api.hoverCard(api.store.card(101)!, anchor, 'mouse')
     expect(api.preview.value?.card.id).toBe(101)
+  })
+
+  it("drops a preview of an opponent's hand card once it leaves my view", async () => {
+    const theirs = { ...card(201, 'hand', 2), revealed: true }
+    const { api, store } = makeTable(
+      snapshot({
+        seats: [seat({ id: 1 }), seat({ id: 2, seat_index: 1, name: 'Bo', hand: [201] })],
+        cards: [card(101, 'hand'), card(111, 'battlefield'), theirs],
+      }),
+    )
+    const patch = (version: number, over: Partial<PlayPatch>): PlayPatch => ({
+      version,
+      status: 'playing',
+      seats: [],
+      cards: [],
+      removed: [],
+      table: { monarch: null, initiative: null, day_night: null },
+      turn: { number: 1, active_seat: 1, phase: 'main1' },
+      log: [],
+      winner: null,
+      ...over,
+    })
+    api.pinPreview(store.card(201)!, anchor)
+    // An unrelated change leaves it up…
+    store.handleMessage({
+      type: 'patch',
+      patch: patch(2, { cards: [{ ...card(111, 'battlefield'), tapped: true }] }),
+    })
+    await nextTick()
+    expect(api.preview.value?.card.id).toBe(201)
+    // …and Bo hiding his hand (201 in my `removed`) takes the picture down with it.
+    store.handleMessage({ type: 'patch', patch: patch(3, { removed: [201] }) })
+    await nextTick()
+    expect(api.preview.value).toBeNull()
   })
 
   it('reads the layout off media queries', () => {
@@ -536,6 +571,7 @@ describe('usePlayTable', () => {
     const { api, send } = makeTable(
       snapshot({
         seats: [seat({ id: 1, is_host: true, out: true }), seat({ id: 2, seat_index: 1 })],
+        table: { monarch: null, initiative: null, day_night: null },
         turn: { number: 3, active_seat: 2, phase: 'main1' },
       }),
     )

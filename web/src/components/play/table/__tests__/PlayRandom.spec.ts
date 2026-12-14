@@ -5,6 +5,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import PlayAnnouncements from '../PlayAnnouncements.vue'
 import PlayDiceMenu from '../PlayDiceMenu.vue'
+import PlayHandMenu from '../PlayHandMenu.vue'
 import PlayRollDialog from '../PlayRollDialog.vue'
 import PlayTableBanners from '../PlayTableBanners.vue'
 import PlayZoneRail from '../PlayZoneRail.vue'
@@ -65,6 +66,7 @@ function view(id: number, zone: PlayZone, seat: number, typeLine: string | null)
     face_down: false,
     face_index: 0,
     revealed: false,
+    shown_to: [],
     counters: {},
     x: 0.5,
     y: 0.5,
@@ -162,6 +164,7 @@ function mountTable(state: PlaySnapshot = snapshot()) {
       return () =>
         h('div', [
           h(PlayDiceMenu),
+          h(PlayHandMenu),
           h(PlayZoneRail),
           h('div', { class: 'relative' }, [h(PlayAnnouncements)]),
           h(PlayRollDialog),
@@ -212,6 +215,11 @@ async function openMenu(trigger: HTMLElement | null | undefined) {
   trigger?.click()
   await tick()
   await nextTick()
+}
+
+/** The hand row's menu — reveal / show, and the at-random run. */
+function handTrigger(): HTMLElement | null {
+  return document.body.querySelector('[data-play-hand-menu]')
 }
 
 /** The library tile's menu (the rail is the laptop arrangement in jsdom). */
@@ -318,10 +326,10 @@ describe('the dice menu', () => {
 })
 
 describe('random from hand', () => {
-  it('sends the outcome and a count clamped to the hand', async () => {
+  it('sends the outcome and a count clamped to the hand, from the hand menu', async () => {
     const { send } = mountTable()
     const prompt = vi.spyOn(window, 'prompt').mockReturnValue('5')
-    await pick(libraryTrigger(), 'Discard at random')
+    await pick(handTrigger(), 'Discard at random')
     expect(prompt).toHaveBeenCalled()
     expect(send).toHaveBeenLastCalledWith({
       type: 'random_from_hand',
@@ -330,8 +338,38 @@ describe('random from hand', () => {
     })
 
     prompt.mockReturnValue('1')
-    await pick(libraryTrigger(), 'Reveal at random')
+    await pick(handTrigger(), 'Reveal at random')
     expect(send).toHaveBeenLastCalledWith({ type: 'random_from_hand', count: 1, outcome: 'reveal' })
+  })
+
+  it('sits beside reveal / show in the hand menu, not in the library menu', async () => {
+    mountTable()
+    await openMenu(handTrigger())
+    const labels = [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')].map(
+      (node) => node.textContent?.trim(),
+    )
+    expect(labels).toContain('Reveal hand')
+    expect(labels).toEqual(
+      expect.arrayContaining(['Discard at random…', 'Exile at random…', 'Reveal at random…']),
+    )
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await tick()
+    await openMenu(libraryTrigger())
+    expect(menuItem('Discard at random')).toBeUndefined()
+  })
+
+  it('offers no reveal at random once every card in my hand is revealed', async () => {
+    const base = snapshot()
+    const { send } = mountTable(
+      snapshot({
+        cards: base.cards.map((c) => (c.zone === 'hand' ? { ...c, revealed: true } : c)),
+      }),
+    )
+    await openMenu(handTrigger())
+    expect(menuItem('Reveal at random')).toBeUndefined()
+    expect(menuItem('Reveal hand')).toBeUndefined()
+    expect(menuItem('Discard at random')).toBeDefined()
+    expect(send).not.toHaveBeenCalled()
   })
 
   it('is unavailable with an empty hand', async () => {
@@ -339,11 +377,11 @@ describe('random from hand', () => {
     const { send, table } = mountTable(
       snapshot({
         seats: base.seats.map((s) => (s.id === MINE ? { ...s, hand: [], hand_count: 0 } : s)),
+        cards: base.cards.filter((c) => c.zone !== 'hand'),
       }),
     )
     const prompt = vi.spyOn(window, 'prompt').mockReturnValue('1')
-    await openMenu(libraryTrigger())
-    expect(menuItem('Exile at random')?.hasAttribute('data-disabled')).toBe(true)
+    expect(handTrigger()?.hasAttribute('disabled')).toBe(true)
     table.randomFromHand('exile')
     expect(prompt).not.toHaveBeenCalled()
     expect(send).not.toHaveBeenCalled()

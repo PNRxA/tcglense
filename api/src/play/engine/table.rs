@@ -6,7 +6,7 @@
 //! written in, extracted so the ownership rule (`holder_of` + [`controlled`]) has exactly
 //! one definition.
 
-use crate::play::engine::ActionError;
+use crate::play::engine::{ActionError, Changes};
 use crate::play::types::{CardId, CardInstance, RoomState, SeatId, SeatState, Zone};
 use crate::play::view::{knows_of, shown_library_cards, shown_top};
 
@@ -198,6 +198,36 @@ pub(super) fn remove_from_zone(state: &mut RoomState, holder: SeatId, zone: Zone
         if let Some(at) = list.iter().position(|c| *c == id) {
             list.remove(at);
         }
+    }
+}
+
+/// A card leaves a hand: whatever it was shown as there — to the table (`revealed`) or to
+/// particular seats (`shown_to`) — ends with it. Every path that takes a card out of a hand
+/// calls this, so no path can forget one of the two.
+pub(super) fn conceal(card: &mut CardInstance) {
+    card.revealed = false;
+    card.shown_to.clear();
+}
+
+/// Reveal a hand card to the table, or stop revealing it — the one writer of
+/// `CardInstance::revealed` besides [`conceal`], shared by `cards::reveal` (one card),
+/// `hand::reveal_hand` (the whole hand) and `random::random_from_hand` (cards at random), so a
+/// card revealed any of these ways is the same revealed card everywhere (`view::sees_def`).
+/// It leaves `shown_to` alone, as every reveal does: a reveal widens a show, it does not end
+/// it. Marks the card changed only when the flag actually flips, and answers whether it did.
+pub(super) fn set_revealed(
+    state: &mut RoomState,
+    id: CardId,
+    revealed: bool,
+    changes: &mut Changes,
+) -> bool {
+    match state.cards.get_mut(&id) {
+        Some(card) if card.zone == Zone::Hand && card.revealed != revealed => {
+            card.revealed = revealed;
+            changes.cards.insert(id);
+            true
+        }
+        _ => false,
     }
 }
 

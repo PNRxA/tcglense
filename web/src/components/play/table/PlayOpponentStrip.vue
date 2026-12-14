@@ -7,6 +7,7 @@ import PlayOpponentBoard from '@/components/play/table/PlayOpponentBoard.vue'
 import PlaySeatMarkers from '@/components/play/table/PlaySeatMarkers.vue'
 import { usePlayTableContext } from '@/composables/usePlayTable'
 import { seatColor } from '@/lib/playTable'
+import { visibleHandCards } from '@/lib/playTableHand'
 import { seatMarkers } from '@/lib/playCounters'
 import type { PlayCardView, PlaySeatSnapshot } from '@/lib/api/play'
 
@@ -18,6 +19,9 @@ import type { PlayCardView, PlaySeatSnapshot } from '@/lib/api/play'
 // life, and the counts that decide whether you can act (hand, library, and how many face-down
 // permanents they have, because "two morphs" is a threat and a `def: null` card is exactly how
 // the server tells us one exists without telling us what it is).
+//
+// A hand card they revealed (or showed to me alone) adds an eye chip with the count; the cards
+// themselves are on their board in the sheet.
 //
 // Tapping a chip opens that opponent's real board in a sheet — the same `PlayOpponentBoard` the
 // desktop shows, so their battlefield, graveyard and exile all work from there. The strip
@@ -49,6 +53,14 @@ function faceDownCount(seat: PlaySeatSnapshot): number {
   return (store.cardsIn(seat.id, 'battlefield') as PlayCardView[]).filter(
     (card) => card.def === null || card.face_down,
   ).length
+}
+
+/**
+ * How many of their hand cards this viewer can see (revealed, or shown to me alone). The cards
+ * themselves are on their board in the sheet; the chip only says there is something to look at.
+ */
+function visibleHandCount(seat: PlaySeatSnapshot): number {
+  return visibleHandCards(seat, (id) => store.card(id) as PlayCardView | undefined).length
 }
 
 /**
@@ -146,6 +158,14 @@ const openSeat = computed(() =>
         </span>
         <!-- Their counters and designations, on one line: three chips at most, then "+N". -->
         <PlaySeatMarkers :seat="seat" :table="store.table" :limit="3" dense class="mt-0.5" />
+      </span>
+      <span
+        v-if="visibleHandCount(seat) > 0"
+        class="bg-info/15 text-info flex shrink-0 items-center gap-0.5 rounded px-1 text-[0.6rem] tabular-nums"
+        :aria-label="`${visibleHandCount(seat)} of their hand cards visible to you`"
+        data-play-visible-hand
+      >
+        <Hand class="size-3" aria-hidden="true" />{{ visibleHandCount(seat) }}
       </span>
       <span
         v-if="faceDownCount(seat) > 0"

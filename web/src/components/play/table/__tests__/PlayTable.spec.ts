@@ -75,6 +75,7 @@ function view(
     y: 0.5,
     attached_to: null,
     power_toughness: null,
+    shown_to: [],
     commander_casts: 0,
     visible_to: null,
     ...overrides,

@@ -133,7 +133,9 @@ pub fn tool() -> Tool {
          any companion, flagged), graveyard and exile (with the counters on each card and a \
          commander's casts); your own hand and sideboard (cards outside the game, with the ids \
          move_card takes); whose turn and which phase; who is the monarch or has the \
-         initiative, day or night; and the newest log lines. Other players' hands and \
+         initiative, day or night; and the newest log lines. Other players' hands stay hidden \
+         but for the cards they reveal to the table (revealed) or show to your seat alone \
+         (shown_to: read them, but they are not public — don't repeat them in chat); their \
          sideboards and every library stay hidden — a library is only a count, even yours, \
          except the top cards a seat reveals to the whole table (its library_top, yours \
          included), which are public and may be used — \

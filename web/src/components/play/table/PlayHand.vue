@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { Eye } from '@lucide/vue'
 import PlayCard from '@/components/play/table/PlayCard.vue'
 import PlayCardMenu from '@/components/play/table/PlayCardMenu.vue'
 import PlayHandActionBar from '@/components/play/table/PlayHandActionBar.vue'
+import PlayHandMenu from '@/components/play/table/PlayHandMenu.vue'
 import { usePlayTableContext } from '@/composables/usePlayTable'
 import { fanLayout } from '@/lib/playTable'
+import { shownTo, shownToLabel } from '@/lib/playTableHand'
 import type { PlayCardView } from '@/lib/api/play'
 
 // My hand, along the bottom edge.
@@ -17,6 +20,11 @@ import type { PlayCardView } from '@/lib/api/play'
 //
 // Double-click plays a card to the middle of the board; dragging plays it where you dropped
 // it. Both exist because both are habits people bring from other tables.
+//
+// A card I revealed to the table carries `PlayCard`'s own "Revealed" chip; a card I'm showing to
+// particular players carries an eye marker naming them. The hand-level verbs (reveal the whole
+// hand, show it to one player, discard / exile / reveal at random) are `PlayHandMenu`, at the
+// row's left edge.
 //
 // The fan is measured off the hand's **own box**, with a `ResizeObserver` rather than a window
 // `resize` listener: most of what changes this row's width never resizes the window. Opening
@@ -89,6 +97,10 @@ function onEnter(event: PointerEvent | FocusEvent, card: PlayCardView) {
 function onLeave(event: PointerEvent) {
   table.hoverCard(null, null, event.pointerType)
 }
+
+function shownLabel(card: PlayCardView): string {
+  return shownToLabel(shownTo(card), table.store.seats)
+}
 </script>
 
 <template>
@@ -99,48 +111,66 @@ function onLeave(event: PointerEvent) {
   <div class="relative w-full shrink-0">
     <PlayHandActionBar />
 
-    <div
-      ref="el"
-      data-play-drop="hand"
-      class="bg-muted/40 border-border/60 w-full overflow-x-auto rounded-t-lg border-t px-2"
-      :class="table.isShort.value ? 'pt-1 pb-0.5' : 'pt-2 pb-1'"
-      role="group"
-      :aria-label="`Hand, ${cards.length} ${cards.length === 1 ? 'card' : 'cards'}`"
-    >
-      <p v-if="cards.length === 0" class="text-muted-foreground py-6 text-center text-xs">
-        Your hand is empty.
-      </p>
-      <!-- The row is sized to the fan, not to the cards, because the cards are absolutely
-        placed inside it — that is what lets them overlap without changing their own width. -->
+    <div class="bg-muted/40 border-border/60 flex w-full rounded-t-lg border-t">
+      <div class="flex shrink-0 items-start pt-1 pl-1">
+        <PlayHandMenu />
+      </div>
       <div
-        v-else
-        class="relative mx-auto"
-        :style="{
-          width: `${Math.round(fan.width)}px`,
-          height: `${Math.round((cardWidth * 85) / 61)}px`,
-        }"
+        ref="el"
+        data-play-drop="hand"
+        class="min-w-0 flex-1 overflow-x-auto px-2"
+        :class="table.isShort.value ? 'pt-1 pb-0.5' : 'pt-2 pb-1'"
+        role="group"
+        :aria-label="`Hand, ${cards.length} ${cards.length === 1 ? 'card' : 'cards'}`"
       >
+        <p v-if="cards.length === 0" class="text-muted-foreground py-6 text-center text-xs">
+          Your hand is empty.
+        </p>
+        <!-- The row is sized to the fan, not to the cards, because the cards are absolutely
+        placed inside it — that is what lets them overlap without changing their own width. -->
         <div
-          v-for="(card, index) in cards"
-          :key="card.id"
-          class="absolute top-0 transition-[left] duration-150 motion-reduce:transition-none hover:z-20"
-          :style="{ left: offset(index), width: `${cardWidth}px`, zIndex: index }"
+          v-else
+          class="relative mx-auto"
+          :style="{
+            width: `${Math.round(fan.width)}px`,
+            height: `${Math.round((cardWidth * 85) / 61)}px`,
+          }"
         >
-          <PlayCardMenu :card="card" zone="hand">
-            <PlayCard
-              :card="card"
-              :game="table.store.game"
-              size="small"
-              :selected="table.selectedId.value === card.id"
-              :dragging="table.drag.value?.cardId === card.id && table.drag.value.moved"
-              @pointerdown="(event: PointerEvent) => onPointerDown(event, card)"
-              @dblclick="table.playCard(card)"
-              @pointerenter="(event: PointerEvent) => onEnter(event, card)"
-              @pointerleave="(event: PointerEvent) => onLeave(event)"
-              @focus="(event: FocusEvent) => onEnter(event, card)"
-              @blur="table.hoverCard(null, null)"
-            />
-          </PlayCardMenu>
+          <div
+            v-for="(card, index) in cards"
+            :key="card.id"
+            class="absolute top-0 transition-[left] duration-150 motion-reduce:transition-none hover:z-20"
+            :style="{ left: offset(index), width: `${cardWidth}px`, zIndex: index }"
+          >
+            <PlayCardMenu :card="card" zone="hand">
+              <PlayCard
+                :card="card"
+                :game="table.store.game"
+                size="small"
+                :selected="table.selectedId.value === card.id"
+                :dragging="table.drag.value?.cardId === card.id && table.drag.value.moved"
+                @pointerdown="(event: PointerEvent) => onPointerDown(event, card)"
+                @dblclick="table.playCard(card)"
+                @pointerenter="(event: PointerEvent) => onEnter(event, card)"
+                @pointerleave="(event: PointerEvent) => onLeave(event)"
+                @focus="(event: FocusEvent) => onEnter(event, card)"
+                @blur="table.hoverCard(null, null)"
+              />
+            </PlayCardMenu>
+            <!-- Private shows, named: the "Revealed" chip above is the table-wide case. On the
+              LEFT edge, just under that chip (top-left): a fanned hand covers each card's right
+              side with the next card (`zIndex: index`), so only the left strip stays visible. -->
+            <span
+              v-if="shownTo(card).length > 0"
+              role="img"
+              class="bg-warning/15 text-warning pointer-events-none absolute top-4 left-0.5 flex items-center gap-0.5 rounded px-1 text-[0.5rem] font-semibold tabular-nums"
+              :aria-label="shownLabel(card)"
+              :title="shownLabel(card)"
+              data-play-shown-to
+            >
+              <Eye class="size-2.5" aria-hidden="true" />{{ shownTo(card).length }}
+            </span>
+          </div>
         </div>
       </div>
     </div>

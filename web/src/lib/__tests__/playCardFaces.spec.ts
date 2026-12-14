@@ -39,6 +39,7 @@ describe('previewFaces', () => {
       face_down: false,
       face_index: faceIndex,
       revealed: false,
+      shown_to: [],
       counters: {},
       x: 0.5,
       y: 0.5,

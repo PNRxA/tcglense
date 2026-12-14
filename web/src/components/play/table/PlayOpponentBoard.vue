@@ -4,6 +4,7 @@ import { Bot, Crown, Eye, WifiOff } from '@lucide/vue'
 import PlayBattlefield from '@/components/play/table/PlayBattlefield.vue'
 import PlayCard from '@/components/play/table/PlayCard.vue'
 import PlayCardMenu from '@/components/play/table/PlayCardMenu.vue'
+import PlayRevealedHand from '@/components/play/table/PlayRevealedHand.vue'
 import PlaySeatMarkers from '@/components/play/table/PlaySeatMarkers.vue'
 import { usePlayTableContext } from '@/composables/usePlayTable'
 import { revealedTopLabel, seatColor } from '@/lib/playTable'
@@ -13,9 +14,12 @@ import type { PlayCardView, PlaySeatSnapshot, PlayZone } from '@/lib/api/play'
 // One opponent, as seen from across the table.
 //
 // What is shown is decided by the server, not here: their hand and library arrive as **counts**
-// (`hand_count` / `library_count`, with no ids at all) — except a library top they have
-// revealed (`library_top`), which every viewer gets as real cards — and their face-down
-// permanents arrive with `def: null`. So this board cannot leak what it doesn't have — the privacy rule lives in
+// (`hand_count` / `library_count`) — except a library top they have revealed (`library_top`),
+// which every viewer gets as real cards on the library chip, and the hand cards revealed to the
+// table or shown to this viewer alone, which get their own row (`PlayRevealedHand`, read off
+// the hand's ids and `zone: 'hand'` only — a revealed library top is never drawn there) — and
+// their face-down permanents arrive with `def: null`. So this board cannot leak what it doesn't
+// have — the privacy rule lives in
 // `view.rs`, and the UI simply renders whatever it was given.
 //
 // Their battlefield is the real thing scaled down (proportioned so the server's four rows all
@@ -172,6 +176,8 @@ function sourceName(seatId: number): string {
         >
       </button>
     </div>
+
+    <PlayRevealedHand :seat="seat" />
 
     <div class="flex gap-1.5">
       <div v-if="commanders.length > 0" class="flex w-12 shrink-0 flex-col gap-1">

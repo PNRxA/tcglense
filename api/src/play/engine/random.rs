@@ -5,10 +5,16 @@
 //!
 //! - [`random_from_hand`] — the actor's **own** hand only: `count` cards drawn without
 //!   replacement, then discarded / exiled through the ordinary log-free move
-//!   (`moves::relocate`, so every side effect of a move holds) or revealed. The outcomes are
-//!   exactly those three — never the sideboard, the library or the battlefield. The log names
-//!   the picks — they land somewhere public or are revealed — through `log::move_label` /
-//!   `log::hidden_label`.
+//!   (`moves::relocate`, so every side effect of a move holds — `table::conceal` ending a
+//!   reveal or a private show, `Changes::private_to`) or revealed through the one reveal seam
+//!   (`table::set_revealed`, the same flag `reveal` / `reveal_hand` set; a show is left as it
+//!   was). The outcomes are exactly those three — never the sideboard, the library or the
+//!   battlefield. The pick is uniform over the whole hand, whatever is revealed or shown, and
+//!   drawn in random order, so the log line — the picks' names, never a position — says
+//!   nothing about which slots they came from. A reveal over a hand already fully revealed is a
+//!   no-op, refused like `reveal_hand`'s ("your hand is already revealed"). The log
+//!   names the picks — they land somewhere public or are revealed — through
+//!   `log::move_label` / `log::hidden_label`.
 //! - [`random_card`] — any seat's graveyard or exile, the whole zone or a proposed subset of
 //!   it, only among cards the public may read (`view::sees_def` with no viewer — the view's
 //!   one readability rule, so a card the view hides can never be a candidate or be named).
@@ -29,7 +35,7 @@ use chrono::{DateTime, Utc};
 
 use crate::play::engine::log::{hidden_label, move_label, push_log, zone_label};
 use crate::play::engine::moves::relocate;
-use crate::play::engine::table::{require_seat, seat_name, seat_pos, turn_order};
+use crate::play::engine::table::{require_seat, seat_name, seat_pos, set_revealed, turn_order};
 use crate::play::engine::{ActionError, Changes, MAX_RANDOM_CANDIDATES, MAX_RANDOM_CARDS};
 use crate::play::rng::PlayRng;
 use crate::play::types::{CardId, LogKind, Placement, RandomHandOutcome, RoomState, SeatId, Zone};
@@ -68,6 +74,17 @@ pub(super) fn random_from_hand(
     if hand.is_empty() {
         return Err(ActionError::Invalid("your hand is empty"));
     }
+    // The table's no-op rule, as `hand::reveal_hand` words it: when every card in the hand is
+    // already revealed, a reveal — at random or not — could make nothing new public, so it is
+    // refused (same message) before anything is drawn. A partly revealed hand is not a no-op:
+    // the pick is still drawn over the *whole* hand, and a pick already revealed stays so.
+    if outcome == RandomHandOutcome::Reveal
+        && hand
+            .iter()
+            .all(|id| state.cards.get(id).is_none_or(|c| c.revealed))
+    {
+        return Err(ActionError::Invalid("your hand is already revealed"));
+    }
     let picked: Vec<CardId> = rng
         .sample(hand.len(), count as usize)
         .into_iter()
@@ -81,11 +98,13 @@ pub(super) fn random_from_hand(
     for id in &picked {
         match outcome {
             RandomHandOutcome::Reveal => {
-                if let Some(card) = state.cards.get_mut(id) {
-                    card.revealed = true;
+                // The same reveal as `reveal` / `reveal_hand` (`table::set_revealed`): the
+                // card is public until it leaves the hand or its seat concedes
+                // (`table::conceal`), and any private show (`shown_to`) is left as it was.
+                set_revealed(state, *id, true, changes);
+                if let Some(card) = state.cards.get(id) {
                     names.push(hidden_label(card));
                 }
-                changes.cards.insert(*id);
             }
             RandomHandOutcome::Discard | RandomHandOutcome::Exile => {
                 let to = if outcome == RandomHandOutcome::Discard {

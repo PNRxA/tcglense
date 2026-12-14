@@ -7,6 +7,7 @@ import {
   clampRoll,
   isPubliclyReadable,
   diceLabel,
+  handRandomItems,
   handRandomMax,
   liveRandomEntries,
   maxLogId,
@@ -53,6 +54,7 @@ function card(id: number, typeLine: string | null, over: Partial<PlayCardView> =
     face_down: false,
     face_index: 0,
     revealed: false,
+    shown_to: [],
     counters: {},
     x: 0,
     y: 0,
@@ -112,6 +114,21 @@ describe('hand at random', () => {
     expect(handRandomMax(0)).toBe(0)
     expect(handRandomMax(3)).toBe(3)
     expect(handRandomMax(25)).toBe(20)
+  })
+
+  it('offers nothing for an empty hand, and no reveal over an all-revealed one', () => {
+    const outcomes = (hand: Pick<PlayCardView, 'revealed'>[]) =>
+      handRandomItems(hand).map((item) => item.outcome)
+    expect(outcomes([])).toEqual([])
+    expect(outcomes([{ revealed: false }])).toEqual(['discard', 'exile', 'reveal'])
+    // Partly revealed: a reveal can still make something public (the pick is the whole hand).
+    expect(outcomes([{ revealed: true }, { revealed: false }])).toEqual([
+      'discard',
+      'exile',
+      'reveal',
+    ])
+    // All revealed: the server refuses the reveal as a no-op, so it is not offered.
+    expect(outcomes([{ revealed: true }, { revealed: true }])).toEqual(['discard', 'exile'])
   })
 })
 

@@ -16,7 +16,7 @@ use crate::play::engine::layout::{auto_slot, row_for};
 use crate::play::engine::log::{hidden_label, push_log, zone_label};
 use crate::play::engine::table::{
     clamp01, controlled, holder_of, remove_from_zone, require_seat, seat_name, seat_pos,
-    tracked_card, unseen_sideboard,
+    set_revealed, tracked_card, unseen_sideboard,
 };
 use crate::play::engine::{ActionError, Changes, MAX_TOKEN_COUNT, MAX_TOTAL, valid_delta};
 use crate::play::rng::PlayRng;
@@ -428,9 +428,8 @@ pub(super) fn reveal(
     }
     // Not `hidden_label`: this action is what makes the card public.
     let name = instance.def.name.clone();
-    if let Some(instance) = state.cards.get_mut(&card) {
-        instance.revealed = revealed;
-    }
+    set_revealed(state, card, revealed, changes);
+    // Re-sent even when the flag was already so (this action has never refused that).
     changes.cards.insert(card);
     changes.seats.insert(actor);
     let text = if revealed {
@@ -707,6 +706,7 @@ pub(super) fn create_token(
             face_down: false,
             face_index: 0,
             revealed: false,
+            shown_to: Vec::new(),
             counters: BTreeMap::new(),
             x,
             y,
@@ -739,7 +739,8 @@ pub(super) fn create_token(
 /// unrevealed hand card, any library card outside its owner's shown top) answers
 /// [`ActionError::NoSuchCard`], the very answer a made-up id gets: refusing it any other way
 /// would turn the copy into an oracle over what the view hides. A card it may see but that
-/// sits in a hand (its own, or one revealed to it) is [`ActionError::WrongZone`]: a copied
+/// sits in a hand (its own, one revealed to the table, or one shown to the actor alone by
+/// `show_hand`) is [`ActionError::WrongZone`]: a copied
 /// spell has been cast, so on this table it is on a battlefield or in a graveyard already,
 /// and copying out of a hand would only ever show the table a hidden card. The same for the
 /// actor's **own** sideboard card (another seat's is `NoSuchCard`, above all) and for a card
@@ -785,9 +786,9 @@ pub(super) fn clone_card(
     }
     // Copying is limited to the public zones — battlefield, graveyard, exile, command —
     // **not** "any card whose def the actor can see". A readable card in a hidden zone is
-    // `WrongZone`: a hand card (its owner's, or revealed), the actor's own sideboard card
-    // (a token copied from it would show the table a hidden card, and nothing but a move
-    // applies there), and a library card shown on top (`reveal_top` / `keep_top_revealed`):
+    // `WrongZone`: a hand card (its owner's, revealed, or shown to the actor by `show_hand`),
+    // the actor's own sideboard card (a token copied from it would show the table a hidden
+    // card, and nothing but a move applies there), and a library card shown on top (`reveal_top` / `keep_top_revealed`):
     // readable by everyone, but a library is not a zone a copy comes out of. Exhaustive on
     // purpose — a new zone is decided here.
     match instance.zone {
@@ -853,6 +854,7 @@ pub(super) fn clone_card(
         face_down,
         face_index,
         revealed: false,
+        shown_to: Vec::new(),
         counters: BTreeMap::new(),
         x,
         y,

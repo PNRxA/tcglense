@@ -6,7 +6,6 @@ import {
   DropdownMenuLabel,
   DropdownMenuSeparator,
 } from '@/components/ui/dropdown-menu'
-import PlayHandRandomItems from '@/components/play/table/PlayHandRandomItems.vue'
 import { usePlayTableContext } from '@/composables/usePlayTable'
 
 // What my library pile's dropdown offers — one list, rendered by both rails (the desktop
@@ -28,9 +27,6 @@ import { usePlayTableContext } from '@/composables/usePlayTable'
 // "Stop revealing" ends a one-shot `reveal_top`, so it is offered only while one can be
 // showing (`canStopRevealing`): not for the standing rule's lone card, which only the checkbox
 // turns off.
-//
-// The last run is the hand-wide "… at random" verbs (`PlayHandRandomItems`): the server picks
-// which cards, the player only how many.
 //
 // Every verb goes flat (`canAct`) for a spectator, a seat that conceded and a finished game —
 // the socket would refuse them all — but "View revealed cards" stays: looking is for everyone.
@@ -108,7 +104,5 @@ const table = usePlayTableContext()
     <DropdownMenuItem :disabled="!table.canAct.value" @select="table.mulligan()"
       >Mulligan…</DropdownMenuItem
     >
-    <!-- The hand-wide at-random verbs, beside Mulligan — the other thing done to a whole hand. -->
-    <PlayHandRandomItems />
   </DropdownMenuContent>
 </template>
