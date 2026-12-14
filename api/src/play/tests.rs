@@ -134,14 +134,15 @@ fn fails(state: &mut RoomState, rng: &mut PlayRng, actor: SeatId, action: Action
     engine::apply(state, actor, action, rng, now()).expect_err("action refused")
 }
 
-/// The id a moved card ended under: a card that went face down out of a hand or a library is
-/// re-minted (the old id in `removed`, the new one the only changed card).
+/// The id a moved card ended under: a card re-minted by the move (face down out of a hand
+/// or a library, or face down back into a hand or library) is recorded in
+/// `Changes::reminted`; anything else keeps its id.
 fn landed(out: &engine::Outcome, old: CardId) -> CardId {
-    if out.changes.removed.contains(&old) {
-        *out.changes.cards.iter().next().expect("the re-minted card")
-    } else {
-        old
-    }
+    out.changes
+        .reminted
+        .iter()
+        .find(|r| r.old == old)
+        .map_or(old, |r| r.new)
 }
 
 fn last_log(state: &RoomState) -> String {

@@ -445,9 +445,7 @@ fn move_card_core(
     // a face-down card (its id was on every table, scrubbed).
     let remint_seen_by = if going_face_down && hidden_source {
         Some(Some(owner))
-    } else if was_face_down
-        && matches!(from, Zone::Exile | Zone::Battlefield)
-        && hidden_destination
+    } else if was_face_down && matches!(from, Zone::Exile | Zone::Battlefield) && hidden_destination
     {
         Some(None)
     } else {

@@ -386,8 +386,9 @@ describe('a face-down card in exile, through a whole sequence', () => {
   //
   // Each viewer gets its own stream, exactly as `view::patch_for` builds it: the def reaches
   // only the `visible_to` seat, everyone else gets the scrubbed id (def null, x/y 0, no
-  // counters), and the foretell re-mints the card — the hand id 10 is `removed`, the exiled
-  // card is a new id 77. The bug this pins is a single-action test passing while the *next*
+  // counters), and the foretell re-mints the card — the exiled card is a new id 77, and the
+  // hand id 10 is `removed` for Ana alone (nobody else ever held it; telling them would link
+  // it to the face-down card). The bug this pins is a single-action test passing while the *next*
   // frame (a let_look, a turn up) finds nothing to update.
   const BOLT = {
     card_id: 'bolt',
@@ -443,7 +444,7 @@ describe('a face-down card in exile, through a whole sequence', () => {
           version: 6,
           seats: [seat(1, 0, { hand: viewer === 1 ? [] : null, hand_count: 0, exile: [77] })],
           cards: [exiled(viewer, 1)],
-          removed: [10],
+          removed: viewer === 1 ? [10] : [],
         }),
       },
       // v7: Ana lets Bo look — Ana's copy loses its def, Bo's gains it.
@@ -524,6 +525,43 @@ describe('a face-down card in exile, through a whole sequence', () => {
         visible_to: null,
         def: { name: 'Lightning Bolt' },
       })
+    }
+  })
+
+  it('re-keys a face-down card going back to the hand: only its owner learns the new id', () => {
+    // v7 instead: Ana puts the still face-down 77 back in her hand. The server re-mints it
+    // (88): everyone held 77, so everyone gets it in `removed`; 88 reaches Ana alone, in
+    // `cards`, and is never in anyone's `removed`.
+    function returned(viewer: Viewer) {
+      const store = play(viewer, 2)
+      store.handleMessage({
+        type: 'patch',
+        patch: patch({
+          version: 7,
+          seats: [seat(1, 0, { hand: viewer === 1 ? [88] : null, hand_count: 1, exile: [] })],
+          cards: viewer === 1 ? [card(88, { zone: 'hand', def: BOLT })] : [],
+          removed: [77],
+        }),
+      })
+      expect(socket.frames()).not.toContainEqual({ type: 'resync' })
+      expect(store.version).toBe(7)
+      expect(store.card(77)).toBeUndefined()
+      expect(store.cardsIn(1, 'exile')).toEqual([])
+      return store
+    }
+
+    const ana = returned(1)
+    expect(ana.cardsIn(1, 'hand').map((c) => c.id)).toEqual([88])
+    expect(ana.card(88)).toMatchObject({
+      zone: 'hand',
+      face_down: false,
+      visible_to: null,
+      def: { name: 'Lightning Bolt' },
+    })
+    for (const viewer of [2, 3, null] as Viewer[]) {
+      const store = returned(viewer)
+      expect(store.card(88)).toBeUndefined()
+      expect(store.cardsIn(1, 'hand')).toEqual([])
     }
   })
 

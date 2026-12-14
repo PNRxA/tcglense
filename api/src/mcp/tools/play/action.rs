@@ -120,7 +120,8 @@ pub enum PlayAction {
     /// exile face down (foretell, hideaway): only you may then look at it, until you hand the
     /// look on with let_look. A face-down exiled card whose visible_to is you is yours to move
     /// even if another seat owns it (onto your battlefield; any other zone is its owner's).
-    /// Going face down from your hand or library gives the card a new id: read it from the
+    /// Going face down from your library or an unrevealed hand card gives the card a new id,
+    /// and so does a face-down card returning to a hand or library: read the new id from the
     /// answer (the old id is in removed_card_ids). Omit x and y: the table files the
     /// card into the row for its type (creatures, other permanents, artifacts, lands) beside
     /// what is already there. Give x/y (0–1, the card's centre on your battlefield) only to
@@ -490,8 +491,9 @@ pub fn tool() -> Tool {
              `changed_cards` (each card this move changed that you may see, with its table id, \
              name, zone and seat: after a draw, the cards you drew) and `removed_card_ids` \
              (cards it put where you can't see them or off the table, and the old id of a card \
-             that went face down from a hand or library under a new id): use it for your moves, \
-             and read the full table with get_play_table when you need the whole board. Pass \
+             given a new one: going face down from a library or an unrevealed hand, or a \
+             face-down card returning to a hand or library — read the new id from the \
+             answer): use it for your moves, and read the full table with get_play_table when you need the whole board. Pass \
              after_log_id (the newest log id you have seen) on your moves too: the log is then \
              only the lines since, and `omitted` counts any it had to leave out. \
              {PLAY_CARVE_OUT}"

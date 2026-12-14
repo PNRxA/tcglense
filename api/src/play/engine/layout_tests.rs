@@ -127,13 +127,13 @@ fn play(
 }
 
 /// The id a moved card ended under: a card that went face down out of a hand or a library is
-/// re-minted (the old id in `removed`, the new one the only changed card).
+/// re-minted (recorded in `reminted`, the new id the only changed card).
 fn landed(out: &Outcome, old: CardId) -> CardId {
-    if out.changes.removed.contains(&old) {
-        *out.changes.cards.iter().next().expect("the re-minted card")
-    } else {
-        old
-    }
+    out.changes
+        .reminted
+        .iter()
+        .find(|r| r.old == old)
+        .map_or(old, |r| r.new)
 }
 
 fn at(state: &RoomState, id: CardId) -> (f32, f32) {

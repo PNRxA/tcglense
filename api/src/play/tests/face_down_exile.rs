@@ -6,10 +6,14 @@
 //! The rule under test: a face-down exiled card is seen whole by its one `visible_to` seat
 //! and by nobody else (its owner included when it is not that seat) — an id with nothing
 //! stale on it; it answers to its owner and to that seat; it gets a fresh id when it goes
-//! face down out of a hidden zone; and no log line ever names it while it is hidden.
+//! face down out of a hidden zone and again when it goes back into one — the old id told only
+//! to the viewers who held it, the new one never to a viewer that can't see the card; and no
+//! log line ever names it while it is hidden.
 
 use super::*;
-use crate::play::types::CardView;
+use std::collections::BTreeSet;
+
+use crate::play::types::{CardView, Patch};
 
 const VIEWERS: [Option<SeatId>; 4] = [Some(ALICE), Some(BOB), Some(CARA), None];
 
@@ -147,24 +151,59 @@ fn assert_log_silent(state: &RoomState, from: usize, name: &str) {
     }
 }
 
+/// Does `patch` carry `id` anywhere — a card, a removal, an attachment, any seat's list?
+fn mentions(patch: &Patch, id: CardId) -> bool {
+    patch.removed.contains(&id)
+        || patch
+            .cards
+            .iter()
+            .any(|c| c.id == id || c.attached_to == Some(id))
+        || patch.seats.iter().any(|s| {
+            s.hand.as_ref().is_some_and(|h| h.contains(&id))
+                || s.battlefield.contains(&id)
+                || s.graveyard.contains(&id)
+                || s.exile.contains(&id)
+                || s.command.contains(&id)
+        })
+}
+
+/// Every viewer's patch of `out`.
+fn patches(state: &RoomState, out: &engine::Outcome) -> Vec<(Option<SeatId>, Patch)> {
+    VIEWERS
+        .into_iter()
+        .map(|viewer| (viewer, view::patch_for(state, &out.changes, viewer)))
+        .collect()
+}
+
 fn name_of(state: &RoomState, id: CardId) -> String {
     card_of(state, id).def.name.clone()
 }
 
 // ---------- (a) foretell ----------
 
-/// Foretell from an unrevealed hand: re-minted, the old id in everyone's `removed`.
+/// Foretell from an unrevealed hand: re-minted, the old id in the owner's `removed` alone —
+/// nobody else's view held it, and telling them would link it to the face-down card.
 fn foretell(state: &mut RoomState, rng: &mut PlayRng, seat: SeatId) -> (CardId, String) {
     let old = seat_of(state, seat).hand[0];
     let name = name_of(state, old);
     let out = step(state, rng, seat, exile_face_down(old));
     let id = landed(&out, old);
     assert_ne!(id, old, "a hidden card going face down gets a fresh id");
+    assert!(
+        out.changes.removed.is_empty(),
+        "a re-mint is never in removed"
+    );
     assert!(!state.cards.contains_key(&old));
     assert!(!seat_of(state, seat).hand.contains(&old));
     for viewer in VIEWERS {
+        let patch = view::patch_for(state, &out.changes, viewer);
+        assert!(!mentions(&patch, old) || viewer == Some(seat), "{viewer:?}");
         let (_, removed) = in_patch(state, &out, viewer, old);
-        assert!(removed, "the old id is removed for {viewer:?}");
+        assert_eq!(
+            removed,
+            viewer == Some(seat),
+            "the old id: only its owner held it"
+        );
     }
     assert_eq!(seat_of(state, seat).exile[0], id, "on top of the exile");
     assert_face_down_in_exile(state, &out, id, seat, Some(seat), &name);
@@ -193,28 +232,145 @@ fn foretell_then_cast_names_it_only_when_it_lands() {
     );
 }
 
+/// A face-down card goes back into a hand: re-minted again, the scrubbed id every viewer held
+/// in everyone's `removed`, the new id in its owner's `cards` and nowhere else.
+fn back_into_hiding(
+    state: &RoomState,
+    out: &engine::Outcome,
+    old: CardId,
+    owner: SeatId,
+    to: Zone,
+) -> CardId {
+    let fresh = landed(out, old);
+    assert_ne!(
+        fresh, old,
+        "a face-down card going back into hiding gets a fresh id"
+    );
+    assert!(
+        out.changes.removed.is_empty(),
+        "a re-mint is never in removed"
+    );
+    assert!(!state.cards.contains_key(&old));
+    let card = card_of(state, fresh);
+    assert_eq!(
+        (card.zone, card.face_down, card.visible_to),
+        (to, false, None)
+    );
+    for (viewer, patch) in patches(state, out) {
+        assert!(
+            patch.removed.contains(&old),
+            "everyone held {old}: {viewer:?}"
+        );
+        assert!(!patch.removed.contains(&fresh), "{viewer:?}");
+        let sees = to == Zone::Hand && viewer == Some(owner);
+        assert_eq!(
+            in_snapshot(state, viewer, fresh).is_some(),
+            sees,
+            "{viewer:?}"
+        );
+        assert_eq!(mentions(&patch, fresh), sees, "{viewer:?}");
+        if sees {
+            let mine = patch.cards.iter().find(|c| c.id == fresh).expect("my hand");
+            assert!(!mine.face_down && mine.visible_to.is_none() && mine.def.is_some());
+        }
+    }
+    fresh
+}
+
 #[test]
-fn a_foretold_card_back_to_hand_stays_a_card() {
+fn a_foretold_card_back_to_hand_stays_a_card_under_a_new_id() {
     let (mut state, mut rng) = started(3);
     let from = state.log.len();
     let (id, name) = foretell(&mut state, &mut rng, ALICE);
     let out = step(&mut state, &mut rng, ALICE, mv(id, Zone::Hand));
     assert_eq!(last_log(&state), "Alice moved a card to the hand");
     assert_log_silent(&state, from, &name);
-    let card = card_of(&state, id);
-    assert_eq!(
-        (card.zone, card.face_down, card.visible_to),
-        (Zone::Hand, false, None)
-    );
-    let (mine, _) = in_patch(&state, &out, Some(ALICE), id);
-    let mine = mine.expect("my hand");
-    assert_eq!(mine.visible_to, None);
-    assert!(!mine.face_down);
-    for viewer in [Some(BOB), Some(CARA), None] {
-        assert!(in_snapshot(&state, viewer, id).is_none());
-        let (card, removed) = in_patch(&state, &out, viewer, id);
-        assert!(card.is_none() && removed, "{viewer:?}");
+    let fresh = back_into_hiding(&state, &out, id, ALICE, Zone::Hand);
+    assert!(seat_of(&state, ALICE).hand.contains(&fresh));
+    // Played face up later: public under the new id, never the scrubbed one everyone saw.
+    let out = step(&mut state, &mut rng, ALICE, mv(fresh, Zone::Battlefield));
+    assert_public(&state, &out, fresh, &name);
+    for (viewer, patch) in patches(&state, &out) {
+        assert!(!mentions(&patch, id), "{viewer:?}");
     }
+}
+
+#[test]
+fn a_foretold_card_put_on_the_library_and_drawn_is_not_its_scrubbed_id() {
+    let (mut state, mut rng) = started(3);
+    let (id, name) = foretell(&mut state, &mut rng, ALICE);
+    let out = step(&mut state, &mut rng, ALICE, mv(id, Zone::Library));
+    assert_eq!(last_log(&state), "Alice moved a card to the library");
+    let fresh = back_into_hiding(&state, &out, id, ALICE, Zone::Library);
+    assert_eq!(seat_of(&state, ALICE).library[0], fresh, "on top");
+    // Nobody may address it there without a peek.
+    assert_eq!(
+        refused(&mut state, &mut rng, ALICE, mv(fresh, Zone::Hand)),
+        ActionError::NoSuchCard
+    );
+    // Drawn: its owner gets it under the new id. (A draw already tells the other seats the
+    // drawn ids in `removed`, as for every draw — that is not this change's to fix; what
+    // matters here is that no id links it to the scrubbed one.)
+    let out = step(&mut state, &mut rng, ALICE, Action::Draw { n: 1 });
+    let (mine, _) = in_patch(&state, &out, Some(ALICE), fresh);
+    assert_eq!(mine.expect("drawn").def.map(|d| d.name), Some(name.clone()));
+    for (viewer, patch) in patches(&state, &out) {
+        assert!(!mentions(&patch, id), "{viewer:?}");
+        assert!(!patch.cards.iter().any(|c| c.id == fresh) || viewer == Some(ALICE));
+    }
+    // Played: public under the new id.
+    let out = step(&mut state, &mut rng, ALICE, mv(fresh, Zone::Battlefield));
+    assert_public(&state, &out, fresh, &name);
+    assert_ne!(fresh, id);
+}
+
+#[test]
+fn a_face_down_permanent_bounced_to_hand_is_not_its_scrubbed_id() {
+    let (mut state, mut rng) = started(3);
+    let old = seat_of(&state, ALICE).hand[0];
+    let name = name_of(&state, old);
+    let from = state.log.len();
+    let out = step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::MoveCard {
+            card: old,
+            zone: Zone::Battlefield,
+            placement: None,
+            x: None,
+            y: None,
+            face_down: Some(true),
+        },
+    );
+    let morph = landed(&out, old);
+    assert_ne!(morph, old);
+    for (viewer, patch) in patches(&state, &out) {
+        assert_eq!(
+            patch.removed.contains(&old),
+            viewer == Some(ALICE),
+            "{viewer:?}"
+        );
+        let seen = patch
+            .cards
+            .iter()
+            .find(|c| c.id == morph)
+            .expect("on the table");
+        assert_eq!(seen.def.is_some(), viewer == Some(ALICE), "{viewer:?}");
+    }
+    // Bounced: a fresh id again — everyone held the morph's.
+    let out = step(&mut state, &mut rng, ALICE, mv(morph, Zone::Hand));
+    assert_eq!(last_log(&state), "Alice moved a card to the hand");
+    let fresh = back_into_hiding(&state, &out, morph, ALICE, Zone::Hand);
+    assert_log_silent(&state, from, &name);
+    // Played face up: public under an id nobody saw face down.
+    let out = step(&mut state, &mut rng, ALICE, mv(fresh, Zone::Battlefield));
+    assert_public(&state, &out, fresh, &name);
+    assert_ne!(fresh, morph);
+    assert_eq!(
+        last_log(&state),
+        format!("Alice moved {name} to the battlefield")
+    );
 }
 
 // ---------- (b) hideaway ----------
@@ -314,22 +470,20 @@ fn a_looker_moving_the_card_anywhere_else_puts_it_in_the_owners_zone() {
     let out = step(&mut state, &mut rng, ALICE, mv(id, Zone::Hand));
     assert_eq!(last_log(&state), "Alice moved a card to the hand");
     assert_log_silent(&state, from, &name);
-    assert!(seat_of(&state, BOB).hand.contains(&id));
-    assert!(!seat_of(&state, ALICE).hand.contains(&id));
-    let card = card_of(&state, id);
+    // Back into a hidden zone: re-minted, the new id Bob's alone.
+    let fresh = back_into_hiding(&state, &out, id, BOB, Zone::Hand);
+    assert!(seat_of(&state, BOB).hand.contains(&fresh));
+    assert!(!seat_of(&state, ALICE).hand.contains(&fresh));
+    let card = card_of(&state, fresh);
     assert_eq!(
         (card.zone, card.controller, card.visible_to),
         (Zone::Hand, BOB, None)
     );
-    let (bobs, _) = in_patch(&state, &out, Some(BOB), id);
+    let (bobs, _) = in_patch(&state, &out, Some(BOB), fresh);
     assert_eq!(
         bobs.expect("Bob's hand").def.map(|d| d.name),
         Some(name.clone())
     );
-    for viewer in [Some(ALICE), Some(CARA), None] {
-        let (card, removed) = in_patch(&state, &out, viewer, id);
-        assert!(card.is_none() && removed, "{viewer:?}");
-    }
 
     // "Cast" another to the graveyard: the owner's graveyard, named.
     let (other, other_name) = foretell(&mut state, &mut rng, BOB);
@@ -449,7 +603,7 @@ fn a_face_up_exiled_card_turned_face_down_keeps_its_id_and_is_named() {
         },
     );
     assert!(
-        out.changes.removed.is_empty(),
+        out.changes.reminted.is_empty() && out.changes.removed.is_empty(),
         "the table watched it go down"
     );
     assert_face_down_in_exile(&state, &out, card, ALICE, Some(ALICE), &name);
@@ -595,7 +749,7 @@ fn a_permanent_exiled_face_down_is_scrubbed_of_everything_it_was() {
     let from = state.log.len();
     let out = step(&mut state, &mut rng, ALICE, exile_face_down(id));
     assert!(
-        out.changes.removed.is_empty(),
+        out.changes.reminted.is_empty() && out.changes.removed.is_empty(),
         "a public source keeps its id"
     );
     assert_face_down_in_exile(&state, &out, id, ALICE, Some(ALICE), &name);
@@ -661,7 +815,7 @@ fn a_reorder_within_exile_keeps_it_face_down_and_keeps_the_look() {
             face_down: None,
         },
     );
-    assert!(out.changes.removed.is_empty());
+    assert!(out.changes.reminted.is_empty() && out.changes.removed.is_empty());
     assert_eq!(seat_of(&state, ALICE).exile.last(), Some(&second));
     assert_face_down_in_exile(&state, &out, second, ALICE, Some(BOB), &second_name);
     assert_eq!(
@@ -725,7 +879,10 @@ fn face_down_into_the_graveyard_is_ignored() {
             face_down: Some(true),
         },
     );
-    assert!(out.changes.removed.is_empty(), "nothing went face down");
+    assert!(
+        out.changes.reminted.is_empty() && out.changes.removed.is_empty(),
+        "nothing went face down"
+    );
     assert_public(&state, &out, card, &name);
     assert_eq!(
         last_log(&state),
@@ -733,7 +890,7 @@ fn face_down_into_the_graveyard_is_ignored() {
     );
     // And from the public graveyard into exile face down keeps its id too.
     let out = step(&mut state, &mut rng, ALICE, exile_face_down(card));
-    assert!(out.changes.removed.is_empty());
+    assert!(out.changes.reminted.is_empty() && out.changes.removed.is_empty());
     assert_face_down_in_exile(&state, &out, card, ALICE, Some(ALICE), &name);
     assert_eq!(
         last_log(&state),
@@ -758,7 +915,7 @@ fn only_a_hidden_source_is_reminted() {
         },
     );
     let out = step(&mut state, &mut rng, ALICE, exile_face_down(shown));
-    assert!(out.changes.removed.is_empty());
+    assert!(out.changes.reminted.is_empty() && out.changes.removed.is_empty());
     assert_eq!(landed(&out, shown), shown);
     // An unrevealed hand card onto the battlefield face down: a fresh id there too, and the
     // fresh one is what its controller then acts on.
@@ -782,7 +939,7 @@ fn only_a_hidden_source_is_reminted() {
     assert!(seat_of(&state, ALICE).battlefield.contains(&fresh));
     // A battlefield source keeps its id.
     let out = step(&mut state, &mut rng, ALICE, exile_face_down(fresh));
-    assert!(out.changes.removed.is_empty());
+    assert!(out.changes.reminted.is_empty() && out.changes.removed.is_empty());
     assert!(seat_of(&state, ALICE).exile.contains(&fresh));
     // A card bounced to hand and foretold is not recognisable by the id it had on the
     // battlefield.
@@ -792,10 +949,217 @@ fn only_a_hidden_source_is_reminted() {
     let id = landed(&out, public);
     assert_ne!(id, public);
     for viewer in [Some(BOB), Some(CARA), None] {
+        // They dropped `public` when it went to the hand; this patch must not name it again.
         let (_, removed) = in_patch(&state, &out, viewer, public);
-        assert!(removed);
+        assert!(!removed, "{viewer:?}");
         let seen = in_snapshot(&state, viewer, id).expect("listed");
         assert_scrubbed(&seen, ALICE, Some(ALICE));
+    }
+    let (_, removed) = in_patch(&state, &out, Some(ALICE), public);
+    assert!(removed, "its owner held the hand id");
+}
+
+#[test]
+fn a_public_card_bounced_and_foretold_is_never_linked_to_its_public_id() {
+    let (mut state, mut rng) = started(3);
+    let public = play_from_hand(&mut state, &mut rng, ALICE, 0);
+    let name = name_of(&state, public);
+    // Bounced: the other seats drop the public id (it went somewhere they can't see).
+    let out = step(&mut state, &mut rng, ALICE, mv(public, Zone::Hand));
+    for (viewer, patch) in patches(&state, &out) {
+        assert_eq!(
+            patch.removed.contains(&public),
+            viewer != Some(ALICE),
+            "{viewer:?}"
+        );
+    }
+    // Foretold: from here on no other viewer's patch carries the public id at all.
+    let out = step(&mut state, &mut rng, ALICE, exile_face_down(public));
+    let id = landed(&out, public);
+    assert_ne!(id, public);
+    let mut later = vec![patches(&state, &out)];
+    // Hand the look round and back, re-order it: still nothing names the public id.
+    let out = step(&mut state, &mut rng, ALICE, let_look(id, Some(BOB)));
+    later.push(patches(&state, &out));
+    let out = step(&mut state, &mut rng, BOB, exile_face_down(id));
+    later.push(patches(&state, &out));
+    let out = step(&mut state, &mut rng, ALICE, let_look(id, Some(ALICE)));
+    later.push(patches(&state, &out));
+    for step_patches in &later {
+        for (viewer, patch) in step_patches {
+            if *viewer != Some(ALICE) {
+                assert!(!mentions(patch, public), "{viewer:?} was handed {public}");
+            }
+            // Bob is let look for a while; Cara and the spectator never learn the name.
+            if matches!(*viewer, Some(CARA) | None) {
+                assert!(
+                    !serde_json::to_string(patch).expect("json").contains(&name),
+                    "{viewer:?}"
+                );
+            }
+        }
+    }
+    // Nor does any other viewer's snapshot: the public id is simply gone.
+    for viewer in [Some(BOB), Some(CARA), None] {
+        let snap = view::snapshot_for(&state, viewer);
+        assert!(!snap.cards.iter().any(|c| c.id == public));
+        let seen = in_snapshot(&state, viewer, id).expect("listed");
+        assert_scrubbed(&seen, ALICE, Some(ALICE));
+    }
+}
+
+#[test]
+fn the_rest_of_a_look_stays_addressable_after_a_hideaway() {
+    for bottom in [false, true] {
+        let (mut state, mut rng) = started(3);
+        let peek = step(&mut state, &mut rng, ALICE, Action::LookTop { n: 4 })
+            .peek
+            .expect("a peek");
+        let shown: Vec<CardId> = peek.cards.iter().map(|c| c.id).collect();
+        let hidden = shown[1];
+        let out = step(
+            &mut state,
+            &mut rng,
+            ALICE,
+            Action::MoveLibraryCard {
+                card: hidden,
+                zone: Zone::Exile,
+                placement: None,
+                x: None,
+                y: None,
+                face_down: Some(true),
+            },
+        );
+        let id = landed(&out, hidden);
+        assert_ne!(id, hidden);
+        let rest = vec![shown[3], shown[0], shown[2]];
+        let action = if bottom {
+            Action::BottomRandom {
+                cards: rest.clone(),
+            }
+        } else {
+            Action::ReorderTop {
+                cards: rest.clone(),
+            }
+        };
+        step(&mut state, &mut rng, ALICE, action);
+        let library = &seat_of(&state, ALICE).library;
+        if bottom {
+            let tail: BTreeSet<CardId> = library[library.len() - 3..].iter().copied().collect();
+            assert_eq!(tail, rest.iter().copied().collect::<BTreeSet<_>>());
+        } else {
+            assert_eq!(library[0..3], rest[..]);
+        }
+        // The hidden card is in exile, face down, under its new id; the old id is gone.
+        assert!(seat_of(&state, ALICE).exile.contains(&id));
+        assert!(!library.contains(&hidden) && !library.contains(&id));
+    }
+}
+
+#[test]
+fn a_face_down_exiled_card_goes_onto_the_battlefield_face_down() {
+    for by_looker in [false, true] {
+        let (mut state, mut rng) = started(3);
+        let (id, name) = foretell(&mut state, &mut rng, BOB);
+        let actor = if by_looker {
+            step(&mut state, &mut rng, BOB, let_look(id, Some(ALICE)));
+            ALICE
+        } else {
+            BOB
+        };
+        let from = state.log.len();
+        let out = step(
+            &mut state,
+            &mut rng,
+            actor,
+            Action::MoveCard {
+                card: id,
+                zone: Zone::Battlefield,
+                placement: None,
+                x: None,
+                y: None,
+                face_down: Some(true),
+            },
+        );
+        assert!(
+            out.changes.reminted.is_empty(),
+            "a public source keeps its id"
+        );
+        let card = card_of(&state, id);
+        assert_eq!(
+            (
+                card.zone,
+                card.face_down,
+                card.controller,
+                card.owner,
+                card.visible_to
+            ),
+            (Zone::Battlefield, true, actor, BOB, None)
+        );
+        assert!(seat_of(&state, actor).battlefield.contains(&id));
+        let who = NAMES[(actor - ALICE) as usize];
+        assert_eq!(
+            last_log(&state),
+            format!("{who} moved a card to the battlefield")
+        );
+        assert_log_silent(&state, from, &name);
+        for viewer in VIEWERS {
+            let snap = in_snapshot(&state, viewer, id).expect("on the table");
+            let (patched, removed) = in_patch(&state, &out, viewer, id);
+            assert!(!removed);
+            assert_eq!(Some(&snap), patched.as_ref(), "{viewer:?}");
+            assert!(snap.face_down);
+            if viewer == Some(actor) {
+                assert_eq!(snap.def.map(|d| d.name), Some(name.clone()));
+            } else {
+                assert!(snap.def.is_none(), "{viewer:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_seat_out_of_the_game_may_be_let_look_but_may_not_act() {
+    let (mut state, mut rng) = started(3);
+    act(&mut state, &mut rng, CARA, Action::Concede);
+    assert!(seat_of(&state, CARA).out);
+    let (id, name) = foretell(&mut state, &mut rng, ALICE);
+    // A seat that conceded still exists and still watches the table, so the look may go to
+    // it (a manual table does not judge whether that is useful).
+    let out = step(&mut state, &mut rng, ALICE, let_look(id, Some(CARA)));
+    assert_face_down_in_exile(&state, &out, id, ALICE, Some(CARA), &name);
+    // The looker is out: every action of its is `SeatOut`, and nothing changes.
+    for action in [
+        mv(id, Zone::Battlefield),
+        let_look(id, Some(BOB)),
+        Action::SetFaceDown {
+            card: id,
+            face_down: false,
+        },
+    ] {
+        assert_eq!(
+            refused(&mut state, &mut rng, CARA, action),
+            ActionError::SeatOut
+        );
+    }
+    // The owner still may.
+    let out = step(&mut state, &mut rng, ALICE, let_look(id, Some(CARA)));
+    assert_face_down_in_exile(&state, &out, id, ALICE, Some(CARA), &name);
+    // After the game ends the card stays hidden from everyone but the looker.
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::EndGame { winner: None },
+    );
+    assert_eq!(state.status, RoomStatus::Finished);
+    for viewer in VIEWERS {
+        let snap = in_snapshot(&state, viewer, id).expect("listed");
+        if viewer == Some(CARA) {
+            assert_eq!(snap.def.map(|d| d.name), Some(name.clone()));
+        } else {
+            assert_scrubbed(&snap, ALICE, Some(CARA));
+        }
     }
 }
 

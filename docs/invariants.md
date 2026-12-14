@@ -1005,8 +1005,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `CallerMove` — never from a `RoomState` in the tool (a changed card the seat may no longer
   see is a removed id, never a card). A face-down card in exile is therefore a nameless
   "face-down card" to the assistant unless the assistant seat is its `visible_to` (the
-  projection's `PlayCard.visible_to` says who may look either way), and a card re-minted on
-  going face down is its old id in `removed_card_ids` and its new one in `changed_cards`.
+  projection's `PlayCard.visible_to` says who may look either way), and a re-minted card
+  is its old id in `removed_card_ids` (only when the assistant's view held it) and its new one
+  in `changed_cards` (only when it may see the card — never in `removed_card_ids`).
   `security_tests::mcp_play` checks the assistant's answer against the table in the clear (no
   id or name from the user's hand or any library). **Away from the table, the deck seal.** The
   assistant plays on the user's own credential, which could otherwise read the list in the
@@ -2302,10 +2303,18 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   handed on (or to nobody, or back) only by `let_look` (owner or current looker; logged
   naming the seats, never the card), and it ends — `visible_to` back to `None` — when the card
   is turned face up (public, named) or leaves exile; an exile → exile re-order keeps it unless
-  `face_down: false`. A card that goes face down (exile **or** battlefield) out of a library
-  or an **unrevealed** hand is **re-minted** in `move_card_core` (`rng::card_id`, the old id
-  into `Changes::removed` and out of `peeked`), because the table may have seen that instance
-  under its old id before; a revealed hand card and a public source keep their id.
+  `face_down: false`. A card is **re-minted** in `move_card_core` (`rng::card_id`) in two
+  directions: going face down (exile **or** battlefield) out of a library or an
+  **unrevealed** hand (the table may have seen that instance under its old id before; a
+  revealed hand card and a public source keep their id), and a face-down card (exile or
+  battlefield) going back into a hand or library (every seat saw its scrubbed id, and played
+  face up later it would say which face-down card it was). The re-mint is recorded in
+  `Changes::reminted` (`engine::Remint { old, new, seen_by }`), **never** in
+  `Changes::removed` (which every viewer gets): `patch_for` sends the old id in `removed` only
+  to a viewer whose view could hold it (`seen_by: Some(owner)` for a hidden source, `None` =
+  every viewer for a face-down card), and the new id in `cards` when the viewer may see it,
+  otherwise **nothing** — never in `removed`, which would hand that viewer the new id. Either
+  leak would link a public id to a face-down card. The old id also leaves `peeked`.
   `toggle_face` refuses a face-down exiled card (`WrongZone`: "transformed" vs "turned over"
   would say whether it is double-faced). `patch_for` puts a
   card that changed *into* a zone this viewer may not see into `removed` alongside cards that

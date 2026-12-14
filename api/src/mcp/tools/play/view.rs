@@ -1121,7 +1121,8 @@ mod tests {
             "{json}"
         );
         assert!(json.contains("\"visible_to\":1"), "{json}");
-        // Its own patch of that move, in brief: the card as an id, the old id removed.
+        // Its own patch of that move, in brief: the card as an id — and never the old hand id,
+        // which the assistant's view never held (telling it would link the two).
         let patch = play_view::patch_for(&state, &out.changes, Some(ASSISTANT));
         let brief = super::super::summary::move_summary(
             &snapshot,
@@ -1129,7 +1130,7 @@ mod tests {
             LogWindow::newest(5),
             MAX_TABLE_BYTES,
         );
-        assert!(brief.removed_card_ids.as_ref().expect("ids").contains(&old));
+        assert!(!brief.removed_card_ids.as_ref().expect("ids").contains(&old));
         let changed = brief.changed_cards.as_ref().expect("cards");
         assert_eq!(changed.len(), 1);
         assert_eq!(changed[0].card.name, HIDDEN_CARD);

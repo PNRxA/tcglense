@@ -18,6 +18,11 @@
 //!   controller = owner). `visible_to` itself rides every view: *who* may look is public.
 //!   The graveyard has no face-down state and stays public.
 //! - A spectator (`viewer == None`) sees what "everyone else" sees.
+//! - **Re-mints** (a card given a fresh id going face down out of a library or an unrevealed
+//!   hand, or a face-down card going back into a hand or library — `Changes::reminted`):
+//!   [`patch_for`] tells the old id (in `removed`) only to the viewers whose view could hold
+//!   it, and the new id only as a visible card — never in `removed` — so no patch links an
+//!   id a viewer once saw to the face-down card it became, or back.
 
 use std::collections::BTreeSet;
 

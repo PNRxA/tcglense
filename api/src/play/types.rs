@@ -18,9 +18,13 @@
 //! Ids: a [`SeatId`] is the `play_seats.id` row id (stable across restarts, and what the
 //! REST side hands out); a [`CardId`] is a random `u32` unique within the room, minted by
 //! the engine when a game starts or a token is made — never a catalog id, so a client
-//! can't address a card it hasn't been shown. A card that goes face down out of a library or
-//! an unrevealed hand is re-minted (a fresh id; the old one rides `Patch::removed`), so the
-//! id it had when the table last saw it can't name it.
+//! can't address a card it hasn't been shown. A card is re-minted (a fresh id) when it goes
+//! face down out of a library or an unrevealed hand, and when a face-down card (exile or
+//! battlefield) goes back into a hand or library — so the id it had when the table last saw
+//! it can't name it, in either direction. The old id rides `Patch::removed` only for the
+//! viewers whose view held it (the owner's alone for a hidden source, everyone's for a
+//! face-down card); the new id never rides `removed` (a viewer that may not see the card is
+//! told nothing about it).
 
 use std::collections::BTreeMap;
 
@@ -401,7 +405,8 @@ pub struct Snapshot {
 /// The delta one applied action produced, as one viewer sees it. `seats` carries every
 /// changed seat in full (they're small); `cards` every changed card the viewer may see;
 /// `removed` every changed card the viewer may no longer see (left the table, or went
-/// somewhere hidden). `turn`/`status`/`winner` ride every patch — they're three words.
+/// somewhere hidden) — and a re-minted card's old id only for a viewer whose view held it,
+/// never its new id. `turn`/`status`/`winner` ride every patch — they're three words.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export, rename = "PlayPatch"))]
 pub struct Patch {
@@ -453,8 +458,9 @@ pub enum Action {
     /// A token leaving the battlefield is deleted. `face_down: true` is honoured onto the
     /// battlefield and into **exile** (the card lands in its owner's exile face down, and the
     /// actor becomes its `visible_to` seat); anywhere else it is ignored. A card going face
-    /// down out of a library or an unrevealed hand gets a **new id** (the old one is
-    /// `removed`). An exile → exile move of a face-down card keeps it face down and keeps its
+    /// down out of a library or an unrevealed hand gets a **new id**, and so does a face-down
+    /// card (exile or battlefield) going to a hand or library (the old id is `removed` for
+    /// the viewers who held it; the new one is never in `removed`). An exile → exile move of a face-down card keeps it face down and keeps its
     /// `visible_to` unless `face_down: false`.
     MoveCard {
         card: CardId,
@@ -502,14 +508,18 @@ pub enum Action {
     },
     /// Battlefield, or exile: turning an exiled card face down makes the actor (its owner)
     /// its `visible_to` seat; turning a face-down exiled card face up (its owner or its
-    /// `visible_to` seat) makes it public.
+    /// `visible_to` seat) makes it public. The ownership check runs first: a card the actor
+    /// neither holds nor may look at is `NotYourCard`, a library id `NoSuchCard`, and
+    /// `WrongZone` only a card the actor holds in another zone.
     SetFaceDown {
         card: CardId,
         face_down: bool,
     },
     /// Hand the look at a face-down card in exile to `seat` (or to nobody, `None`). Its owner
-    /// or its current `visible_to` seat only; any other zone or a face-up card is
-    /// `WrongZone`, an unknown seat `NoSuchSeat`.
+    /// or its current `visible_to` seat only. The ownership check runs first: a card the actor
+    /// neither holds nor may look at is `NotYourCard`, a library id `NoSuchCard`; `WrongZone`
+    /// is only a card the actor holds that is not face down in exile; an unknown seat is
+    /// `NoSuchSeat`.
     LetLook {
         card: CardId,
         seat: Option<SeatId>,
