@@ -3594,6 +3594,28 @@ worth knowing before changing anything:
   record (it is the only thing that remembers the die came up 17), the client refuses to
   *offer* actions the server would reject (`menuActionsFor`), and the server validates
   ownership and shape and nothing else.
+- **Counters, trackers and designations: recorded, never automated — and four calls in
+  particular.** (a) **Player counters are bounded free text, not a vocabulary.** A fixed list
+  (it was poison / energy / experience) means a deploy for every mechanic Wizards prints —
+  rad, tickets, speed, the Ring's temptation level — and a player who can't track a homebrew
+  counter at all. Free text costs a normaliser (one counter whatever the spelling, no control
+  characters) and a bound (12 names a seat, 24 characters each, so the MCP answers' byte caps
+  still have a worst case to pin); `PLAYER_COUNTERS` survives as the SPA's and the assistant's
+  suggestions. (b) **A concede leaves the monarch / the initiative unclaimed instead of
+  handing it on (CR 724.4 / 725.4).** The rule passes it to the active player — or, when the
+  leaving player is the active one, to the next player in turn order. Encoding that is a slice of the rules engine the table refuses to be,
+  and it would be wrong whenever the players' turn pointer is (the turn is a shared pointer,
+  not a gate). Clearing it, in the concede's own log line, is honest: anyone still in takes it
+  with one click. (c) **Commander tax is a per-card field, not a counter.** Every zone change
+  clears counters (CR 400.7 — which is what makes suspend work), but the number of casts from
+  the command zone belongs to the commander for the whole game; as a counter it would vanish
+  the first time the commander died. A field the owner moves is also why it has its own action
+  rather than a reserved counter name. (d) **A no-op is refused, not logged.** "−" at zero used
+  to bump the version and write "Alice's poison is now 0" — noise in the one record the table
+  keeps, and a patch for nothing. One message ("nothing to change") lets the SPA swallow it
+  quietly. Not built, by design: the Ring-bearer (a card counter plus the `ring` player counter
+  do it) and dungeon progress (a player counter, or a helper card) — both are bookkeeping the
+  generic tools already cover.
 - **A per-connection token bucket, not the shared limiter — and it meters frames, not
   actions.** The per-IP and per-user middlewares are request middlewares; after the upgrade
   the socket is outside both of them, and one tab could otherwise drive the room's mutex at

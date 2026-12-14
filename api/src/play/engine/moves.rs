@@ -12,6 +12,9 @@
 //! `bottom_random` (shown cards to the bottom in an order the engine draws) are held to the
 //! same rule.
 //!
+//! Every path that changes a card's zone (`move_card_core`, `draw`, `mulligan`) clears its
+//! counters — a card only ever carries the counters of the zone it is in.
+//!
 //! The peek lasts while the order it showed holds: a shuffle, a mulligan, a draw or a card
 //! entering the library from another zone clears it; a peeked card that leaves the library,
 //! is moved within it or is bottomed at random drops out of it alone.
@@ -52,6 +55,8 @@ pub(super) fn draw(
         if let Some(card) = state.cards.get_mut(id) {
             card.zone = Zone::Hand;
             card.revealed = false;
+            // A zone change makes a new object (CR 400.7); a library card carries none anyway.
+            card.counters.clear();
         }
         changes.cards.insert(*id);
     }
@@ -114,6 +119,7 @@ pub(super) fn mulligan(
         if let Some(card) = state.cards.get_mut(id) {
             card.zone = Zone::Library;
             card.revealed = false;
+            card.counters.clear();
         }
         changes.cards.insert(*id);
     }
@@ -125,6 +131,7 @@ pub(super) fn mulligan(
     for id in &hand {
         if let Some(card) = state.cards.get_mut(id) {
             card.zone = Zone::Hand;
+            card.counters.clear();
         }
         changes.cards.insert(*id);
     }
@@ -450,7 +457,12 @@ fn move_card_core(
             card.face_index = 0;
             card.face_down = going_face_down;
         }
-        if leaving_battlefield {
+        // Every zone change clears the card's counters, not only leaving the battlefield
+        // (CR 400.7: a card that changes zones is a new object) — a suspended card gets its
+        // time counters after it lands in exile and loses them when it is cast. A move within
+        // one zone (a graveyard reordered) keeps them; `commander_casts` is not a counter and
+        // always survives.
+        if from != to {
             card.counters.clear();
         }
     }

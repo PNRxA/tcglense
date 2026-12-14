@@ -4,7 +4,8 @@
 //!
 //! Every one of these starts with the same ownership question — [`controlled`] — and most
 //! then insist on the battlefield, which is the only zone where these concepts mean
-//! anything.
+//! anything. Counters (and a commander's cast count) are the exception: they are recorded on
+//! a card in any public zone.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -15,10 +16,13 @@ use crate::play::engine::log::{hidden_label, push_log};
 use crate::play::engine::table::{
     clamp01, controlled, remove_from_zone, require_seat, seat_name, seat_pos,
 };
-use crate::play::engine::{ActionError, Changes, MAX_TOKEN_COUNT, MAX_TOTAL, valid_delta};
+use crate::play::engine::{
+    ActionError, Changes, MAX_TOKEN_COUNT, MAX_TOTAL, nothing_to_change, valid_delta,
+};
 use crate::play::rng::PlayRng;
 use crate::play::types::{
-    CardDef, CardFace, CardId, CardInstance, LogKind, MAX_COUNTER_NAME, RoomState, SeatId, Zone,
+    CardDef, CardFace, CardId, CardInstance, LogKind, MAX_COMMANDER_CASTS, MAX_COUNTER_NAME,
+    RoomState, SeatId, Zone,
 };
 
 /// A typed-in token's name / type line bound.
@@ -190,9 +194,12 @@ pub(super) fn set_face_down(
 }
 
 /// Add `delta` to a named counter on a card; a result at or below zero removes it, and the
-/// total clamps at [`MAX_TOTAL`]. Battlefield only, like [`tap`]: counters on a card in a
-/// hidden zone would be bookkeeping nobody can check, and the log line would have to name
-/// a card the table was never shown.
+/// total clamps at [`MAX_TOTAL`]. Any **public** zone — the battlefield, a graveyard, exile,
+/// the command zone (a suspended card's time counters, an exiled card with an ability that
+/// counts them) — never a hand or a library: counters there would be bookkeeping nobody can
+/// check, and the log line would have to name a card the table was never shown. Off the
+/// battlefield the card's controller is its owner, so only the owner counts on it. Every zone
+/// change clears them (`moves`), so a card only ever carries the counters of where it is.
 pub(super) fn counter(
     state: &mut RoomState,
     actor: SeatId,
@@ -213,29 +220,25 @@ pub(super) fn counter(
         return Err(ActionError::Invalid("that counter change is out of bounds"));
     }
     let instance = controlled(state, card, actor)?;
-    if instance.zone != Zone::Battlefield {
+    if !is_public_zone(instance.zone) {
         return Err(ActionError::WrongZone);
     }
+    let before = instance.counters.get(&trimmed).copied().unwrap_or(0);
+    let total = before.saturating_add(delta).clamp(0, MAX_TOTAL);
+    if total == before {
+        return Err(nothing_to_change());
+    }
     let label = hidden_label(instance);
-    let mut total = 0;
     if let Some(instance) = state.cards.get_mut(&card) {
-        total = instance
-            .counters
-            .get(&trimmed)
-            .copied()
-            .unwrap_or(0)
-            .saturating_add(delta)
-            .min(MAX_TOTAL);
-        if total <= 0 {
+        if total == 0 {
             instance.counters.remove(&trimmed);
-            total = 0;
         } else {
             instance.counters.insert(trimmed.clone(), total);
         }
     }
     changes.cards.insert(card);
-    let verb = if delta > 0 { "added" } else { "removed" };
-    let step = delta.unsigned_abs();
+    let verb = if total > before { "added" } else { "removed" };
+    let step = total.abs_diff(before);
     push_log(
         state,
         now,
@@ -244,6 +247,76 @@ pub(super) fn counter(
         format!(
             "{who} {verb} {step} {trimmed} counter{} on {label} ({total})",
             if step == 1 { "" } else { "s" }
+        ),
+    );
+
+    Ok(())
+}
+
+/// The zones whose cards every viewer sees (a face-down battlefield card aside), and so the
+/// only ones a counter or a commander cast may be recorded in.
+fn is_public_zone(zone: Zone) -> bool {
+    matches!(
+        zone,
+        Zone::Battlefield | Zone::Graveyard | Zone::Exile | Zone::Command
+    )
+}
+
+/// Record a cast of the actor's own commander from the command zone (or take one back):
+/// `commander_casts` moves by `delta`, floored at 0 and capped at [`MAX_COMMANDER_CASTS`]. The
+/// **owner's** to record wherever the card sits — the tax is the owner's even while someone
+/// else controls the permanent — and only on a commander in a public zone, face up (a
+/// face-down card's casts are hidden from the table, so they are not changed blind either).
+pub(super) fn commander_cast(
+    state: &mut RoomState,
+    actor: SeatId,
+    card: CardId,
+    delta: i32,
+    now: DateTime<Utc>,
+    changes: &mut Changes,
+) -> Result<(), ActionError> {
+    let who = seat_name(state, actor);
+    if !valid_delta(delta) {
+        return Err(ActionError::Invalid(
+            "that cast count change is out of bounds",
+        ));
+    }
+    let instance = state.cards.get(&card).ok_or(ActionError::NoSuchCard)?;
+    // A library card reads as unknown, exactly as `controlled` answers it.
+    if instance.zone == Zone::Library {
+        return Err(ActionError::NoSuchCard);
+    }
+    if instance.owner != actor {
+        return Err(ActionError::NotYourCard);
+    }
+    if !is_public_zone(instance.zone) {
+        return Err(ActionError::WrongZone);
+    }
+    if instance.face_down {
+        return Err(ActionError::Invalid("that card is face down"));
+    }
+    if !instance.def.is_commander {
+        return Err(ActionError::Invalid("that card isn't a commander"));
+    }
+    let before = instance.commander_casts;
+    let casts = before.saturating_add(delta).clamp(0, MAX_COMMANDER_CASTS);
+    if casts == before {
+        return Err(nothing_to_change());
+    }
+    let label = hidden_label(instance);
+    if let Some(instance) = state.cards.get_mut(&card) {
+        instance.commander_casts = casts;
+    }
+    changes.cards.insert(card);
+    push_log(
+        state,
+        now,
+        LogKind::Action,
+        Some(actor),
+        format!(
+            "{who} has cast {label} from the command zone {casts} time{} (tax {})",
+            if casts == 1 { "" } else { "s" },
+            casts * 2
         ),
     );
 
@@ -476,6 +549,7 @@ pub(super) fn create_token(
             y,
             attached_to: None,
             power_toughness: power_toughness.clone(),
+            commander_casts: 0,
         };
         state.cards.insert(id, instance);
         state.seats[pos].battlefield.push(id);
@@ -531,6 +605,8 @@ pub(super) fn clone_card(
         y: clamp01(y),
         attached_to: None,
         power_toughness,
+        // A copy is a new object, and never a commander: it has been cast from nowhere.
+        commander_casts: 0,
     };
     state.cards.insert(id, copy);
     state.seats[pos].battlefield.push(id);

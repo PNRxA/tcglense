@@ -1,5 +1,6 @@
-//! What a seat does to itself and to the table's clock: life, the three player counters,
-//! commander damage taken, whose turn it is, dice and chat, and the two ways a game ends.
+//! What a seat does to itself and to the table's clock: life, its player counters, commander
+//! damage taken, its seat flags, the table-wide designations (the monarch, the initiative,
+//! day/night), whose turn it is, dice and chat, and the two ways a game ends.
 //!
 //! A seat only ever changes its **own** totals — commander damage is keyed by the source
 //! seat but stored on, and written by, the seat that took it. The host powers
@@ -9,11 +10,14 @@ use chrono::{DateTime, Utc};
 
 use crate::play::engine::log::push_log;
 use crate::play::engine::table::{require_host, require_seat, seat_name, seat_pos, turn_order};
-use crate::play::engine::{ActionError, Changes, MAX_LIFE, MAX_TOTAL, MIN_LIFE, valid_delta};
+use crate::play::engine::{
+    ActionError, Changes, MAX_LIFE, MAX_TOTAL, MIN_LIFE, nothing_to_change, valid_delta,
+};
 use crate::play::engine::{MAX_DIE_SIDES, MIN_DIE_SIDES};
 use crate::play::rng::PlayRng;
 use crate::play::types::{
-    LogKind, MAX_CHAT, PLAYER_COUNTERS, Phase, RoomState, RoomStatus, SeatId,
+    DayNight, Designation, LogKind, MAX_CHAT, MAX_COUNTER_NAME, MAX_PLAYER_COUNTERS, Phase,
+    RoomState, RoomStatus, SeatFlag, SeatId,
 };
 
 pub(super) fn life(
@@ -29,26 +33,46 @@ pub(super) fn life(
         return Err(ActionError::Invalid("that life change is out of bounds"));
     }
     let pos = require_seat(state, actor)?;
-    let life = state.seats[pos]
-        .life
-        .saturating_add(delta)
-        .clamp(MIN_LIFE, MAX_LIFE);
+    let before = state.seats[pos].life;
+    let life = before.saturating_add(delta).clamp(MIN_LIFE, MAX_LIFE);
+    if life == before {
+        return Err(nothing_to_change());
+    }
     state.seats[pos].life = life;
     changes.seats.insert(actor);
-    let verb = if delta > 0 { "gained" } else { "lost" };
+    let verb = if life > before { "gained" } else { "lost" };
     push_log(
         state,
         now,
         LogKind::Action,
         Some(actor),
-        format!("{who} {verb} {} life ({life})", delta.unsigned_abs()),
+        format!("{who} {verb} {} life ({life})", life.abs_diff(before)),
     );
 
     Ok(())
 }
 
-/// One of [`PLAYER_COUNTERS`]; the result floors at zero (which removes the key) and
-/// clamps at [`MAX_TOTAL`].
+/// A player counter's name as the table stores it: trimmed, internal whitespace collapsed to
+/// one space, lowercased — so "  Rad ", "rad" and "RAD" are one counter. `None` for a name
+/// that is empty, longer than [`MAX_COUNTER_NAME`] or holds a control character.
+pub(super) fn player_counter_name(raw: &str) -> Option<String> {
+    if raw.chars().any(char::is_control) {
+        return None;
+    }
+    let name = raw
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    let length = name.chars().count();
+    (1..=MAX_COUNTER_NAME).contains(&length).then_some(name)
+}
+
+/// Any counter the seat wants to track, by a bounded free-text name ([`player_counter_name`];
+/// [`PLAYER_COUNTERS`](crate::play::types::PLAYER_COUNTERS) are only the suggestions). The
+/// result floors at zero (which removes the key) and clamps at [`MAX_TOTAL`]; a seat holds at
+/// most [`MAX_PLAYER_COUNTERS`] names at once — a new one past that is refused, while an
+/// existing one still moves.
 pub(super) fn player_counter(
     state: &mut RoomState,
     actor: SeatId,
@@ -58,22 +82,24 @@ pub(super) fn player_counter(
     changes: &mut Changes,
 ) -> Result<(), ActionError> {
     let who = seat_name(state, actor);
-    let name = name.trim().to_string();
-    if !PLAYER_COUNTERS.contains(&name.as_str()) {
-        return Err(ActionError::Invalid("no such player counter"));
-    }
+    let Some(name) = player_counter_name(&name) else {
+        return Err(ActionError::Invalid("that counter name is out of bounds"));
+    };
     if !valid_delta(delta) {
         return Err(ActionError::Invalid("that counter change is out of bounds"));
     }
     let pos = require_seat(state, actor)?;
     let seat = &mut state.seats[pos];
-    let total = seat
-        .counters
-        .get(&name)
-        .copied()
-        .unwrap_or(0)
-        .saturating_add(delta)
-        .clamp(0, MAX_TOTAL);
+    let before = seat.counters.get(&name).copied().unwrap_or(0);
+    let total = before.saturating_add(delta).clamp(0, MAX_TOTAL);
+    if total == before {
+        return Err(nothing_to_change());
+    }
+    if before == 0 && seat.counters.len() >= MAX_PLAYER_COUNTERS {
+        return Err(ActionError::Invalid(
+            "a seat can track at most 12 player counters",
+        ));
+    }
     if total == 0 {
         seat.counters.remove(&name);
     } else {
@@ -109,13 +135,11 @@ pub(super) fn commander_damage(
     let source_name = state.seats[source].name.clone();
     let pos = require_seat(state, actor)?;
     let seat = &mut state.seats[pos];
-    let total = seat
-        .commander_damage
-        .get(&from_seat)
-        .copied()
-        .unwrap_or(0)
-        .saturating_add(delta)
-        .clamp(0, MAX_TOTAL);
+    let before = seat.commander_damage.get(&from_seat).copied().unwrap_or(0);
+    let total = before.saturating_add(delta).clamp(0, MAX_TOTAL);
+    if total == before {
+        return Err(nothing_to_change());
+    }
     if total == 0 {
         seat.commander_damage.remove(&from_seat);
     } else {
@@ -129,6 +153,97 @@ pub(super) fn commander_damage(
         Some(actor),
         format!("{who} has taken {total} commander damage from {source_name}"),
     );
+
+    Ok(())
+}
+
+/// Take (`held`) or give up a table-wide designation. Taking it moves it from whoever had it
+/// (any seat still in the game may — `apply` already refused a seat that is out); giving it
+/// up is its holder's alone. Nothing else happens: the monarch's draw and the initiative's
+/// venture are the players' to do by hand.
+pub(super) fn set_designation(
+    state: &mut RoomState,
+    actor: SeatId,
+    designation: Designation,
+    held: bool,
+    now: DateTime<Utc>,
+) -> Result<(), ActionError> {
+    let who = seat_name(state, actor);
+    require_seat(state, actor)?;
+    let holder = state.table.holder(designation);
+    let text = if held {
+        if holder == Some(actor) {
+            return Err(ActionError::Invalid("you already hold that"));
+        }
+        *state.table.holder_mut(designation) = Some(actor);
+        match designation {
+            Designation::Monarch => format!("{who} became the monarch"),
+            Designation::Initiative => format!("{who} took the initiative"),
+        }
+    } else {
+        if holder != Some(actor) {
+            return Err(ActionError::Invalid("you don't hold that"));
+        }
+        *state.table.holder_mut(designation) = None;
+        match designation {
+            Designation::Monarch => format!("{who} is no longer the monarch"),
+            Designation::Initiative => format!("{who} gave up the initiative"),
+        }
+    };
+    push_log(state, now, LogKind::Action, Some(actor), text);
+
+    Ok(())
+}
+
+/// Turn one of the actor's own seat flags on or off.
+pub(super) fn set_seat_flag(
+    state: &mut RoomState,
+    actor: SeatId,
+    flag: SeatFlag,
+    on: bool,
+    now: DateTime<Utc>,
+    changes: &mut Changes,
+) -> Result<(), ActionError> {
+    let who = seat_name(state, actor);
+    let pos = require_seat(state, actor)?;
+    let flags = &mut state.seats[pos].flags;
+    let changed = if on {
+        flags.insert(flag)
+    } else {
+        flags.remove(&flag)
+    };
+    if !changed {
+        return Err(nothing_to_change());
+    }
+    changes.seats.insert(actor);
+    let text = match (flag, on) {
+        (SeatFlag::CitysBlessing, true) => format!("{who} has the city's blessing"),
+        (SeatFlag::CitysBlessing, false) => format!("{who} no longer has the city's blessing"),
+    };
+    push_log(state, now, LogKind::Action, Some(actor), text);
+
+    Ok(())
+}
+
+/// Make it day, night, or neither — any seat still in the game.
+pub(super) fn set_day_night(
+    state: &mut RoomState,
+    actor: SeatId,
+    value: Option<DayNight>,
+    now: DateTime<Utc>,
+) -> Result<(), ActionError> {
+    let who = seat_name(state, actor);
+    require_seat(state, actor)?;
+    if state.table.day_night == value {
+        return Err(nothing_to_change());
+    }
+    state.table.day_night = value;
+    let text = match value {
+        Some(DayNight::Day) => format!("{who} made it day"),
+        Some(DayNight::Night) => format!("{who} made it night"),
+        None => format!("{who} cleared day/night"),
+    };
+    push_log(state, now, LogKind::Action, Some(actor), text);
 
     Ok(())
 }
@@ -279,7 +394,9 @@ pub(super) fn chat(
     Ok(())
 }
 
-/// The actor drops out; the last seat standing wins.
+/// The actor drops out; the last seat standing wins. A designation the seat held (the
+/// monarch, the initiative) is left **unclaimed** — any seat still in may take it — and the
+/// same single log line says so; its seat flags stay (it is greyed out).
 pub(super) fn concede(
     state: &mut RoomState,
     actor: SeatId,
@@ -290,19 +407,32 @@ pub(super) fn concede(
     let pos = require_seat(state, actor)?;
     state.seats[pos].out = true;
     changes.seats.insert(actor);
+    let mut released = Vec::new();
+    for designation in [Designation::Monarch, Designation::Initiative] {
+        let holder = state.table.holder_mut(designation);
+        if *holder == Some(actor) {
+            *holder = None;
+            released.push(designation);
+        }
+    }
+    let mut text = format!("{who} conceded");
+    match released.as_slice() {
+        [] => {}
+        [Designation::Monarch] => text.push_str(" — the monarch is unclaimed"),
+        [Designation::Initiative] => text.push_str(" — the initiative is unclaimed"),
+        _ => text.push_str(" — the monarch and the initiative are unclaimed"),
+    }
     let alive: Vec<usize> = (0..state.seats.len())
         .filter(|i| !state.seats[*i].out)
         .collect();
-    let text = if alive.len() == 1 {
+    if alive.len() == 1 {
         let winner = state.seats[alive[0]].id;
         let winner_name = state.seats[alive[0]].name.clone();
         state.status = RoomStatus::Finished;
         state.winner = Some(winner);
         changes.seats.insert(winner);
-        format!("{who} conceded — {winner_name} wins")
-    } else {
-        format!("{who} conceded")
-    };
+        text.push_str(&format!(" — {winner_name} wins"));
+    }
     push_log(state, now, LogKind::Action, Some(actor), text);
 
     Ok(())

@@ -9,8 +9,11 @@
 //!   owner `revealed` (which then appears in `SeatSnapshot::hand` for them too).
 //! - **Battlefield / graveyard / exile / command**: public — except a `face_down`
 //!   battlefield card, which its controller sees whole and everyone else sees as an id with
-//!   `def: None`, no `face_index` and no `power_toughness` (its `counters` stay: they are
-//!   public on a face-down permanent in paper too).
+//!   `def: None`, no `face_index`, no `power_toughness` and no `commander_casts` (its
+//!   `counters` stay: they are public on a face-down permanent in paper too). Counters on a
+//!   card in a graveyard, exile or the command zone are public like the card.
+//! - **The table-wide state** (`TableState`: monarch, initiative, day/night) and every seat's
+//!   `flags` and player counters are public, and ride every snapshot and patch.
 //! - A spectator (`viewer == None`) sees what "everyone else" sees.
 
 use crate::play::engine::Changes;
@@ -38,6 +41,7 @@ pub fn full_card_view(card: &CardInstance) -> CardView {
         y: card.y,
         attached_to: card.attached_to,
         power_toughness: card.power_toughness.clone(),
+        commander_casts: card.commander_casts,
     }
 }
 
@@ -47,8 +51,9 @@ pub fn full_card_view(card: &CardInstance) -> CardView {
 /// A face-down permanent someone else controls keeps only what a sleeve face-down on a real
 /// table shows: it loses its `def`, its `face_index` (0 — which face is up is part of what
 /// the card *is*, and a 1 would say "this is a double-faced card") and its
-/// `power_toughness` (a printed 3/3 on a morph is a tell). Its `counters` stay: counters
-/// sit on top of the card in paper and everyone can count them.
+/// `power_toughness` (a printed 3/3 on a morph is a tell) and its `commander_casts` (only a
+/// commander has any). Its `counters` stay: counters sit on top of the card in paper and
+/// everyone can count them.
 pub fn card_view(card: &CardInstance, viewer: Option<SeatId>) -> Option<CardView> {
     match card.zone {
         // A library is a count to everyone, its owner included — the order is the secret.
@@ -65,6 +70,8 @@ pub fn card_view(card: &CardInstance, viewer: Option<SeatId>) -> Option<CardView
             view.def = None;
             view.face_index = 0;
             view.power_toughness = None;
+            // A cast count says "this is a commander" — and which one, to anyone counting.
+            view.commander_casts = 0;
             Some(view)
         }
         _ => Some(full_card_view(card)),
@@ -96,6 +103,7 @@ pub fn seat_snapshot(state: &RoomState, seat: &SeatState, viewer: Option<SeatId>
         counters: seat.counters.clone(),
         commander_damage: seat.commander_damage.clone(),
         out: seat.out,
+        flags: seat.flags.iter().copied().collect(),
         connected: seat.connections > 0,
         library_count: seat.library.len() as u32,
         hand_count: seat.hand.len() as u32,
@@ -136,6 +144,7 @@ pub fn snapshot_for(state: &RoomState, viewer: Option<SeatId>) -> Snapshot {
         seats,
         cards,
         turn: state.turn,
+        table: state.table,
         log: state.log[from..].to_vec(),
         winner: state.winner,
     }
@@ -175,6 +184,7 @@ pub fn patch_for(state: &RoomState, changes: &Changes, viewer: Option<SeatId>) -
         cards,
         removed,
         turn: state.turn,
+        table: state.table,
         log: state.log[from..].to_vec(),
         winner: state.winner,
     }

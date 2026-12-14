@@ -19,7 +19,7 @@
 //! the engine when a game starts or a token is made — never a catalog id, so a client
 //! can't address a card it hasn't been shown.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -134,8 +134,28 @@ pub fn default_starting_life(format: &str) -> Option<i32> {
     }
 }
 
-/// Per-player counters beyond life (commander damage is its own per-source map).
-pub const PLAYER_COUNTERS: [&str; 3] = ["poison", "energy", "experience"];
+/// **Suggested** per-player counters beyond life — what the table offers first, never a
+/// vocabulary the engine enforces: a player counter's name is bounded free text (1..=
+/// [`MAX_COUNTER_NAME`] chars once trimmed, whitespace collapsed and lowercased, no control
+/// characters), so a mechanic printed next year needs no deploy. `ring` is the Ring's
+/// temptation level; commander damage is its own per-source map, and the
+/// monarch / the initiative / day and night / the city's blessing are [`TableState`] and
+/// [`SeatFlag`], not counters.
+pub const PLAYER_COUNTERS: [&str; 8] = [
+    "poison",
+    "energy",
+    "experience",
+    "rad",
+    "ticket",
+    "speed",
+    "storm",
+    "ring",
+];
+/// How many distinct player counters (non-zero names) one seat may hold at once.
+pub const MAX_PLAYER_COUNTERS: usize = 12;
+/// The most times a commander's casts from the command zone may be recorded
+/// ([`CardInstance::commander_casts`]); the tax is twice it.
+pub const MAX_COMMANDER_CASTS: i32 = 99;
 
 /// Card counter names are free text (`+1/+1`, `loyalty`, `charge`, …), bounded here.
 pub const MAX_COUNTER_NAME: usize = 24;
@@ -222,6 +242,12 @@ pub struct CardInstance {
     pub attached_to: Option<CardId>,
     /// Free-text P/T override for tokens typed in at the table (`3/3`).
     pub power_toughness: Option<String>,
+    /// How many times this commander has been cast from the command zone (the commander tax
+    /// is twice it). **Not a counter**: it belongs to the card for the whole game and survives
+    /// every zone change (counters are cleared by one). Only a `def.is_commander` card ever
+    /// holds a non-zero value; absent in a table persisted before it existed.
+    #[serde(default)]
+    pub commander_casts: i32,
 }
 
 /// One seat's table: its zones (ordered id lists; `library[0]` is the **top**), its life and
@@ -247,6 +273,9 @@ pub struct SeatState {
     pub commander_damage: BTreeMap<SeatId, i32>,
     /// Conceded / eliminated — still at the table, greyed out.
     pub out: bool,
+    /// The seat's on/off designations (the city's blessing). Kept when the seat concedes.
+    #[serde(default)]
+    pub flags: BTreeSet<SeatFlag>,
     /// The library cards a `look_top` / `search_library` has shown this seat, and so the
     /// only library ids it may address (`MoveLibraryCard`, `ReorderTop`, `BottomRandom`) —
     /// without it a client that guessed or remembered an id could tutor silently or probe
@@ -300,6 +329,62 @@ pub struct LogEntry {
     pub text: String,
 }
 
+/// A table-wide designation one seat holds at a time (CR 724 the monarch, CR 725 the
+/// initiative). Recorded only: taking one draws nothing and ventures nowhere.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, rename = "PlayDesignation"))]
+#[serde(rename_all = "snake_case")]
+pub enum Designation {
+    Monarch,
+    Initiative,
+}
+
+/// Day or night (CR 726) — once it has become one, the game stays one or the other.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, rename = "PlayDayNight"))]
+#[serde(rename_all = "snake_case")]
+pub enum DayNight {
+    Day,
+    Night,
+}
+
+/// An on/off designation a seat holds by itself (CR 702.131 the city's blessing). A seat
+/// sets only its own.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, rename = "PlaySeatFlag"))]
+#[serde(rename_all = "snake_case")]
+pub enum SeatFlag {
+    CitysBlessing,
+}
+
+/// The table-wide state no single seat owns: who is the monarch, who has the initiative,
+/// and whether it is day or night. Public, carried whole by every snapshot and patch.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, rename = "PlayTableState"))]
+#[serde(default)]
+pub struct TableState {
+    pub monarch: Option<SeatId>,
+    pub initiative: Option<SeatId>,
+    pub day_night: Option<DayNight>,
+}
+
+impl TableState {
+    /// The seat holding `designation`, if any.
+    pub fn holder(&self, designation: Designation) -> Option<SeatId> {
+        match designation {
+            Designation::Monarch => self.monarch,
+            Designation::Initiative => self.initiative,
+        }
+    }
+
+    pub fn holder_mut(&mut self, designation: Designation) -> &mut Option<SeatId> {
+        match designation {
+            Designation::Monarch => &mut self.monarch,
+            Designation::Initiative => &mut self.initiative,
+        }
+    }
+}
+
 /// The whole table. Persisted as JSON; `version` bumps by exactly one per applied action
 /// (the socket's patch ordering contract).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -311,6 +396,9 @@ pub struct RoomState {
     pub seats: Vec<SeatState>,
     pub cards: BTreeMap<CardId, CardInstance>,
     pub turn: TurnState,
+    /// The monarch, the initiative, day/night. Absent in a table persisted before it existed.
+    #[serde(default)]
+    pub table: TableState,
     pub log: Vec<LogEntry>,
     pub next_log_id: u32,
     pub winner: Option<SeatId>,
@@ -337,6 +425,10 @@ pub struct CardView {
     pub y: f32,
     pub attached_to: Option<CardId>,
     pub power_toughness: Option<String>,
+    /// Times this commander was cast from the command zone (tax = 2 × it); `0` for every
+    /// other card, and for a face-down card someone else controls.
+    #[serde(default)]
+    pub commander_casts: i32,
 }
 
 /// One seat as a viewer sees it: public zones as id lists, the library as a count, the hand
@@ -355,6 +447,9 @@ pub struct SeatSnapshot {
     pub counters: BTreeMap<String, i32>,
     pub commander_damage: BTreeMap<SeatId, i32>,
     pub out: bool,
+    /// The seat's on/off designations (`citys_blessing`), in a fixed order.
+    #[serde(default)]
+    pub flags: Vec<SeatFlag>,
     pub connected: bool,
     pub library_count: u32,
     pub hand_count: u32,
@@ -380,6 +475,9 @@ pub struct Snapshot {
     pub seats: Vec<SeatSnapshot>,
     pub cards: Vec<CardView>,
     pub turn: TurnState,
+    /// The monarch, the initiative and day/night.
+    #[serde(default)]
+    pub table: TableState,
     /// The most recent `SNAPSHOT_LOG` entries, oldest first.
     pub log: Vec<LogEntry>,
     pub winner: Option<SeatId>,
@@ -388,7 +486,7 @@ pub struct Snapshot {
 /// The delta one applied action produced, as one viewer sees it. `seats` carries every
 /// changed seat in full (they're small); `cards` every changed card the viewer may see;
 /// `removed` every changed card the viewer may no longer see (left the table, or went
-/// somewhere hidden). `turn`/`status`/`winner` ride every patch — they're three words.
+/// somewhere hidden). `turn`/`status`/`winner`/`table` ride every patch — they're a few words.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export, rename = "PlayPatch"))]
 pub struct Patch {
@@ -398,6 +496,9 @@ pub struct Patch {
     pub cards: Vec<CardView>,
     pub removed: Vec<CardId>,
     pub turn: TurnState,
+    /// The monarch, the initiative and day/night — always in full, like `turn`.
+    #[serde(default)]
+    pub table: TableState,
     pub log: Vec<LogEntry>,
     pub winner: Option<SeatId>,
 }
@@ -484,10 +585,19 @@ pub enum Action {
         card: CardId,
         face_down: bool,
     },
-    /// Add `delta` to a named counter on a card (result ≤ 0 removes it).
+    /// Add `delta` to a named counter on a card the actor controls in a **public** zone —
+    /// battlefield, graveyard, exile, command (a suspended card's time counters) — result ≤ 0
+    /// removes it. Counters are cleared whenever the card changes zones.
     Counter {
         card: CardId,
         name: String,
+        delta: i32,
+    },
+    /// Record a cast of the actor's own commander from the command zone (`delta` +1, or −1 to
+    /// correct a mis-tap): `commander_casts` moves, floored at 0 and capped at
+    /// [`MAX_COMMANDER_CASTS`]. The card must be a commander in a public zone, face up.
+    CommanderCast {
+        card: CardId,
         delta: i32,
     },
     /// Show / hide a hand card to the table.
@@ -529,6 +639,8 @@ pub enum Action {
     Life {
         delta: i32,
     },
+    /// Add `delta` to one of the actor's own player counters — any name, bounded free text
+    /// (see [`PLAYER_COUNTERS`] for the suggestions), at most [`MAX_PLAYER_COUNTERS`] at once.
     PlayerCounter {
         name: String,
         delta: i32,
@@ -537,6 +649,21 @@ pub enum Action {
     CommanderDamage {
         from_seat: SeatId,
         delta: i32,
+    },
+    /// Take (`held: true`) or give up (`held: false`) the monarch / the initiative. Any seat
+    /// still in the game may take one (from whoever has it); only its holder may give it up.
+    SetDesignation {
+        designation: Designation,
+        held: bool,
+    },
+    /// Turn one of the actor's own seat flags on or off.
+    SetSeatFlag {
+        flag: SeatFlag,
+        on: bool,
+    },
+    /// Make it day, night, or neither (`value: null`).
+    SetDayNight {
+        value: Option<DayNight>,
     },
     /// Move to the next seat that is still in the game; phase resets to `untap`.
     PassTurn,

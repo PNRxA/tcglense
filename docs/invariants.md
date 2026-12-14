@@ -1106,7 +1106,11 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   line and stats — and as a last resort cuts whole cards from the end of the longest lists
   (other seats' battlefields, then the assistant's, then command zones and revealed cards, the
   assistant's own hand last), each cut list named in `omitted` with "N of M cards shown": a
-  table read never exceeds `MAX_TABLE_BYTES` whatever the board. A peek has its own cap
+  table read never exceeds `MAX_TABLE_BYTES` whatever the board — the table and the summary
+  both carry the shared state (the monarch, the initiative, day/night, every seat's flags and
+  player counters; counters and `commander_casts` on public-zone cards), and the cap tests pin
+  it at its worst (six seats × `MAX_PLAYER_COUNTERS` names of `MAX_COUNTER_NAME` escaped
+  characters). A peek has its own cap
   (`MAX_PEEK_BYTES`; costs, then catalog ids, then the cards past those that fit, keeping the
   top, with `total`), and `play_action` fits its table into what the peek left of
   `MAX_TABLE_BYTES`. The summary has caps of its own: `MAX_SUMMARY_BYTES` (8 KiB — chat is
@@ -2323,6 +2327,37 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   enforced anywhere**, deliberately; this is a manual table, the log is the record, and
   "fixing" that would be a different product. Said once here so no future rule-check has a
   precedent to cite.
+- **Counters, cast counts, designations: what the engine records, never automates.**
+  (1) **Counters live only on cards in a public zone** — battlefield, graveyard, exile,
+  command (`cards::counter`'s `is_public_zone`; a hand card is `WrongZone`, a library card
+  `NoSuchCard`) — and **every zone change clears them** (`from != to` in `move_card_core`, and
+  `draw` / `mulligan`; CR 400.7, a card that changes zones is a new object), so no hand or
+  library card ever carries one and a suspended card gets its time counters after it lands in
+  exile. A move within one zone and `take_control` keep them. Off the battlefield the holder is
+  the owner, so only the owner counts on it (`controlled`, unchanged). A new path that moves a
+  card between zones must clear them too. (2) **`commander_casts` is a per-card field, not a
+  counter**: it survives every zone change, only the **owner** moves it (`commander_cast`, on a
+  face-up `def.is_commander` card in a public zone, `0..=MAX_COMMANDER_CASTS`), a `clone_card`
+  copy starts at 0, and `view::card_view` zeroes it for a face-down card seen by anyone but its
+  controller (only a commander has one — a tell). (3) **Player counters are bounded free
+  text**: `players::player_counter_name` (trim, collapse whitespace, lowercase, `1..=
+  MAX_COUNTER_NAME`, no control characters) is the one normaliser, `PLAYER_COUNTERS` are only
+  suggestions, and a seat holds at most `MAX_PLAYER_COUNTERS` (12) non-zero names — a new 13th
+  is refused, an existing one still moves (the MCP caps' worst case is pinned at that bound).
+  The life-counter tool's own vocabulary (`lib/lifeCounters.ts`, `life_events.counter`) is a
+  different feature and is not coupled to this. (4) **Designations and day/night** are
+  `RoomState.table` (`TableState`, carried whole by every `Snapshot` / `Patch` like `turn`, so
+  an action that changes only it still makes a valid version-plus-one patch) and seat flags
+  `SeatState.flags`: any seat still in the game **takes** the monarch / the initiative (from
+  whoever had it) or sets day/night; only the holder gives a designation up; a seat sets only
+  its own flags. Nothing is automated (no draw, no venture, no CR 724.4 hand-off). A seat that
+  **concedes** — the only path that sets `out` — leaves its designations **unclaimed**, said in
+  the concede's own single log line; its flags stay. `start_game` clears `table` and every
+  seat's flags. (5) **A no-op is refused, consistently**: `life`, `player_counter`,
+  `commander_damage`, `counter` and `commander_cast` whose clamped total equals the current one,
+  and a flag / day-night set to its current value, answer `ActionError::Invalid
+  (NOTHING_TO_CHANGE)` ("nothing to change", one helper `engine::nothing_to_change`) — no
+  version, no log line. Every new key is `#[serde(default)]`, so an older persisted table loads.
 - **A seat, not an account, is the unit of authorization — and the invite code is not a
   credential.** A guest joins with nothing but a display name, so everything a seat does is
   proved by its **seat token**: 32 CSPRNG bytes through `auth::secret`, stored only as a

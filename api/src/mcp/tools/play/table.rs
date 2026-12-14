@@ -107,7 +107,9 @@ pub fn tool() -> Tool {
         NAME,
         "Read a play table you have joined, as your own assistant seat sees it: every seat's \
          life, counters, library and hand counts, battlefield, command zone, graveyard and \
-         exile; your own hand; whose turn and which phase; and the newest log lines. Other \
+         exile (with the counters on each card and a commander's casts); your own hand; whose \
+         turn and which phase; who is the monarch or has the initiative, day or night; and the \
+         newest log lines. Other \
          players' hands and every library stay hidden — a library is only a count, even yours \
          — and a face-down card you don't control has no name. While you sit at a table that \
          has not finished, the decks loaded at the other seats are sealed too: the deck tools \

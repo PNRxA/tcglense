@@ -3,6 +3,7 @@ import type { PlayCardView } from "./PlayCardView";
 import type { PlayLogEntry } from "./PlayLogEntry";
 import type { PlayRoomStatus } from "./PlayRoomStatus";
 import type { PlaySeatSnapshot } from "./PlaySeatSnapshot";
+import type { PlayTableState } from "./PlayTableState";
 import type { PlayTurn } from "./PlayTurn";
 
 /**
@@ -13,6 +14,10 @@ export type PlaySnapshot = { version: number, status: PlayRoomStatus, format: st
  * The seat this connection holds (`None` = spectator).
  */
 viewer_seat: number | null, seats: Array<PlaySeatSnapshot>, cards: Array<PlayCardView>, turn: PlayTurn, 
+/**
+ * The monarch, the initiative and day/night.
+ */
+table: PlayTableState, 
 /**
  * The most recent `SNAPSHOT_LOG` entries, oldest first.
  */

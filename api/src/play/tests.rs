@@ -13,12 +13,12 @@ use super::types::{
 };
 use super::view;
 
-const ALICE: SeatId = 10;
-const BOB: SeatId = 11;
-const CARA: SeatId = 12;
+pub(super) const ALICE: SeatId = 10;
+pub(super) const BOB: SeatId = 11;
+pub(super) const CARA: SeatId = 12;
 const NAMES: [&str; 6] = ["Alice", "Bob", "Cara", "Dan", "Eve", "Finn"];
 
-fn now() -> DateTime<Utc> {
+pub(super) fn now() -> DateTime<Utc> {
     DateTime::<Utc>::from_timestamp(1_700_000_000, 0).expect("a valid timestamp")
 }
 
@@ -34,7 +34,7 @@ fn face(name: &str) -> CardFace {
     }
 }
 
-fn card_def(name: &str) -> CardDef {
+pub(super) fn card_def(name: &str) -> CardDef {
     CardDef {
         card_id: Some(format!("ext-{name}")),
         game: "mtg".to_string(),
@@ -83,12 +83,12 @@ fn seats(count: usize) -> Vec<SeatState> {
         .collect()
 }
 
-fn lobby(count: usize) -> RoomState {
+pub(super) fn lobby(count: usize) -> RoomState {
     engine::new_room_state("commander", 40, seats(count))
 }
 
 /// A started game with a deterministic RNG and a deterministic active seat (Alice).
-fn started(count: usize) -> (RoomState, PlayRng) {
+pub(super) fn started(count: usize) -> (RoomState, PlayRng) {
     let mut state = lobby(count);
     let mut rng = PlayRng::seeded(7);
     engine::start_game(&mut state, &mut rng, now()).expect("start");
@@ -96,15 +96,15 @@ fn started(count: usize) -> (RoomState, PlayRng) {
     (state, rng)
 }
 
-fn seat_of(state: &RoomState, id: SeatId) -> &SeatState {
+pub(super) fn seat_of(state: &RoomState, id: SeatId) -> &SeatState {
     state.seats.iter().find(|s| s.id == id).expect("seat")
 }
 
-fn card_of(state: &RoomState, id: CardId) -> &CardInstance {
+pub(super) fn card_of(state: &RoomState, id: CardId) -> &CardInstance {
     state.cards.get(&id).expect("card")
 }
 
-fn commander_of(state: &RoomState, seat: SeatId) -> CardId {
+pub(super) fn commander_of(state: &RoomState, seat: SeatId) -> CardId {
     state
         .cards
         .values()
@@ -113,7 +113,7 @@ fn commander_of(state: &RoomState, seat: SeatId) -> CardId {
         .id
 }
 
-fn mv(card: CardId, zone: Zone) -> Action {
+pub(super) fn mv(card: CardId, zone: Zone) -> Action {
     Action::MoveCard {
         card,
         zone,
@@ -124,20 +124,35 @@ fn mv(card: CardId, zone: Zone) -> Action {
     }
 }
 
-fn act(state: &mut RoomState, rng: &mut PlayRng, actor: SeatId, action: Action) -> engine::Outcome {
+pub(super) fn act(
+    state: &mut RoomState,
+    rng: &mut PlayRng,
+    actor: SeatId,
+    action: Action,
+) -> engine::Outcome {
     engine::apply(state, actor, action, rng, now()).expect("action accepted")
 }
 
-fn fails(state: &mut RoomState, rng: &mut PlayRng, actor: SeatId, action: Action) -> ActionError {
+pub(super) fn fails(
+    state: &mut RoomState,
+    rng: &mut PlayRng,
+    actor: SeatId,
+    action: Action,
+) -> ActionError {
     engine::apply(state, actor, action, rng, now()).expect_err("action refused")
 }
 
-fn last_log(state: &RoomState) -> String {
+pub(super) fn last_log(state: &RoomState) -> String {
     state.log.last().expect("a log entry").text.clone()
 }
 
 /// Put a card from Alice's hand onto her battlefield and answer its id.
-fn play_from_hand(state: &mut RoomState, rng: &mut PlayRng, seat: SeatId, at: usize) -> CardId {
+pub(super) fn play_from_hand(
+    state: &mut RoomState,
+    rng: &mut PlayRng,
+    seat: SeatId,
+    at: usize,
+) -> CardId {
     let id = seat_of(state, seat).hand[at];
     act(state, rng, seat, mv(id, Zone::Battlefield));
     id
@@ -1397,7 +1412,7 @@ fn counters_add_and_are_removed_at_zero() {
 }
 
 #[test]
-fn counters_are_battlefield_only() {
+fn counters_go_on_public_zone_cards_only() {
     let (mut state, mut rng) = started(2);
     let in_hand = seat_of(&state, ALICE).hand[0];
     let counter = |card: CardId| Action::Counter {
@@ -1405,24 +1420,26 @@ fn counters_are_battlefield_only() {
         name: "+1/+1".to_string(),
         delta: 1,
     };
-    // Like `tap`: a card in a hidden zone is not counted on, so the log never has to
-    // name one.
+    // A card in a hidden zone is not counted on, so the log never has to name one.
     assert_eq!(
         fails(&mut state, &mut rng, ALICE, counter(in_hand)),
         ActionError::WrongZone
     );
     assert!(card_of(&state, in_hand).counters.is_empty());
 
+    // A graveyard, exile or the command zone is public: counters go on, and the log names
+    // the card the whole table can see.
     act(&mut state, &mut rng, ALICE, mv(in_hand, Zone::Graveyard));
+    act(&mut state, &mut rng, ALICE, counter(in_hand));
+    assert_eq!(card_of(&state, in_hand).counters.get("+1/+1"), Some(&1));
+    let name = card_of(&state, in_hand).def.name.clone();
     assert_eq!(
-        fails(&mut state, &mut rng, ALICE, counter(in_hand)),
-        ActionError::WrongZone
+        last_log(&state),
+        format!("Alice added 1 +1/+1 counter on {name} (1)")
     );
     let commander = commander_of(&state, ALICE);
-    assert_eq!(
-        fails(&mut state, &mut rng, ALICE, counter(commander)),
-        ActionError::WrongZone
-    );
+    act(&mut state, &mut rng, ALICE, counter(commander));
+    assert_eq!(card_of(&state, commander).counters.get("+1/+1"), Some(&1));
     let played = play_from_hand(&mut state, &mut rng, ALICE, 0);
     act(&mut state, &mut rng, ALICE, counter(played));
     assert_eq!(card_of(&state, played).counters.get("+1/+1"), Some(&1));
@@ -1752,14 +1769,28 @@ fn life_moves_and_clamps() {
     act(&mut state, &mut rng, ALICE, Action::Life { delta: -3 });
     assert_eq!(seat_of(&state, ALICE).life, 37);
     assert_eq!(last_log(&state), "Alice lost 3 life (37)");
-    for _ in 0..20 {
+    // 37 → -963 → -999 (clamped), then a further loss changes nothing and is refused.
+    for _ in 0..2 {
         act(&mut state, &mut rng, ALICE, Action::Life { delta: -1000 });
     }
     assert_eq!(seat_of(&state, ALICE).life, -999);
-    for _ in 0..20 {
+    assert_eq!(
+        last_log(&state),
+        "Alice lost 36 life (-999)",
+        "the real step"
+    );
+    assert_eq!(
+        fails(&mut state, &mut rng, ALICE, Action::Life { delta: -1000 }),
+        engine::nothing_to_change()
+    );
+    for _ in 0..11 {
         act(&mut state, &mut rng, ALICE, Action::Life { delta: 1000 });
     }
     assert_eq!(seat_of(&state, ALICE).life, 9999);
+    assert_eq!(
+        fails(&mut state, &mut rng, ALICE, Action::Life { delta: 1 }),
+        engine::nothing_to_change()
+    );
     assert!(matches!(
         fails(&mut state, &mut rng, ALICE, Action::Life { delta: 0 }),
         ActionError::Invalid(_)
@@ -1827,10 +1858,17 @@ fn running_totals_clamp_instead_of_overflowing() {
             },
         ]
     };
-    for _ in 0..12 {
+    for _ in 0..10 {
         for action in steps(1000) {
             act(&mut state, &mut rng, ALICE, action);
         }
+    }
+    // At the cap, a further step changes nothing and is refused.
+    for action in steps(1000) {
+        assert_eq!(
+            fails(&mut state, &mut rng, ALICE, action),
+            engine::nothing_to_change()
+        );
     }
     assert_eq!(
         seat_of(&state, ALICE).counters.get("energy"),
@@ -1845,7 +1883,7 @@ fn running_totals_clamp_instead_of_overflowing() {
         Some(&engine::MAX_TOTAL)
     );
 
-    for _ in 0..12 {
+    for _ in 0..10 {
         for action in steps(-1000) {
             act(&mut state, &mut rng, ALICE, action);
         }
@@ -1856,20 +1894,8 @@ fn running_totals_clamp_instead_of_overflowing() {
 }
 
 #[test]
-fn player_counters_are_vocabulary_bound_and_floor_at_zero() {
+fn player_counters_take_any_bounded_name_and_floor_at_zero() {
     let (mut state, mut rng) = started(2);
-    assert!(matches!(
-        fails(
-            &mut state,
-            &mut rng,
-            ALICE,
-            Action::PlayerCounter {
-                name: "rad".to_string(),
-                delta: 1
-            }
-        ),
-        ActionError::Invalid(_)
-    ));
     act(
         &mut state,
         &mut rng,

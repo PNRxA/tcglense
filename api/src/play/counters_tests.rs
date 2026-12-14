@@ -1,0 +1,585 @@
+//! Whole-sequence tests for counters at the table: counters on cards in every public zone and
+//! cleared by every zone change (a suspended card's whole life cycle), a commander's cast
+//! count, bounded free-text player counters, and the one no-op rule every total-changing
+//! action shares. Each step asserts the engine's contract — a success bumps the version by
+//! exactly one and appends at most one log line; a refusal changes nothing at all.
+
+use super::engine::{self, ActionError, NOTHING_TO_CHANGE};
+use super::rng::PlayRng;
+use super::tests::{
+    ALICE, BOB, act, card_of, commander_of, fails, last_log, mv, play_from_hand, seat_of, started,
+};
+use super::types::{
+    Action, CardId, MAX_COMMANDER_CASTS, MAX_COUNTER_NAME, MAX_PLAYER_COUNTERS, PLAYER_COUNTERS,
+    Placement, RoomState, SeatId, Zone,
+};
+use super::view;
+
+/// Apply an action that must succeed: one version, at most one log line.
+pub(super) fn step(state: &mut RoomState, rng: &mut PlayRng, actor: SeatId, action: Action) {
+    let version = state.version;
+    let next_log = state.next_log_id;
+    act(state, rng, actor, action);
+    assert_eq!(
+        state.version,
+        version.wrapping_add(1),
+        "one version per step"
+    );
+    assert!(
+        state.next_log_id.wrapping_sub(next_log) <= 1,
+        "at most one log line per step"
+    );
+}
+
+/// Apply an action that must be refused, and prove it changed nothing.
+pub(super) fn refused(
+    state: &mut RoomState,
+    rng: &mut PlayRng,
+    actor: SeatId,
+    action: Action,
+) -> ActionError {
+    let before = state.clone();
+    let err = fails(state, rng, actor, action);
+    assert_eq!(*state, before, "a refusal leaves the table untouched");
+    err
+}
+
+fn nothing() -> ActionError {
+    ActionError::Invalid(NOTHING_TO_CHANGE)
+}
+
+fn counter(card: CardId, name: &str, delta: i32) -> Action {
+    Action::Counter {
+        card,
+        name: name.to_string(),
+        delta,
+    }
+}
+
+fn player_counter(name: &str, delta: i32) -> Action {
+    Action::PlayerCounter {
+        name: name.to_string(),
+        delta,
+    }
+}
+
+fn cast(card: CardId, delta: i32) -> Action {
+    Action::CommanderCast { card, delta }
+}
+
+// ---------- Counters on cards ----------
+
+#[test]
+fn a_suspended_card_lives_its_whole_life_in_exile() {
+    let (mut state, mut rng) = started(2);
+    let card = seat_of(&state, ALICE).hand[0];
+    let name = card_of(&state, card).def.name.clone();
+
+    // Suspend: hand → exile, then the time counters go on (after it lands, CR 702.62a).
+    step(&mut state, &mut rng, ALICE, mv(card, Zone::Exile));
+    assert!(card_of(&state, card).counters.is_empty());
+    step(&mut state, &mut rng, ALICE, counter(card, "time", 3));
+    assert_eq!(card_of(&state, card).counters.get("time"), Some(&3));
+    assert_eq!(
+        last_log(&state),
+        format!("Alice added 3 time counters on {name} (3)"),
+        "an exiled card is public, so the log names it"
+    );
+
+    // Only its owner counts on it — off the battlefield the controller is the owner.
+    assert_eq!(
+        refused(&mut state, &mut rng, BOB, counter(card, "time", -1)),
+        ActionError::NotYourCard
+    );
+
+    // Every viewer — a spectator included — sees the counters on the exiled card.
+    for viewer in [Some(ALICE), Some(BOB), None] {
+        let seen = view::card_view(card_of(&state, card), viewer).expect("exile is public");
+        assert_eq!(seen.counters.get("time"), Some(&3));
+    }
+
+    // Upkeep after upkeep: one counter off at a time, the key gone at zero.
+    for left in [2, 1, 0] {
+        step(&mut state, &mut rng, ALICE, counter(card, "time", -1));
+        assert_eq!(
+            card_of(&state, card).counters.get("time").copied(),
+            (left > 0).then_some(left)
+        );
+    }
+    assert_eq!(
+        last_log(&state),
+        format!("Alice removed 1 time counter on {name} (0)")
+    );
+    assert!(card_of(&state, card).counters.is_empty());
+
+    // A further tick has nothing to remove: refused, no version, no log.
+    assert_eq!(
+        refused(&mut state, &mut rng, ALICE, counter(card, "time", -1)),
+        nothing()
+    );
+
+    // Even a counter left behind falls off when it is cast — the spell is a new object.
+    step(&mut state, &mut rng, ALICE, counter(card, "time", 1));
+    step(&mut state, &mut rng, ALICE, mv(card, Zone::Battlefield));
+    let cast_card = card_of(&state, card);
+    assert_eq!(cast_card.zone, Zone::Battlefield);
+    assert!(cast_card.counters.is_empty());
+}
+
+#[test]
+fn every_zone_change_clears_a_cards_counters() {
+    let (mut state, mut rng) = started(2);
+    for destination in [Zone::Graveyard, Zone::Exile, Zone::Hand, Zone::Library] {
+        let card = play_from_hand(&mut state, &mut rng, ALICE, 0);
+        step(&mut state, &mut rng, ALICE, counter(card, "+1/+1", 2));
+        step(&mut state, &mut rng, ALICE, counter(card, "stun", 1));
+        step(&mut state, &mut rng, ALICE, mv(card, destination));
+        assert_eq!(card_of(&state, card).zone, destination);
+        assert!(
+            card_of(&state, card).counters.is_empty(),
+            "{destination:?} keeps no counters"
+        );
+        if destination == Zone::Hand {
+            let mine = view::card_view(card_of(&state, card), Some(ALICE)).expect("my hand");
+            assert!(mine.counters.is_empty());
+        }
+    }
+
+    // A card in the graveyard keeps its counters while it stays there — reordering the pile
+    // is no zone change — and loses them moving on to exile.
+    let card = seat_of(&state, ALICE).hand[0];
+    step(&mut state, &mut rng, ALICE, mv(card, Zone::Graveyard));
+    step(&mut state, &mut rng, ALICE, counter(card, "flood", 2));
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::MoveCard {
+            card,
+            zone: Zone::Graveyard,
+            placement: Some(Placement::Bottom),
+            x: None,
+            y: None,
+            face_down: None,
+        },
+    );
+    assert_eq!(card_of(&state, card).counters.get("flood"), Some(&2));
+    step(&mut state, &mut rng, ALICE, mv(card, Zone::Exile));
+    assert!(card_of(&state, card).counters.is_empty());
+
+    // Taking control is no zone change: the permanent keeps its counters.
+    let theirs = play_from_hand(&mut state, &mut rng, BOB, 0);
+    step(&mut state, &mut rng, BOB, counter(theirs, "+1/+1", 1));
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::TakeControl {
+            card: theirs,
+            x: None,
+            y: None,
+        },
+    );
+    assert_eq!(card_of(&state, theirs).counters.get("+1/+1"), Some(&1));
+}
+
+#[test]
+fn a_draw_or_a_mulligan_never_carries_a_counter_into_a_hand() {
+    // A table persisted before counters were cleared on every move could hold one on a
+    // library card; drawing it is a zone change and must clear it.
+    let (mut state, mut rng) = started(2);
+    let top = seat_of(&state, ALICE).library[0];
+    state
+        .cards
+        .get_mut(&top)
+        .expect("the top card")
+        .counters
+        .insert("time".to_string(), 2);
+    step(&mut state, &mut rng, ALICE, Action::Draw { n: 1 });
+    assert_eq!(card_of(&state, top).zone, Zone::Hand);
+    assert!(card_of(&state, top).counters.is_empty());
+
+    let in_hand = seat_of(&state, ALICE).hand[0];
+    state
+        .cards
+        .get_mut(&in_hand)
+        .expect("a hand card")
+        .counters
+        .insert("time".to_string(), 2);
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::Mulligan { hand_size: 6 },
+    );
+    assert!(state.cards.values().all(|c| c.counters.is_empty()));
+}
+
+#[test]
+fn a_hand_or_library_card_takes_no_counter() {
+    let (mut state, mut rng) = started(2);
+    let in_hand = seat_of(&state, ALICE).hand[0];
+    assert_eq!(
+        refused(&mut state, &mut rng, ALICE, counter(in_hand, "time", 1)),
+        ActionError::WrongZone
+    );
+    let in_library = seat_of(&state, ALICE).library[0];
+    assert_eq!(
+        refused(&mut state, &mut rng, ALICE, counter(in_library, "time", 1)),
+        ActionError::NoSuchCard,
+        "a library card is unknown, exactly as a made-up id"
+    );
+    // Another seat's graveyard card: not theirs to count on.
+    let card = seat_of(&state, BOB).hand[0];
+    step(&mut state, &mut rng, BOB, mv(card, Zone::Graveyard));
+    assert_eq!(
+        refused(&mut state, &mut rng, ALICE, counter(card, "time", 1)),
+        ActionError::NotYourCard
+    );
+}
+
+#[test]
+fn a_face_down_permanents_counters_are_logged_without_its_name() {
+    let (mut state, mut rng) = started(2);
+    let card = seat_of(&state, ALICE).hand[0];
+    let name = card_of(&state, card).def.name.clone();
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::MoveCard {
+            card,
+            zone: Zone::Battlefield,
+            placement: None,
+            x: None,
+            y: None,
+            face_down: Some(true),
+        },
+    );
+    step(&mut state, &mut rng, ALICE, counter(card, "+1/+1", 1));
+    assert_eq!(
+        last_log(&state),
+        "Alice added 1 +1/+1 counter on a face-down card (1)"
+    );
+    assert!(!last_log(&state).contains(&name));
+}
+
+// ---------- Commander casts ----------
+
+#[test]
+fn a_commanders_casts_follow_it_through_every_zone() {
+    let (mut state, mut rng) = started(2);
+    let general = commander_of(&state, ALICE);
+    let name = card_of(&state, general).def.name.clone();
+    assert_eq!(card_of(&state, general).commander_casts, 0);
+
+    // Cast from the command zone: recorded, then the card moves; back, and cast again.
+    step(&mut state, &mut rng, ALICE, cast(general, 1));
+    assert_eq!(
+        last_log(&state),
+        format!("Alice has cast {name} from the command zone 1 time (tax 2)")
+    );
+    step(&mut state, &mut rng, ALICE, mv(general, Zone::Battlefield));
+    assert_eq!(card_of(&state, general).commander_casts, 1);
+    step(&mut state, &mut rng, ALICE, mv(general, Zone::Command));
+    assert_eq!(card_of(&state, general).commander_casts, 1);
+    step(&mut state, &mut rng, ALICE, cast(general, 1));
+    assert_eq!(card_of(&state, general).commander_casts, 2);
+    assert_eq!(
+        last_log(&state),
+        format!("Alice has cast {name} from the command zone 2 times (tax 4)")
+    );
+    // Every viewer sees the count on a face-up commander.
+    for viewer in [Some(ALICE), Some(BOB), None] {
+        let seen = view::card_view(card_of(&state, general), viewer).expect("public");
+        assert_eq!(seen.commander_casts, 2);
+    }
+
+    // Not a counter: a counter on it falls off with a move, the cast count does not.
+    step(&mut state, &mut rng, ALICE, counter(general, "+1/+1", 1));
+    step(&mut state, &mut rng, ALICE, mv(general, Zone::Graveyard));
+    assert!(card_of(&state, general).counters.is_empty());
+    assert_eq!(card_of(&state, general).commander_casts, 2);
+    step(&mut state, &mut rng, ALICE, mv(general, Zone::Command));
+
+    // Only the owner records it, only on a commander, only in a public zone.
+    assert_eq!(
+        refused(&mut state, &mut rng, BOB, cast(general, 1)),
+        ActionError::NotYourCard
+    );
+    let plain = play_from_hand(&mut state, &mut rng, ALICE, 0);
+    assert_eq!(
+        refused(&mut state, &mut rng, ALICE, cast(plain, 1)),
+        ActionError::Invalid("that card isn't a commander")
+    );
+    step(&mut state, &mut rng, ALICE, mv(general, Zone::Hand));
+    assert_eq!(
+        refused(&mut state, &mut rng, ALICE, cast(general, 1)),
+        ActionError::WrongZone
+    );
+    step(&mut state, &mut rng, ALICE, mv(general, Zone::Command));
+    assert_eq!(card_of(&state, general).commander_casts, 2);
+
+    // Taken back to zero, then a further −1 is refused; the cap holds too.
+    step(&mut state, &mut rng, ALICE, cast(general, -1));
+    step(&mut state, &mut rng, ALICE, cast(general, -1));
+    assert_eq!(card_of(&state, general).commander_casts, 0);
+    assert_eq!(
+        last_log(&state),
+        format!("Alice has cast {name} from the command zone 0 times (tax 0)")
+    );
+    assert_eq!(
+        refused(&mut state, &mut rng, ALICE, cast(general, -1)),
+        nothing()
+    );
+    step(&mut state, &mut rng, ALICE, cast(general, 500));
+    assert_eq!(
+        card_of(&state, general).commander_casts,
+        MAX_COMMANDER_CASTS
+    );
+    assert_eq!(
+        refused(&mut state, &mut rng, ALICE, cast(general, 1)),
+        nothing()
+    );
+    for delta in [0, i32::MIN, i32::MAX] {
+        assert!(matches!(
+            refused(&mut state, &mut rng, ALICE, cast(general, delta)),
+            ActionError::Invalid(_)
+        ));
+    }
+}
+
+#[test]
+fn a_face_down_commander_hides_its_casts_and_a_copy_has_none() {
+    let (mut state, mut rng) = started(2);
+    let general = commander_of(&state, ALICE);
+    step(&mut state, &mut rng, ALICE, cast(general, 3));
+
+    // A copy is a new object and no commander: it has been cast from nowhere.
+    step(&mut state, &mut rng, ALICE, mv(general, Zone::Battlefield));
+    let before: Vec<CardId> = state.cards.keys().copied().collect();
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::CloneCard { card: general },
+    );
+    let copy = *state
+        .cards
+        .keys()
+        .find(|id| !before.contains(id))
+        .expect("the copy");
+    assert_eq!(card_of(&state, copy).commander_casts, 0);
+    assert!(!card_of(&state, copy).def.is_commander);
+
+    // Face down, the count is a tell: only its controller sees it, and it can't be changed
+    // blind.
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::SetFaceDown {
+            card: general,
+            face_down: true,
+        },
+    );
+    let mine = view::card_view(card_of(&state, general), Some(ALICE)).expect("mine");
+    assert_eq!(mine.commander_casts, 3);
+    for viewer in [Some(BOB), None] {
+        let theirs = view::card_view(card_of(&state, general), viewer).expect("an id");
+        assert_eq!(theirs.commander_casts, 0);
+        assert!(theirs.def.is_none());
+    }
+    assert_eq!(
+        refused(&mut state, &mut rng, ALICE, cast(general, 1)),
+        ActionError::Invalid("that card is face down")
+    );
+    // And the count is still there once it is face up again.
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::SetFaceDown {
+            card: general,
+            face_down: false,
+        },
+    );
+    let seen = view::card_view(card_of(&state, general), Some(BOB)).expect("public");
+    assert_eq!(seen.commander_casts, 3);
+}
+
+// ---------- Player counters ----------
+
+#[test]
+fn player_counters_are_bounded_free_text() {
+    let (mut state, mut rng) = started(2);
+    // Normalised: trimmed, whitespace collapsed, lowercased — one counter, three spellings.
+    step(&mut state, &mut rng, ALICE, player_counter("  Rad ", 1));
+    step(&mut state, &mut rng, ALICE, player_counter("RAD", 2));
+    assert_eq!(seat_of(&state, ALICE).counters.get("rad"), Some(&3));
+    assert_eq!(last_log(&state), "Alice's rad is now 3");
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        player_counter("Ring   Bearer  Level", 1),
+    );
+    assert_eq!(
+        seat_of(&state, ALICE).counters.get("ring bearer level"),
+        Some(&1)
+    );
+
+    // Out of bounds: empty, all blanks, too long, a control character.
+    let too_long = "x".repeat(MAX_COUNTER_NAME + 1);
+    for name in ["", "   ", too_long.as_str(), "poi\u{7}son", "tab\there"] {
+        assert_eq!(
+            refused(&mut state, &mut rng, ALICE, player_counter(name, 1)),
+            ActionError::Invalid("that counter name is out of bounds"),
+            "{name:?}"
+        );
+    }
+    let longest = "y".repeat(MAX_COUNTER_NAME);
+    step(&mut state, &mut rng, ALICE, player_counter(&longest, 1));
+
+    // Fill the seat to the cap: the 13th distinct name is refused, an existing one still
+    // moves, and taking one to zero frees its slot.
+    let mut n = 0;
+    while seat_of(&state, ALICE).counters.len() < MAX_PLAYER_COUNTERS {
+        step(
+            &mut state,
+            &mut rng,
+            ALICE,
+            player_counter(&format!("extra {n}"), 1),
+        );
+        n += 1;
+    }
+    assert_eq!(
+        refused(
+            &mut state,
+            &mut rng,
+            ALICE,
+            player_counter("one too many", 1)
+        ),
+        ActionError::Invalid("a seat can track at most 12 player counters")
+    );
+    step(&mut state, &mut rng, ALICE, player_counter("rad", 1));
+    assert_eq!(seat_of(&state, ALICE).counters.get("rad"), Some(&4));
+    step(&mut state, &mut rng, ALICE, player_counter("rad", -4));
+    assert!(!seat_of(&state, ALICE).counters.contains_key("rad"));
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        player_counter("one too many", 1),
+    );
+    assert_eq!(seat_of(&state, ALICE).counters.len(), MAX_PLAYER_COUNTERS);
+
+    // "−" on a counter the seat doesn't hold is a no-op, refused — cap or no cap.
+    assert_eq!(
+        refused(&mut state, &mut rng, ALICE, player_counter("poison", -1)),
+        nothing()
+    );
+    // Another seat's counters are its own.
+    assert!(seat_of(&state, BOB).counters.is_empty());
+}
+
+#[test]
+fn the_suggested_player_counters_are_valid_names_as_they_stand() {
+    assert_eq!(MAX_PLAYER_COUNTERS, 12, "the cap's refusal message says 12");
+    for name in PLAYER_COUNTERS {
+        let (mut state, mut rng) = started(2);
+        step(&mut state, &mut rng, ALICE, player_counter(name, 1));
+        assert_eq!(
+            seat_of(&state, ALICE).counters.get(name),
+            Some(&1),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_saved_vocabulary_counter_keeps_working() {
+    // A table saved when only poison / energy / experience existed reads and moves as before.
+    let (mut state, mut rng) = started(2);
+    let pos = state.seats.iter().position(|s| s.id == ALICE).unwrap();
+    state.seats[pos].counters.insert("poison".to_string(), 4);
+    state.seats[pos]
+        .counters
+        .insert("experience".to_string(), 1);
+    step(&mut state, &mut rng, ALICE, player_counter("Poison", 1));
+    assert_eq!(seat_of(&state, ALICE).counters.get("poison"), Some(&5));
+}
+
+// ---------- The no-op rule, everywhere ----------
+
+#[test]
+fn every_total_that_would_not_move_is_refused() {
+    let (mut state, mut rng) = started(2);
+    // Commander damage: nothing to take back at zero; capped at the top.
+    assert_eq!(
+        refused(
+            &mut state,
+            &mut rng,
+            ALICE,
+            Action::CommanderDamage {
+                from_seat: BOB,
+                delta: -1
+            }
+        ),
+        nothing()
+    );
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::CommanderDamage {
+            from_seat: BOB,
+            delta: 1,
+        },
+    );
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::CommanderDamage {
+            from_seat: BOB,
+            delta: -1,
+        },
+    );
+    assert!(seat_of(&state, ALICE).commander_damage.is_empty());
+    assert_eq!(
+        refused(
+            &mut state,
+            &mut rng,
+            ALICE,
+            Action::CommanderDamage {
+                from_seat: BOB,
+                delta: -1
+            }
+        ),
+        nothing()
+    );
+
+    // Life at its floor and its ceiling.
+    let pos = state.seats.iter().position(|s| s.id == ALICE).unwrap();
+    state.seats[pos].life = engine::MIN_LIFE;
+    assert_eq!(
+        refused(&mut state, &mut rng, ALICE, Action::Life { delta: -1 }),
+        nothing()
+    );
+    state.seats[pos].life = engine::MAX_LIFE;
+    assert_eq!(
+        refused(&mut state, &mut rng, ALICE, Action::Life { delta: 5 }),
+        nothing()
+    );
+    step(&mut state, &mut rng, ALICE, Action::Life { delta: -5 });
+
+    // A card counter at zero.
+    let card = play_from_hand(&mut state, &mut rng, ALICE, 0);
+    assert_eq!(
+        refused(&mut state, &mut rng, ALICE, counter(card, "+1/+1", -1)),
+        nothing()
+    );
+    // The message is the one the SPA can recognise.
+    assert_eq!(nothing().to_string(), "nothing to change");
+}

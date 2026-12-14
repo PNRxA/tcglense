@@ -17,8 +17,8 @@ use std::collections::{BTreeMap, HashMap};
 use serde::Serialize;
 
 use crate::play::types::{
-    CardId, CardView, LogEntry, Peek, PeekKind, RoomStatus, RoomSummary, SeatId, SeatSnapshot,
-    SeatView, Snapshot, Zone,
+    CardId, CardView, DayNight, LogEntry, Peek, PeekKind, RoomStatus, RoomSummary, SeatFlag,
+    SeatId, SeatSnapshot, SeatView, Snapshot, Zone,
 };
 
 /// The most bytes a table read's JSON may take — `play_action`'s table and peek together too.
@@ -72,8 +72,13 @@ pub struct PlayCard {
     pub token: bool,
     #[serde(skip_serializing_if = "is_false")]
     pub commander: bool,
+    /// Counters on the card — on the battlefield, or in a graveyard, exile or the command zone
+    /// (they fall off whenever the card changes zones).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub counters: BTreeMap<String, i32>,
+    /// A commander: how many times it was cast from the command zone (the tax is twice it).
+    #[serde(skip_serializing_if = "is_zero_i32")]
+    pub commander_casts: i32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attached_to: Option<CardId>,
     /// The seat controlling it, when that is not its owner (gained control).
@@ -86,6 +91,10 @@ fn is_false(value: &bool) -> bool {
 }
 
 fn is_zero(value: &u8) -> bool {
+    *value == 0
+}
+
+fn is_zero_i32(value: &i32) -> bool {
     *value == 0
 }
 
@@ -116,6 +125,7 @@ impl PlayCard {
             token: false,
             commander: false,
             counters: view.counters.clone(),
+            commander_casts: view.commander_casts,
             attached_to: view.attached_to,
             controller: (view.controller != view.owner).then_some(view.controller),
         };
@@ -171,12 +181,15 @@ pub struct PlaySeat {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deck_name: Option<String>,
     pub life: i32,
-    /// poison / energy / experience.
+    /// Player counters by name (poison, energy, rad, ring, …).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub counters: BTreeMap<String, i32>,
     /// Commander damage this seat has taken, by the seat id whose commander dealt it.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub commander_damage: BTreeMap<SeatId, i32>,
+    /// The seat's flags (`citys_blessing`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub flags: Vec<SeatFlag>,
     /// Conceded or out of the game.
     #[serde(skip_serializing_if = "is_false")]
     pub out: bool,
@@ -230,6 +243,30 @@ pub struct PlayTurn {
     pub phase: crate::play::types::Phase,
 }
 
+/// The table-wide designations, each absent while nobody holds it (or it is neither day nor
+/// night). Flattened into the table and the summary.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct PlayDesignations {
+    /// The seat id of the monarch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub monarch: Option<SeatId>,
+    /// The seat id that has the initiative.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub initiative: Option<SeatId>,
+    /// `day` or `night`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub day_night: Option<DayNight>,
+}
+
+/// The table-wide designations of `snapshot`.
+pub fn designations_of(snapshot: &Snapshot) -> PlayDesignations {
+    PlayDesignations {
+        monarch: snapshot.table.monarch,
+        initiative: snapshot.table.initiative,
+        day_night: snapshot.table.day_night,
+    }
+}
+
 /// The table, as the assistant seat sees it.
 #[derive(Debug, Serialize)]
 pub struct PlayTable {
@@ -241,6 +278,9 @@ pub struct PlayTable {
     pub format: String,
     pub your_seat_id: SeatId,
     pub turn: PlayTurn,
+    /// The monarch, the initiative and day/night (each absent when unset).
+    #[serde(flatten)]
+    pub designations: PlayDesignations,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub winner: Option<SeatId>,
     /// Every seat in table order, yours included (`is_you`).
@@ -363,6 +403,7 @@ fn build(snapshot: &Snapshot, viewer: SeatId, log: LogWindow, with_text: bool) -
         format: snapshot.format.clone(),
         your_seat_id: viewer,
         turn: turn_of(snapshot, viewer),
+        designations: designations_of(snapshot),
         winner: snapshot.winner,
         seats,
         log,
@@ -397,6 +438,7 @@ fn play_seat(
         life: seat.life,
         counters: seat.counters.clone(),
         commander_damage: seat.commander_damage.clone(),
+        flags: seat.flags.clone(),
         out: seat.out,
         library_count: seat.library_count,
         hand_count: seat.hand_count,
@@ -739,7 +781,8 @@ impl PlayLobby {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::play::types::{CardDef, CardFace, LogKind, Phase, TurnState};
+    use crate::play::types::{CardDef, CardFace, LogKind, Phase, TableState, TurnState};
+    use crate::play::types::{DayNight, SeatFlag};
 
     fn def(name: &str, text: &str) -> CardDef {
         CardDef {
@@ -780,6 +823,7 @@ mod tests {
             y: 0.5,
             attached_to: None,
             power_toughness: None,
+            commander_casts: 0,
         }
     }
 
@@ -795,6 +839,7 @@ mod tests {
             counters: BTreeMap::new(),
             commander_damage: BTreeMap::new(),
             out: false,
+            flags: Vec::new(),
             connected: true,
             library_count: 50,
             hand_count: 3,
@@ -820,6 +865,7 @@ mod tests {
                 active_seat: Some(2),
                 phase: Phase::Main1,
             },
+            table: TableState::default(),
             log: (0..log)
                 .map(|i| LogEntry {
                     id: i as u32,
@@ -949,6 +995,56 @@ mod tests {
         assert!(size_of(&cut) <= MAX_TABLE_BYTES);
     }
 
+    /// `MAX_PLAYER_COUNTERS` distinct names of `MAX_COUNTER_NAME` characters, each mostly the
+    /// `"` that JSON doubles, at the highest total.
+    fn worst_counters() -> BTreeMap<String, i32> {
+        use crate::play::types::{MAX_COUNTER_NAME, MAX_PLAYER_COUNTERS};
+        (0..MAX_PLAYER_COUNTERS)
+            .map(|n| {
+                let name = format!("{}{n:02}", "\"".repeat(MAX_COUNTER_NAME - 2));
+                (name, 9999)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_table_shows_designations_flags_casts_and_counters_off_the_battlefield() {
+        let mut exiled = view(5, 2, Zone::Exile, Some(def("Suspended", "t")));
+        exiled.counters.insert("time".to_string(), 3);
+        let mut general = view(6, 1, Zone::Command, Some(def("General", "t")));
+        general.commander_casts = 2;
+        let mut theirs = seat(1, Some(vec![]), vec![]);
+        theirs.command = vec![6];
+        theirs.counters.insert("rad".to_string(), 4);
+        let mut mine = seat(2, Some(vec![]), vec![]);
+        mine.exile = vec![5];
+        mine.flags = vec![SeatFlag::CitysBlessing];
+        let mut snap = snapshot(vec![exiled, general], vec![theirs, mine], 1);
+        snap.table = TableState {
+            monarch: Some(1),
+            initiative: None,
+            day_night: Some(DayNight::Day),
+        };
+        let json = serde_json::to_value(table(&snap, LogWindow::newest(5))).unwrap();
+        assert_eq!(json["monarch"], 1);
+        assert!(json.get("initiative").is_none());
+        assert_eq!(json["day_night"], "day");
+        assert_eq!(json["seats"][0]["counters"]["rad"], 4);
+        assert_eq!(json["seats"][0]["command"][0]["commander_casts"], 2);
+        assert_eq!(
+            json["seats"][1]["flags"],
+            serde_json::json!(["citys_blessing"])
+        );
+        assert_eq!(json["seats"][1]["exile"][0]["counters"]["time"], 3);
+        // Unset, they are simply absent.
+        assert!(json["seats"][0].get("flags").is_none());
+        assert!(
+            json["seats"][1]["exile"][0]
+                .get("commander_casts")
+                .is_none()
+        );
+    }
+
     #[test]
     fn a_huge_board_is_cut_to_the_cap_and_every_cut_is_counted() {
         // Six seats with hundreds of permanents each — far past what steps 1–4 can save.
@@ -961,12 +1057,11 @@ mod tests {
             for n in 0..350u32 {
                 let id = seat_id as u32 * 10_000 + n;
                 let name = format!("Token Creature Number {n} Of Seat {seat_id}");
-                cards.push(view(
-                    id,
-                    seat_id,
-                    Zone::Battlefield,
-                    Some(def(&name, &long)),
-                ));
+                let mut card = view(id, seat_id, Zone::Battlefield, Some(def(&name, &long)));
+                // Counters on every card, and a commander's cast count.
+                card.counters = worst_counters();
+                card.commander_casts = 99;
+                cards.push(card);
                 battlefield.push(id);
             }
             if seat_id == 2 {
@@ -976,9 +1071,20 @@ mod tests {
                     hand.push(id);
                 }
             }
-            seats.push(seat(seat_id, Some(hand), battlefield));
+            let mut one = seat(seat_id, Some(hand), battlefield);
+            // The most player counters a seat may hold, each with the longest name in the
+            // character JSON escapes, and every flag.
+            one.counters = worst_counters();
+            one.flags = vec![SeatFlag::CitysBlessing];
+            one.commander_damage = (1..=6).map(|from| (from, 9999)).collect();
+            seats.push(one);
         }
-        let snapshot = snapshot(cards, seats, 50);
+        let mut snapshot = snapshot(cards, seats, 50);
+        snapshot.table = TableState {
+            monarch: Some(1),
+            initiative: Some(2),
+            day_night: Some(DayNight::Night),
+        };
         let table = table(&snapshot, LogWindow::newest(MAX_LOG_ENTRIES));
         let size = size_of(&table);
         assert!(size <= MAX_TABLE_BYTES, "{size}");

@@ -17,10 +17,13 @@
 use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::play::types::{CardId, CardView, Patch, RoomStatus, SeatId, Snapshot, Zone};
+use std::collections::BTreeMap;
+
+use crate::play::types::{CardId, CardView, Patch, RoomStatus, SeatFlag, SeatId, Snapshot, Zone};
 
 use super::view::{
-    LogWindow, PlayCard, PlayLogLine, PlayTurn, log_lines, recount_missed, size_of, turn_of,
+    LogWindow, PlayCard, PlayDesignations, PlayLogLine, PlayTurn, designations_of, log_lines,
+    recount_missed, size_of, turn_of,
 };
 
 /// The most bytes a summary's JSON may take (a two-seat game's is a few hundred bytes before
@@ -55,6 +58,12 @@ pub struct PlaySeatHeader {
     pub life: i32,
     pub hand_count: u32,
     pub library_count: u32,
+    /// Player counters by name (poison, energy, rad, ring, …).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub counters: BTreeMap<String, i32>,
+    /// The seat's flags (`citys_blessing`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub flags: Vec<SeatFlag>,
     /// Conceded or out of the game.
     #[serde(skip_serializing_if = "is_false")]
     pub out: bool,
@@ -101,6 +110,9 @@ pub struct PlayTableSummary {
     pub status: RoomStatus,
     pub your_seat_id: SeatId,
     pub turn: PlayTurn,
+    /// The monarch, the initiative and day/night (each absent when unset).
+    #[serde(flatten)]
+    pub designations: PlayDesignations,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub winner: Option<SeatId>,
     /// Every seat in table order, yours included (`is_you`).
@@ -128,6 +140,7 @@ pub fn summary(snapshot: &Snapshot, log: LogWindow) -> PlayTableSummary {
         status: snapshot.status,
         your_seat_id: viewer,
         turn: turn_of(snapshot, viewer),
+        designations: designations_of(snapshot),
         winner: snapshot.winner,
         seats: snapshot
             .seats
@@ -139,6 +152,8 @@ pub fn summary(snapshot: &Snapshot, log: LogWindow) -> PlayTableSummary {
                 life: seat.life,
                 hand_count: seat.hand_count,
                 library_count: seat.library_count,
+                counters: seat.counters.clone(),
+                flags: seat.flags.clone(),
                 out: seat.out,
             })
             .collect(),
@@ -253,11 +268,10 @@ fn fit_changes(out: &mut PlayTableSummary, budget: usize, snapshot: &Snapshot, a
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use super::*;
     use crate::play::types::{
-        CardDef, CardFace, LogEntry, LogKind, Phase, SeatSnapshot, TurnState,
+        CardDef, CardFace, LogEntry, LogKind, MAX_COUNTER_NAME, MAX_PLAYER_COUNTERS, Phase,
+        SeatSnapshot, TableState, TurnState,
     };
 
     fn def(name: &str) -> CardDef {
@@ -299,6 +313,7 @@ mod tests {
             y: 0.5,
             attached_to: None,
             power_toughness: None,
+            commander_casts: 0,
         }
     }
 
@@ -314,6 +329,7 @@ mod tests {
             counters: BTreeMap::new(),
             commander_damage: BTreeMap::new(),
             out: false,
+            flags: Vec::new(),
             connected: true,
             library_count: 53,
             hand_count: 7,
@@ -350,6 +366,7 @@ mod tests {
                 active_seat: Some(1),
                 phase: Phase::Combat,
             },
+            table: TableState::default(),
             log,
             winner: None,
         }
@@ -374,9 +391,32 @@ mod tests {
                 active_seat: Some(1),
                 phase: Phase::Combat,
             },
+            table: TableState::default(),
             log: Vec::new(),
             winner: None,
         }
+    }
+
+    #[test]
+    fn the_summary_shows_designations_flags_and_player_counters() {
+        let mut snap = duel(Vec::new());
+        snap.seats[0].counters.insert("poison".to_string(), 3);
+        snap.seats[1].flags = vec![SeatFlag::CitysBlessing];
+        snap.table = TableState {
+            monarch: None,
+            initiative: Some(2),
+            day_night: Some(crate::play::types::DayNight::Night),
+        };
+        let json = serde_json::to_value(summary(&snap, LogWindow::newest(5))).unwrap();
+        assert_eq!(json["initiative"], 2);
+        assert_eq!(json["day_night"], "night");
+        assert!(json.get("monarch").is_none());
+        assert_eq!(json["seats"][0]["counters"]["poison"], 3);
+        assert_eq!(
+            json["seats"][1]["flags"],
+            serde_json::json!(["citys_blessing"])
+        );
+        assert!(json["seats"][1].get("counters").is_none());
     }
 
     #[test]
@@ -524,6 +564,57 @@ mod tests {
             4 * 1024,
         );
         assert!(size_of(&moved) <= 4 * 1024, "{}", size_of(&moved));
+    }
+
+    #[test]
+    fn the_summary_holds_its_cap_with_every_seat_at_the_player_counter_limit() {
+        // Six seats with the longest names, each holding the most player counters it may,
+        // every name the longest in the character JSON doubles, every flag, every designation
+        // set — and fifty of the longest chat lines.
+        let name: String = "\u{1}".repeat(32);
+        let seats = (1..=6)
+            .map(|id| {
+                let mut one = seat(id, name.clone());
+                one.counters = (0..MAX_PLAYER_COUNTERS)
+                    .map(|n| (format!("{}{n:02}", "\"".repeat(MAX_COUNTER_NAME - 2)), 9999))
+                    .collect();
+                one.flags = vec![SeatFlag::CitysBlessing];
+                one
+            })
+            .collect();
+        let lines = (1..=50)
+            .map(|id| line(id, LogKind::Chat, 1, "\u{1f}".repeat(500)))
+            .collect();
+        let mut snap = snapshot(seats, lines);
+        snap.table = TableState {
+            monarch: Some(6),
+            initiative: Some(5),
+            day_night: Some(crate::play::types::DayNight::Night),
+        };
+        let out = summary(&snap, LogWindow::newest(50));
+        assert!(size_of(&out) <= MAX_SUMMARY_BYTES, "{}", size_of(&out));
+        assert!(
+            out.seats
+                .iter()
+                .all(|s| s.counters.len() == MAX_PLAYER_COUNTERS)
+        );
+        // Whatever log the seats left room for is counted, never silently dropped.
+        assert!(out.omitted.iter().any(|o| o.contains("oldest of the 50")));
+        // A move's summary within the smallest budget a play_action answer can give it
+        // (beside the largest peek, the full 16 KiB remains).
+        let cards = (0..300).map(|id| view(id, 2, Zone::Battlefield)).collect();
+        let moved = move_summary(
+            &snap,
+            &patch(cards, Vec::new()),
+            LogWindow::newest(5),
+            super::super::view::MAX_TABLE_BYTES - super::super::view::MAX_PEEK_BYTES,
+        );
+        assert!(
+            size_of(&moved) <= MAX_MOVE_SUMMARY_BYTES,
+            "{}",
+            size_of(&moved)
+        );
+        assert!(!moved.changed_cards.as_ref().unwrap().is_empty());
     }
 
     #[test]
