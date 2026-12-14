@@ -784,6 +784,341 @@ fn a_peek_is_forgotten_once_the_library_moves_on() {
     }
 }
 
+fn lib_move(card: CardId, zone: Zone, placement: Option<Placement>) -> Action {
+    Action::MoveLibraryCard {
+        card,
+        zone,
+        placement,
+        x: None,
+        y: None,
+        face_down: None,
+    }
+}
+
+#[test]
+fn bottoming_a_peeked_card_keeps_the_rest_of_the_peek() {
+    let (mut state, mut rng) = started(2);
+    let top: Vec<CardId> = seat_of(&state, ALICE).library[0..3].to_vec();
+    act(&mut state, &mut rng, ALICE, Action::LookTop { n: 3 });
+
+    // The dialog's per-card "Bottom": a library → library move of a card the seat was shown.
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        lib_move(top[0], Zone::Library, Some(Placement::Bottom)),
+    );
+    let alice = seat_of(&state, ALICE);
+    assert_eq!(alice.library.last(), Some(&top[0]));
+    assert_eq!(alice.peeked, vec![top[1], top[2]]);
+
+    // A second card bottoms too — the first one did not wipe what the seat was shown.
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        lib_move(top[1], Zone::Library, Some(Placement::Bottom)),
+    );
+    let alice = seat_of(&state, ALICE);
+    assert_eq!(
+        alice.library[alice.library.len() - 2..],
+        [top[0], top[1]][..]
+    );
+    assert_eq!(alice.library[0], top[2]);
+    assert_eq!(alice.peeked, vec![top[2]]);
+
+    // And "put back in this order" for what is left on top still lands.
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::ReorderTop {
+            cards: vec![top[2]],
+        },
+    );
+    assert_eq!(seat_of(&state, ALICE).library[0], top[2]);
+}
+
+#[test]
+fn a_peeked_card_still_reaches_the_hand_after_another_was_bottomed() {
+    let (mut state, mut rng) = started(2);
+    let top: Vec<CardId> = seat_of(&state, ALICE).library[0..3].to_vec();
+    act(&mut state, &mut rng, ALICE, Action::LookTop { n: 3 });
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        lib_move(top[2], Zone::Library, Some(Placement::Bottom)),
+    );
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        lib_move(top[1], Zone::Hand, None),
+    );
+    assert_eq!(card_of(&state, top[1]).zone, Zone::Hand);
+    assert_eq!(seat_of(&state, ALICE).peeked, vec![top[0]]);
+    // The moved-within card is no longer addressable: its new place is not what was shown.
+    assert_eq!(
+        fails(
+            &mut state,
+            &mut rng,
+            ALICE,
+            lib_move(top[2], Zone::Hand, None)
+        ),
+        ActionError::NoSuchCard
+    );
+}
+
+#[test]
+fn a_peeked_card_moved_to_the_top_keeps_the_rest_addressable_but_not_on_top() {
+    for placement in [None, Some(Placement::Top)] {
+        let (mut state, mut rng) = started(2);
+        let before = seat_of(&state, ALICE).library.clone();
+        let top: Vec<CardId> = before[0..3].to_vec();
+        act(&mut state, &mut rng, ALICE, Action::LookTop { n: 3 });
+
+        // The third card goes over the other two: they shift down a place each, but keep the
+        // relative order they were shown in.
+        act(
+            &mut state,
+            &mut rng,
+            ALICE,
+            lib_move(top[2], Zone::Library, placement),
+        );
+        let alice = seat_of(&state, ALICE);
+        assert_eq!(
+            alice.library[0..3],
+            [top[2], top[0], top[1]][..],
+            "{placement:?}"
+        );
+        assert_eq!(alice.library[3..], before[3..], "{placement:?}");
+        assert_eq!(alice.peeked, vec![top[0], top[1]], "{placement:?}");
+
+        // They are no longer the top two, so "put back in this order" for them is refused —
+        // and refusing changes nothing.
+        let snapshot = state.clone();
+        assert_eq!(
+            fails(
+                &mut state,
+                &mut rng,
+                ALICE,
+                Action::ReorderTop {
+                    cards: vec![top[0], top[1]],
+                },
+            ),
+            ActionError::Invalid("those aren't the cards on top of the library"),
+            "{placement:?}"
+        );
+        assert_eq!(state, snapshot, "{placement:?}");
+
+        // Each is still addressable on its own.
+        act(
+            &mut state,
+            &mut rng,
+            ALICE,
+            lib_move(top[0], Zone::Hand, None),
+        );
+        assert_eq!(card_of(&state, top[0]).zone, Zone::Hand, "{placement:?}");
+        act(
+            &mut state,
+            &mut rng,
+            ALICE,
+            Action::BottomRandom {
+                cards: vec![top[1]],
+            },
+        );
+        let alice = seat_of(&state, ALICE);
+        assert_eq!(alice.library.last(), Some(&top[1]), "{placement:?}");
+        assert_eq!(alice.library[0], top[2], "{placement:?}");
+        assert!(alice.peeked.is_empty(), "{placement:?}");
+    }
+}
+
+#[test]
+fn bottom_random_puts_the_cards_under_the_rest_and_keeps_the_peek() {
+    let (mut state, mut rng) = started(2);
+    let before = seat_of(&state, ALICE).library.clone();
+    act(&mut state, &mut rng, ALICE, Action::LookTop { n: 5 });
+    let moved = vec![before[1], before[3], before[4]];
+    let version = state.version;
+    let log_len = state.log.len();
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::BottomRandom {
+            cards: moved.clone(),
+        },
+    );
+    let alice = seat_of(&state, ALICE);
+    assert_eq!(alice.library.len(), before.len());
+    let n = alice.library.len();
+    let mut bottom = alice.library[n - 3..].to_vec();
+    bottom.sort_unstable();
+    let mut expected = moved.clone();
+    expected.sort_unstable();
+    assert_eq!(bottom, expected);
+    // Everything else keeps its relative order.
+    let rest: Vec<CardId> = before
+        .iter()
+        .copied()
+        .filter(|id| !moved.contains(id))
+        .collect();
+    assert_eq!(alice.library[..n - 3], rest[..]);
+    // The bottomed cards drop out of the peek; the two left on top are still addressable.
+    assert_eq!(alice.peeked, vec![before[0], before[2]]);
+    for id in &moved {
+        assert_eq!(card_of(&state, *id).zone, Zone::Library);
+    }
+
+    assert_eq!(state.version, version + 1);
+    assert_eq!(state.log.len(), log_len + 1);
+    let line = last_log(&state);
+    assert_eq!(
+        line,
+        "Alice put 3 cards on the bottom of their library in a random order"
+    );
+    for id in &moved {
+        assert!(!line.contains(&card_of(&state, *id).def.name));
+    }
+
+    // What is left of the peek still works.
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::ReorderTop {
+            cards: vec![before[2], before[0]],
+        },
+    );
+    assert_eq!(
+        seat_of(&state, ALICE).library[0..2],
+        [before[2], before[0]][..]
+    );
+}
+
+#[test]
+fn bottom_random_of_one_card_says_so() {
+    let (mut state, mut rng) = started(2);
+    let top = seat_of(&state, ALICE).library[0];
+    act(&mut state, &mut rng, ALICE, Action::LookTop { n: 1 });
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::BottomRandom { cards: vec![top] },
+    );
+    assert_eq!(seat_of(&state, ALICE).library.last(), Some(&top));
+    assert!(seat_of(&state, ALICE).peeked.is_empty());
+    assert_eq!(
+        last_log(&state),
+        "Alice put 1 card on the bottom of their library"
+    );
+}
+
+#[test]
+fn bottom_random_draws_the_order_on_the_server() {
+    let mut orders = std::collections::BTreeSet::new();
+    for seed in 0..16 {
+        let (mut state, _) = started(2);
+        let mut rng = PlayRng::seeded(seed);
+        let top: Vec<CardId> = seat_of(&state, ALICE).library[0..4].to_vec();
+        act(&mut state, &mut rng, ALICE, Action::LookTop { n: 4 });
+        act(
+            &mut state,
+            &mut rng,
+            ALICE,
+            Action::BottomRandom { cards: top.clone() },
+        );
+        let library = &seat_of(&state, ALICE).library;
+        let bottom = library[library.len() - 4..].to_vec();
+        // Positions within the given list, so orders compare across seeds.
+        let order: Vec<usize> = bottom
+            .iter()
+            .map(|id| top.iter().position(|t| t == id).expect("a bottomed card"))
+            .collect();
+        orders.insert(order);
+    }
+    assert!(
+        orders.len() > 1,
+        "sixteen seeds all gave one order: {orders:?}"
+    );
+}
+
+#[test]
+fn bottom_random_refuses_and_changes_nothing() {
+    let (mut state, mut rng) = started(2);
+    let library = seat_of(&state, ALICE).library.clone();
+    act(&mut state, &mut rng, ALICE, Action::LookTop { n: 3 });
+    let bobs = seat_of(&state, BOB).library[0];
+    let in_hand = seat_of(&state, ALICE).hand[0];
+    let snapshot = state.clone();
+    let bottom = |cards: Vec<CardId>| Action::BottomRandom { cards };
+    let cases: [(&str, Action, ActionError); 6] = [
+        (
+            "empty",
+            bottom(vec![]),
+            ActionError::Invalid("no cards given"),
+        ),
+        (
+            "repeated",
+            bottom(vec![library[0], library[0]]),
+            ActionError::Invalid("those cards repeat"),
+        ),
+        // Its own card, but no peek showed it: reads exactly as a made-up id.
+        (
+            "unshown",
+            bottom(vec![library[0], library[6]]),
+            ActionError::NoSuchCard,
+        ),
+        (
+            "another seat's library",
+            bottom(vec![bobs]),
+            ActionError::NoSuchCard,
+        ),
+        (
+            "made up",
+            bottom(vec![4_000_000_003]),
+            ActionError::NoSuchCard,
+        ),
+        ("in hand", bottom(vec![in_hand]), ActionError::NoSuchCard),
+    ];
+    for (what, action, expected) in cases {
+        assert_eq!(
+            fails(&mut state, &mut rng, ALICE, action),
+            expected,
+            "{what}"
+        );
+        assert_eq!(state, snapshot, "{what} changed the table");
+    }
+}
+
+#[test]
+fn bottom_random_takes_any_cards_a_search_showed() {
+    let (mut state, mut rng) = started(2);
+    let before = seat_of(&state, ALICE).library.clone();
+    act(&mut state, &mut rng, ALICE, Action::SearchLibrary);
+    let moved = vec![before[2], before[7], before[10]];
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::BottomRandom {
+            cards: moved.clone(),
+        },
+    );
+    let alice = seat_of(&state, ALICE);
+    let n = alice.library.len();
+    let mut bottom = alice.library[n - 3..].to_vec();
+    bottom.sort_unstable();
+    let mut expected = moved.clone();
+    expected.sort_unstable();
+    assert_eq!(bottom, expected);
+    assert_eq!(alice.peeked.len(), before.len() - 3);
+    assert!(moved.iter().all(|id| !alice.peeked.contains(id)));
+}
+
 #[test]
 fn the_log_never_names_a_card_that_stayed_hidden() {
     let (mut state, mut rng) = started(2);

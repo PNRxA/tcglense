@@ -248,10 +248,11 @@ pub struct SeatState {
     /// Conceded / eliminated — still at the table, greyed out.
     pub out: bool,
     /// The library cards a `look_top` / `search_library` has shown this seat, and so the
-    /// only library ids it may address (`MoveLibraryCard`, `ReorderTop`) — without it a
-    /// client that guessed or remembered an id could tutor silently or probe the top.
-    /// Cleared the moment the order it was shown stops holding (shuffle, mulligan, draw,
-    /// anything put into the library); an id that leaves the library is dropped from it.
+    /// only library ids it may address (`MoveLibraryCard`, `ReorderTop`, `BottomRandom`) —
+    /// without it a client that guessed or remembered an id could tutor silently or probe
+    /// the top. Cleared the moment the order it was shown stops holding (shuffle, mulligan,
+    /// draw, a card put into the library from another zone); an id that leaves the library,
+    /// is moved within it or is bottomed at random is dropped from it alone.
     /// Never leaves the server: no view carries it.
     #[serde(default)]
     pub peeked: Vec<CardId>,
@@ -455,6 +456,12 @@ pub enum Action {
     /// Put these (all currently the top-most cards of the library, in any order) back on top
     /// in the given order — the tail of a `look_top` / scry.
     ReorderTop {
+        cards: Vec<CardId>,
+    },
+    /// Put these (all shown to the actor by `look_top` / `search_library` and still in their
+    /// library, anywhere in it) on the bottom of the library in a random order the engine
+    /// draws — "the rest on the bottom in a random order".
+    BottomRandom {
         cards: Vec<CardId>,
     },
     /// Battlefield only; not logged.

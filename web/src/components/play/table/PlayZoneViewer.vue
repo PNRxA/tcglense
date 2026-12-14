@@ -16,8 +16,11 @@ import type { PlayCardView, PlayZone } from '@/lib/api/play'
 //    the owner's own cards carrying their normal context menu.
 // 2. **The top of my library** (`look_top`). Order is the whole point — a scry or a Brainstorm
 //    is "these three, in *this* order" — so the list is reorderable and ends in one explicit
-//    "put them back in this order" (`reorder_top`). Cards can also be pulled straight out to
-//    hand / battlefield / graveyard / bottom.
+//    "put them back in this order" (`reorder_top`) — or, for the other half of Magic's
+//    commonest instruction ("…put the rest on the bottom of your library in a random order"),
+//    "bottom in random order" (`bottom_random`: the server draws the order, so the player
+//    neither picks nor learns it). Cards can also be pulled straight out to hand / battlefield
+//    / graveyard / bottom one at a time; the rest of the look stays usable after each.
 // 3. **Searching my library** (`search_library`). The whole library by name with a filter, each
 //    card movable. It ends with a shuffle reminder rather than an automatic shuffle: the
 //    engine enforces nothing, and silently reordering someone's library would be worse than
@@ -111,10 +114,20 @@ function move(index: number, delta: number) {
 }
 
 function putBack() {
+  // Nothing to send while the table can't act — and keep the look open rather than throw it away.
+  if (!table.canAct.value) return
   // Only the cards still on top: `ordered` has already dropped whatever was pulled out, and
   // an empty list is nothing to say at all.
   const ids = ordered.value.map((card) => card.id)
   if (ids.length > 0) table.send({ type: 'reorder_top', cards: ids })
+  table.closeViewer()
+}
+
+function bottomRandom() {
+  if (!table.canAct.value) return
+  // The same "what is still listed" as `putBack`; the order is the server's to draw.
+  const ids = ordered.value.map((card) => card.id)
+  if (ids.length > 0) table.send({ type: 'bottom_random', cards: ids })
   table.closeViewer()
 }
 
@@ -154,7 +167,8 @@ function onOpenChange(value: boolean) {
       <DialogTitle>{{ title }}</DialogTitle>
       <DialogDescription>
         <template v-if="isLookTop">
-          Put them back in the order you leave them in, or pull one out.
+          Put them back in the order you leave them in, put them on the bottom in a random order, or
+          pull one out first.
         </template>
         <template v-else-if="isPeek">
           Everything in your library. Take what you need, then shuffle.
@@ -264,7 +278,17 @@ function onOpenChange(value: boolean) {
         <Button v-if="isPeek && !isLookTop" variant="outline" @click="table.shuffle()">
           Shuffle
         </Button>
-        <Button v-if="isLookTop" @click="putBack">Put back in this order</Button>
+        <Button
+          v-if="isLookTop"
+          variant="outline"
+          :disabled="!table.canAct.value"
+          @click="bottomRandom"
+        >
+          Bottom in random order
+        </Button>
+        <Button v-if="isLookTop" :disabled="!table.canAct.value" @click="putBack">
+          Put back in this order
+        </Button>
         <Button variant="outline" @click="table.closeViewer()">Done</Button>
       </div>
     </DialogContent>

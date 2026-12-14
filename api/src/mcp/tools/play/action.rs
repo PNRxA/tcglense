@@ -159,6 +159,12 @@ pub enum PlayAction {
     ReorderTop {
         cards: Vec<CardId>,
     },
+    /// Put library cards you were shown by look_top / search_library on the bottom of your
+    /// library in a random order the table draws ("the rest on the bottom in a random
+    /// order"); they need not be the top ones.
+    BottomRandom {
+        cards: Vec<CardId>,
+    },
     /// Tap (tapped true) or untap one of your permanents.
     Tap {
         card: CardId,
@@ -317,6 +323,7 @@ impl From<PlayAction> for Action {
                 face_down,
             },
             PlayAction::ReorderTop { cards } => Action::ReorderTop { cards },
+            PlayAction::BottomRandom { cards } => Action::BottomRandom { cards },
             PlayAction::Tap { card, tapped } => Action::Tap { card, tapped },
             PlayAction::UntapAll => Action::UntapAll,
             PlayAction::ToggleFace { card } => Action::ToggleFace { card },
@@ -375,6 +382,7 @@ pub fn offered(action: &Action) -> bool {
         | Action::MoveCard { .. }
         | Action::MoveLibraryCard { .. }
         | Action::ReorderTop { .. }
+        | Action::BottomRandom { .. }
         | Action::Tap { .. }
         | Action::UntapAll
         | Action::ToggleFace { .. }
@@ -545,6 +553,7 @@ mod tests {
                 face_down: Some(false),
             },
             PlayAction::ReorderTop { cards: vec![3, 4] },
+            PlayAction::BottomRandom { cards: vec![5, 6] },
             PlayAction::Tap {
                 card: 1,
                 tapped: true,
@@ -644,8 +653,8 @@ mod tests {
                 "{tag} missing from the schema"
             );
         }
-        // …the samples cover every mirror variant (27), and the three left out are not offered.
-        assert_eq!(offered_tags.len(), 27);
+        // …the samples cover every mirror variant (28), and the three left out are not offered.
+        assert_eq!(offered_tags.len(), 28);
         for withheld in ["set_active", "end_game", "set_position"] {
             assert!(!text.contains(&format!("\"{withheld}\"")), "{withheld}");
         }
