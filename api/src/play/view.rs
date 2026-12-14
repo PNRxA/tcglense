@@ -19,6 +19,8 @@
 //!   The graveyard has no face-down state and stays public.
 //! - A spectator (`viewer == None`) sees what "everyone else" sees.
 
+use std::collections::BTreeSet;
+
 use crate::play::engine::Changes;
 use crate::play::types::{
     CardId, CardInstance, CardView, Patch, RoomState, SNAPSHOT_LOG, SeatId, SeatSnapshot,
@@ -182,6 +184,13 @@ pub fn snapshot_for(state: &RoomState, viewer: Option<SeatId>) -> Snapshot {
 /// The delta `changes` produced, as `viewer` sees it: every changed seat in full, every
 /// changed card that is visible, every changed-but-not-visible or removed card in
 /// `removed`, the log entries from `changes.log_from`.
+///
+/// **Re-mints** ([`Changes::reminted`]) are the one exception to "not visible → `removed`":
+/// - the **old** id goes into `removed` only for a viewer whose view could hold it
+///   (`seen_by == None`, or the viewer is `seen_by`) — telling anyone else would link an id
+///   they once saw public (and had already dropped) to the face-down card it now is;
+/// - the **new** id is sent in `cards` when the viewer may see it and is otherwise skipped,
+///   never put in `removed` — that would hand the viewer the new id of a card it can't see.
 pub fn patch_for(state: &RoomState, changes: &Changes, viewer: Option<SeatId>) -> Patch {
     let seats = ordered_seats(state)
         .into_iter()
@@ -191,12 +200,22 @@ pub fn patch_for(state: &RoomState, changes: &Changes, viewer: Option<SeatId>) -
 
     let mut cards = Vec::new();
     let mut removed: Vec<CardId> = changes.removed.iter().copied().collect();
+    removed.extend(
+        changes
+            .reminted
+            .iter()
+            .filter(|r| r.seen_by.is_none() || r.seen_by == viewer)
+            .map(|r| r.old),
+    );
+    let fresh: BTreeSet<CardId> = changes.reminted.iter().map(|r| r.new).collect();
     for id in &changes.cards {
         match state.cards.get(id) {
             // A card that changed into a zone this viewer can't see reads the same as one
-            // that left the table: drop it from their local map.
+            // that left the table: drop it from their local map — unless it is a re-minted
+            // id, which this viewer never had and must not be told.
             Some(card) => match card_view(card, viewer) {
                 Some(view) => cards.push(view),
+                None if fresh.contains(id) => {}
                 None => removed.push(*id),
             },
             None => removed.push(*id),

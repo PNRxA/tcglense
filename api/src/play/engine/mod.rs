@@ -10,9 +10,11 @@
 //!   seat — the one seat that may look at it (`move_card` / `move_library_card` with
 //!   `face_down` into exile set it to the actor, `let_look` hands it on, turning the card
 //!   face up or moving it out of exile ends it).
-//! - A card that goes face down out of a library or an unrevealed hand is **re-minted** (a
-//!   fresh id, the old one in `Changes::removed`), so the id the table once knew it by can't
-//!   name it.
+//! - A card is **re-minted** (a fresh id, recorded in `Changes::reminted`, never in
+//!   `Changes::removed`) when it goes face down out of a library or an unrevealed hand, and
+//!   when a face-down card (exile or battlefield) goes back into a hand or library — so the
+//!   id the table once knew it by can't name it, in either direction. The old id reaches only
+//!   the viewers who could hold it (`Remint::seen_by`); the new id never rides `removed`.
 //! - A seat changes only its **own** life, counters and commander damage taken.
 //! - `start`, `set_active`, `end_game` are host-only; `concede` with one seat left finishes
 //!   the game with that seat as winner.
@@ -108,14 +110,35 @@ pub(super) fn valid_delta(delta: i32) -> bool {
 pub struct Changes {
     /// Cards whose instance changed (moved, tapped, countered, …) or were created.
     pub cards: BTreeSet<CardId>,
-    /// Cards that no longer exist (tokens that left the battlefield), and the old id of a card
-    /// re-minted on going face down (its new id is in `cards`).
+    /// Cards that no longer exist (tokens that left the battlefield). **Never** a re-minted
+    /// card's old id — that rides [`Changes::reminted`], so `view::patch_for` can tell it only
+    /// to the viewers who could hold it.
     pub removed: BTreeSet<CardId>,
+    /// Cards re-keyed under a fresh id by this action (see [`Remint`]); each new id is also in
+    /// `cards`.
+    pub reminted: Vec<Remint>,
     /// Seats whose snapshot changed (zones, life, counters, connection …).
     pub seats: BTreeSet<SeatId>,
     /// Index into `state.log` of the first entry this action appended (`state.log.len()`
     /// when it appended none). The log is capped, so this is computed *after* trimming.
     pub log_from: usize,
+}
+
+/// One card re-keyed under a fresh id — a hidden card going face down, or a face-down card
+/// going back into a hand or library — so the id the table knew it by can't name it later.
+///
+/// `old` is gone from the room; `new` is in [`Changes::cards`]. `seen_by` says whose view
+/// could still hold `old`: `Some(owner)` when it came out of a library or an unrevealed hand
+/// (only its owner's view had it — a peek, the hand), `None` when every viewer had it (a
+/// face-down card in exile or on the battlefield). `view::patch_for` sends `old` in `removed`
+/// only to those viewers, and never sends `new` in `removed` (a viewer that may not see the
+/// new card is told nothing about it), so no patch links the two ids for anyone who did not
+/// already know the card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Remint {
+    pub old: CardId,
+    pub new: CardId,
+    pub seen_by: Option<SeatId>,
 }
 
 /// Why an action was refused. `code()` is the wire `error.code`; `Display` is the message.

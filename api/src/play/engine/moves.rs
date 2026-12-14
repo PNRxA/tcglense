@@ -26,7 +26,7 @@ use crate::play::engine::table::{
     clamp01, clear_peeked, controlled, forget_peeked, holder_of, remove_from_zone, require_seat,
     seat_name, seat_pos, set_peeked, was_peeked, zone_vec_mut,
 };
-use crate::play::engine::{ActionError, Changes};
+use crate::play::engine::{ActionError, Changes, Remint};
 use crate::play::rng::PlayRng;
 use crate::play::types::{
     CardId, LogKind, MAX_DRAW, MAX_HAND_SIZE, Peek, PeekKind, Placement, RoomState, SeatId, Zone,
@@ -384,12 +384,20 @@ pub(super) fn search_library(
 /// is already face down keeps it face down and keeps its `visible_to` unless `face_down:
 /// false` turns it up. Every other move clears both — a graveyard has no face-down state.
 ///
-/// **Re-mint.** A card that goes face down (battlefield or exile) out of a library or an
-/// unrevealed hand gets a fresh id: the table may have seen this instance under its old id
-/// before (a public card bounced to hand or put back on a library), and a stable id would
-/// name the card the face-down state hides. The old id goes to `Changes::removed` (and out of
-/// the peek), the new one to `Changes::cards`. A card coming from a public zone, or a
-/// revealed hand card, keeps its id — the table watched it go down.
+/// **Re-mint.** A card gets a fresh id in two directions, so no stable id ties a face-down
+/// card to the card it is:
+/// - going face down (battlefield or exile) out of a library or an unrevealed hand — the
+///   table may have seen this instance under its old id before (a public card bounced to hand
+///   or put back on a library). Only the owner's view could hold the old id (`seen_by:
+///   Some(owner)`). A card coming from a public zone, or a revealed hand card, keeps its id —
+///   the table watched it go down.
+/// - a face-down card (exile or battlefield) going back into a hand or library — every seat
+///   saw its scrubbed id, and the card played face up later under that id would say which
+///   face-down card it was. Every view held the old id (`seen_by: None`); the new one is
+///   visible only where `card_view` says (its owner's hand; nobody in a library).
+///
+/// The old id goes out of the peek and into `Changes::reminted` — never `Changes::removed`,
+/// which every viewer gets — and the new one into `Changes::cards`.
 #[allow(clippy::too_many_arguments)]
 fn move_card_core(
     state: &mut RoomState,
@@ -432,7 +440,19 @@ fn move_card_core(
         Some(actor)
     };
     let hidden_source = from == Zone::Library || (from == Zone::Hand && !was_revealed);
-    let remint = going_face_down && hidden_source;
+    let hidden_destination = matches!(to, Zone::Hand | Zone::Library);
+    // Whose view could hold the old id: the owner's alone for a hidden source, everyone's for
+    // a face-down card (its id was on every table, scrubbed).
+    let remint_seen_by = if going_face_down && hidden_source {
+        Some(Some(owner))
+    } else if was_face_down
+        && matches!(from, Zone::Exile | Zone::Battlefield)
+        && hidden_destination
+    {
+        Some(None)
+    } else {
+        None
+    };
 
     let label = move_label(&name, from, to, was_face_down, going_face_down);
     let text = if face_down_into_exile {
@@ -531,14 +551,21 @@ fn move_card_core(
         forget_peeked(state, owner, id);
     }
 
-    // A hidden card going face down sheds the id the table may once have seen it under.
-    let id = if remint {
+    // A hidden card going face down, or a face-down card going back into hiding, sheds the
+    // id the table may once have seen it under. Nothing else names the old id: a face-down
+    // card has nothing attached to it (attachments are detached on leaving the battlefield),
+    // and the peek forgot it above (a library destination clears the peek below).
+    let id = if let Some(seen_by) = remint_seen_by {
         let fresh = rng.card_id(&state.cards);
         if let Some(mut card) = state.cards.remove(&id) {
             card.id = fresh;
             state.cards.insert(fresh, card);
         }
-        changes.removed.insert(id);
+        changes.reminted.push(Remint {
+            old: id,
+            new: fresh,
+            seen_by,
+        });
         fresh
     } else {
         id
