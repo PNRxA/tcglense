@@ -3355,7 +3355,11 @@ guess — that ordering rule is the whole reason there are no acks and no replay
 `PlayAction` is `{ "type": "<snake_case>", … }`. The engine validates **ownership and shape,
 never Magic's rules**: a seat acts only on cards it controls (the battlefield by `controller`,
 every other zone by `owner`), changes only its own totals, and everything but `chat` requires
-`status: playing` (`not_playing`) and a seat that hasn't conceded (`seat_out`).
+`status: playing` (`not_playing`) and a seat that hasn't conceded (`seat_out`) — except that a
+host who is out keeps `set_active` and `end_game`, so a host's concession never strands the
+table. A `delta` the clamp would swallow whole (`life`, `player_counter`, `commander_damage`,
+`counter`: a decrement at zero / the floor, an increment at the ceiling) is refused `invalid`,
+never logged as a change that didn't happen.
 
 | Action | Rules & bounds |
 |--------|----------------|
@@ -3370,23 +3374,23 @@ every other zone by `owner`), changes only its own totals, and everything but `c
 | `tap { card, tapped }` / `untap_all` | Battlefield only; `untap_all` covers everything the actor controls |
 | `toggle_face { card }` | Flip to the other `def.faces` entry (a single-faced card is unchanged) |
 | `set_face_down { card, face_down }` | Battlefield only |
-| `counter { card, name, delta }` | Free-text counter name, `1..=24` chars (`MAX_COUNTER_NAME`), non-zero delta; a result `<= 0` removes the key |
+| `counter { card, name, delta }` | Free-text counter name, `1..=24` chars (`MAX_COUNTER_NAME`), non-zero delta (`\|delta\| <= 1000`); a result `<= 0` removes the key, the total caps at 9999 (`MAX_TOTAL`); removing a counter the card doesn't have, or adding at the cap, is `invalid` |
 | `reveal { card, revealed }` | Hand only — shows a card to the table while it stays there |
 | `attach { card, to }` | Battlefield to battlefield, any controller (`to: null` detaches). Refuses self-attachment and a loop |
 | `take_control { card, x?, y? }` | The one legal reach across the table: a battlefield card another seat controls moves to the actor's battlefield (at `x`/`y`, or with neither the auto-layout's slot for its visible type). Ownership doesn't move with it. The SPA's menu "Take control" sends neither (a drag onto my board sends the drop point) |
 | `create_token { name, card_id?, type_line?, power_toughness?, colors, x?, y?, count }` | `1..=20` copies (`MAX_TOKEN_COUNT`): at `x`/`y` each nudged apart, with neither each in the next free auto-layout slot of the row for its `type_line`, side by side; a number still reads and an absent field is `null` (backward compatible); `name`/`type_line` bounded at 120 chars. `card_id` is a catalog token printing when one was picked from the search, otherwise the token renders as a text card |
 | `clone_card { card }` | Copy a battlefield card the actor controls as a token beside it |
-| `life { delta }` | The actor's **own** life. Non-zero, `\|delta\| <= 1000`, total clamped to `-999..=9999` |
-| `player_counter { name, delta }` | `poison` / `energy` / `experience` only (`PLAYER_COUNTERS`); floors at 0 |
-| `commander_damage { from_seat, delta }` | Damage the actor **took** from `from_seat`'s commander — stored on, and written by, the seat that took it, keyed by source (as at a real table); floors at 0, and deliberately does not move life |
+| `life { delta }` | The actor's **own** life. Non-zero, `\|delta\| <= 1000` (`MAX_LIFE_DELTA`; beyond it `invalid` "that life change is out of bounds"), total clamped to `-999..=9999`; a step at the floor/ceiling that changes nothing is `invalid` |
+| `player_counter { name, delta }` | `poison` / `energy` / `experience` only (`PLAYER_COUNTERS`); floors at 0 (the key removed), caps at 9999; a step that changes nothing (`−` at 0) is `invalid` |
+| `commander_damage { from_seat, delta }` | Damage the actor **took** from `from_seat`'s commander — stored on, and written by, the seat that took it, keyed by source (as at a real table); floors at 0, caps at 9999, a step that changes nothing (`−` at 0) is `invalid`, and deliberately does not move life |
 | `pass_turn` | To the next seat still in the game; turn number up, phase back to `untap` |
 | `set_phase { phase }` | `untap` / `upkeep` / `draw` / `main1` / `combat` / `main2` / `end` — a shared pointer, never a gate |
-| `set_active { seat }` | **Host only** |
+| `set_active { seat }` | **Host only** (an out host included); points the turn at a seat without counting a turn. A seat that is out is `invalid` |
 | `roll { sides }` / `flip_coin` | `2..=1000` sides; the result goes to the log, where the whole table reads it |
 | `chat { text }` | `1..=500` chars after trimming (`MAX_CHAT`). The one action the engine allows outside `playing` and from a seat that is out — which in practice means **after** the game ends: a lobby has no `RoomState` for an action to reach, so a `chat` sent before `start` is answered `not_playing` on the wire. If chat in the lobby is ever wanted, it needs a frame of its own, not a rule change here |
 | `look_top { n }` / `search_library` | Answered with a private `peek`; the log says only that it happened |
-| `concede` | The actor drops out (still watching). With one seat left the game **finishes** with that seat as winner |
-| `end_game { winner? }` | **Host only**; `status` becomes `finished` and the table is read-only apart from chat |
+| `concede` | The actor drops out (still watching). With one seat left the game **finishes** with that seat as winner (the turn untouched); otherwise, if the actor held the turn, it passes on exactly as `pass_turn` would (next seat still in, turn number up, phase `untap`) in the same version and one log line ("Bob conceded — Cara's turn (turn 4)") |
+| `end_game { winner? }` | **Host only** (an out host included); `status` becomes `finished` and the table is read-only apart from chat |
 
 `error.code` is the engine's `ActionError::code()` — `not_playing`, `not_lobby`, `host_only`,
 `no_such_seat`, `no_such_card`, `not_your_card`, `wrong_zone`, `seat_out`, `no_deck` (a `start`

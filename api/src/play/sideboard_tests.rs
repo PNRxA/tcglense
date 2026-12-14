@@ -776,3 +776,50 @@ fn a_card_from_the_sideboard_looks_exactly_like_a_main_deck_copy() {
     let changes = step(&mut state, &mut rng, ALICE, mv(sides[1], Zone::Battlefield));
     same_everywhere(&state, &changes, sides[1]);
 }
+
+#[test]
+fn a_conceded_seat_keeps_its_sideboard_hidden_and_moves_nothing_in_or_out() {
+    // Three seats, so Alice's concede is not the last word: the turn passes on and the game
+    // goes on around her sideboard.
+    const CY: SeatId = 12;
+    let seats = vec![
+        engine::new_seat_state(ALICE, 0, "Alice".into(), true, deck("Alice"), None, 40),
+        engine::new_seat_state(BOB, 1, "Bob".into(), false, deck("Bob"), None, 40),
+        engine::new_seat_state(CY, 2, "Cy".into(), false, deck("Cy"), None, 40),
+    ];
+    let mut state = engine::new_room_state("commander", 40, seats);
+    let mut rng = PlayRng::seeded(12);
+    engine::start_game(&mut state, &mut rng, now()).expect("start");
+    state.turn.active_seat = Some(ALICE);
+    assert!(!state.cards.contains_key(&MADE_UP));
+
+    let sideboard_before = seat(&state, ALICE).sideboard.clone();
+    assert_eq!(sideboard_before.len(), 3);
+    let in_hand = seat(&state, ALICE).hand[0];
+    let bobs_side = seat(&state, BOB).sideboard[0];
+
+    // The active seat concedes: the turn moves on, the sideboard stays put and hidden.
+    step(&mut state, &mut rng, ALICE, Action::Concede);
+    assert!(seat(&state, ALICE).out);
+    assert_eq!(state.turn.active_seat, Some(BOB));
+    assert_eq!(seat(&state, ALICE).sideboard, sideboard_before);
+
+    // Out of the game, nothing goes in or out of it — and the answer is `seat_out` whatever
+    // the id names (her own card, another seat's sideboard card, an id that never existed), so
+    // the refusal tells her nothing about anyone's sideboard.
+    for action in [
+        mv(sideboard_before[0], Zone::Hand),
+        mv(sideboard_before[0], Zone::Battlefield),
+        mv(in_hand, Zone::Sideboard),
+        mv(bobs_side, Zone::Hand),
+        mv(MADE_UP, Zone::Sideboard),
+    ] {
+        let err = refused(&mut state, &mut rng, ALICE, action.clone());
+        assert_eq!(err, ActionError::SeatOut, "{action:?}");
+    }
+
+    // The others play on, and a card into a sideboard still reaches nobody else.
+    let bobs_hand = seat(&state, BOB).hand[0];
+    step(&mut state, &mut rng, BOB, mv(bobs_hand, Zone::Sideboard));
+    step(&mut state, &mut rng, BOB, mv(bobs_side, Zone::Hand));
+}

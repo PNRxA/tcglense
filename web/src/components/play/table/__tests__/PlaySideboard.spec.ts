@@ -482,6 +482,90 @@ describe('dropping onto the sideboard pile', () => {
   })
 })
 
+describe('the sideboard once my seat is out, or for a spectator', () => {
+  // A seat that conceded keeps its rail to look at, but every verb goes flat (`canAct`), the
+  // way the library's menu, the viewer's buttons and every card menu do — the engine would
+  // answer `seat_out`. A spectator has no rail and no sideboard of its own at all.
+
+  /** My seat, conceded, as the patch that marks me out would leave it. */
+  const out = () => snapshot({ seats: [mine({ out: true }), theirs()] })
+
+  it('still shows the pile and opens it, but offers no move out of it', async () => {
+    const { wrapper } = mountTable(out())
+    expect(sideboardPile(wrapper).attributes('aria-label')).toBe('Sideboard, 2 cards')
+    await openSideboard(wrapper)
+    expect(dialogCards()).toEqual(['Pyroblast', 'Duress'])
+    for (const label of ['Play', 'Hand']) {
+      const buttons = dialogButtons(label)
+      expect(buttons).toHaveLength(2)
+      expect(buttons.every((b) => (b as HTMLButtonElement).disabled)).toBe(true)
+      buttons[0]!.click()
+    }
+    await settle()
+    expect(socket.moves()).toEqual([])
+  })
+
+  it('leaves only "View larger" on a sideboard card, and no "To sideboard" anywhere', () => {
+    const { store, table } = mountEngine(out())
+    expect(table.menuFor(store.card(301)!, 'sideboard').map((a) => a.id)).toEqual(['view'])
+    for (const [id, zone] of [
+      [101, 'hand'],
+      [111, 'battlefield'],
+      [131, 'command'],
+    ] as const) {
+      expect(table.menuFor(store.card(id)!, zone).map((a) => a.id)).toEqual(['view'])
+    }
+    table.runMenuAction('to_sideboard', store.card(111)!)
+    table.runMenuAction('to_hand', store.card(301)!)
+    table.runMenuAction('play', store.card(301)!)
+    table.moveCard(store.card(101)!, 'sideboard')
+    expect(socket.actions()).toEqual([])
+  })
+
+  it('sends nothing for a card dropped on the pile', async () => {
+    const { wrapper } = mountTable(out())
+    await dropOnSideboard(wrapper, 'Sol Ring')
+    await dropOnSideboard(wrapper, 'Llanowar Elves')
+    expect(socket.actions().filter((a) => a.type !== 'set_position')).toEqual([])
+    expect(socket.moves()).toEqual([])
+  })
+
+  it('stands the sideboard down the moment a concede lands, mid-game', async () => {
+    const { wrapper, store } = mountTable()
+    await dropOnSideboard(wrapper, 'Sol Ring')
+    expect(socket.moves()).toHaveLength(1)
+    store.handleMessage({
+      type: 'patch',
+      patch: patch({
+        version: 2,
+        seats: [mine({ out: true })],
+        turn: { number: 2, active_seat: THEIRS, phase: 'untap' },
+      }),
+    })
+    await settle()
+    await dropOnSideboard(wrapper, 'Sol Ring')
+    await openSideboard(wrapper)
+    dialogButtons('Hand')[0]!.click()
+    dialogButtons('Play')[0]!.click()
+    await settle()
+    expect(socket.moves()).toHaveLength(1)
+  })
+
+  it('gives a spectator no way to send a card into a sideboard', () => {
+    const { store, table } = mountEngine(
+      snapshot({
+        viewer_seat: null,
+        seats: [mine({ hand: null, sideboard: [] }), theirs()],
+        cards: snapshot().cards.filter((card) => card.zone !== 'sideboard' && card.zone !== 'hand'),
+      }),
+    )
+    expect(table.menuFor(store.card(111)!, 'battlefield').map((a) => a.id)).toEqual(['view'])
+    table.runMenuAction('to_sideboard', store.card(111)!)
+    table.moveCard(store.card(111)!, 'sideboard')
+    expect(socket.actions()).toEqual([])
+  })
+})
+
 describe('other seats and the companion', () => {
   it("shows an opponent's sideboard as a count, never a card or a button", () => {
     const { wrapper, store } = mountTable()
@@ -700,5 +784,23 @@ describe('the lobby seat', () => {
     })
     expect(wrapper.text().replace(/\s+/g, ' ')).toContain('Pasted list · 60 cards')
     expect(wrapper.text()).not.toContain('Companion')
+  })
+})
+
+describe('a refused move into the sideboard', () => {
+  it("surfaces a `not_sideboardable` refusal through the table's refusal banner", async () => {
+    // The client never invites one (`canSideboard`), but a stale table can still send one —
+    // the card changed hands under the drag, say. It shows like every other refusal.
+    const { wrapper, store } = mountTable()
+    await dropOnSideboard(wrapper, 'Sol Ring')
+    store.handleMessage({
+      type: 'error',
+      id: 1,
+      code: 'not_sideboardable',
+      message: 'only a card you own goes into your sideboard',
+    })
+    await settle()
+    const banner = document.body.querySelector('[data-play-error]')
+    expect(banner?.textContent).toContain('only a card you own goes into your sideboard')
   })
 })
