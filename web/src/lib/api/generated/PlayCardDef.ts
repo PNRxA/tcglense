@@ -46,4 +46,17 @@ is_commander: boolean,
 /**
  * A token: ceases to exist when it leaves the battlefield.
  */
-is_token: boolean, };
+is_token: boolean, 
+/**
+ * Loaded from the deck's companion section: starts in the command zone in **every**
+ * format, public, and is *not* a commander (no commander damage, not in the lobby's
+ * `commanders`). Absent in a decklist stored before companions were seated.
+ */
+is_companion: boolean, 
+/**
+ * Loaded from the deck's sideboard: starts in the owner's hidden `sideboard` zone instead
+ * of the library. Load-time only — read off the stored decklist when the game starts and
+ * never true on a table card (so it can't tell anyone where a card came from). Absent in
+ * a decklist stored before sideboards were seated.
+ */
+is_sideboard: boolean, };

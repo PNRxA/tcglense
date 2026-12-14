@@ -44,6 +44,8 @@ function def(name: string): PlayCardDef {
     cmc: 1,
     is_commander: false,
     is_token: false,
+    is_companion: false,
+    is_sideboard: false,
   }
 }
 
@@ -93,6 +95,10 @@ function seat(overrides: Partial<PlaySeatSnapshot> & { id: number }): PlaySeatSn
     graveyard: [],
     exile: [],
     command: [],
+    library_top: [],
+    keeps_top_revealed: false,
+    sideboard_count: 0,
+    sideboard: [],
     ...overrides,
   }
 }
@@ -106,6 +112,10 @@ function snapshot(
   opts: {
     myHand?: PlayCardView[]
     boHand?: PlayCardView[]
+    /** Cards Bo shows on top of his library (`library_top`), top first. */
+    boLibraryTop?: PlayCardView[]
+    /** My seat has conceded. */
+    meOut?: boolean
     viewer?: number | null
   } = {},
 ): PlaySnapshot {
@@ -114,6 +124,7 @@ function snapshot(
     view(102, 'hand', MINE, 'Swords to Plowshares'),
   ]
   const boHand = opts.boHand ?? []
+  const boTop = opts.boLibraryTop ?? []
   return {
     version: 1,
     status: 'playing',
@@ -127,6 +138,7 @@ function snapshot(
         is_host: true,
         hand_count: myHand.length,
         hand: myHand.map((c) => c.id),
+        out: opts.meOut ?? false,
       }),
       seat({
         id: BO,
@@ -135,10 +147,11 @@ function snapshot(
         life: 37,
         hand_count: 5,
         hand: boHand.map((c) => c.id),
+        library_top: boTop.map((c) => c.id),
       }),
       seat({ id: CY, seat_index: 2, name: 'Cy', is_assistant: true, hand_count: 6 }),
     ],
-    cards: [...myHand, ...boHand],
+    cards: [...myHand, ...boHand, ...boTop],
     turn: { number: 3, active_seat: BO, phase: 'main1' },
     log: [],
     winner: null,
@@ -251,6 +264,25 @@ describe('hand reveals: what other viewers see', () => {
     expect(shown.find('[aria-label="Brainstorm"]').exists()).toBe(true)
     // Their hand is still a count; the cards are the visible subset of it.
     expect(board.text()).toContain('Hand 5')
+  })
+
+  it("keeps an opponent's revealed hand apart from their revealed library top", () => {
+    // Both arrive as `revealed: true`; only the zone tells them apart, and each has its place.
+    const { wrapper } = mountTable(
+      snapshot({
+        boHand: [view(201, 'hand', BO, 'Counterspell', { revealed: true })],
+        boLibraryTop: [view(301, 'library', BO, 'Lightning Bolt', { revealed: true })],
+      }),
+    )
+    const board = wrapper.get('[aria-label="Bo, 37 life"]')
+    const hand = board.get('[data-play-revealed-hand]')
+    expect(hand.find('[aria-label="Counterspell"]').exists()).toBe(true)
+    expect(hand.find('[aria-label="Lightning Bolt"]').exists()).toBe(false)
+    expect(hand.text()).toContain('Revealed from hand')
+    const library = board.get('[data-play-revealed]')
+    expect(library.text()).toContain('Library 90')
+    expect(library.find('[aria-label="Lightning Bolt"]').exists()).toBe(true)
+    expect(library.find('[aria-label="Counterspell"]').exists()).toBe(false)
   })
 
   it('draws nothing at all when no hand card is visible', () => {
@@ -479,5 +511,33 @@ describe('hand reveals: my own hand', () => {
     items = await openCardMenu(wrapper, 'Sol Ring')
     await pick(items, 'Stop showing to Cy')
     expect(send).toHaveBeenCalledWith({ type: 'show_hand', seat: CY, cards: [101], shown: false })
+  })
+})
+
+describe('hand reveals: only a seat still in the game may reveal or show', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+  })
+
+  afterEach(() => {
+    while (mounted.length) mounted.pop()?.unmount()
+    Reflect.deleteProperty(window, 'matchMedia')
+    document.body.innerHTML = ''
+  })
+
+  it('disables the hand menu and leaves a card only "View larger" once my seat is out', async () => {
+    const { wrapper, send } = mountTable(snapshot({ meOut: true }))
+    expect(wrapper.get('[data-play-hand-menu]').attributes('disabled')).toBeDefined()
+    const items = await openCardMenu(wrapper, 'Sol Ring')
+    expect(itemLabels(items)).toEqual(['View larger'])
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('offers no reveal or show once the game has finished', async () => {
+    const { wrapper } = mountTable({ ...snapshot(), status: 'finished', winner: BO })
+    expect(wrapper.get('[data-play-hand-menu]').attributes('disabled')).toBeDefined()
+    const labels = itemLabels(await openCardMenu(wrapper, 'Sol Ring'))
+    expect(labels).not.toContain('Reveal')
+    expect(labels.some((label) => label.startsWith('Show to'))).toBe(false)
   })
 })

@@ -12,7 +12,8 @@
 //! - [`table`] — `get_play_table`, the seat's view with an optional bounded wait (≤ 45 s) for
 //!   the next change or for the seat's turn (MCP has no push);
 //! - [`action`] — `play_action`, one engine `Action` per call (a tagged union mirroring the
-//!   real enum, pinned against it);
+//!   real enum, pinned against it), or a batch of up to twenty in order (`actions`), stopping
+//!   at the first the engine refuses;
 //! - [`view`] — the compact, byte-budgeted shapes both reads answer with;
 //! - [`summary`] — the slim `detail: "summary"` answer of both (turn, seat headers, the new
 //!   log lines, and after a move the cards it changed, from the seat's own patch), with its
@@ -38,9 +39,10 @@
 //!   listings and kept out of the cross-deck folds — the dispatch enforces it, not these tools.
 //!   A precon or pasted list names no account deck and is not sealed (a precon is public
 //!   anyway); the instructions ask the assistant not to look one up mid-game.
-//! - **Every move goes through the one choke point** (`registry::apply_for_caller`), so the
-//!   version bumps by one and every socket gets its own patch — and the assistant's own patch
-//!   of it (the same per-viewer filter) is what a summary's `changed_cards` is built from.
+//! - **Every move goes through the one choke point** (`registry::apply_for_caller`, or once
+//!   per move of a batch under one lock, `apply_batch_for_caller`), so the version bumps by one
+//!   per move and every socket gets its own patch of each — and the assistant's own patches
+//!   (the same per-viewer filter), folded, are what a summary's `changed_cards` is built from.
 //! - **The confirmation carve-out is narrow** ([`PLAY_CARVE_OUT`]): joining and loading a deck
 //!   only on the user's explicit request naming the room; after that, moves at the assistant's
 //!   own seat in that room are the game the user asked for.

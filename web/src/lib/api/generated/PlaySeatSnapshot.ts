@@ -9,10 +9,32 @@ export type PlaySeatSnapshot = { id: number, seat_index: number, name: string, i
 /**
  * Played by the user's AI assistant over MCP (see `SeatState::is_assistant`).
  */
-is_assistant: boolean, deck_name: string | null, life: number, counters: { [key in string]: number }, commander_damage: { [key in number]: number }, out: boolean, connected: boolean, library_count: number, hand_count: number, 
+is_assistant: boolean, deck_name: string | null, life: number, counters: { [key in string]: number }, commander_damage: { [key in number]: number }, out: boolean, connected: boolean, library_count: number, 
+/**
+ * The library cards this seat shows the table, top first (`view::shown_top`: a
+ * `reveal_top`, or the top card while it plays with it revealed) — the same for every
+ * viewer, the owner and spectators included. Each is in `cards` with `zone: library`
+ * and `revealed: true`; every other library card stays a count.
+ */
+library_top: Array<number>, 
+/**
+ * The seat plays with the top card of its library revealed (`SeatState::
+ * keeps_top_revealed`, a standing rule the log announces) — public, the same for every
+ * viewer.
+ */
+keeps_top_revealed: boolean, hand_count: number, 
 /**
  * The viewer's own seat: the full hand, in order. Another seat: just the hand cards this
  * viewer may see — revealed to the table, or shown to the viewer's seat by `show_hand` —
  * in hand order (a spectator gets only the revealed ones).
  */
-hand: Array<number> | null, battlefield: Array<number>, graveyard: Array<number>, exile: Array<number>, command: Array<number>, };
+hand: Array<number> | null, battlefield: Array<number>, graveyard: Array<number>, exile: Array<number>, command: Array<number>, 
+/**
+ * How many cards are in the seat's sideboard — public, as in paper.
+ */
+sideboard_count: number, 
+/**
+ * The sideboard's ids, in order — for the viewer's own seat only; empty for everyone else
+ * (nothing in a sideboard is ever revealed).
+ */
+sideboard: Array<number>, };

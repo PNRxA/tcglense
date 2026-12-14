@@ -4,6 +4,7 @@ import { X } from '@lucide/vue'
 import PlayCard from '@/components/play/table/PlayCard.vue'
 import { usePlayTableContext } from '@/composables/usePlayTable'
 import { cardName } from '@/lib/playTable'
+import { previewFaces } from '@/lib/playCardFaces'
 
 // The card, big enough to read.
 //
@@ -61,12 +62,10 @@ const style = computed(() => {
   }
 })
 
-const oracle = computed(() => {
-  const card = table.preview.value?.card
-  const def = card?.def
-  if (!def || !card) return null
-  return def.faces[card.face_index] ?? def.faces[0] ?? null
-})
+// Every half of a one-image split / adventure / flip card, else the face that is up.
+const oracle = computed(() =>
+  previewFaces(table.preview.value?.card).filter((face) => Boolean(face.oracle_text)),
+)
 </script>
 
 <template>
@@ -94,10 +93,14 @@ const oracle = computed(() => {
           :interactive="false"
         />
         <div
-          v-if="table.preview.value.pinned && oracle?.oracle_text"
-          class="bg-popover text-popover-foreground mt-2 max-h-40 overflow-y-auto rounded-md border p-2 text-xs whitespace-pre-line"
+          v-if="table.preview.value.pinned && oracle.length > 0"
+          class="bg-popover text-popover-foreground mt-2 max-h-40 space-y-2 overflow-y-auto rounded-md border p-2 text-xs whitespace-pre-line"
+          data-play-preview-text
         >
-          {{ oracle.oracle_text }}
+          <p v-for="(face, index) in oracle" :key="index">
+            <span v-if="oracle.length > 1" class="block font-semibold">{{ face.name }}</span
+            >{{ face.oracle_text }}
+          </p>
         </div>
         <button
           v-if="table.preview.value.pinned"

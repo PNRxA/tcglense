@@ -20,10 +20,14 @@ const props = defineProps<{
 
 defineEmits<{ remove: [seatId: number] }>()
 
+/**
+ * What the seat brought: the deck proper, plus its sideboard when there is one — "60 + 15" on
+ * screen, with the words a screen reader needs to tell the two numbers apart.
+ */
 const deckLine = computed(() => {
-  const { deck_name: name, deck_card_count: count } = props.seat
+  const { deck_name: name, deck_card_count: count, sideboard_count: side } = props.seat
   if (!name) return null
-  return count === null ? name : `${name} · ${count} cards`
+  return { name, count, side }
 })
 </script>
 
@@ -57,10 +61,20 @@ const deckLine = computed(() => {
         >
         <span v-else-if="!seat.is_user" class="text-muted-foreground font-normal">· guest</span>
       </p>
-      <p v-if="deckLine" class="text-muted-foreground mt-0.5 truncate text-sm">{{ deckLine }}</p>
+      <p v-if="deckLine" class="text-muted-foreground mt-0.5 truncate text-sm">
+        {{ deckLine.name }}
+        <template v-if="deckLine.count !== null && deckLine.side > 0">
+          · {{ deckLine.count }}<span class="sr-only"> cards</span> + {{ deckLine.side
+          }}<span class="sr-only"> sideboard</span>
+        </template>
+        <template v-else-if="deckLine.count !== null"> · {{ deckLine.count }} cards</template>
+      </p>
       <p v-else class="text-muted-foreground/80 mt-0.5 text-sm italic">No deck loaded yet</p>
       <p v-if="seat.commanders.length" class="text-muted-foreground mt-0.5 truncate text-xs">
         {{ seat.commanders.join(' + ') }}
+      </p>
+      <p v-if="seat.companions.length" class="text-muted-foreground mt-0.5 truncate text-xs">
+        <span class="font-medium">Companion:</span> {{ seat.companions.join(' + ') }}
       </p>
     </div>
 

@@ -10,20 +10,22 @@
 //!
 //! Log wording: `reveal_hand` names the cards (revealing them *is* the action — the same
 //! deliberate exception as `cards::reveal`, and only in that direction, bounded by
-//! [`MAX_REVEAL_NAMES`]); `show_hand` is public and never names a card, nor says which ones —
+//! `log::MAX_NAMED_IN_LINE`); `show_hand` is public and never names a card, nor says which ones —
 //! only how many, and to whom.
 
 use std::collections::BTreeSet;
 
 use chrono::{DateTime, Utc};
 
-use crate::play::engine::log::{cards_phrase, push_log};
+use crate::play::engine::log::{cards_phrase, name_list, push_log};
 use crate::play::engine::table::{controlled, require_seat, seat_name, seat_pos};
 use crate::play::engine::{ActionError, Changes};
 use crate::play::types::{CardId, LogKind, RoomState, SeatId, Zone};
 
-/// How many card names one `reveal_hand` line carries before it says "and N more".
-pub const MAX_REVEAL_NAMES: usize = 10;
+/// How many card names one `reveal_hand` line carries before it says "and N more" — the
+/// log's one bound on a line that names cards (`log::name_list`).
+#[cfg(test)]
+pub const MAX_REVEAL_NAMES: usize = crate::play::engine::log::MAX_NAMED_IN_LINE;
 
 /// Reveal the actor's whole hand to the table (or stop revealing it). Revealing an empty hand
 /// succeeds — "no cards" is real game information; stopping when nothing is revealed is
@@ -46,16 +48,14 @@ pub(super) fn reveal_hand(
         return Err(ActionError::Invalid("no card in your hand is revealed"));
     }
     // Not `hidden_label`: this action is what makes the cards public.
-    let mut names = Vec::with_capacity(hand.len().min(MAX_REVEAL_NAMES));
+    let mut names = Vec::with_capacity(hand.len());
     for id in &hand {
         if let Some(card) = state.cards.get_mut(id) {
             if card.revealed != revealed {
                 card.revealed = revealed;
                 changes.cards.insert(*id);
             }
-            if names.len() < MAX_REVEAL_NAMES {
-                names.push(card.def.name.clone());
-            }
+            names.push(card.def.name.clone());
         }
     }
     changes.seats.insert(actor);
@@ -64,12 +64,7 @@ pub(super) fn reveal_hand(
     } else if hand.is_empty() {
         format!("{who} revealed their hand (no cards)")
     } else {
-        let more = hand.len().saturating_sub(names.len());
-        let mut list = names.join(", ");
-        if more > 0 {
-            list.push_str(&format!(" and {more} more"));
-        }
-        format!("{who} revealed their hand: {list}")
+        format!("{who} revealed their hand: {}", name_list(&names))
     };
     push_log(state, now, LogKind::Action, Some(actor), text);
 
@@ -159,9 +154,9 @@ pub(super) fn show_hand(
             }
         }
         changes.cards.insert(*id);
+        // Only `seat` may learn which cards these are (`view::patch_for`).
+        changes.private_to.insert(*id, BTreeSet::from([seat]));
     }
-    // Only `seat` may learn which cards these are (`view::patch_for`).
-    changes.private_show = Some(seat);
     changes.seats.insert(actor);
     let n = changing.len();
     let text = match (shown, whole) {

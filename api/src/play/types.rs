@@ -33,7 +33,10 @@ pub type SeatId = i32;
 // ---------- Vocabularies ----------
 
 /// Where a card is. The command zone exists in every format (it's simply empty outside
-/// Commander); the stack is not modelled — a manual table resolves spells by hand.
+/// Commander unless a companion sits there); the stack is not modelled — a manual table
+/// resolves spells by hand. The **sideboard** is the cards a seat brought that start outside
+/// the game (Wishes, Lessons, "outside the game"): hidden like a hand, but never revealed —
+/// its owner sees it whole, everyone else a count.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export, rename = "PlayZone"))]
 #[serde(rename_all = "snake_case")]
@@ -44,6 +47,7 @@ pub enum Zone {
     Graveyard,
     Exile,
     Command,
+    Sideboard,
 }
 
 impl Zone {
@@ -55,6 +59,7 @@ impl Zone {
             Zone::Graveyard => "graveyard",
             Zone::Exile => "exile",
             Zone::Command => "command",
+            Zone::Sideboard => "sideboard",
         }
     }
 }
@@ -144,7 +149,7 @@ pub const MAX_CHAT: usize = 500;
 pub const MAX_LOG: usize = 300;
 /// How much of the log a fresh snapshot carries (the rest is history the client never had).
 pub const SNAPSHOT_LOG: usize = 100;
-/// Bounds on a `look_top` / `draw` request.
+/// Bounds on a `look_top` / `draw` / `move_from_library` / `reveal_top` request.
 pub const MAX_DRAW: u32 = 30;
 pub const MIN_PLAYERS: i32 = 2;
 pub const MAX_PLAYERS: i32 = 6;
@@ -196,6 +201,17 @@ pub struct CardDef {
     pub is_commander: bool,
     /// A token: ceases to exist when it leaves the battlefield.
     pub is_token: bool,
+    /// Loaded from the deck's companion section: starts in the command zone in **every**
+    /// format, public, and is *not* a commander (no commander damage, not in the lobby's
+    /// `commanders`). Absent in a decklist stored before companions were seated.
+    #[serde(default)]
+    pub is_companion: bool,
+    /// Loaded from the deck's sideboard: starts in the owner's hidden `sideboard` zone instead
+    /// of the library. Load-time only — read off the stored decklist when the game starts and
+    /// never true on a table card (so it can't tell anyone where a card came from). Absent in
+    /// a decklist stored before sideboards were seated.
+    #[serde(default)]
+    pub is_sideboard: bool,
 }
 
 // ---------- Authoritative state ----------
@@ -263,6 +279,18 @@ pub struct SeatState {
     /// Never leaves the server: no view carries it.
     #[serde(default)]
     pub peeked: Vec<CardId>,
+    /// A one-shot `reveal_top`: the library ids this seat showed the table, top first. Only
+    /// the prefix of `library` they still form is shown (`view::shown_top`, the one
+    /// definition), it is cleared or trimmed by the same helpers as `peeked`, and
+    /// `engine::apply` normalises it to that prefix after every action. Never on the wire
+    /// directly — the views carry `SeatSnapshot::library_top`.
+    #[serde(default)]
+    pub revealed_top: Vec<CardId>,
+    /// The standing "play with the top card of your library revealed" (Future Sight,
+    /// Courser of Kruphix): while set, `view::shown_top` always includes `library[0]`,
+    /// whichever card that is now. A standing rule — no shuffle, draw or move clears it.
+    #[serde(default)]
+    pub keeps_top_revealed: bool,
     /// Live socket count, maintained by the registry (not persisted meaningfully).
     pub connections: u32,
     pub library: Vec<CardId>,
@@ -273,6 +301,11 @@ pub struct SeatState {
     pub graveyard: Vec<CardId>,
     pub exile: Vec<CardId>,
     pub command: Vec<CardId>,
+    /// The cards that started outside the game (the deck's sideboard), in the order they were
+    /// put there. Hidden: its owner sees it, everyone else a count. Absent in a table persisted
+    /// before the zone existed.
+    #[serde(default)]
+    pub sideboard: Vec<CardId>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -369,6 +402,15 @@ pub struct SeatSnapshot {
     pub out: bool,
     pub connected: bool,
     pub library_count: u32,
+    /// The library cards this seat shows the table, top first (`view::shown_top`: a
+    /// `reveal_top`, or the top card while it plays with it revealed) — the same for every
+    /// viewer, the owner and spectators included. Each is in `cards` with `zone: library`
+    /// and `revealed: true`; every other library card stays a count.
+    pub library_top: Vec<CardId>,
+    /// The seat plays with the top card of its library revealed (`SeatState::
+    /// keeps_top_revealed`, a standing rule the log announces) — public, the same for every
+    /// viewer.
+    pub keeps_top_revealed: bool,
     pub hand_count: u32,
     /// The viewer's own seat: the full hand, in order. Another seat: just the hand cards this
     /// viewer may see — revealed to the table, or shown to the viewer's seat by `show_hand` —
@@ -378,6 +420,11 @@ pub struct SeatSnapshot {
     pub graveyard: Vec<CardId>,
     pub exile: Vec<CardId>,
     pub command: Vec<CardId>,
+    /// How many cards are in the seat's sideboard — public, as in paper.
+    pub sideboard_count: u32,
+    /// The sideboard's ids, in order — for the viewer's own seat only; empty for everyone else
+    /// (nothing in a sideboard is ever revealed).
+    pub sideboard: Vec<CardId>,
 }
 
 /// The full view for one connection, sent on hello and on resync.
@@ -417,18 +464,31 @@ pub struct Patch {
 
 // ---------- Actions (client → server) ----------
 
-/// Where in an ordered zone a card goes.
+/// Where in an ordered zone a card goes: `"top"`, `"bottom"`, or `{ "from_top": n }` —
+/// 1-based (1 = the top, 7 = six cards above it), clamped to the bottom of a shorter zone;
+/// 0 or more than `MAX_DECK_CARDS` is refused.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export, rename = "PlayPlacement"))]
 #[serde(rename_all = "snake_case")]
 pub enum Placement {
     Top,
     Bottom,
+    FromTop(u32),
+}
+
+/// Which end of the library a no-look `move_from_library` takes from (default the top).
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, rename = "PlayLibraryEnd"))]
+#[serde(rename_all = "snake_case")]
+pub enum LibraryEnd {
+    #[default]
+    Top,
+    Bottom,
 }
 
 /// Everything a seat can do at the table. Validated by `engine::apply` against the actor:
 /// a seat may only move/tap/counter cards it **controls** (hand + library + graveyard +
-/// exile + command are owner-controlled zones), only change its **own** life/counters, and
+/// exile + command + sideboard are owner-controlled zones), only change its **own** life/counters, and
 /// only the host may `start`, `set_active` and `end_game`.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export, rename = "PlayAction"))]
@@ -447,7 +507,8 @@ pub enum Action {
     /// Move a visible card the actor controls to another zone of the **actor's** table.
     /// Battlefield placement uses `x`/`y` (with neither, the first free slot of the row for
     /// the card's type — a face-down card the creature row); ordered zones use `placement`
-    /// (default top).
+    /// (default top). Into the `sideboard` only a card the actor **owns** that is not a token
+    /// (`not_sideboardable` otherwise); out of it, any card of the actor's own sideboard.
     /// A token leaving the battlefield is deleted.
     MoveCard {
         card: CardId,
@@ -456,6 +517,12 @@ pub enum Action {
         x: Option<f32>,
         y: Option<f32>,
         face_down: Option<bool>,
+        /// Onto the battlefield face up: which of `def.faces` it enters showing (a modal
+        /// double-faced card played as its back face). Absent = face 0, as before; out of
+        /// range = `invalid`; ignored for any other destination and when going face down.
+        #[serde(default)]
+        #[cfg_attr(test, ts(optional = nullable))]
+        face: Option<u8>,
     },
     /// A card the actor was shown by `look_top` / `search_library` (still in the library).
     MoveLibraryCard {
@@ -476,6 +543,27 @@ pub enum Action {
     /// draws — "the rest on the bottom in a random order".
     BottomRandom {
         cards: Vec<CardId>,
+    },
+    /// Move `n` cards (1..=`MAX_DRAW`, clamped to what is there) straight off the top
+    /// (default) or bottom of the actor's own library into `zone` (graveyard, exile,
+    /// battlefield or hand) without looking — mill, "exile the top card", manifest. Nothing is
+    /// answered privately. `face_down: true` only with the battlefield (each card arrives face
+    /// down, in the creature row); battlefield arrivals are auto-placed.
+    MoveFromLibrary {
+        n: u32,
+        zone: Zone,
+        from: Option<LibraryEnd>,
+        face_down: Option<bool>,
+    },
+    /// Reveal the top `n` cards of the actor's library to the table, in place (1..=`MAX_DRAW`,
+    /// replacing an earlier reveal); `n: 0` stops revealing. The reveal lasts while those
+    /// cards stay on top, in that order — a draw, shuffle or reorder ends it.
+    RevealTop {
+        n: u32,
+    },
+    /// Turn the standing "play with the top card of your library revealed" on or off.
+    KeepTopRevealed {
+        on: bool,
     },
     /// Battlefield only; not logged.
     SetPosition {
@@ -535,6 +623,13 @@ pub enum Action {
         x: Option<f32>,
         y: Option<f32>,
     },
+    /// Hand a battlefield card the actor controls to seat `to` (still in the game): it moves
+    /// to `to`'s battlefield at the first free slot of its type's row. The giving direction
+    /// of `take_control`, sharing its body — ownership never moves.
+    GiveControl {
+        card: CardId,
+        to: SeatId,
+    },
     /// Make a token under the actor's control. `card_id` = a catalog token printing when
     /// picked from the search; otherwise a typed text card.
     CreateToken {
@@ -550,7 +645,10 @@ pub enum Action {
         /// How many identical tokens (1..=20).
         count: u32,
     },
-    /// Copy a battlefield card the actor controls as a token next to it.
+    /// Copy, as a token under the actor's control, any card the actor can see in a public
+    /// zone — any seat's battlefield, graveyard, exile or command zone (never a hand, a
+    /// library or a sideboard). A copy of the actor's own permanent lands beside it; anything else takes
+    /// the first free slot of its type's row on the actor's battlefield.
     CloneCard {
         card: CardId,
     },
@@ -659,6 +757,12 @@ pub struct SeatView {
     pub deck_card_count: Option<u32>,
     /// Names of the cards loaded into the command zone (empty outside Commander).
     pub commanders: Vec<String>,
+    /// How many cards the loaded list brings in its sideboard (not in `deck_card_count`; 0
+    /// while nothing is loaded).
+    pub sideboard_count: u32,
+    /// Names of the loaded list's companions (public; they start in the command zone in every
+    /// format and are not in `deck_card_count` or `commanders`).
+    pub companions: Vec<String>,
 }
 
 /// A room as the REST reads and the socket's `lobby` frame describe it — one shape for both

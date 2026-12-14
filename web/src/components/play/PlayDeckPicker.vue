@@ -211,7 +211,9 @@ const TABS: Array<{ id: Tab; label: string }> = [
         />
         <p class="text-muted-foreground mt-2 text-xs">
           One card per line, with a count. A Moxfield or Archidekt text export works as-is; put your
-          commander under a <code>Commander</code> heading.
+          commander under a <code>Commander</code> heading. <code>Sideboard</code> cards wait
+          outside the game where only you can see them, a <code>Companion</code> starts face up in
+          the command zone, and a maybeboard is skipped.
         </p>
         <Button
           class="mt-2"

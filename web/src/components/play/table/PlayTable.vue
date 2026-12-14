@@ -7,6 +7,8 @@ import PlayAttachDialog from '@/components/play/table/PlayAttachDialog.vue'
 import PlayBattlefield from '@/components/play/table/PlayBattlefield.vue'
 import PlayCard from '@/components/play/table/PlayCard.vue'
 import PlayCardPreview from '@/components/play/table/PlayCardPreview.vue'
+import PlayErrorBanner from '@/components/play/table/PlayErrorBanner.vue'
+import PlayGiveControlDialog from '@/components/play/table/PlayGiveControlDialog.vue'
 import PlayHand from '@/components/play/table/PlayHand.vue'
 import PlayLifePanel from '@/components/play/table/PlayLifePanel.vue'
 import PlayLifeSheet from '@/components/play/table/PlayLifeSheet.vue'
@@ -158,9 +160,11 @@ const ghostStyle = computed(() => {
     </div>
 
     <PlayCardPreview />
+    <PlayErrorBanner />
     <PlayLifeSheet />
     <PlayZoneViewer />
     <PlayTokenDialog />
     <PlayAttachDialog />
+    <PlayGiveControlDialog />
   </div>
 </template>

@@ -18,4 +18,9 @@ pub mod view;
 #[cfg(test)]
 mod hand_reveal_tests;
 #[cfg(test)]
+mod library_tests;
+#[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod sideboard_tests;

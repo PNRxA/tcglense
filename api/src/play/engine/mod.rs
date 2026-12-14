@@ -5,20 +5,35 @@
 //! Rules of the road (the engine enforces *ownership and shape*, never Magic's rules):
 //!
 //! - A seat acts only on cards it **controls**. Hand / library / graveyard / exile / command
-//!   are always controlled by their owner; a battlefield card by its `controller`.
+//!   / sideboard are always controlled by their owner; a battlefield card by its `controller`.
+//! - The **sideboard** is hidden like a hand but never revealed: another seat's sideboard card
+//!   answers `NoSuchCard` to every action, exactly like an id that never existed. Its owner
+//!   moves cards out of it with plain `MoveCard`; into it goes only a card the actor **owns**
+//!   that is not a token (`NotSideboardable` otherwise). Nothing else applies there (no tap,
+//!   counter, face, reveal, attachment, copy or change of control — `WrongZone`; a move out
+//!   of it takes `face` like a hand card's, a move into it lands on face 0), and draws,
+//!   shuffles, mulligans and library reads never touch it.
 //! - A seat changes only its **own** life, counters and commander damage taken.
-//! - `start`, `set_active`, `end_game` are host-only; `concede` with one seat left finishes
-//!   the game with that seat as winner.
+//! - `start`, `set_active`, `end_game` are host-only, and the last two stay open to a host
+//!   who is out; `set_active` never hands the turn to an out seat. `concede` with one seat
+//!   left finishes the game with that seat as winner; otherwise, from the active seat, it
+//!   passes the turn on to the next seat still in (the same walk as `pass_turn`).
+//! - A `delta` the clamp swallows whole (a decrement at zero / the floor, an increment at
+//!   the ceiling) is refused (`Invalid`) rather than logged as a change that didn't happen.
 //! - Every successful call bumps `state.version` by exactly one and (except
 //!   `set_position`) appends one log line, so the socket's patch stream is a total order.
 //! - A token (`def.is_token`) leaving the battlefield is deleted (`Changes::removed`).
 //! - Moving a card onto the battlefield untaps it, clears `attached_to` on it and on
 //!   anything attached to it, and (unless `face_down` says otherwise) turns it face up on
-//!   face 0; moving it off the battlefield does the same reset. Cards attached to a card
+//!   face 0 (or the `face` a `move_card` names); moving it off the battlefield does the
+//!   same reset. Cards attached to a card
 //!   that leaves the battlefield are detached (they stay where they are).
-//! - Ordered zones: `placement` `Top` (default) inserts at index 0, `Bottom` pushes.
-//!   `library[0]` / `graveyard[0]` are the tops. `hand` appends at the end.
-//! - Bounds: `Draw.n`/`LookTop.n` ≤ `MAX_DRAW` (clamped to what is there), `Mulligan.hand_size`
+//! - Ordered zones: `placement` `Top` (default) inserts at index 0, `Bottom` pushes,
+//!   `FromTop(n)` inserts at `n - 1` (1-based; clamped to the bottom; 0 or past
+//!   `MAX_DECK_CARDS` refused by both move doors). `library[0]` / `graveyard[0]` are the
+//!   tops. `hand` appends at the end.
+//! - Bounds: `Draw.n` / `LookTop.n` / `MoveFromLibrary.n` 1..=`MAX_DRAW` (clamped to what is
+//!   there), `RevealTop.n` 0..=`MAX_DRAW` (0 stops it), `Mulligan.hand_size`
 //!   ≤ `MAX_HAND_SIZE`, `Roll.sides` in 2..=1000, `Chat.text` 1..=`MAX_CHAT` chars after
 //!   trim, `Counter.name` 1..=`MAX_COUNTER_NAME`, `CreateToken.count` 1..=20 (its text
 //!   fields and colour letters bounded in `cards::create_token`), `x`/`y` clamped into
@@ -39,18 +54,31 @@
 //! the cards public (`hand::show_hand`, a show to one seat, never names a card).
 //!
 //! A card leaving a hand — any move, a mulligan — goes through `table::conceal`, which ends
-//! both its public reveal and its show to particular seats (`shown_to`) at once.
+//! both its public reveal and its show to particular seats (`shown_to`) at once; so does
+//! every card of a conceding seat's hand (it stays in the hand, hidden again — an out seat
+//! can't act to stop a reveal).
 //!
 //! The library is the one zone a client can address without being able to read it, so
 //! `MoveLibraryCard` / `ReorderTop` / `BottomRandom` are restricted to the ids a peek
 //! actually showed the actor (`SeatState::peeked`, kept by `table`'s `set_peeked` /
-//! `clear_peeked` / `forget_peeked`); anything else answers `NoSuchCard`, exactly as a
-//! made-up id does.
+//! `clear_peeked` / `forget_peeked`) or that the actor shows the whole table
+//! (`view::shown_top`); anything else answers `NoSuchCard`, exactly as a made-up id does.
+//! `MoveFromLibrary` needs no id at all — it takes the top or bottom n blind — and
+//! `RevealTop` / `KeepTopRevealed` show the top in place (see [`library`]): what the table sees
+//! of a library is derived by `view::shown_top`, and `apply` normalises the one-shot reveal
+//! and patches every card that came into or out of view after every action.
+//!
+//! `CardId`s never change, with one exception: **every action that randomises a library's
+//! order re-mints the ids it randomises** (`library::remint` — `Shuffle` / `Mulligan` the
+//! whole library, `BottomRandom` the cards it moves), so an id the table knew (a revealed
+//! top, a hand card, a public card put into the library) cannot be followed through the
+//! randomisation. Viewers get the old ids they may hold as `removed`.
 //!
 //! Pure: no I/O, no clocks (`now` is passed in), randomness through [`PlayRng`].
 //!
 //! The reducer is split by what an action touches: [`moves`] (zones, the library and the
-//! two private peeks), [`cards`] (a permanent's tap / counters / faces / attachments /
+//! two private peeks), [`library`] (the no-look library moves and the revealed top),
+//! [`cards`] (a permanent's tap / counters / faces / attachments /
 //! control, and minting tokens), [`hand`] (revealing a hand to the table, showing hand cards
 //! to one seat), [`players`] (life, counters, the turn, dice, chat and the
 //! two endings), with [`table`] holding the shared lookups and [`log`] the phrasing. This
@@ -62,6 +90,7 @@ mod hand;
 mod layout;
 #[cfg(test)]
 mod layout_tests;
+mod library;
 mod log;
 mod moves;
 mod players;
@@ -116,10 +145,14 @@ pub struct Changes {
     /// Index into `state.log` of the first entry this action appended (`state.log.len()`
     /// when it appended none). The log is capped, so this is computed *after* trimming.
     pub log_from: usize,
-    /// `Some(seat)` when every change in `cards` is a private show to that one seat
-    /// (`show_hand`). `view::patch_for` then tells no other viewer anything about a card it
-    /// can't see — not even its id in `removed`, which would say *which* card was shown.
-    pub private_show: Option<SeatId>,
+    /// Changed cards (in `cards`) whose id only some seats may hear about — a hand card that
+    /// was shown privately and is no longer visible to them. For a card listed here that a
+    /// viewer can't see, `view::patch_for` puts it in `removed` only for the seats listed (the
+    /// only viewers that could have held it) and tells every other viewer **nothing** — not
+    /// even the id, which would say *which* hand card was shown. A `show_hand` lists every card
+    /// it changed under its one seat; a `concede` lists each card of the conceding hand that was
+    /// shown to seats but never revealed to the table, under those seats.
+    pub private_to: BTreeMap<CardId, BTreeSet<SeatId>>,
 }
 
 /// Why an action was refused. `code()` is the wire `error.code`; `Display` is the message.
@@ -137,6 +170,9 @@ pub enum ActionError {
     NoDeck(String),
     TooFewSeats,
     Invalid(&'static str),
+    /// A `MoveCard` into the sideboard of a card that may not go there (a token, or a card
+    /// the actor controls but does not own) — names why.
+    NotSideboardable(&'static str),
 }
 
 impl ActionError {
@@ -153,6 +189,7 @@ impl ActionError {
             ActionError::NoDeck(_) => "no_deck",
             ActionError::TooFewSeats => "too_few_seats",
             ActionError::Invalid(_) => "invalid",
+            ActionError::NotSideboardable(_) => "not_sideboardable",
         }
     }
 }
@@ -171,6 +208,7 @@ impl std::fmt::Display for ActionError {
             ActionError::NoDeck(name) => write!(f, "{name} has no deck loaded"),
             ActionError::TooFewSeats => write!(f, "at least two seats are needed"),
             ActionError::Invalid(why) => write!(f, "{why}"),
+            ActionError::NotSideboardable(why) => write!(f, "{why}"),
         }
     }
 }
@@ -228,6 +266,8 @@ pub fn new_seat_state(
         commander_damage: BTreeMap::new(),
         out: false,
         peeked: Vec::new(),
+        revealed_top: Vec::new(),
+        keeps_top_revealed: false,
         connections: 0,
         library: Vec::new(),
         hand: Vec::new(),
@@ -235,15 +275,17 @@ pub fn new_seat_state(
         graveyard: Vec::new(),
         exile: Vec::new(),
         command: Vec::new(),
+        sideboard: Vec::new(),
     }
 }
 
 /// Lobby → playing: every seat needs a non-empty `deck` (else `NoDeck(name)`), at least two
 /// seats (`TooFewSeats`), status must be `Lobby` (`NotLobby`). Builds every card instance
-/// (commanders → command zone, everything else → library), shuffles each library, draws 7
+/// (commanders and companions → command zone, sideboard cards → the hidden sideboard in deck
+/// order, everything else → library), shuffles each library, draws 7
 /// (or the whole library if smaller), picks a random starting seat, sets turn 1 / `Untap`,
 /// logs "game started", and bumps the version. `SeatState::deck` is left in place (it is
-/// the record of what was loaded).
+/// the record of what was loaded); the seated instances' `def.is_sideboard` is cleared.
 pub fn start_game(
     state: &mut RoomState,
     rng: &mut PlayRng,
@@ -267,19 +309,28 @@ pub fn start_game(
         let deck = state.seats[index].deck.clone();
         let mut library = Vec::with_capacity(deck.len());
         let mut command = Vec::new();
-        for def in deck {
+        let mut sideboard = Vec::new();
+        for mut def in deck {
             let id = rng.card_id(&state.cards);
-            let commander = def.is_commander;
+            // A companion is in the command zone in every format (public, not a commander); a
+            // sideboard card starts outside the game. Neither is shuffled into the library.
+            let zone = if def.is_commander || def.is_companion {
+                Zone::Command
+            } else if def.is_sideboard {
+                Zone::Sideboard
+            } else {
+                Zone::Library
+            };
+            // Provenance is load-time only: the zone above is all it decides. A table card
+            // never carries it, so a sideboard card that is later revealed or reaches a public
+            // zone has the same def as a main-deck copy (the stored `SeatState::deck` keeps it).
+            def.is_sideboard = false;
             let instance = CardInstance {
                 id,
                 def,
                 owner: seat_id,
                 controller: seat_id,
-                zone: if commander {
-                    Zone::Command
-                } else {
-                    Zone::Library
-                },
+                zone,
                 tapped: false,
                 face_down: false,
                 face_index: 0,
@@ -293,10 +344,10 @@ pub fn start_game(
             };
             state.cards.insert(id, instance);
             changes.cards.insert(id);
-            if commander {
-                command.push(id);
-            } else {
-                library.push(id);
+            match zone {
+                Zone::Command => command.push(id),
+                Zone::Sideboard => sideboard.push(id),
+                _ => library.push(id),
             }
         }
         rng.shuffle(&mut library);
@@ -313,6 +364,7 @@ pub fn start_game(
         seat.library = library;
         seat.hand = hand;
         seat.command = command;
+        seat.sideboard = sideboard;
         changes.seats.insert(seat_id);
     }
 
@@ -341,7 +393,9 @@ pub fn start_game(
 }
 
 /// Apply one action by `actor`. Refuses everything but `Chat` unless `status == Playing`
-/// (`NotPlaying`); refuses everything but `Chat` from a seat that is `out` (`SeatOut`).
+/// (`NotPlaying`); refuses everything but `Chat` from a seat that is `out` (`SeatOut`) —
+/// except that an out **host** keeps exactly its two table powers, `SetActive` and
+/// `EndGame` (still `Playing` only), so a host's concession never strands the table.
 /// On `Ok` the version has been bumped and the log appended; on `Err` the state is
 /// untouched.
 pub fn apply(
@@ -356,14 +410,24 @@ pub fn apply(
         if !is_playing(state) {
             return Err(ActionError::NotPlaying);
         }
-        if state.seats[pos].out {
+        // The host's two table powers outlive the host's own game: an out host can still
+        // hand the turn on or end the game, or a table whose host conceded is stranded.
+        let host_power = state.seats[pos].is_host
+            && matches!(action, Action::SetActive { .. } | Action::EndGame { .. });
+        if state.seats[pos].out && !host_power {
             return Err(ActionError::SeatOut);
         }
     }
 
     let log_len = state.log.len();
     let mut changes = Changes::default();
+    let shown_before = library::shown_tops(state);
     let peek = dispatch(state, actor, action, rng, now, &mut changes)?;
+    // What the table sees of each library is derived (`view::shown_top`); keep the one-shot
+    // reveals honest whatever the action did, and patch every card that came into or went out
+    // of view.
+    library::normalise_reveals(state);
+    library::note_shown(&shown_before, &library::shown_tops(state), &mut changes);
 
     state.version = state.version.wrapping_add(1);
     changes.log_from = settle_log(state, log_len);
@@ -444,8 +508,9 @@ fn dispatch(
             x,
             y,
             face_down,
+            face,
         } => moves::move_card(
-            state, actor, card, zone, placement, x, y, face_down, now, changes,
+            state, actor, card, zone, placement, x, y, face_down, face, now, changes,
         )
         .map(|()| None),
         Action::MoveLibraryCard {
@@ -464,6 +529,19 @@ fn dispatch(
         }
         Action::BottomRandom { cards } => {
             moves::bottom_random(state, actor, cards, rng, now, changes).map(|()| None)
+        }
+        Action::MoveFromLibrary {
+            n,
+            zone,
+            from,
+            face_down,
+        } => library::move_from_library(state, actor, n, zone, from, face_down, now, changes)
+            .map(|()| None),
+        Action::RevealTop { n } => {
+            library::reveal_top(state, actor, n, now, changes).map(|()| None)
+        }
+        Action::KeepTopRevealed { on } => {
+            library::keep_top_revealed(state, actor, on, now, changes).map(|()| None)
         }
         Action::LookTop { n } => moves::look_top(state, actor, n, now).map(Some),
         Action::SearchLibrary => moves::search_library(state, actor, now).map(Some),
@@ -498,6 +576,9 @@ fn dispatch(
         }
         Action::TakeControl { card, x, y } => {
             cards::take_control(state, actor, card, x, y, now, changes).map(|()| None)
+        }
+        Action::GiveControl { card, to } => {
+            cards::give_control(state, actor, card, to, now, changes).map(|()| None)
         }
         Action::CreateToken {
             name,

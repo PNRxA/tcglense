@@ -45,6 +45,8 @@ function def(name: string): PlayCardDef {
     cmc: 1,
     is_commander: false,
     is_token: false,
+    is_companion: false,
+    is_sideboard: false,
   }
 }
 
@@ -89,6 +91,10 @@ function seat(id: number, over: Partial<PlaySeatSnapshot> = {}): PlaySeatSnapsho
     graveyard: [],
     exile: [],
     command: [],
+    library_top: [],
+    keeps_top_revealed: false,
+    sideboard_count: 0,
+    sideboard: [],
     ...over,
   }
 }
