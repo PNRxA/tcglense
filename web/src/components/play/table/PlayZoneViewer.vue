@@ -114,6 +114,8 @@ function move(index: number, delta: number) {
 }
 
 function putBack() {
+  // Nothing to send while the table can't act — and keep the look open rather than throw it away.
+  if (!table.canAct.value) return
   // Only the cards still on top: `ordered` has already dropped whatever was pulled out, and
   // an empty list is nothing to say at all.
   const ids = ordered.value.map((card) => card.id)
@@ -122,6 +124,7 @@ function putBack() {
 }
 
 function bottomRandom() {
+  if (!table.canAct.value) return
   // The same "what is still listed" as `putBack`; the order is the server's to draw.
   const ids = ordered.value.map((card) => card.id)
   if (ids.length > 0) table.send({ type: 'bottom_random', cards: ids })
@@ -275,10 +278,17 @@ function onOpenChange(value: boolean) {
         <Button v-if="isPeek && !isLookTop" variant="outline" @click="table.shuffle()">
           Shuffle
         </Button>
-        <Button v-if="isLookTop" variant="outline" @click="bottomRandom">
+        <Button
+          v-if="isLookTop"
+          variant="outline"
+          :disabled="!table.canAct.value"
+          @click="bottomRandom"
+        >
           Bottom in random order
         </Button>
-        <Button v-if="isLookTop" @click="putBack">Put back in this order</Button>
+        <Button v-if="isLookTop" :disabled="!table.canAct.value" @click="putBack">
+          Put back in this order
+        </Button>
         <Button variant="outline" @click="table.closeViewer()">Done</Button>
       </div>
     </DialogContent>

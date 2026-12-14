@@ -257,7 +257,9 @@ pub(super) fn reorder_top(
 /// in its library, or it reads as `NoSuchCard`, exactly as `reorder_top` does; unlike there,
 /// they need not be the top-most cards. The order is drawn here with the engine's RNG, so the
 /// client neither chooses nor learns it: the moved ids drop out of the peek, the rest of it
-/// survives (their positions did not change), and the log names only a count.
+/// survives (cards below a moved one shift up, but they keep the relative order the actor was
+/// shown, and the actor chose the move, so nothing it was not shown becomes addressable), and
+/// the log names only a count.
 pub(super) fn bottom_random(
     state: &mut RoomState,
     actor: SeatId,
@@ -487,8 +489,10 @@ fn move_card_core(
     // is addressable the ordinary way now, and a card put *into* one from another zone
     // invalidates the rest. A peeked card moved *within* the library (only
     // `move_library_card` reaches here from the library, so owner == actor == destination)
-    // drops out alone — the actor saw every card whose position changed, so the rest of what
-    // it was shown is still where it was shown.
+    // drops out alone. Absolute positions shift (the cards below it move up), but the rest of
+    // the peek keeps the relative order the actor was shown, and the actor chose the move, so
+    // nothing it was not shown becomes addressable; `reorder_top` still requires its cards to
+    // be the current top n.
     if from == Zone::Library {
         forget_peeked(state, owner, id);
     }

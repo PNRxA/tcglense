@@ -2304,7 +2304,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `move_library_card` / `reorder_top` / `bottom_random` accept only ids the seat was shown
   (`SeatState::peeked` — cleared by a shuffle, a mulligan, a draw or a card entering the
   library from another zone; a peeked card that leaves the library, is moved within it or is
-  bottomed at random drops out of it alone, the rest still addressable) and answer
+  bottomed at random drops out of it alone, the rest still addressable in the relative order
+  shown — their absolute positions may shift, and `reorder_top` still needs the current top n) and answer
   `NoSuchCard` for anything else — the same answer a made-up id gets, so a guessed id is never
   an oracle. `bottom_random`'s order is drawn by the engine's RNG, never the client's.
 - **Ownership and shape are the only rules the engine enforces.** A seat acts on cards it

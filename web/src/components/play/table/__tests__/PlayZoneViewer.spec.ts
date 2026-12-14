@@ -247,7 +247,7 @@ describe('PlayZoneViewer, looking at the top of the library', () => {
     expect(store.peek).toBeNull()
   })
 
-  it('still bottoms the rest after a card went to the bottom one at a time', async () => {
+  it('puts back the rest in order after one card went to the bottom on its own', async () => {
     const { send } = await mountViewer()
 
     click(buttons('Bottom')[0])
@@ -265,6 +265,20 @@ describe('PlayZoneViewer, looking at the top of the library', () => {
     expect(send).toHaveBeenLastCalledWith({ type: 'reorder_top', cards: [2, 3] })
   })
 
+  it('bottoms the rest in a random order after one card went to the bottom on its own', async () => {
+    const { send, table } = await mountViewer()
+
+    click(buttons('Bottom')[0])
+    await nextTick()
+    click(buttons('Bottom in random order')[0])
+    await nextTick()
+
+    // The card already bottomed is out of the list: the server dropped it from the peek and
+    // would refuse the whole action for naming it.
+    expect(send).toHaveBeenLastCalledWith({ type: 'bottom_random', cards: [2, 3] })
+    expect(table.viewer.value).toBeNull()
+  })
+
   it('sends no empty bottom_random once every card was pulled out', async () => {
     const { send, table } = await mountViewer()
 
@@ -277,6 +291,23 @@ describe('PlayZoneViewer, looking at the top of the library', () => {
 
     expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'bottom_random' }))
     expect(table.viewer.value).toBeNull()
+  })
+
+  it('disables the look-top footer while the table cannot act, and stays open', async () => {
+    const { store, send, table } = await mountViewer()
+    store.handleMessage({ type: 'snapshot', snapshot: { ...snapshot(), status: 'finished' } })
+    await nextTick()
+
+    const random = buttons('Bottom in random order')[0]
+    const putBack = buttons('Put back in this order')[0]
+    expect(random).toHaveProperty('disabled', true)
+    expect(putBack).toHaveProperty('disabled', true)
+
+    click(random)
+    click(putBack)
+    await nextTick()
+    expect(send).not.toHaveBeenCalled()
+    expect(table.viewer.value).not.toBeNull()
   })
 
   it('offers random bottoming only for a look at the top', async () => {
