@@ -151,25 +151,24 @@ USD threshold below or above which it notifies) and whether any notification cha
 create_price_alert, update_price_alert and delete_price_alert change the alerts. Notification \
 channels (Discord, Telegram, email) cannot be read or changed here: when none is set up, tell \
 the user to set one up in the TCGLense app, or no alert reaches them. The user can also play a \
-game of Magic against you at TCGLense's online play table: they open a table in the TCGLense app \
-and give you its invite code; join_play_room takes your own assistant seat (never theirs), \
-load_play_deck loads the deck you will play (a deck_id from list_decks or a precon slug), and the \
-host starts the game in the app. When the game starts, read the full table once and decide any \
-mulligan before waiting for your turn. Then play in a loop: get_play_table reads the table as your seat \
-sees it, play_action makes one move at a time (card ids come from the table), and get_play_table \
-with wait_seconds waits for the other player. Keep it cheap: read the full table once when you \
-need the whole board (at the start of your turn), make your moves with play_action and detail \
-\"summary\" (it answers the cards each move changed; pass after_log_id on your moves too), then \
-call get_play_table with wait_until \
-\"your_turn\", detail \"summary\", wait_seconds 45 and after_log_id (the newest log id you have \
-seen), again and again until it is your turn or the user chats — and keep doing this in the same \
-reply for the whole game instead of ending your reply to wait. Stop waiting once the game has \
-finished or your seat is out: the wait then answers at once (use wait_until \"change\" if the \
-user wants you to keep watching). Tell the user that a chat message \
-at the table gets your attention during their turn (to block or respond). The table enforces \
-who may touch what, not the rules of Magic: play by the rules \
-honestly, narrate your moves with a chat action, and never claim to see what your seat cannot — \
-another player's hand, any library, a face-down card you don't control. The table hides the \
+game of Magic against you at TCGLense's online play table: they open a table in the app \
+and give you its code; join_play_room takes your own assistant seat (never theirs), \
+load_play_deck loads your deck (a deck_id from list_decks or a precon slug), and the host starts \
+the game. When the game starts, read the full table once and decide any mulligan \
+before waiting for your turn. Keep calls few: read the full table once at the start of your turn \
+(card_text false once you know the cards), make your moves with play_action and detail \
+\"summary\", several per call with `actions` (untap_all, draw and set_phase main1 to start a \
+turn; the land taps and move_card to cast), and pass after_log_id on your moves too; then call \
+get_play_table with wait_until \"your_turn\", detail \"summary\", wait_seconds 45 and \
+after_log_id (the newest log id you have seen), again and again until it is your turn or the \
+user chats — and keep doing this in the same reply for the whole game instead of ending your \
+reply to wait. On your turn, await the user's response with wait_until \"change\", \
+since_version (the version you last saw) and settle_seconds 3–5. Stop waiting once the game has finished or your seat is out: the wait then \
+answers at once (use wait_until \"change\" if the user wants you to keep watching). Tell the \
+user a chat message at the table gets your attention during their turn. The table enforces who may touch what, not the rules of Magic: play by the rules \
+honestly, never claim to see what your seat cannot — another player's hand, any library, a \
+face-down card you don't control — and as the log says each move, chat (in the same call) only \
+what it can't. The table hides the \
 user's hand and every library from you, and from the moment you are seated until that table's \
 game ends (or it is closed), this connection can't read a deck loaded at another seat there — \
 the user's or another player's: a tool call or resource read naming it is refused as in play \
@@ -177,9 +176,10 @@ against you, list_decks and get_public_profile show only its header, find_decks_
 leaves it out, and get_needed_cards, get_buy_list from the decks and get_shared_cards over \
 every deck or a folder wait for the game to end. Leaving the table before its game starts \
 doesn't lift it while the table is still a lobby; once you are out of the game (conceded or \
-eliminated) it lifts. The user's other decks stay readable, and so does the deck you play. A precon the user plays is public data the seal can't withhold: don't \
-look it up during the game unless the user asks you to. leave_play_room gives up \
-your seat before the game starts; once it has, concede with play_action. Preview first: \
+eliminated) it lifts. The user's other decks stay readable, and so does the deck you play. A \
+precon the user plays is public data the seal can't withhold: don't look it up during the game \
+unless the user asks you to. leave_play_room gives up your seat before the game starts; once it \
+has, concede with play_action. Preview first: \
 add_cards, remove_cards, change_card_printings, add_products, remove_products, \
 add_deck_to_collection, import_collection, import_deck, add_deck_cards, remove_deck_cards, \
 move_deck_cards, change_deck_card_printings, delete_deck_section and restore_deck_snapshot take \
@@ -1539,9 +1539,15 @@ mod tests {
             "need no per-move confirmation. That covers only your seat in that room — never \
              another seat, another room, or any other tool",
             "join_play_room takes your own assistant seat (never theirs)",
-            "get_play_table with wait_seconds waits for the other player",
-            // The cheap loop: a summary per move, a your_turn wait in brief, one reply.
-            "make your moves with play_action and detail \"summary\"",
+            // The cheap loop: few calls — moves batched, a summary per call, one full read a
+            // turn, a your_turn wait in brief, a settling wait on its own turn, one reply.
+            "Keep calls few: read the full table once at the start of your turn (card_text \
+             false once you know the cards)",
+            "make your moves with play_action and detail \"summary\", several per call with \
+             `actions` (untap_all, draw and set_phase main1 to start a turn; the land taps and \
+             move_card to cast)",
+            "On your turn, await the user's response with wait_until \"change\", \
+             since_version (the version you last saw) and settle_seconds 3–5",
             "call get_play_table with wait_until \"your_turn\", detail \"summary\", \
              wait_seconds 45 and after_log_id (the newest log id you have seen), again and \
              again until it is your turn or the user chats",
@@ -1555,8 +1561,8 @@ mod tests {
              answers at once (use wait_until \"change\" if the user wants you to keep \
              watching)",
             "The table enforces who may touch what, not the rules of Magic: play by the rules \
-             honestly, narrate your moves with a chat action, and never claim to see what your \
-             seat cannot",
+             honestly, never claim to see what your seat cannot",
+            "as the log says each move, chat (in the same call) only what it can't",
             // The deck seal, stated as enforced — and its one gap, a public precon.
             "from the moment you are seated until that table's game ends (or it is closed), \
              this connection can't read a deck loaded at another seat there",
@@ -1590,6 +1596,28 @@ mod tests {
         assert!(action.contains("With detail \"summary\""), "{action}");
         assert!(action.contains("`changed_cards`"), "{action}");
         assert!(action.contains("Pass after_log_id"), "{action}");
+        // The batch, its stop rule, and the two recipes; a chat is for what the log can't say.
+        for phrase in [
+            "`actions` makes several moves (up to 20) in one call, in order, stopping at the \
+             first one the table refuses",
+            "look_top / search_library only as the last",
+            "to start your turn, untap_all, draw 1 and set_phase main1",
+            "to cast a spell, tap the lands that pay for it and move_card it, in one call",
+            "a chat — in the same call — is for what the log can't say",
+        ] {
+            assert!(action.contains(phrase), "{phrase}");
+        }
+        assert!(!action.contains("narrate"), "{action}");
+        assert!(!INSTRUCTIONS.contains("one move at a time"));
+        assert!(!INSTRUCTIONS.contains("narrate your moves"));
+        // The read teaches the settle and the lighter re-read.
+        for phrase in [
+            "with since_version (the version you last saw) and settle_seconds 3–5 so a burst \
+             of small changes",
+            "card_text false leaves it all out",
+        ] {
+            assert!(table.contains(phrase), "{phrase}");
+        }
         // Leaving states the tombstone exactly.
         let leave = tool(play::join::LEAVE_NAME);
         assert!(
@@ -1717,7 +1745,26 @@ mod tests {
                 .iter()
                 .map(String::as_str)
                 .collect::<Vec<_>>(),
-            ["action", "after_log_id", "detail", "game", "room_code"]
+            [
+                "action",
+                "actions",
+                "after_log_id",
+                "detail",
+                "game",
+                "room_code"
+            ]
+        );
+        // The batch form is declared too: a batch passes the guard as a single move does.
+        assert_eq!(
+            refuse_undeclared_arguments(
+                "play_action",
+                Some(&object(json!({
+                    "room_code": "ABC123",
+                    "actions": [{ "type": "untap_all" }, { "type": "draw", "n": 1 }],
+                    "detail": "summary"
+                })))
+            ),
+            None
         );
         // Its answer-size switch is declared, so it is never refused as undeclared.
         assert_eq!(
