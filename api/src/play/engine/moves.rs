@@ -23,8 +23,8 @@ use chrono::{DateTime, Utc};
 use crate::play::engine::layout::{Row, auto_slot, row_for};
 use crate::play::engine::log::{cards_phrase, move_label, push_log, zone_label};
 use crate::play::engine::table::{
-    clamp01, clear_peeked, controlled, forget_peeked, holder_of, remove_from_zone, require_seat,
-    seat_name, seat_pos, set_peeked, was_peeked, zone_vec_mut,
+    clamp01, clear_peeked, conceal, controlled, forget_peeked, holder_of, remove_from_zone,
+    require_seat, seat_name, seat_pos, set_peeked, was_peeked, zone_vec_mut,
 };
 use crate::play::engine::{ActionError, Changes};
 use crate::play::rng::PlayRng;
@@ -51,7 +51,8 @@ pub(super) fn draw(
     for id in &drawn {
         if let Some(card) = state.cards.get_mut(id) {
             card.zone = Zone::Hand;
-            card.revealed = false;
+            // Off the library: nothing to carry, but a card entering a hand starts unshown.
+            conceal(card);
         }
         changes.cards.insert(*id);
     }
@@ -113,7 +114,7 @@ pub(super) fn mulligan(
     for id in &old {
         if let Some(card) = state.cards.get_mut(id) {
             card.zone = Zone::Library;
-            card.revealed = false;
+            conceal(card);
         }
         changes.cards.insert(*id);
     }
@@ -443,7 +444,9 @@ fn move_card_core(
     if let Some(card) = state.cards.get_mut(&id) {
         card.zone = to;
         card.controller = destination;
-        card.revealed = false;
+        // Any move ends a reveal / a show — out of the hand, or even hand → hand (it was
+        // picked up and put back: the table saw it go).
+        conceal(card);
         if touching_battlefield {
             card.tapped = false;
             card.attached_to = None;

@@ -193,6 +193,24 @@ pub enum PlayAction {
         card: CardId,
         revealed: bool,
     },
+    /// Reveal your whole hand to the table (revealed true — "target player reveals their
+    /// hand") or stop revealing it (false), in one move. Only the cards in your hand now: a
+    /// card you draw later is not revealed.
+    RevealHand {
+        revealed: bool,
+    },
+    /// Show cards in your hand to ONE other seat only (seat: its seat id) — "target opponent
+    /// looks at your hand" — or stop (shown false). Omit cards for your whole hand as it is
+    /// now (stopping: every card shown to that seat), or list the hand card ids to show. Each
+    /// card stays shown to that seat until it leaves your hand or you stop; a card drawn later
+    /// is not shown. The log says how many cards and to whom, never which.
+    ShowHand {
+        seat: SeatId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "Vec<CardId>")]
+        cards: Option<Vec<CardId>>,
+        shown: bool,
+    },
     /// Attach your Aura/Equipment to a battlefield card (to), or detach it (to omitted).
     Attach {
         card: CardId,
@@ -330,6 +348,8 @@ impl From<PlayAction> for Action {
             PlayAction::SetFaceDown { card, face_down } => Action::SetFaceDown { card, face_down },
             PlayAction::Counter { card, name, delta } => Action::Counter { card, name, delta },
             PlayAction::Reveal { card, revealed } => Action::Reveal { card, revealed },
+            PlayAction::RevealHand { revealed } => Action::RevealHand { revealed },
+            PlayAction::ShowHand { seat, cards, shown } => Action::ShowHand { seat, cards, shown },
             PlayAction::Attach { card, to } => Action::Attach { card, to },
             PlayAction::TakeControl { card, x, y } => Action::TakeControl { card, x, y },
             PlayAction::CreateToken {
@@ -389,6 +409,8 @@ pub fn offered(action: &Action) -> bool {
         | Action::SetFaceDown { .. }
         | Action::Counter { .. }
         | Action::Reveal { .. }
+        | Action::RevealHand { .. }
+        | Action::ShowHand { .. }
         | Action::Attach { .. }
         | Action::TakeControl { .. }
         | Action::CreateToken { .. }
@@ -459,7 +481,8 @@ pub fn tool() -> Tool {
         format!(
             "Make one move at your own assistant seat in a play table's game (after the host \
              has started it): draw, play or move a card, tap, add counters, change your life, \
-             make tokens, pass the turn, chat, look at the top of your library, concede, … — \
+             make tokens, reveal your hand or show it to one seat, pass the turn, chat, look at \
+             the top of your library, concede, … — \
              `action` is one move, chosen by its `type`; card ids come from get_play_table. \
              You can only act for your own seat: cards you control, your own life and \
              counters. The table enforces ownership, not the rules of Magic — play by the \
@@ -573,6 +596,12 @@ mod tests {
                 card: 1,
                 revealed: true,
             },
+            PlayAction::RevealHand { revealed: true },
+            PlayAction::ShowHand {
+                seat: 7,
+                cards: Some(vec![1, 2]),
+                shown: true,
+            },
             PlayAction::Attach {
                 card: 1,
                 to: Some(2),
@@ -653,8 +682,8 @@ mod tests {
                 "{tag} missing from the schema"
             );
         }
-        // …the samples cover every mirror variant (28), and the three left out are not offered.
-        assert_eq!(offered_tags.len(), 28);
+        // …the samples cover every mirror variant (30), and the three left out are not offered.
+        assert_eq!(offered_tags.len(), 30);
         for withheld in ["set_active", "end_game", "set_position"] {
             assert!(!text.contains(&format!("\"{withheld}\"")), "{withheld}");
         }

@@ -2,7 +2,8 @@
 //! decided the assistant seat may see — a [`Snapshot`] with that seat as the viewer, a [`Peek`]
 //! answered to that seat, or the lobby's [`RoomSummary`]. Nothing here reads a `RoomState`, so
 //! nothing here can widen what the seat sees: a library is a count, another seat's hand is a
-//! count plus what it revealed, and a face-down card someone else controls has no name.
+//! count plus what it revealed to the table or showed to this seat alone (`shown_to`), and a
+//! face-down card someone else controls has no name.
 //!
 //! What a viewer may see is the view's call; how much of it fits is this file's: the table is
 //! answered within [`MAX_TABLE_BYTES`] — a hard cap, whatever the board — shedding detail in a
@@ -68,6 +69,11 @@ pub struct PlayCard {
     /// A hand card its owner has shown the table.
     #[serde(skip_serializing_if = "is_false")]
     pub revealed: bool,
+    /// A hand card its owner has shown to particular seats only (show_hand): on your own card,
+    /// every seat you showed it to; on another seat's card, just your seat id — it was shown
+    /// to you privately, not revealed to the table.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shown_to: Vec<SeatId>,
     #[serde(skip_serializing_if = "is_false")]
     pub token: bool,
     #[serde(skip_serializing_if = "is_false")]
@@ -113,6 +119,11 @@ impl PlayCard {
             face_down: view.face_down,
             face: view.face_index,
             revealed: view.revealed && view.zone == Zone::Hand,
+            shown_to: if view.zone == Zone::Hand {
+                view.shown_to.clone()
+            } else {
+                Vec::new()
+            },
             token: false,
             commander: false,
             counters: view.counters.clone(),
@@ -183,7 +194,8 @@ pub struct PlaySeat {
     /// The number of cards in the library — its order and contents are hidden from everyone.
     pub library_count: u32,
     pub hand_count: u32,
-    /// Your whole hand, in order; for another seat only the cards it has revealed.
+    /// Your whole hand, in order; for another seat only the cards it has revealed to the table
+    /// (`revealed`) or shown to your seat alone (`shown_to`).
     pub hand: Vec<PlayCard>,
     pub battlefield: Vec<PlayCard>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -775,6 +787,7 @@ mod tests {
             face_down: false,
             face_index: 0,
             revealed: false,
+            shown_to: Vec::new(),
             counters: BTreeMap::new(),
             x: 0.5,
             y: 0.5,
@@ -1035,6 +1048,80 @@ mod tests {
             note.contains(&format!("first {} (of 400)", peek.cards.len())),
             "{note}"
         );
+    }
+
+    /// A three-seat game through the real engine: seat 10 (the user) shows its hand to seat 11
+    /// and reveals one card to the table; seat 12 is an assistant that was shown nothing.
+    fn shown_and_revealed() -> (crate::play::types::RoomState, Vec<CardId>) {
+        use crate::play::engine;
+        use crate::play::rng::PlayRng;
+        use crate::play::types::Action;
+
+        let seats = (0..3)
+            .map(|i| {
+                let deck = (0..10).map(|n| def(&format!("C{i}-{n}"), "text")).collect();
+                engine::new_seat_state(10 + i, i, format!("S{i}"), i == 0, deck, None, 20)
+            })
+            .collect();
+        let mut state = engine::new_room_state("constructed", 20, seats);
+        let mut rng = PlayRng::seeded(3);
+        let at = chrono::Utc::now();
+        engine::start_game(&mut state, &mut rng, at).unwrap();
+        let hand = state.seats[0].hand.clone();
+        let show = Action::ShowHand {
+            seat: 11,
+            cards: None,
+            shown: true,
+        };
+        engine::apply(&mut state, 10, show, &mut rng, at).unwrap();
+        let reveal = Action::Reveal {
+            card: hand[0],
+            revealed: true,
+        };
+        engine::apply(&mut state, 10, reveal, &mut rng, at).unwrap();
+        (state, hand)
+    }
+
+    #[test]
+    fn the_assistant_sees_only_what_was_revealed_or_shown_to_its_own_seat() {
+        use crate::play::view::snapshot_for;
+
+        let (state, hand) = shown_and_revealed();
+        let full = LogWindow::newest(DEFAULT_LOG_ENTRIES);
+
+        // An assistant at seat 12 was shown nothing: only the card revealed to the table, and
+        // nothing about who else saw it — no more than `snapshot_for(state, Some(12))` gives.
+        let at_twelve = table(&snapshot_for(&state, Some(12)), full);
+        let user = &at_twelve.seats[0];
+        assert_eq!(user.hand_count, 7);
+        assert_eq!(user.hand.len(), 1);
+        assert_eq!(user.hand[0].id, hand[0]);
+        assert!(user.hand[0].revealed && user.hand[0].shown_to.is_empty());
+        let json = serde_json::to_string(&at_twelve).unwrap();
+        for id in &hand[1..] {
+            let name = &state.cards[id].def.name;
+            assert!(
+                !json.contains(&format!("\"{name}\"")),
+                "{name} leaked to seat 12"
+            );
+        }
+        assert!(!json.contains("\"shown_to\""), "{json}");
+        let brief = super::super::summary::summary(&snapshot_for(&state, Some(12)), full);
+        assert_eq!(brief.seats[0].visible_hand_count, 1);
+
+        // An assistant at seat 11 was shown the whole hand: every card, marked shown to it.
+        let at_eleven = table(&snapshot_for(&state, Some(11)), full);
+        let user = &at_eleven.seats[0];
+        assert_eq!(user.hand.len(), 7);
+        assert!(user.hand.iter().all(|c| c.shown_to == [11]));
+        assert!(user.hand[0].revealed && !user.hand[1].revealed);
+        let brief = super::super::summary::summary(&snapshot_for(&state, Some(11)), full);
+        assert_eq!(brief.seats[0].visible_hand_count, 7);
+        assert_eq!(brief.seats[1].visible_hand_count, 0, "its own seat");
+
+        // The owner's own cards carry the whole list.
+        let at_ten = table(&snapshot_for(&state, Some(10)), full);
+        assert!(at_ten.seats[0].hand.iter().all(|c| c.shown_to == [11]));
     }
 
     #[test]

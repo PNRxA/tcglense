@@ -11,7 +11,8 @@
 //!   ever reaches a client directly.
 //! - **Views** ([`Snapshot`], [`Patch`], [`SeatSnapshot`], [`CardView`]) — what one viewer
 //!   is allowed to see, computed by `view.rs`. A library is a count, another seat's hand is
-//!   a count, a face-down card someone else controls is an id with no `def`.
+//!   a count (plus the cards revealed to the table, or shown to this viewer's seat alone by
+//!   `show_hand`), a face-down card someone else controls is an id with no `def`.
 //! - **Messages** ([`ClientMessage`], [`Action`], [`ServerMessage`]) — the socket frames.
 //!
 //! Ids: a [`SeatId`] is the `play_seats.id` row id (stable across restarts, and what the
@@ -213,6 +214,12 @@ pub struct CardInstance {
     pub face_index: u8,
     /// A hand card shown to the table (public while it stays in hand).
     pub revealed: bool,
+    /// The seats, other than the owner, this hand card has been shown to by `show_hand` —
+    /// sorted, no repeats. Per card: it never extends to a card drawn later, and it is
+    /// cleared together with `revealed` the moment the card leaves the hand. Absent in a
+    /// table persisted before the field existed.
+    #[serde(default)]
+    pub shown_to: Vec<SeatId>,
     /// `+1/+1`, `loyalty`, `charge`, … — name → count (0 removes the key).
     pub counters: BTreeMap<String, i32>,
     /// Battlefield placement as fractions (0..=1) of the controller's battlefield.
@@ -332,6 +339,10 @@ pub struct CardView {
     pub face_down: bool,
     pub face_index: u8,
     pub revealed: bool,
+    /// A hand card shown to particular seats (`show_hand`): its **owner** sees every seat it
+    /// is shown to; any other viewer sees only its own seat id here (`[me]`, "shown to you
+    /// privately") or nothing. Always empty outside a hand.
+    pub shown_to: Vec<SeatId>,
     pub counters: BTreeMap<String, i32>,
     pub x: f32,
     pub y: f32,
@@ -340,7 +351,8 @@ pub struct CardView {
 }
 
 /// One seat as a viewer sees it: public zones as id lists, the library as a count, the hand
-/// as ids for the seat's own viewer (plus any revealed card) and a count for everyone else.
+/// as ids for the seat's own viewer and a count for everyone else (plus the ids of the cards
+/// that viewer may see: revealed to the table, or shown to its seat).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export, rename = "PlaySeatSnapshot"))]
 pub struct SeatSnapshot {
@@ -358,8 +370,9 @@ pub struct SeatSnapshot {
     pub connected: bool,
     pub library_count: u32,
     pub hand_count: u32,
-    /// `Some` only for the viewer's own seat (the full hand, in order); for other seats it
-    /// lists just the cards they've revealed.
+    /// The viewer's own seat: the full hand, in order. Another seat: just the hand cards this
+    /// viewer may see — revealed to the table, or shown to the viewer's seat by `show_hand` —
+    /// in hand order (a spectator gets only the revealed ones).
     pub hand: Option<Vec<CardId>>,
     pub battlefield: Vec<CardId>,
     pub graveyard: Vec<CardId>,
@@ -494,6 +507,21 @@ pub enum Action {
     Reveal {
         card: CardId,
         revealed: bool,
+    },
+    /// Reveal the actor's whole hand to the table (`revealed: true`) or stop revealing it
+    /// (`false`) in one action — one version, one log line. It reveals the hand **as it is
+    /// now**: the flag is per card, so a card drawn later is not revealed.
+    RevealHand {
+        revealed: bool,
+    },
+    /// Show hand cards to **one** other seat only (`shown: true`), or stop (`false`). `cards:
+    /// None` = the whole hand as it is now (stopping: every hand card shown to that seat);
+    /// `Some` = exactly those cards. Per card, until it leaves the hand or the owner stops —
+    /// never extended to a card drawn later. The log says how many, never which.
+    ShowHand {
+        seat: SeatId,
+        cards: Option<Vec<CardId>>,
+        shown: bool,
     },
     /// Attach to another battlefield card (any controller) or detach (`to: None`).
     Attach {

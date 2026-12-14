@@ -6,7 +6,17 @@
 //! - **Library**: never visible to anyone (a count). A `look_top` / `search_library` answer
 //!   is a one-off [`Peek`](crate::play::types::Peek), not a change in visibility.
 //! - **Hand**: the owner sees ids + cards; everyone else sees a count, plus any card the
-//!   owner `revealed` (which then appears in `SeatSnapshot::hand` for them too).
+//!   owner `revealed` to the table, plus — for a seat, never a spectator — any card the owner
+//!   showed to *that seat* with `show_hand` (`CardInstance::shown_to`). Those cards then
+//!   appear in `SeatSnapshot::hand` for that viewer too, in hand order. A card's `shown_to`
+//!   reaches its owner whole and anyone else filtered to their own seat (`[me]` or `[]`), so a
+//!   client can tell "shown to you privately" from "revealed to the table" and nobody learns
+//!   who *else* was shown it. Both flags end when the card leaves the hand
+//!   (`engine::table::conceal`), and neither covers a card drawn later.
+//! - A changed card a viewer may not see goes into that viewer's patch `removed` — the same
+//!   whether it went hidden (unshown, left a hand for the library) or was never visible to
+//!   them (a draw, a `show_hand` to another seat): ids are random per room, so an uninvolved
+//!   seat learns only that some hidden card changed, which the public log line already says.
 //! - **Battlefield / graveyard / exile / command**: public — except a `face_down`
 //!   battlefield card, which its controller sees whole and everyone else sees as an id with
 //!   `def: None`, no `face_index` and no `power_toughness` (its `counters` stay: they are
@@ -19,9 +29,9 @@ use crate::play::types::{
     SeatState, Snapshot, Zone,
 };
 
-/// The card in the clear — every field, `def` included. Used for the viewers who are
-/// allowed to see it, and for the private `peek` answers (which show library cards to their
-/// owner without changing anyone's visibility).
+/// The card in the clear — every field, `def` and the whole `shown_to` included. Used for
+/// the private `peek` answers (library cards, shown to their owner — `shown_to` is always
+/// empty there) and, through [`card_view`], which filters `shown_to` for anyone but the owner.
 pub fn full_card_view(card: &CardInstance) -> CardView {
     CardView {
         id: card.id,
@@ -33,6 +43,7 @@ pub fn full_card_view(card: &CardInstance) -> CardView {
         face_down: card.face_down,
         face_index: card.face_index,
         revealed: card.revealed,
+        shown_to: card.shown_to.clone(),
         counters: card.counters.clone(),
         x: card.x,
         y: card.y,
@@ -42,7 +53,7 @@ pub fn full_card_view(card: &CardInstance) -> CardView {
 }
 
 /// The card as `viewer` sees it; `None` when the viewer may not know it is there at all
-/// (in a library, or in someone else's hand and not revealed).
+/// (in a library, or in someone else's hand and neither revealed nor shown to the viewer).
 ///
 /// A face-down permanent someone else controls keeps only what a sleeve face-down on a real
 /// table shows: it loses its `def`, its `face_index` (0 — which face is up is part of what
@@ -50,14 +61,14 @@ pub fn full_card_view(card: &CardInstance) -> CardView {
 /// `power_toughness` (a printed 3/3 on a morph is a tell). Its `counters` stay: counters
 /// sit on top of the card in paper and everyone can count them.
 pub fn card_view(card: &CardInstance, viewer: Option<SeatId>) -> Option<CardView> {
-    match card.zone {
+    let mut view = match card.zone {
         // A library is a count to everyone, its owner included — the order is the secret.
-        Zone::Library => None,
+        Zone::Library => return None,
         Zone::Hand => {
-            if viewer == Some(card.owner) || card.revealed {
-                Some(full_card_view(card))
+            if hand_card_visible(card, viewer) {
+                full_card_view(card)
             } else {
-                None
+                return None;
             }
         }
         Zone::Battlefield if card.face_down && viewer != Some(card.controller) => {
@@ -65,16 +76,32 @@ pub fn card_view(card: &CardInstance, viewer: Option<SeatId>) -> Option<CardView
             view.def = None;
             view.face_index = 0;
             view.power_toughness = None;
-            Some(view)
+            view
         }
-        _ => Some(full_card_view(card)),
+        _ => full_card_view(card),
+    };
+    // Who else a hand card was shown to is the owner's business: anyone else learns at most
+    // that it was shown to *them*. (Outside a hand the list is always empty — `conceal` — but
+    // it is filtered on every branch so that never has to be relied on.)
+    if viewer != Some(card.owner) {
+        view.shown_to.retain(|seat| Some(*seat) == viewer);
     }
+    Some(view)
+}
+
+/// May `viewer` see this hand card? Its owner, everyone once it is `revealed`, and exactly the
+/// seats in its `shown_to` (never a spectator).
+fn hand_card_visible(card: &CardInstance, viewer: Option<SeatId>) -> bool {
+    viewer == Some(card.owner)
+        || card.revealed
+        || viewer.is_some_and(|seat| card.shown_to.contains(&seat))
 }
 
 /// One seat as `viewer` sees it (see the module docs for `hand`).
 ///
-/// The room is a parameter because `revealed` lives on the card instances, not on the
-/// seat: for a non-owner viewer the hand lists exactly the cards this seat has revealed.
+/// The room is a parameter because `revealed` / `shown_to` live on the card instances, not
+/// on the seat: for a non-owner viewer the hand lists exactly the cards this seat has revealed
+/// or shown to that viewer.
 pub fn seat_snapshot(state: &RoomState, seat: &SeatState, viewer: Option<SeatId>) -> SeatSnapshot {
     let hand = if viewer == Some(seat.id) {
         seat.hand.clone()
@@ -82,7 +109,12 @@ pub fn seat_snapshot(state: &RoomState, seat: &SeatState, viewer: Option<SeatId>
         seat.hand
             .iter()
             .copied()
-            .filter(|id| state.cards.get(id).is_some_and(|c| c.revealed))
+            .filter(|id| {
+                state
+                    .cards
+                    .get(id)
+                    .is_some_and(|c| hand_card_visible(c, viewer))
+            })
             .collect()
     };
     SeatSnapshot {

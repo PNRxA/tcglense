@@ -170,7 +170,8 @@ at the table gets your attention during their turn (to block or respond). The ta
 who may touch what, not the rules of Magic: play by the rules \
 honestly, narrate your moves with a chat action, and never claim to see what your seat cannot — \
 another player's hand, any library, a face-down card you don't control. The table hides the \
-user's hand and every library from you, and from the moment you are seated until that table's \
+user's hand (all but the cards they reveal to the table or show to your seat: marked revealed \
+or shown_to) and every library from you, and from the moment you are seated until that table's \
 game ends (or it is closed), this connection can't read a deck loaded at another seat there — \
 the user's or another player's: a tool call or resource read naming it is refused as in play \
 against you, list_decks and get_public_profile show only its header, find_decks_with_card \

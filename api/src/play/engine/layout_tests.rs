@@ -85,6 +85,7 @@ fn in_hand(state: &mut RoomState, seat: SeatId, name: &str, type_line: Option<&s
             face_down: false,
             face_index: 0,
             revealed: false,
+            shown_to: Vec::new(),
             counters: BTreeMap::new(),
             x: 0.5,
             y: 0.5,

@@ -995,7 +995,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   **(2) Hidden information — and its limit.** `get_play_table` and `play_action` answer
   `view::snapshot_for` with the **assistant seat** as viewer — never the user's seat although
   the credential is the user's, never a `RoomState` — projected by `tools/play/view.rs`, which
-  reads only the view (a card the snapshot did not carry cannot be named); a peek
+  reads only the view (a card the snapshot did not carry cannot be named — another seat's hand
+  is what it revealed or showed to the assistant's seat, marked `revealed` / `shown_to`); a peek
   (`look_top` / `search_library`) is in the asking call's answer and goes to no socket. The
   slim `detail: "summary"` answer of both tools (`tools/play/summary.rs`, `PlayTableSummary`)
   obeys the same rule: its turn, seat headers and log come from that same snapshot, and after a
@@ -2264,7 +2265,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   entries this call added however many fell off the front. A refused action leaves the state
   untouched — every arm validates before it mutates — so an `ActionError` is never half an
   action. A new action goes in the arm's own module (`engine::moves` zones + the two library
-  reads, `engine::cards` permanents + tokens, `engine::players` life/turn/chat/endings) over
+  reads, `engine::cards` permanents + tokens, `engine::hand` hand reveals/shows, `engine::players` life/turn/chat/endings) over
   the shared lookups in `engine::table`; the ownership check `controlled` and the holder rule
   `holder_of` have exactly one definition each and keep it. A battlefield arrival **without
   a position** is placed by the one auto-layout, `engine::layout::auto_slot` — four rows by
@@ -2282,8 +2283,16 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   inside the state lock). The rules: a **library is a count to everyone, its owner included**
   (`card_view` answers `None` for `Zone::Library` — the order is the secret, and a `look_top`
   / `search_library` answer is a one-off private `Peek` to the *asking socket*, not a change
-  in visibility); a **hand** is ids for its own seat and a count (`hand_count`) plus whatever
-  that seat `revealed` for everyone else; a **face-down battlefield card** is a `CardView`
+  in visibility); a **hand** is ids for its own seat and a count (`hand_count`) plus, for
+  everyone else, the cards that viewer may see — a hand card is visible to its owner, to
+  everyone when `revealed`, and to exactly the seats in its `shown_to` (never a spectator),
+  granted only by the owner through `show_hand`, per card, never extended to a later draw, and
+  cleared together with `revealed` (`engine::table::conceal`, the one helper every path out of a
+  hand calls — a move to any zone, a mulligan) the moment the card leaves the hand; a card's
+  `shown_to` reaches its owner whole and anyone else filtered to their own seat (`[me]` or
+  `[]`), so nobody learns who else saw it, and an uninvolved seat's patch gets the shown ids
+  only in `removed`, as after a draw; `reveal_hand` / `show_hand` are each one action (one
+  version, one log line) however big the hand; a **face-down battlefield card** is a `CardView`
   with `def: None` for everyone but its controller — an id with no identity, which is why
   `CardId`s are random `u32`s minted per room by `rng::card_id` and **never catalog ids**; a
   **spectator** (`viewer == None`) sees exactly what "everyone else" sees. `patch_for` puts a
@@ -2292,7 +2301,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   rule in prose (`engine::log`): `move_label` says "a card" whenever the source and
   destination are both hidden or the card is going face down, `hidden_label` says "a
   face-down card" / "a card" for anything the view hides (a face-down permanent, an
-  unrevealed hand card, any library card), a draw says how many and never what, and
+  unrevealed hand card — one merely shown to a seat included, since the log is public — any
+  library card), the log names a hand card only for a public reveal (`reveal`, `reveal_hand`;
+  `show_hand` says how many and to whom, never which), a draw says how many and never what, and
   `look_top` / `search_library` log only that they happened. A new action that can name a card
   must go through those two helpers. **Where a card lands is information too:** a card that
   reaches a battlefield with no position (`move_card` / `move_library_card` with neither `x`

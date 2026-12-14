@@ -8,9 +8,10 @@
 //! **One hidden-label helper.** Every log line that names a card goes through
 //! [`hidden_label`] (the card as it stands) or [`move_label`] (the card as it crosses
 //! zones, which decides on the source and destination instead). No arm may format
-//! `card.def.name` into a log line itself: the one exception is `cards::reveal`, where
-//! naming the card *is* the action, and it names it only in the `revealed: true`
-//! branch. A new action that can name a card is a new caller of these two, never a new
+//! `card.def.name` into a log line itself: the exceptions are `cards::reveal` and
+//! `hand::reveal_hand`, where naming the cards *is* the action, and they name them only in
+//! the `revealed: true` branch. A hand card merely shown to one seat (`shown_to`,
+//! `hand::show_hand`) is still hidden from the table, so the log still says "a card". A new action that can name a card is a new caller of these two, never a new
 //! rule — the view (`view::card_view`) hides exactly what they hide, and the two must stay
 //! in step.
 
@@ -20,8 +21,8 @@ use crate::play::types::{CardInstance, LogEntry, LogKind, MAX_LOG, RoomState, Se
 
 /// How the log names a card *where it sits*: anything the table has not been shown is
 /// unnamed. A face-down permanent is "a face-down card" (everyone can see something is
-/// there); a card in a hand that its seat has not `revealed`, and any library card, are
-/// "a card". Everything else — the battlefield face up, a graveyard, exile, the command
+/// there); a card in a hand that its seat has not `revealed` (shown to one seat by
+/// `show_hand` or not — the log is public), and any library card, are "a card". Everything else — the battlefield face up, a graveyard, exile, the command
 /// zone — is public, and named.
 pub(super) fn hidden_label(card: &CardInstance) -> String {
     match card.zone {

@@ -16,4 +16,6 @@ pub mod types;
 pub mod view;
 
 #[cfg(test)]
+mod hand_reveal_tests;
+#[cfg(test)]
 mod tests;

@@ -34,8 +34,12 @@
 //! themselves ride the private [`Outcome::peek`]. **One hidden-label helper**: a line that
 //! names a card is built by `log::hidden_label` (the card where it sits) or
 //! `log::move_label` (the card crossing zones) — never by formatting `def.name` in an arm,
-//! so the next action cannot open a hole the two helpers closed. `cards::reveal` is the
-//! single deliberate exception, and only in the direction that makes the card public.
+//! so the next action cannot open a hole the two helpers closed. `cards::reveal` and
+//! `hand::reveal_hand` are the deliberate exceptions, and only in the direction that makes
+//! the cards public (`hand::show_hand`, a show to one seat, never names a card).
+//!
+//! A card leaving a hand — any move, a mulligan — goes through `table::conceal`, which ends
+//! both its public reveal and its show to particular seats (`shown_to`) at once.
 //!
 //! The library is the one zone a client can address without being able to read it, so
 //! `MoveLibraryCard` / `ReorderTop` / `BottomRandom` are restricted to the ids a peek
@@ -47,12 +51,14 @@
 //!
 //! The reducer is split by what an action touches: [`moves`] (zones, the library and the
 //! two private peeks), [`cards`] (a permanent's tap / counters / faces / attachments /
-//! control, and minting tokens), [`players`] (life, counters, the turn, dice, chat and the
+//! control, and minting tokens), [`hand`] (revealing a hand to the table, showing hand cards
+//! to one seat), [`players`] (life, counters, the turn, dice, chat and the
 //! two endings), with [`table`] holding the shared lookups and [`log`] the phrasing. This
 //! file keeps the vocabulary ([`Changes`], [`ActionError`], [`Outcome`]), the lifecycle
 //! (`new_room_state` / `new_seat_state` / `start_game` / `set_connected`) and the dispatch.
 
 mod cards;
+mod hand;
 mod layout;
 #[cfg(test)]
 mod layout_tests;
@@ -65,6 +71,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
 
+#[cfg(test)]
+pub(crate) use crate::play::engine::hand::MAX_REVEAL_NAMES;
 use crate::play::engine::log::{push_log, settle_log};
 use crate::play::engine::table::{seat_pos, turn_order};
 use crate::play::rng::PlayRng;
@@ -272,6 +280,7 @@ pub fn start_game(
                 face_down: false,
                 face_index: 0,
                 revealed: false,
+                shown_to: Vec::new(),
                 counters: BTreeMap::new(),
                 x: 0.5,
                 y: 0.5,
@@ -473,6 +482,12 @@ fn dispatch(
         }
         Action::Reveal { card, revealed } => {
             cards::reveal(state, actor, card, revealed, now, changes).map(|()| None)
+        }
+        Action::RevealHand { revealed } => {
+            hand::reveal_hand(state, actor, revealed, now, changes).map(|()| None)
+        }
+        Action::ShowHand { seat, cards, shown } => {
+            hand::show_hand(state, actor, seat, cards, shown, now, changes).map(|()| None)
         }
         Action::Attach { card, to } => {
             cards::attach(state, actor, card, to, now, changes).map(|()| None)

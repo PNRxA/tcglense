@@ -1,0 +1,804 @@
+//! Whole-sequence tests for the hand visibility actions — `reveal` / `reveal_hand` (to the
+//! table) and `show_hand` (to one seat) — and for the rule that a reveal or a show ends the
+//! moment its card leaves the hand.
+//!
+//! Every step is checked from all four chairs at once: the hand's owner (Alice), the seat
+//! she shows cards to (Bob), a third seat (Cara) and a spectator — in the step's full
+//! `snapshot_for` **and** in the `patch_for` of that step's `Changes`, so a rule that holds
+//! for one action at a time but breaks across a sequence (a flag a later move forgot to
+//! clear, a patch that never told a viewer to forget a card) fails here.
+//!
+//! **What an uninvolved seat's patch says about a `show_hand`.** `patch_for` puts every
+//! changed card a viewer may not see in its `removed`, so Cara's patch of "Alice showed her
+//! hand to Bob" lists the ids of the shown cards in `removed`. That is the same thing a draw
+//! already tells every other seat (the drawn ids land in their `removed`): card ids are random
+//! per room and Cara was never shown those cards, so all she learns is that *some* hidden
+//! cards changed — which the public log line ("Alice showed their hand to Bob") says anyway.
+//! Removing an id the client never had is a no-op on its side. The tests pin that behaviour
+//! (`removed`, never `cards`) rather than special-casing it.
+
+use std::collections::BTreeSet;
+
+use chrono::{DateTime, Utc};
+
+use super::engine::{self, ActionError, Changes};
+use super::rng::PlayRng;
+use super::types::{
+    Action, CardDef, CardFace, CardId, CardInstance, RoomState, SeatId, SeatState, Snapshot, Zone,
+};
+use super::view;
+
+const ALICE: SeatId = 10;
+const BOB: SeatId = 11;
+const CARA: SeatId = 12;
+const NAMES: [&str; 3] = ["Alice", "Bob", "Cara"];
+/// Every chair a view is computed for: the owner, the shown-to seat, a third seat, a spectator.
+const VIEWERS: [Option<SeatId>; 4] = [Some(ALICE), Some(BOB), Some(CARA), None];
+
+fn now() -> DateTime<Utc> {
+    DateTime::<Utc>::from_timestamp(1_700_000_000, 0).expect("a valid timestamp")
+}
+
+fn card_def(name: &str) -> CardDef {
+    CardDef {
+        card_id: Some(format!("ext-{name}")),
+        game: "mtg".to_string(),
+        name: name.to_string(),
+        faces: vec![CardFace {
+            name: name.to_string(),
+            mana_cost: Some("{1}".to_string()),
+            type_line: Some("Artifact".to_string()),
+            oracle_text: None,
+            power: None,
+            toughness: None,
+            loyalty: None,
+        }],
+        back_image: false,
+        has_image: true,
+        colors: vec!["W".to_string()],
+        cmc: Some(1.0),
+        is_commander: false,
+        is_token: false,
+    }
+}
+
+fn seats() -> Vec<SeatState> {
+    (0..3)
+        .map(|i| {
+            let mut deck = Vec::new();
+            let mut general = card_def(&format!("General {i}"));
+            general.is_commander = true;
+            deck.push(general);
+            for n in 0..20 {
+                deck.push(card_def(&format!("Card {i}-{n}")));
+            }
+            engine::new_seat_state(
+                10 + i as SeatId,
+                i as i32,
+                NAMES[i].to_string(),
+                i == 0,
+                deck,
+                Some(format!("Deck {i}")),
+                40,
+            )
+        })
+        .collect()
+}
+
+fn started() -> (RoomState, PlayRng) {
+    let mut state = engine::new_room_state("commander", 40, seats());
+    let mut rng = PlayRng::seeded(11);
+    engine::start_game(&mut state, &mut rng, now()).expect("start");
+    state.turn.active_seat = Some(ALICE);
+    (state, rng)
+}
+
+fn seat_of(state: &RoomState, id: SeatId) -> &SeatState {
+    state.seats.iter().find(|s| s.id == id).expect("seat")
+}
+
+fn hand(state: &RoomState, seat: SeatId) -> Vec<CardId> {
+    seat_of(state, seat).hand.clone()
+}
+
+fn card_of(state: &RoomState, id: CardId) -> &CardInstance {
+    state.cards.get(&id).expect("card")
+}
+
+fn mv(card: CardId, zone: Zone) -> Action {
+    Action::MoveCard {
+        card,
+        zone,
+        placement: None,
+        x: None,
+        y: None,
+        face_down: None,
+    }
+}
+
+fn show(seat: SeatId, cards: Option<Vec<CardId>>, shown: bool) -> Action {
+    Action::ShowHand { seat, cards, shown }
+}
+
+fn last_log(state: &RoomState) -> String {
+    state.log.last().expect("a log entry").text.clone()
+}
+
+/// Apply an action that must succeed: exactly one version and exactly one log line, and every
+/// chair's snapshot and patch still obeys the visibility rules.
+fn step(state: &mut RoomState, rng: &mut PlayRng, actor: SeatId, action: Action) -> Changes {
+    let version = state.version;
+    let next_log = state.next_log_id;
+    let out = engine::apply(state, actor, action, rng, now()).expect("action accepted");
+    assert_eq!(state.version, version + 1, "one version per action");
+    assert_eq!(state.next_log_id, next_log + 1, "one log line per action");
+    assert_eq!(out.changes.log_from, state.log.len() - 1);
+    assert_no_leak(state, &out.changes);
+    out.changes
+}
+
+/// Apply an action that must be refused, and prove it changed nothing at all.
+fn refused(state: &mut RoomState, rng: &mut PlayRng, actor: SeatId, action: Action) -> ActionError {
+    let before = state.clone();
+    let err = engine::apply(state, actor, action, rng, now()).expect_err("action refused");
+    assert_eq!(*state, before, "a refusal changes nothing");
+    err
+}
+
+/// The visibility rules, checked against the state in the clear for every chair: a hand card
+/// another chair is sent is one revealed to the table or shown to that chair's seat; its
+/// `shown_to` is the whole list for the owner and at most `[me]` for anyone else; a seat's
+/// `hand` list is exactly the hand cards that chair may see, in hand order; and the patch
+/// sends a changed card in `cards` iff the chair may see it, else in `removed`.
+fn assert_no_leak(state: &RoomState, changes: &Changes) {
+    for viewer in VIEWERS {
+        let snap = view::snapshot_for(state, viewer);
+        for card in &snap.cards {
+            let real = card_of(state, card.id);
+            if viewer == Some(real.owner) {
+                assert_eq!(
+                    card.shown_to, real.shown_to,
+                    "the owner sees the whole list"
+                );
+            } else {
+                assert!(
+                    card.shown_to.is_empty() || viewer.is_some_and(|v| card.shown_to == [v]),
+                    "{viewer:?} sees only itself in shown_to: {:?}",
+                    card.shown_to
+                );
+            }
+            if real.zone == Zone::Hand && viewer != Some(real.owner) {
+                assert!(
+                    real.revealed || viewer.is_some_and(|v| real.shown_to.contains(&v)),
+                    "{viewer:?} was sent hand card {} it may not see",
+                    card.id
+                );
+            }
+            if real.zone != Zone::Hand {
+                assert!(!real.revealed && real.shown_to.is_empty(), "{}", card.id);
+            }
+        }
+        for seat in &snap.seats {
+            let expected: Vec<CardId> = seat_of(state, seat.id)
+                .hand
+                .iter()
+                .copied()
+                .filter(|id| {
+                    let c = card_of(state, *id);
+                    viewer == Some(seat.id)
+                        || c.revealed
+                        || viewer.is_some_and(|v| c.shown_to.contains(&v))
+                })
+                .collect();
+            assert_eq!(
+                seat.hand.as_ref(),
+                Some(&expected),
+                "{viewer:?} / {}",
+                seat.id
+            );
+            let sent: BTreeSet<CardId> = snap
+                .cards
+                .iter()
+                .filter(|c| c.zone == Zone::Hand && c.owner == seat.id)
+                .map(|c| c.id)
+                .collect();
+            assert_eq!(sent, expected.iter().copied().collect(), "{viewer:?}");
+        }
+        let patch = view::patch_for(state, changes, viewer);
+        for id in &changes.cards {
+            let visible = state
+                .cards
+                .get(id)
+                .is_some_and(|c| view::card_view(c, viewer).is_some());
+            assert_eq!(
+                patch.cards.iter().any(|c| c.id == *id),
+                visible,
+                "{viewer:?}"
+            );
+            assert_eq!(patch.removed.contains(id), !visible, "{viewer:?}");
+        }
+    }
+}
+
+/// A chair's view of one seat's hand: the `hand` id list its snapshot carries.
+fn hand_list(state: &RoomState, viewer: Option<SeatId>, seat: SeatId) -> Vec<CardId> {
+    seat_list(&view::snapshot_for(state, viewer), seat)
+}
+
+fn seat_list(snap: &Snapshot, seat: SeatId) -> Vec<CardId> {
+    snap.seats
+        .iter()
+        .find(|s| s.id == seat)
+        .and_then(|s| s.hand.clone())
+        .expect("a hand list")
+}
+
+/// The ids a chair's patch of `changes` sends as cards / as removed.
+fn patch_ids(
+    state: &RoomState,
+    changes: &Changes,
+    viewer: Option<SeatId>,
+) -> (BTreeSet<CardId>, BTreeSet<CardId>) {
+    let patch = view::patch_for(state, changes, viewer);
+    (
+        patch.cards.iter().map(|c| c.id).collect(),
+        patch.removed.iter().copied().collect(),
+    )
+}
+
+fn set(ids: &[CardId]) -> BTreeSet<CardId> {
+    ids.iter().copied().collect()
+}
+
+// ---------- reveal_hand ----------
+
+#[test]
+fn a_revealed_hand_is_public_until_each_card_leaves_it() {
+    let (mut state, mut rng) = started();
+    let h = hand(&state, ALICE);
+    assert_eq!(h.len(), 7);
+
+    // Reveal the whole hand: every other chair now sees all seven, in order.
+    let changes = step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::RevealHand { revealed: true },
+    );
+    let text = last_log(&state);
+    assert!(text.starts_with("Alice revealed their hand: "), "{text}");
+    for id in &h {
+        assert!(text.contains(&card_of(&state, *id).def.name), "{text}");
+    }
+    assert_eq!(changes.cards, set(&h));
+    assert_eq!(changes.seats, BTreeSet::from([ALICE]));
+    for viewer in VIEWERS {
+        assert_eq!(hand_list(&state, viewer, ALICE), h, "{viewer:?}");
+        let (cards, removed) = patch_ids(&state, &changes, viewer);
+        assert_eq!(cards, set(&h), "{viewer:?}");
+        assert!(removed.is_empty());
+    }
+
+    // Draw: the new card is not revealed — the reveal was of the hand as it was.
+    let changes = step(&mut state, &mut rng, ALICE, Action::Draw { n: 1 });
+    let drawn = *hand(&state, ALICE).last().unwrap();
+    assert!(!card_of(&state, drawn).revealed);
+    for viewer in [Some(BOB), Some(CARA), None] {
+        let snap = view::snapshot_for(&state, viewer);
+        let alice = snap.seats.iter().find(|s| s.id == ALICE).unwrap();
+        assert_eq!(alice.hand_count, 8);
+        assert_eq!(
+            alice.hand.as_ref(),
+            Some(&h),
+            "{viewer:?}: the list is unchanged"
+        );
+        let (cards, removed) = patch_ids(&state, &changes, viewer);
+        assert!(cards.is_empty());
+        assert_eq!(removed, set(&[drawn]));
+    }
+    assert_eq!(patch_ids(&state, &changes, Some(ALICE)).0, set(&[drawn]));
+
+    // Play a revealed card: on the battlefield it is public, and no longer "revealed".
+    let changes = step(&mut state, &mut rng, ALICE, mv(h[0], Zone::Battlefield));
+    let played = card_of(&state, h[0]);
+    assert!(!played.revealed && played.shown_to.is_empty());
+    for viewer in VIEWERS {
+        let (cards, _) = patch_ids(&state, &changes, viewer);
+        assert!(cards.contains(&h[0]));
+        let seen = view::snapshot_for(&state, viewer);
+        let seen = seen.cards.iter().find(|c| c.id == h[0]).unwrap();
+        assert_eq!(seen.zone, Zone::Battlefield);
+        assert!(!seen.revealed);
+    }
+    for viewer in [Some(BOB), Some(CARA), None] {
+        assert_eq!(hand_list(&state, viewer, ALICE), h[1..].to_vec());
+    }
+
+    // Put another revealed card into the library: everyone (Alice too) forgets it.
+    let changes = step(&mut state, &mut rng, ALICE, mv(h[1], Zone::Library));
+    assert!(!card_of(&state, h[1]).revealed);
+    for viewer in VIEWERS {
+        let (cards, removed) = patch_ids(&state, &changes, viewer);
+        assert!(!cards.contains(&h[1]));
+        assert!(removed.contains(&h[1]), "{viewer:?}");
+    }
+    for viewer in [Some(BOB), Some(CARA), None] {
+        assert_eq!(hand_list(&state, viewer, ALICE), h[2..].to_vec());
+    }
+
+    // Hide the hand: everyone else forgets the rest, and the line names nothing.
+    let changes = step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::RevealHand { revealed: false },
+    );
+    assert_eq!(last_log(&state), "Alice stopped revealing their hand");
+    assert_eq!(
+        changes.cards,
+        set(&h[2..]),
+        "only the cards whose flag changed"
+    );
+    for viewer in [Some(BOB), Some(CARA), None] {
+        assert!(hand_list(&state, viewer, ALICE).is_empty());
+        let (cards, removed) = patch_ids(&state, &changes, viewer);
+        assert!(cards.is_empty());
+        assert_eq!(removed, set(&h[2..]));
+    }
+    assert!(state.cards.values().all(|c| !c.revealed));
+
+    // Nothing is revealed now: stopping again is refused.
+    assert!(matches!(
+        refused(
+            &mut state,
+            &mut rng,
+            ALICE,
+            Action::RevealHand { revealed: false }
+        ),
+        ActionError::Invalid(_)
+    ));
+}
+
+#[test]
+fn revealing_an_empty_or_a_big_hand_is_bounded_and_still_one_line() {
+    let (mut state, mut rng) = started();
+    // A twelve-card hand: ten names, then a count.
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::Mulligan { hand_size: 12 },
+    );
+    let h = hand(&state, ALICE);
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::RevealHand { revealed: true },
+    );
+    let text = last_log(&state);
+    assert!(text.ends_with(" and 2 more"), "{text}");
+    for id in &h[..engine::MAX_REVEAL_NAMES] {
+        assert!(text.contains(&card_of(&state, *id).def.name), "{text}");
+    }
+    assert!(!text.contains(&card_of(&state, h[11]).def.name), "{text}");
+    assert!(h.iter().all(|id| card_of(&state, *id).revealed));
+
+    // An empty hand: revealing it succeeds and says so (real game information).
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::Mulligan { hand_size: 0 },
+    );
+    assert!(hand(&state, ALICE).is_empty());
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::RevealHand { revealed: true },
+    );
+    assert_eq!(last_log(&state), "Alice revealed their hand (no cards)");
+}
+
+// ---------- show_hand ----------
+
+#[test]
+fn a_hand_shown_to_one_seat_reaches_that_seat_alone_and_ends_with_each_card() {
+    let (mut state, mut rng) = started();
+    let h = hand(&state, ALICE);
+
+    // Show the whole hand to Bob.
+    let changes = step(&mut state, &mut rng, ALICE, show(BOB, None, true));
+    assert_eq!(last_log(&state), "Alice showed their hand to Bob");
+    assert_eq!(changes.cards, set(&h));
+    assert_eq!(changes.seats, BTreeSet::from([ALICE]));
+    // Bob sees every card, marked as shown to him (not revealed to the table)…
+    assert_eq!(hand_list(&state, Some(BOB), ALICE), h);
+    let bob = view::snapshot_for(&state, Some(BOB));
+    for id in &h {
+        let card = bob
+            .cards
+            .iter()
+            .find(|c| c.id == *id)
+            .expect("shown to Bob");
+        assert!(card.def.is_some());
+        assert_eq!(card.shown_to, vec![BOB]);
+        assert!(!card.revealed);
+    }
+    let (cards, removed) = patch_ids(&state, &changes, Some(BOB));
+    assert_eq!((cards, removed.is_empty()), (set(&h), true));
+    // …Alice sees the list on her own cards…
+    let alice = view::snapshot_for(&state, Some(ALICE));
+    assert!(
+        alice
+            .cards
+            .iter()
+            .filter(|c| c.zone == Zone::Hand && c.owner == ALICE)
+            .all(|c| c.shown_to == [BOB])
+    );
+    // …and Cara and a spectator see nothing: no card, no id in the list, nothing in `cards`.
+    // Their patch carries the changed ids in `removed`, exactly as a draw does (module docs).
+    for viewer in [Some(CARA), None] {
+        let snap = view::snapshot_for(&state, viewer);
+        assert!(seat_list(&snap, ALICE).is_empty());
+        assert!(!snap.cards.iter().any(|c| h.contains(&c.id)));
+        let (cards, removed) = patch_ids(&state, &changes, viewer);
+        assert!(cards.is_empty(), "{viewer:?}");
+        assert_eq!(removed, set(&h), "{viewer:?}");
+    }
+
+    // A card drawn later is not shown to Bob.
+    let changes = step(&mut state, &mut rng, ALICE, Action::Draw { n: 1 });
+    let drawn = *hand(&state, ALICE).last().unwrap();
+    assert!(card_of(&state, drawn).shown_to.is_empty());
+    assert_eq!(hand_list(&state, Some(BOB), ALICE), h);
+    let (cards, removed) = patch_ids(&state, &changes, Some(BOB));
+    assert!(cards.is_empty());
+    assert_eq!(removed, set(&[drawn]));
+
+    // A shown card put on top of the library and drawn straight back is no longer shown.
+    let changes = step(&mut state, &mut rng, ALICE, mv(h[0], Zone::Library));
+    assert!(card_of(&state, h[0]).shown_to.is_empty());
+    assert!(patch_ids(&state, &changes, Some(BOB)).1.contains(&h[0]));
+    assert_eq!(hand_list(&state, Some(BOB), ALICE), h[1..].to_vec());
+    let changes = step(&mut state, &mut rng, ALICE, Action::Draw { n: 1 });
+    assert_eq!(
+        hand(&state, ALICE).last(),
+        Some(&h[0]),
+        "the same card came back"
+    );
+    assert!(card_of(&state, h[0]).shown_to.is_empty());
+    assert!(patch_ids(&state, &changes, Some(BOB)).1.contains(&h[0]));
+    assert_eq!(hand_list(&state, Some(BOB), ALICE), h[1..].to_vec());
+
+    // A mulligan ends every show.
+    let changes = step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::Mulligan { hand_size: 7 },
+    );
+    assert!(state.cards.values().all(|c| c.shown_to.is_empty()));
+    assert!(hand_list(&state, Some(BOB), ALICE).is_empty());
+    let (cards, removed) = patch_ids(&state, &changes, Some(BOB));
+    assert!(cards.is_empty());
+    assert!(set(&h[1..]).is_subset(&removed));
+
+    // Show two chosen cards: Bob sees exactly those two.
+    let h = hand(&state, ALICE);
+    let changes = step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        show(BOB, Some(vec![h[3], h[1]]), true),
+    );
+    assert_eq!(
+        last_log(&state),
+        "Alice showed 2 cards from their hand to Bob"
+    );
+    assert_eq!(changes.cards, set(&[h[1], h[3]]));
+    assert_eq!(
+        hand_list(&state, Some(BOB), ALICE),
+        vec![h[1], h[3]],
+        "hand order"
+    );
+    assert_eq!(patch_ids(&state, &changes, Some(BOB)).0, set(&[h[1], h[3]]));
+    assert!(hand_list(&state, Some(CARA), ALICE).is_empty());
+
+    // Stop showing one of them by name, then the rest with the whole-hand form.
+    let changes = step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        show(BOB, Some(vec![h[3]]), false),
+    );
+    assert_eq!(last_log(&state), "Alice stopped showing 1 card to Bob");
+    let (cards, removed) = patch_ids(&state, &changes, Some(BOB));
+    assert_eq!((cards.is_empty(), removed), (true, set(&[h[3]])));
+    assert_eq!(hand_list(&state, Some(BOB), ALICE), vec![h[1]]);
+    let changes = step(&mut state, &mut rng, ALICE, show(BOB, None, false));
+    assert_eq!(last_log(&state), "Alice stopped showing their hand to Bob");
+    assert_eq!(changes.cards, set(&[h[1]]), "only what was still shown");
+    assert_eq!(patch_ids(&state, &changes, Some(BOB)).1, set(&[h[1]]));
+    assert!(hand_list(&state, Some(BOB), ALICE).is_empty());
+}
+
+#[test]
+fn a_card_shown_to_two_seats_tells_each_only_about_itself() {
+    let (mut state, mut rng) = started();
+    let h = hand(&state, ALICE);
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        show(BOB, Some(vec![h[0]]), true),
+    );
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        show(CARA, Some(vec![h[0]]), true),
+    );
+    assert_eq!(card_of(&state, h[0]).shown_to, vec![BOB, CARA], "sorted");
+    let shown_to = |state: &RoomState, viewer| {
+        view::card_view(card_of(state, h[0]), viewer).map(|c| c.shown_to)
+    };
+    assert_eq!(shown_to(&state, Some(ALICE)), Some(vec![BOB, CARA]));
+    assert_eq!(shown_to(&state, Some(BOB)), Some(vec![BOB]));
+    assert_eq!(shown_to(&state, Some(CARA)), Some(vec![CARA]));
+    assert_eq!(shown_to(&state, None), None);
+    // Showing it to Bob again changes nothing, so it is refused.
+    assert!(matches!(
+        refused(
+            &mut state,
+            &mut rng,
+            ALICE,
+            show(BOB, Some(vec![h[0]]), true)
+        ),
+        ActionError::Invalid(_)
+    ));
+    // Played face up, it is public — and its list is gone for everyone.
+    step(&mut state, &mut rng, ALICE, mv(h[0], Zone::Battlefield));
+    for viewer in VIEWERS {
+        assert_eq!(shown_to(&state, viewer), Some(Vec::new()));
+    }
+}
+
+#[test]
+fn a_card_both_shown_and_revealed_stays_with_the_shown_seat_when_the_reveal_ends() {
+    let (mut state, mut rng) = started();
+    let id = hand(&state, ALICE)[0];
+    step(&mut state, &mut rng, ALICE, show(BOB, Some(vec![id]), true));
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::Reveal {
+            card: id,
+            revealed: true,
+        },
+    );
+    for viewer in VIEWERS {
+        assert!(hand_list(&state, viewer, ALICE).contains(&id), "{viewer:?}");
+    }
+    let cara = view::card_view(card_of(&state, id), Some(CARA)).unwrap();
+    assert!(
+        cara.revealed && cara.shown_to.is_empty(),
+        "Cara learns nothing of Bob"
+    );
+    let bob = view::card_view(card_of(&state, id), Some(BOB)).unwrap();
+    assert!(bob.revealed && bob.shown_to == [BOB]);
+
+    let changes = step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::Reveal {
+            card: id,
+            revealed: false,
+        },
+    );
+    assert_eq!(
+        hand_list(&state, Some(BOB), ALICE),
+        vec![id],
+        "still shown to Bob"
+    );
+    assert_eq!(patch_ids(&state, &changes, Some(BOB)).0, set(&[id]));
+    for viewer in [Some(CARA), None] {
+        assert!(hand_list(&state, viewer, ALICE).is_empty());
+        let (cards, removed) = patch_ids(&state, &changes, viewer);
+        assert_eq!(
+            (cards.is_empty(), removed),
+            (true, set(&[id])),
+            "{viewer:?}"
+        );
+    }
+
+    // The whole-hand reveal and its end leave Bob's private show alone too.
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::RevealHand { revealed: true },
+    );
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::RevealHand { revealed: false },
+    );
+    assert_eq!(hand_list(&state, Some(BOB), ALICE), vec![id]);
+    assert!(hand_list(&state, Some(CARA), ALICE).is_empty());
+}
+
+#[test]
+fn show_hand_refusals_change_nothing() {
+    let (mut state, mut rng) = started();
+    let h = hand(&state, ALICE);
+    let bobs = hand(&state, BOB)[0];
+    let commander = seat_of(&state, ALICE).command[0];
+    let in_library = seat_of(&state, ALICE).library[0];
+    step(&mut state, &mut rng, ALICE, mv(h[6], Zone::Battlefield));
+    let on_battlefield = h[6];
+    let h = hand(&state, ALICE);
+
+    let cases: Vec<(Action, ActionError)> = vec![
+        (show(BOB, Some(vec![bobs]), true), ActionError::NotYourCard),
+        (
+            show(BOB, Some(vec![commander]), true),
+            ActionError::WrongZone,
+        ),
+        (
+            show(BOB, Some(vec![on_battlefield]), true),
+            ActionError::WrongZone,
+        ),
+        (
+            show(BOB, Some(vec![in_library]), true),
+            ActionError::NoSuchCard,
+        ),
+        (
+            show(BOB, Some(vec![999_999]), true),
+            ActionError::NoSuchCard,
+        ),
+        (
+            show(ALICE, None, true),
+            ActionError::Invalid("you can't show your hand to yourself"),
+        ),
+        (show(999, None, true), ActionError::NoSuchSeat),
+        (
+            show(BOB, Some(Vec::new()), true),
+            ActionError::Invalid("no cards given"),
+        ),
+        (
+            show(BOB, Some(vec![h[0], h[0]]), true),
+            ActionError::Invalid("those cards repeat"),
+        ),
+        (
+            show(
+                BOB,
+                Some(vec![h[0], h[1], h[2], h[3], h[4], h[5], bobs]),
+                true,
+            ),
+            ActionError::Invalid("that is more cards than your hand has"),
+        ),
+        // A good card beside a bad one: nothing at all is shown.
+        (
+            show(BOB, Some(vec![h[0], bobs]), true),
+            ActionError::NotYourCard,
+        ),
+        (
+            show(BOB, None, false),
+            ActionError::Invalid("nothing in your hand is shown to that seat"),
+        ),
+        (
+            show(BOB, Some(vec![h[0]]), false),
+            ActionError::Invalid("nothing in your hand is shown to that seat"),
+        ),
+    ];
+    for (action, expected) in cases {
+        assert_eq!(
+            refused(&mut state, &mut rng, ALICE, action.clone()),
+            expected,
+            "{action:?}"
+        );
+    }
+    assert!(state.cards.values().all(|c| c.shown_to.is_empty()));
+
+    // Already shown: showing again is a no-op, refused.
+    step(&mut state, &mut rng, ALICE, show(BOB, None, true));
+    assert_eq!(
+        refused(&mut state, &mut rng, ALICE, show(BOB, None, true)),
+        ActionError::Invalid("those cards are already shown to that seat")
+    );
+    // An empty hand has nothing to show.
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::Mulligan { hand_size: 0 },
+    );
+    assert_eq!(
+        refused(&mut state, &mut rng, ALICE, show(BOB, None, true)),
+        ActionError::Invalid("your hand is empty")
+    );
+    // An out seat may still be shown a hand (it still watches).
+    let (mut state, mut rng) = started();
+    step(&mut state, &mut rng, CARA, Action::Concede);
+    step(&mut state, &mut rng, ALICE, show(CARA, None, true));
+    assert_eq!(hand_list(&state, Some(CARA), ALICE), hand(&state, ALICE));
+}
+
+#[test]
+fn show_hand_never_names_a_card_and_the_log_keeps_shown_cards_hidden() {
+    let (mut state, mut rng) = started();
+    let h = hand(&state, ALICE);
+    let mut lines = Vec::new();
+    step(&mut state, &mut rng, ALICE, show(BOB, None, true));
+    lines.push(last_log(&state));
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        show(CARA, Some(vec![h[2]]), true),
+    );
+    lines.push(last_log(&state));
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        show(CARA, Some(vec![h[2]]), false),
+    );
+    lines.push(last_log(&state));
+    // A line that names the card where it sits (`hidden_label`) still calls a card shown
+    // to one seat "a card": the log is public.
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::ToggleFace { card: h[0] },
+    );
+    assert_eq!(last_log(&state), "Alice turned a card over");
+    // A hand → library move of a shown card is "a card" too (`move_label`).
+    step(&mut state, &mut rng, ALICE, mv(h[1], Zone::Library));
+    assert_eq!(last_log(&state), "Alice moved a card to the library");
+    step(&mut state, &mut rng, ALICE, show(BOB, None, false));
+    lines.push(last_log(&state));
+    for line in &lines {
+        assert!(!line.contains("Card "), "{line}");
+        assert!(!line.contains("General"), "{line}");
+    }
+    assert_eq!(lines[1], "Alice showed 1 card from their hand to Cara");
+    assert_eq!(lines[2], "Alice stopped showing 1 card to Cara");
+
+    // Only a public reveal names it.
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::Reveal {
+            card: h[0],
+            revealed: true,
+        },
+    );
+    let name = card_of(&state, h[0]).def.name.clone();
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::ToggleFace { card: h[0] },
+    );
+    assert_eq!(last_log(&state), format!("Alice turned {name} over"));
+}
+
+#[test]
+fn a_table_saved_before_shown_to_existed_still_loads() {
+    let (state, _) = started();
+    let mut json = serde_json::to_value(&state).expect("serialize");
+    for card in json["cards"].as_object_mut().expect("cards").values_mut() {
+        card.as_object_mut().expect("a card").remove("shown_to");
+    }
+    let back: RoomState = serde_json::from_value(json).expect("an old table loads");
+    assert!(back.cards.values().all(|c| c.shown_to.is_empty()));
+    assert_eq!(back, state);
+}
