@@ -1091,7 +1091,9 @@ describe('PlayTable for a spectator', () => {
     expect(button('Untap all')?.attributes('disabled')).toBeDefined()
     expect(button('Shuffle')?.attributes('disabled')).toBeDefined()
     expect(button('Token')?.attributes('disabled')).toBeDefined()
-    expect(wrapper.find('[aria-label="Roll a die"]').attributes('disabled')).toBeDefined()
+    expect(
+      wrapper.find('[aria-label="Roll or pick at random"]').attributes('disabled'),
+    ).toBeDefined()
 
     // A board you watch offers a closer look at a card, never "take control".
     const menus = wrapper.findAllComponents(PlayCardMenu)
@@ -1143,7 +1145,10 @@ describe('PlayTable refusals', () => {
     // Outside the table (so a dialog can't sit on it) and stacked above the dialogs' z-50.
     expect(banner()?.textContent).toContain('Not there')
     expect(wrapper.element.contains(banner())).toBe(false)
-    expect(region()?.className).toContain('z-[60]')
+    // The region sits in the banners' column (`PlayTableBanners`), which carries the stacking.
+    const column = document.body.querySelector('[data-play-banners]')
+    expect(column?.className).toContain('z-[60]')
+    expect(column?.contains(region())).toBe(true)
     expect(region()?.contains(banner())).toBe(true)
 
     vi.advanceTimersByTime(PLAY_ERROR_TTL_MS)

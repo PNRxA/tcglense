@@ -1,25 +1,20 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
 import { Layers } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import PlayZoneVerbConfirm from '@/components/play/table/PlayZoneVerbConfirm.vue'
 import { usePlayTableContext } from '@/composables/usePlayTable'
-import { confirmText, zoneVerbsFor, type PlayZoneVerb } from '@/lib/playBatch'
+import { usePlayZoneVerbs } from '@/composables/usePlayZoneVerbs'
+import type { PlayZoneVerb } from '@/lib/playBatch'
 
-// "All of this zone" verbs — Wrath of God, Bojuka Bog, Wheel of Fortune, Elixir of Immortality —
-// as one menu beside the zone they empty.
-//
-// Every one confirms first: each moves a whole zone at once, none can be undone by moving back
-// (the order is gone, a token stops existing, a shuffle is a shuffle), and the button sits on
-// the table where a stray press is cheap to make. The confirm names the count so "discard 1"
-// and "discard 11" don't read the same. The words and the frames live in `lib/playBatch`; this
-// renders them and asks.
+// A zone's own "all of this zone" menu, beside the zone it empties — the battlefield's corner
+// and the graveyard viewer's footer. (The hand's run lives in the hand menu, `PlayHandMenu`.)
+// The asking is `usePlayZoneVerbs`; this renders the trigger and the list.
 const props = withDefaults(
   defineProps<{
     source: PlayZoneVerb['source']
@@ -30,35 +25,13 @@ const props = withDefaults(
 )
 
 const table = usePlayTableContext()
-
-const verbs = computed(() =>
-  zoneVerbsFor(props.source).map((verb) => ({
-    ...verb,
-    count: table.selection.zoneVerbCount(verb.id),
-  })),
-)
-const empty = computed(() => verbs.value.every((verb) => verb.count === 0))
+const engine = usePlayZoneVerbs(table.selection, () => props.source)
+const { verbs, empty, ask, confirm } = engine
 
 const SOURCE_NAMES: Record<PlayZoneVerb['source'], string> = {
   graveyard: 'graveyard',
   hand: 'hand',
   battlefield: 'battlefield',
-}
-
-const pending = ref<(PlayZoneVerb & { count: number }) | null>(null)
-
-const pendingText = computed(() =>
-  pending.value ? confirmText(pending.value, pending.value.count) : '',
-)
-
-function ask(verb: PlayZoneVerb & { count: number }) {
-  pending.value = verb
-}
-
-function confirm() {
-  const verb = pending.value
-  pending.value = null
-  if (verb) table.selection.runZoneVerb(verb.id)
 }
 
 defineExpose({ verbs, ask, confirm })
@@ -101,19 +74,5 @@ defineExpose({ verbs, ask, confirm })
     </DropdownMenuContent>
   </DropdownMenu>
 
-  <Dialog :open="pending !== null" @update:open="(value: boolean) => !value && (pending = null)">
-    <DialogContent
-      class="bg-background w-[min(92vw,24rem)] rounded-xl border p-6 shadow-xl"
-      data-play-dialog="zone-verb"
-    >
-      <DialogTitle>{{ pending?.label }}?</DialogTitle>
-      <DialogDescription>{{ pendingText }} There's no undo.</DialogDescription>
-      <div class="mt-5 flex justify-end gap-2">
-        <Button variant="outline" @click="pending = null">Cancel</Button>
-        <Button variant="destructive" data-play-confirm="zone-verb" @click="confirm">
-          {{ pending?.label }}
-        </Button>
-      </div>
-    </DialogContent>
-  </Dialog>
+  <PlayZoneVerbConfirm :engine="engine" />
 </template>

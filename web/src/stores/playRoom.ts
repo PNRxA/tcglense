@@ -17,6 +17,7 @@ import type {
 } from '@/lib/api/play'
 import { playSocketUrl } from '@/lib/api/play'
 import { PlaySocket, type PlayConnection, type SocketFactory } from '@/lib/playSocket'
+import { liveRandomEntries, maxLogId } from '@/lib/playTable'
 
 /**
  * The live table as this browser sees it — the client half of the play socket.
@@ -34,6 +35,9 @@ import { PlaySocket, type PlayConnection, type SocketFactory } from '@/lib/playS
  * re-pushes on every seat change) and the **table** (`seats` / `cards` / `turn` / `log`,
  * present once the game has started). `status` reads off whichever is current.
  */
+
+/** How many live random outcomes the table's banner shows at once (oldest dropped first). */
+export const MAX_ANNOUNCEMENTS = 3
 
 export interface PlayError {
   id: number | null
@@ -97,6 +101,14 @@ export const usePlayRoomStore = defineStore('playRoom', () => {
   /** The last `look_top` / `search_library` answer, until the UI clears it. */
   const peek = ref<PlayPeek | null>(null)
   const lastError = ref<PlayError | null>(null)
+  /**
+   * The server-drawn outcomes (`random` log lines) that arrived **live**, newest last, for the
+   * table's announcement banner — capped at {@link MAX_ANNOUNCEMENTS}; the banner dismisses
+   * them. Never filled from a snapshot: see `liveRandomEntries`.
+   */
+  const announcements = ref<PlayLogEntry[]>([])
+  /** The highest log id already accounted for — a snapshot's backlog moves it silently. */
+  let logWatermark = 0
   let errorSeq = 0
   let errorTimer: ReturnType<typeof setTimeout> | undefined
   /** A monotonically increasing id stamped on outgoing actions, echoed on `error`. */
@@ -232,6 +244,9 @@ export const usePlayRoomStore = defineStore('playRoom', () => {
     turn.value = snapshot.turn
     table.value = snapshot.table ?? emptyTable()
     log.value = snapshot.log
+    // A backlog, not news: whatever it holds (a reconnect's missed rolls included) is in the
+    // log, and announcing it now would replay a die that landed minutes ago.
+    logWatermark = maxLogId(snapshot.log)
     winner.value = snapshot.winner
     if (room.value) room.value = { ...room.value, status: snapshot.status }
   }
@@ -261,6 +276,11 @@ export const usePlayRoomStore = defineStore('playRoom', () => {
     if (patch.log.length) {
       const merged = [...log.value, ...patch.log]
       log.value = merged.length > 300 ? merged.slice(merged.length - 300) : merged
+      const live = liveRandomEntries(logWatermark, patch.log)
+      logWatermark = live.watermark
+      if (live.fresh.length) {
+        announcements.value = [...announcements.value, ...live.fresh].slice(-MAX_ANNOUNCEMENTS)
+      }
     }
     if (room.value && room.value.status !== patch.status) {
       room.value = { ...room.value, status: patch.status }
@@ -322,6 +342,8 @@ export const usePlayRoomStore = defineStore('playRoom', () => {
     turn.value = null
     table.value = emptyTable()
     log.value = []
+    logWatermark = 0
+    announcements.value = []
     winner.value = null
     peek.value = null
     clearError()
@@ -358,6 +380,11 @@ export const usePlayRoomStore = defineStore('playRoom', () => {
     lastError.value = null
   }
 
+  /** The banner is done showing this announcement. */
+  function dismissAnnouncement(id: number): void {
+    announcements.value = announcements.value.filter((entry) => entry.id !== id)
+  }
+
   return {
     // identity
     game,
@@ -382,6 +409,7 @@ export const usePlayRoomStore = defineStore('playRoom', () => {
     winner,
     peek,
     lastError,
+    announcements,
     showError,
     mySeat,
     isHost,
@@ -400,6 +428,7 @@ export const usePlayRoomStore = defineStore('playRoom', () => {
     clearClosed,
     clearPeek,
     clearError,
+    dismissAnnouncement,
     // exposed for tests
     handleMessage,
   }

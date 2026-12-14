@@ -6,7 +6,6 @@ import PlayCardMenu from '@/components/play/table/PlayCardMenu.vue'
 import PlayHandActionBar from '@/components/play/table/PlayHandActionBar.vue'
 import PlayHandMenu from '@/components/play/table/PlayHandMenu.vue'
 import PlaySelectionBar from '@/components/play/table/PlaySelectionBar.vue'
-import PlayZoneVerbs from '@/components/play/table/PlayZoneVerbs.vue'
 import { usePlayTableContext } from '@/composables/usePlayTable'
 import { fanLayout } from '@/lib/playTable'
 import { shownTo, shownToLabel } from '@/lib/playTableHand'
@@ -25,7 +24,8 @@ import type { PlayCardView } from '@/lib/api/play'
 //
 // A card I revealed to the table carries `PlayCard`'s own "Revealed" chip; a card I'm showing to
 // particular players carries an eye marker naming them. The hand-level verbs (reveal the whole
-// hand, show it to one player) are `PlayHandMenu`, at the row's left edge.
+// hand, show it to one player, discard / exile / reveal at random, and the whole hand's own moves
+// — discard, bottom, redraw, wheel) are `PlayHandMenu`, at the row's left edge.
 //
 // The fan is measured off the hand's **own box**, with a `ResizeObserver` rather than a window
 // `resize` listener: most of what changes this row's width never resizes the window. Opening
@@ -112,10 +112,6 @@ function shownLabel(card: PlayCardView): string {
   <div class="relative w-full shrink-0">
     <PlaySelectionBar v-if="table.selection.showBar.value && !table.viewer.value" />
     <PlayHandActionBar v-else />
-    <!-- The whole-hand verbs (discard, redraw, wheel): a corner button over the row. -->
-    <div class="absolute top-1 right-1 z-30">
-      <PlayZoneVerbs source="hand" />
-    </div>
 
     <div class="bg-muted/40 border-border/60 flex w-full rounded-t-lg border-t">
       <div class="flex shrink-0 items-start pt-1 pl-1">

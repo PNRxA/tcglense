@@ -16,7 +16,7 @@ use crate::play::engine::layout::{auto_slot, row_for};
 use crate::play::engine::log::{hidden_label, push_log, zone_label};
 use crate::play::engine::table::{
     clamp01, controlled, holder_of, remove_from_zone, require_seat, seat_name, seat_pos,
-    tracked_card, unseen_sideboard,
+    set_revealed, tracked_card, unseen_sideboard,
 };
 use crate::play::engine::{ActionError, Changes, MAX_TOKEN_COUNT, MAX_TOTAL, valid_delta};
 use crate::play::rng::PlayRng;
@@ -474,9 +474,8 @@ pub(super) fn reveal(
     }
     // Not `hidden_label`: this action is what makes the card public.
     let name = instance.def.name.clone();
-    if let Some(instance) = state.cards.get_mut(&card) {
-        instance.revealed = revealed;
-    }
+    set_revealed(state, card, revealed, changes);
+    // Re-sent even when the flag was already so (this action has never refused that).
     changes.cards.insert(card);
     changes.seats.insert(actor);
     let text = if revealed {

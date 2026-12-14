@@ -33,8 +33,8 @@ use crate::play::engine::cards::{
     unchanged_counter,
 };
 use crate::play::engine::log::{
-    LibraryLanding, batch_move_text, batch_targets, card_hidden, hidden_label,
-    library_position_phrase, move_hides, push_log,
+    LibraryLanding, batch_move_text, batch_targets, hidden_label, library_position_phrase,
+    move_name, public_name, push_log,
 };
 use crate::play::engine::moves::{
     check_move, check_placement, going_face_down, move_card_core, relocate,
@@ -124,8 +124,7 @@ pub(super) fn move_cards(
         .map(|card| {
             let down = going_face_down(card.zone, card.face_down, zone, face_down);
             Before {
-                label: (!move_hides(card.zone, zone, card.face_down, down))
-                    .then(|| card.def.name.clone()),
+                label: move_name(&card.def.name, card.zone, zone, card.face_down, down),
                 from: card.zone,
                 owner: card.owner,
                 down,
@@ -251,7 +250,7 @@ pub(super) fn tap_cards(
     let mut single = String::new();
     for id in &cards {
         let card = on_own_battlefield(state, *id, actor)?;
-        labels.push((!card_hidden(card)).then(|| card.def.name.clone()));
+        labels.push(public_name(card));
         single = hidden_label(card);
     }
 
@@ -308,13 +307,7 @@ pub(super) fn counter_cards(
         let before = card.counters.get(&trimmed).copied().unwrap_or(0);
         let total = counter_total(before, delta);
         if total != before {
-            changing.push((
-                *id,
-                (!card_hidden(card)).then(|| card.def.name.clone()),
-                hidden_label(card),
-                before,
-                total,
-            ));
+            changing.push((*id, public_name(card), hidden_label(card), before, total));
         }
     }
     if changing.is_empty() {

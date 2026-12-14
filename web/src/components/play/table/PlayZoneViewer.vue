@@ -15,6 +15,7 @@ import PlayCardMenu from '@/components/play/table/PlayCardMenu.vue'
 import PlaySelectionBar from '@/components/play/table/PlaySelectionBar.vue'
 import PlayZoneVerbs from '@/components/play/table/PlayZoneVerbs.vue'
 import PlayCardCounterControls from '@/components/play/table/PlayCardCounterControls.vue'
+import PlayZoneRandomPick from '@/components/play/table/PlayZoneRandomPick.vue'
 import { usePlayTableContext } from '@/composables/usePlayTable'
 import { usePlayPeek } from '@/composables/usePlayPeek'
 import { cardName, faceDownLookLabel, isFaceDownExile, zoneLabel } from '@/lib/playTable'
@@ -266,6 +267,14 @@ const showsSelection = computed(
     (table.selection.zone.value === null || table.selection.zone.value === viewerZone.value),
 )
 
+/** A graveyard or exile on view — anyone's: where "pick a card at random" is offered. */
+const randomPile = computed(() => {
+  const current = state.value
+  if (current?.kind !== 'zone') return null
+  if (current.zone !== 'graveyard' && current.zone !== 'exile') return null
+  return { seatId: current.seatId, zone: current.zone }
+})
+
 function onOpenChange(value: boolean) {
   if (!value) table.closeViewer()
 }
@@ -462,8 +471,22 @@ function onOpenChange(value: boolean) {
       </div>
 
       <div class="mt-4 flex flex-wrap items-center justify-end gap-2">
-        <div v-if="ownZone && !isPeek && viewerZone === 'graveyard'" class="mr-auto">
-          <PlayZoneVerbs source="graveyard" label="Whole graveyard…" />
+        <!-- The pile's own whole-zone menu and its random pick share the footer's left edge. -->
+        <div
+          v-if="(ownZone && !isPeek && viewerZone === 'graveyard') || randomPile"
+          class="mr-auto flex flex-wrap items-center gap-2"
+        >
+          <PlayZoneVerbs
+            v-if="ownZone && !isPeek && viewerZone === 'graveyard'"
+            source="graveyard"
+            label="Whole graveyard…"
+          />
+          <PlayZoneRandomPick
+            v-if="randomPile"
+            :seat-id="randomPile.seatId"
+            :zone="randomPile.zone"
+            :cards="cards"
+          />
         </div>
         <p v-if="isPeek && !isLookTop" class="text-warning mr-auto text-xs">
           Remember to shuffle when you're done.

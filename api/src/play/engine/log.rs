@@ -17,13 +17,20 @@
 //! `hand::show_hand`) is still hidden from the table, so the log still says "a card". A new
 //! action that can name a card is a new caller of these two, never a new
 //! rule — the view (`view::card_view`) hides exactly what they hide, and the two must stay
-//! in step.
+//! in step. The at-random actions (`engine::random`) are such callers: `random_from_hand`
+//! names its picks through [`move_label`] (discard / exile — they land somewhere public) or
+//! [`hidden_label`] after revealing them, and `random_card` draws only among graveyard / exile
+//! cards the public may read (`view::sees_def` with no viewer — the same rule) and names the
+//! pick through [`hidden_label`].
+
+use std::collections::BTreeSet;
 
 use chrono::{DateTime, Utc};
 
 use crate::play::types::{
     CardInstance, LibraryEnd, LogEntry, LogKind, MAX_LOG, RoomState, SeatId, Zone,
 };
+use crate::play::view::sees_def;
 
 /// How many cards one log line names before it says "and N more" — a 30-card mill or
 /// reveal stays one bounded line (the MCP answers carry log lines under byte caps).
@@ -36,22 +43,26 @@ pub(super) const MAX_NAMED_IN_LINE: usize = 10;
 /// "a card". A face-down card in exile is "a face-down card" too — even the seat that may
 /// look at it is not the table. Everything else — the battlefield face up, a graveyard,
 /// exile face up, the command zone — is public, and named.
+///
+/// Decided by [`sees_def`] — the view's one readability rule — for the public (a spectator,
+/// `viewer: None`, so a `shown_to` grant never counts) with no library top shown (the log
+/// never names a library card through this helper; `reveal_top_text` is the deliberate
+/// exception), so the log and the view cannot drift apart.
 pub(super) fn hidden_label(card: &CardInstance) -> String {
-    match card.zone {
-        Zone::Battlefield | Zone::Exile if card.face_down => "a face-down card".to_string(),
-        _ if card_hidden(card) => "a card".to_string(),
-        _ => card.def.name.clone(),
-    }
+    public_name(card).unwrap_or_else(|| {
+        if card.face_down && matches!(card.zone, Zone::Battlefield | Zone::Exile) {
+            "a face-down card".to_string()
+        } else {
+            "a card".to_string()
+        }
+    })
 }
 
-/// Whether [`hidden_label`] withholds this card's name — the one predicate a batch line asks.
-pub(super) fn card_hidden(card: &CardInstance) -> bool {
-    match card.zone {
-        Zone::Battlefield | Zone::Exile => card.face_down,
-        Zone::Hand => !card.revealed,
-        Zone::Library | Zone::Sideboard => true,
-        Zone::Graveyard | Zone::Command => false,
-    }
+/// The card's name when the log may say it — the public view reads it (`sees_def` for no
+/// viewer) — else `None`. The one rule behind [`hidden_label`], which a batch line
+/// (`tap_cards`, `counter_cards`) asks too, so it can tell a name from a placeholder.
+pub(super) fn public_name(card: &CardInstance) -> Option<String> {
+    sees_def(card, None, &BTreeSet::new()).then(|| card.def.name.clone())
 }
 
 pub(super) fn zone_label(zone: Zone) -> &'static str {
@@ -114,20 +125,23 @@ pub(super) fn move_label(
     was_face_down: bool,
     going_face_down: bool,
 ) -> String {
-    if move_hides(from, to, was_face_down, going_face_down) {
-        "a card".to_string()
-    } else {
-        name.to_string()
-    }
+    move_name(name, from, to, was_face_down, going_face_down)
+        .unwrap_or_else(|| "a card".to_string())
 }
 
-/// Whether [`move_label`] withholds the moving card's name — the one predicate a batch line
-/// asks.
-pub(super) fn move_hides(from: Zone, to: Zone, was_face_down: bool, going_face_down: bool) -> bool {
+/// The moving card's name when [`move_label`] may say it, else `None` — the one rule behind
+/// it, which a `move_cards` batch line asks too, so it can tell a name from "a card".
+pub(super) fn move_name(
+    name: &str,
+    from: Zone,
+    to: Zone,
+    was_face_down: bool,
+    going_face_down: bool,
+) -> Option<String> {
     let hidden_source =
         matches!(from, Zone::Library | Zone::Hand | Zone::Sideboard) || was_face_down;
     let hidden_destination = matches!(to, Zone::Library | Zone::Hand | Zone::Sideboard);
-    going_face_down || (hidden_source && hidden_destination)
+    (!(going_face_down || (hidden_source && hidden_destination))).then(|| name.to_string())
 }
 
 /// `1st`, `2nd`, `3rd`, `4th`, … `11th`, `12th`, `13th`, … `21st`, `22nd`, `23rd`, `111th`.
@@ -243,8 +257,8 @@ pub(super) fn reveal_top_text(who: &str, cards: &[&CardInstance]) -> String {
 // ---------- Batches ----------
 //
 // A batch action (`move_cards`, `tap_cards`, `counter_cards`) writes **one** line for all its
-// cards, from the very labels a single line would use — each `None` where [`card_hidden`] /
-// [`move_hides`] withholds the name. It names the cards only when *every* one may be named and
+// cards, from the very labels a single line would use — each `None` where [`public_name`] /
+// [`move_name`] (the rules behind [`hidden_label`] / [`move_label`]) withhold the name. It names the cards only when *every* one may be named and
 // there are at most [`NAMED_BATCH_CAP`]; otherwise it gives a count. So one hidden card
 // anywhere in the batch makes the whole line a count — a list naming the rest would say which
 // card was the hidden one by elimination. A batch of one logs exactly its single twin's line

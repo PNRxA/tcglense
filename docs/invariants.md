@@ -1106,14 +1106,20 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   moves at once at this table", never an engine refusal, never a partial batch). Batching
   saves round trips, never rate. **(4) The input mirrors `Action`.**
   `play_action`'s `action` (and each of `actions`) is `PlayAction`, the engine enum's tags and fields with
-  assistant-facing docs and a defaulted `count`; an omitted `x`/`y` passes through as absent
+  assistant-facing docs and a defaulted `count` (`create_token`'s; `roll`'s `count`, a
+  `random_card`'s `cards` and a `random_player`'s `opponent` stay absent / `false` exactly as
+  on the socket, and `random_card`'s `zone` is narrowed to `graveyard` / `exile` in the schema —
+  the same JSON either way; a random result is the table's draw, allowed anywhere in a batch
+  like `roll` always was, the description telling the assistant that it learns the result only
+  from the answer, so a move depending on it goes in the next call); an omitted `x`/`y` passes through as absent
   (never a made-up centre) so the engine's auto-layout files the card into its type's row —
   the descriptions tell the assistant to omit them; the conversion is an exhaustive
   `match`, `action::offered` is an exhaustive `match` over `Action` (checked at run time
-  too), and a test pins every offered tag through serde both ways (39 of them, the no-look
+  too), and a test pins every offered tag through serde both ways (42 of them, the no-look
   `move_from_library`, `reveal_top` and `keep_top_revealed`, the hand's `reveal_hand` and
   `show_hand`, `let_look`, `commander_cast`, `set_designation`, `set_seat_flag`,
-  `set_day_night` and the `{ from_top: n }` placement included) — `set_active` / `end_game`
+  `set_day_night`, the at-random `random_from_hand` / `random_card` / `random_player` and the
+  `{ from_top: n }` placement included) — `set_active` / `end_game`
   (the host's; an assistant seat never is) and `set_position` (a screen drag) are never
   offered. A seat's revealed library top is public, so the table answer carries it as cards
   (`PlaySeat::library_top`, top first, shed like the other cards and, as a last resort, cut
@@ -2339,7 +2345,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   entries this call added however many fell off the front. A refused action leaves the state
   untouched — every arm validates before it mutates — so an `ActionError` is never half an
   action. A new action goes in the arm's own module (`engine::moves` zones + the two library
-  reads, `engine::cards` permanents + tokens, `engine::hand` hand reveals/shows, `engine::players` life/turn/chat/endings,
+  reads, `engine::cards` permanents + tokens, `engine::hand` hand reveals/shows, `engine::players` life/turn/dice/chat/endings, `engine::random` the at-random picks,
   `engine::batch` the many-card twins) over
   the shared lookups in `engine::table`; the ownership check `controlled` and the holder rule
   `holder_of` have exactly one definition each and keep it. A battlefield arrival **without
@@ -2570,8 +2576,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   test (batch vs N `move_card`s, every viewer and a spectator, into a graveyard, a library and
   exile face down), as is `redraw_hand` against `mulligan`. A `move_cards` of **one** card runs `move_card`'s own `move_card_core` (so it
   logs byte-identically, library position wording included); two or more write **one** line,
-  built by `log`'s batch helpers over the same hiding predicates a single line uses
-  (`card_hidden` behind `hidden_label`, `move_hides` behind `move_label`): names only when
+  built by `log`'s batch helpers over the very rules a single line uses — `log::public_name`
+  (the one `sees_def`-for-the-public rule `hidden_label` is built on) and `log::move_name`
+  (the rule `move_label` is built on), never a parallel predicate: names only when
   **every** card may be named and there are ≤ `NAMED_BATCH_CAP` (6) of them, otherwise a count
   (with the source zone when all came from one) — so a single hidden card (a hand or library
   or sideboard on both ends, face down on the battlefield or in exile) makes the line a count,
@@ -2669,6 +2676,47 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   enforced anywhere**, deliberately; this is a manual table, the log is the record, and
   "fixing" that would be a different product. Said once here so no future rule-check has a
   precedent to cite.
+- **Every random outcome at the table is the engine's draw, announced once to everyone.** A
+  roll (`count` dice), a coin, `random_from_hand`, `random_card` and `random_player` draw
+  their result inside `engine::apply` from the room's `PlayRng` — never supplied, chosen or
+  seeded by a client, and nothing about a draw goes back privately — over candidates
+  enumerated in a fixed order from the state (hand order, zone order, `turn_order`), and log
+  it as **one** `LogKind::Random` line for the whole table (one version, however many dice
+  or cards; a refusal is decided before anything is drawn). `random_from_hand` is the hand
+  **owner's** alone (no seat parameter): it picks without replacement (`PlayRng::sample`)
+  over the **whole** hand — a revealed card, one shown to a seat and a hidden one weigh the
+  same — in random order, and its line names the picks only (never a position), so it says
+  nothing about which slots they came from; it moves a discard / exile **face up** through
+  the log-free move body (`moves::relocate`, the one `move_card_core` logs; this action logs
+  its one line — and, exactly like an ordinary face-up hand → graveyard / exile move, no
+  re-mint: the table watches it land; with the action's one `PlayRng`), so `relocate`'s
+  `table::conceal` ends a reveal or a `show_hand` show on the way out exactly as for any move;
+  a `reveal` sets the **same** `revealed` flag `reveal` / `reveal_hand` set, through the one
+  writer `table::set_revealed` (a card's `shown_to` is left as it was — a reveal never ends a
+  show), so it renders, patches and ends (leaving the hand, a concede) like theirs, and over a
+  non-empty hand every card of which is already revealed it is `reveal_hand`'s own refused
+  no-op (`invalid` "your hand is already revealed", decided before anything is drawn) — a
+  partly revealed hand is drawn over whole, a pick already revealed staying so; its
+  outcomes exactly discard / exile / reveal — never the sideboard, a library or the
+  battlefield (an exhaustive match pins it) — and names only cards that land somewhere public
+  or become revealed — through `log::move_label` / `log::hidden_label`, never `def.name`
+  directly. `random_card` reads a public pile only (graveyard / exile, any seat's; `sideboard`
+  is `invalid` like every other zone), draws only among cards a spectator may read —
+  `view::sees_def` with no viewer and the shown library tops, the view's **one** readability
+  rule, which `log::hidden_label` asks too — so a **face-down exiled card is never a
+  candidate, never picked and never named**, not even when the actor is its owner or its
+  `visible_to` seat (eligibility is the public's view, not the actor's); naming one in `cards`
+  is the same `invalid` "the table can't see that card" any unreadable pile card gets (its
+  back and id are on the table for everyone — no oracle beyond what the pile shows), and the
+  subset line's "K of the M cards" counts only readable cards as M, so the announced odds say
+  nothing about the face-down ones — and **only announces — it never moves or changes a card**, even the
+  actor's own: ownership stays with the ordinary move. An id in `cards` the actor cannot know
+  is there (a library card, another seat's hand or sideboard card) is `no_such_card`, the
+  answer a made-up id gets (`view::knows_of` decides "knows it is there"), so `cards`
+  is no existence oracle. `random_player` only announces too (never sets the active seat) and
+  picks among seats not `out`; like every action, all of these are refused to an out seat
+  (`seat_out`), and a spectator has no seat to send them from. A shuffle and `bottom_random` have no outcome to show
+  and stay `Action` lines.
 - **Counters, cast counts, designations: what the engine records, never automates.**
   (1) **Counters live only on cards in a public zone** — battlefield, graveyard, exile,
   command, a companion waiting there included. One check, shared by `counter` and

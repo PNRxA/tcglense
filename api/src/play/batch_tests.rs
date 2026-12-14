@@ -1574,7 +1574,7 @@ fn redraw_hand_with_shown_and_revealed_cards_is_a_mulligan_to_every_viewer() {
 #[test]
 fn a_revealed_hand_card_is_named_like_move_card_names_it() {
     // Revealed or not, a hand card going somewhere public is named and one going somewhere
-    // hidden is "a card" — `move_label`'s rule, which `move_hides` mirrors: so a batch of a
+    // hidden is "a card" — `move_label`'s rule (`log::move_name`, which the batch asks too): so a batch of a
     // revealed and an unrevealed card to the graveyard names both, and to the library counts.
     let (mut state, mut rng, hand) = shown_hand();
     let names: Vec<String> = hand

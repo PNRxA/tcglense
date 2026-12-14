@@ -6,6 +6,7 @@ import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import PlayTable from '../PlayTable.vue'
 import PlayCardMenu from '../PlayCardMenu.vue'
 import PlayZoneVerbs from '../PlayZoneVerbs.vue'
+import PlayHandMenu from '../PlayHandMenu.vue'
 import { usePlayRoomStore } from '@/stores/playRoom'
 import type { PlayCardView, PlaySeatSnapshot, PlaySnapshot, PlayZone } from '@/lib/api/play'
 
@@ -130,6 +131,26 @@ function snapshot(): PlaySnapshot {
 }
 
 const mounted: { unmount: () => void }[] = []
+
+/**
+ * A whole-zone verb menu's script: the hand's run lives in the hand menu (`PlayHandMenu`), the
+ * battlefield's and graveyard's in their own `PlayZoneVerbs`.
+ */
+function verbMenu(wrapper: ReturnType<typeof mount>, source: string) {
+  type Menu = {
+    verbs: { id: string; count: number }[]
+    ask: (verb: { id: string; count: number }) => void
+  }
+  if (source === 'hand') {
+    const vm = wrapper.findComponent(PlayHandMenu).vm as unknown as {
+      wholeHand: Menu['verbs']
+      askWhole: Menu['ask']
+    }
+    return { verbs: vm.wholeHand, ask: vm.askWhole }
+  }
+  return wrapper.findAllComponents(PlayZoneVerbs).find((c) => c.props('source') === source)!
+    .vm as unknown as Menu
+}
 
 function mountTable(state: PlaySnapshot = snapshot()) {
   const store = usePlayRoomStore()
@@ -272,13 +293,7 @@ describe('PlayTable whole-zone verbs', () => {
   })
 
   function verbs(wrapper: ReturnType<typeof mount>, source: string) {
-    const component = wrapper
-      .findAllComponents(PlayZoneVerbs)
-      .find((c) => c.props('source') === source)!
-    return component.vm as unknown as {
-      verbs: { id: string; count: number }[]
-      ask: (verb: { id: string; count: number }) => void
-    }
+    return verbMenu(wrapper, source)
   }
 
   async function confirmVerb(wrapper: ReturnType<typeof mount>, source: string, id: string) {
@@ -435,11 +450,7 @@ describe('PlayTable multi-select regressions', () => {
       cards: base.cards.filter((c) => c.id !== 102 && c.id !== 103),
     }
     const { wrapper } = mountTable(state)
-    const menu = wrapper.findAllComponents(PlayZoneVerbs).find((c) => c.props('source') === 'hand')!
-      .vm as unknown as {
-      verbs: { id: string; count: number }[]
-      ask: (verb: { id: string; count: number }) => void
-    }
+    const menu = verbMenu(wrapper, 'hand')
     menu.ask(menu.verbs.find((v) => v.id === 'hand_to_graveyard')!)
     await nextTick()
     await nextTick()
@@ -479,5 +490,64 @@ describe('PlayTable multi-select and revealed hands', () => {
       .map((el) => el.attributes('data-play-card'))
     expect(picked).toEqual(['101'])
     expect(send).not.toHaveBeenCalled()
+  })
+})
+
+describe('the hand menu carries the whole-hand verbs', () => {
+  beforeEach(() => setActivePinia(createPinia()))
+  afterEach(() => {
+    while (mounted.length) mounted.pop()?.unmount()
+    document.body.innerHTML = ''
+  })
+
+  it('offers them as one run inside the hand menu, and no second hand menu exists', () => {
+    const { wrapper } = mountTable()
+    expect(wrapper.find('[data-play-zone-verbs="hand"]').exists()).toBe(false)
+    expect(wrapper.findAll('[data-play-hand-menu]')).toHaveLength(1)
+    expect(verbMenu(wrapper, 'hand').verbs.map((v) => v.id)).toEqual([
+      'hand_to_graveyard',
+      'hand_to_library_bottom',
+      'hand_redraw',
+      'hand_wheel',
+    ])
+  })
+})
+
+describe('a refused batch, through the table banners', () => {
+  beforeEach(() => setActivePinia(createPinia()))
+  afterEach(() => {
+    while (mounted.length) mounted.pop()?.unmount()
+    document.body.innerHTML = ''
+  })
+
+  it('shows the refusal in the banner column and puts the selection back', async () => {
+    const { wrapper, store, send } = mountTable()
+    send.mockReturnValue(5)
+    shiftClick(wrapper, 111)
+    shiftClick(wrapper, 113)
+    await nextTick()
+    const bar = wrapper.find('[data-play-selection-bar]')
+    await bar
+      .findAll('button')
+      .find((b) => b.text() === 'Graveyard')!
+      .trigger('click')
+    await nextTick()
+    expect(wrapper.findAll('[data-play-picked]')).toHaveLength(0)
+
+    store.handleMessage({
+      type: 'error',
+      id: 5,
+      code: 'not_your_card',
+      message: 'that card is not yours',
+    })
+    await nextTick()
+    const banners = document.body.querySelector('[data-play-banners]')
+    expect(banners?.querySelector('[data-play-error]')?.textContent).toContain(
+      'that card is not yours',
+    )
+    const picked = wrapper
+      .findAll('[data-play-picked]')
+      .map((el) => el.attributes('data-play-card'))
+    expect(picked).toEqual(['111', '113'])
   })
 })

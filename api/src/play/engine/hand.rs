@@ -18,7 +18,7 @@ use std::collections::BTreeSet;
 use chrono::{DateTime, Utc};
 
 use crate::play::engine::log::{cards_phrase, name_list, push_log};
-use crate::play::engine::table::{controlled, require_seat, seat_name, seat_pos};
+use crate::play::engine::table::{controlled, require_seat, seat_name, seat_pos, set_revealed};
 use crate::play::engine::{ActionError, Changes};
 use crate::play::types::{CardId, LogKind, RoomState, SeatId, Zone};
 
@@ -60,11 +60,8 @@ pub(super) fn reveal_hand(
     // Not `hidden_label`: this action is what makes the cards public.
     let mut names = Vec::with_capacity(hand.len());
     for id in &hand {
-        if let Some(card) = state.cards.get_mut(id) {
-            if card.revealed != revealed {
-                card.revealed = revealed;
-                changes.cards.insert(*id);
-            }
+        set_revealed(state, *id, revealed, changes);
+        if let Some(card) = state.cards.get(id) {
             names.push(card.def.name.clone());
         }
     }

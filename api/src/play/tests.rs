@@ -3216,7 +3216,15 @@ fn end_game_is_host_only_and_names_a_winner() {
 fn dice_and_coins_land_in_range_and_are_bounded() {
     let (mut state, mut rng) = started(2);
     for _ in 0..30 {
-        act(&mut state, &mut rng, ALICE, Action::Roll { sides: 20 });
+        act(
+            &mut state,
+            &mut rng,
+            ALICE,
+            Action::Roll {
+                sides: 20,
+                count: None,
+            },
+        );
         let text = last_log(&state);
         let value: u32 = text
             .rsplit(' ')
@@ -3233,7 +3241,12 @@ fn dice_and_coins_land_in_range_and_are_bounded() {
     }
     for sides in [0, 1, 1001] {
         assert!(matches!(
-            fails(&mut state, &mut rng, ALICE, Action::Roll { sides }),
+            fails(
+                &mut state,
+                &mut rng,
+                ALICE,
+                Action::Roll { sides, count: None }
+            ),
             ActionError::Invalid(_)
         ));
     }
@@ -3635,6 +3648,8 @@ fn actions_are_refused_before_the_game_starts() {
     assert_eq!(state.version, 0);
     assert!(state.log.is_empty());
 }
+
+mod random;
 
 // The batch actions and `redraw_hand` live beside this file (it is long enough), sharing its
 // helpers as a child module.
