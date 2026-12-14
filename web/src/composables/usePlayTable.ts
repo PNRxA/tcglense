@@ -18,6 +18,7 @@ import {
   PLAY_LONG_PRESS_MS,
   PLAY_LOOK_TOP_MAX,
   boardHost,
+  controlReceivers,
   exceedsDragThreshold,
   menuActionsFor,
   parseCount,
@@ -147,6 +148,8 @@ export interface PlayTableApi {
   openOpponent: Ref<number | null>
   /** The battlefield card an "attach to…" is being picked for. */
   attachFor: Ref<number | null>
+  /** The battlefield card a "give control to…" receiver is being picked for. */
+  giveControlFor: Ref<number | null>
   logOpen: Ref<boolean>
   wakeLock: WakeLock
   /** Register my battlefield element — the coordinate space every drop resolves against. */
@@ -188,6 +191,8 @@ export interface MoveOptions {
   x?: number | null
   y?: number | null
   faceDown?: boolean | null
+  /** Onto the battlefield face up: which face it enters showing (absent = the front). */
+  face?: number | null
 }
 
 const PLAY_TABLE_KEY: InjectionKey<PlayTableApi> = Symbol('play-table')
@@ -277,6 +282,7 @@ export function usePlayTable(): PlayTableApi {
   const viewer = ref<PlayViewerState | null>(null)
   const tokenOpen = ref(false)
   const attachFor = ref<number | null>(null)
+  const giveControlFor = ref<number | null>(null)
   const logOpen = ref(true)
   const lifeOpen = ref(false)
   const logSheetOpen = ref(false)
@@ -363,6 +369,8 @@ export function usePlayTable(): PlayTableApi {
       x: opts.x ?? null,
       y: opts.y ?? null,
       face_down: opts.faceDown ?? null,
+      // Only when asked: every other move keeps the exact frame it always sent.
+      ...(opts.face != null ? { face: opts.face } : {}),
     })
   }
 
@@ -715,8 +723,14 @@ export function usePlayTable(): PlayTableApi {
   // ---- the menu ----------------------------------------------------------------------
 
   function menuFor(card: PlayCardView, zone: PlayZone) {
-    const actions = menuActionsFor(card, zone, isMine(card), store.format)
-    // Once the game is over the only thing left to do with a card is look at it.
+    const actions = menuActionsFor(card, zone, isMine(card), store.format, {
+      viewer: store.mySeat,
+      seats: store.seats,
+    })
+    // `canAct` is the one gate (note 5): a finished game, a spectator and a conceded seat are
+    // left only a closer look. `ctx` is passed for what the entries depend on (the copy and
+    // give-control rules); its own spectator/out collapse is the same predicate, so the two
+    // can't disagree.
     return canAct.value ? actions : actions.filter((action) => action.id === 'view')
   }
 
@@ -782,6 +796,17 @@ export function usePlayTable(): PlayTableApi {
       case 'clone':
         send({ type: 'clone_card', card: card.id })
         return
+      case 'give_control': {
+        // Offered only with exactly one seat to give it to; re-read here so a seat that went
+        // out since the menu opened is never the one it lands on.
+        const receivers = controlReceivers(card, store.mySeat, store.seats)
+        const to = receivers.length === 1 ? receivers[0] : undefined
+        if (to) send({ type: 'give_control', card: card.id, to: to.id })
+        return
+      }
+      case 'give_control_pick':
+        giveControlFor.value = card.id
+        return
       case 'take_control':
         // No position: the card's spot on *their* board is the same grid slot as one on mine,
         // so it would land dead on my own card — the server slots it into my row instead.
@@ -792,6 +817,10 @@ export function usePlayTable(): PlayTableApi {
         return
       case 'play_face_down':
         playCard(card, null, true)
+        return
+      case 'play_back_face':
+        // No position, like "Play": the server files it into the row its back face's type is.
+        moveCard(card, 'battlefield', { face: 1 })
         return
       case 'to_hand':
         moveCard(card, 'hand')
@@ -959,6 +988,7 @@ export function usePlayTable(): PlayTableApi {
     logSheetOpen,
     openOpponent,
     attachFor,
+    giveControlFor,
     logOpen,
     wakeLock,
     setBattlefield,

@@ -121,6 +121,7 @@ fn mv(card: CardId, zone: Zone) -> Action {
         x: None,
         y: None,
         face_down: None,
+        face: None,
     }
 }
 
@@ -462,6 +463,7 @@ fn move_hand_to_battlefield_places_and_untaps() {
             x: Some(2.5),
             y: Some(-1.0),
             face_down: None,
+            face: None,
         },
     );
     let card = card_of(&state, id);
@@ -531,6 +533,7 @@ fn move_to_the_library_honours_placement() {
             x: None,
             y: None,
             face_down: None,
+            face: None,
         },
     );
     let library = &seat_of(&state, ALICE).library;
@@ -1135,6 +1138,7 @@ fn the_log_never_names_a_card_that_stayed_hidden() {
             x: None,
             y: None,
             face_down: None,
+            face: None,
         },
     );
     assert_eq!(last_log(&state), "Alice moved a card to the library");
@@ -1152,6 +1156,7 @@ fn the_log_never_names_a_card_that_stayed_hidden() {
             x: Some(0.2),
             y: Some(0.2),
             face_down: Some(true),
+            face: None,
         },
     );
     assert_eq!(last_log(&state), "Alice moved a card to the battlefield");
@@ -1312,6 +1317,7 @@ fn toggle_face_never_names_a_card_the_view_hides() {
             x: Some(0.3),
             y: Some(0.3),
             face_down: Some(true),
+            face: None,
         },
     );
     act(
@@ -1723,6 +1729,7 @@ fn cloning_a_face_down_card_copies_it_face_down_and_unnamed() {
             x: Some(0.3),
             y: Some(0.3),
             face_down: Some(true),
+            face: None,
         },
     );
     let out = act(&mut state, &mut rng, ALICE, Action::CloneCard { card: id });
@@ -1742,6 +1749,741 @@ fn cloning_a_face_down_card_copies_it_face_down_and_unnamed() {
         let theirs = view::card_view(card_of(&state, copy_id), viewer).expect("visible as an id");
         assert!(theirs.def.is_none(), "the copy hides what the original hid");
     }
+}
+
+// ---------- Copies of what you can see, handing over control, back faces ----------
+
+/// The battlefield rows' centres (`engine::layout::ROW_Y`): creatures, other, artifacts, lands.
+const CREATURE_ROW: f32 = 0.15;
+const ARTIFACT_ROW: f32 = 0.61;
+const LAND_ROW: f32 = 0.84;
+
+/// Apply an accepted action and check the engine's contract on the way: one version, one log
+/// line (these tables stay well under `MAX_LOG`), and `log_from` pointing at that line.
+fn step(
+    state: &mut RoomState,
+    rng: &mut PlayRng,
+    actor: SeatId,
+    action: Action,
+) -> engine::Outcome {
+    let (version, log_len) = (state.version, state.log.len());
+    let out = act(state, rng, actor, action);
+    assert_eq!(state.version, version + 1, "one version per action");
+    assert_eq!(state.log.len(), log_len + 1, "one log line per action");
+    assert_eq!(out.changes.log_from, log_len);
+    out
+}
+
+/// Refuse an action and prove it changed nothing at all (version, log, cards, seats).
+fn refused(state: &mut RoomState, rng: &mut PlayRng, actor: SeatId, action: Action) -> ActionError {
+    let before = state.clone();
+    let err = fails(state, rng, actor, action);
+    assert_eq!(
+        *state, before,
+        "a refused action leaves the table untouched"
+    );
+    err
+}
+
+/// The one card this action created (the copy).
+fn created(state: &RoomState, out: &engine::Outcome) -> CardId {
+    *out.changes
+        .cards
+        .iter()
+        .find(|id| state.cards.get(id).is_some_and(|c| c.def.is_token))
+        .expect("a new token")
+}
+
+fn give(card: CardId, to: SeatId) -> Action {
+    Action::GiveControl { card, to }
+}
+
+fn play_as(card: CardId, face: Option<u8>) -> Action {
+    Action::MoveCard {
+        card,
+        zone: Zone::Battlefield,
+        placement: None,
+        x: None,
+        y: None,
+        face_down: None,
+        face,
+    }
+}
+
+#[test]
+fn copying_an_opponents_permanent_makes_my_token_which_dies_when_it_leaves() {
+    let (mut state, mut rng) = started(2);
+    let theirs = play_from_hand(&mut state, &mut rng, BOB, 0);
+    let name = card_of(&state, theirs).def.name.clone();
+    step(
+        &mut state,
+        &mut rng,
+        BOB,
+        Action::Tap {
+            card: theirs,
+            tapped: true,
+        },
+    );
+    step(
+        &mut state,
+        &mut rng,
+        BOB,
+        Action::Counter {
+            card: theirs,
+            name: "+1/+1".to_string(),
+            delta: 2,
+        },
+    );
+    let bob_before = seat_of(&state, BOB).clone();
+    let original = card_of(&state, theirs).clone();
+
+    let out = step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::CloneCard { card: theirs },
+    );
+    let copy_id = created(&state, &out);
+    let copy = card_of(&state, copy_id);
+    assert_ne!(copy_id, theirs);
+    assert_eq!((copy.owner, copy.controller), (ALICE, ALICE));
+    assert_eq!(copy.zone, Zone::Battlefield);
+    assert!(copy.def.is_token && !copy.def.is_commander);
+    assert_eq!(copy.def.name, name);
+    assert!(!copy.tapped, "tapped state is not copied");
+    assert!(copy.counters.is_empty(), "counters are not copied");
+    assert_eq!(copy.attached_to, None);
+    // Not beside the original (that is Bob's board): the auto-layout's first artifact slot.
+    assert!((copy.y - ARTIFACT_ROW).abs() < 1e-6, "{}", copy.y);
+    assert_eq!(seat_of(&state, ALICE).battlefield, vec![copy_id]);
+    assert_eq!(*seat_of(&state, BOB), bob_before, "Bob's side is untouched");
+    assert_eq!(
+        *card_of(&state, theirs),
+        original,
+        "the original is untouched"
+    );
+    assert_eq!(last_log(&state), format!("Alice copied Bob's {name}"));
+    // Every viewer sees the copy (it is a face-up permanent).
+    for viewer in [Some(ALICE), Some(BOB), None] {
+        let snap = view::snapshot_for(&state, viewer);
+        let seen = snap
+            .cards
+            .iter()
+            .find(|c| c.id == copy_id)
+            .expect("the copy");
+        assert!(seen.def.is_some());
+    }
+
+    // The copy is a token: leaving the battlefield deletes it.
+    let out = step(&mut state, &mut rng, ALICE, mv(copy_id, Zone::Graveyard));
+    assert!(out.changes.removed.contains(&copy_id));
+    assert!(!state.cards.contains_key(&copy_id));
+    assert!(seat_of(&state, ALICE).graveyard.is_empty());
+    assert!(seat_of(&state, ALICE).battlefield.is_empty());
+    assert_eq!(*card_of(&state, theirs), original);
+}
+
+#[test]
+fn copying_from_any_seats_graveyard_exile_or_command_zone() {
+    let (mut state, mut rng) = started(2);
+    // Bob's graveyard.
+    let binned = seat_of(&state, BOB).hand[0];
+    step(&mut state, &mut rng, BOB, mv(binned, Zone::Graveyard));
+    let name = card_of(&state, binned).def.name.clone();
+    let out = step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::CloneCard { card: binned },
+    );
+    let copy = card_of(&state, created(&state, &out)).clone();
+    assert_eq!(
+        (copy.owner, copy.controller, copy.zone),
+        (ALICE, ALICE, Zone::Battlefield)
+    );
+    assert_eq!((copy.face_index, copy.face_down), (0, false));
+    assert_eq!(
+        last_log(&state),
+        format!("Alice copied {name} from Bob's graveyard")
+    );
+    assert_eq!(
+        card_of(&state, binned).zone,
+        Zone::Graveyard,
+        "the source stays"
+    );
+
+    // Bob's exile.
+    let exiled = seat_of(&state, BOB).hand[0];
+    step(&mut state, &mut rng, BOB, mv(exiled, Zone::Exile));
+    let name = card_of(&state, exiled).def.name.clone();
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::CloneCard { card: exiled },
+    );
+    assert_eq!(
+        last_log(&state),
+        format!("Alice copied {name} from Bob's exile")
+    );
+
+    // Bob's command zone: the copy is a token, never a commander.
+    let general = commander_of(&state, BOB);
+    let out = step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::CloneCard { card: general },
+    );
+    let copy = card_of(&state, created(&state, &out));
+    assert!(copy.def.is_token && !copy.def.is_commander);
+    assert_eq!(copy.controller, ALICE);
+    assert_eq!(
+        last_log(&state),
+        "Alice copied General 1 from Bob's command zone"
+    );
+
+    // My own graveyard.
+    let mine = seat_of(&state, ALICE).hand[0];
+    step(&mut state, &mut rng, ALICE, mv(mine, Zone::Graveyard));
+    let name = card_of(&state, mine).def.name.clone();
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::CloneCard { card: mine },
+    );
+    assert_eq!(
+        last_log(&state),
+        format!("Alice copied {name} from their graveyard")
+    );
+
+    // Four copies, all Alice's, all on her battlefield, none stacked on another.
+    let board = &seat_of(&state, ALICE).battlefield;
+    assert_eq!(board.len(), 4);
+    let mut spots: Vec<(u32, u32)> = board
+        .iter()
+        .map(|id| card_of(&state, *id))
+        .map(|c| ((c.x * 1000.0) as u32, (c.y * 1000.0) as u32))
+        .collect();
+    spots.sort_unstable();
+    spots.dedup();
+    assert_eq!(spots.len(), 4, "each copy takes its own slot");
+}
+
+#[test]
+fn a_card_i_may_not_see_is_refused_exactly_like_an_unknown_id() {
+    let (mut state, mut rng) = started(2);
+    let hidden = seat_of(&state, BOB).hand[0];
+    step(
+        &mut state,
+        &mut rng,
+        BOB,
+        Action::MoveCard {
+            card: hidden,
+            zone: Zone::Battlefield,
+            placement: None,
+            x: None,
+            y: None,
+            face_down: Some(true),
+            face: None,
+        },
+    );
+    let unknown = refused(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::CloneCard { card: 0xDEAD_BEEF },
+    );
+    assert_eq!(unknown, ActionError::NoSuchCard);
+    // Bob's face-down permanent, Bob's unrevealed hand card, Bob's library card and my own
+    // library card: none of them may I read, so none of them may I copy — and the refusal is
+    // the very value a made-up id gets.
+    let candidates = [
+        hidden,
+        seat_of(&state, BOB).hand[0],
+        seat_of(&state, BOB).library[0],
+        seat_of(&state, ALICE).library[0],
+    ];
+    for card in candidates {
+        assert_eq!(
+            refused(&mut state, &mut rng, ALICE, Action::CloneCard { card }),
+            unknown,
+            "{card}"
+        );
+    }
+}
+
+#[test]
+fn hand_cards_are_never_copied_even_when_i_can_see_them() {
+    let (mut state, mut rng) = started(2);
+    let mine = seat_of(&state, ALICE).hand[0];
+    assert_eq!(
+        refused(
+            &mut state,
+            &mut rng,
+            ALICE,
+            Action::CloneCard { card: mine }
+        ),
+        ActionError::WrongZone
+    );
+    let shown = seat_of(&state, BOB).hand[0];
+    step(
+        &mut state,
+        &mut rng,
+        BOB,
+        Action::Reveal {
+            card: shown,
+            revealed: true,
+        },
+    );
+    assert_eq!(
+        refused(
+            &mut state,
+            &mut rng,
+            ALICE,
+            Action::CloneCard { card: shown }
+        ),
+        ActionError::WrongZone
+    );
+}
+
+#[test]
+fn my_own_face_down_permanent_still_copies_face_down_beside_it() {
+    let (mut state, mut rng) = started(2);
+    let id = seat_of(&state, ALICE).hand[0];
+    let name = card_of(&state, id).def.name.clone();
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::MoveCard {
+            card: id,
+            zone: Zone::Battlefield,
+            placement: None,
+            x: Some(0.3),
+            y: Some(0.3),
+            face_down: Some(true),
+            face: None,
+        },
+    );
+    let out = step(&mut state, &mut rng, ALICE, Action::CloneCard { card: id });
+    let copy_id = created(&state, &out);
+    let copy = card_of(&state, copy_id);
+    assert!(copy.face_down);
+    assert!(
+        (copy.x - 0.32).abs() < 1e-6 && (copy.y - 0.3).abs() < 1e-6,
+        "beside it"
+    );
+    assert_eq!(last_log(&state), "Alice copied a face-down card");
+    assert!(!last_log(&state).contains(&name));
+    for viewer in [Some(BOB), None] {
+        let snap = view::snapshot_for(&state, viewer);
+        let seen = snap.cards.iter().find(|c| c.id == copy_id).expect("an id");
+        assert!(seen.def.is_none(), "the copy hides what the original hid");
+        assert_eq!(seen.face_index, 0);
+    }
+    let mine = view::snapshot_for(&state, Some(ALICE));
+    let seen = mine.cards.iter().find(|c| c.id == copy_id).expect("mine");
+    assert_eq!(
+        seen.def.as_ref().map(|d| d.name.as_str()),
+        Some(name.as_str())
+    );
+}
+
+#[test]
+fn giving_control_hands_the_card_over_and_its_owner_still_gets_it_back() {
+    let (mut state, mut rng) = started(3);
+    let id = play_from_hand(&mut state, &mut rng, ALICE, 0);
+    let name = card_of(&state, id).def.name.clone();
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::Tap {
+            card: id,
+            tapped: true,
+        },
+    );
+
+    let out = step(&mut state, &mut rng, ALICE, give(id, BOB));
+    let card = card_of(&state, id);
+    assert_eq!((card.owner, card.controller), (ALICE, BOB));
+    assert!(
+        card.tapped,
+        "a change of control leaves the card as it was, like take_control"
+    );
+    assert!(
+        (card.y - ARTIFACT_ROW).abs() < 1e-6,
+        "auto-laid-out on Bob's board"
+    );
+    assert_eq!(seat_of(&state, BOB).battlefield, vec![id]);
+    assert!(seat_of(&state, ALICE).battlefield.is_empty());
+    assert!(out.changes.seats.contains(&ALICE) && out.changes.seats.contains(&BOB));
+    assert_eq!(
+        last_log(&state),
+        format!("Alice gave control of {name} to Bob")
+    );
+    // Bob now acts on it, and Alice no longer can.
+    assert_eq!(
+        refused(
+            &mut state,
+            &mut rng,
+            ALICE,
+            Action::Tap {
+                card: id,
+                tapped: false
+            }
+        ),
+        ActionError::NotYourCard
+    );
+    step(
+        &mut state,
+        &mut rng,
+        BOB,
+        Action::Tap {
+            card: id,
+            tapped: false,
+        },
+    );
+
+    // Off the battlefield it goes to its owner's graveyard, and the loan ends.
+    step(&mut state, &mut rng, BOB, mv(id, Zone::Graveyard));
+    let card = card_of(&state, id);
+    assert_eq!(
+        (card.owner, card.controller, card.zone),
+        (ALICE, ALICE, Zone::Graveyard)
+    );
+    assert_eq!(seat_of(&state, ALICE).graveyard[0], id);
+    assert!(seat_of(&state, BOB).graveyard.is_empty());
+    assert!(seat_of(&state, BOB).battlefield.is_empty());
+}
+
+#[test]
+fn a_given_token_is_deleted_when_its_new_controller_bins_it() {
+    let (mut state, mut rng) = started(2);
+    let out = step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::CreateToken {
+            name: "Treasure".to_string(),
+            card_id: None,
+            type_line: Some("Token Artifact — Treasure".to_string()),
+            power_toughness: None,
+            colors: vec![],
+            x: None,
+            y: None,
+            count: 1,
+        },
+    );
+    let token = created(&state, &out);
+    step(&mut state, &mut rng, ALICE, give(token, BOB));
+    let card = card_of(&state, token);
+    assert!(card.def.is_token, "a token stays a token");
+    assert_eq!((card.owner, card.controller), (ALICE, BOB));
+    let out = step(&mut state, &mut rng, BOB, mv(token, Zone::Graveyard));
+    assert!(out.changes.removed.contains(&token));
+    assert!(!state.cards.contains_key(&token));
+    assert!(seat_of(&state, ALICE).graveyard.is_empty());
+    assert!(seat_of(&state, BOB).graveyard.is_empty());
+}
+
+#[test]
+fn give_control_refuses_and_changes_nothing() {
+    let (mut state, mut rng) = started(3);
+    let mine = play_from_hand(&mut state, &mut rng, ALICE, 0);
+    let theirs = play_from_hand(&mut state, &mut rng, BOB, 0);
+    step(&mut state, &mut rng, CARA, Action::Concede);
+    assert_eq!(state.status, RoomStatus::Playing);
+
+    assert!(matches!(
+        refused(&mut state, &mut rng, ALICE, give(mine, ALICE)),
+        ActionError::Invalid(_)
+    ));
+    assert_eq!(
+        refused(&mut state, &mut rng, ALICE, give(mine, 404)),
+        ActionError::NoSuchSeat
+    );
+    assert!(matches!(
+        refused(&mut state, &mut rng, ALICE, give(mine, CARA)),
+        ActionError::Invalid(_)
+    ));
+    assert_eq!(
+        refused(&mut state, &mut rng, ALICE, give(theirs, CARA)),
+        ActionError::NotYourCard
+    );
+    assert_eq!(
+        refused(&mut state, &mut rng, ALICE, give(theirs, BOB)),
+        ActionError::NotYourCard
+    );
+    let in_hand = seat_of(&state, ALICE).hand[0];
+    assert_eq!(
+        refused(&mut state, &mut rng, ALICE, give(in_hand, BOB)),
+        ActionError::WrongZone
+    );
+    let in_library = seat_of(&state, ALICE).library[0];
+    assert_eq!(
+        refused(&mut state, &mut rng, ALICE, give(in_library, BOB)),
+        ActionError::NoSuchCard
+    );
+    assert_eq!(
+        refused(&mut state, &mut rng, ALICE, give(0xDEAD_BEEF, BOB)),
+        ActionError::NoSuchCard
+    );
+    // An out seat can't give anything either (the engine's `seat_out` gate).
+    assert_eq!(
+        refused(&mut state, &mut rng, CARA, give(mine, BOB)),
+        ActionError::SeatOut
+    );
+}
+
+#[test]
+fn a_face_down_card_given_away_is_seen_whole_by_its_new_controller_only() {
+    let (mut state, mut rng) = started(3);
+    let id = seat_of(&state, ALICE).hand[0];
+    let name = card_of(&state, id).def.name.clone();
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::MoveCard {
+            card: id,
+            zone: Zone::Battlefield,
+            placement: None,
+            x: None,
+            y: None,
+            face_down: Some(true),
+            face: None,
+        },
+    );
+    step(&mut state, &mut rng, ALICE, give(id, BOB));
+    assert!(card_of(&state, id).face_down, "it stays face down");
+    assert!(
+        (card_of(&state, id).y - CREATURE_ROW).abs() < 1e-6,
+        "a face-down card is a creature"
+    );
+    assert_eq!(
+        last_log(&state),
+        "Alice gave control of a face-down card to Bob"
+    );
+    assert!(!last_log(&state).contains(&name));
+    let def_for = |viewer| {
+        view::snapshot_for(&state, viewer)
+            .cards
+            .into_iter()
+            .find(|c| c.id == id)
+            .expect("on the table")
+            .def
+    };
+    assert_eq!(def_for(Some(BOB)).map(|d| d.name), Some(name));
+    for viewer in [Some(CARA), Some(ALICE), None] {
+        assert!(def_for(viewer).is_none(), "{viewer:?}");
+    }
+}
+
+#[test]
+fn give_control_treats_attachments_exactly_as_take_control_does() {
+    let (mut base, mut base_rng) = started(2);
+    let host = play_from_hand(&mut base, &mut base_rng, ALICE, 0);
+    let aura = play_from_hand(&mut base, &mut base_rng, ALICE, 0);
+    step(
+        &mut base,
+        &mut base_rng,
+        ALICE,
+        Action::Attach {
+            card: aura,
+            to: Some(host),
+        },
+    );
+
+    for moved in [host, aura] {
+        // Neither draws from the RNG, so a fresh one each is the same table.
+        let (mut taken, mut taken_rng) = (base.clone(), PlayRng::seeded(1));
+        step(
+            &mut taken,
+            &mut taken_rng,
+            BOB,
+            Action::TakeControl {
+                card: moved,
+                x: None,
+                y: None,
+            },
+        );
+        let (mut given, mut given_rng) = (base.clone(), PlayRng::seeded(1));
+        step(&mut given, &mut given_rng, ALICE, give(moved, BOB));
+        // Every card ends up exactly the same either way — only the log line differs.
+        assert_eq!(taken.cards, given.cards, "moving {moved}");
+        assert_eq!(taken.seats, given.seats, "moving {moved}");
+        // …which is: nothing is detached by a change of control.
+        assert_eq!(card_of(&given, aura).attached_to, Some(host));
+    }
+}
+
+#[test]
+fn give_control_reads_off_the_wire() {
+    let action: Action =
+        serde_json::from_value(serde_json::json!({ "type": "give_control", "card": 5, "to": 11 }))
+            .expect("parses");
+    assert_eq!(action, Action::GiveControl { card: 5, to: 11 });
+}
+
+/// A modal double-faced card: a creature on the front, a land on the back.
+fn put_mdfc_in_hand(state: &mut RoomState, seat: SeatId) -> (CardId, String) {
+    let id = seat_of(state, seat).hand[0];
+    let mut def = double_faced("Bala Ged Recovery");
+    def.faces[0].type_line = Some("Creature — Elf".to_string());
+    def.faces[1].type_line = Some("Land".to_string());
+    let back = def.faces[1].name.clone();
+    state.cards.get_mut(&id).expect("the card").def = def;
+    (id, back)
+}
+
+#[test]
+fn a_double_faced_card_can_be_played_as_its_back_face() {
+    let (mut state, mut rng) = started(2);
+    let (id, back) = put_mdfc_in_hand(&mut state, ALICE);
+
+    let out = step(&mut state, &mut rng, ALICE, play_as(id, Some(1)));
+    let card = card_of(&state, id);
+    assert_eq!(
+        (card.zone, card.face_index, card.face_down),
+        (Zone::Battlefield, 1, false)
+    );
+    assert!(
+        (card.y - LAND_ROW).abs() < 1e-6,
+        "filed by the face it shows: {}",
+        card.y
+    );
+    assert!(out.changes.cards.contains(&id));
+    assert_eq!(
+        last_log(&state),
+        format!("Alice moved Bala Ged Recovery to the battlefield as {back}")
+    );
+
+    // Off and back on without a face: the front, in the front's row.
+    step(&mut state, &mut rng, ALICE, mv(id, Zone::Hand));
+    assert_eq!(card_of(&state, id).face_index, 0);
+    step(&mut state, &mut rng, ALICE, play_as(id, None));
+    let card = card_of(&state, id);
+    assert_eq!(card.face_index, 0);
+    assert!((card.y - CREATURE_ROW).abs() < 1e-6);
+    assert_eq!(
+        last_log(&state),
+        "Alice moved Bala Ged Recovery to the battlefield"
+    );
+    // Face 0 named explicitly is the front too, and logs as a plain move.
+    step(&mut state, &mut rng, ALICE, mv(id, Zone::Hand));
+    step(&mut state, &mut rng, ALICE, play_as(id, Some(0)));
+    assert_eq!(card_of(&state, id).face_index, 0);
+    assert_eq!(
+        last_log(&state),
+        "Alice moved Bala Ged Recovery to the battlefield"
+    );
+}
+
+#[test]
+fn a_face_the_card_does_not_have_is_refused() {
+    let (mut state, mut rng) = started(2);
+    let (mdfc, _) = put_mdfc_in_hand(&mut state, ALICE);
+    assert!(matches!(
+        refused(&mut state, &mut rng, ALICE, play_as(mdfc, Some(2))),
+        ActionError::Invalid(_)
+    ));
+    // A single-faced card has no back (the same test `toggle_face` uses: `faces.len() > 1`).
+    let plain = seat_of(&state, ALICE).hand[1];
+    assert_eq!(card_of(&state, plain).def.faces.len(), 1);
+    assert!(matches!(
+        refused(&mut state, &mut rng, ALICE, play_as(plain, Some(1))),
+        ActionError::Invalid(_)
+    ));
+}
+
+#[test]
+fn face_is_ignored_off_the_battlefield_and_face_down() {
+    let (mut state, mut rng) = started(2);
+    let (mdfc, _) = put_mdfc_in_hand(&mut state, ALICE);
+    // Face down: a face-down card shows no face at all.
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::MoveCard {
+            card: mdfc,
+            zone: Zone::Battlefield,
+            placement: None,
+            x: None,
+            y: None,
+            face_down: Some(true),
+            face: Some(1),
+        },
+    );
+    let card = card_of(&state, mdfc);
+    assert_eq!((card.face_down, card.face_index), (true, 0));
+    assert_eq!(last_log(&state), "Alice moved a card to the battlefield");
+    // Any other destination: ignored, even a face the card does not have.
+    let plain = seat_of(&state, ALICE).hand[0];
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::MoveCard {
+            card: plain,
+            zone: Zone::Graveyard,
+            placement: None,
+            x: None,
+            y: None,
+            face_down: None,
+            face: Some(7),
+        },
+    );
+    assert_eq!(card_of(&state, plain).zone, Zone::Graveyard);
+    assert_eq!(card_of(&state, plain).face_index, 0);
+}
+
+#[test]
+fn a_move_without_a_face_still_reads_off_the_wire() {
+    // The field is new: a client that never sends it plays the front, as before.
+    for json in [
+        serde_json::json!({ "type": "move_card", "card": 4, "zone": "battlefield" }),
+        serde_json::json!({
+            "type": "move_card", "card": 4, "zone": "battlefield",
+            "placement": null, "x": null, "y": null, "face_down": null
+        }),
+    ] {
+        let action: Action = serde_json::from_value(json).expect("parses");
+        assert_eq!(action, play_as(4, None));
+    }
+    let action: Action = serde_json::from_value(serde_json::json!({
+        "type": "move_card", "card": 4, "zone": "battlefield", "face": 1
+    }))
+    .expect("parses");
+    assert_eq!(action, play_as(4, Some(1)));
+}
+
+#[test]
+fn a_token_may_claim_any_catalog_card_but_a_blank_id_is_no_id() {
+    let (mut state, mut rng) = started(2);
+    let token = |card_id: &str| Action::CreateToken {
+        name: "Grizzly Bears".to_string(),
+        card_id: Some(card_id.to_string()),
+        type_line: Some("Creature — Bear".to_string()),
+        power_toughness: None,
+        colors: vec![],
+        x: None,
+        y: None,
+        count: 1,
+    };
+    // A non-token printing is just an id to the engine: it can't (and needn't) check the
+    // catalog — the image proxy answers a 404 for an id it doesn't know.
+    let out = step(&mut state, &mut rng, ALICE, token("ext-grizzly-bears"));
+    let card = card_of(&state, created(&state, &out));
+    assert_eq!(card.def.card_id.as_deref(), Some("ext-grizzly-bears"));
+    assert!(card.def.has_image);
+    let out = step(&mut state, &mut rng, ALICE, token("   "));
+    let card = card_of(&state, created(&state, &out));
+    assert_eq!(card.def.card_id, None);
+    assert!(!card.def.has_image, "a blank id claims no image");
 }
 
 // ---------- Seat state ----------
@@ -2508,6 +3250,7 @@ fn a_face_down_permanent_hides_its_definition_from_everyone_else() {
             x: Some(0.3),
             y: Some(0.3),
             face_down: Some(true),
+            face: None,
         },
     );
     let mine = view::card_view(card_of(&state, id), Some(ALICE)).expect("visible to me");
