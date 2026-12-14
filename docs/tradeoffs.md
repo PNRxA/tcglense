@@ -3594,6 +3594,25 @@ worth knowing before changing anything:
   record (it is the only thing that remembers the die came up 17), the client refuses to
   *offer* actions the server would reject (`menuActionsFor`), and the server validates
   ownership and shape and nothing else.
+- **A revealed library top is derived, not a stored visibility flag — and a draw ends a
+  one-shot reveal.** `reveal_top` stores only the ids the seat showed (`revealed_top`), and
+  `keep_top_revealed` only a boolean; what the table sees is `view::shown_top` — the prefix of
+  the library those ids still form, plus the top card under the standing rule — recomputed by
+  the view on every read. A flag on the card instance would have to be cleared by every action
+  that can move, shuffle or reorder a library (draw, mill, shuffle, mulligan, a card put in from
+  another zone, `reorder_top`, `bottom_random`, a sibling session's next action…), and the one
+  that forgot would leak an order the table never saw. Derived, a stale id simply stops
+  showing; `engine::apply` normalises it away and diffs the shown set before and after every
+  action, so the patches stay right without each arm knowing. The one-shot reveal shows an
+  *order*, so it follows the peek's rule through the same helpers: a draw clears it like it
+  clears a peek (the cards that stay are not "the top 3" any more; re-reveal is one click), a
+  mill or playing the top card drops just that card, and a reorder or a random bottom makes the
+  order private again. The standing rule (Future Sight, Courser) is a property of the seat, not
+  of a set of cards, so nothing clears it — the next top card simply shows. A `from_top`
+  placement from another zone clears the peek like `top` does: the cards below it moved down,
+  so the absolute positions the peek showed no longer hold. And `move_from_library` exists so a
+  mill or "exile the top card" never needs a look first: before it, the only door into a
+  library card was a peek, so milling meant privately seeing cards the table had not.
 - **A per-connection token bucket, not the shared limiter — and it meters frames, not
   actions.** The per-IP and per-user middlewares are request middlewares; after the upgrade
   the socket is outside both of them, and one tab could otherwise drive the room's mutex at

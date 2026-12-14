@@ -39,6 +39,7 @@ use crate::play::view::shown_top;
 /// milled one at a time; from the bottom the bottom-most leaves first. Battlefield arrivals
 /// are auto-placed (face down: the creature row, whatever they are). Each moved id drops out
 /// of the peek and the one-shot reveal alone (`relocate` → `forget_peeked`).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn move_from_library(
     state: &mut RoomState,
     actor: SeatId,
@@ -74,7 +75,11 @@ pub(super) fn move_from_library(
     let take = (n as usize).min(library.len());
     let leaving: Vec<CardId> = match end {
         LibraryEnd::Top => library[..take].to_vec(),
-        LibraryEnd::Bottom => library[library.len() - take..].iter().rev().copied().collect(),
+        LibraryEnd::Bottom => library[library.len() - take..]
+            .iter()
+            .rev()
+            .copied()
+            .collect(),
     };
     let labels: Vec<String> = leaving
         .iter()
@@ -84,7 +89,9 @@ pub(super) fn move_from_library(
 
     for id in &leaving {
         // Each onto the top of an ordered zone in turn; the hand and the battlefield append.
-        relocate(state, actor, *id, zone, None, None, None, face_down, changes);
+        relocate(
+            state, actor, *id, zone, None, None, None, face_down, changes,
+        );
     }
     changes.seats.insert(actor);
     let text = library_move_text(&who, end, zone, face_down_now, n, &labels);
@@ -208,7 +215,9 @@ pub(super) fn note_shown(
         }
         let was: BTreeSet<CardId> = was.iter().copied().collect();
         let now: BTreeSet<CardId> = now.iter().copied().collect();
-        changes.cards.extend(was.symmetric_difference(&now).copied());
+        changes
+            .cards
+            .extend(was.symmetric_difference(&now).copied());
         // The same set in another order still changes `library_top`.
         changes.seats.insert(*seat);
     }

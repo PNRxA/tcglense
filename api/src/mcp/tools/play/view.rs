@@ -1026,6 +1026,83 @@ mod tests {
         assert!(size_of(&squeezed) <= 8 * 1024, "{}", size_of(&squeezed));
     }
 
+    /// Six seats, each showing a whole 30-card revealed library top (long names and rules text)
+    /// beside a crowded battlefield, and a log of the longest library-move lines.
+    fn revealed_board(battlefield_per_seat: u32) -> Snapshot {
+        let long = "x".repeat(MAX_CARD_TEXT);
+        let mut cards = Vec::new();
+        let mut seats = Vec::new();
+        for seat_id in 1..=6 {
+            let mut top = Vec::new();
+            for n in 0..30u32 {
+                let id = seat_id as u32 * 10_000 + n;
+                let name = format!("A Revealed Card With A Rather Long Name {n} Of Seat {seat_id}");
+                let mut card = view(id, seat_id, Zone::Library, Some(def(&name, &long)));
+                card.revealed = true;
+                cards.push(card);
+                top.push(id);
+            }
+            let mut battlefield = Vec::new();
+            for n in 0..battlefield_per_seat {
+                let id = seat_id as u32 * 10_000 + 1_000 + n;
+                cards.push(view(
+                    id,
+                    seat_id,
+                    Zone::Battlefield,
+                    Some(def(&format!("Permanent {n}"), &long)),
+                ));
+                battlefield.push(id);
+            }
+            let mut one = seat(seat_id, Some(Vec::new()), battlefield);
+            one.library_top = top;
+            seats.push(one);
+        }
+        let mut snap = snapshot(cards, seats, 50);
+        // The longest line a library move can write: ten long names and a count.
+        let names: Vec<String> = (0..10).map(|n| format!("{n}{}", "N".repeat(140))).collect();
+        for line in &mut snap.log {
+            line.text = format!(
+                "Seat 1 put the top 30 cards of their library into their graveyard: {} and 20 more",
+                names.join(", ")
+            );
+        }
+        snap
+    }
+
+    #[test]
+    fn revealed_library_tops_are_listed_and_held_to_the_cap() {
+        // A small board: every revealed card is there, top first, by name.
+        let snap = revealed_board(2);
+        let table = table(&snap, LogWindow::newest(DEFAULT_LOG_ENTRIES));
+        assert!(size_of(&table) <= MAX_TABLE_BYTES, "{}", size_of(&table));
+        let first = &table.seats[0];
+        assert!(!first.library_top.is_empty());
+        assert_eq!(first.library_top[0].id, 10_000, "the top card first");
+        assert!(first.library_top[0].name.starts_with("A Revealed Card"));
+        assert_eq!(first.library_count, 50);
+
+        // A crowded one, at full size and squeezed beside a peek: a hard cap either way, every
+        // cut counted, and a cut library top keeps its top card.
+        let snap = revealed_board(300);
+        for budget in [MAX_TABLE_BYTES, MAX_TABLE_BYTES - MAX_PEEK_BYTES, 8 * 1024] {
+            let table = table_within(&snap, LogWindow::newest(MAX_LOG_ENTRIES), budget);
+            assert!(size_of(&table) <= budget, "{budget}: {}", size_of(&table));
+            for seat in &table.seats {
+                if let Some(top) = seat.library_top.first() {
+                    assert_eq!(top.id, seat.seat_id as u32 * 10_000);
+                }
+                if seat.library_top.len() < 30 {
+                    let note = format!("seat {}'s revealed library top: ", seat.seat_id);
+                    assert!(
+                        table.omitted.iter().any(|o| o.starts_with(&note)),
+                        "{budget}: {:?}",
+                        table.omitted
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_whole_library_search_is_cut_to_its_cap_keeping_the_top() {
         let long_name = "An Extraordinarily Long Card Name That Goes On And On, the Unending";

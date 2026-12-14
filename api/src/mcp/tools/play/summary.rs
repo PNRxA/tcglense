@@ -12,7 +12,8 @@
 //! summary (log text is user-typed chat, so the oldest log lines go first, counted in
 //! `omitted`), and [`MAX_MOVE_SUMMARY_BYTES`] for a move's summary with its changed cards (rules
 //! text first, then costs/types/stats, then whole cards from the end, counted — with a note
-//! to read the whole table instead). Pure: no I/O, unit-tested below.
+//! to read the whole table instead), and as the very last resort the seats' revealed
+//! library-top ids. Pure: no I/O, unit-tested below.
 
 use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -153,7 +154,21 @@ pub fn summary(snapshot: &Snapshot, log: LogWindow) -> PlayTableSummary {
         omitted: missed.into_iter().collect(),
     };
     shed_log(&mut out, MAX_SUMMARY_BYTES, snapshot, log.after);
+    shed_library_tops(&mut out, MAX_SUMMARY_BYTES);
     out
+}
+
+/// The last resort once the log is gone: the seats' revealed library-top ids (six seats of
+/// thirty are a couple of KiB a budget beside a peek may not have), counted in `omitted`.
+fn shed_library_tops(out: &mut PlayTableSummary, budget: usize) {
+    if size_of(out) <= budget || out.seats.iter().all(|s| s.library_top.is_empty()) {
+        return;
+    }
+    for seat in &mut out.seats {
+        seat.library_top.clear();
+    }
+    out.omitted
+        .push("the seats' revealed library tops (read them with get_play_table)".to_string());
 }
 
 /// Drop the oldest log lines until the summary fits `budget`, counting them — and keep the
@@ -253,6 +268,7 @@ fn fit_changes(out: &mut PlayTableSummary, budget: usize, snapshot: &Snapshot, a
     if size_of(out) > budget {
         // Only a budget smaller than the summary itself gets here.
         shed_log(out, budget, snapshot, after);
+        shed_library_tops(out, budget);
     }
 }
 
@@ -507,13 +523,21 @@ mod tests {
         // Six seats with the longest names, fifty of the longest chat lines in the most
         // expensive characters JSON has to escape.
         let name: String = "\u{1}".repeat(32);
-        let seats = (1..=6).map(|id| seat(id, name.clone())).collect();
+        // Every seat showing a whole 30-card library top, by the longest ids.
+        let seats = (1..=6)
+            .map(|id| {
+                let mut seat = seat(id, name.clone());
+                seat.library_top = (0..30).map(|n| u32::MAX - n).collect();
+                seat
+            })
+            .collect();
         let lines = (1..=50)
             .map(|id| line(id, LogKind::Chat, 1, "\u{1f}".repeat(500)))
             .collect();
         let snap = snapshot(seats, lines);
         let out = summary(&snap, LogWindow::newest(50));
         assert!(size_of(&out) <= MAX_SUMMARY_BYTES, "{}", size_of(&out));
+        assert!(out.seats.iter().all(|s| s.library_top.len() == 30));
         assert!(!out.log.is_empty(), "the newest lines are kept");
         assert_eq!(out.log.last().unwrap().id, 50);
         let note = out.omitted.last().unwrap();

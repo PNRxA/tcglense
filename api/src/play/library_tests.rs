@@ -60,7 +60,9 @@ fn started() -> (RoomState, PlayRng) {
                 i as i32,
                 ["Alice", "Bob"][i].to_string(),
                 i == 0,
-                (0..20).map(|n| card_def(&format!("Card {i}-{n}"))).collect(),
+                (0..20)
+                    .map(|n| card_def(&format!("Card {i}-{n}")))
+                    .collect(),
                 None,
                 20,
             )
@@ -105,8 +107,8 @@ fn step(state: &mut RoomState, rng: &mut PlayRng, actor: SeatId, action: Action)
 /// Apply an action that must be refused, and prove it changed nothing at all.
 fn refuse(state: &mut RoomState, rng: &mut PlayRng, actor: SeatId, action: Action) -> ActionError {
     let before = state.clone();
-    let err = engine::apply(state, actor, action.clone(), rng, now())
-        .expect_err("the action is refused");
+    let err =
+        engine::apply(state, actor, action.clone(), rng, now()).expect_err("the action is refused");
     assert_eq!(before, *state, "{action:?} refused but changed the state");
     err
 }
@@ -157,7 +159,10 @@ fn shown_everywhere(state: &RoomState, owner: SeatId) -> Vec<CardId> {
             .collect();
         cards.sort_by_key(|c| seat.library_top.iter().position(|id| *id == c.id));
         let ids: Vec<CardId> = cards.iter().map(|c| c.id).collect();
-        assert_eq!(ids, seat.library_top, "viewer {viewer:?}: cards = library_top");
+        assert_eq!(
+            ids, seat.library_top,
+            "viewer {viewer:?}: cards = library_top"
+        );
         for card in cards {
             assert!(card.revealed, "viewer {viewer:?}: {} revealed", card.id);
             assert!(card.def.is_some(), "viewer {viewer:?}: {} whole", card.id);
@@ -198,14 +203,24 @@ fn patch_says(
                 .find(|c| c.id == *id)
                 .unwrap_or_else(|| panic!("viewer {viewer:?}: {id} is sent"));
             assert_eq!(card.zone, Zone::Library);
-            assert!(card.revealed && card.def.is_some(), "viewer {viewer:?}: {id}");
+            assert!(
+                card.revealed && card.def.is_some(),
+                "viewer {viewer:?}: {id}"
+            );
         }
         for id in gone {
-            assert!(patch.removed.contains(id), "viewer {viewer:?}: {id} removed");
+            assert!(
+                patch.removed.contains(id),
+                "viewer {viewer:?}: {id} removed"
+            );
             assert!(patch.cards.iter().all(|c| c.id != *id), "viewer {viewer:?}");
         }
         for card in patch.cards.iter().filter(|c| c.zone == Zone::Library) {
-            assert!(top.contains(&card.id), "viewer {viewer:?}: {} leaked", card.id);
+            assert!(
+                top.contains(&card.id),
+                "viewer {viewer:?}: {} leaked",
+                card.id
+            );
         }
     }
 }
@@ -225,9 +240,16 @@ fn look_then_mill_one_then_reorder_the_rest() {
         ALICE,
         from_library(1, Zone::Graveyard, None, None),
     );
-    assert!(milled.peek.is_none(), "a no-look move answers nothing privately");
+    assert!(
+        milled.peek.is_none(),
+        "a no-look move answers nothing privately"
+    );
     assert_eq!(seat(&state, ALICE).graveyard, vec![a]);
-    assert_eq!(seat(&state, ALICE).peeked, vec![b, c], "the rest of the peek survives");
+    assert_eq!(
+        seat(&state, ALICE).peeked,
+        vec![b, c],
+        "the rest of the peek survives"
+    );
     assert_eq!(
         last_log(&state),
         format!(
@@ -255,12 +277,22 @@ fn look_then_mill_one_then_reorder_the_rest() {
 
     // The milled card is not a library card any more; a card never shown is still unknown.
     assert_eq!(
-        refuse(&mut state, &mut rng, ALICE, move_library(a, Zone::Hand, None)),
+        refuse(
+            &mut state,
+            &mut rng,
+            ALICE,
+            move_library(a, Zone::Hand, None)
+        ),
         ActionError::WrongZone
     );
     let unseen = library(&state, ALICE)[2];
     assert_eq!(
-        refuse(&mut state, &mut rng, ALICE, move_library(unseen, Zone::Hand, None)),
+        refuse(
+            &mut state,
+            &mut rng,
+            ALICE,
+            move_library(unseen, Zone::Hand, None)
+        ),
         ActionError::NoSuchCard
     );
     assert_eq!(shown_everywhere(&state, ALICE), Vec::<CardId>::new());
@@ -323,12 +355,20 @@ fn the_bottom_end_leaves_bottom_first_into_exile_and_the_hand() {
     );
     assert_eq!(seat(&state, ALICE).hand.last(), Some(&bottom));
     let line = last_log(&state);
-    assert_eq!(line, "Alice put the bottom card of their library into their hand");
+    assert_eq!(
+        line,
+        "Alice put the bottom card of their library into their hand"
+    );
     assert!(!line.contains(&name(&state, bottom)));
     for viewer in VIEWERS {
         let patch = view::patch_for(&state, &out.changes, viewer);
         if viewer == Some(ALICE) {
-            assert!(patch.cards.iter().any(|c| c.id == bottom && c.def.is_some()));
+            assert!(
+                patch
+                    .cards
+                    .iter()
+                    .any(|c| c.id == bottom && c.def.is_some())
+            );
         } else {
             assert!(patch.removed.contains(&bottom), "viewer {viewer:?}");
             assert!(patch.cards.iter().all(|c| c.id != bottom));
@@ -337,7 +377,12 @@ fn the_bottom_end_leaves_bottom_first_into_exile_and_the_hand() {
 
     // Exile from the top names it with "exiled the top card".
     let top = library(&state, ALICE)[0];
-    step(&mut state, &mut rng, ALICE, from_library(1, Zone::Exile, None, None));
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        from_library(1, Zone::Exile, None, None),
+    );
     assert_eq!(
         last_log(&state),
         format!(
@@ -358,7 +403,10 @@ fn onto_the_battlefield_face_up_or_face_down() {
         from_library(1, Zone::Battlefield, None, Some(false)),
     );
     let card = &state.cards[&top];
-    assert_eq!((card.zone, card.controller, card.face_down), (Zone::Battlefield, ALICE, false));
+    assert_eq!(
+        (card.zone, card.controller, card.face_down),
+        (Zone::Battlefield, ALICE, false)
+    );
     assert_eq!(card.y, ARTIFACT_ROW_Y, "auto-placed in its type's row");
     assert_eq!(
         last_log(&state),
@@ -378,7 +426,10 @@ fn onto_the_battlefield_face_up_or_face_down() {
     );
     let card = &state.cards[&next];
     assert!(card.face_down);
-    assert_eq!(card.y, CREATURE_ROW_Y, "a face-down card takes the creature row");
+    assert_eq!(
+        card.y, CREATURE_ROW_Y,
+        "a face-down card takes the creature row"
+    );
     let line = last_log(&state);
     assert_eq!(
         line,
@@ -388,13 +439,20 @@ fn onto_the_battlefield_face_up_or_face_down() {
     assert!(out.peek.is_none());
     for viewer in VIEWERS {
         let patch = view::patch_for(&state, &out.changes, viewer);
-        let seen = patch.cards.iter().find(|c| c.id == next).expect("sent as an id");
+        let seen = patch
+            .cards
+            .iter()
+            .find(|c| c.id == next)
+            .expect("sent as an id");
         let snapshot = view::snapshot_for(&state, viewer);
         let snapped = snapshot.cards.iter().find(|c| c.id == next).unwrap();
         if viewer == Some(ALICE) {
             assert!(seen.def.is_some() && snapped.def.is_some());
         } else {
-            assert!(seen.def.is_none() && snapped.def.is_none(), "viewer {viewer:?}");
+            assert!(
+                seen.def.is_none() && snapped.def.is_none(),
+                "viewer {viewer:?}"
+            );
         }
     }
     // From the bottom too, and several at once: each takes its own slot.
@@ -445,24 +503,47 @@ fn move_from_library_clamps_to_a_short_library_and_tolerates_an_empty_one() {
     step(&mut state, &mut rng, ALICE, Action::Draw { n: 11 });
     let lib = library(&state, ALICE);
     assert_eq!(lib.len(), 2);
-    step(&mut state, &mut rng, ALICE, from_library(5, Zone::Graveyard, None, None));
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        from_library(5, Zone::Graveyard, None, None),
+    );
     assert_eq!(seat(&state, ALICE).graveyard, vec![lib[1], lib[0]]);
     assert!(last_log(&state).starts_with("Alice put the top 2 cards of their library"));
 
-    step(&mut state, &mut rng, ALICE, from_library(3, Zone::Graveyard, None, None));
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        from_library(3, Zone::Graveyard, None, None),
+    );
     assert_eq!(
         last_log(&state),
         "Alice tried to put 3 cards from an empty library into their graveyard"
     );
-    step(&mut state, &mut rng, ALICE, from_library(1, Zone::Exile, None, None));
-    assert_eq!(last_log(&state), "Alice tried to exile 1 card from an empty library");
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        from_library(1, Zone::Exile, None, None),
+    );
+    assert_eq!(
+        last_log(&state),
+        "Alice tried to exile 1 card from an empty library"
+    );
 }
 
 #[test]
 fn a_long_mill_names_ten_cards_and_counts_the_rest() {
     let (mut state, mut rng) = started();
     let lib = library(&state, ALICE);
-    step(&mut state, &mut rng, ALICE, from_library(12, Zone::Graveyard, None, None));
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        from_library(12, Zone::Graveyard, None, None),
+    );
     let names: Vec<String> = lib[..10].iter().map(|id| name(&state, *id)).collect();
     assert_eq!(
         last_log(&state),
@@ -522,7 +603,12 @@ fn a_reveal_shows_the_same_top_to_every_viewer_and_nothing_below() {
     // Another seat still cannot address them.
     for id in &lib[..3] {
         assert_eq!(
-            refuse(&mut state, &mut rng, BOB, move_library(*id, Zone::Hand, None)),
+            refuse(
+                &mut state,
+                &mut rng,
+                BOB,
+                move_library(*id, Zone::Hand, None)
+            ),
             ActionError::NoSuchCard
         );
         assert_eq!(
@@ -561,7 +647,10 @@ fn a_draw_ends_a_one_shot_reveal_for_everyone() {
         if viewer == Some(ALICE) {
             assert_eq!(sent.expect("in my hand").zone, Zone::Hand);
         } else {
-            assert!(sent.is_none() && patch.removed.contains(&lib[0]), "{viewer:?}");
+            assert!(
+                sent.is_none() && patch.removed.contains(&lib[0]),
+                "{viewer:?}"
+            );
         }
     }
 }
@@ -571,7 +660,12 @@ fn milling_under_a_reveal_keeps_the_rest_shown() {
     let (mut state, mut rng) = started();
     let lib = library(&state, ALICE);
     step(&mut state, &mut rng, ALICE, Action::RevealTop { n: 3 });
-    let out = step(&mut state, &mut rng, ALICE, from_library(1, Zone::Graveyard, None, None));
+    let out = step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        from_library(1, Zone::Graveyard, None, None),
+    );
     assert_eq!(shown_everywhere(&state, ALICE), lib[1..3].to_vec());
     patch_says(&state, &out.changes, ALICE, &[], &[]);
     // The milled card went to a public zone: everyone gets it there.
@@ -585,7 +679,12 @@ fn milling_under_a_reveal_keeps_the_rest_shown() {
         );
     }
     // Milling the rest of the reveal empties it.
-    step(&mut state, &mut rng, ALICE, from_library(2, Zone::Exile, None, None));
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        from_library(2, Zone::Exile, None, None),
+    );
     assert_eq!(shown_everywhere(&state, ALICE), Vec::<CardId>::new());
     assert!(seat(&state, ALICE).revealed_top.is_empty());
 }
@@ -612,7 +711,11 @@ fn a_shuffle_a_card_put_on_top_or_a_reorder_ends_a_reveal() {
             ALICE,
             move_card(from_hand, Zone::Library, Some(placement)),
         );
-        assert_eq!(shown_everywhere(&state, ALICE), Vec::<CardId>::new(), "{placement:?}");
+        assert_eq!(
+            shown_everywhere(&state, ALICE),
+            Vec::<CardId>::new(),
+            "{placement:?}"
+        );
         patch_says(&state, &out.changes, ALICE, &[], &lib[..3]);
     }
 
@@ -621,7 +724,10 @@ fn a_shuffle_a_card_put_on_top_or_a_reorder_ends_a_reveal() {
     let (mut state, mut rng) = started();
     let lib = library(&state, ALICE);
     step(&mut state, &mut rng, ALICE, Action::RevealTop { n: 3 });
-    assert!(seat(&state, ALICE).peeked.is_empty(), "no peek: only the reveal");
+    assert!(
+        seat(&state, ALICE).peeked.is_empty(),
+        "no peek: only the reveal"
+    );
     let out = step(
         &mut state,
         &mut rng,
@@ -671,7 +777,10 @@ fn reveal_top_zero_stops_and_the_bounds_are_refused() {
     let lib = library(&state, ALICE);
     step(&mut state, &mut rng, ALICE, Action::RevealTop { n: 2 });
     let out = step(&mut state, &mut rng, ALICE, Action::RevealTop { n: 0 });
-    assert_eq!(last_log(&state), "Alice stopped revealing the top of their library");
+    assert_eq!(
+        last_log(&state),
+        "Alice stopped revealing the top of their library"
+    );
     assert_eq!(shown_everywhere(&state, ALICE), Vec::<CardId>::new());
     patch_says(&state, &out.changes, ALICE, &[], &lib[..2]);
 
@@ -700,17 +809,34 @@ fn the_owner_plays_a_revealed_card_without_a_peek_and_only_while_it_shows() {
     patch_says(&state, &out.changes, ALICE, &[], &[]);
     // Another seat still can't.
     assert_eq!(
-        refuse(&mut state, &mut rng, BOB, move_library(lib[1], Zone::Hand, None)),
+        refuse(
+            &mut state,
+            &mut rng,
+            BOB,
+            move_library(lib[1], Zone::Hand, None)
+        ),
         ActionError::NoSuchCard
     );
     // Once the reveal ends, the card it showed is as unaddressable as any other.
     step(&mut state, &mut rng, ALICE, Action::RevealTop { n: 0 });
     assert_eq!(
-        refuse(&mut state, &mut rng, ALICE, move_library(lib[1], Zone::Hand, None)),
+        refuse(
+            &mut state,
+            &mut rng,
+            ALICE,
+            move_library(lib[1], Zone::Hand, None)
+        ),
         ActionError::NoSuchCard
     );
     assert_eq!(
-        refuse(&mut state, &mut rng, ALICE, Action::ReorderTop { cards: vec![lib[1]] }),
+        refuse(
+            &mut state,
+            &mut rng,
+            ALICE,
+            Action::ReorderTop {
+                cards: vec![lib[1]]
+            }
+        ),
         ActionError::NoSuchCard
     );
 }
@@ -736,7 +862,10 @@ fn a_stale_reveal_is_never_shown_and_the_next_action_normalises_it() {
             text: "hi".to_string(),
         },
     );
-    assert!(seat(&state, ALICE).revealed_top.is_empty(), "normalised away");
+    assert!(
+        seat(&state, ALICE).revealed_top.is_empty(),
+        "normalised away"
+    );
 
     // A stale tail behind a real prefix: the prefix shows, the tail is trimmed.
     state.seats[0].revealed_top = vec![lib[0], gone, lib[5]];
@@ -771,7 +900,12 @@ fn keeping_the_top_revealed_follows_whichever_card_is_on_top() {
     assert_eq!(shown_everywhere(&state, ALICE), vec![lib[0]]);
     patch_says(&state, &out.changes, ALICE, &[lib[0]], &[]);
     assert_eq!(
-        refuse(&mut state, &mut rng, ALICE, Action::KeepTopRevealed { on: true }),
+        refuse(
+            &mut state,
+            &mut rng,
+            ALICE,
+            Action::KeepTopRevealed { on: true }
+        ),
         ActionError::Invalid("the top card of your library is already revealed")
     );
 
@@ -814,7 +948,10 @@ fn keeping_the_top_revealed_follows_whichever_card_is_on_top() {
     let left = library(&state, ALICE).len() as u32;
     step(&mut state, &mut rng, ALICE, Action::Draw { n: left });
     assert_eq!(shown_everywhere(&state, ALICE), Vec::<CardId>::new());
-    assert!(seat(&state, ALICE).keeps_top_revealed, "a standing rule outlives it");
+    assert!(
+        seat(&state, ALICE).keeps_top_revealed,
+        "a standing rule outlives it"
+    );
     // A card put back on top shows at once.
     let back = seat(&state, ALICE).hand[0];
     let out = step(
@@ -840,7 +977,12 @@ fn keeping_the_top_revealed_follows_whichever_card_is_on_top() {
     assert_eq!(shown_everywhere(&state, ALICE), Vec::<CardId>::new());
     patch_says(&state, &out.changes, ALICE, &[], &[back]);
     assert_eq!(
-        refuse(&mut state, &mut rng, ALICE, Action::KeepTopRevealed { on: false }),
+        refuse(
+            &mut state,
+            &mut rng,
+            ALICE,
+            Action::KeepTopRevealed { on: false }
+        ),
         ActionError::Invalid("the top card of your library isn't being revealed")
     );
 }
@@ -926,14 +1068,20 @@ fn from_top_puts_a_card_at_that_position_and_logs_where_it_landed() {
         move_card(hand[2], Zone::Library, Some(Placement::FromTop(400))),
     );
     assert_eq!(library(&state, ALICE).last(), Some(&hand[2]));
-    assert_eq!(last_log(&state), "Alice put a card on the bottom of their library");
+    assert_eq!(
+        last_log(&state),
+        "Alice put a card on the bottom of their library"
+    );
     step(
         &mut state,
         &mut rng,
         ALICE,
         move_card(hand[3], Zone::Library, Some(Placement::Bottom)),
     );
-    assert_eq!(last_log(&state), "Alice put a card on the bottom of their library");
+    assert_eq!(
+        last_log(&state),
+        "Alice put a card on the bottom of their library"
+    );
     for (n, ordinal) in [(2, "2nd"), (3, "3rd"), (12, "12th")] {
         let card = seat(&state, ALICE).hand[0];
         step(
@@ -951,7 +1099,12 @@ fn from_top_puts_a_card_at_that_position_and_logs_where_it_landed() {
 
     // A public card says which: graveyard → library names it.
     let milled = library(&state, ALICE)[0];
-    step(&mut state, &mut rng, ALICE, from_library(1, Zone::Graveyard, None, None));
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        from_library(1, Zone::Graveyard, None, None),
+    );
     step(
         &mut state,
         &mut rng,
@@ -970,7 +1123,12 @@ fn from_top_puts_a_card_at_that_position_and_logs_where_it_landed() {
     // The other ordered zones take it too: the graveyard.
     step(&mut state, &mut rng, ALICE, Action::Draw { n: 2 });
     let (first, second) = (library(&state, ALICE)[0], library(&state, ALICE)[1]);
-    step(&mut state, &mut rng, ALICE, from_library(2, Zone::Graveyard, None, None));
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        from_library(2, Zone::Graveyard, None, None),
+    );
     assert_eq!(seat(&state, ALICE).graveyard[..2], [second, first]);
     let card = seat(&state, ALICE).hand[0];
     step(
@@ -1060,7 +1218,12 @@ fn from_top_keeps_the_peek_rules() {
     );
     // The moved one is no longer addressable.
     assert_eq!(
-        refuse(&mut state, &mut rng, ALICE, move_library(lib[0], Zone::Hand, None)),
+        refuse(
+            &mut state,
+            &mut rng,
+            ALICE,
+            move_library(lib[0], Zone::Hand, None)
+        ),
         ActionError::NoSuchCard
     );
 }

@@ -31,7 +31,8 @@ use crate::play::engine::table::{
 use crate::play::engine::{ActionError, Changes};
 use crate::play::rng::PlayRng;
 use crate::play::types::{
-    CardId, LogKind, MAX_DECK_CARDS, MAX_DRAW, MAX_HAND_SIZE, Peek, PeekKind, Placement, RoomState, SeatId, Zone,
+    CardId, LogKind, MAX_DECK_CARDS, MAX_DRAW, MAX_HAND_SIZE, Peek, PeekKind, Placement, RoomState,
+    SeatId, Zone,
 };
 use crate::play::view::full_card_view;
 
@@ -244,7 +245,9 @@ pub(super) fn reorder_top(
     state.seats[pos].library[0..n].copy_from_slice(&cards);
     // A rearranged top is private again: the table saw the old order, not this one. (The
     // peek keeps them — the actor chose the order.)
-    state.seats[pos].revealed_top.retain(|id| !unique.contains(id));
+    state.seats[pos]
+        .revealed_top
+        .retain(|id| !unique.contains(id));
     changes.seats.insert(actor);
     push_log(
         state,
