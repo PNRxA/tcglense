@@ -92,7 +92,7 @@ function commanderDamage(fromSeat: number): number {
 }
 
 function bumpCommanderDamage(fromSeat: number, delta: number) {
-  if (!table.canAct.value) return
+  if (!table.canTrack.value) return
   table.commanderDamage(fromSeat, delta)
 }
 
@@ -235,7 +235,7 @@ const showsCommanderDamage = computed(() => table.store.format === 'commander')
         <Button
           variant="ghost"
           size="icon-sm"
-          :disabled="!table.canAct.value || commanderDamage(opponent.id) <= 0"
+          :disabled="!table.canTrack.value || commanderDamage(opponent.id) <= 0"
           :aria-label="`Less commander damage from ${opponent.name}`"
           @click="bumpCommanderDamage(opponent.id, -1)"
         >
@@ -249,7 +249,7 @@ const showsCommanderDamage = computed(() => table.store.format === 'commander')
         <Button
           variant="ghost"
           size="icon-sm"
-          :disabled="!table.canAct.value"
+          :disabled="!table.canTrack.value"
           :aria-label="`More commander damage from ${opponent.name}`"
           @click="bumpCommanderDamage(opponent.id, 1)"
         >

@@ -353,18 +353,32 @@ describe('usePlayTable — counters and trackers', () => {
     api.setDayNight('night')
     api.setDayNight(null)
     api.playerCounter('rad', 1)
+    const mine = card(111, 'battlefield')
+    api.cardCounter(mine, 'charge', 1)
+    api.commanderCast(mine, 1)
+    api.commanderDamage(2, 1)
     expect(send.mock.calls.map(([action]) => action)).toEqual([
       { type: 'set_designation', designation: 'monarch', held: true },
       { type: 'set_seat_flag', flag: 'citys_blessing', on: true },
       { type: 'set_day_night', value: 'night' },
       { type: 'set_day_night', value: null },
       { type: 'player_counter', name: 'rad', delta: 1 },
+      { type: 'counter', card: 111, name: 'charge', delta: 1 },
+      { type: 'commander_cast', card: 111, delta: 1 },
+      { type: 'commander_damage', from_seat: 2, delta: 1 },
     ])
 
+    // A seat that is out: the engine would refuse every one of them, so none is sent.
     setActivePinia(createPinia())
     const out = makeTable(snapshot({ seats: [seat({ id: 1, out: true })] }))
+    expect(out.api.canTrack.value).toBe(false)
     out.api.setDesignation('monarch', true)
+    out.api.setSeatFlag('citys_blessing', true)
     out.api.setDayNight('day')
+    out.api.playerCounter('rad', 1)
+    out.api.cardCounter(mine, 'charge', 1)
+    out.api.commanderCast(mine, 1)
+    out.api.commanderDamage(2, 1)
     expect(out.send).not.toHaveBeenCalled()
   })
 })

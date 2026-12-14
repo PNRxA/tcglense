@@ -270,8 +270,8 @@ fn fit_changes(out: &mut PlayTableSummary, budget: usize, snapshot: &Snapshot, a
 mod tests {
     use super::*;
     use crate::play::types::{
-        CardDef, CardFace, LogEntry, LogKind, MAX_COUNTER_NAME, MAX_PLAYER_COUNTERS, Phase,
-        SeatSnapshot, TableState, TurnState,
+        CardDef, CardFace, LogEntry, LogKind, MAX_PLAYER_COUNTERS, Phase, SeatSnapshot, TableState,
+        TurnState,
     };
 
     fn def(name: &str) -> CardDef {
@@ -569,15 +569,15 @@ mod tests {
     #[test]
     fn the_summary_holds_its_cap_with_every_seat_at_the_player_counter_limit() {
         // Six seats with the longest names, each holding the most player counters it may,
-        // every name the longest in the character JSON doubles, every flag, every designation
-        // set — and fifty of the longest chat lines.
+        // every name the costliest legal one in JSON (within both the character and the byte
+        // bound — `worst_player_counters`), every flag, every designation set — and fifty of
+        // the longest chat lines.
         let name: String = "\u{1}".repeat(32);
+        let counters = super::super::view::tests::worst_player_counters();
         let seats = (1..=6)
             .map(|id| {
                 let mut one = seat(id, name.clone());
-                one.counters = (0..MAX_PLAYER_COUNTERS)
-                    .map(|n| (format!("{}{n:02}", "\"".repeat(MAX_COUNTER_NAME - 2)), 9999))
-                    .collect();
+                one.counters = counters.clone();
                 one.flags = vec![SeatFlag::CitysBlessing];
                 one
             })
@@ -593,6 +593,16 @@ mod tests {
         };
         let out = summary(&snap, LogWindow::newest(50));
         assert!(size_of(&out) <= MAX_SUMMARY_BYTES, "{}", size_of(&out));
+        // With every log line shed, the seats alone still leave room under the cap.
+        let bare = summary(
+            &snapshot(snap.seats.clone(), Vec::new()),
+            LogWindow::newest(50),
+        );
+        assert!(
+            size_of(&bare) + NOTE_SLACK <= MAX_SUMMARY_BYTES,
+            "{}",
+            size_of(&bare)
+        );
         assert!(
             out.seats
                 .iter()

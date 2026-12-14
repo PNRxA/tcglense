@@ -3599,8 +3599,8 @@ worth knowing before changing anything:
   (it was poison / energy / experience) means a deploy for every mechanic Wizards prints —
   rad, tickets, speed, the Ring's temptation level — and a player who can't track a homebrew
   counter at all. Free text costs a normaliser (one counter whatever the spelling, no control
-  characters) and a bound (12 names a seat, 24 characters each, so the MCP answers' byte caps
-  still have a worst case to pin); `PLAYER_COUNTERS` survives as the SPA's and the assistant's
+  characters) and a bound (12 names a seat, 1–24 characters and at most 48 bytes each, so
+  the MCP answers' byte caps still have a worst case to pin); `PLAYER_COUNTERS` survives as the SPA's and the assistant's
   suggestions. (b) **A concede leaves the monarch / the initiative unclaimed instead of
   handing it on (CR 724.4 / 725.4).** The rule passes it to the active player — or, when the
   leaving player is the active one, to the next player in turn order. Encoding that is a slice of the rules engine the table refuses to be,
@@ -3612,8 +3612,9 @@ worth knowing before changing anything:
   the first time the commander died. A field the owner moves is also why it has its own action
   rather than a reserved counter name. (d) **A no-op is refused, not logged.** "−" at zero used
   to bump the version and write "Alice's poison is now 0" — noise in the one record the table
-  keeps, and a patch for nothing. One message ("nothing to change") lets the SPA swallow it
-  quietly. Not built, by design: the Ring-bearer (a card counter plus the `ring` player counter
+  keeps, and a patch for nothing. The SPA disables the buttons that would
+  make one, so the single "nothing to change" refusal only surfaces in a race (two clicks
+  landing on the same total) and shows like any other refused action. Not built, by design: the Ring-bearer (a card counter plus the `ring` player counter
   do it) and dungeon progress (a player counter, or a helper card) — both are bookkeeping the
   generic tools already cover.
 - **A per-connection token bucket, not the shared limiter — and it meters frames, not

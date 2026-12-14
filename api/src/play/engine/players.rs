@@ -16,8 +16,8 @@ use crate::play::engine::{
 use crate::play::engine::{MAX_DIE_SIDES, MIN_DIE_SIDES};
 use crate::play::rng::PlayRng;
 use crate::play::types::{
-    DayNight, Designation, LogKind, MAX_CHAT, MAX_COUNTER_NAME, MAX_PLAYER_COUNTERS, Phase,
-    RoomState, RoomStatus, SeatFlag, SeatId,
+    DayNight, Designation, LogKind, MAX_CHAT, MAX_COUNTER_NAME, MAX_PLAYER_COUNTER_NAME_BYTES,
+    MAX_PLAYER_COUNTERS, Phase, RoomState, RoomStatus, SeatFlag, SeatId,
 };
 
 pub(super) fn life(
@@ -54,7 +54,8 @@ pub(super) fn life(
 
 /// A player counter's name as the table stores it: trimmed, internal whitespace collapsed to
 /// one space, lowercased — so "  Rad ", "rad" and "RAD" are one counter. `None` for a name
-/// that is empty, longer than [`MAX_COUNTER_NAME`] or holds a control character.
+/// that is empty, longer than [`MAX_COUNTER_NAME`] characters or
+/// [`MAX_PLAYER_COUNTER_NAME_BYTES`] UTF-8 bytes, or holds a control character.
 pub(super) fn player_counter_name(raw: &str) -> Option<String> {
     if raw.chars().any(char::is_control) {
         return None;
@@ -65,7 +66,8 @@ pub(super) fn player_counter_name(raw: &str) -> Option<String> {
         .join(" ")
         .to_lowercase();
     let length = name.chars().count();
-    (1..=MAX_COUNTER_NAME).contains(&length).then_some(name)
+    ((1..=MAX_COUNTER_NAME).contains(&length) && name.len() <= MAX_PLAYER_COUNTER_NAME_BYTES)
+        .then_some(name)
 }
 
 /// Any counter the seat wants to track, by a bounded free-text name ([`player_counter_name`];

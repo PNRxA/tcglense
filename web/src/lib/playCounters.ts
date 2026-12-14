@@ -11,7 +11,7 @@ import type {
  * The online table's counters, trackers and designations — the vocabulary and the bounds.
  *
  * **Mirrors `api/src/play/types.rs`** (`PLAYER_COUNTERS`, `MAX_PLAYER_COUNTERS`,
- * `MAX_COUNTER_NAME`, `Designation`, `SeatFlag`, `DayNight`) and the engine's
+ * `MAX_COUNTER_NAME`, `MAX_PLAYER_COUNTER_NAME_BYTES`, `Designation`, `SeatFlag`, `DayNight`) and the engine's
  * `player_counter_name` (`api/src/play/engine/players.rs`). The engine is the authority and
  * re-validates everything; this file exists so the table never offers a button the engine
  * can only refuse (a "−" at zero, a 13th counter, a name it would reject).
@@ -35,6 +35,11 @@ export const PLAYER_COUNTER_SUGGESTIONS = [
 
 /** The engine's `MAX_COUNTER_NAME`: a longer name is refused outright, not truncated. */
 export const MAX_COUNTER_NAME = 24
+/**
+ * The engine's `MAX_PLAYER_COUNTER_NAME_BYTES`: a player counter's name is also at most this
+ * many UTF-8 bytes (12 emoji fit, 24 do not).
+ */
+export const MAX_PLAYER_COUNTER_NAME_BYTES = 48
 /** How many distinct (non-zero) player counters one seat may hold at once. */
 export const MAX_PLAYER_COUNTERS = 12
 
@@ -59,7 +64,8 @@ export function playerCounterLabel(name: string): string {
 
 /**
  * The engine's `player_counter_name`, client-side: whitespace trimmed and collapsed,
- * lowercased, 1..=24 characters, no control characters — or `null` for a name it would refuse.
+ * lowercased, 1..=24 characters and at most 48 UTF-8 bytes, no control characters — or `null`
+ * for a name it would refuse.
  */
 export function normalizeCounterName(raw: string): string | null {
   // Rust's `char::is_control`: C0 controls, DEL and the C1 range.
@@ -69,7 +75,8 @@ export function normalizeCounterName(raw: string): string | null {
   }
   const name = raw.trim().split(/\s+/).join(' ').toLowerCase()
   const length = [...name].length
-  return length >= 1 && length <= MAX_COUNTER_NAME ? name : null
+  if (length < 1 || length > MAX_COUNTER_NAME) return null
+  return new TextEncoder().encode(name).length <= MAX_PLAYER_COUNTER_NAME_BYTES ? name : null
 }
 
 /** One player counter as a row: poison first, then the suggestions' order, then by name. */

@@ -1109,8 +1109,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   table read never exceeds `MAX_TABLE_BYTES` whatever the board — the table and the summary
   both carry the shared state (the monarch, the initiative, day/night, every seat's flags and
   player counters; counters and `commander_casts` on public-zone cards), and the cap tests pin
-  it at its worst (six seats × `MAX_PLAYER_COUNTERS` names of `MAX_COUNTER_NAME` escaped
-  characters). A peek has its own cap
+  it at its worst (six seats × `MAX_PLAYER_COUNTERS` names, each the costliest legal one in
+  JSON within both the character and the byte bound — `view::tests::worst_player_counters`,
+  16 `"` + 8 four-byte characters, 64 bytes escaped). A peek has its own cap
   (`MAX_PEEK_BYTES`; costs, then catalog ids, then the cards past those that fit, keeping the
   top, with `total`), and `play_action` fits its table into what the peek left of
   `MAX_TABLE_BYTES`. The summary has caps of its own: `MAX_SUMMARY_BYTES` (8 KiB — chat is
@@ -2340,8 +2341,10 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   face-up `def.is_commander` card in a public zone, `0..=MAX_COMMANDER_CASTS`), a `clone_card`
   copy starts at 0, and `view::card_view` zeroes it for a face-down card seen by anyone but its
   controller (only a commander has one — a tell). (3) **Player counters are bounded free
-  text**: `players::player_counter_name` (trim, collapse whitespace, lowercase, `1..=
-  MAX_COUNTER_NAME`, no control characters) is the one normaliser, `PLAYER_COUNTERS` are only
+  text**: `players::player_counter_name` (trim, collapse whitespace, lowercase, 1–24
+  characters (`MAX_COUNTER_NAME`) and at most 48 bytes (`MAX_PLAYER_COUNTER_NAME_BYTES` — the
+  summary can only shed log lines, so its worst case needs a byte bound), no control
+  characters) is the one normaliser, `PLAYER_COUNTERS` are only
   suggestions, and a seat holds at most `MAX_PLAYER_COUNTERS` (12) non-zero names — a new 13th
   is refused, an existing one still moves (the MCP caps' worst case is pinned at that bound).
   The life-counter tool's own vocabulary (`lib/lifeCounters.ts`, `life_events.counter`) is a

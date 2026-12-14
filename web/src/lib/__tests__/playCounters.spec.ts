@@ -26,6 +26,17 @@ describe('normalizeCounterName', () => {
     expect(normalizeCounterName('x'.repeat(25))).toBeNull()
     expect(normalizeCounterName('a\u0007b')).toBeNull()
   })
+
+  it('refuses a name past 48 UTF-8 bytes even within 24 characters', () => {
+    // Four-byte characters: 12 are 48 bytes, 13 are past the engine's byte bound.
+    expect(normalizeCounterName('\u{1f600}'.repeat(12))).toBe('\u{1f600}'.repeat(12))
+    expect(normalizeCounterName('\u{1f600}'.repeat(13))).toBeNull()
+    expect(normalizeCounterName('\u{1f600}'.repeat(24))).toBeNull()
+    // Two-byte characters fill both bounds at once; three-byte ones hit the byte bound first.
+    expect(normalizeCounterName('\u00e9'.repeat(24))).toBe('\u00e9'.repeat(24))
+    expect(normalizeCounterName('\u4e00'.repeat(16))).toBe('\u4e00'.repeat(16))
+    expect(normalizeCounterName('\u4e00'.repeat(17))).toBeNull()
+  })
 })
 
 describe('player counter rows and the cap', () => {

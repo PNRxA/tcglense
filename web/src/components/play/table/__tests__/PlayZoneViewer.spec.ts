@@ -338,7 +338,7 @@ describe('PlayZoneViewer, counters and commander tax off the battlefield', () =>
   const THEIRS = 2
 
   /** My exile (a suspended card) and command zone, plus their exile, then the viewer on `zone`. */
-  async function mountPile(seatId: number, zone: 'exile' | 'command') {
+  async function mountPile(seatId: number, zone: 'exile' | 'command', { out = false } = {}) {
     const store = usePlayRoomStore()
     const suspended = { ...card(10, 'Lotus Bloom'), zone: 'exile' as const, counters: { time: 3 } }
     const commander = {
@@ -359,7 +359,7 @@ describe('PlayZoneViewer, counters and commander tax off the battlefield', () =>
       snapshot: {
         ...snapshot(),
         seats: [
-          { ...seat(), exile: [10], command: [11] },
+          { ...seat(), exile: [10], command: [11], out },
           { ...seat(), id: THEIRS, seat_index: 1, name: 'Bo', exile: [20] },
         ],
         cards: [suspended, commander, theirs],
@@ -419,6 +419,30 @@ describe('PlayZoneViewer, counters and commander tax off the battlefield', () =>
     expect(send).toHaveBeenLastCalledWith({ type: 'commander_cast', card: 11, delta: 1 })
     click(byLabel('Undo a cast from the command zone'))
     expect(send).toHaveBeenLastCalledWith({ type: 'commander_cast', card: 11, delta: -1 })
+  })
+
+  it('disables every stepper once my seat is out of the game', async () => {
+    // The engine refuses every move from a seat that is out, so the buttons say so up front.
+    const { send } = await mountPile(MINE, 'exile', { out: true })
+    expect(document.body.textContent).toContain('time 3')
+    for (const label of ['Remove a time counter', 'Add a time counter']) {
+      expect(byLabel(label)).toHaveProperty('disabled', true)
+      click(byLabel(label))
+    }
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('disables the commander-cast steppers once my seat is out of the game', async () => {
+    const { send } = await mountPile(MINE, 'command', { out: true })
+    expect(document.body.querySelector('[data-play-tax]')?.textContent?.trim()).toBe('Tax 4')
+    for (const label of [
+      'Record a cast from the command zone',
+      'Undo a cast from the command zone',
+    ]) {
+      expect(byLabel(label)).toHaveProperty('disabled', true)
+      click(byLabel(label))
+    }
+    expect(send).not.toHaveBeenCalled()
   })
 
   it('shows their exiled card’s counters but offers me nothing to change', async () => {

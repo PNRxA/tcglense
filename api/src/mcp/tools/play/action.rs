@@ -315,8 +315,8 @@ pub enum PlayAction {
     Life {
         delta: i32,
     },
-    /// Change one of your own player counters by delta. Any name (up to 24 characters,
-    /// stored lowercase) — e.g. poison, energy, experience, rad, ticket, speed, storm, or
+    /// Change one of your own player counters by delta. Any name (1–24 characters and at
+    /// most 48 bytes, stored lowercase) — e.g. poison, energy, experience, rad, ticket, speed, storm, or
     /// ring (the Ring's temptation level); at most 12 different ones at once. A change that
     /// leaves the count where it was (removing one at zero) is refused.
     PlayerCounter {

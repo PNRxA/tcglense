@@ -10,8 +10,8 @@ use super::tests::{
     ALICE, BOB, act, card_of, commander_of, fails, last_log, mv, play_from_hand, seat_of, started,
 };
 use super::types::{
-    Action, CardId, MAX_COMMANDER_CASTS, MAX_COUNTER_NAME, MAX_PLAYER_COUNTERS, PLAYER_COUNTERS,
-    Placement, RoomState, SeatId, Zone,
+    Action, CardId, MAX_COMMANDER_CASTS, MAX_COUNTER_NAME, MAX_PLAYER_COUNTER_NAME_BYTES,
+    MAX_PLAYER_COUNTERS, PLAYER_COUNTERS, Placement, RoomState, SeatId, Zone,
 };
 use super::view;
 
@@ -440,6 +440,32 @@ fn player_counters_are_bounded_free_text() {
     }
     let longest = "y".repeat(MAX_COUNTER_NAME);
     step(&mut state, &mut rng, ALICE, player_counter(&longest, 1));
+
+    // The byte bound too: 24 four-byte characters (96 bytes) are refused, 12 (48 bytes)
+    // accepted — so are 24 two-byte ones.
+    assert_eq!(MAX_PLAYER_COUNTER_NAME_BYTES, 48);
+    let emoji_24 = "\u{1f600}".repeat(MAX_COUNTER_NAME);
+    let emoji_13 = "\u{1f600}".repeat(13);
+    for name in [emoji_24.as_str(), emoji_13.as_str()] {
+        assert_eq!(
+            refused(&mut state, &mut rng, ALICE, player_counter(name, 1)),
+            ActionError::Invalid("that counter name is out of bounds"),
+            "{name:?}"
+        );
+    }
+    let emoji_12 = "\u{1f600}".repeat(12);
+    step(&mut state, &mut rng, ALICE, player_counter(&emoji_12, 1));
+    assert_eq!(seat_of(&state, ALICE).counters.get(&emoji_12), Some(&1));
+    let two_byte_24 = "\u{e9}".repeat(MAX_COUNTER_NAME);
+    step(&mut state, &mut rng, ALICE, player_counter(&two_byte_24, 1));
+    // Back to zero, so the cap fill below starts from the same count as before.
+    step(&mut state, &mut rng, ALICE, player_counter(&emoji_12, -1));
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        player_counter(&two_byte_24, -1),
+    );
 
     // Fill the seat to the cap: the 13th distinct name is refused, an existing one still
     // moves, and taking one to zero frees its slot.

@@ -779,7 +779,7 @@ impl PlayLobby {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::play::types::{CardDef, CardFace, LogKind, Phase, TableState, TurnState};
     use crate::play::types::{DayNight, SeatFlag};
@@ -995,8 +995,56 @@ mod tests {
         assert!(size_of(&cut) <= MAX_TABLE_BYTES);
     }
 
-    /// `MAX_PLAYER_COUNTERS` distinct names of `MAX_COUNTER_NAME` characters, each mostly the
-    /// `"` that JSON doubles, at the highest total.
+    /// The costliest legal player counters a seat may hold: `MAX_PLAYER_COUNTERS` distinct
+    /// names, each within both of the engine's bounds (`MAX_COUNTER_NAME` characters and
+    /// `MAX_PLAYER_COUNTER_NAME_BYTES` bytes, already normalised), at the highest total — the
+    /// most expensive in JSON of every candidate shape. A `"` costs JSON two bytes for one, a
+    /// multi-byte character only its own bytes, so the worst is as many `"` as the character
+    /// bound leaves beside four-byte characters filling the byte bound (16 + 8: 64 bytes
+    /// escaped), ahead of 24 `"`, 12 four-byte or 24 two-byte characters (48 each).
+    pub(in crate::mcp::tools::play) fn worst_player_counters() -> BTreeMap<String, i32> {
+        use crate::play::engine::MAX_TOTAL;
+        use crate::play::types::{
+            MAX_COUNTER_NAME, MAX_PLAYER_COUNTER_NAME_BYTES, MAX_PLAYER_COUNTERS,
+        };
+        // A distinct trailing character per counter, of the same width as the rest.
+        let smiley = |n: usize| char::from_u32(0x1f600 + n as u32).unwrap();
+        let latin = |n: usize| char::from_u32(0xe0 + n as u32).unwrap();
+        let candidates: Vec<Box<dyn Fn(usize) -> String>> = vec![
+            // 24 `"`-ish: 23 `"` and one two-byte character.
+            Box::new(move |n| format!("{}{}", "\"".repeat(MAX_COUNTER_NAME - 1), latin(n))),
+            // 12 four-byte characters.
+            Box::new(move |n| format!("{}{}", "\u{1f600}".repeat(11), smiley(n))),
+            // 24 two-byte characters.
+            Box::new(move |n| format!("{}{}", "\u{e9}".repeat(MAX_COUNTER_NAME - 1), latin(n))),
+            // 16 `"` and 8 four-byte characters.
+            Box::new(move |n| format!("{}{}{}", "\"".repeat(16), "\u{1f600}".repeat(7), smiley(n))),
+        ];
+        let escaped = |name: &String| serde_json::to_string(name).unwrap().len();
+        let worst = candidates
+            .iter()
+            .map(|make| {
+                let names: Vec<String> = (0..MAX_PLAYER_COUNTERS).map(make).collect();
+                for name in &names {
+                    assert!(name.chars().count() <= MAX_COUNTER_NAME, "{name}");
+                    assert!(name.len() <= MAX_PLAYER_COUNTER_NAME_BYTES, "{name}");
+                    assert!(!name.chars().any(char::is_control), "{name}");
+                    assert_eq!(&name.to_lowercase(), name, "already normalised");
+                }
+                names
+            })
+            .max_by_key(|names| names.iter().map(escaped).sum::<usize>())
+            .unwrap();
+        // The worst escapes to 64 bytes a name (66 with its quotes).
+        assert!(worst.iter().all(|name| escaped(name) == 66), "{worst:?}");
+        let counters: BTreeMap<String, i32> =
+            worst.into_iter().map(|name| (name, MAX_TOTAL)).collect();
+        assert_eq!(counters.len(), MAX_PLAYER_COUNTERS, "distinct names");
+        counters
+    }
+
+    /// `MAX_PLAYER_COUNTERS` distinct card counter names of `MAX_COUNTER_NAME` characters,
+    /// each mostly the `"` that JSON doubles, at the highest total.
     fn worst_counters() -> BTreeMap<String, i32> {
         use crate::play::types::{MAX_COUNTER_NAME, MAX_PLAYER_COUNTERS};
         (0..MAX_PLAYER_COUNTERS)
@@ -1072,9 +1120,9 @@ mod tests {
                 }
             }
             let mut one = seat(seat_id, Some(hand), battlefield);
-            // The most player counters a seat may hold, each with the longest name in the
-            // character JSON escapes, and every flag.
-            one.counters = worst_counters();
+            // The most player counters a seat may hold, each the costliest legal name, and
+            // every flag.
+            one.counters = worst_player_counters();
             one.flags = vec![SeatFlag::CitysBlessing];
             one.commander_damage = (1..=6).map(|from| (from, 9999)).collect();
             seats.push(one);

@@ -684,28 +684,29 @@ export function usePlayTable(): PlayTableApi {
   // ---- trackers: counters, designations, day/night --------------------------------
   //
   // Manual records only — nothing here draws a card for the monarch or ventures for the
-  // initiative. Each is gated on `canAct` like every other verb; the components also disable
-  // the buttons in the states the engine would refuse ("nothing to change" for a no-op).
+  // initiative. Each is gated on `canTrack` — the game is on and my seat is still in it (the
+  // engine refuses every move from a seat that is out); the components also disable the
+  // buttons in the states the engine would refuse ("nothing to change" for a no-op).
 
   const canTrack = computed(() => canAct.value && store.mySeat !== null && !store.mySeat.out)
 
   function cardCounter(card: PlayCardView, name: string, delta: number) {
-    if (!canAct.value) return
+    if (!canTrack.value) return
     addCounter(card, name, delta)
   }
 
   function commanderCast(card: PlayCardView, delta: number) {
-    if (!canAct.value) return
+    if (!canTrack.value) return
     send({ type: 'commander_cast', card: card.id, delta })
   }
 
   function playerCounter(name: string, delta: number) {
-    if (!canAct.value) return
+    if (!canTrack.value) return
     send({ type: 'player_counter', name, delta })
   }
 
   function commanderDamage(fromSeat: number, delta: number) {
-    if (!canAct.value) return
+    if (!canTrack.value) return
     send({ type: 'commander_damage', from_seat: fromSeat, delta })
   }
 

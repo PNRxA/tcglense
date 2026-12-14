@@ -136,8 +136,8 @@ pub fn default_starting_life(format: &str) -> Option<i32> {
 
 /// **Suggested** per-player counters beyond life — what the table offers first, never a
 /// vocabulary the engine enforces: a player counter's name is bounded free text (1..=
-/// [`MAX_COUNTER_NAME`] chars once trimmed, whitespace collapsed and lowercased, no control
-/// characters), so a mechanic printed next year needs no deploy. `ring` is the Ring's
+/// [`MAX_COUNTER_NAME`] chars and at most [`MAX_PLAYER_COUNTER_NAME_BYTES`] bytes once trimmed,
+/// whitespace collapsed and lowercased, no control characters), so a mechanic printed next year needs no deploy. `ring` is the Ring's
 /// temptation level; commander damage is its own per-source map, and the
 /// monarch / the initiative / day and night / the city's blessing are [`TableState`] and
 /// [`SeatFlag`], not counters.
@@ -159,6 +159,11 @@ pub const MAX_COMMANDER_CASTS: i32 = 99;
 
 /// Card counter names are free text (`+1/+1`, `loyalty`, `charge`, …), bounded here.
 pub const MAX_COUNTER_NAME: usize = 24;
+/// A player counter's name is also at most this many UTF-8 bytes once normalised (on top of
+/// [`MAX_COUNTER_NAME`] chars): it keeps the assistant summary's worst case bounded — six seats
+/// × [`MAX_PLAYER_COUNTERS`] names of 24 four-byte characters would push it past its cap, and
+/// the summary can only shed log lines.
+pub const MAX_PLAYER_COUNTER_NAME_BYTES: usize = 48;
 pub const MAX_CHAT: usize = 500;
 pub const MAX_LOG: usize = 300;
 /// How much of the log a fresh snapshot carries (the rest is history the client never had).
