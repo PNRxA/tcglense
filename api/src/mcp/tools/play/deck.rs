@@ -2,8 +2,9 @@
 //! `deck_id` from list_decks) or a published precon (its slug from search_precons) — and say
 //! ready. The REST seat routes' own cores (`seats::load_seat_deck_for`, then
 //! `set_seat_ready_for`), so a deck resolves exactly as it would for the user: the command zone
-//! read off the deck, maybeboard and sideboard skipped, the 400-card cap, a 422 naming any card
-//! that doesn't resolve. Lobby only.
+//! read off the deck, a companion in the command zone, the sideboard in the seat's own hidden
+//! sideboard zone, the maybeboard skipped, the 400-card cap over all of it, a 422 naming any
+//! card that doesn't resolve. Lobby only.
 
 use rmcp::model::Tool;
 use rmcp::schemars::JsonSchema;
@@ -60,7 +61,10 @@ pub fn tool() -> Tool {
             "Load the deck you will play into your assistant seat at a play table, before the \
              game starts: one of the user's decks (deck_id from list_decks) or a published \
              precon (precon, a slug from search_precons). Commander tables put the deck's \
-             commander in the command zone; maybeboard and sideboard cards stay out. Loading \
+             commander in the command zone; a companion starts in the command zone in every \
+             format, and the sideboard in your own sideboard — cards outside the game only you \
+             see (the others see its count), which move_card brings in once the game starts; \
+             the maybeboard stays out. Loading \
              again replaces the deck. With ready (default true) your seat says it is ready; \
              the host starts the game in the TCGLense app. {PLAY_CARVE_OUT}"
         ),

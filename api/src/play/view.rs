@@ -11,6 +11,10 @@
 //!   battlefield card, which its controller sees whole and everyone else sees as an id with
 //!   `def: None`, no `face_index` and no `power_toughness` (its `counters` stay: they are
 //!   public on a face-down permanent in paper too).
+//! - **Sideboard**: the owner sees ids + cards; everyone else — opponents, spectators, an
+//!   assistant seat — a count (`sideboard_count`) and nothing more. Never revealed, so unlike
+//!   a hand there is no exception: another seat's sideboard card has no view at all, and a
+//!   card moving into it reaches everyone else's patch as `removed`.
 //! - A spectator (`viewer == None`) sees what "everyone else" sees.
 
 use crate::play::engine::Changes;
@@ -47,19 +51,22 @@ pub fn full_card_view(card: &CardInstance) -> CardView {
 ///
 /// - a library card: nobody (its owner included — the order is the secret);
 /// - a hand card: its owner, or everyone once it is `revealed`;
+/// - a sideboard card: its owner only, never revealed (seeing it is not copying it —
+///   `clone_card` refuses its owner as `wrong_zone`, and every other seat as `no_such_card`);
 /// - a face-down battlefield card: its controller only;
 /// - everything else (battlefield face up, graveyard, exile, command zone): everyone.
 pub fn sees_def(card: &CardInstance, viewer: Option<SeatId>) -> bool {
     match card.zone {
         Zone::Library => false,
         Zone::Hand => viewer == Some(card.owner) || card.revealed,
+        Zone::Sideboard => viewer == Some(card.owner),
         Zone::Battlefield if card.face_down => viewer == Some(card.controller),
         _ => true,
     }
 }
 
 /// The card as `viewer` sees it; `None` when the viewer may not know it is there at all
-/// (in a library, or in someone else's hand and not revealed).
+/// (in a library, in someone else's hand and not revealed, or in someone else's sideboard).
 ///
 /// A face-down permanent someone else controls keeps only what a sleeve face-down on a real
 /// table shows: it loses its `def`, its `face_index` (0 — which face is up is part of what
@@ -71,8 +78,9 @@ pub fn card_view(card: &CardInstance, viewer: Option<SeatId>) -> Option<CardView
         return Some(full_card_view(card));
     }
     match card.zone {
-        // A hidden zone: the viewer may not know the card is there at all.
-        Zone::Library | Zone::Hand => None,
+        // A hidden zone: the viewer may not know the card is there at all (a sideboard is
+        // its owner's alone — nothing there is ever revealed, so it has no exception).
+        Zone::Library | Zone::Hand | Zone::Sideboard => None,
         // A public zone holding a card the viewer may not read: an id with no identity.
         _ => {
             let mut view = full_card_view(card);
@@ -98,6 +106,12 @@ pub fn seat_snapshot(state: &RoomState, seat: &SeatState, viewer: Option<SeatId>
             .filter(|id| state.cards.get(id).is_some_and(|c| c.revealed))
             .collect()
     };
+    // The sideboard's ids are the owner's alone; everyone else is told how many.
+    let sideboard = if viewer == Some(seat.id) {
+        seat.sideboard.clone()
+    } else {
+        Vec::new()
+    };
     SeatSnapshot {
         id: seat.id,
         seat_index: seat.seat_index,
@@ -117,6 +131,8 @@ pub fn seat_snapshot(state: &RoomState, seat: &SeatState, viewer: Option<SeatId>
         graveyard: seat.graveyard.clone(),
         exile: seat.exile.clone(),
         command: seat.command.clone(),
+        sideboard_count: seat.sideboard.len() as u32,
+        sideboard,
     }
 }
 

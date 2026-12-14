@@ -5,7 +5,14 @@
 //! Rules of the road (the engine enforces *ownership and shape*, never Magic's rules):
 //!
 //! - A seat acts only on cards it **controls**. Hand / library / graveyard / exile / command
-//!   are always controlled by their owner; a battlefield card by its `controller`.
+//!   / sideboard are always controlled by their owner; a battlefield card by its `controller`.
+//! - The **sideboard** is hidden like a hand but never revealed: another seat's sideboard card
+//!   answers `NoSuchCard` to every action, exactly like an id that never existed. Its owner
+//!   moves cards out of it with plain `MoveCard`; into it goes only a card the actor **owns**
+//!   that is not a token (`NotSideboardable` otherwise). Nothing else applies there (no tap,
+//!   counter, face, reveal, attachment, copy or change of control — `WrongZone`; a move out
+//!   of it takes `face` like a hand card's, a move into it lands on face 0), and draws,
+//!   shuffles, mulligans and library reads never touch it.
 //! - A seat changes only its **own** life, counters and commander damage taken.
 //! - `start`, `set_active`, `end_game` are host-only, and the last two stay open to a host
 //!   who is out; `set_active` never hands the turn to an out seat. `concede` with one seat
@@ -130,6 +137,9 @@ pub enum ActionError {
     NoDeck(String),
     TooFewSeats,
     Invalid(&'static str),
+    /// A `MoveCard` into the sideboard of a card that may not go there (a token, or a card
+    /// the actor controls but does not own) — names why.
+    NotSideboardable(&'static str),
 }
 
 impl ActionError {
@@ -146,6 +156,7 @@ impl ActionError {
             ActionError::NoDeck(_) => "no_deck",
             ActionError::TooFewSeats => "too_few_seats",
             ActionError::Invalid(_) => "invalid",
+            ActionError::NotSideboardable(_) => "not_sideboardable",
         }
     }
 }
@@ -164,6 +175,7 @@ impl std::fmt::Display for ActionError {
             ActionError::NoDeck(name) => write!(f, "{name} has no deck loaded"),
             ActionError::TooFewSeats => write!(f, "at least two seats are needed"),
             ActionError::Invalid(why) => write!(f, "{why}"),
+            ActionError::NotSideboardable(why) => write!(f, "{why}"),
         }
     }
 }
@@ -228,15 +240,17 @@ pub fn new_seat_state(
         graveyard: Vec::new(),
         exile: Vec::new(),
         command: Vec::new(),
+        sideboard: Vec::new(),
     }
 }
 
 /// Lobby → playing: every seat needs a non-empty `deck` (else `NoDeck(name)`), at least two
 /// seats (`TooFewSeats`), status must be `Lobby` (`NotLobby`). Builds every card instance
-/// (commanders → command zone, everything else → library), shuffles each library, draws 7
+/// (commanders and companions → command zone, sideboard cards → the hidden sideboard in deck
+/// order, everything else → library), shuffles each library, draws 7
 /// (or the whole library if smaller), picks a random starting seat, sets turn 1 / `Untap`,
 /// logs "game started", and bumps the version. `SeatState::deck` is left in place (it is
-/// the record of what was loaded).
+/// the record of what was loaded); the seated instances' `def.is_sideboard` is cleared.
 pub fn start_game(
     state: &mut RoomState,
     rng: &mut PlayRng,
@@ -260,19 +274,28 @@ pub fn start_game(
         let deck = state.seats[index].deck.clone();
         let mut library = Vec::with_capacity(deck.len());
         let mut command = Vec::new();
-        for def in deck {
+        let mut sideboard = Vec::new();
+        for mut def in deck {
             let id = rng.card_id(&state.cards);
-            let commander = def.is_commander;
+            // A companion is in the command zone in every format (public, not a commander); a
+            // sideboard card starts outside the game. Neither is shuffled into the library.
+            let zone = if def.is_commander || def.is_companion {
+                Zone::Command
+            } else if def.is_sideboard {
+                Zone::Sideboard
+            } else {
+                Zone::Library
+            };
+            // Provenance is load-time only: the zone above is all it decides. A table card
+            // never carries it, so a sideboard card that is later revealed or reaches a public
+            // zone has the same def as a main-deck copy (the stored `SeatState::deck` keeps it).
+            def.is_sideboard = false;
             let instance = CardInstance {
                 id,
                 def,
                 owner: seat_id,
                 controller: seat_id,
-                zone: if commander {
-                    Zone::Command
-                } else {
-                    Zone::Library
-                },
+                zone,
                 tapped: false,
                 face_down: false,
                 face_index: 0,
@@ -285,10 +308,10 @@ pub fn start_game(
             };
             state.cards.insert(id, instance);
             changes.cards.insert(id);
-            if commander {
-                command.push(id);
-            } else {
-                library.push(id);
+            match zone {
+                Zone::Command => command.push(id),
+                Zone::Sideboard => sideboard.push(id),
+                _ => library.push(id),
             }
         }
         rng.shuffle(&mut library);
@@ -305,6 +328,7 @@ pub fn start_game(
         seat.library = library;
         seat.hand = hand;
         seat.command = command;
+        seat.sideboard = sideboard;
         changes.seats.insert(seat_id);
     }
 

@@ -23,8 +23,10 @@ import type { PlayCardView, PlaySeatSnapshot } from '@/lib/api/play'
 const table = usePlayTableContext()
 const store = table.store
 
+/** The chip's thumb: their commander, else whatever sits in the zone (a companion). */
 function commander(seat: PlaySeatSnapshot): PlayCardView | null {
-  return (store.cardsIn(seat.id, 'command') as PlayCardView[])[0] ?? null
+  const zone = store.cardsIn(seat.id, 'command') as PlayCardView[]
+  return zone.find((card) => card.def?.is_commander) ?? zone[0] ?? null
 }
 
 /** How many of their permanents this viewer is allowed to know exist but not identify. */
@@ -54,7 +56,9 @@ const openSeat = computed(() =>
         store.turn?.active_seat === seat.id ? 'border-primary/60' : '',
         seat.out ? 'opacity-60' : '',
       ]"
-      :aria-label="`${seat.name}, ${seat.life} life — open their board`"
+      :aria-label="`${seat.name}, ${seat.life} life${
+        seat.sideboard_count > 0 ? `, sideboard ${seat.sideboard_count}` : ''
+      } — open their board`"
       @click="table.openOpponent.value = seat.id"
     >
       <span class="w-7 shrink-0">
@@ -102,6 +106,10 @@ const openSeat = computed(() =>
           >
             <Hand class="size-2.5" aria-hidden="true" />{{ seat.hand_count }}
             <Layers class="ml-0.5 size-2.5" aria-hidden="true" />{{ seat.library_count }}
+            <!-- Their sideboard: a count and nothing more — not one card of it is ever sent. -->
+            <template v-if="seat.sideboard_count > 0">
+              <span class="ml-0.5" aria-hidden="true">SB</span>{{ seat.sideboard_count }}
+            </template>
           </span>
         </span>
       </span>

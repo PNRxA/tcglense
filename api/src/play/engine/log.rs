@@ -20,14 +20,14 @@ use crate::play::types::{CardInstance, LogEntry, LogKind, MAX_LOG, RoomState, Se
 
 /// How the log names a card *where it sits*: anything the table has not been shown is
 /// unnamed. A face-down permanent is "a face-down card" (everyone can see something is
-/// there); a card in a hand that its seat has not `revealed`, and any library card, are
-/// "a card". Everything else — the battlefield face up, a graveyard, exile, the command
+/// there); a card in a hand that its seat has not `revealed`, any library card and any
+/// sideboard card are "a card". Everything else — the battlefield face up, a graveyard, exile, the command
 /// zone — is public, and named.
 pub(super) fn hidden_label(card: &CardInstance) -> String {
     match card.zone {
         Zone::Battlefield if card.face_down => "a face-down card".to_string(),
         Zone::Hand if !card.revealed => "a card".to_string(),
-        Zone::Library => "a card".to_string(),
+        Zone::Library | Zone::Sideboard => "a card".to_string(),
         _ => card.def.name.clone(),
     }
 }
@@ -79,7 +79,8 @@ pub(super) fn settle_log(state: &mut RoomState, len_before: usize) -> usize {
 
 /// How the log names a card that moved, without leaking what nobody was shown — the
 /// crossing-zones half of [`hidden_label`]: a card whose source *and* destination are both
-/// hidden (or that is going face down) was never shown to the table and stays "a card",
+/// hidden — a library, a hand, a sideboard — (or that is going face down) was never shown to
+/// the table and stays "a card",
 /// while one landing somewhere public is named, because everyone is about to see it.
 pub(super) fn move_label(
     name: &str,
@@ -88,8 +89,9 @@ pub(super) fn move_label(
     was_face_down: bool,
     going_face_down: bool,
 ) -> String {
-    let hidden_source = matches!(from, Zone::Library | Zone::Hand) || was_face_down;
-    let hidden_destination = matches!(to, Zone::Library | Zone::Hand);
+    let hidden_source =
+        matches!(from, Zone::Library | Zone::Hand | Zone::Sideboard) || was_face_down;
+    let hidden_destination = matches!(to, Zone::Library | Zone::Hand | Zone::Sideboard);
     if going_face_down || (hidden_source && hidden_destination) {
         "a card".to_string()
     } else {

@@ -13,4 +13,13 @@ is_assistant: boolean, deck_name: string | null, life: number, counters: { [key 
  * `Some` only for the viewer's own seat (the full hand, in order); for other seats it
  * lists just the cards they've revealed.
  */
-hand: Array<number> | null, battlefield: Array<number>, graveyard: Array<number>, exile: Array<number>, command: Array<number>, };
+hand: Array<number> | null, battlefield: Array<number>, graveyard: Array<number>, exile: Array<number>, command: Array<number>, 
+/**
+ * How many cards are in the seat's sideboard — public, as in paper.
+ */
+sideboard_count: number, 
+/**
+ * The sideboard's ids, in order — for the viewer's own seat only; empty for everyone else
+ * (nothing in a sideboard is ever revealed).
+ */
+sideboard: Array<number>, };

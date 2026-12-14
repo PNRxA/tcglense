@@ -5,6 +5,7 @@ import {
   boardHost,
   canCopy,
   canPlayBackFace,
+  canSideboard,
   cardAriaLabel,
   cardPlacement,
   clampFraction,
@@ -13,6 +14,7 @@ import {
   exceedsDragThreshold,
   faceToggleLabel,
   fanLayout,
+  isCompanionInCommand,
   lifeSetDelta,
   logLine,
   menuActionsFor,
@@ -53,6 +55,8 @@ function card(overrides: Partial<PlayCardView> = {}): PlayCardView {
       cmc: 1,
       is_commander: false,
       is_token: false,
+      is_companion: false,
+      is_sideboard: false,
     },
     owner: 1,
     controller: 1,
@@ -314,6 +318,125 @@ describe('menuActionsFor', () => {
   })
 })
 
+describe('menuActionsFor, the sideboard and the companion', () => {
+  const MOVES = [
+    'to_hand',
+    'to_library_top',
+    'to_library_bottom',
+    'to_graveyard',
+    'to_exile',
+    'to_command',
+    'to_sideboard',
+  ]
+  const token = () => ({ def: { ...card().def!, is_token: true } })
+
+  it('offers a sideboard card playing it and every way out, and nothing else', () => {
+    expect(ids('sideboard', true, 'commander', { zone: 'sideboard' })).toEqual([
+      'play',
+      'play_face_down',
+      'to_hand',
+      'to_library_top',
+      'to_library_bottom',
+      'to_graveyard',
+      'to_exile',
+      'to_command',
+      'view',
+    ])
+  })
+
+  it('never offers a sideboard card a verb the engine refuses there', () => {
+    // Every other action on a sideboard card is `wrong_zone` server-side: no tap, counter,
+    // reveal, attach, flip, face-down toggle or copy — even for a tapped, two-faced card.
+    const dfc = { ...card().def!, faces: [card().def!.faces[0]!, card().def!.faces[0]!] }
+    const actions = ids('sideboard', true, 'commander', { def: dfc, tapped: true })
+    for (const refused of [
+      'tap',
+      'untap',
+      'transform',
+      'face_down',
+      'face_up',
+      'plus_one',
+      'counter_custom',
+      'reveal',
+      'attach',
+      'detach',
+      'clone',
+      'to_sideboard',
+    ]) {
+      expect(actions).not.toContain(refused)
+    }
+  })
+
+  it('keeps the command zone out of a sideboard card outside Commander', () => {
+    expect(ids('sideboard', true, 'constructed')).not.toContain('to_command')
+  })
+
+  it("offers someone else's sideboard nothing (it is never even sent)", () => {
+    expect(ids('sideboard', false)).toEqual([])
+  })
+
+  it.each(['battlefield', 'hand', 'graveyard', 'exile', 'command'] as const)(
+    'offers "to sideboard" from %s only for a card I own that is not a token',
+    (zone) => {
+      expect(ids(zone)).toContain('to_sideboard')
+      // A token would stop existing rather than wait outside the game.
+      expect(ids(zone, true, 'commander', token())).not.toContain('to_sideboard')
+      // A borrowed permanent I control goes home to its owner, never into my sideboard.
+      expect(ids(zone, true, 'commander', { owner: 2, controller: 1 })).not.toContain(
+        'to_sideboard',
+      )
+      expect(ids(zone, false)).not.toContain('to_sideboard')
+    },
+  )
+
+  it('files "to sideboard" with the other moves, last', () => {
+    const actions = menuActionsFor(card(), 'graveyard', true, 'commander')
+    const moves = actions.filter((action) => action.group === 'move').map((action) => action.id)
+    expect(moves[moves.length - 1]).toBe('to_sideboard')
+    expect(moves.every((id) => MOVES.includes(id))).toBe(true)
+    expect(actions.find((action) => action.id === 'to_sideboard')?.label).toBe('To sideboard')
+  })
+
+  it("answers the engine's sideboard rule in one place", () => {
+    expect(canSideboard(card(), 1)).toBe(true)
+    expect(canSideboard(card(), 2)).toBe(false)
+    expect(canSideboard(card(), null)).toBe(false)
+    expect(canSideboard(card(token()), 1)).toBe(false)
+  })
+
+  it('treats a companion as an ordinary command-zone card, not a commander', () => {
+    const companion = card({
+      zone: 'command',
+      def: { ...card().def!, name: 'Lurrus', is_companion: true },
+    })
+    const actions = menuActionsFor(companion, 'command', true, 'commander').map((a) => a.id)
+    expect(actions).toEqual(
+      expect.arrayContaining(['play', 'to_hand', 'to_graveyard', 'to_exile', 'to_sideboard']),
+    )
+    // The same menu a commander there gets — nothing more, nothing less.
+    const commander = card({ zone: 'command', def: { ...card().def!, is_commander: true } })
+    expect(actions).toEqual(
+      menuActionsFor(commander, 'command', true, 'commander').map((a) => a.id),
+    )
+  })
+
+  it('lets a companion go back to the command zone outside Commander, where it lives', () => {
+    const companion = { def: { ...card().def!, is_companion: true } }
+    expect(ids('battlefield', true, 'constructed', companion)).toContain('to_command')
+    expect(ids('hand', true, 'constructed', companion)).toContain('to_command')
+    // Any other card still has no business there outside Commander.
+    expect(ids('hand', true, 'constructed')).not.toContain('to_command')
+  })
+
+  it('marks a companion only while it waits in the command zone', () => {
+    const def = { ...card().def!, is_companion: true }
+    expect(isCompanionInCommand(card({ zone: 'command', def }))).toBe(true)
+    expect(cardAriaLabel(card({ zone: 'command', def }))).toBe('Sol Ring, companion')
+    expect(isCompanionInCommand(card({ zone: 'hand', def }))).toBe(false)
+    expect(isCompanionInCommand(card({ zone: 'command' }))).toBe(false)
+  })
+})
+
 describe('the copy / give-control / back-face rules', () => {
   const ME = { id: 1, name: 'Ana', out: false }
   const BO = { id: 2, name: 'Bo', out: false }
@@ -365,6 +488,11 @@ describe('the copy / give-control / back-face rules', () => {
       expect(canCopy(card({ zone: 'library' }), ME)).toBe(false)
     })
 
+    it('never copies out of my sideboard: it is not a public zone', () => {
+      // The engine refuses my own sideboard card `wrong_zone` (another seat's is never sent).
+      expect(canCopy(card({ zone: 'sideboard' }), ME)).toBe(false)
+    })
+
     it('never copies their face-down permanent: the view gave me no def to copy', () => {
       expect(canCopy(card({ def: null, face_down: true, owner: 2, controller: 2 }), ME)).toBe(false)
       // My own face-down permanent I can read — the engine copies it face down.
@@ -384,6 +512,7 @@ describe('the copy / give-control / back-face rules', () => {
 
     it('is empty off the battlefield, for a card I do not control, or with nobody left', () => {
       expect(controlReceivers(card({ zone: 'graveyard' }), ME, [ME, BO])).toEqual([])
+      expect(controlReceivers(card({ zone: 'sideboard' }), ME, [ME, BO])).toEqual([])
       expect(controlReceivers(card({ controller: 2 }), ME, [ME, BO])).toEqual([])
       expect(controlReceivers(card(), ME, [ME, OUT])).toEqual([])
       expect(controlReceivers(card(), null, [ME, BO])).toEqual([])
@@ -472,6 +601,36 @@ describe('the copy / give-control / back-face rules', () => {
       ).not.toContain('play_back_face')
     })
 
+    it('plays a double-faced sideboard card as its back face, and offers nothing else new', () => {
+      // The engine takes `move_card` with `face` from a sideboard exactly as from a hand.
+      const sideboard = menu({ zone: 'sideboard', def: mdfc }, 'sideboard', true)
+      expect(label(sideboard, 'play_back_face')).toBe('Play as Tibalt, Cosmic Impostor')
+      const ids = sideboard.map((a) => a.id)
+      for (const refused of ['clone', 'give_control', 'give_control_pick', 'transform']) {
+        expect(ids).not.toContain(refused)
+      }
+      // Several receivers at the table change nothing: a sideboard card is no permanent.
+      const many = menu({ zone: 'sideboard', def: mdfc }, 'sideboard', true, ctx([ME, BO, CY]))
+      expect(many.map((a) => a.id)).not.toContain('give_control_pick')
+    })
+
+    it('never offers "to sideboard" for anything the token dialog or a copy made', () => {
+      // Emblems, dungeons, helper cards and "any card" copies are all `create_token` tokens,
+      // and a `clone_card` copy is one too: the engine answers each `not_sideboardable`.
+      const emblem = {
+        ...card().def!,
+        name: 'Emblem — Ajani',
+        faces: [face('Emblem — Ajani', 'Emblem — Ajani')],
+        is_token: true,
+      }
+      const monarch = { ...emblem, name: 'The Monarch', faces: [face('The Monarch', 'Card')] }
+      const copy = { ...mdfc, is_token: true }
+      for (const def of [emblem, monarch, copy]) {
+        expect(canSideboard(card({ def }), ME.id)).toBe(false)
+        expect(menu({ def }, 'battlefield', true).map((a) => a.id)).not.toContain('to_sideboard')
+      }
+    })
+
     it('never plays a split card "as its back face", and calls its toggle a switch', () => {
       const hand = menu({ zone: 'hand', def: split }, 'hand', true)
       expect(hand.map((a) => a.id)).not.toContain('play_back_face')
@@ -529,6 +688,7 @@ describe('logLine', () => {
 
 describe('zoneLabel and parseCount', () => {
   it('names every zone', () => {
+    expect(zoneLabel('sideboard')).toBe('Sideboard')
     expect(zoneLabel('command')).toBe('Command zone')
     expect(zoneLabel('library')).toBe('Library')
   })

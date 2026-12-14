@@ -56,6 +56,8 @@ function seat(id: number, index: number, over: Partial<PlaySeatSnapshot> = {}): 
     graveyard: [],
     exile: [],
     command: [],
+    sideboard_count: 0,
+    sideboard: [],
     ...over,
   }
 }
@@ -174,6 +176,8 @@ describe('lobby frames', () => {
             deck_name: null,
             deck_card_count: null,
             commanders: [],
+            sideboard_count: 0,
+            companions: [],
           },
         ],
       },
@@ -308,6 +312,53 @@ describe('reading the table', () => {
     expect(store.cardsIn(1, 'graveyard')).toEqual([])
     // A library is a count, never a list of ids: asking for one must not leak an order.
     expect(store.cardsIn(1, 'library')).toEqual([])
+  })
+
+  it('keeps my sideboard in step with patched seats, and drops a card gone into theirs', () => {
+    const store = connectedStore()
+    store.handleMessage({
+      type: 'snapshot',
+      snapshot: snapshot({
+        seats: [
+          seat(1, 0, { graveyard: [12], sideboard_count: 4 }),
+          seat(2, 1, { hand: [], sideboard: [20, 21], sideboard_count: 2 }),
+          seat(3, 2),
+        ],
+        cards: [
+          card(12, { zone: 'graveyard' }),
+          card(20, { owner: 2, controller: 2, zone: 'sideboard' }),
+          card(21, { owner: 2, controller: 2, zone: 'sideboard' }),
+        ],
+      }),
+    })
+    expect(store.cardsIn(2, 'sideboard').map((c) => c.id)).toEqual([20, 21])
+    // Another seat's sideboard has no ids to list, whatever its count says.
+    expect(store.cardsIn(1, 'sideboard')).toEqual([])
+
+    // 20 to my hand: my seat comes back with the shorter sideboard, the card in its new zone.
+    store.handleMessage({
+      type: 'patch',
+      patch: patch({
+        seats: [seat(2, 1, { hand: [20], sideboard: [21], sideboard_count: 1 })],
+        cards: [card(20, { owner: 2, controller: 2, zone: 'hand' })],
+      }),
+    })
+    expect(store.cardsIn(2, 'sideboard').map((c) => c.id)).toEqual([21])
+    expect(store.cardsIn(2, 'hand').map((c) => c.id)).toEqual([20])
+    expect(store.mySeat?.sideboard_count).toBe(1)
+
+    // Seat 1 puts its graveyard card into its sideboard: I am told it is `removed`.
+    store.handleMessage({
+      type: 'patch',
+      patch: patch({
+        version: 7,
+        seats: [seat(1, 0, { graveyard: [], sideboard_count: 5 })],
+        removed: [12],
+      }),
+    })
+    expect(store.card(12)).toBeUndefined()
+    expect(store.seatById(1)?.sideboard_count).toBe(5)
+    expect(store.cardsIn(1, 'graveyard')).toEqual([])
   })
 
   it('orders opponents clockwise from my seat', () => {

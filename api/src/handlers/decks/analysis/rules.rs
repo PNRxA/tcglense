@@ -76,6 +76,17 @@ pub(crate) fn deck_zone(name: &str) -> DeckZone {
     }
 }
 
+/// Section names that hold the deck's **companion** — a subset of [`SIDEBOARD_NAMES`]: the
+/// deck analysis rightly counts a companion beside the sideboard (outside the deck proper),
+/// but the online table seats it in the command zone instead, so it asks this one question on
+/// top of [`deck_zone`] rather than changing what `deck_zone` answers for every other reader.
+const COMPANION_NAMES: &[&str] = &["companion", "companions"];
+
+/// Whether a section name holds the deck's companion (see [`COMPANION_NAMES`]).
+pub(crate) fn is_companion_section_name(name: &str) -> bool {
+    COMPANION_NAMES.contains(&name.trim().to_lowercase().as_str())
+}
+
 /// Ids of the sections holding the command zone — the per-card check needs them to tell a
 /// Pauper Commander's uncommon commander from the same card sitting in the 99.
 pub(crate) fn command_zone_section_ids(sections: &[DeckSectionResponse]) -> Vec<i32> {
@@ -1126,6 +1137,17 @@ mod tests {
         assert_eq!(deck_zone("Companion"), DeckZone::Sideboard);
         assert_eq!(deck_zone("Creatures"), DeckZone::Main);
         assert_eq!(deck_zone("Ramp"), DeckZone::Main);
+    }
+
+    #[test]
+    fn the_companion_seam_sits_on_top_of_deck_zone() {
+        // The online table seats a companion in the command zone; `deck_zone` keeps filing it
+        // beside the sideboard for every other reader.
+        assert!(is_companion_section_name(" Companions "));
+        assert!(is_companion_section_name("companion"));
+        assert!(!is_companion_section_name("Sideboard"));
+        assert!(!is_companion_section_name("Commander"));
+        assert_eq!(deck_zone("Companion"), DeckZone::Sideboard);
     }
 
     #[test]

@@ -47,6 +47,8 @@ function def(name: string, overrides: Partial<PlayCardDef> = {}): PlayCardDef {
     cmc: 1,
     is_commander: false,
     is_token: false,
+    is_companion: false,
+    is_sideboard: false,
     ...overrides,
   }
 }
@@ -96,6 +98,8 @@ function seat(overrides: Partial<PlaySeatSnapshot> & { id: number }): PlaySeatSn
     graveyard: [],
     exile: [],
     command: [],
+    sideboard_count: 0,
+    sideboard: [],
     ...overrides,
   }
 }

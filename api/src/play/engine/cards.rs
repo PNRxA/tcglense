@@ -13,7 +13,7 @@ use chrono::{DateTime, Utc};
 use crate::play::engine::layout::{auto_slot, row_for};
 use crate::play::engine::log::{hidden_label, push_log, zone_label};
 use crate::play::engine::table::{
-    clamp01, controlled, remove_from_zone, require_seat, seat_name, seat_pos,
+    clamp01, controlled, remove_from_zone, require_seat, seat_name, seat_pos, unseen_sideboard,
 };
 use crate::play::engine::{ActionError, Changes, MAX_TOKEN_COUNT, MAX_TOTAL, valid_delta};
 use crate::play::rng::PlayRng;
@@ -122,6 +122,8 @@ pub(super) fn untap_all(
 /// Transform / flip a double-faced card; a single-faced one just turns over. Deliberately
 /// not battlefield-only — reading the back of an MDFC in hand is the common case — which is
 /// why the log goes through [`hidden_label`]: a card still in a hand must not be named.
+/// Not in a sideboard, though: its owner already sees both faces there, and a turn the table
+/// can't see would only put a hidden card's id in everyone else's patch.
 pub(super) fn toggle_face(
     state: &mut RoomState,
     actor: SeatId,
@@ -131,6 +133,9 @@ pub(super) fn toggle_face(
 ) -> Result<(), ActionError> {
     let who = seat_name(state, actor);
     let instance = controlled(state, card, actor)?;
+    if instance.zone == Zone::Sideboard {
+        return Err(ActionError::WrongZone);
+    }
     let label = hidden_label(instance);
     let mut flipped = false;
     if let Some(instance) = state.cards.get_mut(&card)
@@ -308,6 +313,10 @@ pub(super) fn attach(
                 return Err(ActionError::Invalid("a card can't attach to itself"));
             }
             let other = state.cards.get(&target).ok_or(ActionError::NoSuchCard)?;
+            // Another seat's sideboard card is an id nobody but its owner knows exists.
+            if unseen_sideboard(other, actor) {
+                return Err(ActionError::NoSuchCard);
+            }
             if other.zone != Zone::Battlefield {
                 return Err(ActionError::WrongZone);
             }
@@ -342,6 +351,10 @@ pub(super) fn take_control(
 ) -> Result<(), ActionError> {
     let who = seat_name(state, actor);
     let instance = state.cards.get(&card).ok_or(ActionError::NoSuchCard)?;
+    // Another seat's sideboard card answers like an id that never existed.
+    if unseen_sideboard(instance, actor) {
+        return Err(ActionError::NoSuchCard);
+    }
     if instance.zone != Zone::Battlefield {
         return Err(ActionError::WrongZone);
     }
@@ -515,6 +528,8 @@ pub(super) fn create_token(
         cmc: None,
         is_commander: false,
         is_token: true,
+        is_companion: false,
+        is_sideboard: false,
     };
     // No position: each copy takes the next free slot of the token's row (the previous copy
     // is on the board by then, so they line up side by side). A position given keeps the
@@ -571,7 +586,8 @@ pub(super) fn create_token(
 /// any other way would turn the copy into an oracle over what the view hides. A card it may
 /// see but that sits in a hand (its own, or one revealed to it) is [`ActionError::WrongZone`]:
 /// a copied spell has been cast, so on this table it is on a battlefield or in a graveyard
-/// already, and copying out of a hand would only ever show the table a hidden card.
+/// already, and copying out of a hand would only ever show the table a hidden card. The
+/// same for the actor's **own** sideboard card (another seat's is `NoSuchCard`, above all).
 ///
 /// The copy carries the source's `def` (as a token, never a commander) and — only when the
 /// source is on a battlefield — its `face_index`, its typed `power_toughness` override and,
@@ -591,16 +607,23 @@ pub(super) fn clone_card(
 ) -> Result<(), ActionError> {
     let who = seat_name(state, actor);
     let instance = state.cards.get(&card).ok_or(ActionError::NoSuchCard)?;
-    if !sees_def(instance, Some(actor)) {
+    // Another seat's sideboard card answers like an id that never existed — checked first,
+    // ahead of any zone answer (`sees_def` already says no to it; this keeps the order
+    // explicit, like every other card-addressed arm).
+    if unseen_sideboard(instance, actor) || !sees_def(instance, Some(actor)) {
         return Err(ActionError::NoSuchCard);
     }
-    if matches!(instance.zone, Zone::Hand | Zone::Library) {
+    // The actor's own sideboard is not a public zone either: a token copied from it would
+    // show the table a hidden card, and nothing but a move applies there.
+    if matches!(instance.zone, Zone::Hand | Zone::Library | Zone::Sideboard) {
         return Err(ActionError::WrongZone);
     }
     let pos = require_seat(state, actor)?;
     let mut def = instance.def.clone();
     def.is_token = true;
     def.is_commander = false;
+    def.is_companion = false;
+    def.is_sideboard = false;
     let label = hidden_label(instance);
     let on_battlefield = instance.zone == Zone::Battlefield;
     let beside_own = on_battlefield && instance.controller == actor;

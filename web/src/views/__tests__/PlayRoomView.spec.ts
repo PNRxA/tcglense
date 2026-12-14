@@ -98,6 +98,8 @@ function seat(): PlaySeatSnapshot {
     graveyard: [],
     exile: [],
     command: [],
+    sideboard_count: 0,
+    sideboard: [],
   }
 }
 

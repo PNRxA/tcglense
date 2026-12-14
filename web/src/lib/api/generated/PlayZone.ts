@@ -2,6 +2,9 @@
 
 /**
  * Where a card is. The command zone exists in every format (it's simply empty outside
- * Commander); the stack is not modelled — a manual table resolves spells by hand.
+ * Commander unless a companion sits there); the stack is not modelled — a manual table
+ * resolves spells by hand. The **sideboard** is the cards a seat brought that start outside
+ * the game (Wishes, Lessons, "outside the game"): hidden like a hand, but never revealed —
+ * its owner sees it whole, everyone else a count.
  */
-export type PlayZone = "library" | "hand" | "battlefield" | "graveyard" | "exile" | "command";
+export type PlayZone = "library" | "hand" | "battlefield" | "graveyard" | "exile" | "command" | "sideboard";

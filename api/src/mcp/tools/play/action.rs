@@ -31,7 +31,7 @@ use super::{PLAY_CARVE_OUT, assistant_seat, room_not_found};
 
 pub const NAME: &str = "play_action";
 
-/// Where a card goes (the engine's `Zone`).
+/// Where a card goes (the engine's `Zone`). `sideboard` is your own cards outside the game.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "snake_case")]
@@ -42,6 +42,7 @@ pub enum PlayZone {
     Graveyard,
     Exile,
     Command,
+    Sideboard,
 }
 
 impl From<PlayZone> for Zone {
@@ -53,6 +54,7 @@ impl From<PlayZone> for Zone {
             PlayZone::Graveyard => Zone::Graveyard,
             PlayZone::Exile => Zone::Exile,
             PlayZone::Command => Zone::Command,
+            PlayZone::Sideboard => Zone::Sideboard,
         }
     }
 }
@@ -127,7 +129,10 @@ pub enum PlayAction {
     /// put a card somewhere particular — both or neither: one alone puts the other at the
     /// middle. A token that leaves the battlefield ceases to exist. face (battlefield, face
     /// up only) plays a double-faced card showing that face: 1 = its back (a modal
-    /// double-faced card cast as its back face); omitted = its front.
+    /// double-faced card cast as its back face); omitted = its front. Your sideboard (cards
+    /// outside the game — a companion is in the command zone instead): move a card from it
+    /// with its id (a wish → hand, a companion-style cast → battlefield, face as above), or
+    /// put one of your own non-token cards into it.
     MoveCard {
         card: CardId,
         zone: PlayZone,
@@ -255,9 +260,10 @@ pub enum PlayAction {
         count: u32,
     },
     /// Make a token copy of any card you can see on a battlefield or in a graveyard, exile or
-    /// command zone — any seat's, never a hand or a library. The copy is yours, on your
-    /// battlefield (beside the original when that is your own permanent), and as a token it
-    /// ceases to exist when it leaves the battlefield. It has no counters: add them yourself.
+    /// command zone — any seat's, never a hand, a library or a sideboard. The copy is yours,
+    /// on your battlefield (beside the original when that is your own permanent), and as a
+    /// token it ceases to exist when it leaves the battlefield. It has no counters: add them
+    /// yourself.
     CloneCard {
         card: CardId,
     },
@@ -871,6 +877,70 @@ mod tests {
                 y: Some(0.75)
             }
         );
+    }
+
+    #[test]
+    fn every_engine_zone_is_a_zone_the_mirror_takes() {
+        // Exhaustive on purpose: a new engine zone fails to compile here until it is mirrored.
+        let every = |zone: Zone| match zone {
+            Zone::Library
+            | Zone::Hand
+            | Zone::Battlefield
+            | Zone::Graveyard
+            | Zone::Exile
+            | Zone::Command
+            | Zone::Sideboard => zone,
+        };
+        for zone in [
+            Zone::Library,
+            Zone::Hand,
+            Zone::Battlefield,
+            Zone::Graveyard,
+            Zone::Exile,
+            Zone::Command,
+            Zone::Sideboard,
+        ] {
+            let mirrored: PlayZone =
+                serde_json::from_value(serde_json::to_value(every(zone)).unwrap())
+                    .expect("the mirror reads every engine zone");
+            assert_eq!(Zone::from(mirrored), zone);
+        }
+        let text =
+            serde_json::Value::Object((*input_schema::<PlayActionInput>()).clone()).to_string();
+        assert!(text.contains("\"sideboard\""), "{text}");
+    }
+
+    #[test]
+    fn a_batch_takes_the_sideboard_zone_too() {
+        // `actions`' items are the very `PlayAction` mirror, so its `move_card` zone enum is
+        // the one with `sideboard` in it — and a batch naming it parses.
+        let schema = serde_json::Value::Object((*input_schema::<PlayActionInput>()).clone());
+        let items = schema["properties"]["actions"]["items"].to_string();
+        assert!(items.contains("PlayAction"), "{items}");
+        let defs = schema
+            .get("$defs")
+            .or_else(|| schema.get("definitions"))
+            .expect("shared definitions");
+        let zones = defs["PlayZone"].to_string();
+        assert!(zones.contains("\"sideboard\""), "{zones}");
+        let input: PlayActionInput = serde_json::from_value(serde_json::json!({
+            "room_code": "ABCD",
+            "actions": [
+                { "type": "move_card", "card": 1, "zone": "sideboard" },
+                { "type": "move_card", "card": 2, "zone": "hand" },
+            ],
+        }))
+        .unwrap();
+        let (moves, batch) = requested_moves(input.action, input.actions).unwrap();
+        assert!(batch);
+        assert!(matches!(
+            &moves[0],
+            Action::MoveCard {
+                card: 1,
+                zone: Zone::Sideboard,
+                ..
+            }
+        ));
     }
 
     #[test]

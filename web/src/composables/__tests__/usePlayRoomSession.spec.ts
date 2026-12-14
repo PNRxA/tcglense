@@ -46,6 +46,8 @@ const SEAT: PlaySeatView = {
   deck_name: null,
   deck_card_count: null,
   commanders: [],
+  sideboard_count: 0,
+  companions: [],
 }
 
 const ROOM: PlayRoomSummary = {
