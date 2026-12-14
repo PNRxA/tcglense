@@ -61,6 +61,16 @@ const dragCard = computed(() => {
   return store.card(state.cardId) ?? null
 })
 
+/** Whether dropping right here would move the whole selection, not just the dragged card. */
+const carriesSelection = computed(() => {
+  const state = table.drag.value
+  const card = dragCard.value
+  if (!state || !card || !state.over || state.over === state.zone) return false
+  // The sideboard takes no batch: a drop there with a selection in hand moves nothing.
+  if (state.over === 'sideboard') return false
+  return table.selection.active.value && table.selection.has(card.id)
+})
+
 const ghostStyle = computed(() => {
   const state = table.drag.value
   if (!state) return {}
@@ -158,6 +168,15 @@ const ghostStyle = computed(() => {
       aria-hidden="true"
     >
       <PlayCard :card="dragCard" :game="store.game" size="small" :interactive="false" />
+      <!-- Dragging a selected card carries the whole selection: say how many go with it —
+        only over a zone where the drop really moves them all (within its own zone, the
+        battlefield included, a drop moves just the one card or nothing). -->
+      <span
+        v-if="carriesSelection"
+        class="bg-primary text-primary-foreground absolute -top-2 -right-2 rounded-full px-1.5 text-xs font-semibold tabular-nums shadow"
+      >
+        {{ table.selection.cards.value.length }}
+      </span>
     </div>
 
     <PlayCardPreview />

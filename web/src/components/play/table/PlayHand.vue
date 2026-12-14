@@ -5,6 +5,7 @@ import PlayCard from '@/components/play/table/PlayCard.vue'
 import PlayCardMenu from '@/components/play/table/PlayCardMenu.vue'
 import PlayHandActionBar from '@/components/play/table/PlayHandActionBar.vue'
 import PlayHandMenu from '@/components/play/table/PlayHandMenu.vue'
+import PlaySelectionBar from '@/components/play/table/PlaySelectionBar.vue'
 import { usePlayTableContext } from '@/composables/usePlayTable'
 import { fanLayout } from '@/lib/playTable'
 import { shownTo, shownToLabel } from '@/lib/playTableHand'
@@ -23,8 +24,8 @@ import type { PlayCardView } from '@/lib/api/play'
 //
 // A card I revealed to the table carries `PlayCard`'s own "Revealed" chip; a card I'm showing to
 // particular players carries an eye marker naming them. The hand-level verbs (reveal the whole
-// hand, show it to one player, discard / exile / reveal at random) are `PlayHandMenu`, at the
-// row's left edge.
+// hand, show it to one player, discard / exile / reveal at random, and the whole hand's own moves
+// — discard, bottom, redraw, wheel) are `PlayHandMenu`, at the row's left edge.
 //
 // The fan is measured off the hand's **own box**, with a `ResizeObserver` rather than a window
 // `resize` listener: most of what changes this row's width never resizes the window. Opening
@@ -109,7 +110,8 @@ function shownLabel(card: PlayCardView): string {
     bar, which sits above the row's top edge, has to live in the outer one or it is invisible
     exactly when it matters. -->
   <div class="relative w-full shrink-0">
-    <PlayHandActionBar />
+    <PlaySelectionBar v-if="table.selection.showBar.value && !table.viewer.value" />
+    <PlayHandActionBar v-else />
 
     <div class="bg-muted/40 border-border/60 flex w-full rounded-t-lg border-t">
       <div class="flex shrink-0 items-start pt-1 pl-1">
@@ -148,6 +150,7 @@ function shownLabel(card: PlayCardView): string {
                 :game="table.store.game"
                 size="small"
                 :selected="table.selectedId.value === card.id"
+                :picked="table.selection.has(card.id)"
                 :dragging="table.drag.value?.cardId === card.id && table.drag.value.moved"
                 @pointerdown="(event: PointerEvent) => onPointerDown(event, card)"
                 @dblclick="table.playCard(card)"

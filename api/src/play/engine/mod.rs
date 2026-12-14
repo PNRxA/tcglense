@@ -34,6 +34,8 @@
 //!   as a change that didn't happen.
 //! - Every successful call bumps `state.version` by exactly one and (except
 //!   `set_position`) appends one log line, so the socket's patch stream is a total order.
+//!   A batch (`move_cards`, `tap_cards`, `counter_cards`) is one call: every id validated
+//!   before anything changes, one version, one log line.
 //! - A token (`def.is_token`) leaving the battlefield is deleted (`Changes::removed`).
 //! - Moving a card onto the battlefield untaps it, clears `attached_to` on it and on
 //!   anything attached to it, and (unless `face_down` says otherwise) turns it face up on
@@ -120,10 +122,13 @@
 //! control, and minting tokens), [`hand`] (revealing a hand to the table, showing hand cards
 //! to one seat), [`players`] (life, counters, the turn, dice, chat and the two endings),
 //! [`random`] (the at-random picks: cards from the actor's hand, a card from a public zone, a
-//! player), with [`table`] holding the shared lookups and [`log`] the phrasing. This
+//! player), [`batch`] (the many-card twins of a move, a tap and a counter — one action, all or
+//! nothing, over the single actions' own bodies), with [`table`] holding the shared lookups and
+//! [`log`] the phrasing. This
 //! file keeps the vocabulary ([`Changes`], [`ActionError`], [`Outcome`]), the lifecycle
 //! (`new_room_state` / `new_seat_state` / `start_game` / `set_connected`) and the dispatch.
 
+mod batch;
 mod cards;
 mod hand;
 mod layout;
@@ -753,5 +758,24 @@ fn dispatch(
         Action::Chat { text } => players::chat(state, actor, text, now).map(|()| None),
         Action::Concede => players::concede(state, actor, now, changes).map(|()| None),
         Action::EndGame { winner } => players::end_game(state, actor, winner, now).map(|()| None),
+
+        Action::MoveCards {
+            cards,
+            zone,
+            placement,
+            face_down,
+        } => batch::move_cards(
+            state, actor, cards, zone, placement, face_down, rng, now, changes,
+        )
+        .map(|()| None),
+        Action::TapCards { cards, tapped } => {
+            batch::tap_cards(state, actor, cards, tapped, now, changes).map(|()| None)
+        }
+        Action::CounterCards { cards, name, delta } => {
+            batch::counter_cards(state, actor, cards, name, delta, now, changes).map(|()| None)
+        }
+        Action::RedrawHand { n } => {
+            moves::redraw_hand(state, actor, n, rng, now, changes).map(|()| None)
+        }
     }
 }

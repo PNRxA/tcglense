@@ -11,7 +11,9 @@
 //! assistant and keep the pure engine free of the MCP SDK. It cannot drift: the conversion into
 //! `Action` is an exhaustive `match` (a mirror variant with no engine twin does not compile),
 //! [`offered`] is an exhaustive `match` over `Action` (an engine variant nobody decided about
-//! does not compile), and a test pins every offered tag through serde both ways. Three engine
+//! does not compile), and a test pins every offered tag through serde both ways (thirty-two —
+//! the batch moves `move_cards` / `tap_cards` / `counter_cards` and `redraw_hand` included,
+//! each still **one** move: one version, one log line, all or nothing). Three engine
 //! actions are deliberately not offered: `set_active` and `end_game` are the host's (an
 //! assistant seat is never the host), and `set_position` only drags a card around the user's
 //! screen.
@@ -570,6 +572,46 @@ pub enum PlayAction {
     SearchLibrary,
     /// Concede: you are out of the game (the last seat standing wins).
     Concede,
+    /// Move many cards you control (1–400 distinct card ids, none from a library) to one of
+    /// your zones in one move — discard a hand, exile a graveyard, put several back on your
+    /// library. All or nothing: one card you can't move refuses the whole move. No position:
+    /// battlefield arrivals each take the next free place in the row for their type. For the
+    /// library, graveyard, exile or command zone the list is the final top-to-bottom order
+    /// (placement top, the default, puts the first listed on top; bottom puts the last listed
+    /// at the very bottom; from_top N puts the block in with the first listed N-th from the
+    /// top). face_down puts them all onto the battlefield face down; they enter on their
+    /// front face (use move_card to play one on its back). One move: it is not `actions`,
+    /// which makes several moves in a row — though it may be one of them.
+    MoveCards {
+        cards: Vec<CardId>,
+        zone: PlayZone,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "PlayPlacement")]
+        placement: Option<PlayPlacement>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "bool")]
+        face_down: Option<bool>,
+    },
+    /// Tap (tapped true) or untap many of your permanents (1–400 distinct card ids) in one
+    /// move. All or nothing.
+    TapCards {
+        cards: Vec<CardId>,
+        tapped: bool,
+    },
+    /// Add delta (negative removes) to a named counter on each of many permanents you control
+    /// (1–400 distinct card ids) in one move. All or nothing.
+    CounterCards {
+        cards: Vec<CardId>,
+        name: String,
+        delta: i32,
+    },
+    /// Shuffle your hand into your library, then draw n (0–30; omit it to draw as many as the
+    /// hand held) — a "wheel". Not a mulligan: use mulligan for that.
+    RedrawHand {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "u32")]
+        n: Option<u32>,
+    },
 }
 
 fn one() -> u32 {
@@ -698,6 +740,22 @@ impl From<PlayAction> for Action {
             PlayAction::LookTop { n } => Action::LookTop { n },
             PlayAction::SearchLibrary => Action::SearchLibrary,
             PlayAction::Concede => Action::Concede,
+            PlayAction::MoveCards {
+                cards,
+                zone,
+                placement,
+                face_down,
+            } => Action::MoveCards {
+                cards,
+                zone: zone.into(),
+                placement: placement.map(Into::into),
+                face_down,
+            },
+            PlayAction::TapCards { cards, tapped } => Action::TapCards { cards, tapped },
+            PlayAction::CounterCards { cards, name, delta } => {
+                Action::CounterCards { cards, name, delta }
+            }
+            PlayAction::RedrawHand { n } => Action::RedrawHand { n },
         }
     }
 }
@@ -748,7 +806,11 @@ pub fn offered(action: &Action) -> bool {
         | Action::Chat { .. }
         | Action::LookTop { .. }
         | Action::SearchLibrary
-        | Action::Concede => true,
+        | Action::Concede
+        | Action::MoveCards { .. }
+        | Action::TapCards { .. }
+        | Action::CounterCards { .. }
+        | Action::RedrawHand { .. } => true,
         // The host's (an assistant seat never is), and a screen-only drag.
         Action::SetActive { .. } | Action::EndGame { .. } | Action::SetPosition { .. } => false,
     }
@@ -845,7 +907,7 @@ pub fn tool() -> Tool {
         NAME,
         format!(
             "Make moves at your own assistant seat in a play table's game (after the host has \
-             started it): draw, play or move a card, tap, add counters, change your life, make \
+             started it): draw, play or move a card (or many at once), tap, add counters, change your life, make \
              tokens, reveal your hand or show it to one seat, record a commander cast, take \
              the monarch or the initiative, set day or night, pass the turn, chat, look at or \
              reveal the top of your library, mill, roll dice, pick cards or a player at random \
@@ -1156,6 +1218,22 @@ mod tests {
             PlayAction::LookTop { n: 3 },
             PlayAction::SearchLibrary,
             PlayAction::Concede,
+            PlayAction::MoveCards {
+                cards: vec![1, 2],
+                zone: PlayZone::Graveyard,
+                placement: Some(PlayPlacement::Bottom),
+                face_down: Some(false),
+            },
+            PlayAction::TapCards {
+                cards: vec![1, 2],
+                tapped: true,
+            },
+            PlayAction::CounterCards {
+                cards: vec![1, 2],
+                name: "+1/+1".to_string(),
+                delta: 1,
+            },
+            PlayAction::RedrawHand { n: Some(7) },
         ]
     }
 
@@ -1195,8 +1273,10 @@ mod tests {
                 "{tag} missing from the schema"
             );
         }
-        // …the samples cover every mirror variant (42), and the three left out are not offered.
-        assert_eq!(offered_tags.len(), 42);
+        // …the samples cover every mirror variant (46, the four many-card actions
+        // `move_cards` / `tap_cards` / `counter_cards` / `redraw_hand` included), and the three
+        // left out are not offered.
+        assert_eq!(offered_tags.len(), 46);
         // The placement's `from_top` form is in the schema too.
         assert!(text.contains("from_top"), "{text}");
         for withheld in ["set_active", "end_game", "set_position"] {
@@ -1444,6 +1524,47 @@ mod tests {
         let text =
             serde_json::Value::Object((*input_schema::<PlayActionInput>()).clone()).to_string();
         assert!(text.contains("\"sideboard\""), "{text}");
+    }
+
+    #[test]
+    fn the_actions_batch_carries_the_engines_many_card_actions() {
+        // Two different batches: `actions` is several engine actions in a row (each its own
+        // version and log line); `move_cards` / `tap_cards` / `counter_cards` are each ONE
+        // engine action over many cards — and any of them may be a step of `actions`.
+        let input: PlayActionInput = serde_json::from_value(serde_json::json!({
+            "room_code": "ABCD",
+            "actions": [
+                { "type": "tap_cards", "cards": [1, 2], "tapped": true },
+                { "type": "move_cards", "cards": [3, 4], "zone": "graveyard",
+                  "placement": { "from_top": 2 } },
+                { "type": "counter_cards", "cards": [5], "name": "+1/+1", "delta": 1 },
+                { "type": "redraw_hand" },
+            ],
+        }))
+        .unwrap();
+        let (moves, batch) = requested_moves(input.action, input.actions).unwrap();
+        assert!(batch);
+        assert_eq!(
+            moves,
+            vec![
+                Action::TapCards {
+                    cards: vec![1, 2],
+                    tapped: true
+                },
+                Action::MoveCards {
+                    cards: vec![3, 4],
+                    zone: Zone::Graveyard,
+                    placement: Some(Placement::FromTop(2)),
+                    face_down: None,
+                },
+                Action::CounterCards {
+                    cards: vec![5],
+                    name: "+1/+1".to_string(),
+                    delta: 1
+                },
+                Action::RedrawHand { n: None },
+            ]
+        );
     }
 
     #[test]

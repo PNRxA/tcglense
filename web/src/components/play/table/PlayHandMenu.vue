@@ -10,7 +10,9 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import PlayZoneVerbConfirm from '@/components/play/table/PlayZoneVerbConfirm.vue'
 import { usePlayTableContext } from '@/composables/usePlayTable'
+import { usePlayZoneVerbs } from '@/composables/usePlayZoneVerbs'
 import { handRandomItems } from '@/lib/playTable'
 import { PLAY_SHOW_HAND_HINT, handMenuItems, type PlayHandMenuItem } from '@/lib/playTableHand'
 import type { PlayCardView } from '@/lib/api/play'
@@ -24,6 +26,11 @@ import type { PlayCardView } from '@/lib/api/play'
 // or the table menu (which is about ending the game). Each entry is one action; the list is
 // `handMenuItems`, so what is offered is asserted there rather than read off `v-if`s; the
 // at-random run is `handRandomItems`, the same way.
+//
+// The whole hand's own moves — discard it, put it on the bottom, shuffle it in and redraw, wheel
+// (discard and draw seven) — are a run of their own here too, each confirmed first
+// (`usePlayZoneVerbs`, the same engine as the battlefield's and graveyard's menus): one hand
+// menu, not two competing ones.
 //
 // The small print is load-bearing: showing a hand covers the cards in it *now*. A card drawn
 // afterwards is not shown to anyone, and the label says so before the player relies on it.
@@ -44,12 +51,16 @@ const perSeat = computed(() =>
 )
 /** Discard / exile / reveal at random — each asks how many (`randomFromHand`). */
 const atRandom = computed(() => handRandomItems(hand.value))
+/** Discard / bottom / redraw / wheel the whole hand — confirm-first, one frame or two each. */
+const whole = usePlayZoneVerbs(table.selection, 'hand')
+const wholeHand = whole.verbs
+const askWhole = whole.ask
 
 function select(item: PlayHandMenuItem) {
   table.runHandMenuItem(item)
 }
 
-defineExpose({ items, atRandom, select })
+defineExpose({ items, atRandom, select, wholeHand, askWhole })
 </script>
 
 <template>
@@ -58,8 +69,8 @@ defineExpose({ items, atRandom, select })
       <Button
         variant="ghost"
         size="icon-sm"
-        aria-label="Reveal, show or pick from your hand"
-        title="Reveal, show or pick from your hand"
+        aria-label="Reveal, show, pick from or move your whole hand"
+        title="Reveal, show, pick from or move your whole hand"
         :disabled="!table.canAct.value || (items.length === 0 && atRandom.length === 0)"
         data-play-hand-menu
       >
@@ -101,6 +112,22 @@ defineExpose({ items, atRandom, select })
           {{ item.label }}
         </DropdownMenuItem>
       </template>
+      <template v-if="!whole.empty.value">
+        <DropdownMenuSeparator />
+        <DropdownMenuLabel class="text-muted-foreground text-xs font-normal">
+          Whole hand
+        </DropdownMenuLabel>
+        <DropdownMenuItem
+          v-for="verb in wholeHand"
+          :key="verb.id"
+          :data-play-zone-verb="verb.id"
+          @select="askWhole(verb)"
+        >
+          {{ verb.label }}
+        </DropdownMenuItem>
+      </template>
     </DropdownMenuContent>
   </DropdownMenu>
+
+  <PlayZoneVerbConfirm :engine="whole" />
 </template>

@@ -924,7 +924,44 @@ pub enum Action {
     EndGame {
         winner: Option<SeatId>,
     },
+    /// `move_card` for many cards at once, as **one** action (one version, one log line):
+    /// every id is checked exactly as `move_card` checks one (a library card is unknown) and
+    /// one bad id refuses the whole batch. No `x`/`y`: battlefield arrivals take the
+    /// auto-layout one after another. For an ordered zone the list is the moved block's final
+    /// top-to-bottom order (`placement` top — the default — puts the first listed on top;
+    /// bottom puts the last listed at the very bottom; `from_top: n` puts the block in with
+    /// the first listed n-th from the top). No `face`: every card enters on its front face.
+    /// 1..=`MAX_BATCH_CARDS` distinct ids.
+    MoveCards {
+        cards: Vec<CardId>,
+        zone: Zone,
+        placement: Option<Placement>,
+        face_down: Option<bool>,
+    },
+    /// `tap` for many battlefield cards at once (all or nothing, one log line). A card already
+    /// in the requested state is left as it is.
+    TapCards {
+        cards: Vec<CardId>,
+        tapped: bool,
+    },
+    /// `counter` for many battlefield cards at once (all or nothing, one log line). A card the
+    /// step would not change is skipped; refused (as `counter` is) only when none would change.
+    CounterCards {
+        cards: Vec<CardId>,
+        name: String,
+        delta: i32,
+    },
+    /// Shuffle the hand into the library, then draw `n` (default: as many as the hand held;
+    /// ≤ `MAX_HAND_SIZE`, clamped to the library). An empty hand is allowed (a shuffle).
+    RedrawHand {
+        n: Option<u32>,
+    },
 }
+
+/// The most cards one batch action (`move_cards`, `tap_cards`, `counter_cards`) may name:
+/// the deck cap, so any one zone of a seat's own deck moves in a single atomic action. A
+/// battlefield swollen past it by tokens is chunked by the client.
+pub const MAX_BATCH_CARDS: usize = MAX_DECK_CARDS;
 
 /// What one viewer is privately shown after `look_top` / `search_library`.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

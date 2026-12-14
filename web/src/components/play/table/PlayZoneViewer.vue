@@ -12,6 +12,8 @@ import {
 import { Input } from '@/components/ui/input'
 import PlayCard from '@/components/play/table/PlayCard.vue'
 import PlayCardMenu from '@/components/play/table/PlayCardMenu.vue'
+import PlaySelectionBar from '@/components/play/table/PlaySelectionBar.vue'
+import PlayZoneVerbs from '@/components/play/table/PlayZoneVerbs.vue'
 import PlayCardCounterControls from '@/components/play/table/PlayCardCounterControls.vue'
 import PlayZoneRandomPick from '@/components/play/table/PlayZoneRandomPick.vue'
 import { usePlayTableContext } from '@/composables/usePlayTable'
@@ -235,6 +237,36 @@ function pullNth(card: PlayCardView) {
   session.pull(card, 'library', placement)
 }
 
+/**
+ * A click on one of my own pile's cards: a modifier click (or any click in select mode) picks
+ * it into the selection, so a graveyard's five creatures go back in one `move_cards`.
+ */
+function onCardClick(event: MouseEvent, card: PlayCardView) {
+  // Only my own public piles: a revealed library top stays peek-only, and the selection
+  // itself refuses what it may not hold (the sideboard, anything not mine).
+  if (!ownPublicZone.value || isPeek.value) return
+  const modifier = event.shiftKey || event.ctrlKey || event.metaKey
+  if (modifier || table.selection.touchMode.value) table.selection.toggle(card)
+}
+
+// A pile's selection lives only as long as the pile is on screen: once the viewer closes there
+// is nothing left showing which of the graveyard's cards are picked.
+watch(open, (isOpen) => {
+  const zone = table.selection.zone.value
+  if (!isOpen && zone !== null && zone !== 'battlefield' && zone !== 'hand') {
+    table.selection.clear()
+  }
+})
+
+/** Whether the selection bar belongs in this dialog: a selection in the zone being shown. */
+const showsSelection = computed(
+  () =>
+    ownPublicZone.value &&
+    !isPeek.value &&
+    table.selection.showBar.value &&
+    (table.selection.zone.value === null || table.selection.zone.value === viewerZone.value),
+)
+
 /** A graveyard or exile on view — anyone's: where "pick a card at random" is offered. */
 const randomPile = computed(() => {
   const current = state.value
@@ -308,7 +340,13 @@ function onOpenChange(value: boolean) {
         >
           <li v-for="(card, index) in cards" :key="card.id" class="space-y-1">
             <PlayCardMenu v-if="cardMenu" :card="card" :zone="viewerZone">
-              <PlayCard :card="card" :game="table.store.game" size="small" />
+              <PlayCard
+                :card="card"
+                :game="table.store.game"
+                size="small"
+                :picked="ownPublicZone && table.selection.has(card.id)"
+                @click="(event: MouseEvent) => onCardClick(event, card)"
+              />
             </PlayCardMenu>
             <PlayCard v-else :card="card" :game="table.store.game" size="small" />
             <p
@@ -428,14 +466,28 @@ function onOpenChange(value: boolean) {
         </ul>
       </div>
 
+      <div v-if="showsSelection" class="mt-3">
+        <PlaySelectionBar inline />
+      </div>
+
       <div class="mt-4 flex flex-wrap items-center justify-end gap-2">
-        <PlayZoneRandomPick
-          v-if="randomPile"
-          class="mr-auto"
-          :seat-id="randomPile.seatId"
-          :zone="randomPile.zone"
-          :cards="cards"
-        />
+        <!-- The pile's own whole-zone menu and its random pick share the footer's left edge. -->
+        <div
+          v-if="(ownZone && !isPeek && viewerZone === 'graveyard') || randomPile"
+          class="mr-auto flex flex-wrap items-center gap-2"
+        >
+          <PlayZoneVerbs
+            v-if="ownZone && !isPeek && viewerZone === 'graveyard'"
+            source="graveyard"
+            label="Whole graveyard…"
+          />
+          <PlayZoneRandomPick
+            v-if="randomPile"
+            :seat-id="randomPile.seatId"
+            :zone="randomPile.zone"
+            :cards="cards"
+          />
+        </div>
         <p v-if="isPeek && !isLookTop" class="text-warning mr-auto text-xs">
           Remember to shuffle when you're done.
         </p>

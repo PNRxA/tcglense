@@ -2345,7 +2345,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   entries this call added however many fell off the front. A refused action leaves the state
   untouched — every arm validates before it mutates — so an `ActionError` is never half an
   action. A new action goes in the arm's own module (`engine::moves` zones + the two library
-  reads, `engine::cards` permanents + tokens, `engine::hand` hand reveals/shows, `engine::players` life/turn/dice/chat/endings, `engine::random` the at-random picks) over
+  reads, `engine::cards` permanents + tokens, `engine::hand` hand reveals/shows, `engine::players` life/turn/dice/chat/endings, `engine::random` the at-random picks,
+  `engine::batch` the many-card twins) over
   the shared lookups in `engine::table`; the ownership check `controlled` and the holder rule
   `holder_of` have exactly one definition each and keep it. A battlefield arrival **without
   a position** is placed by the one auto-layout, `engine::layout::auto_slot` — four rows by
@@ -2512,8 +2513,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   tell every viewer whether the morph is a land, a leak no view filter could catch because
   `x`/`y` are public (`engine/layout_tests.rs` pins it). The library is addressable only through a **peek**:
   `move_library_card` / `reorder_top` / `bottom_random` accept only ids the seat was shown
-  (`SeatState::peeked` — cleared by a shuffle, a mulligan, a draw or a card entering the
-  library from another zone, wherever it lands, a `from_top` placement included; a peeked card
+  (`SeatState::peeked` — cleared by a shuffle, a mulligan or `redraw_hand`, a draw or a card entering the
+  library from another zone, wherever it lands, a `from_top` placement and a batch's included; a peeked card
   that leaves the library, is moved within it or is
   bottomed at random drops out of it alone, the rest still addressable in the relative order
   shown — their absolute positions may shift, and `reorder_top` still needs the current top n)
@@ -2547,6 +2548,55 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   the ordered zones — library, graveyard, exile, command — and is **ignored** by the sideboard,
   which (like a hand) keeps the order cards arrive in (still validated: a `from_top: 0` into
   the sideboard is refused like any other).
+- **A batch is one action over the single actions' own checks and bodies — validate all, then
+  mutate.** `move_cards`, `tap_cards` and `counter_cards` (`engine::batch`) act on
+  1..=`MAX_BATCH_CARDS` (400, = `MAX_DECK_CARDS`) **distinct** ids; an empty list, a repeat or
+  one over the bound is `invalid`. Every id is checked by the very check its single twin makes —
+  `moves::check_move` for a move (`controlled` → `answers_to`, so a library card and another
+  seat's sideboard card are `NoSuchCard` — the library stays peek-only — and a face-down exiled
+  card answers to its owner and its `visible_to` seat; plus the sideboard's `may_enter`, the
+  `sees_def` face rule, and `check_placement` once for the batch), `cards::on_own_battlefield`
+  for a tap, `cards::countable` (`table::tracked_card`, then the holder) for a counter in any
+  public zone, `cards::counter_step` for a counter's name/delta — **against the table before anything
+  changes**: every check reads only that card's own zone, owner, controller, `visible_to` and
+  faces (and the shown library tops, which no batch card — never a library card — changes),
+  which no other card's move changes, and the mutate phase cannot fail, so one bad id refuses the whole
+  batch and leaves the state byte-identical. Each card is then changed by the single action's
+  own body: **`moves::relocate` is the one log-free move body** (`move_card`,
+  `move_library_card`, `move_from_library` and each card of a batch — owner's zone off the
+  battlefield, token deleted, attachments detached, resets, counters cleared on a zone change,
+  peek forgotten / cleared, face down by `going_face_down` — the battlefield or exile, with the
+  actor as the exile looker — and the re-mint of a card going face down out of hiding or back
+  into it); its callers log. A card's re-mint re-keys that card alone, rides
+  `Changes::reminted` as a single move's does (so `patch_for` filters it per viewer), and the
+  batch follows the new id for its own bookkeeping; the log line names no id. Each card's `conceal`, re-mint
+  `held_by` and `Changes::private_to` entry (a privately shown hand card's seats, keyed by
+  its own old id) are its own `relocate`'s, so per viewer a batch tells exactly what N single
+  moves would, never one card's private seats about another card — pinned by an equivalence
+  test (batch vs N `move_card`s, every viewer and a spectator, into a graveyard, a library and
+  exile face down), as is `redraw_hand` against `mulligan`. A `move_cards` of **one** card runs `move_card`'s own `move_card_core` (so it
+  logs byte-identically, library position wording included); two or more write **one** line,
+  built by `log`'s batch helpers over the very rules a single line uses — `log::public_name`
+  (the one `sees_def`-for-the-public rule `hidden_label` is built on) and `log::move_name`
+  (the rule `move_label` is built on), never a parallel predicate: names only when
+  **every** card may be named and there are ≤ `NAMED_BATCH_CAP` (6) of them, otherwise a count
+  (with the source zone when all came from one) — so a single hidden card (a hand or library
+  or sideboard on both ends, face down on the battlefield or in exile) makes the line a count,
+  and an all-face-down exile batch says "face down" as the single line does; into a library it says where
+  (`on top of` / `on the bottom of` / `N-th from the top of`, whose library). `move_cards`
+  takes no position and no `face` (front face): battlefield arrivals go through `auto_slot` one
+  at a time (each placed before the next is slotted, so none share a slot); for an ordered zone
+  the list is the moved block's final top-to-bottom order (`from_top: n` = the first listed
+  n-th from the top, the i-th at depth n + i, so a clamped block still keeps list order).
+  **No-ops follow the single action**: `tap` refuses no card already in the requested state,
+  so neither does `tap_cards`; `counter` refuses a step that changes nothing, so
+  `counter_cards` skips such a card and is refused with `counter`'s own message only when
+  **no** card would change — a batch of one refuses exactly what its twin does.
+  `redraw_hand` shares `mulligan`'s body (`moves::hand_into_library_and_draw`: the whole
+  library re-minted through the one `Changes::reminted` mechanism, the peek cleared) and says what it did ("shuffled their hand into their
+  library and drew N cards"), never "mulliganed". These are **engine** batches — one version,
+  one log line; the MCP `play_action`'s `actions` (§ MCP server) is a different thing, several
+  actions in a row each with its own version and line, and may carry any of these as a step.
 - **Ownership and shape are the only rules the engine enforces.** A seat acts on cards it
   **controls** — the battlefield by `controller`, every other zone by `owner` — and a move to
   a non-battlefield zone lands in the **owner's** list (`moves::relocate`'s `destination`), so

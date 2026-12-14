@@ -71,10 +71,7 @@ pub(super) fn tap(
     changes: &mut Changes,
 ) -> Result<(), ActionError> {
     let who = seat_name(state, actor);
-    let instance = controlled(state, card, actor)?;
-    if instance.zone != Zone::Battlefield {
-        return Err(ActionError::WrongZone);
-    }
+    let instance = on_own_battlefield(state, card, actor)?;
     let label = hidden_label(instance);
     if let Some(instance) = state.cards.get_mut(&card) {
         instance.tapped = tapped;
@@ -296,55 +293,104 @@ pub(super) fn counter(
     changes: &mut Changes,
 ) -> Result<(), ActionError> {
     let who = seat_name(state, actor);
-    let trimmed = name.trim().to_string();
-    if trimmed.is_empty() || trimmed.chars().count() > MAX_COUNTER_NAME {
-        return Err(ActionError::Invalid("that counter name is out of bounds"));
+    let trimmed = counter_step(&name, delta)?;
+    let instance = countable(state, card, actor)?;
+    let before = instance.counters.get(&trimmed).copied().unwrap_or(0);
+    let total = counter_total(before, delta);
+    // A step the floor or the ceiling swallows whole would log a change that never happened.
+    if total == before {
+        return Err(unchanged_counter(delta));
     }
-    // Bounded before any arithmetic: `i32::MIN.abs()` panics, and an unbounded step would
-    // overflow the total it is added to.
-    if !valid_delta(delta) {
-        return Err(ActionError::Invalid("that counter change is out of bounds"));
+    let label = hidden_label(instance);
+    if let Some(instance) = state.cards.get_mut(&card) {
+        set_counter(instance, &trimmed, total);
     }
-    // The view's readability rule first (`tracked_card`; a face-down card in exile is refused
-    // there, by who is asking alone), then who may count on it: the controller on the
-    // battlefield, the owner everywhere else (`holder_of`).
+    changes.cards.insert(card);
+    let step = total.abs_diff(before);
+    let text = format!(
+        "{} ({total})",
+        counter_text(&who, total > before, step, &trimmed, &label)
+    );
+    push_log(state, now, LogKind::Action, Some(actor), text);
+
+    Ok(())
+}
+
+/// "Alice added 2 +1/+1 counters on {target}" — the counter line's stem, shared with the
+/// batch (`counter_cards`), which names its cards through `log::batch_targets`.
+pub(super) fn counter_text(who: &str, up: bool, step: u32, name: &str, target: &str) -> String {
+    let verb = if up { "added" } else { "removed" };
+    let plural = if step == 1 { "" } else { "s" };
+    format!("{who} {verb} {step} {name} counter{plural} on {target}")
+}
+
+/// The check `tap` (and `tap_cards`) makes of each card: one the actor controls
+/// ([`controlled`]), on the battlefield (`WrongZone` otherwise).
+pub(super) fn on_own_battlefield(
+    state: &RoomState,
+    card: CardId,
+    actor: SeatId,
+) -> Result<&CardInstance, ActionError> {
+    let instance = controlled(state, card, actor)?;
+    if instance.zone != Zone::Battlefield {
+        return Err(ActionError::WrongZone);
+    }
+    Ok(instance)
+}
+
+/// The check `counter` (and `counter_cards`) makes of each card: the view's readability rule
+/// first (`tracked_card`; a face-down card in exile is refused there, by who is asking alone),
+/// then who may count on it — the controller on the battlefield, the owner everywhere else
+/// (`holder_of`).
+pub(super) fn countable(
+    state: &RoomState,
+    card: CardId,
+    actor: SeatId,
+) -> Result<&CardInstance, ActionError> {
     let instance = tracked_card(state, card, actor)?;
     if holder_of(instance) != actor {
         return Err(ActionError::NotYourCard);
     }
-    let before = instance.counters.get(&trimmed).copied().unwrap_or(0);
-    let total = before.saturating_add(delta).clamp(0, MAX_TOTAL);
-    // A step the floor or the ceiling swallows whole would log a change that never happened.
-    if total == before {
-        return Err(ActionError::Invalid(if delta > 0 {
-            "that counter is already at its maximum"
-        } else {
-            "that card has none of that counter to remove"
-        }));
-    }
-    let label = hidden_label(instance);
-    if let Some(instance) = state.cards.get_mut(&card) {
-        if total == 0 {
-            instance.counters.remove(&trimmed);
-        } else {
-            instance.counters.insert(trimmed.clone(), total);
-        }
-    }
-    changes.cards.insert(card);
-    let verb = if total > before { "added" } else { "removed" };
-    let step = total.abs_diff(before);
-    push_log(
-        state,
-        now,
-        LogKind::Action,
-        Some(actor),
-        format!(
-            "{who} {verb} {step} {trimmed} counter{} on {label} ({total})",
-            if step == 1 { "" } else { "s" }
-        ),
-    );
+    Ok(instance)
+}
 
-    Ok(())
+/// A counter step's shape, checked before any card is looked at: the trimmed name
+/// (1..=[`MAX_COUNTER_NAME`] chars) and a [`valid_delta`] — bounded before any arithmetic:
+/// `i32::MIN.abs()` panics, and an unbounded step would overflow the total it is added to.
+pub(super) fn counter_step(name: &str, delta: i32) -> Result<String, ActionError> {
+    let trimmed = name.trim().to_string();
+    if trimmed.is_empty() || trimmed.chars().count() > MAX_COUNTER_NAME {
+        return Err(ActionError::Invalid("that counter name is out of bounds"));
+    }
+    if !valid_delta(delta) {
+        return Err(ActionError::Invalid("that counter change is out of bounds"));
+    }
+    Ok(trimmed)
+}
+
+/// A counter's total after a (validated) step: saturating, floored at 0, capped at
+/// [`MAX_TOTAL`]. Equal to `before` when the step changes nothing.
+pub(super) fn counter_total(before: i32, delta: i32) -> i32 {
+    before.saturating_add(delta).clamp(0, MAX_TOTAL)
+}
+
+/// The refusal of a step that would change nothing (removing a counter the card doesn't have,
+/// adding at the ceiling) — the single `counter`'s and a `counter_cards` batch's alike.
+pub(super) fn unchanged_counter(delta: i32) -> ActionError {
+    ActionError::Invalid(if delta > 0 {
+        "that counter is already at its maximum"
+    } else {
+        "that card has none of that counter to remove"
+    })
+}
+
+/// Write a counter's new total (0 removes it).
+pub(super) fn set_counter(instance: &mut CardInstance, name: &str, total: i32) {
+    if total == 0 {
+        instance.counters.remove(name);
+    } else {
+        instance.counters.insert(name.to_string(), total);
+    }
 }
 
 /// Record a cast of the actor's own commander from the command zone (or take one back):

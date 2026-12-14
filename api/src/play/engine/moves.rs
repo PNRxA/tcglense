@@ -15,12 +15,16 @@
 //! Every path that changes a card's zone (`move_card_core`, `draw`, `mulligan`) clears its
 //! counters — a card only ever carries the counters of the zone it is in.
 //!
+//! [`relocate`] is the **one**, log-free move body: `move_card`, `move_library_card`, each
+//! card of a `move_cards` batch (`engine::batch`) and `move_from_library` all go through it,
+//! and each action writes its own one log line.
+//!
 //! The peek lasts while the order it showed holds: a shuffle, a mulligan, a draw or a card
 //! entering the library from another zone clears it; a peeked card that leaves the library,
 //! is moved within it or is bottomed at random drops out of it alone.
 //!
-//! Every randomisation re-mints the ids it randomises (`library::remint`): `shuffle` and
-//! `mulligan` the whole library, `bottom_random` the cards it moves — so no id the table
+//! Every randomisation re-mints the ids it randomises (`library::remint`): `shuffle`,
+//! `mulligan` and `redraw_hand` the whole library, `bottom_random` the cards it moves — so no id the table
 //! knew (a shown top, a hand, a public card put into the library) survives into the new
 //! order. The move body re-mints through the same [`Remint`] record in the two face-down
 //! directions ([`relocate`]): a card going face down out of a hidden zone, and a face-down
@@ -135,6 +139,65 @@ pub(super) fn mulligan(
         return Err(ActionError::Invalid("that hand is too big"));
     }
     let pos = require_seat(state, actor)?;
+    let take = hand_into_library_and_draw(state, pos, actor, hand_size, rng, changes);
+    push_log(
+        state,
+        now,
+        LogKind::Action,
+        Some(actor),
+        format!("{who} mulliganed to {}", cards_phrase(take)),
+    );
+
+    Ok(())
+}
+
+/// Shuffle the hand into the library and draw `n` — [`mulligan`]'s body (re-minted ids and
+/// all), worded for what it is ("shuffle your hand into your library, then draw that many")
+/// rather than as a mulligan. `n` defaults to the size of the hand it shuffled away, capped
+/// at [`MAX_HAND_SIZE`]; an explicit `n` over that cap is refused like a mulligan's. An empty
+/// hand is allowed: it is a shuffle and a draw of `n` (zero by default).
+pub(super) fn redraw_hand(
+    state: &mut RoomState,
+    actor: SeatId,
+    n: Option<u32>,
+    rng: &mut PlayRng,
+    now: DateTime<Utc>,
+    changes: &mut Changes,
+) -> Result<(), ActionError> {
+    let who = seat_name(state, actor);
+    if n.is_some_and(|n| n > MAX_HAND_SIZE) {
+        return Err(ActionError::Invalid("that hand is too big"));
+    }
+    let pos = require_seat(state, actor)?;
+    let held = u32::try_from(state.seats[pos].hand.len()).unwrap_or(u32::MAX);
+    let n = n.unwrap_or_else(|| held.min(MAX_HAND_SIZE));
+    let take = hand_into_library_and_draw(state, pos, actor, n, rng, changes);
+    push_log(
+        state,
+        now,
+        LogKind::Action,
+        Some(actor),
+        format!(
+            "{who} shuffled their hand into their library and drew {}",
+            cards_phrase(take)
+        ),
+    );
+
+    Ok(())
+}
+
+/// The body [`mulligan`] and [`redraw_hand`] share: the hand goes into the library, the whole
+/// merged library is re-minted (`library::remint`, the one [`Remint`] record) and shuffled, `n`
+/// come off the top (clamped to what is there), and the peek is forgotten. Answers how many
+/// were drawn. Validation is the caller's.
+fn hand_into_library_and_draw(
+    state: &mut RoomState,
+    pos: usize,
+    actor: SeatId,
+    hand_size: u32,
+    rng: &mut PlayRng,
+    changes: &mut Changes,
+) -> usize {
     let old: Vec<CardId> = std::mem::take(&mut state.seats[pos].hand);
     for id in &old {
         if let Some(card) = state.cards.get_mut(id) {
@@ -165,15 +228,7 @@ pub(super) fn mulligan(
     state.seats[pos].hand = hand;
     clear_peeked(state, actor);
     changes.seats.insert(actor);
-    push_log(
-        state,
-        now,
-        LogKind::Action,
-        Some(actor),
-        format!("{who} mulliganed to {}", cards_phrase(take)),
-    );
-
-    Ok(())
+    take
 }
 
 /// Move a card the actor controls and can see.
@@ -202,29 +257,47 @@ pub(super) fn move_card(
     changes: &mut Changes,
 ) -> Result<(), ActionError> {
     check_placement(placement)?;
-    // A library card is not addressable here: the actor was never shown it, so it
-    // reads as unknown (`move_library_card` is the peek-driven door) — and so is another
-    // seat's sideboard card.
-    let instance = controlled(state, card, actor)?;
-    may_enter(instance, actor, zone)?;
-    // Only the battlefield, face up, honours `face` — a move into the sideboard (or any other
-    // zone) ignores it and lands on face 0 like every zone reset.
-    let readable = sees_def(instance, Some(actor), &shown_library_cards(state));
-    let face = if zone == Zone::Battlefield && face_down != Some(true) && readable {
-        match face {
-            Some(index) if usize::from(index) >= instance.def.faces.len() => {
-                return Err(ActionError::Invalid("that card has no such face"));
-            }
-            face => face,
-        }
-    } else {
-        None
-    };
+    let face = check_move(state, actor, card, zone, face_down, face)?;
     move_card_core(
         state, actor, card, zone, placement, x, y, face_down, face, rng, now, changes,
     );
 
     Ok(())
+}
+
+/// Everything `move_card` checks of one card (a `move_cards` batch checks each of its cards
+/// with this very function, before any moves): one the actor may move and can see — a library
+/// card is not addressable here: the actor was never shown it, so it reads as unknown
+/// (`move_library_card` is the peek-driven door) — and so is another seat's sideboard card;
+/// a face-down exiled card answers to its owner and its `visible_to` seat (`controlled` →
+/// `answers_to`); one that may enter `zone` ([`may_enter`]); and a `face` that names one of
+/// its faces. Answers the face to honour: only the battlefield, face up, honours `face` — a
+/// move into the sideboard (or any other zone) ignores it and lands on face 0 like every zone
+/// reset — and only for a card the actor can read (`view::sees_def`). Reads only this card's
+/// own zone, owner, controller, `visible_to` and faces (and the shown library tops, which no
+/// move of a non-library card changes) — so a batch may check every card against the state
+/// before the first move.
+pub(super) fn check_move(
+    state: &RoomState,
+    actor: SeatId,
+    card: CardId,
+    zone: Zone,
+    face_down: Option<bool>,
+    face: Option<u8>,
+) -> Result<Option<u8>, ActionError> {
+    let instance = controlled(state, card, actor)?;
+    may_enter(instance, actor, zone)?;
+    let readable = sees_def(instance, Some(actor), &shown_library_cards(state));
+    if zone == Zone::Battlefield && face_down != Some(true) && readable {
+        match face {
+            Some(index) if usize::from(index) >= instance.def.faces.len() => {
+                Err(ActionError::Invalid("that card has no such face"))
+            }
+            face => Ok(face),
+        }
+    } else {
+        Ok(None)
+    }
 }
 
 /// Move a card a peek showed the actor (or one it shows the table, `view::shown_top`) out
@@ -477,7 +550,7 @@ pub(super) fn search_library(
 
 /// Refuse a placement no zone could honour — `from_top` 0 (the positions are 1-based) or
 /// past any deck — before the door touches anything.
-fn check_placement(placement: Option<Placement>) -> Result<(), ActionError> {
+pub(super) fn check_placement(placement: Option<Placement>) -> Result<(), ActionError> {
     match placement {
         Some(Placement::FromTop(n)) if n == 0 || n as usize > MAX_DECK_CARDS => Err(
             ActionError::Invalid("a position from the top is between 1 and 400"),
@@ -510,10 +583,11 @@ pub(super) fn going_face_down(
 /// The shared body of `move_card` / `move_library_card`, after the caller has established
 /// that `id` exists and the actor may move it (and, for `face`, that it is one of the card's
 /// faces and the move is onto the battlefield face up — `None` otherwise): the move
-/// ([`relocate`]) and its one log line. A card going into a library is logged by where it
+/// ([`relocate`]) and its one log line — also a `move_cards` batch of one, so the two log the
+/// same. A card going into a library is logged by where it
 /// actually landed — on top, on the bottom, or N-th from the top.
 #[allow(clippy::too_many_arguments)]
-fn move_card_core(
+pub(super) fn move_card_core(
     state: &mut RoomState,
     actor: SeatId,
     id: CardId,

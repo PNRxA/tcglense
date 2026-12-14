@@ -3724,6 +3724,49 @@ worth knowing before changing anything:
   can open a socket. Hence every frame costs a token, a snapshot request costs an additional
   two-second cooldown, and the upgrade caps a message at 64 KiB rather than letting
   tungstenite's 64 MiB default stand behind a connection no HTTP limiter can see.
+- **Moving many cards is one action, not N frames — and the bound is the deck cap.**
+  "Discard my hand", "exile my graveyard", "put these back on my library" were N `move_card`
+  frames. Against the bucket above that is throttled (a 60-card graveyard is a second and a
+  half of `too_fast` past the burst), but the real cost is atomicity: N frames are N versions
+  and N log lines every other player watches scroll past, and a refusal or a dropped socket
+  half-way leaves half a gesture applied. So `move_cards` / `tap_cards` / `counter_cards` are
+  one `Action`: validate every id, then mutate, one version, one log line — and never a second
+  implementation: each card is checked by its single twin's own check and changed by its own
+  body (`moves::check_move` then `relocate`; `on_own_battlefield` then `set_counter`), so a rule
+  fixed for one card — the sideboard's `may_enter`, a `from_top` bound — is fixed for the batch.
+  The log line names the cards only when every one may be named and there are at most six,
+  else a count — one hidden card makes the whole line a count, because naming the others would
+  identify it by elimination. The bound, 400 (`MAX_BATCH_CARDS`), is `MAX_DECK_CARDS`: any one
+  zone of a seat's own deck fits in a single atomic action, and a battlefield swollen past it
+  by tokens — the one zone that can — is chunked by the client, losing only atomicity across
+  chunks. 400 ids is ~4.4 KB, so the 64 KiB frame cap never decides it, and the engine's work
+  is linear per card (the auto-layout's scan is bounded by the seat's battlefield). Batch moves
+  take no `x`/`y`: the auto-layout places arrivals one at a time, so a batch never stacks
+  cards — one drop point for 40 cards would. **`redraw_hand` is its own action** rather than
+  `move_cards` (hand → library) + `shuffle` + `draw`: three frames would be three versions,
+  three log lines (the first a list of what went back), and refusable half-way; and it is not a
+  `mulligan` with another number either, because the log is the record and "mulliganed to 7"
+  misdescribes a wheel. It shares `mulligan`'s body (`hand_into_library_and_draw`) and only
+  words the line differently (and so re-mints the library exactly as a mulligan does).
+  **What a batch leaves out, and why.** No `face`: a list of mixed cards has no one "back face"
+  to name (a single-faced card has none), so every arrival enters on its front and the one-card
+  `move_card` keeps the choice. **No-ops follow the single action** rather than one blanket
+  rule: `tap` does not refuse an already-tapped card, so `tap_cards` doesn't either; `counter`
+  refuses a step that would change nothing (so the log never records a change that didn't
+  happen), so `counter_cards` skips those cards — "remove a +1/+1 counter from each of these"
+  must not fail because one of them has none — and is refused with `counter`'s own message only
+  when no card would change, which is also what keeps a batch of one identical to its twin.
+  **A re-mint mid-batch changes nothing about the rule.** A card going face down out of a
+  hidden zone (or back into one) is re-keyed by its own `relocate`, so a batch's ids can change
+  while it runs; validating every card against the pre-state is still sound because a re-mint
+  touches only the card being moved, and the batch tracks each card's id after its move rather
+  than re-reading the list — so face-down exile in a batch is `move_card`'s one rule, not a
+  second one.
+  **Two batches, deliberately different.** The MCP `play_action`'s `actions` is up to 20
+  *actions* in a row (each its own version and log line, stopping at the first refusal: a turn
+  as a sequence of moves the table watches happen); `move_cards` & co. are one action over many
+  cards (one version, one line, all or nothing: one gesture). Either may hold the other's unit —
+  a `move_cards` is a valid step of `actions` — and neither replaces the other.
 - **Showing a hand to one seat is a per-card flag in the state, not a one-off `peek` routed
   to that seat.** Gitaxian Probe, Peek, "target opponent looks at your hand" — the obvious
   build is the library's: answer the action with a private frame for the *target* seat. But a

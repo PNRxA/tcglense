@@ -49,13 +49,20 @@ pub(super) const MAX_NAMED_IN_LINE: usize = 10;
 /// never names a library card through this helper; `reveal_top_text` is the deliberate
 /// exception), so the log and the view cannot drift apart.
 pub(super) fn hidden_label(card: &CardInstance) -> String {
-    if sees_def(card, None, &BTreeSet::new()) {
-        card.def.name.clone()
-    } else if card.face_down && matches!(card.zone, Zone::Battlefield | Zone::Exile) {
-        "a face-down card".to_string()
-    } else {
-        "a card".to_string()
-    }
+    public_name(card).unwrap_or_else(|| {
+        if card.face_down && matches!(card.zone, Zone::Battlefield | Zone::Exile) {
+            "a face-down card".to_string()
+        } else {
+            "a card".to_string()
+        }
+    })
+}
+
+/// The card's name when the log may say it — the public view reads it (`sees_def` for no
+/// viewer) — else `None`. The one rule behind [`hidden_label`], which a batch line
+/// (`tap_cards`, `counter_cards`) asks too, so it can tell a name from a placeholder.
+pub(super) fn public_name(card: &CardInstance) -> Option<String> {
+    sees_def(card, None, &BTreeSet::new()).then(|| card.def.name.clone())
 }
 
 pub(super) fn zone_label(zone: Zone) -> &'static str {
@@ -118,14 +125,23 @@ pub(super) fn move_label(
     was_face_down: bool,
     going_face_down: bool,
 ) -> String {
+    move_name(name, from, to, was_face_down, going_face_down)
+        .unwrap_or_else(|| "a card".to_string())
+}
+
+/// The moving card's name when [`move_label`] may say it, else `None` — the one rule behind
+/// it, which a `move_cards` batch line asks too, so it can tell a name from "a card".
+pub(super) fn move_name(
+    name: &str,
+    from: Zone,
+    to: Zone,
+    was_face_down: bool,
+    going_face_down: bool,
+) -> Option<String> {
     let hidden_source =
         matches!(from, Zone::Library | Zone::Hand | Zone::Sideboard) || was_face_down;
     let hidden_destination = matches!(to, Zone::Library | Zone::Hand | Zone::Sideboard);
-    if going_face_down || (hidden_source && hidden_destination) {
-        "a card".to_string()
-    } else {
-        name.to_string()
-    }
+    (!(going_face_down || (hidden_source && hidden_destination))).then(|| name.to_string())
 }
 
 /// `1st`, `2nd`, `3rd`, `4th`, … `11th`, `12th`, `13th`, … `21st`, `22nd`, `23rd`, `111th`.
@@ -236,6 +252,82 @@ pub(super) fn reveal_top_text(who: &str, cards: &[&CardInstance]) -> String {
         end_phrase(LibraryEnd::Top, cards.len()),
         name_list(&names)
     )
+}
+
+// ---------- Batches ----------
+//
+// A batch action (`move_cards`, `tap_cards`, `counter_cards`) writes **one** line for all its
+// cards, from the very labels a single line would use — each `None` where [`public_name`] /
+// [`move_name`] (the rules behind [`hidden_label`] / [`move_label`]) withhold the name. It names the cards only when *every* one may be named and
+// there are at most [`NAMED_BATCH_CAP`]; otherwise it gives a count. So one hidden card
+// anywhere in the batch makes the whole line a count — a list naming the rest would say which
+// card was the hidden one by elimination. A batch of one logs exactly its single twin's line
+// (the batch calls the single body for that).
+
+/// The most cards a batch line names before it falls back to a count.
+pub(super) const NAMED_BATCH_CAP: usize = 6;
+
+/// "Forest", "Forest and Island", "Forest, Island and Swamp" — when every label is a name and
+/// there are 1..=[`NAMED_BATCH_CAP`] of them; `None` otherwise (the caller says a count).
+pub(super) fn batch_names(labels: &[Option<String>]) -> Option<String> {
+    if labels.is_empty() || labels.len() > NAMED_BATCH_CAP {
+        return None;
+    }
+    let names: Vec<&str> = labels
+        .iter()
+        .map(|label| label.as_deref())
+        .collect::<Option<_>>()?;
+    Some(match names.split_last() {
+        Some((last, [])) => (*last).to_string(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    })
+}
+
+/// How a batch line names cards: the names when [`batch_names`] allows, else a count.
+pub(super) fn batch_targets(labels: &[Option<String>]) -> String {
+    batch_names(labels).unwrap_or_else(|| cards_phrase(labels.len()))
+}
+
+/// Where a `move_cards` batch into a library put its block — the library half of
+/// [`batch_move_text`]: the position phrase (`on top of`, `on the bottom of`, `3rd from the
+/// top of`) and whose library (`their`, `Bob's`, `their owners'`).
+pub(super) struct LibraryLanding {
+    pub(super) position: String,
+    pub(super) whose: String,
+}
+
+/// The one line of a `move_cards` batch of two or more (one card logs `move_card`'s own
+/// line). A few public cards are named ([`batch_names`]); anything else is a count, and — when
+/// every card left the same zone, `from` — where they came from (zone sizes are public, so
+/// this says nothing new). Into a library it says where, as a single move does.
+pub(super) fn batch_move_text(
+    who: &str,
+    labels: &[Option<String>],
+    from: Option<Zone>,
+    to: Zone,
+    all_face_down: bool,
+    library: Option<LibraryLanding>,
+) -> String {
+    let what = match (batch_names(labels), from) {
+        (Some(names), _) => names,
+        (None, Some(from)) => format!(
+            "{} from their {}",
+            cards_phrase(labels.len()),
+            zone_label(from)
+        ),
+        (None, None) => cards_phrase(labels.len()),
+    };
+    match library {
+        Some(LibraryLanding { position, whose }) if to == Zone::Library => {
+            format!("{who} put {what} {position} {whose} library")
+        }
+        // As a single move says it: exile face down shows it went down (`what` is a count).
+        _ if all_face_down && to == Zone::Exile => {
+            format!("{who} moved {what} to the {} face down", zone_label(to))
+        }
+        _ => format!("{who} moved {what} to the {}", zone_label(to)),
+    }
 }
 
 #[cfg(test)]

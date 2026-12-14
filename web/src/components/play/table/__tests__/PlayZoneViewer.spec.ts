@@ -536,6 +536,8 @@ describe('PlayZoneViewer, a face-down card in exile', () => {
       'To command zone',
       'To sideboard',
       'View larger',
+      // The owner's own face-down exiled card may join a multi-selection (for moves).
+      'Select…',
     ])
     const letCy = [...document.body.querySelectorAll('[role="menuitem"]')].find(
       (item) => item.textContent?.trim() === 'Let Cy look',

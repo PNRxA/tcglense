@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { Check } from '@lucide/vue'
 import { cardImageUrl, type ImageSize } from '@/lib/api'
 import { SITE_NAME } from '@/lib/seo'
 import {
@@ -42,6 +43,8 @@ const props = withDefaults(
     /** False on an opponent's board: the card is shown, not operated. */
     interactive?: boolean
     selected?: boolean
+    /** Part of a multi-selection (`usePlaySelection`): a ring in the primary colour and a tick. */
+    picked?: boolean
     /** Dims the card while it is being dragged away from here. */
     dragging?: boolean
     /**
@@ -50,7 +53,14 @@ const props = withDefaults(
      */
     marks?: boolean
   }>(),
-  { size: 'normal', interactive: true, selected: false, dragging: false, marks: true },
+  {
+    size: 'normal',
+    interactive: true,
+    selected: false,
+    picked: false,
+    dragging: false,
+    marks: true,
+  },
 )
 
 const def = computed(() => props.card.def)
@@ -81,7 +91,10 @@ const imageUrl = computed(() => {
   return cardImageUrl(d.game || props.game, d.card_id, props.size, faceParam)
 })
 
-const label = computed(() => cardAriaLabel(props.card))
+const label = computed(() => {
+  const base = cardAriaLabel(props.card)
+  return props.picked ? `${base}, selected` : base
+})
 const chips = computed(() => (props.marks ? counterChips(props.card) : []))
 /**
  * The commander tax (twice its recorded casts), shown wherever the card is — never on a card
@@ -114,6 +127,7 @@ const powerToughness = computed(() => {
     class="group relative block w-full touch-none select-none focus-visible:outline-none"
     :class="dragging ? 'opacity-40' : ''"
     :data-play-card="card.id"
+    :data-play-picked="picked ? '' : undefined"
     :aria-label="label"
   >
     <!-- The whole card turns, not just its art: a tapped permanent reads as tapped from
@@ -125,7 +139,11 @@ const powerToughness = computed(() => {
       <div
         class="shadow-card ring-offset-background relative aspect-[61/85] overflow-hidden rounded-[4.76%_/_3.42%]"
         :class="[
-          selected ? 'ring-ring ring-2 ring-offset-1' : '',
+          picked
+            ? 'ring-primary ring-[3px] ring-offset-1'
+            : selected
+              ? 'ring-ring ring-2 ring-offset-1'
+              : '',
           interactive ? 'group-focus-visible:ring-ring group-focus-visible:ring-2' : '',
         ]"
       >
@@ -198,6 +216,13 @@ const powerToughness = computed(() => {
       aria-hidden="true"
       >Face down</span
     >
+    <span
+      v-if="picked"
+      class="bg-primary text-primary-foreground pointer-events-none absolute -top-1.5 -left-1.5 z-10 grid size-4 place-items-center rounded-full shadow"
+      aria-hidden="true"
+    >
+      <Check class="size-3" />
+    </span>
     <span
       v-if="card.revealed"
       class="bg-info/15 text-info pointer-events-none absolute top-0.5 left-0.5 rounded px-1 text-[0.5rem] font-semibold uppercase"

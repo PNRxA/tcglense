@@ -2,8 +2,9 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import PlayCard from '@/components/play/table/PlayCard.vue'
 import PlayCardMenu from '@/components/play/table/PlayCardMenu.vue'
+import PlayZoneVerbs from '@/components/play/table/PlayZoneVerbs.vue'
 import { usePlayTableContext } from '@/composables/usePlayTable'
-import { battlefieldLayout, cardPlacement } from '@/lib/playTable'
+import { battlefieldLayout, cardPlacement, drawnCardBox } from '@/lib/playTable'
 import type { PlayCardView } from '@/lib/api/play'
 
 // One seat's board.
@@ -57,6 +58,36 @@ const items = computed(() =>
   battlefieldLayout(table.store.cardsIn(props.seatId, 'battlefield') as PlayCardView[]),
 )
 
+/**
+ * A press on empty board starts a marquee (mouse only; `usePlaySelection` owns the gesture).
+ * Presses on a card or a button bubble up here too, and are theirs, not the board's.
+ */
+function onBoardPointerDown(event: PointerEvent) {
+  const node = el.value
+  if (!props.interactive || !node) return
+  const target = event.target
+  if (target instanceof Element && target.closest('[data-play-card],button')) return
+  table.selection.startMarquee(event, node, () => {
+    const rect = node.getBoundingClientRect()
+    // The box as drawn (edge-inset by `cardPlacement`), not the wire's raw centre.
+    return items.value.map((item) => ({
+      id: item.card.id,
+      ...drawnCardBox(item.x, item.y, item.card.tapped, props.cardWidth, rect),
+    }))
+  })
+}
+
+const marqueeStyle = computed(() => {
+  const rect = table.selection.marquee.value
+  if (!rect || !props.interactive) return null
+  return {
+    left: `${rect.left * 100}%`,
+    top: `${rect.top * 100}%`,
+    width: `${(rect.right - rect.left) * 100}%`,
+    height: `${(rect.bottom - rect.top) * 100}%`,
+  }
+})
+
 function onPointerDown(event: PointerEvent, card: PlayCardView) {
   if (!props.interactive) return
   table.startCardDrag(event, card, 'battlefield')
@@ -90,6 +121,7 @@ function onFocus(event: FocusEvent, card: PlayCardView) {
     "
     role="group"
     aria-label="Battlefield"
+    @pointerdown="onBoardPointerDown"
   >
     <p
       v-if="items.length === 0"
@@ -114,6 +146,7 @@ function onFocus(event: FocusEvent, card: PlayCardView) {
           :game="table.store.game"
           size="small"
           :selected="table.selectedId.value === item.card.id"
+          :picked="table.selection.has(item.card.id)"
           :dragging="table.drag.value?.cardId === item.card.id && table.drag.value.moved"
           @pointerdown="(event: PointerEvent) => onPointerDown(event, item.card)"
           @pointerenter="(event: PointerEvent) => onEnter(event, item.card)"
@@ -131,6 +164,15 @@ function onFocus(event: FocusEvent, card: PlayCardView) {
         @pointerenter="(event: PointerEvent) => onEnter(event, item.card)"
         @pointerleave="(event: PointerEvent) => onLeave(event)"
       />
+    </div>
+    <div
+      v-if="marqueeStyle"
+      class="border-primary bg-primary/10 pointer-events-none absolute z-[9000] rounded-sm border"
+      :style="marqueeStyle"
+      aria-hidden="true"
+    />
+    <div v-if="interactive" class="absolute top-1 right-1 z-[9001]">
+      <PlayZoneVerbs source="battlefield" />
     </div>
   </div>
 </template>
