@@ -70,9 +70,21 @@ export function batchTapTarget(cards: PlayCardView[]): boolean {
   return cards.some((card) => !card.tapped)
 }
 
-/** Put (or take) `delta` counters called `name` on every card in the set. */
-export function counterCardsFrames(ids: number[], name: string, delta: number): PlayAction[] {
-  return chunkIds(ids).map((cards) => ({ type: 'counter_cards', cards, name, delta }))
+/**
+ * Put (or take) `delta` counters called `name` on the set. Taking names only the cards that
+ * carry one — a counter never goes below zero, so the rest would be a no-op the engine may
+ * refuse, and one refused id refuses the whole frame. Nothing to take is no frame at all.
+ */
+export function counterCardsFrames(
+  cards: PlayCardView[],
+  name: string,
+  delta: number,
+): PlayAction[] {
+  const ids = cards
+    .filter((card) => delta > 0 || (card.counters[name] ?? 0) > 0)
+    .map((card) => card.id)
+  if (delta === 0) return []
+  return chunkIds(ids).map((chunk) => ({ type: 'counter_cards', cards: chunk, name, delta }))
 }
 
 // ---- whole-zone verbs --------------------------------------------------------------------

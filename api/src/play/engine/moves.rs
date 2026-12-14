@@ -3,9 +3,7 @@
 //!
 //! One body ([`move_card_core`]) does every move: it lifts the card out of whichever seat's
 //! list holds it, applies the battlefield resets, deletes a token that left the battlefield,
-//! detaches whatever was strapped to it, and puts it down at the placement asked for — and
-//! it is also what each card of a `move_cards` batch goes through (`engine::batch`); it does
-//! not log, the caller writes its action's one line. The
+//! detaches whatever was strapped to it, and puts it down at the placement asked for. The
 //! two public doors differ only in where the card is allowed to start — `move_card` refuses
 //! a library card as unknown, `move_library_card` requires one *that a peek has shown the
 //! actor* (`SeatState::peeked`, kept by `table`'s helpers): the library is the one zone a
@@ -14,16 +12,28 @@
 //! `bottom_random` (shown cards to the bottom in an order the engine draws) are held to the
 //! same rule.
 //!
+//! [`relocate`] is the **one**, log-free move body: `move_card`, `move_library_card`, each
+//! card of a `move_cards` batch (`engine::batch`) and `move_from_library` all go through it,
+//! and each action writes its own one log line.
+//!
 //! The peek lasts while the order it showed holds: a shuffle, a mulligan, a draw or a card
 //! entering the library from another zone clears it; a peeked card that leaves the library,
 //! is moved within it or is bottomed at random drops out of it alone.
+//!
+//! Every randomisation re-mints the ids it randomises (`library::remint`): `shuffle`,
+//! `mulligan` and `redraw_hand` the whole library, `bottom_random` the cards it moves — so no id the table
+//! knew (a shown top, a hand, a public card put into the library) survives into the new
+//! order.
 
 use std::collections::BTreeSet;
 
 use chrono::{DateTime, Utc};
 
 use crate::play::engine::layout::{Row, auto_slot, row_for};
-use crate::play::engine::log::{Label, cards_phrase, move_label, move_text, push_log};
+use crate::play::engine::library::remint;
+use crate::play::engine::log::{
+    cards_phrase, library_position_phrase, move_label, push_log, zone_label,
+};
 use crate::play::engine::table::{
     clamp01, clear_peeked, controlled, forget_peeked, holder_of, remove_from_zone, require_seat,
     seat_name, seat_pos, set_peeked, was_peeked, zone_vec_mut,
@@ -31,7 +41,8 @@ use crate::play::engine::table::{
 use crate::play::engine::{ActionError, Changes};
 use crate::play::rng::PlayRng;
 use crate::play::types::{
-    CardId, LogKind, MAX_DRAW, MAX_HAND_SIZE, Peek, PeekKind, Placement, RoomState, SeatId, Zone,
+    CardId, CardInstance, LogKind, MAX_DECK_CARDS, MAX_DRAW, MAX_HAND_SIZE, Peek, PeekKind,
+    Placement, RoomState, SeatId, Zone,
 };
 use crate::play::view::full_card_view;
 
@@ -58,8 +69,9 @@ pub(super) fn draw(
         changes.cards.insert(*id);
     }
     state.seats[pos].hand.extend_from_slice(&drawn);
-    // A draw comes off the top: whatever a peek showed is no longer where it was.
-    state.seats[pos].peeked.clear();
+    // A draw comes off the top: whatever a peek (or a one-shot reveal) showed is no longer
+    // where it was.
+    clear_peeked(state, actor);
     changes.seats.insert(actor);
     let text = if take == 0 {
         format!("{who} tried to draw from an empty library")
@@ -81,10 +93,13 @@ pub(super) fn shuffle(
 ) -> Result<(), ActionError> {
     let who = seat_name(state, actor);
     let pos = require_seat(state, actor)?;
+    // Fresh ids first, so no id the table knew survives the shuffle (`library::remint`).
+    let ids = state.seats[pos].library.clone();
+    remint(state, pos, &ids, rng, changes);
     let mut library = std::mem::take(&mut state.seats[pos].library);
     rng.shuffle(&mut library);
     state.seats[pos].library = library;
-    state.seats[pos].peeked.clear();
+    clear_peeked(state, actor);
     changes.seats.insert(actor);
     push_log(
         state,
@@ -123,8 +138,8 @@ pub(super) fn mulligan(
     Ok(())
 }
 
-/// Shuffle the hand into the library and draw `n` — the same body as [`mulligan`], worded
-/// for what it is (a "wheel", "shuffle your hand into your library, then draw that many")
+/// Shuffle the hand into the library and draw `n` — [`mulligan`]'s body (re-minted ids and
+/// all), worded for what it is ("shuffle your hand into your library, then draw that many")
 /// rather than as a mulligan. `n` defaults to the size of the hand it shuffled away, capped
 /// at [`MAX_HAND_SIZE`]; an explicit `n` over that cap is refused like a mulligan's. An empty
 /// hand is allowed: it is a shuffle and a draw of `n` (zero by default).
@@ -158,9 +173,9 @@ pub(super) fn redraw_hand(
     Ok(())
 }
 
-/// The body [`mulligan`] and [`redraw_hand`] share: the hand goes into the library, the
-/// library is shuffled, `n` come off the top (clamped to what is there), and the peek is
-/// forgotten. Answers how many were drawn. Validation is the caller's.
+/// The body [`mulligan`] and [`redraw_hand`] share: the hand goes into the library, the whole
+/// merged library is re-minted and shuffled, `n` come off the top (clamped to what is there),
+/// and the peek is forgotten. Answers how many were drawn. Validation is the caller's.
 fn hand_into_library_and_draw(
     state: &mut RoomState,
     pos: usize,
@@ -177,8 +192,13 @@ fn hand_into_library_and_draw(
         }
         changes.cards.insert(*id);
     }
+    state.seats[pos].library.extend_from_slice(&old);
+    // The whole merged library gets fresh ids before the redraw, so neither the new hand nor
+    // what stays behind can be followed by an id the table knew — the old hand's ids go to
+    // every viewer as `removed` (`library::remint`).
+    let ids = state.seats[pos].library.clone();
+    remint(state, pos, &ids, rng, changes);
     let mut library = std::mem::take(&mut state.seats[pos].library);
-    library.extend_from_slice(&old);
     rng.shuffle(&mut library);
     let take = (n as usize).min(library.len());
     let hand: Vec<CardId> = library.drain(0..take).collect();
@@ -190,12 +210,19 @@ fn hand_into_library_and_draw(
     }
     state.seats[pos].library = library;
     state.seats[pos].hand = hand;
-    state.seats[pos].peeked.clear();
+    clear_peeked(state, actor);
     changes.seats.insert(actor);
     take
 }
 
 /// Move a card the actor controls and can see.
+///
+/// `face` picks the face a card enters the battlefield showing (a modal double-faced card
+/// played as its back). It is honoured only where it means something — the battlefield,
+/// face up — and ignored elsewhere, as `face_down` is off the battlefield and `placement`
+/// on it; where it is honoured it must name one of the card's faces (`def.faces`, the same
+/// list `toggle_face` flips through: a second face exists iff `faces.len() > 1`), or the
+/// move is refused before anything changes.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn move_card(
     state: &mut RoomState,
@@ -206,22 +233,52 @@ pub(super) fn move_card(
     x: Option<f32>,
     y: Option<f32>,
     face_down: Option<bool>,
+    face: Option<u8>,
     now: DateTime<Utc>,
     changes: &mut Changes,
 ) -> Result<(), ActionError> {
-    // A library card is not addressable here: the actor was never shown it, so it
-    // reads as unknown (`move_library_card` is the peek-driven door).
-    controlled(state, card, actor)?;
-    let moved = move_card_core(
-        state, actor, card, zone, placement, x, y, face_down, changes,
+    check_placement(placement)?;
+    let face = check_move(state, actor, card, zone, face_down, face)?;
+    move_card_core(
+        state, actor, card, zone, placement, x, y, face_down, face, now, changes,
     );
-    log_move(state, actor, moved, now);
 
     Ok(())
 }
 
-/// Move a card a peek showed the actor, out of their own library. A card the actor was
-/// *not* shown — including every card in another seat's library — is `NoSuchCard`,
+/// Everything `move_card` checks of one card (a `move_cards` batch checks each of its cards
+/// with this very function, before any moves): one the actor controls and can see — a
+/// library card is not addressable here: the actor was never shown it, so it reads as unknown
+/// (`move_library_card` is the peek-driven door) — and so is another seat's sideboard card;
+/// one that may enter `zone` ([`may_enter`]); and a `face` that names one of its faces.
+/// Answers the face to honour: only the battlefield, face up, honours `face` — a move into
+/// the sideboard (or any other zone) ignores it and lands on face 0 like every zone reset.
+/// Reads only this card's own zone, owner, controller and faces, which no other card's move
+/// changes — so a batch may check every card against the state before the first move.
+pub(super) fn check_move(
+    state: &RoomState,
+    actor: SeatId,
+    card: CardId,
+    zone: Zone,
+    face_down: Option<bool>,
+    face: Option<u8>,
+) -> Result<Option<u8>, ActionError> {
+    let instance = controlled(state, card, actor)?;
+    may_enter(instance, actor, zone)?;
+    if zone == Zone::Battlefield && face_down != Some(true) {
+        match face {
+            Some(index) if usize::from(index) >= instance.def.faces.len() => {
+                Err(ActionError::Invalid("that card has no such face"))
+            }
+            face => Ok(face),
+        }
+    } else {
+        Ok(None)
+    }
+}
+
+/// Move a card a peek showed the actor (or one it shows the table, `view::shown_top`) out
+/// of their own library. A card the actor was *not* shown — including every card in another seat's library — is `NoSuchCard`,
 /// indistinguishable from an id that never existed, so a client cannot tutor from, or
 /// probe, a library it has not read.
 #[allow(clippy::too_many_arguments)]
@@ -237,21 +294,52 @@ pub(super) fn move_library_card(
     now: DateTime<Utc>,
     changes: &mut Changes,
 ) -> Result<(), ActionError> {
+    check_placement(placement)?;
     let instance = state.cards.get(&card).ok_or(ActionError::NoSuchCard)?;
+    // A card the actor does not own is `NoSuchCard` before anything looks at its zone:
+    // answering `NotYourCard`, or `WrongZone` for one that is not in a library, would let a
+    // guessed or remembered id probe where another seat's cards are — another seat's
+    // sideboard included (this subsumes `unseen_sideboard`, which only covers that zone).
+    if instance.owner != actor {
+        return Err(ActionError::NoSuchCard);
+    }
+    // The actor's own card outside the library is public to them (their own sideboard
+    // included): say so.
     if instance.zone != Zone::Library {
         return Err(ActionError::WrongZone);
     }
-    // Someone else's library is as unreadable as an id that never existed — answering
-    // `NotYourCard` here would make a guessed id an existence oracle over a hidden zone —
-    // and so is a card of the actor's own that no peek has shown them.
-    if instance.owner != actor || !was_peeked(state, actor, card) {
+    // And a card of the actor's own library that no peek has shown them is as unreadable as
+    // an id that never existed.
+    if !was_peeked(state, actor, card) {
         return Err(ActionError::NoSuchCard);
     }
-    let moved = move_card_core(
-        state, actor, card, zone, placement, x, y, face_down, changes,
+    may_enter(instance, actor, zone)?;
+    move_card_core(
+        state, actor, card, zone, placement, x, y, face_down, None, now, changes,
     );
-    log_move(state, actor, moved, now);
 
+    Ok(())
+}
+
+/// Whether `card` may be moved by `actor` into `to`. Only the sideboard is restricted: it
+/// holds the cards a seat brought from outside the game, so only a card the actor **owns**
+/// may go there (a borrowed permanent goes home to its owner's zones, never into the
+/// borrower's sideboard — and the owner's sideboard is not the borrower's to fill), and never
+/// a token, which would cease to exist rather than wait outside the game.
+fn may_enter(card: &CardInstance, actor: SeatId, to: Zone) -> Result<(), ActionError> {
+    if to != Zone::Sideboard {
+        return Ok(());
+    }
+    if card.def.is_token {
+        return Err(ActionError::NotSideboardable(
+            "a token can't go to a sideboard",
+        ));
+    }
+    if card.owner != actor {
+        return Err(ActionError::NotSideboardable(
+            "only a card you own can go to your sideboard",
+        ));
+    }
     Ok(())
 }
 
@@ -291,6 +379,11 @@ pub(super) fn reorder_top(
     }
     let n = cards.len();
     state.seats[pos].library[0..n].copy_from_slice(&cards);
+    // A rearranged top is private again: the table saw the old order, not this one. (The
+    // peek keeps them — the actor chose the order.)
+    state.seats[pos]
+        .revealed_top
+        .retain(|id| !unique.contains(id));
     changes.seats.insert(actor);
     push_log(
         state,
@@ -340,12 +433,16 @@ pub(super) fn bottom_random(
     {
         return Err(ActionError::NoSuchCard);
     }
-    let mut moved = cards;
+    // Fresh ids for the moved cards (`library::remint`): a shown one is known to the whole
+    // table, and the random order is only random if nobody can follow it by id. Re-minting
+    // also drops them from the peek and the one-shot reveal — nor does the table get to see
+    // a random order (a fully revealed short library would otherwise show where each went).
+    let mut moved = remint(state, pos, &cards, rng, changes);
     rng.shuffle(&mut moved);
+    let fresh: BTreeSet<CardId> = moved.iter().copied().collect();
     let seat = &mut state.seats[pos];
-    seat.library.retain(|id| !unique.contains(id));
+    seat.library.retain(|id| !fresh.contains(id));
     seat.library.extend_from_slice(&moved);
-    seat.peeked.retain(|id| !unique.contains(id));
     changes.seats.insert(actor);
     let n = moved.len();
     let text = if n == 1 {
@@ -427,32 +524,29 @@ pub(super) fn search_library(
     })
 }
 
-/// What [`move_card_core`] did to one card, for the caller's log line: where it came from,
-/// where it went, and how the log may call it ([`move_label`] — "a card" when the move kept
-/// it hidden, its name otherwise).
-pub(super) struct Moved {
-    pub(super) from: Zone,
-    pub(super) to: Zone,
-    pub(super) label: Label,
+/// Refuse a placement no zone could honour — `from_top` 0 (the positions are 1-based) or
+/// past any deck — before the door touches anything.
+pub(super) fn check_placement(placement: Option<Placement>) -> Result<(), ActionError> {
+    match placement {
+        Some(Placement::FromTop(n)) if n == 0 || n as usize > MAX_DECK_CARDS => Err(
+            ActionError::Invalid("a position from the top is between 1 and 400"),
+        ),
+        _ => Ok(()),
+    }
 }
 
-fn log_move(state: &mut RoomState, actor: SeatId, moved: Option<Moved>, now: DateTime<Utc>) {
-    let Some(moved) = moved else {
-        return;
-    };
-    let who = seat_name(state, actor);
-    let text = move_text(&who, &moved.label, moved.to);
-    push_log(state, now, LogKind::Action, Some(actor), text);
+/// Whether a move puts the card face down — the **one** place that decides it (the battlefield
+/// only, today; a face-down exile would be decided here too).
+pub(super) fn going_face_down(to: Zone, face_down: Option<bool>) -> bool {
+    to == Zone::Battlefield && face_down == Some(true)
 }
 
-/// **The** body of every card move — `move_card`, `move_library_card` and each card of a
-/// `move_cards` batch — after the caller has established that `id` exists and the actor may
-/// move it. It lifts the card out of the list that holds it, detaches whatever was attached to
-/// it, deletes a token leaving the battlefield, resets what a zone change resets (tapped,
-/// attachment, face, counters, `revealed`), files it into the owner's zone (the controller's
-/// on the battlefield; the auto-layout when no position is given) at the placement asked for,
-/// and keeps the peek honest. It does **not** log: the caller writes the one line its action
-/// gets, from the [`Moved`] it answers (`None` only for an id that does not exist).
+/// The shared body of `move_card` / `move_library_card`, after the caller has established
+/// that `id` exists and the actor may move it (and, for `face`, that it is one of the card's
+/// faces and the move is onto the battlefield face up — `None` otherwise): the move
+/// ([`relocate`]) and its one log line — also a `move_cards` batch of one, so the two log the
+/// same. A card going into a library is logged by where it
+/// actually landed — on top, on the bottom, or N-th from the top.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn move_card_core(
     state: &mut RoomState,
@@ -463,18 +557,85 @@ pub(super) fn move_card_core(
     x: Option<f32>,
     y: Option<f32>,
     face_down: Option<bool>,
+    face: Option<u8>,
+    now: DateTime<Utc>,
     changes: &mut Changes,
-) -> Option<Moved> {
+) {
+    let Some(card) = state.cards.get(&id) else {
+        return;
+    };
+    let from = card.zone;
+    let owner = card.owner;
+    let label = move_label(
+        &card.def.name,
+        from,
+        to,
+        card.face_down,
+        going_face_down(to, face_down),
+    );
+    // Entering face up on another face: the card is public on arrival (`move_label` named
+    // it), so the face it shows is too.
+    let back_face = face
+        .filter(|index| *index > 0 && label == card.def.name)
+        .and_then(|index| card.def.faces.get(usize::from(index)))
+        .map(|f| f.name.clone());
+    let who = seat_name(state, actor);
+
+    let landed = relocate(
+        state, actor, id, to, placement, x, y, face_down, face, changes,
+    );
+    let text = match (landed, back_face) {
+        (Some(index), _) if to == Zone::Library => {
+            // A non-battlefield move lands in the owner's library, which is not always the
+            // actor's (a borrowed permanent goes home).
+            let whose = if owner == actor {
+                "their".to_string()
+            } else {
+                format!("{}'s", seat_name(state, owner))
+            };
+            let len = seat_pos(state, owner).map_or(0, |pos| state.seats[pos].library.len());
+            format!(
+                "{who} put {label} {} {whose} library",
+                library_position_phrase(index, len)
+            )
+        }
+        (_, Some(face_name)) => format!(
+            "{who} moved {label} to the {} as {face_name}",
+            zone_label(to)
+        ),
+        _ => format!("{who} moved {label} to the {}", zone_label(to)),
+    };
+    push_log(state, now, LogKind::Action, Some(actor), text);
+}
+
+/// Move one card, without logging: lift it out of whichever seat's list holds it, apply the
+/// battlefield resets, delete a token that left the battlefield, detach whatever was strapped
+/// to it, put it down at the placement asked for, and keep the peek honest. Answers the index
+/// it landed at in an ordered zone (graveyard, exile, library, command), `None` for the hand,
+/// the battlefield, the sideboard (unordered: cards keep the order they arrive in, placement
+/// ignored) or a deleted token. `face` is the face a card enters the battlefield showing,
+/// already validated by the door (`None` = its front; ignored off the battlefield). The caller
+/// has established that `id` exists and the actor may move it — and may move it into `to`
+/// (`may_enter`) — and logs the move itself (one line per action).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn relocate(
+    state: &mut RoomState,
+    actor: SeatId,
+    id: CardId,
+    to: Zone,
+    placement: Option<Placement>,
+    x: Option<f32>,
+    y: Option<f32>,
+    face_down: Option<bool>,
+    face: Option<u8>,
+    changes: &mut Changes,
+) -> Option<usize> {
     let card = state.cards.get(&id)?;
     let from = card.zone;
     let holder = holder_of(card);
     let owner = card.owner;
-    let was_face_down = card.face_down;
     let is_token = card.def.is_token;
-
-    let going_face_down = to == Zone::Battlefield && face_down == Some(true);
-    let label = move_label(&card.def.name, from, to, was_face_down, going_face_down);
-    let moved = Moved { from, to, label };
+    let going_face_down = going_face_down(to, face_down);
 
     // Only the battlefield is the *controller's*: every other zone belongs to the card's
     // owner, so a borrowed permanent goes to its owner's graveyard and the loan ends there.
@@ -508,7 +669,7 @@ pub(super) fn move_card_core(
     if leaving_battlefield && is_token {
         state.cards.remove(&id);
         changes.removed.insert(id);
-        return Some(moved);
+        return None;
     }
 
     let touching_battlefield = from == Zone::Battlefield || to == Zone::Battlefield;
@@ -519,18 +680,27 @@ pub(super) fn move_card_core(
         if touching_battlefield {
             card.tapped = false;
             card.attached_to = None;
-            card.face_index = 0;
+            card.face_index = if to == Zone::Battlefield {
+                face.unwrap_or(0)
+            } else {
+                0
+            };
             card.face_down = going_face_down;
         }
         if leaving_battlefield {
             card.counters.clear();
         }
+        // Nothing turns a card over inside a sideboard (`toggle_face` refuses it there), so
+        // it waits on its front face — a card flipped in hand doesn't arrive stuck on its back.
+        if to == Zone::Sideboard {
+            card.face_index = 0;
+        }
     }
     if to == Zone::Battlefield {
-        // No position at all (the menu's "Play", an assistant's move, every card of a batch):
-        // the auto-layout files it into its type's row beside what is there — read off the
-        // face the table sees, so a face-down card takes the creature row whatever it is. One
-        // coordinate given keeps the other at the centre, as before.
+        // No position at all (the menu's "Play", an assistant's move): the auto-layout files
+        // it into its type's row beside what is there — read off the face the table sees, so
+        // a face-down card takes the creature row whatever it is. One coordinate given keeps
+        // the other at the centre, as before.
         let (x, y) = match (x, y) {
             (None, None) => {
                 let row = state
@@ -547,14 +717,24 @@ pub(super) fn move_card_core(
         }
     }
 
+    let mut landed = None;
     if let Some(pos) = seat_pos(state, destination) {
         let list = zone_vec_mut(&mut state.seats[pos], to);
         match to {
-            Zone::Hand | Zone::Battlefield => list.push(id),
-            _ => match placement.unwrap_or(Placement::Top) {
-                Placement::Top => list.insert(0, id),
-                Placement::Bottom => list.push(id),
-            },
+            // A sideboard keeps the order cards arrive in, like a hand: no placement applies
+            // there (a `from_top` into it is ignored, like `top`/`bottom`).
+            Zone::Hand | Zone::Battlefield | Zone::Sideboard => list.push(id),
+            Zone::Library | Zone::Graveyard | Zone::Exile | Zone::Command => {
+                let at = match placement.unwrap_or(Placement::Top) {
+                    Placement::Top => 0,
+                    Placement::Bottom => list.len(),
+                    // 1-based, clamped to the bottom of a shorter zone (validated ≥ 1 by the
+                    // doors; `saturating_sub` keeps a 0 that slipped past them on top).
+                    Placement::FromTop(n) => (n as usize).saturating_sub(1).min(list.len()),
+                };
+                list.insert(at, id);
+                landed = Some(at);
+            }
         }
     }
     // The peek is only good while the order it showed holds: a card that left the library
@@ -564,7 +744,7 @@ pub(super) fn move_card_core(
     // drops out alone. Absolute positions shift (the cards below it move up), but the rest of
     // the peek keeps the relative order the actor was shown, and the actor chose the move, so
     // nothing it was not shown becomes addressable; `reorder_top` still requires its cards to
-    // be the current top n.
+    // be the current top n. The one-shot reveal of the top follows the same two helpers.
     if from == Zone::Library {
         forget_peeked(state, owner, id);
     }
@@ -572,5 +752,5 @@ pub(super) fn move_card_core(
         clear_peeked(state, destination);
     }
     changes.cards.insert(id);
-    Some(moved)
+    landed
 }

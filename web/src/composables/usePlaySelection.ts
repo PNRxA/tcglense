@@ -209,19 +209,43 @@ export function usePlaySelection(
   }
 
   /** Send frames in order; stop at the first one the socket would not take (offline). */
-  function sendAll(frames: PlayAction[]) {
+  function sendAll(frames: PlayAction[]): number[] {
+    const sent: number[] = []
     for (const frame of frames) {
-      if (store.send(frame) === null) return
+      const id = store.send(frame)
+      if (id === null) break
+      sent.push(id)
     }
+    return sent
   }
+
+  /**
+   * The last batch move, so a refusal can put the selection back. A move clears the selection
+   * at once (the cards are on their way); if the engine refuses the frame — all or nothing, so
+   * nothing moved — the refusal shows in the table's banner like any other, and the selection
+   * comes back as it was so the player can fix one card and try again.
+   */
+  let lastMove: { zone: PlaySelectZone; ids: number[]; actions: number[] } | null = null
+  watch(
+    () => store.lastError,
+    (error) => {
+      const move = lastMove
+      if (!error || error.id === null || !move || !move.actions.includes(error.id)) return
+      lastMove = null
+      if (rawIds.value.length === 0) set(move.zone, move.ids)
+    },
+    { flush: 'sync' },
+  )
 
   function moveTo(zoneTo: PlayZone, placement: PlayPlacement | null = null) {
     if (!canAct.value) return
     const ids = cards.value.map((card) => card.id)
     if (ids.length === 0) return
+    const from = zone.value
     // No positions: battlefield arrivals are laid out by the server, one after another.
-    sendAll(moveCardsFrames(ids, zoneTo, placement))
+    const actions = sendAll(moveCardsFrames(ids, zoneTo, placement))
     clear()
+    lastMove = from ? { zone: from, ids, actions } : null
   }
 
   function tapAll() {
@@ -230,13 +254,7 @@ export function usePlaySelection(
   }
 
   function counters(name: string, delta: number) {
-    sendAll(
-      counterCardsFrames(
-        cards.value.map((card) => card.id),
-        name,
-        delta,
-      ),
-    )
+    sendAll(counterCardsFrames(cards.value, name, delta))
   }
 
   function run(id: PlayBatchActionId) {

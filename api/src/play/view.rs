@@ -3,15 +3,26 @@
 //! `RoomState`, only what these functions return.
 //!
 //! Visibility rules:
-//! - **Library**: never visible to anyone (a count). A `look_top` / `search_library` answer
-//!   is a one-off [`Peek`](crate::play::types::Peek), not a change in visibility.
+//! - **Library**: a count to everyone, its owner included. A `look_top` / `search_library`
+//!   answer is a one-off [`Peek`](crate::play::types::Peek), not a change in visibility.
+//!   The one exception is the seat's **shown top** ([`shown_top`]: a `reveal_top`, or the
+//!   top card while it plays with it revealed) — those cards are full views with
+//!   `zone: library` and `revealed: true` for **every** viewer alike, listed top first in
+//!   `SeatSnapshot::library_top`; no library card outside that prefix is ever shown, whatever
+//!   `SeatState::revealed_top` holds.
 //! - **Hand**: the owner sees ids + cards; everyone else sees a count, plus any card the
 //!   owner `revealed` (which then appears in `SeatSnapshot::hand` for them too).
 //! - **Battlefield / graveyard / exile / command**: public — except a `face_down`
 //!   battlefield card, which its controller sees whole and everyone else sees as an id with
 //!   `def: None`, no `face_index` and no `power_toughness` (its `counters` stay: they are
 //!   public on a face-down permanent in paper too).
+//! - **Sideboard**: the owner sees ids + cards; everyone else — opponents, spectators, an
+//!   assistant seat — a count (`sideboard_count`) and nothing more. Never revealed, so unlike
+//!   a hand there is no exception: another seat's sideboard card has no view at all, and a
+//!   card moving into it reaches everyone else's patch as `removed`.
 //! - A spectator (`viewer == None`) sees what "everyone else" sees.
+
+use std::collections::BTreeSet;
 
 use crate::play::engine::Changes;
 use crate::play::types::{
@@ -41,33 +52,94 @@ pub fn full_card_view(card: &CardInstance) -> CardView {
     }
 }
 
-/// The card as `viewer` sees it; `None` when the viewer may not know it is there at all
-/// (in a library, or in someone else's hand and not revealed).
+/// The library cards `seat` shows the table, top first — **the** definition, used by the
+/// views and by the engine alike: the longest prefix of the library whose ids are all in
+/// `revealed_top` (a one-shot `reveal_top`), extended to at least the top card while
+/// `keeps_top_revealed` holds and the library is not empty. A stale id in `revealed_top` —
+/// one that left the library, or no longer sits in that prefix — is never shown.
+pub fn shown_top(seat: &SeatState) -> Vec<CardId> {
+    let mut n = seat
+        .library
+        .iter()
+        .take_while(|id| seat.revealed_top.contains(id))
+        .count();
+    if seat.keeps_top_revealed && !seat.library.is_empty() {
+        n = n.max(1);
+    }
+    seat.library[..n].to_vec()
+}
+
+/// Every seat's shown library top, as one set — the `shown` that [`sees_def`] and
+/// [`card_view_with`] take (computed once per snapshot / patch / action).
+pub fn shown_library_cards(state: &RoomState) -> BTreeSet<CardId> {
+    state.seats.iter().flat_map(shown_top).collect()
+}
+
+/// May `viewer` see what this card **is** (its `def`)? The one visibility predicate: both
+/// [`card_view_with`] and the engine's `clone_card` (a seat may copy only a card it can see)
+/// call it, so a new kind of hidden card is one change here and every reader follows.
+/// `shown` is [`shown_library_cards`] — the one way a library card becomes readable.
+///
+/// - a library card: everyone while it is in its owner's shown top (`shown`), nobody
+///   otherwise (its owner included — the order is the secret);
+/// - a hand card: its owner, or everyone once it is `revealed`;
+/// - a sideboard card: its owner only, never revealed (seeing it is not copying it —
+///   `clone_card` refuses its owner as `wrong_zone`, and every other seat as `no_such_card`);
+/// - a face-down battlefield card: its controller only;
+/// - everything else (battlefield face up, graveyard, exile, command zone): everyone.
+pub fn sees_def(card: &CardInstance, viewer: Option<SeatId>, shown: &BTreeSet<CardId>) -> bool {
+    match card.zone {
+        Zone::Library => shown.contains(&card.id),
+        Zone::Hand => viewer == Some(card.owner) || card.revealed,
+        Zone::Sideboard => viewer == Some(card.owner),
+        Zone::Battlefield if card.face_down => viewer == Some(card.controller),
+        Zone::Battlefield | Zone::Graveyard | Zone::Exile | Zone::Command => true,
+    }
+}
+
+/// [`card_view_with`] for a table with no library top shown — every library card `None`.
+/// (Only for callers that hold no `RoomState`, i.e. tests; the views pass the real set.)
+#[cfg(test)]
+pub fn card_view(card: &CardInstance, viewer: Option<SeatId>) -> Option<CardView> {
+    card_view_with(card, viewer, &BTreeSet::new())
+}
+
+/// The card as `viewer` sees it, `shown` being [`shown_library_cards`]; `None` when the
+/// viewer may not know it is there at all (in a library outside its owner's shown top, in
+/// someone else's hand and not revealed, or in someone else's sideboard). A shown library
+/// top card is a full view with `revealed: true` for every viewer.
 ///
 /// A face-down permanent someone else controls keeps only what a sleeve face-down on a real
 /// table shows: it loses its `def`, its `face_index` (0 — which face is up is part of what
 /// the card *is*, and a 1 would say "this is a double-faced card") and its
 /// `power_toughness` (a printed 3/3 on a morph is a tell). Its `counters` stay: counters
 /// sit on top of the card in paper and everyone can count them.
-pub fn card_view(card: &CardInstance, viewer: Option<SeatId>) -> Option<CardView> {
-    match card.zone {
-        // A library is a count to everyone, its owner included — the order is the secret.
-        Zone::Library => None,
-        Zone::Hand => {
-            if viewer == Some(card.owner) || card.revealed {
-                Some(full_card_view(card))
-            } else {
-                None
-            }
+pub fn card_view_with(
+    card: &CardInstance,
+    viewer: Option<SeatId>,
+    shown: &BTreeSet<CardId>,
+) -> Option<CardView> {
+    if sees_def(card, viewer, shown) {
+        let mut view = full_card_view(card);
+        // A shown library top is public to every viewer alike, and says so.
+        if card.zone == Zone::Library {
+            view.revealed = true;
         }
-        Zone::Battlefield if card.face_down && viewer != Some(card.controller) => {
+        return Some(view);
+    }
+    match card.zone {
+        // A hidden zone: the viewer may not know the card is there at all (a sideboard is
+        // its owner's alone — nothing there is ever revealed, so it has no exception; a
+        // library card outside its owner's shown top is a count to everyone).
+        Zone::Library | Zone::Hand | Zone::Sideboard => None,
+        // A public zone holding a card the viewer may not read: an id with no identity.
+        Zone::Battlefield | Zone::Graveyard | Zone::Exile | Zone::Command => {
             let mut view = full_card_view(card);
             view.def = None;
             view.face_index = 0;
             view.power_toughness = None;
             Some(view)
         }
-        _ => Some(full_card_view(card)),
     }
 }
 
@@ -85,6 +157,12 @@ pub fn seat_snapshot(state: &RoomState, seat: &SeatState, viewer: Option<SeatId>
             .filter(|id| state.cards.get(id).is_some_and(|c| c.revealed))
             .collect()
     };
+    // The sideboard's ids are the owner's alone; everyone else is told how many.
+    let sideboard = if viewer == Some(seat.id) {
+        seat.sideboard.clone()
+    } else {
+        Vec::new()
+    };
     SeatSnapshot {
         id: seat.id,
         seat_index: seat.seat_index,
@@ -98,12 +176,16 @@ pub fn seat_snapshot(state: &RoomState, seat: &SeatState, viewer: Option<SeatId>
         out: seat.out,
         connected: seat.connections > 0,
         library_count: seat.library.len() as u32,
+        library_top: shown_top(seat),
+        keeps_top_revealed: seat.keeps_top_revealed,
         hand_count: seat.hand.len() as u32,
         hand: Some(hand),
         battlefield: seat.battlefield.clone(),
         graveyard: seat.graveyard.clone(),
         exile: seat.exile.clone(),
         command: seat.command.clone(),
+        sideboard_count: seat.sideboard.len() as u32,
+        sideboard,
     }
 }
 
@@ -121,10 +203,11 @@ pub fn snapshot_for(state: &RoomState, viewer: Option<SeatId>) -> Snapshot {
         .into_iter()
         .map(|seat| seat_snapshot(state, seat, viewer))
         .collect();
+    let shown = shown_library_cards(state);
     let cards = state
         .cards
         .values()
-        .filter_map(|card| card_view(card, viewer))
+        .filter_map(|card| card_view_with(card, viewer, &shown))
         .collect();
     let from = state.log.len().saturating_sub(SNAPSHOT_LOG);
     Snapshot {
@@ -151,13 +234,15 @@ pub fn patch_for(state: &RoomState, changes: &Changes, viewer: Option<SeatId>) -
         .map(|seat| seat_snapshot(state, seat, viewer))
         .collect();
 
+    let shown = shown_library_cards(state);
     let mut cards = Vec::new();
     let mut removed: Vec<CardId> = changes.removed.iter().copied().collect();
     for id in &changes.cards {
         match state.cards.get(id) {
             // A card that changed into a zone this viewer can't see reads the same as one
-            // that left the table: drop it from their local map.
-            Some(card) => match card_view(card, viewer) {
+            // that left the table: drop it from their local map. (`engine::apply` puts every
+            // card that entered or left a seat's shown library top into `changes.cards`.)
+            Some(card) => match card_view_with(card, viewer, &shown) {
                 Some(view) => cards.push(view),
                 None => removed.push(*id),
             },

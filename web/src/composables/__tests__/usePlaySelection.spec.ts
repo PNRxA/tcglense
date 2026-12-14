@@ -29,12 +29,16 @@ function seat(overrides: Partial<PlaySeatSnapshot> & { id: number }): PlaySeatSn
     out: false,
     connected: true,
     library_count: 90,
+    library_top: [],
+    keeps_top_revealed: false,
     hand_count: 0,
     hand: null,
     battlefield: [],
     graveyard: [],
     exile: [],
     command: [],
+    sideboard_count: 0,
+    sideboard: [],
     ...overrides,
   }
 }
@@ -58,6 +62,8 @@ function card(
       cmc: null,
       is_commander: false,
       is_token: false,
+      is_companion: false,
+      is_sideboard: false,
     },
     owner,
     controller: owner,
@@ -309,12 +315,12 @@ describe('selection flows', () => {
     const { api, selection, send } = makeTable()
     vi.spyOn(window, 'prompt').mockReturnValue('  a very long counter name indeed yes  ')
     for (const id of [111, 113]) selection.toggle(api.store.card(id)!)
-    selection.run('counter_remove')
+    selection.run('counter_add')
     expect(send).toHaveBeenCalledWith({
       type: 'counter_cards',
       cards: [111, 113],
       name: 'a very long counter name',
-      delta: -1,
+      delta: 1,
     })
     vi.restoreAllMocks()
   })
@@ -489,5 +495,120 @@ describe('selection regressions', () => {
     click(api, 111)
     selection.clear()
     expect(api.selectedId.value).toBeNull()
+  })
+})
+
+describe('selection after the merge with main', () => {
+  beforeEach(() => setActivePinia(createPinia()))
+  afterEach(() => {
+    while (mounted.length) mounted.pop()?.unmount()
+  })
+
+  it('selects nothing and sends no zone verb for a seat that conceded', () => {
+    const base = snapshot()
+    const { api, selection, send } = makeTable({
+      ...base,
+      seats: base.seats.map((s) => (s.id === ME ? { ...s, out: true } : s)),
+    })
+    selection.toggle(api.store.card(111)!)
+    selection.startSelecting(api.store.card(113)!)
+    click(api, 112, { shiftKey: true })
+    expect(selection.cards.value).toEqual([])
+    expect(selection.showBar.value).toBe(false)
+    selection.runZoneVerb('permanents_to_graveyard')
+    selection.runZoneVerb('hand_redraw')
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('never selects a sideboard card or a revealed library top', () => {
+    const base = snapshot()
+    const { api, selection } = makeTable({
+      ...base,
+      seats: base.seats.map((s) =>
+        s.id === ME ? { ...s, sideboard: [131], sideboard_count: 1, library_top: [141] } : s,
+      ),
+      cards: [...base.cards, card(131, 'sideboard'), card(141, 'library')],
+    })
+    selection.toggle(api.store.card(131)!)
+    expect(selection.cards.value).toEqual([])
+    selection.toggle(api.store.card(141)!)
+    expect(selection.cards.value).toEqual([])
+    expect(selection.canSelect(api.store.card(131)!)).toBe(false)
+  })
+
+  it('wraths a borrowed permanent with mine, never one of mine that someone else holds', () => {
+    const base = snapshot()
+    const { selection, send } = makeTable({
+      ...base,
+      seats: base.seats.map((s) =>
+        s.id === ME
+          ? { ...s, battlefield: [111, 112, 113, 212] }
+          : { ...s, battlefield: [211, 114] },
+      ),
+      cards: [
+        ...base.cards,
+        // Theirs, controlled by me: mine to move (it goes to their graveyard).
+        card(212, 'battlefield', THEM, { controller: ME }),
+        // Mine, controlled by them: not mine to move.
+        card(114, 'battlefield', ME, { controller: THEM }),
+      ],
+    })
+    selection.runZoneVerb('permanents_to_graveyard')
+    expect(send.mock.calls).toEqual([
+      [
+        {
+          type: 'move_cards',
+          cards: [111, 112, 113, 212],
+          zone: 'graveyard',
+          placement: 'top',
+          face_down: null,
+        },
+      ],
+    ])
+  })
+
+  it('removes a counter only where there is one, and sends nothing when no card has it', () => {
+    const base = snapshot()
+    const { api, selection, send } = makeTable({
+      ...base,
+      cards: base.cards.map((c) => (c.id === 111 ? { ...c, counters: { '+1/+1': 2 } } : c)),
+    })
+    vi.spyOn(window, 'prompt').mockReturnValue('+1/+1')
+    for (const id of [111, 113]) selection.toggle(api.store.card(id)!)
+    selection.run('counter_remove')
+    expect(send.mock.calls).toEqual([
+      [{ type: 'counter_cards', cards: [111], name: '+1/+1', delta: -1 }],
+    ])
+    send.mockClear()
+    vi.spyOn(window, 'prompt').mockReturnValue('charge')
+    selection.run('counter_remove')
+    expect(send).not.toHaveBeenCalled()
+    vi.restoreAllMocks()
+  })
+
+  it('an all-tapped selection untaps on T — never an empty frame', () => {
+    const base = snapshot()
+    const { api, selection, send } = makeTable({
+      ...base,
+      cards: base.cards.map((c) => (c.zone === 'battlefield' ? { ...c, tapped: true } : c)),
+    })
+    for (const id of [111, 113]) selection.toggle(api.store.card(id)!)
+    key('t')
+    expect(send.mock.calls).toEqual([[{ type: 'tap_cards', cards: [111, 113], tapped: false }]])
+  })
+
+  it('puts the selection back when the engine refuses the batch move, banner and all', () => {
+    const { api, store, selection, send } = makeTable()
+    send.mockReturnValue(7)
+    for (const id of [111, 113]) selection.toggle(api.store.card(id)!)
+    selection.run('to_exile')
+    expect(selection.cards.value).toEqual([])
+    // An unrelated refusal changes nothing…
+    store.handleMessage({ type: 'error', id: 3, code: 'invalid', message: 'nope' })
+    expect(selection.cards.value).toEqual([])
+    // …the batch's own puts the selection back, and the banner carries it like any refusal.
+    store.handleMessage({ type: 'error', id: 7, code: 'not_your_card', message: 'not yours' })
+    expect(ids(selection.cards.value)).toEqual([111, 113])
+    expect(store.lastError?.id).toBe(7)
   })
 })

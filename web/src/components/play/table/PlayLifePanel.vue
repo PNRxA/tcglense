@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import { Minus, Plus } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { usePlayTableContext } from '@/composables/usePlayTable'
-import { seatColor } from '@/lib/playTable'
+import { lifeSetDelta, seatColor } from '@/lib/playTable'
 
 // My own totals, beside my board.
 //
@@ -12,7 +12,17 @@ import { seatColor } from '@/lib/playTable'
 // hundred times a game needs no aiming — plus a **quick set**, because a table where nobody
 // enforces anything is a table where someone occasionally needs to type 43. The set box sends
 // a *delta* (the wire has no "set life"), which is the right shape anyway: two people
-// adjusting at once then compose instead of clobbering.
+// adjusting at once then compose instead of clobbering. One delta is bounded by the engine
+// (`lifeSetDelta` mirrors it), so a jump it would refuse is caught here with inline words, and
+// the box goes back to showing the real total as soon as a set is sent — the patch then
+// brings the new one, and a refusal (which the banner reports) leaves the real one showing
+// rather than a number that never happened.
+//
+// A "−" on a total already at zero is disabled: the total floors there, and the engine
+// refuses a step that changes nothing. That floor is the **only** bound mirrored on the
+// steppers: the far ones (life −999 / 9999, a player counter or commander damage at 9999)
+// are left to the engine's refusal, which the error banner reports — a "+" there is not
+// disabled. The Set box is the exception, since `lifeSetDelta` checks the life range anyway.
 //
 // Commander damage is read from the receiving side, one row per opponent: at a table you ask
 // "how much has *their* commander hit me for", never "what's my total" — 7 from each of three
@@ -35,6 +45,7 @@ const counters = [
 ] as const
 
 const draft = ref('')
+const errorId = useId()
 watch(
   () => seat.value?.life,
   (life) => {
@@ -50,12 +61,27 @@ function bump(delta: number) {
   table.send({ type: 'life', delta })
 }
 
+/** What the Set box would send for what is typed — a delta, a reason it can't, or nothing. */
+const draftSet = computed(() => {
+  const current = seat.value?.life
+  return current === undefined ? null : lifeSetDelta(draft.value, current)
+})
+const draftError = computed(() =>
+  draftSet.value && 'error' in draftSet.value ? draftSet.value.error : null,
+)
+
+function resyncDraft() {
+  const life = seat.value?.life
+  draft.value = life === undefined ? '' : String(life)
+}
+
 function applyDraft() {
   if (!table.canAct.value) return
-  const current = seat.value?.life
-  const next = Number.parseInt(draft.value, 10)
-  if (current === undefined || !Number.isFinite(next) || next === current) return
-  bump(next - current)
+  const set = draftSet.value
+  if (!set || !('delta' in set)) return
+  bump(set.delta)
+  // Show the real total again; the patch that applies the set moves it.
+  resyncDraft()
 }
 
 function counterValue(name: string): number {
@@ -63,7 +89,7 @@ function counterValue(name: string): number {
 }
 
 function bumpCounter(name: string, delta: number) {
-  if (!table.canAct.value) return
+  if (!table.canAct.value || (delta < 0 && counterValue(name) <= 0)) return
   table.send({ type: 'player_counter', name, delta })
 }
 
@@ -72,7 +98,7 @@ function commanderDamage(fromSeat: number): number {
 }
 
 function bumpCommanderDamage(fromSeat: number, delta: number) {
-  if (!table.canAct.value) return
+  if (!table.canAct.value || (delta < 0 && commanderDamage(fromSeat) <= 0)) return
   table.send({ type: 'commander_damage', from_seat: fromSeat, delta })
 }
 
@@ -128,9 +154,20 @@ const showsCommanderDamage = computed(() => table.store.format === 'commander')
         class="h-8 text-center"
         inputmode="numeric"
         aria-label="Set life total"
+        :aria-invalid="draftError !== null"
+        :aria-describedby="draftError ? errorId : undefined"
       />
-      <Button type="submit" variant="outline" size="sm" :disabled="!table.canAct.value">Set</Button>
+      <Button
+        type="submit"
+        variant="outline"
+        size="sm"
+        :disabled="!table.canAct.value || draftError !== null"
+        >Set</Button
+      >
     </form>
+    <p v-if="draftError" :id="errorId" class="text-destructive -mt-2 text-xs" role="status">
+      {{ draftError }}
+    </p>
 
     <div class="space-y-1">
       <div v-for="counter in counters" :key="counter.name" class="flex items-center gap-1">
@@ -138,7 +175,7 @@ const showsCommanderDamage = computed(() => table.store.format === 'commander')
         <Button
           variant="ghost"
           size="icon-sm"
-          :disabled="!table.canAct.value"
+          :disabled="!table.canAct.value || counterValue(counter.name) <= 0"
           :aria-label="`Less ${counter.label.toLowerCase()}`"
           @click="bumpCounter(counter.name, -1)"
         >
@@ -168,7 +205,7 @@ const showsCommanderDamage = computed(() => table.store.format === 'commander')
         <Button
           variant="ghost"
           size="icon-sm"
-          :disabled="!table.canAct.value"
+          :disabled="!table.canAct.value || commanderDamage(opponent.id) <= 0"
           :aria-label="`Less commander damage from ${opponent.name}`"
           @click="bumpCommanderDamage(opponent.id, -1)"
         >

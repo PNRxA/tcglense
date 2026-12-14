@@ -283,7 +283,7 @@ fn hand_to_library_logs_a_count_and_clears_the_peek() {
     assert_eq!(&seat_of(&state, ALICE).library[..7], hand.as_slice());
     assert_eq!(
         last_log(&state),
-        "Alice moved 7 cards from their hand to the library"
+        "Alice put 7 cards from their hand on top of their library"
     );
     for id in &hand {
         assert!(!last_log(&state).contains(&card_of(&state, *id).def.name));
@@ -375,6 +375,7 @@ fn one_face_down_card_makes_the_whole_line_a_count() {
             x: None,
             y: None,
             face_down: Some(true),
+            face: None,
         },
     );
     let hidden_name = card_of(&state, hidden).def.name.clone();
@@ -560,7 +561,7 @@ fn graveyard_to_library_then_shuffle() {
     // A public source would be named, but seven is past the naming cap.
     assert_eq!(
         last_log(&state),
-        "Alice moved 7 cards from their graveyard to the library"
+        "Alice put 7 cards from their graveyard on top of their library"
     );
     let version = state.version;
     act(&mut state, &mut rng, ALICE, Action::Shuffle);
@@ -575,8 +576,9 @@ fn graveyard_to_library_then_shuffle() {
         .collect();
     every.sort();
     assert_eq!(library, every);
+    // The shuffle re-minted the library: no id the table knew from the graveyard survives.
     for id in &hand {
-        assert_eq!(card_of(&state, *id).zone, Zone::Library);
+        assert!(!state.cards.contains_key(id), "{id} survived the shuffle");
     }
 }
 
@@ -925,4 +927,291 @@ fn the_mirror_shape_of_the_batch_actions_on_the_wire() {
             delta: 1
         }
     );
+}
+
+// ---------- Reconciled with the sideboard, `from_top`, re-minting and no-op counters ----------
+
+#[test]
+fn a_batch_checks_the_sideboard_rules_of_every_card_before_moving_any() {
+    let (mut state, mut rng) = started(2);
+    // Bob's sideboard card, and a permanent of Bob's that Alice has taken.
+    let bobs_side = seat_of(&state, BOB).hand[0];
+    act(&mut state, &mut rng, BOB, mv(bobs_side, Zone::Sideboard));
+    let borrowed = play_from_hand(&mut state, &mut rng, BOB, 0);
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::TakeControl {
+            card: borrowed,
+            x: None,
+            y: None,
+        },
+    );
+    act(&mut state, &mut rng, ALICE, token("Soldier", 1));
+    let soldier = tokens_of(&state, "Soldier")[0];
+    let mine = seat_of(&state, ALICE).hand[0];
+
+    // A token, last: nothing moves.
+    let err = fails(
+        &mut state.clone(),
+        &mut rng,
+        ALICE,
+        batch(vec![mine, soldier], Zone::Sideboard),
+    );
+    assert!(matches!(err, ActionError::NotSideboardable(_)), "{err:?}");
+    let before = state.clone();
+    assert!(matches!(
+        fails(
+            &mut state,
+            &mut rng,
+            ALICE,
+            batch(vec![mine, soldier], Zone::Sideboard)
+        ),
+        ActionError::NotSideboardable(_)
+    ));
+    assert!(matches!(
+        fails(
+            &mut state,
+            &mut rng,
+            ALICE,
+            batch(vec![mine, borrowed], Zone::Sideboard)
+        ),
+        ActionError::NotSideboardable(_)
+    ));
+    // Another seat's sideboard id reads exactly like a made-up one, wherever it is going.
+    for zone in [Zone::Graveyard, Zone::Sideboard] {
+        assert_eq!(
+            fails(
+                &mut state,
+                &mut rng,
+                ALICE,
+                batch(vec![mine, bobs_side], zone)
+            ),
+            ActionError::NoSuchCard
+        );
+        assert_eq!(
+            fails(
+                &mut state,
+                &mut rng,
+                ALICE,
+                batch(vec![mine, 4_000_000_001], zone)
+            ),
+            ActionError::NoSuchCard
+        );
+    }
+    assert_eq!(state, before, "every refusal left the table as it was");
+
+    // Two of Alice's own hand cards go in, as a count, and vanish from Bob's view.
+    let two: Vec<CardId> = seat_of(&state, ALICE).hand[..2].to_vec();
+    let out = act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        batch(two.clone(), Zone::Sideboard),
+    );
+    assert_eq!(seat_of(&state, ALICE).sideboard, two);
+    assert_eq!(
+        last_log(&state),
+        "Alice moved 2 cards from their hand to the sideboard"
+    );
+    let bobs = view::patch_for(&state, &out.changes, Some(BOB));
+    for id in &two {
+        assert!(bobs.removed.contains(id));
+        assert!(bobs.cards.iter().all(|c| c.id != *id));
+    }
+}
+
+#[test]
+fn from_top_puts_the_block_in_at_that_depth_in_list_order() {
+    let (mut state, mut rng) = started(2);
+    let hand = seat_of(&state, ALICE).hand.clone();
+    let library = seat_of(&state, ALICE).library.clone();
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        batch_at(vec![hand[0], hand[1]], Zone::Library, Placement::FromTop(3)),
+    );
+    let now_library = &seat_of(&state, ALICE).library;
+    assert_eq!(&now_library[..2], &library[..2]);
+    assert_eq!(&now_library[2..4], &[hand[0], hand[1]]);
+    assert_eq!(&now_library[4..], &library[2..]);
+    assert_eq!(
+        last_log(&state),
+        "Alice put 2 cards from their hand 3rd from the top of their library"
+    );
+    // Deeper than the library: the block lands at the bottom, still in list order.
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        batch_at(
+            vec![hand[2], hand[3]],
+            Zone::Library,
+            Placement::FromTop(300),
+        ),
+    );
+    let now_library = &seat_of(&state, ALICE).library;
+    assert_eq!(&now_library[now_library.len() - 2..], &[hand[2], hand[3]]);
+    // Into a graveyard by name.
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        batch(vec![hand[4], hand[5]], Zone::Graveyard),
+    );
+    let six = hand[6];
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        batch_at(vec![six], Zone::Graveyard, Placement::FromTop(2)),
+    );
+    assert_eq!(
+        seat_of(&state, ALICE).graveyard,
+        vec![hand[4], six, hand[5]]
+    );
+    // A depth of 0 is refused like a single move's.
+    let back = vec![hand[4], hand[5]];
+    refused_cleanly(
+        &mut state,
+        &mut rng,
+        batch_at(back, Zone::Exile, Placement::FromTop(0)),
+        ActionError::Invalid("a position from the top is between 1 and 400"),
+    );
+}
+
+#[test]
+fn a_batch_of_one_from_top_logs_exactly_what_move_card_logs() {
+    let (mut single, mut rng) = started(2);
+    let (mut batched, mut rng2) = started(2);
+    let id = seat_of(&single, ALICE).hand[0];
+    act(
+        &mut single,
+        &mut rng,
+        ALICE,
+        Action::MoveCard {
+            card: id,
+            zone: Zone::Library,
+            placement: Some(Placement::FromTop(4)),
+            x: None,
+            y: None,
+            face_down: None,
+            face: None,
+        },
+    );
+    act(
+        &mut batched,
+        &mut rng2,
+        ALICE,
+        batch_at(vec![id], Zone::Library, Placement::FromTop(4)),
+    );
+    assert_eq!(last_log(&batched), last_log(&single));
+    assert_eq!(batched, single);
+}
+
+#[test]
+fn redraw_hand_re_mints_every_id_like_a_mulligan() {
+    let (mut state, mut rng) = started(2);
+    let old_hand = seat_of(&state, ALICE).hand.clone();
+    let old_library = seat_of(&state, ALICE).library.clone();
+    let out = act(&mut state, &mut rng, ALICE, Action::RedrawHand { n: None });
+    let seat = seat_of(&state, ALICE);
+    assert_eq!(seat.hand.len(), 7);
+    for id in old_hand.iter().chain(old_library.iter()) {
+        assert!(!state.cards.contains_key(id), "{id} survived the redraw");
+        assert!(!seat.hand.contains(id) && !seat.library.contains(id));
+    }
+    // Bob is told the old hand left (its ids are gone), never what the new one is.
+    let bobs = view::patch_for(&state, &out.changes, Some(BOB));
+    for id in &old_hand {
+        assert!(bobs.removed.contains(id));
+    }
+    for id in &seat_of(&state, ALICE).hand {
+        assert!(bobs.cards.iter().all(|c| c.id != *id));
+    }
+}
+
+#[test]
+fn counter_cards_skips_a_card_it_would_not_change_and_refuses_only_when_none_change() {
+    let (mut state, mut rng) = started(2);
+    let mine = board(&mut state, &mut rng, 3);
+    let minus = |cards: Vec<CardId>| Action::CounterCards {
+        cards,
+        name: "+1/+1".to_string(),
+        delta: -1,
+    };
+    // None has the counter: refused with the single `counter`'s own message.
+    refused_cleanly(
+        &mut state,
+        &mut rng,
+        minus(mine.clone()),
+        ActionError::Invalid("that card has none of that counter to remove"),
+    );
+    let single = fails(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::Counter {
+            card: mine[0],
+            name: "+1/+1".to_string(),
+            delta: -1,
+        },
+    );
+    assert_eq!(
+        single,
+        ActionError::Invalid("that card has none of that counter to remove")
+    );
+    // One of the three has two: only it changes, and the line is `counter`'s own.
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::Counter {
+            card: mine[1],
+            name: "+1/+1".to_string(),
+            delta: 2,
+        },
+    );
+    let version = state.version;
+    let out = act(&mut state, &mut rng, ALICE, minus(mine.clone()));
+    assert_eq!(state.version, version + 1);
+    assert_eq!(card_of(&state, mine[1]).counters.get("+1/+1"), Some(&1));
+    assert!(card_of(&state, mine[0]).counters.is_empty());
+    assert_eq!(
+        out.changes.cards.iter().copied().collect::<Vec<_>>(),
+        vec![mine[1]]
+    );
+    let name = card_of(&state, mine[1]).def.name.clone();
+    assert_eq!(
+        last_log(&state),
+        format!("Alice removed 1 +1/+1 counter on {name} (1)")
+    );
+}
+
+#[test]
+fn tap_cards_like_tap_does_not_refuse_a_card_already_tapped() {
+    let (mut state, mut rng) = started(2);
+    let mine = board(&mut state, &mut rng, 1);
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::Tap {
+            card: mine[0],
+            tapped: true,
+        },
+    );
+    let single = last_log(&state);
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::TapCards {
+            cards: mine.clone(),
+            tapped: true,
+        },
+    );
+    assert_eq!(last_log(&state), single);
 }

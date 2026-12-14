@@ -40,8 +40,12 @@ describe('selectableZone', () => {
     }
   })
 
-  it('never selects a library card, and a spectator selects nothing', () => {
+  it('never selects a library card (a revealed top included) or a sideboard card', () => {
     expect(selectableZone(card('library', 1), 1)).toBeNull()
+    expect(selectableZone(card('sideboard', 1), 1)).toBeNull()
+  })
+
+  it('selects nothing for a spectator', () => {
     expect(selectableZone(card('battlefield', 1), null)).toBeNull()
     expect(selectableZone(card('hand', 1), null)).toBeNull()
   })

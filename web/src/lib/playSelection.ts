@@ -10,8 +10,13 @@ import { clampFraction, type PlayPoint } from '@/lib/playTable'
  * no layout engine, and a board drawn at any size agrees with itself.
  */
 
-/** The zones a selection may live in. Never the library: its order is the secret. */
-export type PlaySelectZone = Exclude<PlayZone, 'library'>
+/**
+ * The zones a selection may live in. Never the library (its order is the secret — a revealed
+ * top card included, which stays peek-only), and never the sideboard: it is a private zone
+ * outside the game whose moves are one deliberate card at a time, so batches neither start
+ * nor end there.
+ */
+export type PlaySelectZone = Exclude<PlayZone, 'library' | 'sideboard'>
 
 /**
  * The zone a card may be selected in by `seatId`, or null when it may not be selected at all.
@@ -22,7 +27,7 @@ export type PlaySelectZone = Exclude<PlayZone, 'library'>
  */
 export function selectableZone(card: PlayCardView, seatId: number | null): PlaySelectZone | null {
   if (seatId === null) return null
-  if (card.zone === 'library') return null
+  if (card.zone === 'library' || card.zone === 'sideboard') return null
   if (card.zone === 'battlefield') return card.controller === seatId ? 'battlefield' : null
   return card.owner === seatId ? card.zone : null
 }

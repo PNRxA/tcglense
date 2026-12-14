@@ -7,6 +7,8 @@ import PlayAttachDialog from '@/components/play/table/PlayAttachDialog.vue'
 import PlayBattlefield from '@/components/play/table/PlayBattlefield.vue'
 import PlayCard from '@/components/play/table/PlayCard.vue'
 import PlayCardPreview from '@/components/play/table/PlayCardPreview.vue'
+import PlayErrorBanner from '@/components/play/table/PlayErrorBanner.vue'
+import PlayGiveControlDialog from '@/components/play/table/PlayGiveControlDialog.vue'
 import PlayHand from '@/components/play/table/PlayHand.vue'
 import PlayLifePanel from '@/components/play/table/PlayLifePanel.vue'
 import PlayLifeSheet from '@/components/play/table/PlayLifeSheet.vue'
@@ -63,6 +65,8 @@ const carriesSelection = computed(() => {
   const state = table.drag.value
   const card = dragCard.value
   if (!state || !card || !state.over || state.over === state.zone) return false
+  // The sideboard takes no batch: a drop there with a selection in hand moves nothing.
+  if (state.over === 'sideboard') return false
   return table.selection.active.value && table.selection.has(card.id)
 })
 
@@ -175,9 +179,11 @@ const ghostStyle = computed(() => {
     </div>
 
     <PlayCardPreview />
+    <PlayErrorBanner />
     <PlayLifeSheet />
     <PlayZoneViewer />
     <PlayTokenDialog />
     <PlayAttachDialog />
+    <PlayGiveControlDialog />
   </div>
 </template>

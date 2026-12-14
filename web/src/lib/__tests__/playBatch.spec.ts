@@ -29,6 +29,8 @@ function card(id: number, overrides: Partial<PlayCardView> = {}): PlayCardView {
       cmc: null,
       is_commander: false,
       is_token: false,
+      is_companion: false,
+      is_sideboard: false,
     },
     owner: 1,
     controller: 1,
@@ -87,7 +89,11 @@ describe('chunking', () => {
   })
 
   it('chunks counters past the cap too', () => {
-    const frames = counterCardsFrames(range(1, 401), '+1/+1', 1)
+    const frames = counterCardsFrames(
+      range(1, 401).map((id) => card(id)),
+      '+1/+1',
+      1,
+    )
     expect(frames).toHaveLength(2)
     expect(frames[0]).toEqual({
       type: 'counter_cards',
@@ -95,6 +101,31 @@ describe('chunking', () => {
       name: '+1/+1',
       delta: 1,
     })
+  })
+})
+
+describe('never a no-op frame', () => {
+  it('removes a counter only from the cards that carry one, and sends nothing if none do', () => {
+    const cards = [
+      card(1, { counters: { charge: 2 } }),
+      card(2),
+      card(3, { counters: { charge: 1 } }),
+    ]
+    expect(counterCardsFrames(cards, 'charge', -1)).toEqual([
+      { type: 'counter_cards', cards: [1, 3], name: 'charge', delta: -1 },
+    ])
+    expect(counterCardsFrames([card(2)], 'charge', -1)).toEqual([])
+    // Adding needs no counter already there.
+    expect(counterCardsFrames([card(2)], 'charge', 1)).toHaveLength(1)
+  })
+
+  it('never sends an empty tap batch: an all-tapped set untaps, an empty set sends nothing', () => {
+    const tapped = [card(1, { tapped: true }), card(2, { tapped: true })]
+    expect(tapCardsFrames(tapped)).toEqual([{ type: 'tap_cards', cards: [1, 2], tapped: false }])
+    expect(tapCardsFrames([])).toEqual([])
+    for (const frame of tapCardsFrames([card(1), card(2, { tapped: true })])) {
+      expect((frame as { cards: number[] }).cards.length).toBeGreaterThan(0)
+    }
   })
 })
 
