@@ -895,6 +895,34 @@ page of its own). Two choices to keep:
   tight loop) — so one credential parks at most one request per room it plays in, however many
   it sends; and a wait **ends early** when the room is closed or evicted (both notify), so it
   never sleeps out its forty-five seconds on a room nobody writes to.
+- **A game's cost is its round trips: batch the moves, settle the wait, send text once — and
+  stop there.** An assistant re-reads its whole context on every MCP call, so what a game
+  costs is the *number* of calls, not their size: one cast was seven (five taps, the move, a
+  chat), a turn's start three, and a wait on its own turn woke once per point of life the user
+  tapped off. Three changes, each the smallest that removes a class of calls. **`actions`**
+  (≤ 20) makes several moves in one call — under one table lock, each move through the very
+  choke point a socket's takes, so the engine and the sockets see exactly the moves they would
+  have seen one call at a time (each its own version, log line and patch). The log line each
+  move writes is why the description demotes chat to "what the log can't say". **A peek only
+  last:** what follows a look depends on what it shows, and an answer carries one peek under
+  one cap. **`settle_seconds`** (≤ 15) keeps a wait whose end has come going until the table
+  has been quiet that long — a burst of the user's taps is one answer — inside the same
+  bounded wait. **Rules text once per distinct card face per answer, never a basic land's**,
+  and `card_text: false` for a re-read: the fourth copy of a creature and every
+  "({T}: Add {G}.)" were the bulk of a full read. **Deliberately not done:** *an auto-pay
+  `cast`* — the table enforces ownership, not Magic's rules, and doesn't know what mana a land
+  makes (a dual, a Treasure, a cost reducer, a land that taps for two); solving payment would
+  make it a rules engine that is sometimes wrong, so the supported form is the assistant's own
+  taps plus the move, batched. *A longer wait than 45 s* — the cap is the 60-second request
+  timeouts on the way (the MCP SDK's, nginx's, an ALB's) over a JSON-only transport that sends
+  nothing while it waits; a settle lives inside it, never past it. *An atomic batch* — the
+  engine isn't transactional and each move must reach the sockets as its own versioned patch
+  the moment it lands (a socket can't be told "never mind"), so a batch stops at the first
+  refused move and keeps the ones before it, saying where it stopped (`applied` / `refused`);
+  only a batch whose first move is refused is an `isError`, exactly as a single refused move
+  is — the same "no call is atomic as a whole" the deck tools state. *No new engine actions*
+  and *no board-diff read* (a "what changed since version N" read): the moves a batch makes are
+  the engine's own, and a summary's changed cards already say what one call did.
 - **An assistant's activity is activity, for eviction.** Before assistant seats, "no socket
   for ten minutes" meant "nobody can write here", so persist-then-drop was safe. An assistant
   writes and reads with no socket, so the idle clock now also restarts on every assistant

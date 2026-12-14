@@ -52,8 +52,7 @@ use crate::error::AppError;
 use crate::play::engine::{self, ActionError};
 use crate::play::rng::PlayRng;
 use crate::play::types::{
-    Action, LogKind, Patch, Peek, RoomState, RoomStatus, RoomSummary, SeatId, ServerMessage,
-    Snapshot,
+    Action, Patch, Peek, RoomState, RoomStatus, RoomSummary, SeatId, ServerMessage, Snapshot,
 };
 use crate::play::view;
 
@@ -169,89 +168,6 @@ pub(crate) struct CallerMove {
     pub snapshot: Snapshot,
     pub peek: Option<Peek>,
     pub patch: Patch,
-}
-
-/// When an assistant's bounded wait ([`PlayRegistry::wait_for_change`]) is over — besides
-/// what ends every wait (time up, a newer wait by the same seat, the room closed or leaving
-/// memory) and, in a lobby, any lobby change or the start.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum WaitUntil {
-    /// The table's version differs from `since` (a change the caller hasn't seen).
-    Change { since: Option<u32> },
-    /// The waiting seat has something to do: it is the active seat; the game is no longer
-    /// `playing`; the seat is out of the game; or another seat said something in chat after
-    /// `after_log_id` (when absent, after the newest log line at the moment the wait began).
-    /// Answers at once when that already holds — and when the wait finds a table but the
-    /// caller named neither `after_log_id` nor `since` (the version it last saw): it has not
-    /// seen this table (the host may have started the game between its lobby read and this
-    /// wait), so it must read it before it waits for anything.
-    YourTurn {
-        after_log_id: Option<u32>,
-        since: Option<u32>,
-    },
-}
-
-/// A [`WaitUntil`] resolved against the room as the wait began (the first look, under the
-/// table lock): the chat baseline is fixed then, and whether the room was still a lobby.
-enum Condition {
-    Change {
-        since: Option<u32>,
-    },
-    YourTurn {
-        /// Chat lines with a greater id end the wait.
-        chat_after: u32,
-        /// The caller hasn't seen a table yet: the wait began in the lobby (the start — the
-        /// opening hand — ends it), or it found a table the caller named no version or log
-        /// line of (it answers at once).
-        unseen_table: bool,
-    },
-}
-
-impl Condition {
-    fn resolve(until: WaitUntil, state: Option<&RoomState>) -> Self {
-        match until {
-            WaitUntil::Change { since } => Condition::Change { since },
-            WaitUntil::YourTurn {
-                after_log_id,
-                since,
-            } => Condition::YourTurn {
-                chat_after: after_log_id.unwrap_or_else(|| {
-                    state
-                        .and_then(|state| state.log.last())
-                        .map_or(0, |entry| entry.id)
-                }),
-                unseen_table: state.is_none() || (after_log_id.is_none() && since.is_none()),
-            },
-        }
-    }
-
-    /// Whether the wait is over, judged on the table under its lock. It decides only *when*
-    /// the caller re-reads (through the view); what it reads here is public at the table:
-    /// the version, the status, whose turn it is, whether `seat` is out, and the chat lines.
-    fn met(&self, state: Option<&RoomState>, seat: SeatId) -> bool {
-        let Some(state) = state else {
-            // A lobby has no table: only a lobby change (the notifier) ends the wait.
-            return false;
-        };
-        match *self {
-            Condition::Change { since } => since != Some(state.version),
-            Condition::YourTurn {
-                chat_after,
-                unseen_table,
-            } => {
-                unseen_table
-                    || state.status != RoomStatus::Playing
-                    || state.turn.active_seat == Some(seat)
-                    || state.seats.iter().any(|s| s.id == seat && s.out)
-                    || state
-                        .log
-                        .iter()
-                        .rev()
-                        .take_while(|e| e.id > chat_after)
-                        .any(|e| e.kind == LogKind::Chat && e.seat != Some(seat))
-            }
-        }
-    }
 }
 
 /// One assistant seat's wait in flight: registered on the room while it lives, so the room is
@@ -376,6 +292,15 @@ impl Room {
     #[cfg(test)]
     pub(crate) async fn state_in_the_clear(&self) -> Option<RoomState> {
         self.table.lock().await.state.clone()
+    }
+
+    /// Test-only: change the table in the clear (a card's printed text, say) to set up a case
+    /// a seeded deck can't — never a path anything sent goes through.
+    #[cfg(test)]
+    pub(crate) async fn edit_in_the_clear(&self, edit: impl FnOnce(&mut RoomState)) {
+        if let Some(state) = self.table.lock().await.state.as_mut() {
+            edit(state);
+        }
     }
 
     /// The seats with at least one live socket.
@@ -669,54 +594,6 @@ impl PlayRegistry {
         Ok(())
     }
 
-    /// [`apply_action`](Self::apply_action) for the one actor with no socket: an **assistant
-    /// seat** playing over MCP. The same choke point — the engine applies it, the version
-    /// bumps by one and every connected socket gets its own per-viewer patch — but the private
-    /// `peek` answer goes back to the **calling request** instead of a connection, and so do
-    /// the table as `actor` now sees it and the move's own patch for `actor` ([`CallerMove`],
-    /// both built under the same lock, through `view.rs`, with `actor` as the viewer — never
-    /// anyone else's view).
-    ///
-    /// The handle is re-validated under the table lock first ([`adopt`](Self::adopt)), so the
-    /// move lands on the live table the sweeper persists and never on an evicted orphan, and
-    /// the room's idle clock restarts. Only a move the engine **accepted** marks the seat
-    /// present ([`mark_present_locked`], after the move: its own version and patch), so a
-    /// refused move changes nothing at all.
-    pub(crate) async fn apply_for_caller(
-        &self,
-        room: &Arc<Room>,
-        actor: SeatId,
-        action: Action,
-    ) -> Result<CallerMove, CallerError> {
-        let mut room = room.clone();
-        loop {
-            let mut table = room.table.lock().await;
-            match self.adopt(&room) {
-                Adopted::Live => {}
-                Adopted::Moved(live) => {
-                    drop(table);
-                    room = live;
-                    continue;
-                }
-                Adopted::Gone => return Err(CallerError::Gone),
-            }
-            room.touch();
-            let Table { state, rng, dirty } = &mut *table;
-            let Some(state) = state.as_mut() else {
-                return Err(CallerError::Action(ActionError::NotPlaying));
-            };
-            let (peek, changes) = apply_and_fan_out(&room, state, rng, dirty, actor, action)?;
-            // The move's own patch, before any presence mark adds a version of its own.
-            let patch = view::patch_for(state, &changes, Some(actor));
-            mark_present_locked(&room, state, dirty, actor);
-            return Ok(CallerMove {
-                snapshot: view::snapshot_for(state, Some(actor)),
-                peek,
-                patch,
-            });
-        }
-    }
-
     /// The table as `viewer` sees it — `Ok(None)` while the room is still a lobby, `Err` when
     /// it was closed. Re-validates the handle like [`apply_for_caller`](Self::apply_for_caller)
     /// and restarts the idle clock. For an assistant seat (`mark_present`), the seat is first
@@ -751,72 +628,6 @@ impl PlayRegistry {
                 mark_present_locked(&room, state, dirty, viewer);
             }
             return Ok(Some(view::snapshot_for(state, Some(viewer))));
-        }
-    }
-
-    /// Wait — **without** holding the table lock or anything else — until `until` holds
-    /// ([`WaitUntil`]: the table moved past a version, or it is `seat`'s turn to act), or
-    /// `timeout` passes. Answers immediately when the condition already holds; while the room
-    /// is a lobby (no table, no version) any lobby push, the start, or a seat leaving ends the
-    /// wait in either mode. The caller re-reads afterwards; this only decides *when*: the
-    /// condition is judged under the table lock on what is public at the table (version,
-    /// status, turn, the seat's `out`, chat lines), and the answer goes through the view.
-    ///
-    /// It also ends at once when the room stops being the live entry — closed
-    /// ([`close_room`](Self::close_room) notifies) or evicted (the sweep notifies the rooms it
-    /// drops) — so the caller's re-read answers what is true now (a closed room's not-found,
-    /// or the re-hydrated table) instead of sleeping on a room nobody writes to; and when a
-    /// newer wait by the same `seat` supersedes it ([`Room::begin_wait`]: one wait per seat).
-    /// A wait in flight keeps the room from counting as idle.
-    ///
-    /// Bounded by the caller (`mcp/tools/play` caps it), and free of the database: the waiter
-    /// resolved its seat before and re-reads after, so a long wait never pins a connection.
-    pub(crate) async fn wait_for_change(
-        &self,
-        room: &Arc<Room>,
-        seat: SeatId,
-        until: WaitUntil,
-        timeout: Duration,
-    ) {
-        let room = match self.adopt(room) {
-            Adopted::Live => room.clone(),
-            Adopted::Moved(live) => live,
-            Adopted::Gone => return,
-        };
-        let slot = room.begin_wait(seat);
-        // Subscribe before looking, so a change between the look and the wait still wakes us.
-        let mut rx = room.changed.subscribe();
-        let deadline = tokio::time::Instant::now() + timeout;
-        let mut condition: Option<Condition> = None;
-        loop {
-            if !self.is_live(&room) {
-                return;
-            }
-            {
-                let table = room.table.lock().await;
-                let state = table.state.as_ref();
-                let condition = condition.get_or_insert_with(|| Condition::resolve(until, state));
-                if condition.met(state, seat) {
-                    return;
-                }
-            }
-            tokio::select! {
-                changed = tokio::time::timeout_at(deadline, rx.changed()) => match changed {
-                    // Something moved: a lobby is done waiting (its re-read is the answer); a
-                    // table loops to re-check liveness and the condition, since a change may
-                    // have been one the caller had seen or doesn't wait for.
-                    Ok(Ok(())) => {
-                        if room.table.lock().await.state.is_none() {
-                            return;
-                        }
-                    }
-                    // The time is up. (`Err` from `changed()` would mean the sender dropped,
-                    // which cannot happen while this handle holds the room — but a closed
-                    // channel is no reason to spin.)
-                    Ok(Err(_)) | Err(_) => return,
-                },
-                () = slot.cancel.notified() => return,
-            }
         }
     }
 
@@ -1232,6 +1043,12 @@ pub fn spawn_sweeper(registry: Arc<PlayRegistry>, db: DatabaseConnection) {
         }
     });
 }
+
+mod batch;
+mod wait;
+
+pub(crate) use batch::CallerBatch;
+pub(crate) use wait::WaitUntil;
 
 #[cfg(test)]
 mod wait_tests;
