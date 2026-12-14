@@ -432,6 +432,7 @@ async fn the_assistant_acts_only_for_its_own_seat_and_never_as_host() {
                 x: None,
                 y: None,
                 face_down: None,
+                face: None,
             },
         )
         .await

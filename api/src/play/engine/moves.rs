@@ -37,8 +37,8 @@ use crate::play::engine::table::{
 use crate::play::engine::{ActionError, Changes};
 use crate::play::rng::PlayRng;
 use crate::play::types::{
-    CardId, LogKind, MAX_DECK_CARDS, MAX_DRAW, MAX_HAND_SIZE, Peek, PeekKind, Placement, RoomState,
-    SeatId, Zone,
+    CardId, CardInstance, LogKind, MAX_DECK_CARDS, MAX_DRAW, MAX_HAND_SIZE, Peek, PeekKind,
+    Placement, RoomState, SeatId, Zone,
 };
 use crate::play::view::full_card_view;
 
@@ -162,6 +162,13 @@ pub(super) fn mulligan(
 }
 
 /// Move a card the actor controls and can see.
+///
+/// `face` picks the face a card enters the battlefield showing (a modal double-faced card
+/// played as its back). It is honoured only where it means something — the battlefield,
+/// face up — and ignored elsewhere, as `face_down` is off the battlefield and `placement`
+/// on it; where it is honoured it must name one of the card's faces (`def.faces`, the same
+/// list `toggle_face` flips through: a second face exists iff `faces.len() > 1`), or the
+/// move is refused before anything changes.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn move_card(
     state: &mut RoomState,
@@ -172,15 +179,30 @@ pub(super) fn move_card(
     x: Option<f32>,
     y: Option<f32>,
     face_down: Option<bool>,
+    face: Option<u8>,
     now: DateTime<Utc>,
     changes: &mut Changes,
 ) -> Result<(), ActionError> {
     check_placement(placement)?;
     // A library card is not addressable here: the actor was never shown it, so it
-    // reads as unknown (`move_library_card` is the peek-driven door).
-    controlled(state, card, actor)?;
+    // reads as unknown (`move_library_card` is the peek-driven door) — and so is another
+    // seat's sideboard card.
+    let instance = controlled(state, card, actor)?;
+    may_enter(instance, actor, zone)?;
+    // Only the battlefield, face up, honours `face` — a move into the sideboard (or any other
+    // zone) ignores it and lands on face 0 like every zone reset.
+    let face = if zone == Zone::Battlefield && face_down != Some(true) {
+        match face {
+            Some(index) if usize::from(index) >= instance.def.faces.len() => {
+                return Err(ActionError::Invalid("that card has no such face"));
+            }
+            face => face,
+        }
+    } else {
+        None
+    };
     move_card_core(
-        state, actor, card, zone, placement, x, y, face_down, now, changes,
+        state, actor, card, zone, placement, x, y, face_down, face, now, changes,
     );
 
     Ok(())
@@ -207,11 +229,13 @@ pub(super) fn move_library_card(
     let instance = state.cards.get(&card).ok_or(ActionError::NoSuchCard)?;
     // A card the actor does not own is `NoSuchCard` before anything looks at its zone:
     // answering `NotYourCard`, or `WrongZone` for one that is not in a library, would let a
-    // guessed or remembered id probe where another seat's cards are.
+    // guessed or remembered id probe where another seat's cards are — another seat's
+    // sideboard included (this subsumes `unseen_sideboard`, which only covers that zone).
     if instance.owner != actor {
         return Err(ActionError::NoSuchCard);
     }
-    // The actor's own card outside the library is public to them: say so.
+    // The actor's own card outside the library is public to them (their own sideboard
+    // included): say so.
     if instance.zone != Zone::Library {
         return Err(ActionError::WrongZone);
     }
@@ -220,10 +244,33 @@ pub(super) fn move_library_card(
     if !was_peeked(state, actor, card) {
         return Err(ActionError::NoSuchCard);
     }
+    may_enter(instance, actor, zone)?;
     move_card_core(
-        state, actor, card, zone, placement, x, y, face_down, now, changes,
+        state, actor, card, zone, placement, x, y, face_down, None, now, changes,
     );
 
+    Ok(())
+}
+
+/// Whether `card` may be moved by `actor` into `to`. Only the sideboard is restricted: it
+/// holds the cards a seat brought from outside the game, so only a card the actor **owns**
+/// may go there (a borrowed permanent goes home to its owner's zones, never into the
+/// borrower's sideboard — and the owner's sideboard is not the borrower's to fill), and never
+/// a token, which would cease to exist rather than wait outside the game.
+fn may_enter(card: &CardInstance, actor: SeatId, to: Zone) -> Result<(), ActionError> {
+    if to != Zone::Sideboard {
+        return Ok(());
+    }
+    if card.def.is_token {
+        return Err(ActionError::NotSideboardable(
+            "a token can't go to a sideboard",
+        ));
+    }
+    if card.owner != actor {
+        return Err(ActionError::NotSideboardable(
+            "only a card you own can go to your sideboard",
+        ));
+    }
     Ok(())
 }
 
@@ -426,9 +473,10 @@ pub(super) fn going_face_down(to: Zone, face_down: Option<bool>) -> bool {
 }
 
 /// The shared body of `move_card` / `move_library_card`, after the caller has established
-/// that `id` exists and the actor may move it: the move ([`relocate`]) and its one log line.
-/// A card going into a library is logged by where it actually landed — on top, on the
-/// bottom, or N-th from the top.
+/// that `id` exists and the actor may move it (and, for `face`, that it is one of the card's
+/// faces and the move is onto the battlefield face up — `None` otherwise): the move
+/// ([`relocate`]) and its one log line. A card going into a library is logged by where it
+/// actually landed — on top, on the bottom, or N-th from the top.
 #[allow(clippy::too_many_arguments)]
 fn move_card_core(
     state: &mut RoomState,
@@ -439,6 +487,7 @@ fn move_card_core(
     x: Option<f32>,
     y: Option<f32>,
     face_down: Option<bool>,
+    face: Option<u8>,
     now: DateTime<Utc>,
     changes: &mut Changes,
 ) {
@@ -454,11 +503,19 @@ fn move_card_core(
         card.face_down,
         going_face_down(to, face_down),
     );
+    // Entering face up on another face: the card is public on arrival (`move_label` named
+    // it), so the face it shows is too.
+    let back_face = face
+        .filter(|index| *index > 0 && label == card.def.name)
+        .and_then(|index| card.def.faces.get(usize::from(index)))
+        .map(|f| f.name.clone());
     let who = seat_name(state, actor);
 
-    let landed = relocate(state, actor, id, to, placement, x, y, face_down, changes);
-    let text = match landed {
-        Some(index) if to == Zone::Library => {
+    let landed = relocate(
+        state, actor, id, to, placement, x, y, face_down, face, changes,
+    );
+    let text = match (landed, back_face) {
+        (Some(index), _) if to == Zone::Library => {
             // A non-battlefield move lands in the owner's library, which is not always the
             // actor's (a borrowed permanent goes home).
             let whose = if owner == actor {
@@ -472,6 +529,10 @@ fn move_card_core(
                 library_position_phrase(index, len)
             )
         }
+        (_, Some(face_name)) => format!(
+            "{who} moved {label} to the {} as {face_name}",
+            zone_label(to)
+        ),
         _ => format!("{who} moved {label} to the {}", zone_label(to)),
     };
     push_log(state, now, LogKind::Action, Some(actor), text);
@@ -481,8 +542,11 @@ fn move_card_core(
 /// battlefield resets, delete a token that left the battlefield, detach whatever was strapped
 /// to it, put it down at the placement asked for, and keep the peek honest. Answers the index
 /// it landed at in an ordered zone (graveyard, exile, library, command), `None` for the hand,
-/// the battlefield or a deleted token. The caller has established that `id` exists and the
-/// actor may move it, and logs the move itself (one line per action).
+/// the battlefield, the sideboard (unordered: cards keep the order they arrive in, placement
+/// ignored) or a deleted token. `face` is the face a card enters the battlefield showing,
+/// already validated by the door (`None` = its front; ignored off the battlefield). The caller
+/// has established that `id` exists and the actor may move it — and may move it into `to`
+/// (`may_enter`) — and logs the move itself (one line per action).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn relocate(
     state: &mut RoomState,
@@ -493,6 +557,7 @@ pub(super) fn relocate(
     x: Option<f32>,
     y: Option<f32>,
     face_down: Option<bool>,
+    face: Option<u8>,
     changes: &mut Changes,
 ) -> Option<usize> {
     let card = state.cards.get(&id)?;
@@ -545,11 +610,20 @@ pub(super) fn relocate(
         if touching_battlefield {
             card.tapped = false;
             card.attached_to = None;
-            card.face_index = 0;
+            card.face_index = if to == Zone::Battlefield {
+                face.unwrap_or(0)
+            } else {
+                0
+            };
             card.face_down = going_face_down;
         }
         if leaving_battlefield {
             card.counters.clear();
+        }
+        // Nothing turns a card over inside a sideboard (`toggle_face` refuses it there), so
+        // it waits on its front face — a card flipped in hand doesn't arrive stuck on its back.
+        if to == Zone::Sideboard {
+            card.face_index = 0;
         }
     }
     if to == Zone::Battlefield {
@@ -577,8 +651,10 @@ pub(super) fn relocate(
     if let Some(pos) = seat_pos(state, destination) {
         let list = zone_vec_mut(&mut state.seats[pos], to);
         match to {
-            Zone::Hand | Zone::Battlefield => list.push(id),
-            _ => {
+            // A sideboard keeps the order cards arrive in, like a hand: no placement applies
+            // there (a `from_top` into it is ignored, like `top`/`bottom`).
+            Zone::Hand | Zone::Battlefield | Zone::Sideboard => list.push(id),
+            Zone::Library | Zone::Graveyard | Zone::Exile | Zone::Command => {
                 let at = match placement.unwrap_or(Placement::Top) {
                     Placement::Top => 0,
                     Placement::Bottom => list.len(),

@@ -43,8 +43,22 @@ const props = withDefaults(
     dense?: boolean
     /** A library's revealed top (`library_top`), top first — shown face up for everyone. */
     revealed?: PlayCardView[]
+    /**
+     * Show the thumb column. Off only where the tiles are too narrow for a thumb *and* the
+     * zone's name — the phone's row once it holds five piles (a sideboard beside a command
+     * zone), where the name is what identifies the tile.
+     */
+    thumb?: boolean
   }>(),
-  { top: null, droppable: true, menu: false, label: null, dense: false, revealed: () => [] },
+  {
+    top: null,
+    droppable: true,
+    menu: false,
+    label: null,
+    dense: false,
+    revealed: () => [],
+    thumb: true,
+  },
 )
 
 /** What the thumb shows: the revealed top of a library, else whatever the caller passed. */
@@ -65,7 +79,7 @@ const ariaLabel = computed(() => {
     :aria-label="ariaLabel"
   >
     <!-- Fixed-width thumb column, so three tiles line their text up whatever they show. -->
-    <span class="shrink-0" :class="dense ? 'w-5' : 'w-7'">
+    <span v-if="thumb" class="shrink-0" :class="dense ? 'w-5' : 'w-7'">
       <PlayCard v-if="shown" :card="shown" :game="game" size="small" :interactive="false" />
       <span
         v-else-if="count > 0"

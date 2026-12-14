@@ -39,6 +39,12 @@ import type { PlayCardView } from '@/lib/api/play'
 // all. Same tiles, same `data-play-drop` targets, same library menu — only the axis changes,
 // so a card dragged onto "Graveyard" lands in the graveyard either way.
 //
+// The **sideboard** (the cards brought from outside the game — Wishes, Lessons, a companion's
+// old home) gets a pile only while it holds something: most decks bring none, and a permanent
+// empty tile would cost every phone a fifth of its rail for nothing. A card goes back into it
+// from its own menu ("To sideboard"), after which the pile reappears. It is a drop target like
+// the others, for the cards the engine would accept there (`canSideboard`).
+//
 // The library is the only pile with a menu rather than an action, because it is the only one
 // with more than one obvious thing to do to it — draw, look, search, mill, reveal, shuffle,
 // mulligan — and every one of those is a decision you make deliberately. Both rails render the
@@ -75,7 +81,16 @@ const showsCommandZone = computed(
   () => table.store.format === 'commander' || commanders.value.length > 0,
 )
 
-function openZone(zone: 'graveyard' | 'exile' | 'command') {
+/** Shown only while it holds something (see above). */
+const sideboardCount = computed(() => seat.value?.sideboard_count ?? 0)
+/**
+ * The phone's row is four across; a fifth tile (command zone and sideboard both) widens it to
+ * five and drops the tiles' thumbs, so every zone's name still fits beside its count.
+ */
+const fiveAcross = computed(() => showsCommandZone.value && sideboardCount.value > 0)
+const phoneColumns = computed(() => (fiveAcross.value ? 'grid-cols-5' : 'grid-cols-4'))
+
+function openZone(zone: 'graveyard' | 'exile' | 'command' | 'sideboard') {
   if (seatId.value === null) return
   table.openViewer({ kind: 'zone', seatId: seatId.value, zone })
 }
@@ -91,7 +106,8 @@ function hover(event: PointerEvent | FocusEvent, card: PlayCardView | null) {
   <!-- The phone's rail: four tiles across, above the hand. -->
   <div
     v-if="seat && table.compact.value"
-    class="grid shrink-0 grid-cols-4 gap-1"
+    class="grid shrink-0 gap-1"
+    :class="phoneColumns"
     aria-label="Your zones"
   >
     <!-- Dense on both orientations: at 390px a quarter of the width is ~92px, and the tile has
@@ -101,9 +117,10 @@ function hover(event: PointerEvent | FocusEvent, card: PlayCardView | null) {
       zone="command"
       label="Command"
       :count="commanders.length"
-      :top="commanders[0] ?? null"
+      :top="commanders.find((card) => card.def?.is_commander) ?? commanders[0] ?? null"
       :game="table.store.game"
       dense
+      :thumb="!fiveAcross"
       @click="openZone('command')"
     />
     <DropdownMenu>
@@ -115,6 +132,7 @@ function hover(event: PointerEvent | FocusEvent, card: PlayCardView | null) {
           :revealed="table.myLibraryTop.value"
           :game="table.store.game"
           dense
+          :thumb="!fiveAcross"
           menu
         />
       </DropdownMenuTrigger>
@@ -127,6 +145,7 @@ function hover(event: PointerEvent | FocusEvent, card: PlayCardView | null) {
       :top="graveyard"
       :game="table.store.game"
       dense
+      :thumb="!fiveAcross"
       @click="openZone('graveyard')"
     />
     <PlayZonePile
@@ -135,7 +154,17 @@ function hover(event: PointerEvent | FocusEvent, card: PlayCardView | null) {
       :count="seat.exile.length"
       :game="table.store.game"
       dense
+      :thumb="!fiveAcross"
       @click="openZone('exile')"
+    />
+    <PlayZonePile
+      v-if="sideboardCount > 0"
+      zone="sideboard"
+      :count="sideboardCount"
+      :game="table.store.game"
+      dense
+      :thumb="!fiveAcross"
+      @click="openZone('sideboard')"
     />
   </div>
 
@@ -216,6 +245,14 @@ function hover(event: PointerEvent | FocusEvent, card: PlayCardView | null) {
       :game="table.store.game"
       class="shrink-0"
       @click="openZone('exile')"
+    />
+    <PlayZonePile
+      v-if="sideboardCount > 0"
+      zone="sideboard"
+      :count="sideboardCount"
+      :game="table.store.game"
+      class="shrink-0"
+      @click="openZone('sideboard')"
     />
   </aside>
 </template>

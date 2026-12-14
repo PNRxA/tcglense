@@ -51,20 +51,29 @@ pub(super) fn holder_of(card: &CardInstance) -> SeatId {
 }
 
 /// Look up a card `actor` controls. A library card is never addressable this way — the
-/// actor was not shown it, so it reads as unknown.
+/// actor was not shown it, so it reads as unknown — and neither is another seat's sideboard
+/// card ([`unseen_sideboard`]).
 pub(super) fn controlled(
     state: &RoomState,
     id: CardId,
     actor: SeatId,
 ) -> Result<&CardInstance, ActionError> {
     let card = state.cards.get(&id).ok_or(ActionError::NoSuchCard)?;
-    if card.zone == Zone::Library {
+    if card.zone == Zone::Library || unseen_sideboard(card, actor) {
         return Err(ActionError::NoSuchCard);
     }
     if holder_of(card) != actor {
         return Err(ActionError::NotYourCard);
     }
     Ok(card)
+}
+
+/// A card in a sideboard that is not `actor`'s: the one zone nobody but its owner is ever
+/// shown, so every action that names such an id answers [`ActionError::NoSuchCard`] —
+/// checked **before** any zone or ownership answer, which would otherwise confirm the id
+/// exists.
+pub(super) fn unseen_sideboard(card: &CardInstance, actor: SeatId) -> bool {
+    card.zone == Zone::Sideboard && card.owner != actor
 }
 
 // ---------- What a seat has been shown of its own library ----------
@@ -124,6 +133,7 @@ pub(super) fn zone_vec_mut(seat: &mut SeatState, zone: Zone) -> &mut Vec<CardId>
         Zone::Graveyard => &mut seat.graveyard,
         Zone::Exile => &mut seat.exile,
         Zone::Command => &mut seat.command,
+        Zone::Sideboard => &mut seat.sideboard,
     }
 }
 

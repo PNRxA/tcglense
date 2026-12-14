@@ -39,6 +39,8 @@ fn def(name: &str) -> CardDef {
         cmc: Some(1.0),
         is_commander: false,
         is_token: false,
+        is_companion: false,
+        is_sideboard: false,
     }
 }
 
@@ -174,6 +176,7 @@ async fn your_turn_ignores_its_own_chat_and_the_opponents_ordinary_moves() {
             x: None,
             y: None,
             face_down: None,
+            face: None,
         },
     )
     .await;

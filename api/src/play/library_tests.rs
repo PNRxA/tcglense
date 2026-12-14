@@ -50,6 +50,8 @@ fn card_def(name: &str) -> CardDef {
         cmc: Some(1.0),
         is_commander: false,
         is_token: false,
+        is_companion: false,
+        is_sideboard: false,
     }
 }
 
@@ -143,6 +145,7 @@ fn move_card(card: CardId, zone: Zone, placement: Option<Placement>) -> Action {
         x: None,
         y: None,
         face_down: None,
+        face: None,
     }
 }
 
@@ -1587,5 +1590,162 @@ fn a_table_persisted_before_the_reveal_fields_still_loads() {
     assert_eq!(back, state);
     for seat in &back.seats {
         assert!(seat.revealed_top.is_empty() && !seat.keeps_top_revealed);
+    }
+}
+
+// ---------- Against the sideboard (#793) and copying (#796) ----------
+
+#[test]
+fn move_from_library_never_fills_the_sideboard_or_the_command_zone() {
+    let (mut state, mut rng) = started();
+    // Deliberately not a destination of the no-look move, from either end, revealed or not —
+    // refused before anything moves.
+    for zone in [Zone::Sideboard, Zone::Library, Zone::Command] {
+        for from in [None, Some(LibraryEnd::Top), Some(LibraryEnd::Bottom)] {
+            assert!(matches!(
+                refuse(
+                    &mut state,
+                    &mut rng,
+                    ALICE,
+                    from_library(1, zone, from, None)
+                ),
+                ActionError::Invalid(_)
+            ));
+        }
+    }
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::KeepTopRevealed { on: true },
+    );
+    assert!(matches!(
+        refuse(
+            &mut state,
+            &mut rng,
+            ALICE,
+            from_library(3, Zone::Sideboard, None, None)
+        ),
+        ActionError::Invalid(_)
+    ));
+    assert!(seat(&state, ALICE).sideboard.is_empty());
+}
+
+#[test]
+fn a_shown_top_card_goes_to_its_owners_sideboard_through_the_peek_door() {
+    let (mut state, mut rng) = started();
+    let lib = library(&state, ALICE);
+    step(&mut state, &mut rng, ALICE, Action::RevealTop { n: 2 });
+    // Another seat can't put Alice's shown card anywhere, her sideboard included.
+    assert_eq!(
+        refuse(
+            &mut state,
+            &mut rng,
+            BOB,
+            move_library(lib[0], Zone::Sideboard, None)
+        ),
+        ActionError::NoSuchCard
+    );
+    // Alice can (the sideboard is unordered: a `from_top` is ignored there, not refused).
+    let out = step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        move_library(lib[0], Zone::Sideboard, Some(Placement::FromTop(3))),
+    );
+    assert_eq!(seat(&state, ALICE).sideboard, vec![lib[0]]);
+    assert_eq!(state.cards[&lib[0]].zone, Zone::Sideboard);
+    assert_eq!(state.cards[&lib[0]].face_index, 0);
+    assert_eq!(last_log(&state), "Alice moved a card to the sideboard");
+    // It left the shown top for everyone; only its owner still sees it, in the sideboard.
+    assert_eq!(shown_everywhere(&state, ALICE), vec![lib[1]]);
+    for viewer in [Some(BOB), None] {
+        let patch = view::patch_for(&state, &out.changes, viewer);
+        assert!(patch.removed.contains(&lib[0]), "viewer {viewer:?}");
+        assert!(
+            patch.cards.iter().all(|c| c.id != lib[0]),
+            "viewer {viewer:?}"
+        );
+    }
+    let mine = view::patch_for(&state, &out.changes, Some(ALICE));
+    let card = mine.cards.iter().find(|c| c.id == lib[0]).expect("sent");
+    assert_eq!((card.zone, card.revealed), (Zone::Sideboard, false));
+}
+
+#[test]
+fn a_shown_top_card_is_readable_by_everyone_but_never_copied() {
+    let (mut state, mut rng) = started();
+    let lib = library(&state, ALICE);
+    // Unshown, a library id is indistinguishable from a made-up one — for its owner too.
+    for actor in [ALICE, BOB] {
+        assert_eq!(
+            refuse(
+                &mut state,
+                &mut rng,
+                actor,
+                Action::CloneCard { card: lib[0] }
+            ),
+            ActionError::NoSuchCard
+        );
+    }
+    for (reveal, below) in [
+        (Action::RevealTop { n: 1 }, lib[1]),
+        (Action::KeepTopRevealed { on: true }, lib[1]),
+    ] {
+        step(&mut state, &mut rng, ALICE, reveal);
+        // The one predicate agrees with the view: every viewer reads the shown card...
+        let shown = view::shown_library_cards(&state);
+        let card = state.cards[&lib[0]].clone();
+        for viewer in VIEWERS {
+            assert!(view::sees_def(&card, viewer, &shown), "viewer {viewer:?}");
+            let seen = view::card_view_with(&card, viewer, &shown).expect("shown");
+            assert!(seen.def.is_some() && seen.revealed, "viewer {viewer:?}");
+            let under = state.cards[&below].clone();
+            assert!(!view::sees_def(&under, viewer, &shown), "viewer {viewer:?}");
+            assert!(view::card_view_with(&under, viewer, &shown).is_none());
+        }
+        // ...but a library is not a zone a copy comes out of: readable, so `wrong_zone` (no
+        // oracle — everyone already sees it), while the card below stays `no_such_card`.
+        for actor in [ALICE, BOB] {
+            assert_eq!(
+                refuse(
+                    &mut state,
+                    &mut rng,
+                    actor,
+                    Action::CloneCard { card: lib[0] }
+                ),
+                ActionError::WrongZone
+            );
+            assert_eq!(
+                refuse(
+                    &mut state,
+                    &mut rng,
+                    actor,
+                    Action::CloneCard { card: below }
+                ),
+                ActionError::NoSuchCard
+            );
+        }
+        if !seat(&state, ALICE).revealed_top.is_empty() {
+            step(&mut state, &mut rng, ALICE, Action::RevealTop { n: 0 });
+        }
+    }
+    // Stopped, it is unreadable again.
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::KeepTopRevealed { on: false },
+    );
+    for actor in [ALICE, BOB] {
+        assert_eq!(
+            refuse(
+                &mut state,
+                &mut rng,
+                actor,
+                Action::CloneCard { card: lib[0] }
+            ),
+            ActionError::NoSuchCard
+        );
     }
 }

@@ -54,6 +54,8 @@ function seat(id: number, over: Partial<PlaySeatView> = {}): PlaySeatView {
     deck_name: 'Atraxa',
     deck_card_count: 100,
     commanders: ['Atraxa, Praetors’ Voice'],
+    sideboard_count: 0,
+    companions: [],
     ...over,
   }
 }

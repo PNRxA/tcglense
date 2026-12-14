@@ -3760,3 +3760,37 @@ worth knowing before changing anything:
     the instructions ask the assistant not to look a precon up mid-game, the one place the old
     request-to-the-model survives. A copy made earlier, the same list elsewhere (an Archidekt
     link) and anything the assistant read before the seal began aren't the sealed deck either.
+- **Cards that start outside the deck: a companion in the command zone, a sideboard as a
+  hidden zone.** Wishes, Lessons, companions and every "from outside the game" card need the
+  cards a player brought beside the deck to be *at* the table; skipping them at load (as before)
+  made those cards impossible. The shape of it:
+  - **The companion sits in the command zone in every format, *not* flagged as a commander.**
+    A companion is public and played from outside the game, and the command zone already exists
+    in every format and is already public — a new public zone would have bought nothing but a
+    second place the UI has to render. It carries its own flag (`is_companion`) rather than
+    `is_commander`, because a commander means commander damage, the lobby's `commanders` and
+    the tax a player tracks; a companion is none of those. The cost: a constructed table's
+    command zone is no longer always empty.
+  - **The sideboard is a zone of its own, hidden like a hand but never revealed.** Its owner
+    sees it whole (no peek — "move a card out" is plain `MoveCard`); everyone else, an
+    assistant seat included, sees only `sideboard_count`, as across a real table. Another
+    seat's sideboard id is `NoSuchCard` to every action, *before* any zone answer — tighter than
+    the hand (whose foreign ids still answer `NotYourCard`), deliberately: other seats only
+    ever learn such an id as a `removed` entry in a patch (a card moving into the sideboard),
+    never with a view, and every action on it answers like a made-up id. Only an owned, non-token card may go in, so a borrowed permanent goes home
+    and a token is never parked outside the game.
+  - **The cap counts everything a seat brings** (deck, command zone, companion, sideboard):
+    `MAX_DECK_CARDS` bounds the memory and the snapshot a seat puts on the table, and a
+    sideboard is on the table. A 400-card cap leaves any real list room. A list that is *only*
+    a sideboard still has "no cards to play with".
+  - **A sideboard or companion name is now resolved, and an unknown one fails the load**
+    (it used to be skipped like the maybeboard). Sitting down without the Wish target you
+    meant to fetch is the same failure as sitting down with 97 cards. The maybeboard keeps its
+    old rule: never resolved, never an error.
+  - **A precon has no companion.** MTGJSON's decks have a `sideBoard` but no companion board,
+    so a precon's `side` board becomes its sideboard and nothing is guessed into the command
+    zone; a user who wants one copies the precon into a deck and adds a Companion section.
+  - **No migration.** Both new `CardDef` flags and `SeatState.sideboard` are
+    `#[serde(default)]`: a seat's stored list and a persisted table from before load as "all
+    deck" and "empty sideboard". `deck_zone` is left as it is (the deck analysis rightly files a
+    companion beside the sideboard); the table asks `is_companion_section_name` on top of it.

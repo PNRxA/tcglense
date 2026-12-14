@@ -19,8 +19,9 @@ import type { PlayCardView, PlayPlacement, PlayZone } from '@/lib/api/play'
 
 // Looking through a pile — four jobs that are the same dialog.
 //
-// 1. **A public zone** (anyone's graveyard, exile or command zone; my own hand). A list, with
-//    the owner's own cards carrying their normal context menu.
+// 1. **A public zone** (anyone's graveyard, exile or command zone; my own hand). A list, every
+//    card carrying its context menu — the owner's the full one, anyone else's "Make a token
+//    copy" (and a Copy button, so touch needs no long press).
 // 2. **The top of my library** (`look_top`). Order is the whole point — a scry or a Brainstorm
 //    is "these three, in *this* order" — so the list is reorderable and ends in one explicit
 //    "put them back in this order" (`reorder_top`) — or, for the other half of Magic's
@@ -41,6 +42,10 @@ import type { PlayCardView, PlayPlacement, PlayZone } from '@/lib/api/play'
 //    own each card gets the look's per-card moves — the engine lets an owner move a revealed
 //    card without a peek. The list is the store's, so a card that stops being shown simply
 //    leaves it, and the engine closes the viewer when the last one goes.
+//
+// My **sideboard** is case 1 too — its cards are only ever sent to me, so it is never someone
+// else's to open — with the same two buttons ("Play" and "Hand", a Wish) and the rest of the
+// moves on the card's own menu.
 //
 // A peek is private and one-shot; closing the dialog is what consumes it (`clearPeek`), which
 // is why every exit funnels through `table.closeViewer()`. The lists behind cases 2 and 3 —
@@ -112,6 +117,13 @@ const ownRevealedTop = computed(() => ownZone.value && viewerZone.value === 'lib
 const ownPublicZone = computed(() => ownZone.value && viewerZone.value !== 'library')
 /** Cards still in my library, which move through `move_library_card`. */
 const libraryMoves = computed(() => isPeek.value || ownRevealedTop.value)
+/**
+ * A pile whose cards carry their context menu: any public zone (the owner's the full menu,
+ * anyone else's "Make a token copy") and my own hand or sideboard — never a peek, and never a
+ * revealed library top, which is readable but not a zone a copy comes out of (the engine
+ * answers `wrong_zone`); my own top's moves are the look's buttons instead.
+ */
+const cardMenu = computed(() => !isPeek.value && viewerZone.value !== 'library')
 
 function putBack() {
   // Nothing to send while the table can't act — and keep the look open rather than throw it away.
@@ -141,6 +153,16 @@ function bottomRandom() {
 function take(card: PlayCardView, zone: PlayZone) {
   if (zone === 'battlefield') table.playCard(card)
   else table.moveCard(card, zone)
+  table.closeViewer()
+}
+
+/** Whether a card in someone else's pile offers a token copy (the menu's own rule). */
+function copyable(card: PlayCardView): boolean {
+  return table.menuFor(card, viewerZone.value).some((action) => action.id === 'clone')
+}
+
+function copy(card: PlayCardView) {
+  table.runMenuAction('clone', card)
   table.closeViewer()
 }
 
@@ -211,6 +233,7 @@ function onOpenChange(value: boolean) {
         </template>
         <template v-else>
           {{ cards.length }} {{ cards.length === 1 ? 'card' : 'cards' }}.
+          <template v-if="viewerZone === 'sideboard'">Only you can see them.</template>
         </template>
       </DialogDescription>
 
@@ -249,7 +272,7 @@ function onOpenChange(value: boolean) {
           :class="isLookTop ? 'sm:grid-cols-[repeat(auto-fill,minmax(8rem,1fr))]' : ''"
         >
           <li v-for="(card, index) in cards" :key="card.id" class="space-y-1">
-            <PlayCardMenu v-if="ownPublicZone" :card="card" :zone="viewerZone">
+            <PlayCardMenu v-if="cardMenu" :card="card" :zone="viewerZone">
               <PlayCard :card="card" :game="table.store.game" size="small" />
             </PlayCardMenu>
             <PlayCard v-else :card="card" :game="table.store.game" size="small" />
@@ -274,6 +297,11 @@ function onOpenChange(value: boolean) {
               >
                 Hand
               </Button>
+            </div>
+
+            <!-- Someone else's pile: the one thing I may do with their card is copy it. -->
+            <div v-else-if="!ownZone && cardMenu && copyable(card)" class="flex justify-center">
+              <Button variant="ghost" size="sm" class="px-1.5" @click="copy(card)">Copy</Button>
             </div>
 
             <template v-if="libraryMoves">

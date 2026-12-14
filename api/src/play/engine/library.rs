@@ -61,13 +61,17 @@ pub(super) fn move_from_library(
     if n == 0 || n > MAX_DRAW {
         return Err(ActionError::Invalid("move between 1 and 30 cards"));
     }
-    if !matches!(
-        zone,
-        Zone::Graveyard | Zone::Exile | Zone::Battlefield | Zone::Hand
-    ) {
-        return Err(ActionError::Invalid(
-            "cards come off the library into the graveyard, exile, the battlefield or the hand",
-        ));
+    // Exhaustive on purpose — a new zone must be decided here, never let through by a
+    // wildcard. Not destinations: the library itself, the command zone, and the sideboard
+    // (the cards a seat brought from outside the game — a blind move never fills it; a
+    // shown card goes there through `move_library_card`, where `may_enter` applies).
+    match zone {
+        Zone::Graveyard | Zone::Exile | Zone::Battlefield | Zone::Hand => {}
+        Zone::Library | Zone::Command | Zone::Sideboard => {
+            return Err(ActionError::Invalid(
+                "cards come off the library into the graveyard, exile, the battlefield or the hand",
+            ));
+        }
     }
     if face_down == Some(true) && zone != Zone::Battlefield {
         return Err(ActionError::Invalid(
@@ -98,7 +102,7 @@ pub(super) fn move_from_library(
     for id in &leaving {
         // Each onto the top of an ordered zone in turn; the hand and the battlefield append.
         relocate(
-            state, actor, *id, zone, None, None, None, face_down, changes,
+            state, actor, *id, zone, None, None, None, face_down, None, changes,
         );
     }
     changes.seats.insert(actor);

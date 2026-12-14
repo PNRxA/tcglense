@@ -202,6 +202,8 @@ mod tests {
             cmc: Some(1.0),
             is_commander: false,
             is_token: false,
+            is_companion: false,
+            is_sideboard: false,
         }
     }
 
@@ -265,6 +267,7 @@ mod tests {
             x: None,
             y: None,
             face_down: None,
+            face: None,
         }
     }
 

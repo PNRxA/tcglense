@@ -9,7 +9,7 @@ import { seatColor as chartSeatColor } from '@/lib/lifeSeries'
  * the parts that are easy to get subtly wrong live here instead of inside a component: where a
  * pointer lands on the battlefield, when a press becomes a drag, how a hand of nineteen cards
  * fans into six inches of phone, and — the big one — **which menu entries a card is even
- * allowed to offer**. That last one is a matrix (six zones × mine/theirs × two formats) that
+ * allowed to offer**. That last one is a matrix (seven zones × mine/theirs × two formats) that
  * would otherwise be a thicket of `v-if`s nobody could read or test; as a list of descriptors
  * it is a table you can assert against.
  *
@@ -124,6 +124,8 @@ export function zoneLabel(zone: PlayZone): string {
       return 'Exile'
     case 'command':
       return 'Command zone'
+    case 'sideboard':
+      return 'Sideboard'
   }
 }
 
@@ -267,7 +269,10 @@ export type PlayMenuActionId =
   | 'detach'
   | 'clone'
   | 'take_control'
+  | 'give_control'
+  | 'give_control_pick'
   | 'play'
+  | 'play_back_face'
   | 'play_face_down'
   | 'to_hand'
   | 'to_library_top'
@@ -276,6 +281,7 @@ export type PlayMenuActionId =
   | 'to_graveyard'
   | 'to_exile'
   | 'to_command'
+  | 'to_sideboard'
   | 'view'
 
 /** A menu entry: what it says, and which run of the menu it belongs to. */
@@ -288,10 +294,104 @@ export interface PlayMenuAction {
   destructive?: boolean
 }
 
+/**
+ * Who is looking at the menu, for the entries that depend on it.
+ *
+ * `viewer` is the viewer's own seat — `null` for a spectator, who may act on nothing. `seats`
+ * is everyone at the table (the give-control receivers come from it).
+ */
+export interface PlayMenuContext {
+  viewer: Pick<PlaySeatSnapshot, 'id' | 'out'> | null
+  seats: Pick<PlaySeatSnapshot, 'id' | 'name' | 'out'>[]
+}
+
+/** The zones whose cards everyone at the table may read (a face-down permanent aside). */
+const PUBLIC_ZONES: readonly PlayZone[] = ['battlefield', 'graveyard', 'exile', 'command']
+
+/**
+ * May this viewer make a token copy of this card? Mirrors the engine's `clone_card` gate
+ * (`view::sees_def` plus "not from a hand, a library or a sideboard" — a card shown on top of a
+ * library is readable, but never copied): a seat still in the game
+ * may copy any card it can read in a public zone — anyone's battlefield, graveyard, exile or
+ * command zone.
+ * "Can read" is exactly "the view gave it a `def`": the server strips the `def` off whatever the
+ * viewer may not see (another seat's face-down permanent), so a card without one never offers
+ * a copy. `zone` defaults to the card's own.
+ */
+export function canCopy(
+  card: PlayCardView,
+  viewer: Pick<PlaySeatSnapshot, 'out'> | null,
+  zone: PlayZone = card.zone,
+): boolean {
+  if (!viewer || viewer.out) return false
+  return card.def !== null && PUBLIC_ZONES.includes(zone)
+}
+
+/**
+ * The seats the viewer may hand this card to (`give_control`): only a battlefield card the
+ * viewer controls, and only to another seat still in the game — the engine refuses the viewer
+ * itself and a seat that is `out`. Empty means the entry is not offered at all.
+ */
+export function controlReceivers<S extends Pick<PlaySeatSnapshot, 'id' | 'out'>>(
+  card: PlayCardView,
+  viewer: Pick<PlaySeatSnapshot, 'id' | 'out'> | null,
+  seats: S[],
+  zone: PlayZone = card.zone,
+): S[] {
+  if (!viewer || viewer.out || zone !== 'battlefield' || card.controller !== viewer.id) return []
+  return seats.filter((seat) => seat.id !== viewer.id && !seat.out)
+}
+
+/**
+ * Whether "play its back face" means anything for this card: a true double-faced card, whose
+ * back has its own image (`back_image` — a modal DFC, a transforming card). A split, adventure
+ * or flip card has several faces on **one** picture, and entering "as its back face" would
+ * only change which half names it.
+ */
+export function canPlayBackFace(card: PlayCardView): boolean {
+  const def = card.def
+  return def !== null && def.faces.length > 1 && def.back_image
+}
+
+/**
+ * What turning the card over (`toggle_face`) is called. On a double-faced card it really is a
+ * transform; on a split / adventure / flip card (several faces, one image) it only changes
+ * which half the card is called, so it says so.
+ */
+export function faceToggleLabel(card: PlayCardView): string {
+  return card.def?.back_image ? 'Transform' : 'Switch half'
+}
+
 /** Whether this card's current face has a loyalty number worth stepping. */
 function hasLoyalty(card: PlayCardView): boolean {
   const face = card.def?.faces[card.face_index] ?? card.def?.faces[0]
   return Boolean(face?.loyalty)
+}
+
+/**
+ * Whether `card` may go into `seatId`'s sideboard: only a card that seat **owns** and that is
+ * not a token (the engine's `not_sideboardable` otherwise — a borrowed permanent goes home to
+ * its owner, and a token would stop existing rather than wait outside the game). Everything the
+ * token dialog makes — emblems, dungeons, helper cards, a copy of any card — and every
+ * `clone` copy is a `create_token`/`clone_card` token, so `is_token` covers them all. The menu's
+ * "To sideboard" and the sideboard pile's drop both ask this one question.
+ */
+export function canSideboard(card: PlayCardView, seatId: number | null): boolean {
+  return seatId !== null && card.owner === seatId && card.def !== null && !card.def.is_token
+}
+
+/**
+ * The "enter showing the back face" twin of a Play/Cast entry, for a card that has a real
+ * back. A face-up battlefield card is public, so naming the back face here leaks nothing.
+ */
+function pushBackFace(out: PlayMenuAction[], card: PlayCardView, verb: 'Play' | 'Cast') {
+  if (!canPlayBackFace(card)) return
+  const back = card.def?.faces[1]?.name
+  out.push({
+    id: 'play_back_face',
+    label: back ? `${verb} as ${back}` : `${verb} back face`,
+    group: 'state',
+  })
 }
 
 /**
@@ -302,33 +402,58 @@ function hasLoyalty(card: PlayCardView): boolean {
  * 1. **Zone decides.** "Tap" is meaningless in a graveyard; "reveal" only means something in a
  *    hand; "play" means *to the battlefield* from anywhere else. A card in the command zone is
  *    "cast", because that is the word at the table.
- * 2. **Ownership decides.** Someone else's permanent offers exactly one thing — take control of
- *    it — plus a look at it. Everything else would be a button the engine answers `NotYourCard`
- *    to. Their hidden zones offer nothing at all.
+ * 2. **Ownership decides.** Someone else's permanent offers taking control of it and a token
+ *    copy of it ({@link canCopy}); a card in their graveyard, exile or command zone offers the
+ *    copy. Everything else would be a button the engine answers `NotYourCard` to. Their hidden
+ *    zones offer nothing at all. A spectator — and a seat that is out of the game, which the
+ *    engine refuses everything but chat — gets only a closer look.
  * 3. **Format decides one thing.** Outside Commander the command zone exists but is never used,
  *    so it is not offered as a destination — an empty zone on the rail is fine, a "move to
- *    nowhere" menu entry is not.
+ *    nowhere" menu entry is not. A **companion** is the exception: it lives there in every
+ *    format, so it may always go back.
+ *
+ * The **sideboard** (cards that start outside the game) is a zone you only move cards in and
+ * out of: a card there offers playing it (face up or down, or as its back face — the same
+ * `move_card` with `face` a hand card gets) and every destination, and nothing else — the
+ * engine refuses tapping, counters, revealing, flipping, copying or giving one. "To sideboard" is
+ * offered only for a card I own that isn't a token ({@link canSideboard}).
  *
  * A token is called out where it matters: moving one off the battlefield destroys it, so those
  * entries are marked destructive rather than silently eating the card.
+ *
+ * `ctx` says who is looking; without it the viewer is taken to be a seated player still in the
+ * game, and no give-control receiver is known.
  */
 export function menuActionsFor(
   card: PlayCardView,
   zone: PlayZone,
   isMine: boolean,
   format: string,
+  ctx?: PlayMenuContext,
 ): PlayMenuAction[] {
   const out: PlayMenuAction[] = []
   const commander = format === 'commander'
   const token = card.def?.is_token ?? false
+  const viewer = ctx ? ctx.viewer : { id: card.controller, out: false }
+  const copy: PlayMenuAction = { id: 'clone', label: 'Make a token copy', group: 'counters' }
+
+  if (!viewer || viewer.out) {
+    // A spectator, or a seat out of the game: the engine takes no verb from either.
+    if (isMine || PUBLIC_ZONES.includes(zone)) {
+      out.push({ id: 'view', label: 'View larger', group: 'view' })
+    }
+    return out
+  }
 
   if (!isMine) {
-    // Someone else's card: the only legal reach across the table is taking control of a
-    // permanent. Their hidden zones aren't even visible, so there is nothing to look at.
+    // Someone else's card: the reaches across the table are taking control of a permanent
+    // and copying anything public the view lets me read. Their hidden zones aren't even
+    // visible, so there is nothing to look at.
     if (zone === 'battlefield') {
       out.push({ id: 'take_control', label: 'Take control', group: 'state' })
-      out.push({ id: 'view', label: 'View larger', group: 'view' })
-    } else if (zone === 'graveyard' || zone === 'exile' || zone === 'command') {
+    }
+    if (canCopy(card, viewer, zone)) out.push(copy)
+    if (PUBLIC_ZONES.includes(zone)) {
       out.push({ id: 'view', label: 'View larger', group: 'view' })
     }
     return out
@@ -346,9 +471,12 @@ export function menuActionsFor(
         : { id: 'face_down', label: 'Turn face down', group: 'state' },
     )
   }
-  if (zone === 'hand') {
+  if (zone === 'hand' || zone === 'sideboard') {
     out.push({ id: 'play', label: 'Play', group: 'state' })
+    pushBackFace(out, card, 'Play')
     out.push({ id: 'play_face_down', label: 'Play face down', group: 'state' })
+  }
+  if (zone === 'hand') {
     out.push(
       card.revealed
         ? { id: 'unreveal', label: 'Stop revealing', group: 'state' }
@@ -356,10 +484,13 @@ export function menuActionsFor(
     )
   }
   if (zone === 'graveyard' || zone === 'exile' || zone === 'command') {
-    out.push({ id: 'play', label: zone === 'command' ? 'Cast' : 'Play', group: 'state' })
+    const verb = zone === 'command' ? 'Cast' : 'Play'
+    out.push({ id: 'play', label: verb, group: 'state' })
+    // A modal double-faced commander, or one coming back from a graveyard or exile.
+    pushBackFace(out, card, verb)
   }
-  if ((card.def?.faces.length ?? 0) > 1) {
-    out.push({ id: 'transform', label: 'Transform', group: 'state' })
+  if (zone !== 'sideboard' && (card.def?.faces.length ?? 0) > 1) {
+    out.push({ id: 'transform', label: faceToggleLabel(card), group: 'state' })
   }
 
   if (zone === 'battlefield') {
@@ -379,41 +510,68 @@ export function menuActionsFor(
     } else {
       out.push({ id: 'detach', label: 'Detach', group: 'counters' })
     }
-    out.push({ id: 'clone', label: 'Make a token copy', group: 'counters' })
+    if (canCopy(card, viewer, zone)) out.push(copy)
+    const receivers = ctx ? controlReceivers(card, viewer, ctx.seats, zone) : []
+    const only = receivers.length === 1 ? receivers[0] : undefined
+    if (only) {
+      out.push({ id: 'give_control', label: `Give control to ${only.name}`, group: 'counters' })
+    } else if (receivers.length > 1) {
+      out.push({ id: 'give_control_pick', label: 'Give control to…', group: 'counters' })
+    }
+  } else if (canCopy(card, viewer, zone)) {
+    // My graveyard, exile or command zone: a token copy of what is there.
+    out.push(copy)
   }
 
   const moves: { id: PlayMenuActionId; label: string; from: PlayZone[] }[] = [
-    { id: 'to_hand', label: 'To hand', from: ['battlefield', 'graveyard', 'exile', 'command'] },
+    {
+      id: 'to_hand',
+      label: 'To hand',
+      from: ['battlefield', 'graveyard', 'exile', 'command', 'sideboard'],
+    },
     {
       id: 'to_library_top',
       label: 'To top of library',
-      from: ['battlefield', 'hand', 'graveyard', 'exile', 'command'],
+      from: ['battlefield', 'hand', 'graveyard', 'exile', 'command', 'sideboard'],
     },
     {
       id: 'to_library_bottom',
       label: 'To bottom of library',
-      from: ['battlefield', 'hand', 'graveyard', 'exile', 'command'],
+      from: ['battlefield', 'hand', 'graveyard', 'exile', 'command', 'sideboard'],
     },
     {
       id: 'to_library_nth',
       label: 'Into library, N-th from top…',
-      from: ['battlefield', 'hand', 'graveyard', 'exile', 'command'],
+      from: ['battlefield', 'hand', 'graveyard', 'exile', 'command', 'sideboard'],
     },
     {
       id: 'to_graveyard',
       label: 'To graveyard',
-      from: ['battlefield', 'hand', 'exile', 'command'],
+      from: ['battlefield', 'hand', 'exile', 'command', 'sideboard'],
     },
-    { id: 'to_exile', label: 'To exile', from: ['battlefield', 'hand', 'graveyard', 'command'] },
+    {
+      id: 'to_exile',
+      label: 'To exile',
+      from: ['battlefield', 'hand', 'graveyard', 'command', 'sideboard'],
+    },
     {
       id: 'to_command',
       label: 'To command zone',
-      from: ['battlefield', 'hand', 'graveyard', 'exile'],
+      from: ['battlefield', 'hand', 'graveyard', 'exile', 'sideboard'],
+    },
+    {
+      id: 'to_sideboard',
+      label: 'To sideboard',
+      from: ['battlefield', 'hand', 'graveyard', 'exile', 'command'],
     },
   ]
+  const companion = card.def?.is_companion ?? false
+  // `isMine` is control; the sideboard also needs ownership (a borrowed permanent goes home).
+  const sideboardable = canSideboard(card, card.controller)
   for (const move of moves) {
     if (!move.from.includes(zone)) continue
-    if (move.id === 'to_command' && !commander) continue
+    if (move.id === 'to_command' && !commander && !companion) continue
+    if (move.id === 'to_sideboard' && !sideboardable) continue
     // A token that leaves the battlefield stops existing — say so before it happens.
     out.push({ id: move.id, label: move.label, group: 'move', destructive: token })
   }
@@ -449,11 +607,21 @@ export function cardName(card: PlayCardView): string {
 }
 
 /**
+ * A companion waiting in the command zone — the one command-zone card that is not a commander
+ * (no commander damage, no tax), marked so nobody reads it as one. Once it leaves the zone it is
+ * an ordinary card and wears no badge.
+ */
+export function isCompanionInCommand(card: PlayCardView): boolean {
+  return card.zone === 'command' && (card.def?.is_companion ?? false)
+}
+
+/**
  * What a screen reader hears for one card: name first, then the state that matters at a
  * glance. Never colour or position alone — "the tapped one on the left" is not a label.
  */
 export function cardAriaLabel(card: PlayCardView): string {
   const parts = [card.face_down && !card.def ? PLAY_HIDDEN_CARD_NAME : cardName(card)]
+  if (isCompanionInCommand(card)) parts.push('companion')
   if (card.face_down) parts.push('face down')
   if (card.tapped) parts.push('tapped')
   const counters = counterChips(card)

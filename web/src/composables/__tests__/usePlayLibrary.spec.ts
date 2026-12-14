@@ -35,6 +35,8 @@ function seat(overrides: Partial<PlaySeatSnapshot> & { id: number }): PlaySeatSn
     graveyard: [],
     exile: [],
     command: [],
+    sideboard_count: 0,
+    sideboard: [],
     ...overrides,
   }
 }
@@ -63,6 +65,8 @@ function card(id: number, zone: PlayCardView['zone'], owner = ME): PlayCardView 
       cmc: null,
       is_commander: false,
       is_token: false,
+      is_companion: false,
+      is_sideboard: false,
     },
     owner,
     controller: owner,

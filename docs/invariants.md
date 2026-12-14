@@ -1009,7 +1009,13 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   so a drawn card put back on top is a removed id and a card touched twice is listed once, as
   its last patch showed it.
   `security_tests::mcp_play` checks the assistant's answer against the table in the clear (no
-  id or name from the user's hand or any library). **Away from the table, the deck seal.** The
+  id or name from the user's hand or any library), and `security_tests::mcp_play_sideboard` the
+  same for the user's **sideboard** (a count in the table, the summary and a move's own patch;
+  the assistant's own sideboard is listed to it with ids, a batch moves its own both ways, and
+  a batch naming the user's sideboard card answers exactly as one naming a made-up id — the
+  first move refused: the same `isError`, nothing changed; later: the same `applied` /
+  `refused`, the moves before it kept, none after — and a sealed deck's sideboard is part of
+  the sealed deck — the seal is by deck id). **Away from the table, the deck seal.** The
   assistant plays on the user's own credential, which could otherwise read the list in the
   user's seat (and subtract what is visible to learn the multiset of their hand + library), so
   every deck loaded at **another** seat of a room where the caller has an assistant seat is
@@ -2326,7 +2332,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   slot nothing of that seat's sits on, a few bounded overflow layers that never stack two
   cards — inside the action, so it is atomic with the move and every client
   (the SPA's "Play" and menu "Take control", an assistant over MCP) gets the same layout. A position given is honoured
-  exactly; `clone_card` (beside the original) and `set_position` (a drag) never auto-place.
+  exactly; `clone_card` of the actor's own permanent (beside the original) and `set_position`
+  (a drag) never auto-place — a copy of anything else, and `give_control`, always do.
 - **Hidden information is filtered in `view.rs` only, and the log never leaks what the view
   hid.** The persisted state and the engine hold everything in the clear; the socket layer
   never sends a `RoomState`, only a `Snapshot`/`Patch`/`Peek` built by `view::snapshot_for` /
@@ -2342,13 +2349,30 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   card, whatever `revealed_top` holds** — go to **every** viewer alike (owner, other seats,
   spectators) as whole `CardView`s with `zone: library`, `revealed: true`, listed top first in
   `SeatSnapshot::library_top`; `snapshot_for` / `patch_for` compute the shown set once per call
-  and thread it (`card_view_with`). Because it is derived, it is kept honest in
+  (`view::shown_library_cards`) and thread it (`card_view_with`). The shown set is an input of
+  the **one** visibility predicate, `view::sees_def(card, viewer, shown)` — a library card is
+  readable iff it is in `shown` — so the view and `clone_card` (which builds the same set) can
+  never disagree about a shown top; `card_view` (no set: every library card `None`) is
+  test-only. Because it is derived, it is kept honest in
   `engine::apply`: every seat's `shown_top` is captured before the action and after it, every
   card in the symmetric difference goes into `Changes::cards` (and its seat into
   `Changes::seats`), so each viewer's patch sends a newly shown card and puts one no longer
   shown in `removed`; and after every successful action `revealed_top` is normalised to the
   prefix it still forms — the safety net for an action that forgot to clear it; a **hand** is ids for its own seat and a count (`hand_count`) plus whatever
-  that seat `revealed` for everyone else; a **face-down battlefield card** is a `CardView`
+  that seat `revealed` for everyone else; a **sideboard** (`Zone::Sideboard`,
+  `SeatState.sideboard` — the cards a seat brought from outside the game) is ids for its own
+  seat and only a count (`sideboard_count`) for everyone else, spectators and an assistant seat
+  included — never revealed, so `card_view_with` answers `None` for any viewer but the owner
+  (a shown library top never makes a sideboard card visible: `shown` only ever matches a
+  `Zone::Library` card), and an
+  action naming another seat's sideboard card answers `NoSuchCard` **before** any zone or
+  ownership answer (`table::unseen_sideboard`, in `controlled` and the paths that look a
+  card up without it: `take_control`, an `attach` target, `clone_card`; `move_library_card`
+  answers `NoSuchCard` for **any** card the actor does not own before its zone check, which
+  covers another seat's sideboard too) — exactly a
+  made-up id, no existence oracle; `CardDef.is_sideboard` is load-time only — `start_game`
+  reads it off `SeatState.deck` and clears it on the seated instance, so no table card ever
+  says it came from a sideboard (a revealed or played one has a main-deck copy's def); a **face-down battlefield card** is a `CardView`
   with `def: None` for everyone but its controller — an id with no identity, which is why
   `CardId`s are random `u32`s minted per room by `rng::card_id` and **never catalog ids**; a
   **CardId is re-minted whenever the engine randomises a library's order** —
@@ -2368,9 +2392,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   card that changed *into* a zone this viewer may not see into `removed` alongside cards that
   actually left the table — indistinguishable on the wire on purpose. The log is the same
   rule in prose (`engine::log`): `move_label` says "a card" whenever the source and
-  destination are both hidden or the card is going face down, `hidden_label` says "a
-  face-down card" / "a card" for anything the view hides (a face-down permanent, an
-  unrevealed hand card, any library card), a draw says how many and never what, and
+  destination are both hidden (library, hand, sideboard) or the card is going face down,
+  `hidden_label` says "a face-down card" / "a card" for anything the view hides (a face-down
+  permanent, an unrevealed hand card, any library or sideboard card), a draw says how many and never what, and
   `look_top` / `search_library` log only that they happened. A new action that can name a card
   must go through those two helpers (or a `log.rs` helper built on `move_label`, like
   `move_from_library`'s `library_move_text`, which names the cards only for a public
@@ -2380,8 +2404,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   from the top of" (`log::library_position_phrase` + `ordinal`), still "a card" for a hidden
   one. **Where a card lands is information too:** a card that
   reaches a battlefield with no position (`move_card` / `move_library_card` with neither `x`
-  nor `y`, `take_control` / `create_token` without them) is filed by `engine::layout` into the
-  row for its **visible** face's type, and a card going on **face down** always takes the
+  nor `y`, `take_control` / `create_token` without them, `give_control`, a `clone_card` not
+  beside its own original) is filed by `engine::layout` into the row for its **visible**
+  face's type (for `move_card`'s optional `face`, the face it enters showing), and a card going on **face down** always takes the
   creature row (a face-down permanent is a 2/2 creature) — filing it by its real type would
   tell every viewer whether the morph is a land, a leak no view filter could catch because
   `x`/`y` are public (`engine/layout_tests.rs` pins it). The library is addressable only through a **peek**:
@@ -2406,17 +2431,63 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   only the cards it moves, and the rest of the reveal stays shown while it still forms the top; the standing
   `keeps_top_revealed` is never cleared by any of them — the derived top card just changes.
   **`move_from_library`** (`engine::library`) is the no-look door: `n` 1..=30 off the top or
-  bottom of the actor's own library into graveyard / exile / battlefield / hand (library and
-  command `invalid`; `face_down` only with the battlefield, which then takes the creature row)
+  bottom of the actor's own library into graveyard / exile / battlefield / hand (library,
+  command **and sideboard** `invalid`, refused before anything moves — the zone check is an
+  exhaustive `match` on `Zone`, so a new zone must be decided there, never let through by a
+  wildcard; a blind move never fills the sideboard, while a card the actor was *shown* —
+  peeked, or on its shown top — may go there through `move_library_card`, held to the same
+  `may_enter` rule as `move_card` (owned, not a token) and landing on face `0`; `face_down`
+  only with the battlefield, which then takes the creature row)
   — no peek is made or answered, each moved id drops out of the peek and the reveal alone, and
   whether a card goes face down is decided in one place (`moves::going_face_down`). A
   **placement** is `top` / `bottom` / `{ from_top: n }` (1-based, clamped to the bottom, `0` or
-  past `MAX_DECK_CARDS` refused by **both** move doors before anything moves).
+  past `MAX_DECK_CARDS` refused by **both** move doors before anything moves); it applies to
+  the ordered zones — library, graveyard, exile, command — and is **ignored** by the sideboard,
+  which (like a hand) keeps the order cards arrive in (still validated: a `from_top: 0` into
+  the sideboard is refused like any other).
 - **Ownership and shape are the only rules the engine enforces.** A seat acts on cards it
   **controls** — the battlefield by `controller`, every other zone by `owner` — and a move to
   a non-battlefield zone lands in the **owner's** list (`move_card_core`'s `destination`), so
   a permanent taken with `TakeControl` goes to its own owner's graveyard and the loan ends
-  there. A seat changes only its **own** life, player counters and commander damage taken
+  there. Control moves both ways through **one body**, `cards::change_controller`:
+  `take_control` (a battlefield card another seat controls, to the actor) and `give_control`
+  (a battlefield card the actor controls — `controlled`'s answer otherwise — to another seat
+  that exists, `no_such_seat`, and is not `out`, `invalid`) change only `controller` and the
+  position; ownership, tapped state, counters, face, face-down-ness and attachments are left
+  as they were, so a face-down card handed over is then seen whole by its new controller
+  alone (the view's controller rule). **A copy is of what the actor can see:** `clone_card`
+  takes any seat's battlefield / graveyard / exile / command-zone card, gated by
+  `view::sees_def` — the one predicate `view::card_view_with` filters with, given the same
+  shown-library-top set (`view::shown_library_cards`), so a new kind of hidden card is one
+  change there and copying follows — and a card the actor may not read (another seat's
+  face-down permanent, an unrevealed hand card, any library card outside its owner's shown
+  top) answers `no_such_card`, the answer a made-up id gets, never an oracle; a hand card it
+  may see is `wrong_zone` (a copied spell has been cast — it is on a battlefield or in a
+  graveyard). **The copy's zones are the four public ones, not "anything readable":** a card
+  shown on top of a library (`reveal_top` / `keep_top_revealed`) is readable by every seat
+  (`sees_def` true, the view sends it whole) but is `wrong_zone` to `clone_card`, like a
+  revealed hand card — the zone check is an exhaustive `match` (`library_tests.rs` pins it:
+  shown top → `wrong_zone` for its owner and another seat, the unshown card below →
+  `no_such_card`). The
+  copy is the actor's token: the `def` (never a commander), plus `face_index`,
+  `power_toughness` and face-down-ness only from a battlefield source — never counters,
+  attachments or tapped state.
+  The **sideboard** is reached by plain `MoveCard` only (its owner sees it whole, so no
+  peek): out of it to any zone, and into it only a card the actor **owns** that is not a token
+  (`moves::may_enter` → `NotSideboardable`, nothing changed) — a borrowed permanent or a token
+  never waits outside the game. Every other card action is refused on a sideboard card —
+  `WrongZone` for those that address a card where it sits, `NoSuchCard` for `ReorderTop` /
+  `BottomRandom` (their ids must come from the last peek, which never holds one); `ToggleFace`
+  is `WrongZone` too (the owner already sees both faces, and a flip nobody can see would only
+  put a hidden id in everyone else's patch). Draws, shuffles, mulligans and the two library
+  reads never touch it, and a card put into the library from it clears the peek like any other.
+  Nor is it a public zone for the reaches across the table: `view::sees_def` is true there
+  for the owner alone, `clone_card` checks `unseen_sideboard` first (another seat's =
+  `NoSuchCard`) and refuses the actor's own as `WrongZone` (a token copy would show the table
+  a hidden card), `TakeControl`/`GiveControl` answer the same pair, every token (the token
+  dialog's emblems, dungeons and helper cards, every copy) is `NotSideboardable`, a `MoveCard`
+  out of it honours `face` exactly as from a hand, and one into it lands on face `0`. A seat
+  changes only its **own** life, player counters and commander damage taken
   (the damage map is keyed by the *source* seat but written by the seat that took it, as at a
   real table). Host-only verbs are `Start` (a socket frame, not an `Action` — it needs the
   database), `SetActive` and `EndGame`; `Concede` finishes the game when it leaves one seat
@@ -2614,27 +2685,40 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
 - **A decklist is resolved once, at load time.** `decks::resolve_deck` turns one of the
   caller's decks, any precon slug, or a pasted list into a `Vec<CardDef>` stored on
   `play_seats.deck_json`, so `start_game` is a pure in-memory build with **no catalog query on
-  the path**. Each source reads the command zone off the structure the rest of the app already
-  uses rather than inventing a rule: a deck splits by `handlers::decks::deck_zone` (so a deck
-  that shows a commander on its page seats one here) with maybeboard and sideboard sections
-  **skipped**; a precon by `precon_deck_cards.board` (`commander` → command zone, `side`
-  skipped); a pasted list by the section headers the shared `deck_import` text grammar already
-  parses, resolving each name to the newest printing — and there, where the section is a
-  *header* rather than a column, "not shuffled in" is `is_skipped_section`: `deck_zone`'s
-  sideboard spellings (which include `Companion`) **plus** `handlers::decks::is_maybeboard_section_name`,
-  because the text grammar normalises `Maybeboard`/`Considering` to a header `deck_zone` would
-  otherwise read as an ordinary main-deck section. A skipped section is skipped **first**: its
-  cards are not counted, not looked up, and a name in it the catalog has never heard of does
-  **not** fail the load — a maybeboard is a shortlist of cards you are not sitting down with.
-  Outside `FORMAT_COMMANDER` the split is simply not applied — a `constructed` room shuffles
-  those cards into the library. Both finishes of a printing are the same card at a table, so
+  the path**. Each source reads where a card starts off the structure the rest of the app
+  already uses rather than inventing a rule (`decks::slot_of_section` for the two with section
+  names): a deck splits by `handlers::decks::deck_zone` (so a deck that shows a commander on
+  its page seats one here) **plus** `is_companion_section_name` — one seam beside `deck_zone`,
+  which keeps filing `Companion` beside the sideboard for every other reader — after its
+  `is_maybeboard` **column** has dropped the maybeboard, whatever that section is called (a
+  flagged section named "Sideboard" never becomes one); a precon by `precon_deck_cards.board`
+  (`commander` → command zone, `side` → sideboard; upstream has no companion board, so a precon
+  never seats a companion); a pasted list by the section headers the shared `deck_import` text
+  grammar already parses, resolving each name to the newest printing — and there, where the
+  maybeboard is a *header* rather than a column, `handlers::decks::is_maybeboard_section_name`
+  drops it, because the text grammar normalises `Maybeboard`/`Considering` to a header
+  `deck_zone` would otherwise read as an ordinary main-deck section. The maybeboard is skipped
+  **first**: its cards are not counted, not looked up, and a name in it the catalog has never
+  heard of does **not** fail the load — a maybeboard is a shortlist of cards you are not sitting
+  down with. A **companion** (`CardDef.is_companion`) starts in the command zone in **every**
+  format, public and *not* a commander (no commander damage, not in the lobby's `commanders`);
+  a **sideboard** card (`CardDef.is_sideboard`) starts in the seat's hidden sideboard. Both are
+  brought to the table, so both are resolved and counted. Outside `FORMAT_COMMANDER` the
+  commander split is simply not applied — a `constructed` room shuffles those cards into the
+  library. The two flags are `#[serde(default)]` on the `CardDef`s in `play_seats.deck_json`
+  (as `SeatState.sideboard` is on the persisted table), so a list or a table saved before them
+  still loads — no migration. Both finishes of a printing are the same card at a table, so
   `quantity + foil_quantity` copies are pushed flat (each copy gets its own instance id at
-  `start_game`). `MAX_DECK_CARDS` (400) and an empty list are **422** — and the cap is checked
-  against the **summed quantities, before a single `CardDef` is built** (`materialise`), so a
+  `start_game`). `MAX_DECK_CARDS` (400) and a list with no card for the deck proper (only a
+  sideboard or a companion is "no cards to play with") are **422** — and the cap is checked
+  against the **summed quantities of everything the seat brings** (deck, command zone,
+  companion and sideboard), **before a single `CardDef` is built** (`materialise`), so a
   pasted `9999x Island` is refused by arithmetic rather than by first allocating what it asked
-  for. An unresolved name in a section that *is* played is a **422 naming it** — never a
-  silently shorter deck, because finding out mid-game that you sat down with 97 of your 100
-  cards is worse than being told now.
+  for. An unresolved name in a section that *is* brought (a sideboard or companion included) is
+  a **422 naming it** — never a silently shorter deck, because finding out mid-game that you sat
+  down with 97 of your 100 cards is worse than being told now. The lobby's `SeatView` counts the
+  deck proper in `deck_card_count` (companion and sideboard not in it) and adds
+  `sideboard_count` and `companions`, all through the one `summary_from`.
 - **On the SPA, the table is Pinia, not vue-query.** A socket is not a query: `stores/playRoom.ts`
   owns the live table (fold `snapshot`, fold `patch`, request **one** `resync` per gap — the
   latch clears when the snapshot lands, and out-of-order patches in between are dropped, so a
@@ -2656,8 +2740,15 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `def` carries a `card_id` **and** `has_image`; otherwise it is a text card (`PlayCard.vue`),
   which is also how an ad-hoc token typed in at the table renders — never a request that 404s.
   What a card's menu may even offer is the pure matrix `menuActionsFor` in `lib/playTable.ts`
-  (six zones × mine/theirs × format), not `v-if`s in the component, and it only decides what is
-  *offered*: the server validates everything again.
+  (seven zones × mine/theirs × format), not `v-if`s in the component, and it only decides what is
+  *offered*: the server validates everything again. A **sideboard** card offers playing it (face
+  up or down) and the moves out — nothing else (the engine refuses every other verb there); "To
+  sideboard" is offered only for a card I own that isn't a token (`canSideboard`, the same check
+  the rail's sideboard pile applies to a drop, so a `not_sideboardable` is never invited); the
+  command zone stays Commander-only as a destination except for a companion
+  (`is_companion`, badged in the command zone by `isCompanionInCommand` — never treated as a
+  commander). My sideboard pile shows only while `sideboard_count > 0`; other seats' sideboards
+  are a count only (the opponent board and the phone chip), never a list or a button.
 
 ## External ids, shopping lists and exports
 
