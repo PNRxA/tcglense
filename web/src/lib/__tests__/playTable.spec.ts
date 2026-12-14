@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   PLAY_DRAG_THRESHOLD,
   battlefieldLayout,
+  boardHost,
   cardAriaLabel,
   cardPlacement,
   clampFraction,
@@ -176,6 +177,14 @@ describe('battlefieldLayout', () => {
     const items = battlefieldLayout([host, aura])
     const zIndex = new Map(items.map((item) => [item.card.id, item.zIndex]))
     expect(zIndex.get(2)!).toBeLessThan(zIndex.get(1)!)
+  })
+
+  it("draws a card attached to another board's permanent at its own place", () => {
+    // My aura on your creature: your creature is laid out on your board, not this one.
+    const aura = card({ id: 2, x: 0.9, y: 0.8, attached_to: 7 })
+    expect(battlefieldLayout([card({ id: 1 }), aura]).find((i) => i.card.id === 2)).toMatchObject(
+      { x: 0.9, y: 0.8, depth: 0 },
+    )
   })
 
   it('survives an attachment cycle instead of looping forever', () => {
@@ -409,5 +418,25 @@ describe('lifeSetDelta', () => {
     expect(lifeSetDelta('-1000', -500)).toHaveProperty('error')
     expect(lifeSetDelta('4o', 40)).toHaveProperty('error')
     expect(lifeSetDelta('4.5', 40)).toHaveProperty('error')
+  })
+})
+
+describe('boardHost', () => {
+  const host = card({ id: 1, controller: 1 })
+  const lookup = (cards: ReturnType<typeof card>[]) => (id: number) =>
+    cards.find((c) => c.id === id)
+
+  it('finds a host on the battlefield under the same controller', () => {
+    const aura = card({ id: 2, attached_to: 1 })
+    expect(boardHost(aura, lookup([host, aura]))).toBe(host)
+  })
+
+  it("is nothing for a free card, another seat's host, or a host that left", () => {
+    const aura = card({ id: 2, attached_to: 1 })
+    expect(boardHost(card({ id: 3 }), lookup([host]))).toBeUndefined()
+    expect(boardHost(aura, lookup([{ ...host, controller: 2 }]))).toBeUndefined()
+    expect(boardHost(aura, lookup([{ ...host, zone: 'graveyard' }]))).toBeUndefined()
+    expect(boardHost(aura, lookup([]))).toBeUndefined()
+    expect(boardHost({ ...aura, zone: 'graveyard' }, lookup([host]))).toBeUndefined()
   })
 })

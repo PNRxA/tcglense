@@ -935,16 +935,63 @@ describe('PlayTable dragging an attached card', () => {
     })
   }
 
-  function drag(el: Element) {
-    pointer(el, 'pointerdown', 40, 40)
-    pointer(window, 'pointermove', 140, 140)
-    pointer(window, 'pointerup', 140, 140)
+  /** My Pacifism on *their* Birds: attached, but drawn on my board at its own place. */
+  function pacifyingTheirs(): PlaySnapshot {
+    const base = snapshot()
+    return snapshot({
+      seats: base.seats.map((s) => (s.id === MINE ? { ...s, battlefield: [111, 141] } : s)),
+      cards: [
+        ...base.cards,
+        view(141, 'battlefield', MINE, def('Pacifism'), { attached_to: 211, x: 0.8, y: 0.8 }),
+      ],
+    })
+  }
+
+  /**
+   * Drag a card and drop it. `onto` is what the document reports under the pointer at the
+   * drop (jsdom has no layout, so `elementFromPoint` is stubbed): nothing, or a board.
+   */
+  function drag(el: Element, onto: Element | null = null) {
+    const elementFromPoint = vi.fn(() => onto)
+    Object.defineProperty(document, 'elementFromPoint', {
+      configurable: true,
+      value: elementFromPoint,
+    })
+    try {
+      pointer(el, 'pointerdown', 40, 40)
+      pointer(window, 'pointermove', 140, 140)
+      pointer(window, 'pointerup', 140, 140)
+    } finally {
+      delete (document as { elementFromPoint?: unknown }).elementFromPoint
+    }
+  }
+
+  function myBoard(wrapper: ReturnType<typeof mount>): Element {
+    return wrapper.get(`[data-play-drop="battlefield"][data-play-seat="${MINE}"]`).element
+  }
+
+  function positionsFor(send: ReturnType<typeof vi.fn>, card: number) {
+    return send.mock.calls.filter(
+      ([action]) => action.type === 'set_position' && action.card === card,
+    )
   }
 
   it('sends no position for an attached card — it is drawn under its host regardless', () => {
     const { wrapper, send } = mountTable(equipped())
     drag(wrapper.get('[aria-label="Bonesplitter, attached"]').element)
+    drag(wrapper.get('[aria-label="Bonesplitter, attached"]').element, myBoard(wrapper))
     expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'set_position' }))
+  })
+
+  it("still drags a card attached to another seat's permanent — it is drawn at its own place", () => {
+    // Their Birds is laid out on their board, not mine, so my Pacifism is drawn at its own
+    // x/y: a drag has to move it, on the stream and on the drop, whatever the drop lands on.
+    const { wrapper, send } = mountTable(pacifyingTheirs())
+    drag(wrapper.get('[aria-label="Pacifism, attached"]').element)
+    expect(positionsFor(send, 141)).toHaveLength(2)
+    send.mockClear()
+    drag(wrapper.get('[aria-label="Pacifism, attached"]').element, myBoard(wrapper))
+    expect(positionsFor(send, 141).length).toBeGreaterThanOrEqual(1)
   })
 
   it('still moves the host, and its attachments with it', () => {

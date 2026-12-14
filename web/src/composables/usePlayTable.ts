@@ -17,6 +17,7 @@ import {
   PLAY_DEFAULT_DROP,
   PLAY_LONG_PRESS_MS,
   PLAY_LOOK_TOP_MAX,
+  boardHost,
   exceedsDragThreshold,
   menuActionsFor,
   parseCount,
@@ -439,7 +440,9 @@ export function usePlayTable(): PlayTableApi {
     // Hide any hover preview the moment a drag starts — a large image under the finger is
     // exactly what you don't want while placing a card.
     if (preview.value && !preview.value.pinned) preview.value = null
-    if (state.zone !== 'battlefield' || isAttached(state.cardId)) return
+    if (state.zone !== 'battlefield') return
+    const dragged = store.card(state.cardId)
+    if (dragged && isPinnedUnderHost(dragged)) return
     const now = Date.now()
     if (now - lastPositionAt < POSITION_THROTTLE_MS) return
     lastPositionAt = now
@@ -448,17 +451,18 @@ export function usePlayTable(): PlayTableApi {
   }
 
   /**
-   * Whether a battlefield card is attached to another.
+   * Whether a battlefield card is drawn under a host on its own board.
    *
-   * An attached card is drawn at its **host's** position (`battlefieldLayout`), whatever its own
+   * Such a card is drawn at its **host's** position (`battlefieldLayout`), whatever its own
    * `x`/`y` say — so a `set_position` for it is accepted, changes nothing anyone can see, and
    * the card snaps back under its host. Its position is the relationship; it moves with the
    * host, and the menu's "Detach" is how it gets a place of its own. A drag of one to another
-   * zone (the graveyard, say) is still a move, and still works.
+   * zone (the graveyard, say) is still a move, and still works. Only a host on the same board
+   * counts (`boardHost`, the layout's own rule): a card attached to another seat's permanent,
+   * or whose host changed hands or left, is drawn at its own `x`/`y` and drags like any other.
    */
-  function isAttached(cardId: number): boolean {
-    const card = store.card(cardId)
-    return card?.zone === 'battlefield' && card.attached_to !== null
+  function isPinnedUnderHost(card: PlayCardView): boolean {
+    return boardHost(card, store.card) !== undefined
   }
 
   /**
@@ -497,7 +501,7 @@ export function usePlayTable(): PlayTableApi {
     if (!target) {
       // Dropped on nothing. A battlefield card keeps wherever the stream last put it; a card
       // from elsewhere goes back where it was, which needs no action at all.
-      if (state.zone === 'battlefield' && isMine(card) && card.attached_to === null) {
+      if (state.zone === 'battlefield' && isMine(card) && !isPinnedUnderHost(card)) {
         const point = battlefieldPoint(event.clientX, event.clientY)
         send({ type: 'set_position', card: card.id, x: point.x, y: point.y })
       }
@@ -506,8 +510,8 @@ export function usePlayTable(): PlayTableApi {
     if (target.zone === 'battlefield') {
       const point = battlefieldPoint(event.clientX, event.clientY)
       if (state.zone === 'battlefield' && isMine(card)) {
-        // Attached: it stays under its host (see `isAttached`), so there is nothing to send.
-        if (card.attached_to === null) {
+        // Drawn under its host (see `isPinnedUnderHost`), so there is nothing to send.
+        if (!isPinnedUnderHost(card)) {
           send({ type: 'set_position', card: card.id, x: point.x, y: point.y })
         }
       } else if (isMine(card)) {

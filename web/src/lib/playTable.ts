@@ -166,6 +166,26 @@ const ATTACH_OFFSET_Y = 0.03
 const MAX_ATTACH_DEPTH = 6
 
 /**
+ * The permanent a card is drawn under, if it is drawn under one at all.
+ *
+ * Each seat's board is laid out on its own (a seat's battlefield is what that seat controls),
+ * so an attached card sits at its host's position only when the host is on the battlefield
+ * under the **same** controller — my aura on your creature, or one whose host changed hands
+ * or left, is drawn at its own `x`/`y`. {@link battlefieldLayout} follows its chain through
+ * this, and the drag machine asks it whether a `set_position` would show anywhere, so the two
+ * can't disagree about which cards are pinned to a host.
+ */
+export function boardHost(
+  card: PlayCardView,
+  lookup: (id: number) => PlayCardView | undefined,
+): PlayCardView | undefined {
+  if (card.zone !== 'battlefield' || card.attached_to === null) return undefined
+  const host = lookup(card.attached_to)
+  if (!host || host.zone !== 'battlefield' || host.controller !== card.controller) return undefined
+  return host
+}
+
+/**
  * Resolve a battlefield's cards into positions and a paint order.
  *
  * An attached card (an aura, an equipment, a "goes under this" token) takes its **host's**
@@ -177,18 +197,19 @@ const MAX_ATTACH_DEPTH = 6
  */
 export function battlefieldLayout(cards: PlayCardView[]): PlayBattlefieldItem[] {
   const byId = new Map(cards.map((card) => [card.id, card]))
+  const onBoard = (id: number) => byId.get(id)
   const items = cards.map((card) => {
     let x = card.x
     let y = card.y
     let depth = 0
-    let host = card.attached_to === null ? undefined : byId.get(card.attached_to)
+    let host = boardHost(card, onBoard)
     const seen = new Set<number>([card.id])
     while (host && depth < MAX_ATTACH_DEPTH && !seen.has(host.id)) {
       seen.add(host.id)
       depth += 1
       x = host.x + ATTACH_OFFSET_X * depth
       y = host.y + ATTACH_OFFSET_Y * depth
-      host = host.attached_to === null ? undefined : byId.get(host.attached_to)
+      host = boardHost(host, onBoard)
     }
     const z = MAX_ATTACH_DEPTH + 1 - depth
     const fy = clampFraction(y)
