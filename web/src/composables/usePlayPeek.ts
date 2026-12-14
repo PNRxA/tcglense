@@ -10,12 +10,13 @@ import type { PlayCardView, PlayPeek, PlayPlacement, PlayZone } from '@/lib/api/
  * A peek is a photograph of the library taken when the server answered, and the server can
  * invalidate it at any moment — a shuffle, a draw, a mulligan or a card put into the library
  * clears the seat's peek (`SeatState::peeked`), after which every `move_library_card` naming
- * a card from it answers `no_such_card`. Three rules follow:
+ * a card from it answers `no_such_card`. Four rules follow:
  *
  * 1. **A pull is optimistic, and a refusal undoes it.** Pulling a card drops it from the lists
  *    at once (so "put back in this order" never names a card that left), but the action id
  *    `send` returned is remembered; when an `error` echoes that id, the card goes back where
- *    it was — it never left the library, and the list must not say it did.
+ *    it was among the cards around it — it never left the library, and the list must not say
+ *    it did.
  * 2. **A refusal that means "stale" (`PLAY_PEEK_STALE_CODES`) marks the whole peek stale.**
  *    Nothing else in it can be trusted to be addressable, so the viewer stops offering moves
  *    and says so, with a button to look again. Looking again is a new `look_top` /
@@ -27,6 +28,11 @@ import type { PlayCardView, PlayPeek, PlayPlacement, PlayZone } from '@/lib/api/
  *    cards off it (a draw, which clears it). Either is stale. A shuffle or mulligan from
  *    another tab that leaves the count where it was is invisible here — rule 2 catches it on
  *    the next press.
+ * 4. **A dropped connection makes the in-flight pulls unknowable.** A refusal comes back only on
+ *    the socket that carried the action, so when the socket drops with pulls sent from this
+ *    peek, they may have landed or been lost; the peek is marked stale (the dialog stays open
+ *    across the reconnect, offering "look again") rather than left trusting a list that may
+ *    be off by a card.
  *
  * The dialog's own Shuffle closes the viewer instead: Magic's "search, then shuffle" ends the
  * search, and a peek the shuffle just cleared is not something to leave on screen.
@@ -49,10 +55,30 @@ export interface PlayPeekSession {
 
 interface PendingPull {
   card: PlayCardView
-  /** Where it sat in `ordered`, so a refusal puts it back in place. */
-  index: number
+  /**
+   * The ids that followed it in `ordered` when it was pulled, nearest first. A refusal puts it
+   * back before the first of them still listed — a position *relative* to its neighbours, so
+   * two pulls refused in either order restore the arrangement the player had (an absolute
+   * index drifts as soon as a second pull has also left the list). `null`: it wasn't in
+   * `ordered` (a search's list), so there is no place to restore.
+   */
+  after: number[] | null
   /** Whether the move takes it out of the library (a bottoming stays in it). */
   leaves: boolean
+}
+
+/** Put `card` back before the first of `after` still in `list` (at the end when none is). */
+function restoreBefore(list: PlayCardView[], card: PlayCardView, after: number[]): PlayCardView[] {
+  const next = [...list]
+  for (const id of after) {
+    const at = next.findIndex((entry) => entry.id === id)
+    if (at >= 0) {
+      next.splice(at, 0, card)
+      return next
+    }
+  }
+  next.push(card)
+  return next
 }
 
 export function usePlayPeek(table: PlayTableApi): PlayPeekSession {
@@ -95,7 +121,8 @@ export function usePlayPeek(table: PlayTableApi): PlayPeekSession {
     if (id === null) return
     const leaves = zone !== 'library'
     const index = ordered.value.findIndex((entry) => entry.id === card.id)
-    pending.set(id, { card, index, leaves })
+    const after = index < 0 ? null : ordered.value.slice(index + 1).map((entry) => entry.id)
+    pending.set(id, { card, after, leaves })
     if (leaves) leaving += 1
     // It has left the library (or the top of it): drop it from both lists, so what is on
     // screen is what a `reorder_top` may still name.
@@ -112,15 +139,26 @@ export function usePlayPeek(table: PlayTableApi): PlayPeekSession {
       if (!sent) return
       pending.delete(error.id)
       if (sent.leaves) leaving -= 1
-      if (sent.index >= 0) {
-        const next = [...ordered.value]
-        next.splice(Math.min(sent.index, next.length), 0, sent.card)
-        ordered.value = next
-      }
+      if (sent.after !== null) ordered.value = restoreBefore(ordered.value, sent.card, sent.after)
       const back = new Set(pulled.value)
       back.delete(sent.card.id)
       pulled.value = back
       if (PLAY_PEEK_STALE_CODES.has(error.code)) stale.value = true
+    },
+  )
+
+  // Rule 4: the connection my pulls rode dropped. A refusal is only ever echoed on the socket
+  // that carried the action, so a pull still pending then can no longer be accounted for —
+  // it may have landed, or been lost with the frame. Nothing can say which (a success has no
+  // ack of its own), so the peek is stale: the player looks again rather than trust a list
+  // that may be off by a card, and the bookkeeping for those pulls is dropped with it.
+  watch(
+    () => store.connection,
+    (state, previous) => {
+      if (previous !== 'open' || state === 'open' || pending.size === 0) return
+      pending = new Map()
+      leaving = 0
+      stale.value = true
     },
   )
 

@@ -451,6 +451,66 @@ describe('PlayZoneViewer, when the server forgets the peek', () => {
     expect(send).toHaveBeenLastCalledWith({ type: 'reorder_top', cards: [1, 2, 3] })
   })
 
+  it.each([
+    ['first pull refused first', [0, 1]],
+    ['second pull refused first', [1, 0]],
+  ])('restores two refused pulls to the order the player had (%s)', async (_, order) => {
+    // Pull Ponder, then Brainstorm; both refused for a reason that leaves the peek good. In
+    // either order the list must read Ponder, Brainstorm, Preordain again — not the swap an
+    // absolute index restores once the other pull has also left the list.
+    const { store, send } = await mountViewer()
+    click(buttons('Hand')[0])
+    await nextTick()
+    const ids = [lastId(send)]
+    click(buttons('Hand')[0])
+    await nextTick()
+    ids.push(lastId(send))
+    expect(buttons('Hand')).toHaveLength(1)
+
+    for (const which of order) {
+      store.handleMessage({ type: 'error', id: ids[which]!, code: 'too_fast', message: 'Slow' })
+      await nextTick()
+    }
+
+    expect(buttons('Hand')).toHaveLength(3)
+    click(buttons('Put back in this order')[0])
+    expect(send).toHaveBeenLastCalledWith({ type: 'reorder_top', cards: [1, 2, 3] })
+  })
+
+  it('calls the peek stale when the connection drops with a pull unanswered', async () => {
+    // The refusal would only ever come back on the socket that carried the pull, so once that
+    // socket is gone the pull may have landed or been lost — nothing can say which.
+    const { store, send } = await mountViewer()
+    store.connection = 'open'
+    click(buttons('Hand')[0])
+    await nextTick()
+    const pulledId = lastId(send)
+
+    store.connection = 'reconnecting'
+    await nextTick()
+    expect(document.body.querySelector('[data-play-peek-stale]')).not.toBeNull()
+    expect(buttons('Hand').every((b) => (b as HTMLButtonElement).disabled)).toBe(true)
+
+    // A late echo of that id changes nothing: its bookkeeping went with the connection.
+    store.connection = 'open'
+    store.handleMessage({ type: 'error', id: pulledId, code: 'too_fast', message: 'Slow' })
+    await nextTick()
+    expect(buttons('Hand')).toHaveLength(2)
+    click(buttons('Look again')[0])
+    expect(send).toHaveBeenLastCalledWith({ type: 'look_top', n: 3 })
+  })
+
+  it('keeps a peek with nothing in flight live across a reconnect', async () => {
+    const { store } = await mountViewer()
+    store.connection = 'open'
+    await nextTick()
+    store.connection = 'reconnecting'
+    await nextTick()
+    store.connection = 'open'
+    await nextTick()
+    expect(document.body.querySelector('[data-play-peek-stale]')).toBeNull()
+  })
+
   it("ignores a refusal of something that wasn't one of this peek's pulls", async () => {
     const { store } = await mountViewer()
     click(buttons('Hand')[0])

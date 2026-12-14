@@ -19,7 +19,10 @@ import { lifeSetDelta, seatColor } from '@/lib/playTable'
 // rather than a number that never happened.
 //
 // A "−" on a total already at zero is disabled: the total floors there, and the engine
-// refuses a step that changes nothing.
+// refuses a step that changes nothing. That floor is the **only** bound mirrored on the
+// steppers: the far ones (life −999 / 9999, a player counter or commander damage at 9999)
+// are left to the engine's refusal, which the error banner reports — a "+" there is not
+// disabled. The Set box is the exception, since `lifeSetDelta` checks the life range anyway.
 //
 // Commander damage is read from the receiving side, one row per opponent: at a table you ask
 // "how much has *their* commander hit me for", never "what's my total" — 7 from each of three

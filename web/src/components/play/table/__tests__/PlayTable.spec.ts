@@ -781,6 +781,7 @@ describe('PlayTable refusals', () => {
   })
 
   const banner = () => document.body.querySelector('[data-play-error]')
+  const region = () => document.body.querySelector('[data-play-error-region]')
 
   it('shows a refusal above an open dialog, then clears it on its own', async () => {
     const { store, wrapper } = mountTable()
@@ -798,12 +799,33 @@ describe('PlayTable refusals', () => {
     // Outside the table (so a dialog can't sit on it) and stacked above the dialogs' z-50.
     expect(banner()?.textContent).toContain('Not there')
     expect(wrapper.element.contains(banner())).toBe(false)
-    expect(banner()?.className).toContain('z-[60]')
-    expect(banner()?.querySelector('[role="status"]')).not.toBeNull()
+    expect(region()?.className).toContain('z-[60]')
+    expect(region()?.contains(banner())).toBe(true)
 
     vi.advanceTimersByTime(PLAY_ERROR_TTL_MS)
     await nextTick()
     expect(banner()).toBeNull()
+  })
+
+  it('keeps one live region mounted for the whole table, so each refusal is announced', async () => {
+    // A `role="status"` node created already holding its text is often not read out; the
+    // region has to be there, empty, before the text arrives.
+    const { store } = mountTable()
+    await nextTick()
+    const live = region()
+    expect(live?.getAttribute('role')).toBe('status')
+    expect(live?.getAttribute('aria-live')).toBe('polite')
+    expect(live?.textContent?.trim()).toBe('')
+
+    store.handleMessage({ type: 'error', id: 1, code: 'invalid', message: 'No' })
+    await nextTick()
+    expect(region()).toBe(live)
+    expect(live?.textContent).toContain('No')
+
+    vi.advanceTimersByTime(PLAY_ERROR_TTL_MS)
+    await nextTick()
+    expect(region()).toBe(live)
+    expect(live?.textContent?.trim()).toBe('')
   })
 
   it('shows the same refusal twice as two refusals', async () => {
@@ -813,7 +835,8 @@ describe('PlayTable refusals', () => {
     const first = banner()
     store.handleMessage({ type: 'error', id: 2, code: 'invalid', message: 'No' })
     await nextTick()
-    // A fresh element, so it is announced again — not one message that seems to linger.
+    // A fresh element added to the live region, so it is announced again — not one message
+    // that seems to linger.
     expect(banner()).not.toBeNull()
     expect(banner()).not.toBe(first)
   })
@@ -864,26 +887,27 @@ describe('PlayTable life and counters', () => {
     expect(set?.attributes('disabled')).toBeDefined()
   })
 
-  it('shows the real total again after a set, refused or applied', async () => {
+  it('shows the real total right after a set, then the patched one, and keeps a typed draft', async () => {
     const { wrapper, store, send } = mountTable()
     await setLife(wrapper, '43')
     expect(send).toHaveBeenLastCalledWith({ type: 'life', delta: 3 })
-    // Back to the total the table has until the server says otherwise...
+    // Back to the total the table has, before any patch — so if the set is refused, there is
+    // no phantom 43 in the box to begin with.
     expect((lifeBox(wrapper).element as HTMLInputElement).value).toBe('40')
 
-    // ...so a refusal leaves no phantom 43 in the box.
-    store.handleMessage({ type: 'error', id: 1, code: 'too_fast', message: 'Slow down' })
-    await nextTick()
-    expect((lifeBox(wrapper).element as HTMLInputElement).value).toBe('40')
-
-    // Sent again and applied: the patch brings the new total into the box.
-    await setLife(wrapper, '43')
+    // Applied: the patch brings the new total into the box.
     store.handleMessage({
       type: 'patch',
       patch: patch(2, { seats: [{ ...store.seatById(MINE)!, life: 43 }] }),
     })
     await nextTick()
     expect((lifeBox(wrapper).element as HTMLInputElement).value).toBe('43')
+
+    // A number still being typed is not clobbered by a refusal of something else.
+    await lifeBox(wrapper).setValue('50')
+    store.handleMessage({ type: 'error', id: 7, code: 'too_fast', message: 'Slow down' })
+    await nextTick()
+    expect((lifeBox(wrapper).element as HTMLInputElement).value).toBe('50')
   })
 
   it('disables a "−" on a total at zero, and enables it once there is something to take', async () => {
@@ -952,10 +976,13 @@ describe('PlayTable dragging an attached card', () => {
    * drop (jsdom has no layout, so `elementFromPoint` is stubbed): nothing, or a board.
    */
   function drag(el: Element, onto: Element | null = null) {
-    const elementFromPoint = vi.fn(() => onto)
+    let asked = 0
     Object.defineProperty(document, 'elementFromPoint', {
       configurable: true,
-      value: elementFromPoint,
+      value: () => {
+        asked += 1
+        return onto
+      },
     })
     try {
       pointer(el, 'pointerdown', 40, 40)
@@ -964,6 +991,8 @@ describe('PlayTable dragging an attached card', () => {
     } finally {
       delete (document as { elementFromPoint?: unknown }).elementFromPoint
     }
+    // The drop really asked the document what was under it.
+    expect(asked).toBeGreaterThan(0)
   }
 
   function myBoard(wrapper: ReturnType<typeof mount>): Element {

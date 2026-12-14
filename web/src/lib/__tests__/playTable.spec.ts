@@ -182,9 +182,11 @@ describe('battlefieldLayout', () => {
   it("draws a card attached to another board's permanent at its own place", () => {
     // My aura on your creature: your creature is laid out on your board, not this one.
     const aura = card({ id: 2, x: 0.9, y: 0.8, attached_to: 7 })
-    expect(battlefieldLayout([card({ id: 1 }), aura]).find((i) => i.card.id === 2)).toMatchObject(
-      { x: 0.9, y: 0.8, depth: 0 },
-    )
+    expect(battlefieldLayout([card({ id: 1 }), aura]).find((i) => i.card.id === 2)).toMatchObject({
+      x: 0.9,
+      y: 0.8,
+      depth: 0,
+    })
   })
 
   it('survives an attachment cycle instead of looping forever', () => {
