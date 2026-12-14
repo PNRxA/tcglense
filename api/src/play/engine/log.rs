@@ -18,18 +18,42 @@ use chrono::{DateTime, Utc};
 
 use crate::play::types::{CardInstance, LogEntry, LogKind, MAX_LOG, RoomState, SeatId, Zone};
 
+/// How the log may call one card: by its name, or — when the table was not shown it — by a
+/// placeholder. Built only by [`card_label`] and [`move_label`], so a batch line that wants to
+/// know whether *every* card may be named asks the same rule a single line does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Label {
+    /// "a card" / "a face-down card".
+    Hidden(&'static str),
+    Named(String),
+}
+
+impl Label {
+    pub(super) fn text(&self) -> &str {
+        match self {
+            Label::Hidden(placeholder) => placeholder,
+            Label::Named(name) => name,
+        }
+    }
+}
+
 /// How the log names a card *where it sits*: anything the table has not been shown is
 /// unnamed. A face-down permanent is "a face-down card" (everyone can see something is
 /// there); a card in a hand that its seat has not `revealed`, and any library card, are
 /// "a card". Everything else — the battlefield face up, a graveyard, exile, the command
 /// zone — is public, and named.
-pub(super) fn hidden_label(card: &CardInstance) -> String {
+pub(super) fn card_label(card: &CardInstance) -> Label {
     match card.zone {
-        Zone::Battlefield if card.face_down => "a face-down card".to_string(),
-        Zone::Hand if !card.revealed => "a card".to_string(),
-        Zone::Library => "a card".to_string(),
-        _ => card.def.name.clone(),
+        Zone::Battlefield if card.face_down => Label::Hidden("a face-down card"),
+        Zone::Hand if !card.revealed => Label::Hidden("a card"),
+        Zone::Library => Label::Hidden("a card"),
+        _ => Label::Named(card.def.name.clone()),
     }
+}
+
+/// [`card_label`] as text, for a line about one card.
+pub(super) fn hidden_label(card: &CardInstance) -> String {
+    card_label(card).text().to_string()
 }
 
 pub(super) fn zone_label(zone: Zone) -> &'static str {
@@ -78,7 +102,7 @@ pub(super) fn settle_log(state: &mut RoomState, len_before: usize) -> usize {
 }
 
 /// How the log names a card that moved, without leaking what nobody was shown — the
-/// crossing-zones half of [`hidden_label`]: a card whose source *and* destination are both
+/// crossing-zones half of [`card_label`]: a card whose source *and* destination are both
 /// hidden (or that is going face down) was never shown to the table and stays "a card",
 /// while one landing somewhere public is named, because everyone is about to see it.
 pub(super) fn move_label(
@@ -87,12 +111,73 @@ pub(super) fn move_label(
     to: Zone,
     was_face_down: bool,
     going_face_down: bool,
-) -> String {
+) -> Label {
     let hidden_source = matches!(from, Zone::Library | Zone::Hand) || was_face_down;
     let hidden_destination = matches!(to, Zone::Library | Zone::Hand);
     if going_face_down || (hidden_source && hidden_destination) {
-        "a card".to_string()
+        Label::Hidden("a card")
     } else {
-        name.to_string()
+        Label::Named(name.to_string())
     }
+}
+
+/// The one-card move line, byte-identical for `move_card`, `move_library_card` and a
+/// `move_cards` batch of one.
+pub(super) fn move_text(who: &str, label: &Label, to: Zone) -> String {
+    format!("{who} moved {} to the {}", label.text(), zone_label(to))
+}
+
+// ---------- Batches ----------
+//
+// A batch action (`move_cards`, `tap_cards`, `counter_cards`) writes **one** line for all its
+// cards, built from the very labels a single line would use: it names the cards only when
+// *every* label is a name and there are at most [`NAMED_BATCH_CAP`] of them; otherwise it
+// gives a count. So one hidden card anywhere in the batch makes the whole line a count — a
+// list that named the rest would say which card was the hidden one by elimination.
+
+/// The most cards a batch line names before it falls back to a count.
+pub(super) const NAMED_BATCH_CAP: usize = 6;
+
+/// "Forest", "Forest and Island", "Forest, Island and Swamp" — when every label is a name and
+/// there are 1..=[`NAMED_BATCH_CAP`] of them; `None` otherwise (the caller says a count).
+pub(super) fn name_list(labels: &[Label]) -> Option<String> {
+    if labels.is_empty() || labels.len() > NAMED_BATCH_CAP {
+        return None;
+    }
+    let names: Vec<&str> = labels
+        .iter()
+        .map(|label| match label {
+            Label::Named(name) => Some(name.as_str()),
+            Label::Hidden(_) => None,
+        })
+        .collect::<Option<_>>()?;
+    Some(match names.split_last() {
+        Some((last, [])) => (*last).to_string(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    })
+}
+
+/// The one line of a `move_cards` batch. One card is exactly [`move_text`]; a few public cards
+/// are named ([`name_list`]); anything else is a count, and — when every card left the same
+/// zone, `from` — where they came from (zone sizes are public, so this says nothing new).
+pub(super) fn batch_move_text(who: &str, labels: &[Label], from: Option<Zone>, to: Zone) -> String {
+    if let [label] = labels {
+        return move_text(who, label, to);
+    }
+    let to = zone_label(to);
+    if let Some(names) = name_list(labels) {
+        return format!("{who} moved {names} to the {to}");
+    }
+    let count = cards_phrase(labels.len());
+    match from {
+        Some(from) => format!("{who} moved {count} from their {} to the {to}", zone_label(from)),
+        None => format!("{who} moved {count} to the {to}"),
+    }
+}
+
+/// How a batch line over cards *where they sit* names them: the names when [`name_list`]
+/// allows, else a count ("6 cards").
+pub(super) fn batch_targets(labels: &[Label]) -> String {
+    name_list(labels).unwrap_or_else(|| cards_phrase(labels.len()))
 }

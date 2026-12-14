@@ -21,7 +21,7 @@ use std::collections::BTreeSet;
 use chrono::{DateTime, Utc};
 
 use crate::play::engine::layout::{Row, auto_slot, row_for};
-use crate::play::engine::log::{cards_phrase, move_label, push_log, zone_label};
+use crate::play::engine::log::{Label, cards_phrase, move_label, move_text, push_log};
 use crate::play::engine::table::{
     clamp01, clear_peeked, controlled, forget_peeked, holder_of, remove_from_zone, require_seat,
     seat_name, seat_pos, set_peeked, was_peeked, zone_vec_mut,
@@ -109,6 +109,64 @@ pub(super) fn mulligan(
         return Err(ActionError::Invalid("that hand is too big"));
     }
     let pos = require_seat(state, actor)?;
+    let take = hand_into_library_and_draw(state, pos, actor, hand_size, rng, changes);
+    push_log(
+        state,
+        now,
+        LogKind::Action,
+        Some(actor),
+        format!("{who} mulliganed to {}", cards_phrase(take)),
+    );
+
+    Ok(())
+}
+
+/// Shuffle the hand into the library and draw `n` — the same body as [`mulligan`], worded
+/// for what it is (a "wheel", "shuffle your hand into your library, then draw that many")
+/// rather than as a mulligan. `n` defaults to the size of the hand it shuffled away, capped
+/// at [`MAX_HAND_SIZE`]; an explicit `n` over that cap is refused like a mulligan's. An empty
+/// hand is allowed: it is a shuffle and a draw of `n` (zero by default).
+pub(super) fn redraw_hand(
+    state: &mut RoomState,
+    actor: SeatId,
+    n: Option<u32>,
+    rng: &mut PlayRng,
+    now: DateTime<Utc>,
+    changes: &mut Changes,
+) -> Result<(), ActionError> {
+    let who = seat_name(state, actor);
+    if n.is_some_and(|n| n > MAX_HAND_SIZE) {
+        return Err(ActionError::Invalid("that hand is too big"));
+    }
+    let pos = require_seat(state, actor)?;
+    let held = u32::try_from(state.seats[pos].hand.len()).unwrap_or(u32::MAX);
+    let n = n.unwrap_or_else(|| held.min(MAX_HAND_SIZE));
+    let take = hand_into_library_and_draw(state, pos, actor, n, rng, changes);
+    push_log(
+        state,
+        now,
+        LogKind::Action,
+        Some(actor),
+        format!(
+            "{who} shuffled their hand into their library and drew {}",
+            cards_phrase(take)
+        ),
+    );
+
+    Ok(())
+}
+
+/// The body [`mulligan`] and [`redraw_hand`] share: the hand goes into the library, the
+/// library is shuffled, `n` come off the top (clamped to what is there), and the peek is
+/// forgotten. Answers how many were drawn. Validation is the caller's.
+fn hand_into_library_and_draw(
+    state: &mut RoomState,
+    pos: usize,
+    actor: SeatId,
+    n: u32,
+    rng: &mut PlayRng,
+    changes: &mut Changes,
+) -> usize {
     let old: Vec<CardId> = std::mem::take(&mut state.seats[pos].hand);
     for id in &old {
         if let Some(card) = state.cards.get_mut(id) {
@@ -120,7 +178,7 @@ pub(super) fn mulligan(
     let mut library = std::mem::take(&mut state.seats[pos].library);
     library.extend_from_slice(&old);
     rng.shuffle(&mut library);
-    let take = (hand_size as usize).min(library.len());
+    let take = (n as usize).min(library.len());
     let hand: Vec<CardId> = library.drain(0..take).collect();
     for id in &hand {
         if let Some(card) = state.cards.get_mut(id) {
@@ -132,15 +190,7 @@ pub(super) fn mulligan(
     state.seats[pos].hand = hand;
     state.seats[pos].peeked.clear();
     changes.seats.insert(actor);
-    push_log(
-        state,
-        now,
-        LogKind::Action,
-        Some(actor),
-        format!("{who} mulliganed to {}", cards_phrase(take)),
-    );
-
-    Ok(())
+    take
 }
 
 /// Move a card the actor controls and can see.
@@ -160,9 +210,8 @@ pub(super) fn move_card(
     // A library card is not addressable here: the actor was never shown it, so it
     // reads as unknown (`move_library_card` is the peek-driven door).
     controlled(state, card, actor)?;
-    move_card_core(
-        state, actor, card, zone, placement, x, y, face_down, now, changes,
-    );
+    let moved = move_card_core(state, actor, card, zone, placement, x, y, face_down, changes);
+    log_move(state, actor, moved, now);
 
     Ok(())
 }
@@ -194,9 +243,8 @@ pub(super) fn move_library_card(
     if instance.owner != actor || !was_peeked(state, actor, card) {
         return Err(ActionError::NoSuchCard);
     }
-    move_card_core(
-        state, actor, card, zone, placement, x, y, face_down, now, changes,
-    );
+    let moved = move_card_core(state, actor, card, zone, placement, x, y, face_down, changes);
+    log_move(state, actor, moved, now);
 
     Ok(())
 }
@@ -373,10 +421,34 @@ pub(super) fn search_library(
     })
 }
 
-/// The shared body of `move_card` / `move_library_card`, after the caller has established
-/// that `id` exists and the actor may move it.
+/// What [`move_card_core`] did to one card, for the caller's log line: where it came from,
+/// where it went, and how the log may call it ([`move_label`] — "a card" when the move kept
+/// it hidden, its name otherwise).
+pub(super) struct Moved {
+    pub(super) from: Zone,
+    pub(super) to: Zone,
+    pub(super) label: Label,
+}
+
+fn log_move(state: &mut RoomState, actor: SeatId, moved: Option<Moved>, now: DateTime<Utc>) {
+    let Some(moved) = moved else {
+        return;
+    };
+    let who = seat_name(state, actor);
+    let text = move_text(&who, &moved.label, moved.to);
+    push_log(state, now, LogKind::Action, Some(actor), text);
+}
+
+/// **The** body of every card move — `move_card`, `move_library_card` and each card of a
+/// `move_cards` batch — after the caller has established that `id` exists and the actor may
+/// move it. It lifts the card out of the list that holds it, detaches whatever was attached to
+/// it, deletes a token leaving the battlefield, resets what a zone change resets (tapped,
+/// attachment, face, counters, `revealed`), files it into the owner's zone (the controller's
+/// on the battlefield; the auto-layout when no position is given) at the placement asked for,
+/// and keeps the peek honest. It does **not** log: the caller writes the one line its action
+/// gets, from the [`Moved`] it answers (`None` only for an id that does not exist).
 #[allow(clippy::too_many_arguments)]
-fn move_card_core(
+pub(super) fn move_card_core(
     state: &mut RoomState,
     actor: SeatId,
     id: CardId,
@@ -385,23 +457,18 @@ fn move_card_core(
     x: Option<f32>,
     y: Option<f32>,
     face_down: Option<bool>,
-    now: DateTime<Utc>,
     changes: &mut Changes,
-) {
-    let Some(card) = state.cards.get(&id) else {
-        return;
-    };
+) -> Option<Moved> {
+    let card = state.cards.get(&id)?;
     let from = card.zone;
     let holder = holder_of(card);
     let owner = card.owner;
     let was_face_down = card.face_down;
     let is_token = card.def.is_token;
-    let name = card.def.name.clone();
-    let who = seat_name(state, actor);
 
     let going_face_down = to == Zone::Battlefield && face_down == Some(true);
-    let label = move_label(&name, from, to, was_face_down, going_face_down);
-    let text = format!("{who} moved {label} to the {}", zone_label(to));
+    let label = move_label(&card.def.name, from, to, was_face_down, going_face_down);
+    let moved = Moved { from, to, label };
 
     // Only the battlefield is the *controller's*: every other zone belongs to the card's
     // owner, so a borrowed permanent goes to its owner's graveyard and the loan ends there.
@@ -435,8 +502,7 @@ fn move_card_core(
     if leaving_battlefield && is_token {
         state.cards.remove(&id);
         changes.removed.insert(id);
-        push_log(state, now, LogKind::Action, Some(actor), text);
-        return;
+        return Some(moved);
     }
 
     let touching_battlefield = from == Zone::Battlefield || to == Zone::Battlefield;
@@ -455,10 +521,10 @@ fn move_card_core(
         }
     }
     if to == Zone::Battlefield {
-        // No position at all (the menu's "Play", an assistant's move): the auto-layout files
-        // it into its type's row beside what is there — read off the face the table sees, so
-        // a face-down card takes the creature row whatever it is. One coordinate given keeps
-        // the other at the centre, as before.
+        // No position at all (the menu's "Play", an assistant's move, every card of a batch):
+        // the auto-layout files it into its type's row beside what is there — read off the
+        // face the table sees, so a face-down card takes the creature row whatever it is. One
+        // coordinate given keeps the other at the centre, as before.
         let (x, y) = match (x, y) {
             (None, None) => {
                 let row = state
@@ -500,5 +566,5 @@ fn move_card_core(
         clear_peeked(state, destination);
     }
     changes.cards.insert(id);
-    push_log(state, now, LogKind::Action, Some(actor), text);
+    Some(moved)
 }

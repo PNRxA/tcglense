@@ -3,6 +3,8 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import PlayCard from '@/components/play/table/PlayCard.vue'
 import PlayCardMenu from '@/components/play/table/PlayCardMenu.vue'
 import PlayHandActionBar from '@/components/play/table/PlayHandActionBar.vue'
+import PlaySelectionBar from '@/components/play/table/PlaySelectionBar.vue'
+import PlayZoneVerbs from '@/components/play/table/PlayZoneVerbs.vue'
 import { usePlayTableContext } from '@/composables/usePlayTable'
 import { fanLayout } from '@/lib/playTable'
 import type { PlayCardView } from '@/lib/api/play'
@@ -97,7 +99,12 @@ function onLeave(event: PointerEvent) {
     bar, which sits above the row's top edge, has to live in the outer one or it is invisible
     exactly when it matters. -->
   <div class="relative w-full shrink-0">
-    <PlayHandActionBar />
+    <PlaySelectionBar v-if="table.selection.showBar.value && !table.viewer.value" />
+    <PlayHandActionBar v-else />
+    <!-- The whole-hand verbs (discard, redraw, wheel): a corner button over the row. -->
+    <div class="absolute top-1 right-1 z-30">
+      <PlayZoneVerbs source="hand" side="top" />
+    </div>
 
     <div
       ref="el"
@@ -132,6 +139,7 @@ function onLeave(event: PointerEvent) {
               :game="table.store.game"
               size="small"
               :selected="table.selectedId.value === card.id"
+              :picked="table.selection.has(card.id)"
               :dragging="table.drag.value?.cardId === card.id && table.drag.value.moved"
               @pointerdown="(event: PointerEvent) => onPointerDown(event, card)"
               @dblclick="table.playCard(card)"

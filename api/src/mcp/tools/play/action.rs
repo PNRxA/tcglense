@@ -280,6 +280,43 @@ pub enum PlayAction {
     SearchLibrary,
     /// Concede: you are out of the game (the last seat standing wins).
     Concede,
+    /// Move many cards you control (1–400 distinct card ids, none from a library) to one of
+    /// your zones in one move — discard a hand, exile a graveyard, put several back on your
+    /// library. All or nothing: one card you can't move refuses the whole move. No position:
+    /// battlefield arrivals each take the next free place in the row for their type. For the
+    /// library, graveyard, exile or command zone the list is the final top-to-bottom order
+    /// (placement top, the default, puts the first listed on top; bottom puts the last listed
+    /// at the very bottom). face_down puts them all onto the battlefield face down.
+    MoveCards {
+        cards: Vec<CardId>,
+        zone: PlayZone,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "PlayPlacement")]
+        placement: Option<PlayPlacement>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "bool")]
+        face_down: Option<bool>,
+    },
+    /// Tap (tapped true) or untap many of your permanents (1–400 distinct card ids) in one
+    /// move. All or nothing.
+    TapCards {
+        cards: Vec<CardId>,
+        tapped: bool,
+    },
+    /// Add delta (negative removes) to a named counter on each of many permanents you control
+    /// (1–400 distinct card ids) in one move. All or nothing.
+    CounterCards {
+        cards: Vec<CardId>,
+        name: String,
+        delta: i32,
+    },
+    /// Shuffle your hand into your library, then draw n (0–30; omit it to draw as many as the
+    /// hand held) — a "wheel". Not a mulligan: use mulligan for that.
+    RedrawHand {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "u32")]
+        n: Option<u32>,
+    },
 }
 
 fn one() -> u32 {
@@ -367,6 +404,22 @@ impl From<PlayAction> for Action {
             PlayAction::LookTop { n } => Action::LookTop { n },
             PlayAction::SearchLibrary => Action::SearchLibrary,
             PlayAction::Concede => Action::Concede,
+            PlayAction::MoveCards {
+                cards,
+                zone,
+                placement,
+                face_down,
+            } => Action::MoveCards {
+                cards,
+                zone: zone.into(),
+                placement: placement.map(Into::into),
+                face_down,
+            },
+            PlayAction::TapCards { cards, tapped } => Action::TapCards { cards, tapped },
+            PlayAction::CounterCards { cards, name, delta } => {
+                Action::CounterCards { cards, name, delta }
+            }
+            PlayAction::RedrawHand { n } => Action::RedrawHand { n },
         }
     }
 }
@@ -403,7 +456,11 @@ pub fn offered(action: &Action) -> bool {
         | Action::Chat { .. }
         | Action::LookTop { .. }
         | Action::SearchLibrary
-        | Action::Concede => true,
+        | Action::Concede
+        | Action::MoveCards { .. }
+        | Action::TapCards { .. }
+        | Action::CounterCards { .. }
+        | Action::RedrawHand { .. } => true,
         // The host's (an assistant seat never is), and a screen-only drag.
         Action::SetActive { .. } | Action::EndGame { .. } | Action::SetPosition { .. } => false,
     }
@@ -614,6 +671,22 @@ mod tests {
             PlayAction::LookTop { n: 3 },
             PlayAction::SearchLibrary,
             PlayAction::Concede,
+            PlayAction::MoveCards {
+                cards: vec![1, 2],
+                zone: PlayZone::Graveyard,
+                placement: Some(PlayPlacement::Bottom),
+                face_down: Some(false),
+            },
+            PlayAction::TapCards {
+                cards: vec![1, 2],
+                tapped: true,
+            },
+            PlayAction::CounterCards {
+                cards: vec![1, 2],
+                name: "+1/+1".to_string(),
+                delta: 1,
+            },
+            PlayAction::RedrawHand { n: Some(7) },
         ]
     }
 
@@ -653,8 +726,8 @@ mod tests {
                 "{tag} missing from the schema"
             );
         }
-        // …the samples cover every mirror variant (28), and the three left out are not offered.
-        assert_eq!(offered_tags.len(), 28);
+        // …the samples cover every mirror variant (32), and the three left out are not offered.
+        assert_eq!(offered_tags.len(), 32);
         for withheld in ["set_active", "end_game", "set_position"] {
             assert!(!text.contains(&format!("\"{withheld}\"")), "{withheld}");
         }

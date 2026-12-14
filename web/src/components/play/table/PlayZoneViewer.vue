@@ -6,6 +6,8 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import PlayCard from '@/components/play/table/PlayCard.vue'
 import PlayCardMenu from '@/components/play/table/PlayCardMenu.vue'
+import PlaySelectionBar from '@/components/play/table/PlaySelectionBar.vue'
+import PlayZoneVerbs from '@/components/play/table/PlayZoneVerbs.vue'
 import { usePlayTableContext } from '@/composables/usePlayTable'
 import { cardName, zoneLabel } from '@/lib/playTable'
 import type { PlayCardView, PlayZone } from '@/lib/api/play'
@@ -153,6 +155,34 @@ function pull(card: PlayCardView, zone: PlayZone, placement: 'top' | 'bottom' | 
   pulled.value = new Set(pulled.value).add(card.id)
 }
 
+/**
+ * A click on one of my own pile's cards: a modifier click (or any click in select mode) picks
+ * it into the selection, so a graveyard's five creatures go back in one `move_cards`.
+ */
+function onCardClick(event: MouseEvent, card: PlayCardView) {
+  if (!ownZone.value || isPeek.value) return
+  const modifier = event.shiftKey || event.ctrlKey || event.metaKey
+  if (modifier || table.selection.touchMode.value) table.selection.toggle(card)
+}
+
+// A pile's selection lives only as long as the pile is on screen: once the viewer closes there
+// is nothing left showing which of the graveyard's cards are picked.
+watch(open, (isOpen) => {
+  const zone = table.selection.zone.value
+  if (!isOpen && zone !== null && zone !== 'battlefield' && zone !== 'hand') {
+    table.selection.clear()
+  }
+})
+
+/** Whether the selection bar belongs in this dialog: a selection in the zone being shown. */
+const showsSelection = computed(
+  () =>
+    ownZone.value &&
+    !isPeek.value &&
+    table.selection.showBar.value &&
+    (table.selection.zone.value === null || table.selection.zone.value === viewerZone.value),
+)
+
 function onOpenChange(value: boolean) {
   if (!value) table.closeViewer()
 }
@@ -195,7 +225,13 @@ function onOpenChange(value: boolean) {
         >
           <li v-for="(card, index) in cards" :key="card.id" class="space-y-1">
             <PlayCardMenu v-if="ownZone" :card="card" :zone="viewerZone">
-              <PlayCard :card="card" :game="table.store.game" size="small" />
+              <PlayCard
+                :card="card"
+                :game="table.store.game"
+                size="small"
+                :picked="!isPeek && table.selection.has(card.id)"
+                @click="(event: MouseEvent) => onCardClick(event, card)"
+              />
             </PlayCardMenu>
             <PlayCard v-else :card="card" :game="table.store.game" size="small" />
 
@@ -271,7 +307,14 @@ function onOpenChange(value: boolean) {
         </ul>
       </div>
 
+      <div v-if="showsSelection" class="mt-3">
+        <PlaySelectionBar inline />
+      </div>
+
       <div class="mt-4 flex flex-wrap items-center justify-end gap-2">
+        <div v-if="ownZone && !isPeek && viewerZone === 'graveyard'" class="mr-auto">
+          <PlayZoneVerbs source="graveyard" label="Whole graveyard…" side="top" />
+        </div>
         <p v-if="isPeek && !isLookTop" class="text-warning mr-auto text-xs">
           Remember to shuffle when you're done.
         </p>

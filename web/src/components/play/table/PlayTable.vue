@@ -155,6 +155,13 @@ const ghostStyle = computed(() => {
       aria-hidden="true"
     >
       <PlayCard :card="dragCard" :game="store.game" size="small" :interactive="false" />
+      <!-- Dragging a selected card carries the whole selection: say how many go with it. -->
+      <span
+        v-if="table.selection.active.value && table.selection.has(dragCard.id)"
+        class="bg-primary text-primary-foreground absolute -top-2 -right-2 rounded-full px-1.5 text-xs font-semibold tabular-nums shadow"
+      >
+        {{ table.selection.cards.value.length }}
+      </span>
     </div>
 
     <PlayCardPreview />

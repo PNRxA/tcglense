@@ -13,7 +13,12 @@ import {
 import { usePlayRoomStore } from '@/stores/playRoom'
 import { useWakeLock, type WakeLock } from '@/composables/useWakeLock'
 import {
-  PLAY_COUNTER_NAME_MAX,
+  promptCounterName,
+  usePlaySelection,
+  type PlaySelection,
+} from '@/composables/usePlaySelection'
+import { isActivatableTarget, isTypingTarget, overlayOpen, watchMedia } from '@/lib/playDom'
+import {
   PLAY_DEFAULT_DROP,
   PLAY_LONG_PRESS_MS,
   PLAY_LOOK_TOP_MAX,
@@ -109,6 +114,8 @@ export interface PlayTableApi {
   /** The card the pointer or keyboard focus is on — what a bare `T`/`F` acts upon. */
   hoveredId: Ref<number | null>
   selectedId: Ref<number | null>
+  /** Multi-select and every many-cards verb (`composables/usePlaySelection`). */
+  selection: PlaySelection
   drag: Ref<PlayDragState | null>
   preview: Ref<PlayPreviewState | null>
   viewer: Ref<PlayViewerState | null>
@@ -185,73 +192,6 @@ export function usePlayTableContext(): PlayTableApi {
   return api
 }
 
-/**
- * Keep `target` in step with a media query.
- *
- * `matchMedia` rather than a resize listener: the browser already knows the answer and tells us
- * when it changes, which is one subscription instead of a handler that runs on every pixel of a
- * drag-resize. Guarded on both sides because jsdom has no real media engine.
- */
-function watchMedia(query: string, target: Ref<boolean>): void {
-  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
-  let list: MediaQueryList
-  try {
-    list = window.matchMedia(query)
-  } catch {
-    return
-  }
-  target.value = list.matches
-  const onChange = (event: MediaQueryListEvent) => {
-    target.value = event.matches
-  }
-  list.addEventListener?.('change', onChange)
-  onScopeDispose(() => list.removeEventListener?.('change', onChange))
-}
-
-/**
- * True for an element that Space/Enter already means something to — a button, a link, a menu
- * entry. Those two keys pass the turn, and a player whose focus is on "Draw" pressing Enter
- * means *draw*, not *draw and then hand the turn over*. The letter shortcuts have no such
- * clash, so they are not gated on this — a card is a button, and `T` on a focused card has to
- * keep working.
- */
-function isActivatableTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false
-  return target.closest('a[href],button,summary,[role="menuitem"],[role="menuitemradio"]') !== null
-}
-
-/** True for a keystroke aimed at a text field — chat must never eat a shortcut key. */
-function isTypingTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false
-  if (target.isContentEditable) return true
-  const tag = target.tagName
-  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
-}
-
-/**
- * True while something modal owns the screen: a dialog (the zone viewer, the token and attach
- * dialogs, the concede confirm), the log sheet, or an open card/table menu.
- *
- * Single-letter shortcuts act on whatever the pointer last touched, which is exactly the wrong
- * thing to do while a player is reading their library or picking a token: moving the pointer
- * across an open dialog leaves `hoveredId` on a card behind it, so `S` would shuffle the very
- * library they are in the middle of searching. Keys that belong to an overlay (Escape, arrows,
- * Enter on a menu item) are the overlay's own, and reka handles them.
- *
- * The preview is the one exception, and carries `data-play-preview` to say so: it is a picture
- * that follows the pointer around the table rather than something that takes the screen, and
- * gating shortcuts on a hover would turn every shortcut off whenever a card is under the
- * pointer — which is to say, always.
- */
-function overlayOpen(): boolean {
-  if (typeof document === 'undefined') return false
-  return (
-    document.querySelector(
-      '[role="dialog"]:not([data-play-preview]),[role="alertdialog"],[role="menu"]',
-    ) !== null
-  )
-}
-
 /** Create the table engine and provide it to the subtree. Called once, by `PlayTable`. */
 export function usePlayTable(): PlayTableApi {
   const store = usePlayRoomStore()
@@ -302,6 +242,7 @@ export function usePlayTable(): PlayTableApi {
    * about long after the last action.
    */
   const canAct = computed(() => store.status === 'playing')
+  const selection = usePlaySelection(store, canAct)
 
   let battlefield: HTMLElement | null = null
   function setBattlefield(el: HTMLElement | null) {
@@ -439,6 +380,17 @@ export function usePlayTable(): PlayTableApi {
       // A press that never travelled: a click, unless it was long enough to be the gesture
       // that opened the menu — that one is already spent.
       if (pressWasLongPress(state)) return
+      // A modifier click (or any tap in touch select mode) picks the card into the selection.
+      if (event.shiftKey || event.ctrlKey || event.metaKey || selection.touchMode.value) {
+        // The card a plain click picked a moment ago is where the selection starts from.
+        const prev = selectedId.value === null ? undefined : store.card(selectedId.value)
+        if (prev && prev.id !== card.id && selection.cards.value.length === 0) {
+          selection.toggle(prev)
+        }
+        selection.toggle(card)
+        return
+      }
+      selection.clear()
       // On the battlefield a click is tap/untap; anywhere else it is just a selection (the
       // menu and double-click carry the verbs there).
       selectedId.value = card.id
@@ -469,6 +421,11 @@ export function usePlayTable(): PlayTableApi {
     }
     if (!isMine(card)) return
     if (target.zone === state.zone) return
+    // A selected card carries the whole selection with it: one `move_cards`.
+    if (selection.active.value && selection.has(card.id)) {
+      selection.moveTo(target.zone, 'top')
+      return
+    }
     moveCard(card, target.zone, { placement: 'top' })
   }
 
@@ -703,14 +660,8 @@ export function usePlayTable(): PlayTableApi {
         addCounter(card, 'loyalty', -1)
         return
       case 'counter_custom': {
-        const answer = window.prompt('Counter name', 'charge')?.trim()
-        if (!answer) return
-        // Past `PLAY_COUNTER_NAME_MAX` the engine refuses the action rather than truncating
-        // it, so clamp here; `trimEnd` because a cut mid-phrase leaves a trailing space, and
-        // "poison " is a second counter as far as the map on the card is concerned.
-        const name = answer.slice(0, PLAY_COUNTER_NAME_MAX).trimEnd()
-        if (!name) return
-        addCounter(card, name, 1)
+        const name = promptCounterName()
+        if (name) addCounter(card, name, 1)
         return
       }
       case 'reveal':
@@ -803,7 +754,7 @@ export function usePlayTable(): PlayTableApi {
       if (preview.value) {
         event.preventDefault()
         closePreview()
-      }
+      } else if (!overlayOpen() && selection.clear()) event.preventDefault()
       return
     }
     if (overlayOpen()) return
@@ -811,7 +762,11 @@ export function usePlayTable(): PlayTableApi {
     const card = focusCard.value
     switch (event.key.toLowerCase()) {
       case 't':
-        if (card && isMine(card) && card.zone === 'battlefield') {
+        // A battlefield multi-selection taps as one: any untapped → tap all, else untap all.
+        if (selection.active.value && selection.zone.value === 'battlefield') {
+          event.preventDefault()
+          selection.tapAll()
+        } else if (card && isMine(card) && card.zone === 'battlefield') {
           event.preventDefault()
           tapCard(card)
         }
@@ -886,6 +841,7 @@ export function usePlayTable(): PlayTableApi {
     store,
     hoveredId,
     selectedId,
+    selection,
     drag,
     preview,
     viewer,

@@ -1,0 +1,793 @@
+//! The batch actions (`move_cards`, `tap_cards`, `counter_cards`) and `redraw_hand`, tested
+//! as **sequences**: what a batch leaves behind is what the next action reads, so most tests
+//! here act after the batch too (shuffle, draw, a peeked id …), not only inspect it.
+
+use super::*;
+use crate::play::types::MAX_BATCH_CARDS;
+
+fn batch(cards: Vec<CardId>, zone: Zone) -> Action {
+    Action::MoveCards {
+        cards,
+        zone,
+        placement: None,
+        face_down: None,
+    }
+}
+
+fn batch_at(cards: Vec<CardId>, zone: Zone, placement: Placement) -> Action {
+    Action::MoveCards {
+        cards,
+        zone,
+        placement: Some(placement),
+        face_down: None,
+    }
+}
+
+/// Put Alice's first `n` hand cards onto her battlefield (one move each) and answer them.
+fn board(state: &mut RoomState, rng: &mut PlayRng, n: usize) -> Vec<CardId> {
+    (0..n).map(|_| play_from_hand(state, rng, ALICE, 0)).collect()
+}
+
+fn token(name: &str, count: u32) -> Action {
+    Action::CreateToken {
+        name: name.to_string(),
+        card_id: None,
+        type_line: Some("Token Creature — Soldier".to_string()),
+        power_toughness: Some("1/1".to_string()),
+        colors: vec![],
+        x: None,
+        y: None,
+        count,
+    }
+}
+
+fn tokens_of(state: &RoomState, name: &str) -> Vec<CardId> {
+    state
+        .cards
+        .values()
+        .filter(|c| c.def.name == name)
+        .map(|c| c.id)
+        .collect()
+}
+
+/// A refused action left the table exactly as it was — the whole state, version and log.
+fn refused_cleanly(
+    state: &mut RoomState,
+    rng: &mut PlayRng,
+    action: Action,
+    want: ActionError,
+) {
+    let before = state.clone();
+    assert_eq!(fails(state, rng, ALICE, action.clone()), want, "{action:?}");
+    assert_eq!(*state, before, "{action:?} changed the table");
+}
+
+// ---------- move_cards: refusals ----------
+
+#[test]
+fn a_bad_id_anywhere_refuses_the_whole_batch_and_changes_nothing() {
+    let (mut state, mut rng) = started(2);
+    let mine = board(&mut state, &mut rng, 3);
+    let bobs = play_from_hand(&mut state, &mut rng, BOB, 0);
+    let library = seat_of(&state, ALICE).library[0];
+    let hand = seat_of(&state, ALICE).hand[0];
+
+    // A foreign card last: the first two are fine, and still nothing moves.
+    let mut with_foreign = mine.clone();
+    with_foreign.push(bobs);
+    refused_cleanly(
+        &mut state,
+        &mut rng,
+        batch(with_foreign, Zone::Graveyard),
+        ActionError::NotYourCard,
+    );
+    // A library card is unknown here, as for `move_card` — even the actor's own.
+    refused_cleanly(
+        &mut state,
+        &mut rng,
+        batch(vec![mine[0], library], Zone::Graveyard),
+        ActionError::NoSuchCard,
+    );
+    // Bob's library card too (never an existence oracle).
+    let bobs_library = seat_of(&state, BOB).library[0];
+    refused_cleanly(
+        &mut state,
+        &mut rng,
+        batch(vec![hand, bobs_library], Zone::Graveyard),
+        ActionError::NoSuchCard,
+    );
+    refused_cleanly(
+        &mut state,
+        &mut rng,
+        batch(vec![mine[0], 999_999_999], Zone::Exile),
+        ActionError::NoSuchCard,
+    );
+    refused_cleanly(
+        &mut state,
+        &mut rng,
+        batch(vec![mine[0], mine[1], mine[0]], Zone::Exile),
+        ActionError::Invalid("those cards repeat"),
+    );
+    refused_cleanly(
+        &mut state,
+        &mut rng,
+        batch(vec![], Zone::Exile),
+        ActionError::Invalid("no cards given"),
+    );
+    let over: Vec<CardId> = (1..=(MAX_BATCH_CARDS as CardId + 1)).collect();
+    refused_cleanly(
+        &mut state,
+        &mut rng,
+        batch(over, Zone::Exile),
+        ActionError::Invalid("that is too many cards at once"),
+    );
+}
+
+#[test]
+fn the_bound_admits_a_whole_deck() {
+    // The bound is the deck cap: the list's own check passes at exactly MAX_BATCH_CARDS
+    // (the ids below are unknown, so the per-card check is what refuses).
+    let (mut state, mut rng) = started(2);
+    let at_cap: Vec<CardId> = (1..=(MAX_BATCH_CARDS as CardId)).collect();
+    let err = fails(&mut state, &mut rng, ALICE, batch(at_cap, Zone::Exile));
+    assert!(
+        matches!(err, ActionError::NoSuchCard | ActionError::NotYourCard),
+        "{err:?}"
+    );
+    assert_eq!(MAX_BATCH_CARDS, crate::play::types::MAX_DECK_CARDS);
+}
+
+#[test]
+fn a_batch_is_one_version_and_one_log_line() {
+    let (mut state, mut rng) = started(2);
+    let hand = seat_of(&state, ALICE).hand.clone();
+    let version = state.version;
+    let log_len = state.log.len();
+    let out = act(&mut state, &mut rng, ALICE, batch(hand.clone(), Zone::Graveyard));
+    assert_eq!(state.version, version + 1);
+    assert_eq!(state.log.len(), log_len + 1);
+    assert_eq!(out.changes.log_from, log_len);
+    assert!(seat_of(&state, ALICE).hand.is_empty());
+    assert_eq!(seat_of(&state, ALICE).graveyard, hand, "first listed on top");
+    for id in &hand {
+        assert!(out.changes.cards.contains(id));
+    }
+}
+
+// ---------- move_cards: what each card goes through ----------
+
+#[test]
+fn a_battlefield_batch_to_the_graveyard_resets_detaches_and_deletes_tokens() {
+    let (mut state, mut rng) = started(2);
+    let mine = board(&mut state, &mut rng, 3);
+    act(&mut state, &mut rng, ALICE, token("Soldier", 2));
+    let soldiers = tokens_of(&state, "Soldier");
+    assert_eq!(soldiers.len(), 2);
+    // An Aura on one of the moved cards, which itself stays.
+    let aura = mine[2];
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::Attach {
+            card: aura,
+            to: Some(mine[0]),
+        },
+    );
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::Tap {
+            card: mine[0],
+            tapped: true,
+        },
+    );
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::Counter {
+            card: mine[1],
+            name: "+1/+1".to_string(),
+            delta: 2,
+        },
+    );
+
+    let moving = vec![mine[0], soldiers[0], mine[1], soldiers[1]];
+    let out = act(&mut state, &mut rng, ALICE, batch(moving, Zone::Graveyard));
+
+    for soldier in &soldiers {
+        assert!(!state.cards.contains_key(soldier), "a token ceased to exist");
+        assert!(out.changes.removed.contains(soldier));
+        assert!(!seat_of(&state, ALICE).graveyard.contains(soldier));
+    }
+    assert_eq!(seat_of(&state, ALICE).graveyard, vec![mine[0], mine[1]]);
+    let first = card_of(&state, mine[0]);
+    assert_eq!(first.zone, Zone::Graveyard);
+    assert!(!first.tapped);
+    let second = card_of(&state, mine[1]);
+    assert!(second.counters.is_empty(), "counters clear off the battlefield");
+    // The Aura stayed, unattached, and is in the patch.
+    let aura_card = card_of(&state, aura);
+    assert_eq!(aura_card.zone, Zone::Battlefield);
+    assert_eq!(aura_card.attached_to, None);
+    assert!(out.changes.cards.contains(&aura));
+    // Four public cards: named, tokens included, in the order listed.
+    let name = |id: CardId| card_of(&state, id).def.name.clone();
+    assert_eq!(
+        last_log(&state),
+        format!(
+            "Alice moved {}, Soldier, {} and Soldier to the graveyard",
+            name(mine[0]),
+            name(mine[1])
+        )
+    );
+}
+
+#[test]
+fn a_stolen_permanent_in_a_batch_goes_to_its_owners_graveyard() {
+    let (mut state, mut rng) = started(2);
+    let bobs = play_from_hand(&mut state, &mut rng, BOB, 0);
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::TakeControl {
+            card: bobs,
+            x: None,
+            y: None,
+        },
+    );
+    let mine = board(&mut state, &mut rng, 1)[0];
+    let out = act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        batch(vec![bobs, mine], Zone::Graveyard),
+    );
+    assert_eq!(seat_of(&state, BOB).graveyard, vec![bobs]);
+    assert_eq!(seat_of(&state, ALICE).graveyard, vec![mine]);
+    assert_eq!(card_of(&state, bobs).controller, BOB, "the loan ends there");
+    assert!(out.changes.seats.contains(&ALICE));
+    assert!(out.changes.seats.contains(&BOB));
+}
+
+#[test]
+fn hand_to_library_logs_a_count_and_clears_the_peek() {
+    let (mut state, mut rng) = started(2);
+    // Peek at the top three, then put the hand on top of the library in one move.
+    act(&mut state, &mut rng, ALICE, Action::LookTop { n: 3 });
+    let peeked = seat_of(&state, ALICE).peeked.clone();
+    assert_eq!(peeked.len(), 3);
+    let hand = seat_of(&state, ALICE).hand.clone();
+    act(&mut state, &mut rng, ALICE, batch(hand.clone(), Zone::Library));
+    assert!(seat_of(&state, ALICE).peeked.is_empty());
+    assert_eq!(&seat_of(&state, ALICE).library[..7], hand.as_slice());
+    assert_eq!(last_log(&state), "Alice moved 7 cards from their hand to the library");
+    for id in &hand {
+        assert!(!last_log(&state).contains(&card_of(&state, *id).def.name));
+    }
+    // The id the peek showed is no longer addressable.
+    assert_eq!(
+        fails(
+            &mut state,
+            &mut rng,
+            ALICE,
+            lib_move(peeked[0], Zone::Hand, None)
+        ),
+        ActionError::NoSuchCard
+    );
+}
+
+#[test]
+fn another_seat_learns_nothing_from_a_hand_to_library_batch() {
+    let (mut state, mut rng) = started(2);
+    let hand = seat_of(&state, ALICE).hand.clone();
+    let out = act(&mut state, &mut rng, ALICE, batch(hand.clone(), Zone::Library));
+    for viewer in [Some(BOB), None] {
+        let patch = view::patch_for(&state, &out.changes, viewer);
+        for id in &hand {
+            assert!(patch.cards.iter().all(|c| c.id != *id), "{viewer:?}");
+            assert!(patch.removed.contains(id), "{viewer:?}");
+        }
+        let alice = patch.seats.iter().find(|s| s.id == ALICE).expect("alice");
+        assert_eq!(alice.library_count, 20);
+        assert_eq!(alice.hand_count, 0);
+        let snap = view::snapshot_for(&state, viewer);
+        for id in &hand {
+            assert!(snap.cards.iter().all(|c| c.id != *id), "{viewer:?}");
+        }
+    }
+    // The mover itself sees the library as a count too.
+    let mine = view::patch_for(&state, &out.changes, Some(ALICE));
+    assert!(mine.cards.iter().all(|c| !hand.contains(&c.id)));
+}
+
+#[test]
+fn a_small_public_batch_names_its_cards_in_list_order() {
+    let (mut state, mut rng) = started(2);
+    let mine = board(&mut state, &mut rng, 3);
+    let names: Vec<String> = mine
+        .iter()
+        .map(|id| card_of(&state, *id).def.name.clone())
+        .collect();
+    act(&mut state, &mut rng, ALICE, batch(mine.clone(), Zone::Graveyard));
+    assert_eq!(
+        last_log(&state),
+        format!(
+            "Alice moved {}, {} and {} to the graveyard",
+            names[0], names[1], names[2]
+        )
+    );
+    // Two read "A and B".
+    let back = vec![mine[0], mine[1]];
+    act(&mut state, &mut rng, ALICE, batch(back, Zone::Exile));
+    assert_eq!(
+        last_log(&state),
+        format!("Alice moved {} and {} to the exile", names[0], names[1])
+    );
+}
+
+#[test]
+fn one_face_down_card_makes_the_whole_line_a_count() {
+    let (mut state, mut rng) = started(2);
+    let shown = board(&mut state, &mut rng, 2);
+    let hidden = seat_of(&state, ALICE).hand[0];
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::MoveCard {
+            card: hidden,
+            zone: Zone::Battlefield,
+            placement: None,
+            x: None,
+            y: None,
+            face_down: Some(true),
+        },
+    );
+    let hidden_name = card_of(&state, hidden).def.name.clone();
+    // Face down → a hand is "a card" to `move_label` (hidden source and destination), so the
+    // other two — public on the way out — may not be named beside it either.
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        batch(vec![shown[0], hidden, shown[1]], Zone::Hand),
+    );
+    let line = last_log(&state);
+    assert_eq!(line, "Alice moved 3 cards from their battlefield to the hand");
+    assert!(!line.contains(&hidden_name));
+}
+
+#[test]
+fn going_face_down_in_a_batch_hides_every_card_and_takes_the_creature_row() {
+    let (mut state, mut rng) = started(2);
+    let hand: Vec<CardId> = seat_of(&state, ALICE).hand[..3].to_vec();
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::MoveCards {
+            cards: hand.clone(),
+            zone: Zone::Battlefield,
+            placement: None,
+            face_down: Some(true),
+        },
+    );
+    assert_eq!(last_log(&state), "Alice moved 3 cards from their hand to the battlefield");
+    for id in &hand {
+        let card = card_of(&state, *id);
+        assert!(card.face_down);
+        assert!((card.y - 0.15).abs() < 1e-6, "the creature row");
+    }
+    let bobs_view = view::snapshot_for(&state, Some(BOB));
+    for id in &hand {
+        let seen = bobs_view.cards.iter().find(|c| c.id == *id).expect("seen");
+        assert!(seen.def.is_none());
+    }
+}
+
+#[test]
+fn more_than_the_naming_cap_is_a_count() {
+    let (mut state, mut rng) = started(2);
+    let hand = seat_of(&state, ALICE).hand.clone();
+    act(&mut state, &mut rng, ALICE, batch(hand, Zone::Graveyard));
+    assert_eq!(last_log(&state), "Alice moved 7 cards from their hand to the graveyard");
+    // Mixed sources, more than the cap: a count without a source.
+    let (mut state, mut rng) = started(2);
+    let mine = board(&mut state, &mut rng, 3);
+    let mut cards = mine;
+    cards.extend(seat_of(&state, ALICE).hand.iter().copied());
+    act(&mut state, &mut rng, ALICE, batch(cards, Zone::Exile));
+    assert_eq!(last_log(&state), "Alice moved 7 cards to the exile");
+}
+
+#[test]
+fn a_batch_of_one_logs_exactly_what_move_card_logs() {
+    for zone in [Zone::Graveyard, Zone::Library, Zone::Battlefield, Zone::Exile] {
+        let (mut single, mut rng) = started(2);
+        let (mut batched, mut rng2) = started(2);
+        let id = seat_of(&single, ALICE).hand[0];
+        act(&mut single, &mut rng, ALICE, mv(id, zone));
+        act(&mut batched, &mut rng2, ALICE, batch(vec![id], zone));
+        assert_eq!(last_log(&batched), last_log(&single), "{zone:?}");
+        assert_eq!(batched, single, "{zone:?}: the same table either way");
+    }
+}
+
+#[test]
+fn placement_orders_the_moved_block() {
+    let (mut state, mut rng) = started(2);
+    let hand = seat_of(&state, ALICE).hand.clone();
+    let (a, b, c) = (hand[0], hand[1], hand[2]);
+    // Top: the first listed ends on top.
+    act(&mut state, &mut rng, ALICE, batch_at(vec![a, b], Zone::Graveyard, Placement::Top));
+    assert_eq!(seat_of(&state, ALICE).graveyard, vec![a, b]);
+    act(&mut state, &mut rng, ALICE, batch(vec![c], Zone::Graveyard));
+    assert_eq!(seat_of(&state, ALICE).graveyard, vec![c, a, b]);
+    // Bottom: the last listed ends at the very bottom.
+    let (d, e) = (hand[3], hand[4]);
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        batch_at(vec![d, e], Zone::Graveyard, Placement::Bottom),
+    );
+    assert_eq!(seat_of(&state, ALICE).graveyard, vec![c, a, b, d, e]);
+    // Library, both ways.
+    let (f, g) = (hand[5], hand[6]);
+    act(&mut state, &mut rng, ALICE, batch_at(vec![f], Zone::Library, Placement::Bottom));
+    act(&mut state, &mut rng, ALICE, batch_at(vec![g], Zone::Library, Placement::Top));
+    let library = &seat_of(&state, ALICE).library;
+    assert_eq!(library.first(), Some(&g));
+    assert_eq!(library.last(), Some(&f));
+    // Re-ordering within the graveyard: the same zone, the block back on top in list order.
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        batch_at(vec![e, d], Zone::Graveyard, Placement::Top),
+    );
+    assert_eq!(seat_of(&state, ALICE).graveyard, vec![e, d, c, a, b]);
+}
+
+#[test]
+fn battlefield_arrivals_never_share_a_slot() {
+    let (mut state, mut rng) = started(2);
+    // Draw up so a batch overflows one row's seven slots.
+    act(&mut state, &mut rng, ALICE, Action::Draw { n: 6 });
+    let hand = seat_of(&state, ALICE).hand.clone();
+    assert_eq!(hand.len(), 13);
+    act(&mut state, &mut rng, ALICE, batch(hand.clone(), Zone::Battlefield));
+    let mut spots: Vec<(u32, u32)> = hand
+        .iter()
+        .map(|id| {
+            let c = card_of(&state, *id);
+            assert_eq!(c.zone, Zone::Battlefield);
+            (c.x.to_bits(), c.y.to_bits())
+        })
+        .collect();
+    spots.sort();
+    spots.dedup();
+    assert_eq!(spots.len(), hand.len(), "every card its own slot");
+    assert_eq!(seat_of(&state, ALICE).battlefield, hand, "in list order");
+}
+
+#[test]
+fn graveyard_to_library_then_shuffle() {
+    let (mut state, mut rng) = started(2);
+    let hand = seat_of(&state, ALICE).hand.clone();
+    act(&mut state, &mut rng, ALICE, batch(hand.clone(), Zone::Graveyard));
+    act(&mut state, &mut rng, ALICE, batch(hand.clone(), Zone::Library));
+    assert!(seat_of(&state, ALICE).graveyard.is_empty());
+    assert_eq!(seat_of(&state, ALICE).library.len(), 20);
+    // A public source would be named, but seven is past the naming cap.
+    assert_eq!(last_log(&state), "Alice moved 7 cards from their graveyard to the library");
+    let version = state.version;
+    act(&mut state, &mut rng, ALICE, Action::Shuffle);
+    assert_eq!(state.version, version + 1);
+    let mut library = seat_of(&state, ALICE).library.clone();
+    library.sort();
+    let mut every: Vec<CardId> = state
+        .cards
+        .values()
+        .filter(|c| c.owner == ALICE && !c.def.is_commander)
+        .map(|c| c.id)
+        .collect();
+    every.sort();
+    assert_eq!(library, every);
+    for id in &hand {
+        assert_eq!(card_of(&state, *id).zone, Zone::Library);
+    }
+}
+
+#[test]
+fn hand_to_graveyard_then_draw_seven() {
+    let (mut state, mut rng) = started(2);
+    let hand = seat_of(&state, ALICE).hand.clone();
+    act(&mut state, &mut rng, ALICE, batch(hand.clone(), Zone::Graveyard));
+    let top: Vec<CardId> = seat_of(&state, ALICE).library[..7].to_vec();
+    act(&mut state, &mut rng, ALICE, Action::Draw { n: 7 });
+    assert_eq!(seat_of(&state, ALICE).hand, top);
+    assert_eq!(seat_of(&state, ALICE).graveyard.len(), 7);
+    assert_eq!(seat_of(&state, ALICE).library.len(), 6);
+    for id in &top {
+        assert_eq!(card_of(&state, *id).zone, Zone::Hand);
+    }
+}
+
+// ---------- tap_cards ----------
+
+#[test]
+fn tap_cards_is_all_or_nothing_and_logs_one_line() {
+    let (mut state, mut rng) = started(2);
+    let mine = board(&mut state, &mut rng, 3);
+    let bobs = play_from_hand(&mut state, &mut rng, BOB, 0);
+    let in_hand = seat_of(&state, ALICE).hand[0];
+    let tap = |cards: Vec<CardId>| Action::TapCards {
+        cards,
+        tapped: true,
+    };
+    refused_cleanly(&mut state, &mut rng, tap(vec![mine[0], bobs]), ActionError::NotYourCard);
+    refused_cleanly(&mut state, &mut rng, tap(vec![mine[0], in_hand]), ActionError::WrongZone);
+    refused_cleanly(
+        &mut state,
+        &mut rng,
+        tap(vec![mine[0], mine[0]]),
+        ActionError::Invalid("those cards repeat"),
+    );
+    refused_cleanly(&mut state, &mut rng, tap(vec![]), ActionError::Invalid("no cards given"));
+
+    // One already tapped is fine.
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::Tap {
+            card: mine[1],
+            tapped: true,
+        },
+    );
+    let version = state.version;
+    let log_len = state.log.len();
+    act(&mut state, &mut rng, ALICE, tap(mine.clone()));
+    assert_eq!((state.version, state.log.len()), (version + 1, log_len + 1));
+    for id in &mine {
+        assert!(card_of(&state, *id).tapped);
+    }
+    let names: Vec<String> = mine
+        .iter()
+        .map(|id| card_of(&state, *id).def.name.clone())
+        .collect();
+    assert_eq!(
+        last_log(&state),
+        format!("Alice tapped {}, {} and {}", names[0], names[1], names[2])
+    );
+    // A batch of one is exactly `tap`'s line.
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::TapCards {
+            cards: vec![mine[0]],
+            tapped: false,
+        },
+    );
+    assert_eq!(last_log(&state), format!("Alice untapped {}", names[0]));
+}
+
+#[test]
+fn tap_cards_counts_past_the_cap_or_with_a_face_down_card() {
+    let (mut state, mut rng) = started(2);
+    act(&mut state, &mut rng, ALICE, Action::Draw { n: 1 });
+    let hand = seat_of(&state, ALICE).hand.clone();
+    act(&mut state, &mut rng, ALICE, batch(hand.clone(), Zone::Battlefield));
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::TapCards {
+            cards: hand.clone(),
+            tapped: true,
+        },
+    );
+    assert_eq!(last_log(&state), "Alice tapped 8 cards");
+
+    let hidden = hand[0];
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::SetFaceDown {
+            card: hidden,
+            face_down: true,
+        },
+    );
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::TapCards {
+            cards: vec![hand[1], hidden],
+            tapped: false,
+        },
+    );
+    assert_eq!(last_log(&state), "Alice untapped 2 cards");
+}
+
+// ---------- counter_cards ----------
+
+#[test]
+fn counter_cards_is_all_or_nothing_and_logs_one_line() {
+    let (mut state, mut rng) = started(2);
+    let mine = board(&mut state, &mut rng, 2);
+    let bobs = play_from_hand(&mut state, &mut rng, BOB, 0);
+    let counter = |cards: Vec<CardId>, name: &str, delta: i32| Action::CounterCards {
+        cards,
+        name: name.to_string(),
+        delta,
+    };
+    refused_cleanly(
+        &mut state,
+        &mut rng,
+        counter(vec![mine[0], bobs], "+1/+1", 1),
+        ActionError::NotYourCard,
+    );
+    refused_cleanly(
+        &mut state,
+        &mut rng,
+        counter(mine.clone(), "  ", 1),
+        ActionError::Invalid("that counter name is out of bounds"),
+    );
+    refused_cleanly(
+        &mut state,
+        &mut rng,
+        counter(mine.clone(), "+1/+1", i32::MIN),
+        ActionError::Invalid("that counter change is out of bounds"),
+    );
+    refused_cleanly(
+        &mut state,
+        &mut rng,
+        counter(vec![mine[0], mine[0]], "+1/+1", 1),
+        ActionError::Invalid("those cards repeat"),
+    );
+
+    let names: Vec<String> = mine
+        .iter()
+        .map(|id| card_of(&state, *id).def.name.clone())
+        .collect();
+    let version = state.version;
+    act(&mut state, &mut rng, ALICE, counter(mine.clone(), " +1/+1 ", 2));
+    assert_eq!(state.version, version + 1);
+    for id in &mine {
+        assert_eq!(card_of(&state, *id).counters.get("+1/+1"), Some(&2));
+    }
+    assert_eq!(
+        last_log(&state),
+        format!(
+            "Alice added 2 +1/+1 counters on each of {} and {}",
+            names[0], names[1]
+        )
+    );
+    // Down past zero removes, as for one card.
+    act(&mut state, &mut rng, ALICE, counter(mine.clone(), "+1/+1", -5));
+    for id in &mine {
+        assert!(card_of(&state, *id).counters.is_empty());
+    }
+    // A batch of one is exactly `counter`'s line, total included.
+    let (mut single, mut rng1) = (state.clone(), PlayRng::seeded(1));
+    act(&mut state, &mut rng, ALICE, counter(vec![mine[0]], "charge", 3));
+    act(
+        &mut single,
+        &mut rng1,
+        ALICE,
+        Action::Counter {
+            card: mine[0],
+            name: "charge".to_string(),
+            delta: 3,
+        },
+    );
+    assert_eq!(last_log(&state), last_log(&single));
+    assert_eq!(last_log(&state), format!("Alice added 3 charge counters on {} (3)", names[0]));
+}
+
+// ---------- redraw_hand ----------
+
+#[test]
+fn redraw_hand_draws_the_old_hands_size_and_says_what_it_did() {
+    let (mut state, mut rng) = started(2);
+    act(&mut state, &mut rng, ALICE, Action::Draw { n: 2 });
+    act(&mut state, &mut rng, ALICE, Action::LookTop { n: 3 });
+    assert!(!seat_of(&state, ALICE).peeked.is_empty());
+    let version = state.version;
+    let log_len = state.log.len();
+    act(&mut state, &mut rng, ALICE, Action::RedrawHand { n: None });
+    assert_eq!((state.version, state.log.len()), (version + 1, log_len + 1));
+    assert_eq!(seat_of(&state, ALICE).hand.len(), 9);
+    assert_eq!(seat_of(&state, ALICE).library.len(), 11);
+    assert!(seat_of(&state, ALICE).peeked.is_empty());
+    assert_eq!(
+        last_log(&state),
+        "Alice shuffled their hand into their library and drew 9 cards"
+    );
+    // An explicit n, clamped to the library.
+    act(&mut state, &mut rng, ALICE, Action::RedrawHand { n: Some(3) });
+    assert_eq!(seat_of(&state, ALICE).hand.len(), 3);
+    act(&mut state, &mut rng, ALICE, Action::RedrawHand { n: Some(30) });
+    assert_eq!(seat_of(&state, ALICE).hand.len(), 20);
+    assert!(seat_of(&state, ALICE).library.is_empty());
+    refused_cleanly(
+        &mut state,
+        &mut rng,
+        Action::RedrawHand { n: Some(31) },
+        ActionError::Invalid("that hand is too big"),
+    );
+}
+
+#[test]
+fn redraw_hand_with_an_empty_hand_is_a_shuffle() {
+    let (mut state, mut rng) = started(2);
+    let hand = seat_of(&state, ALICE).hand.clone();
+    act(&mut state, &mut rng, ALICE, batch(hand, Zone::Graveyard));
+    act(&mut state, &mut rng, ALICE, Action::RedrawHand { n: None });
+    assert!(seat_of(&state, ALICE).hand.is_empty());
+    assert_eq!(seat_of(&state, ALICE).library.len(), 13);
+    assert_eq!(
+        last_log(&state),
+        "Alice shuffled their hand into their library and drew 0 cards"
+    );
+}
+
+#[test]
+fn mulligan_still_logs_as_a_mulligan() {
+    let (mut state, mut rng) = started(2);
+    act(&mut state, &mut rng, ALICE, Action::Mulligan { hand_size: 6 });
+    assert_eq!(last_log(&state), "Alice mulliganed to 6 cards");
+    assert_eq!(seat_of(&state, ALICE).hand.len(), 6);
+}
+
+#[test]
+fn the_mirror_shape_of_the_batch_actions_on_the_wire() {
+    let json = serde_json::to_value(Action::MoveCards {
+        cards: vec![1, 2],
+        zone: Zone::Graveyard,
+        placement: Some(Placement::Bottom),
+        face_down: Some(false),
+    })
+    .unwrap();
+    assert_eq!(
+        json,
+        serde_json::json!({
+            "type": "move_cards", "cards": [1, 2], "zone": "graveyard",
+            "placement": "bottom", "face_down": false
+        })
+    );
+    let parsed: Action =
+        serde_json::from_value(serde_json::json!({ "type": "redraw_hand", "n": null })).unwrap();
+    assert_eq!(parsed, Action::RedrawHand { n: None });
+    let parsed: Action = serde_json::from_value(
+        serde_json::json!({ "type": "tap_cards", "cards": [3], "tapped": true }),
+    )
+    .unwrap();
+    assert_eq!(
+        parsed,
+        Action::TapCards {
+            cards: vec![3],
+            tapped: true
+        }
+    );
+    let parsed: Action = serde_json::from_value(serde_json::json!({
+        "type": "counter_cards", "cards": [3, 4], "name": "+1/+1", "delta": 1
+    }))
+    .unwrap();
+    assert_eq!(
+        parsed,
+        Action::CounterCards {
+            cards: vec![3, 4],
+            name: "+1/+1".to_string(),
+            delta: 1
+        }
+    );
+}

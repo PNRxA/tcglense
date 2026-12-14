@@ -52,6 +52,7 @@
 //! file keeps the vocabulary ([`Changes`], [`ActionError`], [`Outcome`]), the lifecycle
 //! (`new_room_state` / `new_seat_state` / `start_game` / `set_connected`) and the dispatch.
 
+mod batch;
 mod cards;
 mod layout;
 #[cfg(test)]
@@ -524,5 +525,22 @@ fn dispatch(
         Action::Chat { text } => players::chat(state, actor, text, now).map(|()| None),
         Action::Concede => players::concede(state, actor, now, changes).map(|()| None),
         Action::EndGame { winner } => players::end_game(state, actor, winner, now).map(|()| None),
+
+        Action::MoveCards {
+            cards,
+            zone,
+            placement,
+            face_down,
+        } => batch::move_cards(state, actor, cards, zone, placement, face_down, now, changes)
+            .map(|()| None),
+        Action::TapCards { cards, tapped } => {
+            batch::tap_cards(state, actor, cards, tapped, now, changes).map(|()| None)
+        }
+        Action::CounterCards { cards, name, delta } => {
+            batch::counter_cards(state, actor, cards, name, delta, now, changes).map(|()| None)
+        }
+        Action::RedrawHand { n } => {
+            moves::redraw_hand(state, actor, n, rng, now, changes).map(|()| None)
+        }
     }
 }

@@ -2513,3 +2513,8 @@ fn actions_are_refused_before_the_game_starts() {
     assert_eq!(state.version, 0);
     assert!(state.log.is_empty());
 }
+
+// The batch actions and `redraw_hand` live beside this file (it is long enough), sharing its
+// helpers as a child module.
+#[path = "batch_tests.rs"]
+mod batch_tests;

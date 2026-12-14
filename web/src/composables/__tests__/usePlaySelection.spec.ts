@@ -1,0 +1,404 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { defineComponent, h } from 'vue'
+import { mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
+import { usePlayTable, type PlayTableApi } from '@/composables/usePlayTable'
+import { usePlayRoomStore } from '@/stores/playRoom'
+import type { PlayCardView, PlayPatch, PlaySeatSnapshot, PlaySnapshot } from '@/lib/api/play'
+
+// Multi-select, driven through the real table engine and the real store.
+//
+// The lesson these are written against: a client spec that mocks `send` and checks one action
+// at a time misses a flow that sends the wrong *sequence*. So every flow here asserts the whole
+// list of frames that went out, and the selection is folded through real `patch` frames rather
+// than poked into place.
+
+const ME = 1
+const THEM = 2
+
+function seat(overrides: Partial<PlaySeatSnapshot> & { id: number }): PlaySeatSnapshot {
+  return {
+    seat_index: 0,
+    name: 'Ana',
+    is_host: true,
+    is_assistant: false,
+    deck_name: null,
+    life: 40,
+    counters: {},
+    commander_damage: {},
+    out: false,
+    connected: true,
+    library_count: 90,
+    hand_count: 0,
+    hand: null,
+    battlefield: [],
+    graveyard: [],
+    exile: [],
+    command: [],
+    ...overrides,
+  }
+}
+
+function card(
+  id: number,
+  zone: PlayCardView['zone'],
+  owner = ME,
+  overrides: Partial<PlayCardView> = {},
+): PlayCardView {
+  return {
+    id,
+    def: {
+      card_id: `c${id}`,
+      game: 'mtg',
+      name: `Card ${id}`,
+      faces: [],
+      back_image: false,
+      has_image: true,
+      colors: [],
+      cmc: null,
+      is_commander: false,
+      is_token: false,
+    },
+    owner,
+    controller: owner,
+    zone,
+    tapped: false,
+    face_down: false,
+    face_index: 0,
+    revealed: false,
+    counters: {},
+    x: 0.5,
+    y: 0.5,
+    attached_to: null,
+    power_toughness: null,
+    ...overrides,
+  }
+}
+
+function snapshot(overrides: Partial<PlaySnapshot> = {}): PlaySnapshot {
+  return {
+    version: 1,
+    status: 'playing',
+    format: 'commander',
+    starting_life: 40,
+    viewer_seat: ME,
+    seats: [
+      seat({
+        id: ME,
+        hand: [101, 102],
+        hand_count: 2,
+        battlefield: [111, 112, 113],
+        graveyard: [121, 122],
+      }),
+      seat({ id: THEM, seat_index: 1, name: 'Bo', hand_count: 3, battlefield: [211] }),
+    ],
+    cards: [
+      card(101, 'hand'),
+      card(102, 'hand'),
+      card(111, 'battlefield'),
+      card(112, 'battlefield', ME, { tapped: true }),
+      card(113, 'battlefield'),
+      card(121, 'graveyard'),
+      card(122, 'graveyard'),
+      card(211, 'battlefield', THEM),
+    ],
+    turn: { number: 1, active_seat: ME, phase: 'main1' },
+    log: [],
+    winner: null,
+    ...overrides,
+  }
+}
+
+const mounted: { unmount: () => void }[] = []
+
+function makeTable(state: PlaySnapshot = snapshot()) {
+  const store = usePlayRoomStore()
+  store.game = 'mtg'
+  store.handleMessage({ type: 'snapshot', snapshot: state })
+  const send = vi.spyOn(store, 'send').mockReturnValue(1)
+  let api!: PlayTableApi
+  const wrapper = mount(
+    defineComponent({
+      setup() {
+        api = usePlayTable()
+        return () => h('div')
+      },
+    }),
+  )
+  mounted.push(wrapper)
+  return { api, store, send, selection: api.selection }
+}
+
+/** Fold a patch through the store exactly as the socket would. */
+function patch(store: ReturnType<typeof usePlayRoomStore>, over: Partial<PlayPatch>) {
+  const next: PlayPatch = {
+    version: store.version + 1,
+    status: 'playing',
+    seats: [],
+    cards: [],
+    removed: [],
+    turn: { number: 1, active_seat: ME, phase: 'main1' },
+    log: [],
+    winner: null,
+    ...over,
+  }
+  store.handleMessage({ type: 'patch', patch: next })
+}
+
+/** A press-and-release on a card that never travelled, with modifier keys if asked. */
+function click(api: PlayTableApi, id: number, mods: Partial<PointerEventInit> = {}) {
+  const target = document.createElement('button')
+  const down = new Event('pointerdown')
+  Object.assign(down, { button: 0, clientX: 5, clientY: 5, pointerId: 1, pointerType: 'mouse' })
+  Object.defineProperty(down, 'currentTarget', { value: target })
+  const card = api.store.card(id)!
+  api.startCardDrag(down as PointerEvent, card, card.zone)
+  const up = new Event('pointerup')
+  Object.assign(up, { clientX: 5, clientY: 5, shiftKey: false, ctrlKey: false, metaKey: false })
+  Object.assign(up, mods)
+  window.dispatchEvent(up)
+}
+
+function key(k: string) {
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: k }))
+}
+
+const ids = (cards: PlayCardView[]) => cards.map((c) => c.id)
+
+describe('usePlaySelection', () => {
+  beforeEach(() => setActivePinia(createPinia()))
+  afterEach(() => {
+    while (mounted.length) mounted.pop()?.unmount()
+  })
+
+  it('toggles cards in and out with a modifier click, sending nothing', () => {
+    const { api, selection, send } = makeTable()
+    click(api, 111, { shiftKey: true })
+    click(api, 113, { ctrlKey: true })
+    expect(ids(selection.cards.value)).toEqual([111, 113])
+    expect(selection.active.value).toBe(true)
+    click(api, 111, { metaKey: true })
+    expect(ids(selection.cards.value)).toEqual([113])
+    // One card is not a multi-selection on a desktop: the single-card verbs stay in charge.
+    expect(selection.active.value).toBe(false)
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('starts from the card a plain click picked a moment before', () => {
+    const { api, selection, send } = makeTable()
+    click(api, 101) // a hand card: a plain click just selects it
+    click(api, 102, { shiftKey: true })
+    expect(ids(selection.cards.value)).toEqual([101, 102])
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('replaces the selection when a card in another zone is picked', () => {
+    const { api, selection } = makeTable()
+    selection.toggle(api.store.card(111)!)
+    selection.toggle(api.store.card(113)!)
+    selection.toggle(api.store.card(101)!)
+    expect(selection.zone.value).toBe('hand')
+    expect(ids(selection.cards.value)).toEqual([101])
+  })
+
+  it("never selects someone else's card", () => {
+    const { api, selection } = makeTable()
+    selection.toggle(api.store.card(211)!)
+    expect(selection.cards.value).toEqual([])
+    expect(selection.canSelect(api.store.card(211)!)).toBe(false)
+  })
+
+  it('selects nothing for a spectator', () => {
+    const { api, selection } = makeTable(snapshot({ viewer_seat: null }))
+    selection.toggle(api.store.card(111)!)
+    selection.startSelecting(api.store.card(113)!)
+    expect(selection.cards.value).toEqual([])
+  })
+
+  it('drops a card that a patch moved, deleted, or gave to someone else', () => {
+    const { api, store, selection } = makeTable()
+    for (const id of [111, 112, 113]) selection.toggle(api.store.card(id)!)
+    expect(selection.cards.value).toHaveLength(3)
+
+    // 111 dies (it is now a graveyard card, not a battlefield one).
+    patch(store, { cards: [card(111, 'graveyard')] })
+    expect(ids(selection.cards.value)).toEqual([112, 113])
+
+    // 112 changes controller (an opponent took it).
+    patch(store, { cards: [card(112, 'battlefield', ME, { controller: THEM })] })
+    expect(ids(selection.cards.value)).toEqual([113])
+
+    // 113 leaves the table altogether (a token that died).
+    patch(store, { removed: [113] })
+    expect(selection.cards.value).toEqual([])
+    expect(selection.zone.value).toBeNull()
+  })
+
+  it('selects nothing once the game is over', () => {
+    const { api, store, selection } = makeTable()
+    selection.toggle(api.store.card(111)!)
+    selection.toggle(api.store.card(113)!)
+    patch(store, { status: 'finished', winner: ME })
+    expect(selection.cards.value).toEqual([])
+    expect(selection.showBar.value).toBe(false)
+  })
+
+  it('clears on Escape', () => {
+    const { api, selection } = makeTable()
+    selection.toggle(api.store.card(111)!)
+    selection.toggle(api.store.card(113)!)
+    key('Escape')
+    expect(selection.cards.value).toEqual([])
+  })
+
+  it('touch select mode: one card is enough, and taps toggle instead of tapping', () => {
+    const { api, selection, send } = makeTable()
+    selection.startSelecting(api.store.card(111)!)
+    expect(selection.active.value).toBe(true)
+    expect(selection.showBar.value).toBe(true)
+    click(api, 113)
+    expect(ids(selection.cards.value)).toEqual([111, 113])
+    expect(send).not.toHaveBeenCalled()
+    selection.clear()
+    expect(selection.touchMode.value).toBe(false)
+  })
+})
+
+describe('selection flows', () => {
+  beforeEach(() => setActivePinia(createPinia()))
+  afterEach(() => {
+    while (mounted.length) mounted.pop()?.unmount()
+  })
+
+  it('sends three selected permanents to the graveyard as one move_cards, then clears', () => {
+    const { api, selection, send } = makeTable()
+    for (const id of [111, 112, 113]) click(api, id, { shiftKey: true })
+    selection.run('to_graveyard')
+    expect(send.mock.calls).toEqual([
+      [
+        {
+          type: 'move_cards',
+          cards: [111, 112, 113],
+          zone: 'graveyard',
+          placement: 'top',
+          face_down: null,
+        },
+      ],
+    ])
+    expect(selection.cards.value).toEqual([])
+  })
+
+  it('taps a mixed selection with one tap_cards on T, keeping the selection', () => {
+    const { api, selection, send } = makeTable()
+    for (const id of [111, 112, 113]) selection.toggle(api.store.card(id)!)
+    key('t')
+    expect(send.mock.calls).toEqual([[{ type: 'tap_cards', cards: [111, 113], tapped: true }]])
+    expect(selection.cards.value).toHaveLength(3)
+  })
+
+  it('counts a selection with one counter_cards', () => {
+    const { api, selection, send } = makeTable()
+    for (const id of [111, 113]) selection.toggle(api.store.card(id)!)
+    selection.run('plus_one')
+    expect(send.mock.calls).toEqual([
+      [{ type: 'counter_cards', cards: [111, 113], name: '+1/+1', delta: 1 }],
+    ])
+  })
+
+  it('names a custom counter once, through the same clamp as one card', () => {
+    const { api, selection, send } = makeTable()
+    vi.spyOn(window, 'prompt').mockReturnValue('  a very long counter name indeed yes  ')
+    for (const id of [111, 113]) selection.toggle(api.store.card(id)!)
+    selection.run('counter_remove')
+    expect(send).toHaveBeenCalledWith({
+      type: 'counter_cards',
+      cards: [111, 113],
+      name: 'a very long counter name',
+      delta: -1,
+    })
+    vi.restoreAllMocks()
+  })
+
+  it('drops the whole selection on a zone the dragged card lands on', () => {
+    const { api, selection, send } = makeTable()
+    for (const id of [101, 102]) selection.toggle(api.store.card(id)!)
+    const pile = document.createElement('div')
+    pile.dataset.playDrop = 'graveyard'
+    document.body.appendChild(pile)
+    const original = document.elementFromPoint
+    document.elementFromPoint = () => pile
+    try {
+      const down = new Event('pointerdown')
+      Object.assign(down, { button: 0, clientX: 0, clientY: 0, pointerId: 1 })
+      api.startCardDrag(down as PointerEvent, api.store.card(102)!, 'hand')
+      const move = new Event('pointermove')
+      Object.assign(move, { clientX: 100, clientY: 100 })
+      window.dispatchEvent(move)
+      const up = new Event('pointerup')
+      Object.assign(up, { clientX: 100, clientY: 100 })
+      window.dispatchEvent(up)
+    } finally {
+      document.elementFromPoint = original
+      pile.remove()
+    }
+    expect(send.mock.calls).toEqual([
+      [
+        {
+          type: 'move_cards',
+          cards: [101, 102],
+          zone: 'graveyard',
+          placement: 'top',
+          face_down: null,
+        },
+      ],
+    ])
+  })
+
+  it('shuffles the graveyard into the library: move_cards, then shuffle, in that order', () => {
+    const { selection, send } = makeTable()
+    selection.runZoneVerb('graveyard_shuffle_into_library')
+    expect(send.mock.calls).toEqual([
+      [
+        {
+          type: 'move_cards',
+          cards: [121, 122],
+          zone: 'library',
+          placement: 'top',
+          face_down: null,
+        },
+      ],
+      [{ type: 'shuffle' }],
+    ])
+  })
+
+  it('stops a multi-frame verb at a frame the socket would not take', () => {
+    const { selection, send } = makeTable()
+    send.mockReturnValue(null)
+    selection.runZoneVerb('hand_wheel')
+    expect(send).toHaveBeenCalledTimes(1)
+  })
+
+  it('redraws the hand with exactly one redraw_hand', () => {
+    const { selection, send } = makeTable()
+    selection.runZoneVerb('hand_redraw')
+    expect(send.mock.calls).toEqual([[{ type: 'redraw_hand', n: null }]])
+  })
+
+  it('keeps a plain click and a bare T exactly single-card', () => {
+    const { api, send } = makeTable()
+    click(api, 111)
+    expect(send.mock.calls).toEqual([[{ type: 'tap', card: 111, tapped: true }]])
+    send.mockClear()
+    api.hoveredId.value = 113
+    key('t')
+    expect(send.mock.calls).toEqual([[{ type: 'tap', card: 113, tapped: true }]])
+  })
+
+  it('lets a plain click end a multi-selection and act on just that card', () => {
+    const { api, selection, send } = makeTable()
+    for (const id of [111, 113]) selection.toggle(api.store.card(id)!)
+    click(api, 113)
+    expect(selection.cards.value).toEqual([])
+    expect(send.mock.calls).toEqual([[{ type: 'tap', card: 113, tapped: true }]])
+  })
+})
