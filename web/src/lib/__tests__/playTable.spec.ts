@@ -8,6 +8,7 @@ import {
   counterChips,
   exceedsDragThreshold,
   fanLayout,
+  lifeSetDelta,
   logLine,
   menuActionsFor,
   parseCount,
@@ -262,6 +263,23 @@ describe('menuActionsFor', () => {
     ).toContain('loyalty_up')
   })
 
+  it('steps loyalty down only while there is some to remove', () => {
+    // A counter floors at zero, and the engine refuses a step that changes nothing — so a
+    // "Loyalty −1" on a planeswalker with no loyalty counters is a button that can only fail.
+    const face = { ...card().def!.faces[0]!, type_line: 'Planeswalker', loyalty: '3' }
+    const walker = (counters: Record<string, number>) =>
+      menuActionsFor(
+        card({ def: { ...card().def!, faces: [face] }, counters }),
+        'battlefield',
+        true,
+        'commander',
+      ).map((a) => a.id)
+    expect(walker({})).not.toContain('loyalty_down')
+    expect(walker({ loyalty: 0 })).not.toContain('loyalty_down')
+    expect(walker({ loyalty: 2 })).toContain('loyalty_down')
+    expect(walker({})).toContain('loyalty_up')
+  })
+
   it('only offers transform to a card with a second face', () => {
     expect(ids('battlefield')).not.toContain('transform')
     const dfc = card({
@@ -362,5 +380,34 @@ describe('cardPlacement', () => {
   it('reads an unparseable width as the default 9.5%', () => {
     expect(cardPlacement(0.5, 0.5, false, 'wide')).toEqual(cardPlacement(0.5, 0.5, false, '9.5%'))
     expect(cardPlacement(0.5, 0.5, false, '0%')).toEqual(cardPlacement(0.5, 0.5, false, '9.5%'))
+  })
+})
+
+describe('lifeSetDelta', () => {
+  // The wire has no "set life", only one bounded step; the Set box has to turn a typed total
+  // into a step the engine accepts, or say why it can't — never send one it will refuse.
+  it('turns a total into the delta that reaches it', () => {
+    expect(lifeSetDelta('43', 40)).toEqual({ delta: 3 })
+    expect(lifeSetDelta(' 12 ', 40)).toEqual({ delta: -28 })
+    expect(lifeSetDelta('-5', 0)).toEqual({ delta: -5 })
+    expect(lifeSetDelta('−5', 0)).toEqual({ delta: -5 })
+  })
+
+  it('sends nothing for an empty box or the total it already is', () => {
+    expect(lifeSetDelta('', 40)).toBeNull()
+    expect(lifeSetDelta('40', 40)).toBeNull()
+  })
+
+  it("refuses a step bigger than the engine's bound", () => {
+    expect(lifeSetDelta('1040', 40)).toEqual({ delta: 1000 })
+    expect(lifeSetDelta('1041', 40)).toHaveProperty('error')
+    expect(lifeSetDelta('-961', 40)).toHaveProperty('error')
+  })
+
+  it("refuses a total outside the engine's range, and anything that isn't a number", () => {
+    expect(lifeSetDelta('10000', 9500)).toHaveProperty('error')
+    expect(lifeSetDelta('-1000', -500)).toHaveProperty('error')
+    expect(lifeSetDelta('4o', 40)).toHaveProperty('error')
+    expect(lifeSetDelta('4.5', 40)).toHaveProperty('error')
   })
 })

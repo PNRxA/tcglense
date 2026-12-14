@@ -2316,7 +2316,15 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (the damage map is keyed by the *source* seat but written by the seat that took it, as at a
   real table). Host-only verbs are `Start` (a socket frame, not an `Action` — it needs the
   database), `SetActive` and `EndGame`; `Concede` finishes the game when it leaves one seat
-  standing. A **token** (`def.is_token`) leaving the battlefield is deleted, not moved
+  standing. **An out seat is never left holding the table:** everything but `Chat` from an
+  out seat is `SeatOut` (`engine::apply`), so a concession by the active seat that doesn't end
+  the game passes the turn on in the same action — `players::advance_turn`, the one walk
+  `PassTurn` uses too (next seat still in by table order, wrapping, count +1, `Untap`), one
+  version and one log line — and an out **host** keeps exactly `SetActive` and `EndGame`
+  (still `Playing` only), while `SetActive` refuses an out target (`Invalid`). A `delta` the
+  clamp swallows whole (life at its floor/ceiling, a player counter / commander damage / card
+  counter decremented at zero or incremented at `MAX_TOTAL`) is refused `Invalid` before
+  anything is written — never a logged no-op. A **token** (`def.is_token`) leaving the battlefield is deleted, not moved
   (`Changes::removed`) — including a token *printing* loaded from a decklist, which is what
   `is_token` on the `CardDef` is for. Everything else about Magic — priority, timing, the
   stack (not modelled), legality, whether that creature could really attack — is **not

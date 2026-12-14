@@ -47,7 +47,8 @@ import type { PlayCardView } from '@/lib/api/play'
 // The library is the only pile with a menu rather than an action, because it is the only one
 // with more than one obvious thing to do to it — draw, look, search, shuffle, mulligan — and
 // every one of those is a decision you make deliberately. The other two open the viewer, which
-// is what "look through my graveyard" means.
+// is what "look through my graveyard" means. A seat that conceded keeps its rail to look at,
+// but the library's verbs go flat with the rest (`canAct`).
 const table = usePlayTableContext()
 
 /**
@@ -120,14 +121,26 @@ function hover(event: PointerEvent | FocusEvent, card: PlayCardView | null) {
         />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" side="top">
-        <DropdownMenuItem @select="table.draw(1)">Draw a card</DropdownMenuItem>
-        <DropdownMenuItem @select="table.draw(7)">Draw seven</DropdownMenuItem>
+        <DropdownMenuItem :disabled="!table.canAct.value" @select="table.draw(1)"
+          >Draw a card</DropdownMenuItem
+        >
+        <DropdownMenuItem :disabled="!table.canAct.value" @select="table.draw(7)"
+          >Draw seven</DropdownMenuItem
+        >
         <DropdownMenuSeparator />
-        <DropdownMenuItem @select="table.lookTop()">Look at the top…</DropdownMenuItem>
-        <DropdownMenuItem @select="table.searchLibrary()">Search library…</DropdownMenuItem>
+        <DropdownMenuItem :disabled="!table.canAct.value" @select="table.lookTop()"
+          >Look at the top…</DropdownMenuItem
+        >
+        <DropdownMenuItem :disabled="!table.canAct.value" @select="table.searchLibrary()"
+          >Search library…</DropdownMenuItem
+        >
         <DropdownMenuSeparator />
-        <DropdownMenuItem @select="table.shuffle()">Shuffle</DropdownMenuItem>
-        <DropdownMenuItem @select="table.mulligan()">Mulligan…</DropdownMenuItem>
+        <DropdownMenuItem :disabled="!table.canAct.value" @select="table.shuffle()"
+          >Shuffle</DropdownMenuItem
+        >
+        <DropdownMenuItem :disabled="!table.canAct.value" @select="table.mulligan()"
+          >Mulligan…</DropdownMenuItem
+        >
       </DropdownMenuContent>
     </DropdownMenu>
     <PlayZonePile
@@ -209,14 +222,26 @@ function hover(event: PointerEvent | FocusEvent, card: PlayCardView | null) {
         />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start">
-        <DropdownMenuItem @select="table.draw(1)">Draw a card</DropdownMenuItem>
-        <DropdownMenuItem @select="table.draw(7)">Draw seven</DropdownMenuItem>
+        <DropdownMenuItem :disabled="!table.canAct.value" @select="table.draw(1)"
+          >Draw a card</DropdownMenuItem
+        >
+        <DropdownMenuItem :disabled="!table.canAct.value" @select="table.draw(7)"
+          >Draw seven</DropdownMenuItem
+        >
         <DropdownMenuSeparator />
-        <DropdownMenuItem @select="table.lookTop()">Look at the top…</DropdownMenuItem>
-        <DropdownMenuItem @select="table.searchLibrary()">Search library…</DropdownMenuItem>
+        <DropdownMenuItem :disabled="!table.canAct.value" @select="table.lookTop()"
+          >Look at the top…</DropdownMenuItem
+        >
+        <DropdownMenuItem :disabled="!table.canAct.value" @select="table.searchLibrary()"
+          >Search library…</DropdownMenuItem
+        >
         <DropdownMenuSeparator />
-        <DropdownMenuItem @select="table.shuffle()">Shuffle</DropdownMenuItem>
-        <DropdownMenuItem @select="table.mulligan()">Mulligan…</DropdownMenuItem>
+        <DropdownMenuItem :disabled="!table.canAct.value" @select="table.shuffle()"
+          >Shuffle</DropdownMenuItem
+        >
+        <DropdownMenuItem :disabled="!table.canAct.value" @select="table.mulligan()"
+          >Mulligan…</DropdownMenuItem
+        >
       </DropdownMenuContent>
     </DropdownMenu>
 
