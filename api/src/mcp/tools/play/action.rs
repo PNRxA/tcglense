@@ -129,9 +129,10 @@ pub enum PlayAction {
     Draw {
         n: u32,
     },
-    /// Shuffle your library.
+    /// Shuffle your library (every card in it gets a new id).
     Shuffle,
-    /// Shuffle your hand into your library and draw hand_size.
+    /// Shuffle your hand into your library and draw hand_size (every card in both gets a new
+    /// id).
     Mulligan {
         hand_size: u32,
     },
@@ -178,13 +179,15 @@ pub enum PlayAction {
         #[schemars(with = "bool")]
         face_down: Option<bool>,
     },
-    /// Put the top cards you were shown back on top in this order (first = new top).
+    /// Put the top cards you were shown (by look_top / search_library, or revealed on top of
+    /// your own library — its library_top) back on top in this order (first = new top).
     ReorderTop {
         cards: Vec<CardId>,
     },
-    /// Put library cards you were shown by look_top / search_library on the bottom of your
-    /// library in a random order the table draws ("the rest on the bottom in a random
-    /// order"); they need not be the top ones.
+    /// Put library cards you were shown by look_top / search_library, or revealed on top of
+    /// your own library (its library_top), on the bottom of your library in a random order
+    /// the table draws ("the rest on the bottom in a random order"); they need not be the
+    /// top ones. They get new card ids there.
     BottomRandom {
         cards: Vec<CardId>,
     },
@@ -203,7 +206,8 @@ pub enum PlayAction {
         face_down: Option<bool>,
     },
     /// Reveal the top n cards (1–30) of your library to the whole table, where they are (they
-    /// show in your seat's library_top); n 0 stops. A draw, shuffle or reordering ends it.
+    /// show in your seat's library_top); n 0 stops. A draw, shuffle or reordering ends it;
+    /// putting some of them on the bottom hides just those.
     RevealTop {
         n: u32,
     },

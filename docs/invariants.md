@@ -2304,7 +2304,20 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   that seat `revealed` for everyone else; a **face-down battlefield card** is a `CardView`
   with `def: None` for everyone but its controller — an id with no identity, which is why
   `CardId`s are random `u32`s minted per room by `rng::card_id` and **never catalog ids**; a
-  **spectator** (`viewer == None`) sees exactly what "everyone else" sees. `patch_for` puts a
+  **CardId is re-minted whenever the engine randomises a library's order** —
+  `engine::library::remint`, the one helper: `shuffle` and `mulligan` over the whole library
+  (a mulligan's merged library **before** the new hand is drawn, so the redrawn hand is fresh
+  too), `bottom_random` over the cards it moves; it re-keys `state.cards`, sets `card.id`,
+  replaces the id in the library in place, drops the old one from `peeked` / `revealed_top`,
+  and puts an old id into `Changes::removed` only if a client may hold it (it was in the seat's
+  shown top before the action, or the action already put it in `Changes::cards` — a
+  mulligan's old hand), since no client holds any other library card. Ids are otherwise
+  stable, and a library id is not always secret (a shown top went to everyone whole, a public
+  card put into the library keeps the id the table knew it by): kept through a randomisation,
+  it would let the table follow the card — a later draw's `removed` would say "that one was
+  drawn", a face-down permanent would keep it. A new action that randomises an order must
+  call `remint` (`library_tests.rs` pins it from every viewer's side, patched client model ==
+  fresh snapshot); a **spectator** (`viewer == None`) sees exactly what "everyone else" sees. `patch_for` puts a
   card that changed *into* a zone this viewer may not see into `removed` alongside cards that
   actually left the table — indistinguishable on the wire on purpose. The log is the same
   rule in prose (`engine::log`): `move_label` says "a card" whenever the source and
@@ -2334,12 +2347,16 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   **or that it shows the whole table** (its own `view::shown_top`: the owner has seen a
   revealed card exactly as the table has — `table::was_peeked` is the one predicate) and answer
   `NoSuchCard` for anything else — the same answer a made-up id gets, so a guessed id is never
-  an oracle; another seat's revealed card is still `NoSuchCard` to it. `bottom_random`'s order
+  an oracle; another seat's revealed card is still `NoSuchCard` to it. `move_library_card`
+  answers `NoSuchCard` for **any** card the actor does not own *before* it looks at the zone
+  (`WrongZone` only for the actor's own card outside the library), so the error never says
+  where another seat's card is. `bottom_random`'s order
   is drawn by the engine's RNG, never the client's. The one-shot reveal is an order the table was
   shown, so it lives and dies by the **same** helpers as the peek (`table::clear_peeked` clears
   it, `forget_peeked` trims it — draw, shuffle and mulligan route through `clear_peeked`), and
   `reorder_top` / `bottom_random` take the cards they rearrange out of it (a fully revealed
-  short library must not show where a random bottom put each card); the standing
+  short library must not show where a random bottom put each card) — a `bottom_random` drops
+  only the cards it moves, and the rest of the reveal stays shown while it still forms the top; the standing
   `keeps_top_revealed` is never cleared by any of them — the derived top card just changes.
   **`move_from_library`** (`engine::library`) is the no-look door: `n` 1..=30 off the top or
   bottom of the actor's own library into graveyard / exile / battlefield / hand (library and

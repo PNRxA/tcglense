@@ -104,6 +104,19 @@ fn card_of(state: &RoomState, id: CardId) -> &CardInstance {
     state.cards.get(&id).expect("card")
 }
 
+/// A card's name — the identity that survives a randomisation, which re-mints ids
+/// (`engine::library::remint`). Every test deck's names are unique.
+fn name_of(state: &RoomState, id: CardId) -> String {
+    card_of(state, id).def.name.clone()
+}
+
+/// The names of `ids`, sorted — a multiset to compare across a re-mint.
+fn names_of(state: &RoomState, ids: &[CardId]) -> Vec<String> {
+    let mut names: Vec<String> = ids.iter().map(|id| name_of(state, *id)).collect();
+    names.sort_unstable();
+    names
+}
+
 fn commander_of(state: &RoomState, seat: SeatId) -> CardId {
     state
         .cards
@@ -320,12 +333,18 @@ fn draw_is_clamped_to_the_library_and_bounded() {
 #[test]
 fn shuffle_keeps_the_same_cards_and_logs() {
     let (mut state, mut rng) = started(2);
-    let before: std::collections::BTreeSet<CardId> =
-        seat_of(&state, ALICE).library.iter().copied().collect();
+    let ids = seat_of(&state, ALICE).library.clone();
+    let before = names_of(&state, &ids);
     act(&mut state, &mut rng, ALICE, Action::Shuffle);
-    let after: std::collections::BTreeSet<CardId> =
-        seat_of(&state, ALICE).library.iter().copied().collect();
-    assert_eq!(before, after);
+    let after_ids = seat_of(&state, ALICE).library.clone();
+    // The same cards — under fresh ids (a shuffle re-mints them).
+    assert_eq!(names_of(&state, &after_ids), before);
+    assert!(ids.iter().all(|id| !state.cards.contains_key(id)));
+    assert!(
+        after_ids
+            .iter()
+            .all(|id| card_of(&state, *id).zone == Zone::Library)
+    );
     assert_eq!(last_log(&state), "Alice shuffled their library");
 }
 
@@ -333,6 +352,7 @@ fn shuffle_keeps_the_same_cards_and_logs() {
 fn mulligan_returns_the_hand_and_redraws() {
     let (mut state, mut rng) = started(2);
     let old: Vec<CardId> = seat_of(&state, ALICE).hand.clone();
+    let old_names = names_of(&state, &old);
     act(
         &mut state,
         &mut rng,
@@ -342,9 +362,18 @@ fn mulligan_returns_the_hand_and_redraws() {
     let alice = seat_of(&state, ALICE);
     assert_eq!(alice.hand.len(), 6);
     assert_eq!(alice.library.len(), 14);
+    // The old hand is back among the hand and library, under fresh ids.
+    let mut now_held: Vec<CardId> = alice.hand.clone();
+    now_held.extend_from_slice(&alice.library);
+    let now_names = names_of(&state, &now_held);
+    for name in &old_names {
+        assert!(now_names.contains(name), "{name} went missing");
+    }
     for id in &old {
-        let card = card_of(&state, *id);
-        assert!(matches!(card.zone, Zone::Hand | Zone::Library));
+        assert!(!state.cards.contains_key(id), "an old hand id survived");
+    }
+    for id in &alice.hand {
+        assert_eq!(card_of(&state, *id).zone, Zone::Hand);
     }
     assert_eq!(last_log(&state), "Alice mulliganed to 6 cards");
     assert!(matches!(
@@ -709,6 +738,26 @@ fn move_library_card_refuses_cards_outside_the_actors_library() {
         ),
         ActionError::NoSuchCard
     );
+    // A card the actor does not own reads as unknown in every zone — the answer never
+    // depends on where another seat's card is (no `WrongZone` probe): Bob's hand, his
+    // battlefield, his command zone and his library all answer the same.
+    let bobs_hand = seat_of(&state, BOB).hand[0];
+    let bobs_permanent = play_from_hand(&mut state, &mut rng, BOB, 0);
+    let bobs_general = commander_of(&state, BOB);
+    for card in [bobs_hand, bobs_permanent, bobs_general, bobs] {
+        assert_eq!(
+            fails(&mut state, &mut rng, ALICE, call(card)),
+            ActionError::NoSuchCard,
+            "{:?}",
+            card_of(&state, card).zone
+        );
+    }
+    // The actor's own card outside the library still says so.
+    let alices_general = commander_of(&state, ALICE);
+    assert_eq!(
+        fails(&mut state, &mut rng, ALICE, call(alices_general)),
+        ActionError::WrongZone
+    );
 }
 
 #[test]
@@ -876,6 +925,7 @@ fn a_peeked_card_moved_to_the_top_keeps_the_rest_addressable_but_not_on_top() {
         let (mut state, mut rng) = started(2);
         let before = seat_of(&state, ALICE).library.clone();
         let top: Vec<CardId> = before[0..3].to_vec();
+        let second = name_of(&state, top[1]);
         act(&mut state, &mut rng, ALICE, Action::LookTop { n: 3 });
 
         // The third card goes over the other two: they shift down a place each, but keep the
@@ -929,7 +979,10 @@ fn a_peeked_card_moved_to_the_top_keeps_the_rest_addressable_but_not_on_top() {
             },
         );
         let alice = seat_of(&state, ALICE);
-        assert_eq!(alice.library.last(), Some(&top[1]), "{placement:?}");
+        // Bottomed at random under a fresh id (`library::remint`).
+        let last = *alice.library.last().expect("a library");
+        assert_ne!(last, top[1], "{placement:?}");
+        assert_eq!(name_of(&state, last), second, "{placement:?}");
         assert_eq!(alice.library[0], top[2], "{placement:?}");
         assert!(alice.peeked.is_empty(), "{placement:?}");
     }
@@ -941,6 +994,7 @@ fn bottom_random_puts_the_cards_under_the_rest_and_keeps_the_peek() {
     let before = seat_of(&state, ALICE).library.clone();
     act(&mut state, &mut rng, ALICE, Action::LookTop { n: 5 });
     let moved = vec![before[1], before[3], before[4]];
+    let moved_names = names_of(&state, &moved);
     let version = state.version;
     let log_len = state.log.len();
     act(
@@ -954,12 +1008,11 @@ fn bottom_random_puts_the_cards_under_the_rest_and_keeps_the_peek() {
     let alice = seat_of(&state, ALICE);
     assert_eq!(alice.library.len(), before.len());
     let n = alice.library.len();
-    let mut bottom = alice.library[n - 3..].to_vec();
-    bottom.sort_unstable();
-    let mut expected = moved.clone();
-    expected.sort_unstable();
-    assert_eq!(bottom, expected);
-    // Everything else keeps its relative order.
+    let bottom = alice.library[n - 3..].to_vec();
+    // The same cards, under fresh ids (`library::remint`).
+    assert_eq!(names_of(&state, &bottom), moved_names);
+    assert!(bottom.iter().all(|id| !moved.contains(id)));
+    // Everything else keeps its relative order — and its id.
     let rest: Vec<CardId> = before
         .iter()
         .copied()
@@ -969,6 +1022,9 @@ fn bottom_random_puts_the_cards_under_the_rest_and_keeps_the_peek() {
     // The bottomed cards drop out of the peek; the two left on top are still addressable.
     assert_eq!(alice.peeked, vec![before[0], before[2]]);
     for id in &moved {
+        assert!(!state.cards.contains_key(id), "an old id survived");
+    }
+    for id in &bottom {
         assert_eq!(card_of(&state, *id).zone, Zone::Library);
     }
 
@@ -979,8 +1035,8 @@ fn bottom_random_puts_the_cards_under_the_rest_and_keeps_the_peek() {
         line,
         "Alice put 3 cards on the bottom of their library in a random order"
     );
-    for id in &moved {
-        assert!(!line.contains(&card_of(&state, *id).def.name));
+    for name in &moved_names {
+        assert!(!line.contains(name.as_str()));
     }
 
     // What is left of the peek still works.
@@ -1002,6 +1058,7 @@ fn bottom_random_puts_the_cards_under_the_rest_and_keeps_the_peek() {
 fn bottom_random_of_one_card_says_so() {
     let (mut state, mut rng) = started(2);
     let top = seat_of(&state, ALICE).library[0];
+    let name = name_of(&state, top);
     act(&mut state, &mut rng, ALICE, Action::LookTop { n: 1 });
     act(
         &mut state,
@@ -1009,7 +1066,9 @@ fn bottom_random_of_one_card_says_so() {
         ALICE,
         Action::BottomRandom { cards: vec![top] },
     );
-    assert_eq!(seat_of(&state, ALICE).library.last(), Some(&top));
+    let last = *seat_of(&state, ALICE).library.last().expect("a library");
+    assert_eq!(name_of(&state, last), name);
+    assert!(!state.cards.contains_key(&top), "re-minted");
     assert!(seat_of(&state, ALICE).peeked.is_empty());
     assert_eq!(
         last_log(&state),
@@ -1024,6 +1083,7 @@ fn bottom_random_draws_the_order_on_the_server() {
         let (mut state, _) = started(2);
         let mut rng = PlayRng::seeded(seed);
         let top: Vec<CardId> = seat_of(&state, ALICE).library[0..4].to_vec();
+        let top_names: Vec<String> = top.iter().map(|id| name_of(&state, *id)).collect();
         act(&mut state, &mut rng, ALICE, Action::LookTop { n: 4 });
         act(
             &mut state,
@@ -1033,10 +1093,17 @@ fn bottom_random_draws_the_order_on_the_server() {
         );
         let library = &seat_of(&state, ALICE).library;
         let bottom = library[library.len() - 4..].to_vec();
-        // Positions within the given list, so orders compare across seeds.
+        // Positions within the given list (by name — the ids are re-minted), so orders
+        // compare across seeds.
         let order: Vec<usize> = bottom
             .iter()
-            .map(|id| top.iter().position(|t| t == id).expect("a bottomed card"))
+            .map(|id| {
+                let name = name_of(&state, *id);
+                top_names
+                    .iter()
+                    .position(|t| *t == name)
+                    .expect("a bottomed card")
+            })
             .collect();
         orders.insert(order);
     }
@@ -1100,6 +1167,7 @@ fn bottom_random_takes_any_cards_a_search_showed() {
     let before = seat_of(&state, ALICE).library.clone();
     act(&mut state, &mut rng, ALICE, Action::SearchLibrary);
     let moved = vec![before[2], before[7], before[10]];
+    let moved_names = names_of(&state, &moved);
     act(
         &mut state,
         &mut rng,
@@ -1110,11 +1178,8 @@ fn bottom_random_takes_any_cards_a_search_showed() {
     );
     let alice = seat_of(&state, ALICE);
     let n = alice.library.len();
-    let mut bottom = alice.library[n - 3..].to_vec();
-    bottom.sort_unstable();
-    let mut expected = moved.clone();
-    expected.sort_unstable();
-    assert_eq!(bottom, expected);
+    let bottom = alice.library[n - 3..].to_vec();
+    assert_eq!(names_of(&state, &bottom), moved_names);
     assert_eq!(alice.peeked.len(), before.len() - 3);
     assert!(moved.iter().all(|id| !alice.peeked.contains(id)));
 }

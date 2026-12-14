@@ -6,13 +6,15 @@
 //! each scenario walks several steps and checks, at every step, the one-version-one-line rule
 //! and that a refusal leaves the state exactly as it was.
 
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Utc};
 
 use super::engine::{self, ActionError, Changes, Outcome};
 use super::rng::PlayRng;
 use super::types::{
-    Action, CardDef, CardFace, CardId, CardView, LibraryEnd, Placement, RoomState, SeatId,
-    SeatState, Zone,
+    Action, CardDef, CardFace, CardId, CardView, LibraryEnd, Patch, Placement, RoomState, SeatId,
+    SeatSnapshot, SeatState, Snapshot, Zone,
 };
 use super::view;
 
@@ -925,15 +927,13 @@ fn keeping_the_top_revealed_follows_whichever_card_is_on_top() {
         }
     }
 
-    // A shuffle: whatever is on top now shows.
+    // A shuffle: whatever is on top now shows — under a fresh id, even if it is the same
+    // card (a shuffle re-mints every id), so the old top always leaves every screen.
     let out = step(&mut state, &mut rng, ALICE, Action::Shuffle);
     let top = library(&state, ALICE)[0];
+    assert!(!lib.contains(&top), "re-minted");
     assert_eq!(shown_everywhere(&state, ALICE), vec![top]);
-    if top == lib[1] {
-        patch_says(&state, &out.changes, ALICE, &[], &[]);
-    } else {
-        patch_says(&state, &out.changes, ALICE, &[top], &[lib[1]]);
-    }
+    patch_says(&state, &out.changes, ALICE, &[top], &[lib[1]]);
 
     // A one-shot reveal on top of the standing rule, then a draw: back to just the new top.
     let lib = library(&state, ALICE);
@@ -1225,6 +1225,350 @@ fn from_top_keeps_the_peek_rules() {
             move_library(lib[0], Zone::Hand, None)
         ),
         ActionError::NoSuchCard
+    );
+}
+
+// ---------- Fresh ids on every randomisation ----------
+
+/// What one client holds: a snapshot, then every patch applied the way the web client does
+/// (seats replaced, cards upserted, `removed` dropped). Compared against a fresh snapshot
+/// after each step — a patch stream that leaves a client holding a card it may no longer
+/// see, or missing one it may, fails here.
+struct Client {
+    viewer: Option<SeatId>,
+    seats: BTreeMap<SeatId, SeatSnapshot>,
+    cards: BTreeMap<CardId, CardView>,
+}
+
+impl Client {
+    fn from(snapshot: &Snapshot) -> Self {
+        Client {
+            viewer: snapshot.viewer_seat,
+            seats: snapshot.seats.iter().map(|s| (s.id, s.clone())).collect(),
+            cards: snapshot.cards.iter().map(|c| (c.id, c.clone())).collect(),
+        }
+    }
+
+    fn apply(&mut self, patch: &Patch) {
+        for seat in &patch.seats {
+            self.seats.insert(seat.id, seat.clone());
+        }
+        for card in &patch.cards {
+            self.cards.insert(card.id, card.clone());
+        }
+        for id in &patch.removed {
+            self.cards.remove(id);
+        }
+    }
+
+    fn agrees_with(&self, state: &RoomState, what: &str) {
+        let fresh = Client::from(&view::snapshot_for(state, self.viewer));
+        assert_eq!(
+            self.seats, fresh.seats,
+            "viewer {:?} after {what}: seats",
+            self.viewer
+        );
+        assert_eq!(
+            self.cards.keys().collect::<Vec<_>>(),
+            fresh.cards.keys().collect::<Vec<_>>(),
+            "viewer {:?} after {what}: card ids",
+            self.viewer
+        );
+        assert_eq!(
+            self.cards, fresh.cards,
+            "viewer {:?} after {what}: cards",
+            self.viewer
+        );
+    }
+}
+
+/// One client per viewer, stepped through `actions` (each must succeed); after every step
+/// each client's patched model must equal a fresh snapshot. Answers every step's outcome.
+fn play_watched(
+    state: &mut RoomState,
+    rng: &mut PlayRng,
+    actions: &[(SeatId, Action)],
+) -> Vec<Outcome> {
+    let mut clients: Vec<Client> = VIEWERS
+        .iter()
+        .map(|viewer| Client::from(&view::snapshot_for(state, *viewer)))
+        .collect();
+    let mut outcomes = Vec::new();
+    for (actor, action) in actions {
+        let out = step(state, rng, *actor, action.clone());
+        for client in &mut clients {
+            client.apply(&view::patch_for(state, &out.changes, client.viewer));
+            client.agrees_with(state, &format!("{action:?}"));
+        }
+        outcomes.push(out);
+    }
+    outcomes
+}
+
+/// The id the card named `card` goes by now.
+fn id_named(state: &RoomState, card: &str) -> CardId {
+    state
+        .cards
+        .values()
+        .find(|c| c.def.name == card)
+        .unwrap_or_else(|| panic!("{card} is on the table"))
+        .id
+}
+
+/// Every id `patch` mentions for `viewer` — sent or removed.
+fn mentions(state: &RoomState, changes: &Changes, viewer: Option<SeatId>) -> Vec<CardId> {
+    let patch = view::patch_for(state, changes, viewer);
+    let mut ids: Vec<CardId> = patch.cards.iter().map(|c| c.id).collect();
+    ids.extend_from_slice(&patch.removed);
+    for seat in &patch.seats {
+        ids.extend_from_slice(&seat.library_top);
+        ids.extend(seat.hand.iter().flatten().copied());
+        ids.extend_from_slice(&seat.battlefield);
+    }
+    ids
+}
+
+#[test]
+fn a_revealed_card_cannot_be_followed_through_a_shuffle() {
+    let (mut state, mut rng) = started();
+    let shown = library(&state, ALICE)[0];
+    let shown_name = name(&state, shown);
+    let outs = play_watched(
+        &mut state,
+        &mut rng,
+        &[
+            (ALICE, Action::RevealTop { n: 1 }),
+            (ALICE, Action::Shuffle),
+        ],
+    );
+    // The card is still in the library, under a different id; the old id is gone from the
+    // table and from every viewer's map.
+    let now = id_named(&state, &shown_name);
+    assert_ne!(now, shown);
+    assert_eq!(state.cards[&now].zone, Zone::Library);
+    assert!(!state.cards.contains_key(&shown));
+    assert_eq!(shown_everywhere(&state, ALICE), Vec::<CardId>::new());
+    patch_says(&state, &outs[1].changes, ALICE, &[], &[shown]);
+    // No id survived the shuffle at all.
+    let before: Vec<CardId> = outs[0]
+        .changes
+        .cards
+        .iter()
+        .copied()
+        .chain([shown])
+        .collect();
+    assert!(library(&state, ALICE).iter().all(|id| !before.contains(id)));
+
+    // Drawing the whole library never mentions the old id to anyone — a non-owner sees the
+    // drawn cards only as fresh ids leaving.
+    let left = library(&state, ALICE).len() as u32;
+    let outs = play_watched(&mut state, &mut rng, &[(ALICE, Action::Draw { n: left })]);
+    for viewer in VIEWERS {
+        assert!(
+            !mentions(&state, &outs[0].changes, viewer).contains(&shown),
+            "viewer {viewer:?}"
+        );
+    }
+    assert_eq!(state.cards[&now].zone, Zone::Hand);
+}
+
+#[test]
+fn bottoming_revealed_cards_at_random_gives_them_fresh_ids() {
+    let (mut state, mut rng) = started();
+    let lib = library(&state, ALICE);
+    let names: Vec<String> = lib[..3].iter().map(|id| name(&state, *id)).collect();
+    let outs = play_watched(
+        &mut state,
+        &mut rng,
+        &[
+            (ALICE, Action::RevealTop { n: 3 }),
+            (
+                ALICE,
+                Action::BottomRandom {
+                    cards: lib[..3].to_vec(),
+                },
+            ),
+        ],
+    );
+    let now = library(&state, ALICE);
+    let bottom = &now[now.len() - 3..];
+    let mut bottom_names: Vec<String> = bottom.iter().map(|id| name(&state, *id)).collect();
+    bottom_names.sort_unstable();
+    let mut expected = names.clone();
+    expected.sort_unstable();
+    assert_eq!(bottom_names, expected);
+    for id in &lib[..3] {
+        assert!(!state.cards.contains_key(id), "{id} survived");
+        assert!(!bottom.contains(id));
+    }
+    // The rest keep their ids (nothing randomised them).
+    assert_eq!(now[..now.len() - 3], lib[3..]);
+    assert_eq!(shown_everywhere(&state, ALICE), Vec::<CardId>::new());
+    patch_says(&state, &outs[1].changes, ALICE, &[], &lib[..3]);
+    // The old ids are as unknown as made-up ones.
+    assert_eq!(
+        refuse(
+            &mut state,
+            &mut rng,
+            ALICE,
+            move_library(lib[0], Zone::Hand, None)
+        ),
+        ActionError::NoSuchCard
+    );
+}
+
+#[test]
+fn a_public_card_shuffled_into_the_library_loses_its_public_id() {
+    let (mut state, mut rng) = started();
+    // A card goes to the graveyard (its id is public), then onto the library, then the
+    // library is shuffled.
+    let card = seat(&state, ALICE).hand[0];
+    let card_name = name(&state, card);
+    play_watched(
+        &mut state,
+        &mut rng,
+        &[
+            (ALICE, move_card(card, Zone::Graveyard, None)),
+            (ALICE, move_card(card, Zone::Library, Some(Placement::Top))),
+            (ALICE, Action::Shuffle),
+        ],
+    );
+    let now = id_named(&state, &card_name);
+    assert_ne!(now, card, "the shuffle re-minted it");
+    assert!(!state.cards.contains_key(&card));
+    assert_eq!(state.cards[&now].zone, Zone::Library);
+
+    // Mill the whole library face down: the face-down permanents carry no id the table knew.
+    let left = library(&state, ALICE).len() as u32;
+    play_watched(
+        &mut state,
+        &mut rng,
+        &[(
+            ALICE,
+            from_library(left.min(30), Zone::Battlefield, None, Some(true)),
+        )],
+    );
+    assert!(seat(&state, ALICE).battlefield.iter().all(|id| *id != card));
+}
+
+#[test]
+fn a_mulligan_leaves_no_hand_or_library_id_behind() {
+    let (mut state, mut rng) = started();
+    let mut before: Vec<CardId> = seat(&state, ALICE).hand.clone();
+    let old_hand = before.clone();
+    before.extend(library(&state, ALICE));
+    // Bob reveals his top too — only Alice's ids are re-minted.
+    let bob_top = library(&state, BOB)[0];
+    let outs = play_watched(
+        &mut state,
+        &mut rng,
+        &[
+            (BOB, Action::RevealTop { n: 1 }),
+            (ALICE, Action::RevealTop { n: 2 }),
+            (ALICE, Action::Mulligan { hand_size: 6 }),
+        ],
+    );
+    let alice = seat(&state, ALICE);
+    assert_eq!(alice.hand.len(), 6);
+    for id in alice.hand.iter().chain(&alice.library) {
+        assert!(!before.contains(id), "{id} survived the mulligan");
+    }
+    for id in &before {
+        assert!(!state.cards.contains_key(id));
+    }
+    assert_eq!(shown_everywhere(&state, BOB), vec![bob_top]);
+    let changes = &outs[2].changes;
+    for viewer in VIEWERS {
+        let patch = view::patch_for(&state, changes, viewer);
+        // Every old hand id leaves every map (a no-op for a viewer who never held it).
+        for id in &old_hand {
+            assert!(patch.removed.contains(id), "viewer {viewer:?}: {id}");
+        }
+        // The new hand reaches its owner whole, and nobody else.
+        for id in &alice.hand {
+            let sent = patch.cards.iter().find(|c| c.id == *id);
+            if viewer == Some(ALICE) {
+                let card = sent.unwrap_or_else(|| panic!("{id} sent to the owner"));
+                assert_eq!(card.zone, Zone::Hand);
+                assert!(card.def.is_some());
+            } else {
+                assert!(sent.is_none(), "viewer {viewer:?}: {id} leaked");
+            }
+        }
+    }
+    // The two revealed ids are gone for everyone.
+    patch_says(&state, changes, ALICE, &[], &before[7..9]);
+}
+
+#[test]
+fn a_shuffle_under_the_standing_reveal_sends_the_new_top_by_its_new_id() {
+    let (mut state, mut rng) = started();
+    let lib = library(&state, ALICE);
+    let outs = play_watched(
+        &mut state,
+        &mut rng,
+        &[
+            (ALICE, Action::KeepTopRevealed { on: true }),
+            (ALICE, Action::Shuffle),
+            (ALICE, Action::Shuffle),
+        ],
+    );
+    let top = library(&state, ALICE)[0];
+    assert!(!lib.contains(&top));
+    assert_eq!(shown_everywhere(&state, ALICE), vec![top]);
+    patch_says(&state, &outs[2].changes, ALICE, &[top], &[]);
+    for viewer in VIEWERS {
+        let patch = view::patch_for(&state, &outs[2].changes, viewer);
+        let seat = patch.seats.iter().find(|s| s.id == ALICE).unwrap();
+        assert!(seat.keeps_top_revealed, "viewer {viewer:?}");
+        // Only the old shown top is removed — the patch does not list the whole library.
+        assert_eq!(
+            patch.removed.len(),
+            1,
+            "viewer {viewer:?}: {:?}",
+            patch.removed
+        );
+    }
+}
+
+#[test]
+fn every_viewers_patched_model_matches_a_fresh_snapshot_through_a_long_sequence() {
+    let (mut state, mut rng) = started();
+    let hand = seat(&state, ALICE).hand.clone();
+    let lib = library(&state, ALICE);
+    play_watched(
+        &mut state,
+        &mut rng,
+        &[
+            (ALICE, Action::KeepTopRevealed { on: true }),
+            (ALICE, Action::RevealTop { n: 4 }),
+            (ALICE, move_library(lib[0], Zone::Battlefield, None)),
+            (
+                ALICE,
+                Action::BottomRandom {
+                    cards: vec![lib[1]],
+                },
+            ),
+            (
+                ALICE,
+                Action::Reveal {
+                    card: hand[0],
+                    revealed: true,
+                },
+            ),
+            (
+                ALICE,
+                move_card(hand[0], Zone::Library, Some(Placement::FromTop(2))),
+            ),
+            (ALICE, Action::Shuffle),
+            (ALICE, from_library(2, Zone::Graveyard, None, None)),
+            (ALICE, Action::Mulligan { hand_size: 5 }),
+            (BOB, Action::KeepTopRevealed { on: true }),
+            (BOB, Action::Draw { n: 2 }),
+            (BOB, Action::Shuffle),
+            (ALICE, Action::KeepTopRevealed { on: false }),
+            (ALICE, Action::Shuffle),
+        ],
     );
 }
 
