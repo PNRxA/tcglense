@@ -231,8 +231,12 @@ pub(super) fn keep_top_revealed(
 /// cleared (a zone change's counters) stays cleared. The one re-keying body; recording the
 /// [`Remint`] and fixing up the zone lists is the caller's. `None` for an unknown id.
 pub(super) fn rekey(state: &mut RoomState, old: CardId, rng: &mut PlayRng) -> Option<CardId> {
-    let mut card = state.cards.remove(&old)?;
+    if !state.cards.contains_key(&old) {
+        return None;
+    }
+    // Drawn while the old entry is still in the map, so the fresh id can never be the old one.
     let fresh = rng.card_id(&state.cards);
+    let mut card = state.cards.remove(&old)?;
     card.id = fresh;
     state.cards.insert(fresh, card);
     Some(fresh)

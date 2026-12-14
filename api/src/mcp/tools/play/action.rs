@@ -206,7 +206,8 @@ pub enum PlayAction {
     /// {"from_top": n} — n-th from the top, 1 = the top).
     /// face_down puts it onto the battlefield face down, or with zone exile into its owner's
     /// exile face down (foretell, hideaway): only you may then look at it, until you hand the
-    /// look on with let_look. A face-down exiled card whose visible_to is you is yours to move
+    /// look on with let_look (moving a card already face down within exile keeps whoever had the
+    /// look, or nobody). A face-down exiled card whose visible_to is you is yours to move
     /// even if another seat owns it (onto your battlefield; any other zone is its owner's).
     /// Going face down from your library, an unrevealed hand card or your sideboard gives the
     /// card a new id, and so does a face-down card returning to a hand, library or sideboard:
