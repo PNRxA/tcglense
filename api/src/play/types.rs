@@ -287,6 +287,12 @@ pub enum LogKind {
     Chat,
     /// Table events not attributed to a seat (game started, seat connected …).
     System,
+    /// The outcome of something the **server** drew for a seat — a roll, a coin flip, cards
+    /// at random from its hand, a card at random from a graveyard / exile, a player at
+    /// random. Its own kind so every client can surface it to the whole table: nobody chose
+    /// it, and nobody can dispute it. (A shuffle or `bottom_random` has no outcome to
+    /// announce and stays `Action`.)
+    Random,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -411,6 +417,19 @@ pub struct Patch {
 pub enum Placement {
     Top,
     Bottom,
+}
+
+/// What `random_from_hand` does with the cards the engine picks.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, rename = "PlayRandomHandOutcome"))]
+#[serde(rename_all = "snake_case")]
+pub enum RandomHandOutcome {
+    /// To the owner's graveyard (on top).
+    Discard,
+    /// To the owner's exile.
+    Exile,
+    /// They stay in the hand, revealed to the table.
+    Reveal,
 }
 
 /// Everything a seat can do at the table. Validated by `engine::apply` against the actor:
@@ -547,10 +566,36 @@ pub enum Action {
     SetActive {
         seat: SeatId,
     },
+    /// Roll `count` dice (1..=20, missing = 1) of `sides` sides; the engine draws every result.
     Roll {
         sides: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
+        count: Option<u32>,
     },
     FlipCoin,
+    /// `count` (1..=20, clamped to the hand) cards the engine picks at random from the
+    /// **actor's own** hand, then discarded, exiled or revealed (`outcome`).
+    RandomFromHand {
+        count: u32,
+        outcome: RandomHandOutcome,
+    },
+    /// Announce a card the engine picks at random from `seat`'s graveyard or exile (any
+    /// seat's) — among `cards` (ids in that zone) when given, else the whole zone. Nothing
+    /// moves: the owner moves the named card the ordinary way.
+    RandomCard {
+        seat: SeatId,
+        zone: Zone,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
+        cards: Option<Vec<CardId>>,
+    },
+    /// Announce a seat still in the game the engine picks at random (`opponent`: never the
+    /// actor). Nothing else changes.
+    RandomPlayer {
+        #[serde(default)]
+        opponent: bool,
+    },
     Chat {
         text: String,
     },

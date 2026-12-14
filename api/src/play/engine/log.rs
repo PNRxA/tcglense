@@ -12,7 +12,10 @@
 //! naming the card *is* the action, and it names it only in the `revealed: true`
 //! branch. A new action that can name a card is a new caller of these two, never a new
 //! rule — the view (`view::card_view`) hides exactly what they hide, and the two must stay
-//! in step.
+//! in step. The at-random actions (`engine::random`) are such callers: `random_from_hand`
+//! names its picks through [`move_label`] (discard / exile — they land somewhere public) or
+//! [`hidden_label`] after revealing them, and `random_card` draws only among cards
+//! [`is_shown`] and names the pick through [`hidden_label`].
 
 use chrono::{DateTime, Utc};
 
@@ -24,11 +27,25 @@ use crate::play::types::{CardInstance, LogEntry, LogKind, MAX_LOG, RoomState, Se
 /// "a card". Everything else — the battlefield face up, a graveyard, exile, the command
 /// zone — is public, and named.
 pub(super) fn hidden_label(card: &CardInstance) -> String {
+    if is_shown(card) {
+        card.def.name.clone()
+    } else if card.zone == Zone::Battlefield {
+        "a face-down card".to_string()
+    } else {
+        "a card".to_string()
+    }
+}
+
+/// Whether the table can see what this card is where it sits — the one predicate
+/// [`hidden_label`] names by (a face-down permanent, an unrevealed hand card and any library
+/// card are not shown; everything else is). An action that must only ever name a shown card
+/// (`random_card`'s candidates) asks this, rather than restating the rule.
+pub(super) fn is_shown(card: &CardInstance) -> bool {
     match card.zone {
-        Zone::Battlefield if card.face_down => "a face-down card".to_string(),
-        Zone::Hand if !card.revealed => "a card".to_string(),
-        Zone::Library => "a card".to_string(),
-        _ => card.def.name.clone(),
+        Zone::Battlefield => !card.face_down,
+        Zone::Hand => card.revealed,
+        Zone::Library => false,
+        Zone::Graveyard | Zone::Exile | Zone::Command => true,
     }
 }
 
