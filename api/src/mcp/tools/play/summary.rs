@@ -574,4 +574,39 @@ mod tests {
         assert!(note.contains(&format!("{shown} of 400 shown")), "{note}");
         assert!(note.contains("get_play_table"), "{note}");
     }
+
+    #[test]
+    fn a_batch_move_of_a_whole_zone_fits_the_cap() {
+        // `move_cards` takes up to MAX_BATCH_CARDS ids in one move: a 100- and a 400-card batch
+        // (ids as long as a u32 gets), some landing where this seat sees them and the rest gone
+        // into a library. The changed cards are cut and counted; the removed ids — 400 of the
+        // longest at most ~4.4 KB — always fit whole.
+        use crate::play::types::MAX_BATCH_CARDS;
+        for moved in [100_u32, MAX_BATCH_CARDS as u32] {
+            let base = u32::MAX - moved;
+            let seen = moved / 2;
+            let cards = (0..seen)
+                .map(|i| view(base + i, 2, Zone::Graveyard))
+                .collect();
+            let removed: Vec<CardId> = (seen..moved).map(|i| base + i).collect();
+            let out = move_summary(
+                &duel(Vec::new()),
+                &patch(cards, removed.clone()),
+                LogWindow::newest(5),
+                1 << 20,
+            );
+            assert!(
+                size_of(&out) <= MAX_MOVE_SUMMARY_BYTES,
+                "{moved}: {}",
+                size_of(&out)
+            );
+            assert_eq!(out.removed_card_ids.as_ref().unwrap(), &removed);
+            let shown = out.changed_cards.as_ref().unwrap().len() as u32;
+            assert!(shown > 0, "{moved}");
+            if shown < seen {
+                let note = out.omitted.last().unwrap();
+                assert!(note.contains(&format!("{shown} of {seen} shown")), "{note}");
+            }
+        }
+    }
 }

@@ -11,6 +11,8 @@
 //!   the game with that seat as winner.
 //! - Every successful call bumps `state.version` by exactly one and (except
 //!   `set_position`) appends one log line, so the socket's patch stream is a total order.
+//!   A batch (`move_cards`, `tap_cards`, `counter_cards`) is one call: every id validated
+//!   before anything changes, one version, one log line.
 //! - A token (`def.is_token`) leaving the battlefield is deleted (`Changes::removed`).
 //! - Moving a card onto the battlefield untaps it, clears `attached_to` on it and on
 //!   anything attached to it, and (unless `face_down` says otherwise) turns it face up on
@@ -48,7 +50,9 @@
 //! The reducer is split by what an action touches: [`moves`] (zones, the library and the
 //! two private peeks), [`cards`] (a permanent's tap / counters / faces / attachments /
 //! control, and minting tokens), [`players`] (life, counters, the turn, dice, chat and the
-//! two endings), with [`table`] holding the shared lookups and [`log`] the phrasing. This
+//! two endings), [`batch`] (the many-card twins of a move, a tap and a counter — one action,
+//! all or nothing, over the single actions' own bodies), with [`table`] holding the shared
+//! lookups and [`log`] the phrasing. This
 //! file keeps the vocabulary ([`Changes`], [`ActionError`], [`Outcome`]), the lifecycle
 //! (`new_room_state` / `new_seat_state` / `start_game` / `set_connected`) and the dispatch.
 
@@ -531,8 +535,10 @@ fn dispatch(
             zone,
             placement,
             face_down,
-        } => batch::move_cards(state, actor, cards, zone, placement, face_down, now, changes)
-            .map(|()| None),
+        } => batch::move_cards(
+            state, actor, cards, zone, placement, face_down, now, changes,
+        )
+        .map(|()| None),
         Action::TapCards { cards, tapped } => {
             batch::tap_cards(state, actor, cards, tapped, now, changes).map(|()| None)
         }

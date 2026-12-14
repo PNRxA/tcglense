@@ -171,7 +171,10 @@ pub(super) fn batch_move_text(who: &str, labels: &[Label], from: Option<Zone>, t
     }
     let count = cards_phrase(labels.len());
     match from {
-        Some(from) => format!("{who} moved {count} from their {} to the {to}", zone_label(from)),
+        Some(from) => format!(
+            "{who} moved {count} from their {} to the {to}",
+            zone_label(from)
+        ),
         None => format!("{who} moved {count} to the {to}"),
     }
 }

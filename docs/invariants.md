@@ -2264,7 +2264,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   entries this call added however many fell off the front. A refused action leaves the state
   untouched — every arm validates before it mutates — so an `ActionError` is never half an
   action. A new action goes in the arm's own module (`engine::moves` zones + the two library
-  reads, `engine::cards` permanents + tokens, `engine::players` life/turn/chat/endings) over
+  reads, `engine::cards` permanents + tokens, `engine::players` life/turn/chat/endings,
+  `engine::batch` the many-card twins) over
   the shared lookups in `engine::table`; the ownership check `controlled` and the holder rule
   `holder_of` have exactly one definition each and keep it. A battlefield arrival **without
   a position** is placed by the one auto-layout, `engine::layout::auto_slot` — four rows by
@@ -2302,12 +2303,32 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   tell every viewer whether the morph is a land, a leak no view filter could catch because
   `x`/`y` are public (`engine/layout_tests.rs` pins it). The library is addressable only through a **peek**:
   `move_library_card` / `reorder_top` / `bottom_random` accept only ids the seat was shown
-  (`SeatState::peeked` — cleared by a shuffle, a mulligan, a draw or a card entering the
-  library from another zone; a peeked card that leaves the library, is moved within it or is
+  (`SeatState::peeked` — cleared by a shuffle, a mulligan or `redraw_hand`, a draw or a card
+  entering the library from another zone, a batch's included; a peeked card that leaves the library, is moved within it or is
   bottomed at random drops out of it alone, the rest still addressable in the relative order
   shown — their absolute positions may shift, and `reorder_top` still needs the current top n) and answer
   `NoSuchCard` for anything else — the same answer a made-up id gets, so a guessed id is never
   an oracle. `bottom_random`'s order is drawn by the engine's RNG, never the client's.
+- **A batch is one action over the single actions' own bodies — validate all, then mutate.**
+  `move_cards`, `tap_cards` and `counter_cards` (`engine::batch`) act on 1..=`MAX_BATCH_CARDS`
+  (400, = `MAX_DECK_CARDS`) **distinct** ids; an empty list, a repeat or one over the bound is
+  `invalid`. Every id is checked by the very check its single twin makes — `controlled` for a
+  move (so a library card is `NoSuchCard`: the library stays peek-only), `cards::on_own_battlefield`
+  for a tap or a counter, `cards::counter_step` for a counter's name/delta — **before anything
+  changes**, so one bad id refuses the whole batch and leaves the state byte-identical. Each
+  card is then changed by the single action's own body: `moves::move_card_core` is the **one**
+  body of every move (`move_card`, `move_library_card` and each card of a batch — owner's zone
+  off the battlefield, token deleted, attachments detached, resets, peek forgotten / cleared);
+  it does not log, its callers do. One version, **one** log line, built by `log`'s batch helpers
+  over the labels a single line would use (`card_label` / `move_label` → `Label`): names only
+  when **every** card may be named and there are ≤ `NAMED_BATCH_CAP` (6) of them, otherwise a
+  count (with the source zone when all came from one) — so a single hidden card makes the line
+  a count; a batch of one logs exactly its single twin's line (pinned by test). `move_cards`
+  takes no position: battlefield arrivals go through `auto_slot` one at a time (each placed
+  before the next is slotted, so none share a slot); for an ordered zone the list is the moved
+  block's final top-to-bottom order. `redraw_hand` shares `mulligan`'s body
+  (`moves::hand_into_library_and_draw`) and says what it did ("shuffled their hand into their
+  library and drew N cards"), never "mulliganed".
 - **Ownership and shape are the only rules the engine enforces.** A seat acts on cards it
   **controls** — the battlefield by `controller`, every other zone by `owner` — and a move to
   a non-battlefield zone lands in the **owner's** list (`move_card_core`'s `destination`), so

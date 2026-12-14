@@ -3,7 +3,9 @@
 //!
 //! One body ([`move_card_core`]) does every move: it lifts the card out of whichever seat's
 //! list holds it, applies the battlefield resets, deletes a token that left the battlefield,
-//! detaches whatever was strapped to it, and puts it down at the placement asked for. The
+//! detaches whatever was strapped to it, and puts it down at the placement asked for — and
+//! it is also what each card of a `move_cards` batch goes through (`engine::batch`); it does
+//! not log, the caller writes its action's one line. The
 //! two public doors differ only in where the card is allowed to start — `move_card` refuses
 //! a library card as unknown, `move_library_card` requires one *that a peek has shown the
 //! actor* (`SeatState::peeked`, kept by `table`'s helpers): the library is the one zone a
@@ -210,7 +212,9 @@ pub(super) fn move_card(
     // A library card is not addressable here: the actor was never shown it, so it
     // reads as unknown (`move_library_card` is the peek-driven door).
     controlled(state, card, actor)?;
-    let moved = move_card_core(state, actor, card, zone, placement, x, y, face_down, changes);
+    let moved = move_card_core(
+        state, actor, card, zone, placement, x, y, face_down, changes,
+    );
     log_move(state, actor, moved, now);
 
     Ok(())
@@ -243,7 +247,9 @@ pub(super) fn move_library_card(
     if instance.owner != actor || !was_peeked(state, actor, card) {
         return Err(ActionError::NoSuchCard);
     }
-    let moved = move_card_core(state, actor, card, zone, placement, x, y, face_down, changes);
+    let moved = move_card_core(
+        state, actor, card, zone, placement, x, y, face_down, changes,
+    );
     log_move(state, actor, moved, now);
 
     Ok(())

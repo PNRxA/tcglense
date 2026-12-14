@@ -7,7 +7,9 @@
 //! assistant and keep the pure engine free of the MCP SDK. It cannot drift: the conversion into
 //! `Action` is an exhaustive `match` (a mirror variant with no engine twin does not compile),
 //! [`offered`] is an exhaustive `match` over `Action` (an engine variant nobody decided about
-//! does not compile), and a test pins every offered tag through serde both ways. Three engine
+//! does not compile), and a test pins every offered tag through serde both ways (thirty-two —
+//! the batch moves `move_cards` / `tap_cards` / `counter_cards` and `redraw_hand` included,
+//! each still **one** move: one version, one log line, all or nothing). Three engine
 //! actions are deliberately not offered: `set_active` and `end_game` are the host's (an
 //! assistant seat is never the host), and `set_position` only drags a card around the user's
 //! screen.
@@ -515,7 +517,7 @@ pub fn tool() -> Tool {
         NAME,
         format!(
             "Make one move at your own assistant seat in a play table's game (after the host \
-             has started it): draw, play or move a card, tap, add counters, change your life, \
+             has started it): draw, play or move a card (or many at once), tap, add counters, change your life, \
              make tokens, pass the turn, chat, look at the top of your library, concede, … — \
              `action` is one move, chosen by its `type`; card ids come from get_play_table. \
              You can only act for your own seat: cards you control, your own life and \

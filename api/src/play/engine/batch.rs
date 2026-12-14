@@ -25,9 +25,7 @@ use crate::play::engine::log::{Label, batch_move_text, batch_targets, card_label
 use crate::play::engine::moves::move_card_core;
 use crate::play::engine::table::{controlled, seat_name};
 use crate::play::engine::{ActionError, Changes};
-use crate::play::types::{
-    CardId, LogKind, MAX_BATCH_CARDS, Placement, RoomState, SeatId, Zone,
-};
+use crate::play::types::{CardId, LogKind, MAX_BATCH_CARDS, Placement, RoomState, SeatId, Zone};
 
 /// The list's own shape, before any card is looked at: not empty, at most
 /// [`MAX_BATCH_CARDS`], no id twice.
@@ -82,9 +80,9 @@ pub(super) fn move_cards(
     };
     let mut moved = Vec::with_capacity(order.len());
     for id in order {
-        if let Some(one) =
-            move_card_core(state, actor, id, zone, placement, None, None, face_down, changes)
-        {
+        if let Some(one) = move_card_core(
+            state, actor, id, zone, placement, None, None, face_down, changes,
+        ) {
             moved.push(one);
         }
     }
