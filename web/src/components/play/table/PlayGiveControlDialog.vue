@@ -12,9 +12,14 @@ import type { PlayCardView } from '@/lib/api/play'
 // The list is `controlReceivers`, the same rule the menu offered the entry by.
 const table = usePlayTableContext()
 
+// Only while the card is still the viewer's to give: one that left the battlefield or
+// changed controller while the picker was open closes it, rather than leaving a dialog that
+// claims nobody is left in the game.
 const card = computed<PlayCardView | null>(() => {
   const id = table.giveControlFor.value
-  return id === null ? null : (table.store.card(id) ?? null)
+  const found = id === null ? null : (table.store.card(id) ?? null)
+  if (!found || found.zone !== 'battlefield') return null
+  return found.controller === table.store.mySeat?.id ? found : null
 })
 
 const receivers = computed(() =>

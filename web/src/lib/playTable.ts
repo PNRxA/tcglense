@@ -342,6 +342,20 @@ function hasLoyalty(card: PlayCardView): boolean {
 }
 
 /**
+ * The "enter showing the back face" twin of a Play/Cast entry, for a card that has a real
+ * back. A face-up battlefield card is public, so naming the back face here leaks nothing.
+ */
+function pushBackFace(out: PlayMenuAction[], card: PlayCardView, verb: 'Play' | 'Cast') {
+  if (!canPlayBackFace(card)) return
+  const back = card.def?.faces[1]?.name
+  out.push({
+    id: 'play_back_face',
+    label: back ? `${verb} as ${back}` : `${verb} back face`,
+    group: 'state',
+  })
+}
+
+/**
  * The entries a card's context menu may offer, given where it is and whose it is.
  *
  * Three rules shape the list, and they are the reason this is a function and not markup:
@@ -413,15 +427,7 @@ export function menuActionsFor(
   }
   if (zone === 'hand') {
     out.push({ id: 'play', label: 'Play', group: 'state' })
-    if (canPlayBackFace(card)) {
-      // A face-up battlefield card is public, so naming the back face here leaks nothing.
-      const back = card.def?.faces[1]?.name
-      out.push({
-        id: 'play_back_face',
-        label: back ? `Play as ${back}` : 'Play back face',
-        group: 'state',
-      })
-    }
+    pushBackFace(out, card, 'Play')
     out.push({ id: 'play_face_down', label: 'Play face down', group: 'state' })
     out.push(
       card.revealed
@@ -430,7 +436,10 @@ export function menuActionsFor(
     )
   }
   if (zone === 'graveyard' || zone === 'exile' || zone === 'command') {
-    out.push({ id: 'play', label: zone === 'command' ? 'Cast' : 'Play', group: 'state' })
+    const verb = zone === 'command' ? 'Cast' : 'Play'
+    out.push({ id: 'play', label: verb, group: 'state' })
+    // A modal double-faced commander, or one coming back from a graveyard or exile.
+    pushBackFace(out, card, verb)
   }
   if ((card.def?.faces.length ?? 0) > 1) {
     out.push({ id: 'transform', label: faceToggleLabel(card), group: 'state' })

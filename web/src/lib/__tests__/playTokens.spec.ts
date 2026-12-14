@@ -63,18 +63,25 @@ const points = (value: string | null) => Array.from(value ?? '').length
 
 describe('tokenSearchQuery', () => {
   it('keeps ordinary tokens on t:token', () => {
-    expect(tokenSearchQuery('token', '  Soldier ')).toBe('t:token Soldier')
+    expect(tokenSearchQuery('token', '  Soldier ')).toBe('t:token (Soldier)')
+  })
+
+  it('groups the term, so an `or` in a card name stays inside the mode scope', () => {
+    expect(tokenSearchQuery('card', 'Fact or Fiction')).toBe(
+      'not:token -layout:emblem -layout:art_series unique:cards (Fact or Fiction)',
+    )
+    expect(tokenSearchQuery('token', '   ')).toBe('t:token')
   })
 
   it('finds emblems, dungeons and Card-typed helpers, without art-series cards', () => {
     expect(tokenSearchQuery('helper', 'Monarch')).toBe(
-      '(t:emblem or t:dungeon or t:card) -layout:art_series Monarch',
+      '(t:emblem or t:dungeon or t:card) -layout:art_series (Monarch)',
     )
   })
 
   it('searches every real card, one row per card', () => {
     expect(tokenSearchQuery('card', 'Lightning Bolt')).toBe(
-      'not:token -layout:emblem -layout:art_series unique:cards Lightning Bolt',
+      'not:token -layout:emblem -layout:art_series unique:cards (Lightning Bolt)',
     )
   })
 })

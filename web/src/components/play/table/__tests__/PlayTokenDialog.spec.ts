@@ -180,7 +180,7 @@ describe('PlayTokenDialog', () => {
     await settle()
     expect(previewCards).toHaveBeenCalledWith(
       expect.any(String),
-      { q: 't:token Soldier', limit: 12 },
+      { q: 't:token (Soldier)', limit: 12 },
       expect.anything(),
     )
   })
@@ -198,7 +198,7 @@ describe('PlayTokenDialog', () => {
     await nextTick()
     input('input[aria-label="Token name"]', 'Ajani')
     await settle()
-    expect(lastQuery()).toBe('(t:emblem or t:dungeon or t:card) -layout:art_series Ajani')
+    expect(lastQuery()).toBe('(t:emblem or t:dungeon or t:card) -layout:art_series (Ajani)')
   })
 
   it('searches any card, and says the result is a token', async () => {
@@ -208,7 +208,7 @@ describe('PlayTokenDialog', () => {
     expect(document.body.textContent).toContain('stops existing when it leaves the battlefield')
     input('input[aria-label="Card name"]', 'Bolt')
     await settle()
-    expect(lastQuery()).toBe('not:token -layout:emblem -layout:art_series unique:cards Bolt')
+    expect(lastQuery()).toBe('not:token -layout:emblem -layout:art_series unique:cards (Bolt)')
   })
 
   it('sends a picked printing inside the engine bounds, count clamped', async () => {
@@ -246,7 +246,7 @@ describe('PlayTokenDialog', () => {
     await nextTick()
     click('Monarch')
     await settle()
-    expect(lastQuery()).toBe('(t:emblem or t:dungeon or t:card) -layout:art_series Monarch')
+    expect(lastQuery()).toBe('(t:emblem or t:dungeon or t:card) -layout:art_series (Monarch)')
     click('Make “The Monarch” as a text card')
     await nextTick()
     expect(send).toHaveBeenCalledWith(

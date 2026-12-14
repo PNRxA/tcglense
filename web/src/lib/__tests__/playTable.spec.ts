@@ -432,6 +432,17 @@ describe('the copy / give-control / back-face rules', () => {
       expect(label(hand, 'transform')).toBe('Transform')
     })
 
+    it('casts a double-faced commander as its back face, and plays one from a graveyard', () => {
+      const command = menu({ zone: 'command', def: mdfc }, 'command', true)
+      expect(label(command, 'play_back_face')).toBe('Cast as Tibalt, Cosmic Impostor')
+      const yard = menu({ zone: 'graveyard', def: mdfc }, 'graveyard', true)
+      expect(label(yard, 'play_back_face')).toBe('Play as Tibalt, Cosmic Impostor')
+      // Not somebody else's pile: the engine moves only the actor's own cards.
+      expect(
+        menu({ zone: 'graveyard', def: mdfc }, 'graveyard', false).map((a) => a.id),
+      ).not.toContain('play_back_face')
+    })
+
     it('never plays a split card "as its back face", and calls its toggle a switch', () => {
       const hand = menu({ zone: 'hand', def: split }, 'hand', true)
       expect(hand.map((a) => a.id)).not.toContain('play_back_face')

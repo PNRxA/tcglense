@@ -30,9 +30,14 @@ export const TOKEN_SEARCH_PREFIX: Record<TokenSearchMode, string> = {
   card: 'not:token -layout:emblem -layout:art_series unique:cards',
 }
 
-/** The full `q` a mode sends for what was typed. */
+/**
+ * The full `q` a mode sends for what was typed. The term is grouped: implicit AND binds
+ * tighter than `or` in the search grammar, so an ungrouped "Fact or Fiction" would put
+ * everything after the `or` outside the mode's scope.
+ */
 export function tokenSearchQuery(mode: TokenSearchMode, term: string): string {
-  return `${TOKEN_SEARCH_PREFIX[mode]} ${term.trim()}`
+  const typed = term.trim()
+  return typed ? `${TOKEN_SEARCH_PREFIX[mode]} (${typed})` : TOKEN_SEARCH_PREFIX[mode]
 }
 
 /**
