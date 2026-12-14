@@ -116,6 +116,10 @@ pub struct Changes {
     /// Index into `state.log` of the first entry this action appended (`state.log.len()`
     /// when it appended none). The log is capped, so this is computed *after* trimming.
     pub log_from: usize,
+    /// `Some(seat)` when every change in `cards` is a private show to that one seat
+    /// (`show_hand`). `view::patch_for` then tells no other viewer anything about a card it
+    /// can't see — not even its id in `removed`, which would say *which* card was shown.
+    pub private_show: Option<SeatId>,
 }
 
 /// Why an action was refused. `code()` is the wire `error.code`; `Display` is the message.

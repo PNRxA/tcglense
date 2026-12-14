@@ -9,6 +9,7 @@ import {
   exceedsDragThreshold,
   fanLayout,
   logLine,
+  menuActionKey,
   menuActionsFor,
   parseCount,
   pointToFraction,
@@ -256,6 +257,27 @@ describe('menuActionsFor', () => {
     expect(
       menuActionsFor(card(), 'hand', false, 'commander', targets).map((action) => action.id),
     ).toEqual(['view'])
+  })
+
+  it('keys every entry uniquely when a hand card can be shown to several seats', () => {
+    const targets = [
+      { id: 2, name: 'Bo' },
+      { id: 3, name: 'Cy' },
+      { id: 4, name: 'Di' },
+    ]
+    const actions = menuActionsFor(card({ shown_to: [4] }), 'hand', true, 'commander', targets)
+    const keys = actions.map(menuActionKey)
+    expect(new Set(keys).size).toBe(keys.length)
+    expect(actions.filter((action) => action.id === 'show_to').map((a) => a.seat)).toEqual([2, 3])
+    expect(keys).toEqual(expect.arrayContaining(['show_to:2', 'show_to:3', 'unshow_to:4']))
+    // A card from an older server (no `shown_to`) is offered a show to every seat, no crash.
+    const old = card() as Partial<PlayCardView>
+    delete old.shown_to
+    expect(
+      menuActionsFor(old as PlayCardView, 'hand', true, 'commander', targets)
+        .filter((action) => action.id === 'show_to')
+        .map((action) => action.seat),
+    ).toEqual([2, 3, 4])
   })
 
   it('hides the command zone outside Commander', () => {

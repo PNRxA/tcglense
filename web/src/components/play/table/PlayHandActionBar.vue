@@ -9,7 +9,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { usePlayTableContext } from '@/composables/usePlayTable'
-import { cardName } from '@/lib/playTable'
+import { cardName, menuActionKey } from '@/lib/playTable'
 
 // What to do with the card you just tapped.
 //
@@ -86,7 +86,7 @@ function run(id: 'play' | 'play_face_down' | 'to_graveyard') {
       <DropdownMenuContent align="end" side="top">
         <DropdownMenuItem
           v-for="action in more"
-          :key="action.id"
+          :key="menuActionKey(action)"
           :variant="action.destructive ? 'destructive' : 'default'"
           @select="
             () => {

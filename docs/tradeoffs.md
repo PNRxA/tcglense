@@ -3622,6 +3622,18 @@ worth knowing before changing anything:
   And **revealing a whole hand is one action (`reveal_hand`), not N `reveal`s**: N actions
   would be N versions and N log lines, observably non-atomic in between, and a big hand would
   run straight into the socket's 20/s bucket above.
+- **Card ids are stable for a card's life on the table — a known limit, not fixed.** A
+  `CardId` is random per room but never changes while the card exists, so a viewer who has
+  seen a card once — on the battlefield, in a graveyard, revealed, revealed with its hand, or
+  shown to it — can follow that id afterwards: it shows up in their patch's `removed` when the
+  card goes back to the library or is drawn again, and a card cast face down keeps the id it
+  had face up. That predates hand reveals (any public zone already did it); whole-hand reveals
+  and shows only widen how many ids a viewer gets to know. The one place this PR closes it is
+  the show itself: a `show_hand`'s ids never reach an uninvolved viewer (`Changes::private_show`),
+  since naming them would say *which* cards were shown. The real fix would be **re-keying** a
+  card — minting a fresh id — whenever it goes hidden (into a library, or face down), with
+  every reference (`attached_to`, `peeked`, a seat's zone lists) rewritten in the same action;
+  it is not done.
 - **`has_image` on the card definition, rather than letting the image 404.** A table renders
   a hundred thumbnails through the catalog image proxy, and a printing the catalog has no art
   for would be a hundred failed requests and a hundred broken frames. So the flag is resolved

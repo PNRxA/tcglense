@@ -7,6 +7,7 @@ import {
   seatName,
   shareTargets,
   shownSeats,
+  shownTo,
   shownToLabel,
   visibleHandCards,
 } from '@/lib/playTableHand'
@@ -124,6 +125,29 @@ describe('handMenuItems', () => {
     expect(handMenuItems([], targets, SEATS)).toEqual([])
   })
 
+  it('offers "Show hand to" a seat only while some hand card is not shown to it yet', () => {
+    // Every card already shown to Bo: the server would refuse a show to Bo, so none is offered.
+    const allToBo = handMenuItems(
+      [card(1, { shown_to: [2] }), card(2, { shown_to: [2, 3] })],
+      targets,
+      SEATS,
+    )
+    expect(allToBo.map((item) => item.label)).toEqual([
+      'Reveal hand',
+      'Show hand to Cy',
+      'Stop showing to Bo',
+      'Stop showing to Cy',
+    ])
+    // One card not yet shown to Cy is enough to offer it.
+    const labels = handMenuItems(
+      [card(1, { shown_to: [2, 3] }), card(2, { shown_to: [2] })],
+      targets,
+      SEATS,
+    ).map((item) => item.label)
+    expect(labels).toContain('Show hand to Cy')
+    expect(labels).not.toContain('Show hand to Bo')
+  })
+
   it('maps each entry onto exactly one wire action', () => {
     expect(handMenuAction({ kind: 'reveal_hand', label: '' })).toEqual({
       type: 'reveal_hand',
@@ -145,5 +169,17 @@ describe('handMenuItems', () => {
       cards: null,
       shown: false,
     })
+  })
+})
+
+describe('shownTo', () => {
+  it('reads a card from an older server, with no shown_to at all, as shown to nobody', () => {
+    const old = card(1) as Partial<PlayCardView>
+    delete old.shown_to
+    expect(shownTo(old)).toEqual([])
+    expect(handVisibility(old as PlayCardView, 2)).toBeNull()
+    expect(shownSeats([old as PlayCardView])).toEqual([])
+    expect(handMenuItems([old as PlayCardView], shareTargets(SEATS, 1), SEATS)).toHaveLength(3)
+    expect(shownTo(card(2, { shown_to: [3] }))).toEqual([3])
   })
 })

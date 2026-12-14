@@ -3331,9 +3331,12 @@ showed to *that seat* with `show_hand` (`PlayCardView.shown_to`). `shown_to` is 
 on the owner's own cards and, for anyone else, filtered to their own seat id (`[me]` = "shown to
 you privately", `[]` with `revealed: true` = revealed to the table), so nobody learns who *else*
 was shown a card. Both end the moment the card leaves the hand, and neither covers a card drawn
-later. A changed card a viewer may not see lands in its patch's `removed` — after a `show_hand`
-to another seat too, exactly as after a draw: the ids are random and the public log line already
-says that hidden cards changed. **Battlefield / graveyard / exile / command** are public, except a face-down
+later. A changed card a viewer may not see lands in its patch's `removed` (as after a draw) —
+except for a `show_hand`: an unseen card goes in `removed` only for the seat shown (it was just
+unshown it), and every other viewer's patch carries nothing about those cards, not even their
+ids (the log says how many, never which). Card ids are random per room but stable for a card's
+life on the table, so a viewer who once saw a card can recognise its id later (e.g. in its
+`removed` when the card goes back to the library). **Battlefield / graveyard / exile / command** are public, except a face-down
 battlefield card, which its controller sees whole and everyone else receives as a `PlayCardView`
 with **`def: null`** — an id with no identity. A spectator sees what "everyone else" sees. Card
 ids (`PlayCardView.id`) are random `u32`s minted per room, **never catalog ids**; the catalog id

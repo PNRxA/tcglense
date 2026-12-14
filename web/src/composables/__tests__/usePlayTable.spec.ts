@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, h } from 'vue'
+import { defineComponent, h, nextTick } from 'vue'
 import { mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { usePlayTable, type PlayTableApi } from '@/composables/usePlayTable'
 import { usePlayRoomStore } from '@/stores/playRoom'
-import type { PlayCardView, PlaySeatSnapshot, PlaySnapshot } from '@/lib/api/play'
+import type { PlayCardView, PlayPatch, PlaySeatSnapshot, PlaySnapshot } from '@/lib/api/play'
 
 // The table engine on its own — the rules that are about *input*, not about markup.
 //
@@ -180,6 +180,39 @@ describe('usePlayTable', () => {
     expect(api.preview.value).toBeNull()
     api.hoverCard(api.store.card(101)!, anchor, 'mouse')
     expect(api.preview.value?.card.id).toBe(101)
+  })
+
+  it("drops a preview of an opponent's hand card once it leaves my view", async () => {
+    const theirs = { ...card(201, 'hand', 2), revealed: true }
+    const { api, store } = makeTable(
+      snapshot({
+        seats: [seat({ id: 1 }), seat({ id: 2, seat_index: 1, name: 'Bo', hand: [201] })],
+        cards: [card(101, 'hand'), card(111, 'battlefield'), theirs],
+      }),
+    )
+    const patch = (version: number, over: Partial<PlayPatch>): PlayPatch => ({
+      version,
+      status: 'playing',
+      seats: [],
+      cards: [],
+      removed: [],
+      turn: { number: 1, active_seat: 1, phase: 'main1' },
+      log: [],
+      winner: null,
+      ...over,
+    })
+    api.pinPreview(store.card(201)!, anchor)
+    // An unrelated change leaves it up…
+    store.handleMessage({
+      type: 'patch',
+      patch: patch(2, { cards: [{ ...card(111, 'battlefield'), tapped: true }] }),
+    })
+    await nextTick()
+    expect(api.preview.value?.card.id).toBe(201)
+    // …and Bo hiding his hand (201 in my `removed`) takes the picture down with it.
+    store.handleMessage({ type: 'patch', patch: patch(3, { removed: [201] }) })
+    await nextTick()
+    expect(api.preview.value).toBeNull()
   })
 
   it('reads the layout off media queries', () => {

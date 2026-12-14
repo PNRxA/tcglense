@@ -589,6 +589,20 @@ export function usePlayTable(): PlayTableApi {
     preview.value = null
   }
 
+  // The preview holds a copy of its card, so a card that leaves this viewer's sight (a hand
+  // card of theirs hidden again or no longer shown to me, a card gone from the table) must take
+  // its picture with it. A peeked library card is never in the map, so it is left alone.
+  watch(
+    () => {
+      const id = preview.value?.card.id
+      return id === undefined ? undefined : store.card(id)
+    },
+    (current) => {
+      const card = preview.value?.card
+      if (card && !current && card.zone !== 'library') preview.value = null
+    },
+  )
+
   // ---- zone viewer -------------------------------------------------------------------
 
   function openViewer(state: PlayViewerState) {

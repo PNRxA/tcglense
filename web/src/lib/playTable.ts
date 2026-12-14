@@ -1,6 +1,6 @@
 import type { PlayCardView, PlayLogEntry, PlaySeatSnapshot, PlayZone } from '@/lib/api/play'
 import { seatColor as chartSeatColor } from '@/lib/lifeSeries'
-import type { PlayShareTarget } from '@/lib/playTableHand'
+import { shownTo, type PlayShareTarget } from '@/lib/playTableHand'
 
 /**
  * The play table's pure maths and vocabulary — everything the table needs to decide that has
@@ -347,7 +347,7 @@ export function menuActionsFor(
     )
     for (const target of targets) {
       out.push(
-        card.shown_to.includes(target.id)
+        shownTo(card).includes(target.id)
           ? {
               id: 'unshow_to',
               label: `Stop showing to ${target.name}`,
@@ -414,6 +414,14 @@ export function menuActionsFor(
 
   out.push({ id: 'view', label: 'View larger', group: 'view' })
   return out
+}
+
+/**
+ * A menu entry's render key: its id plus the seat it is about — "Show to Bob" and "Show to Cara"
+ * share the id `show_to`, so the id alone would repeat in a `v-for`.
+ */
+export function menuActionKey(action: Pick<PlayMenuAction, 'id' | 'seat'>): string {
+  return `${action.id}:${action.seat ?? ''}`
 }
 
 /** The menu's groups, in the order they render. */

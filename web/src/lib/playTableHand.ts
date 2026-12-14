@@ -30,6 +30,14 @@ export type PlayHandVisibility = 'revealed' | 'shown'
 export const PLAY_SHOW_HAND_HINT = 'Shows the cards in your hand now — not cards you draw later.'
 
 /**
+ * The seats a card is privately shown to — the one read of `shown_to` on the client. An older
+ * server (a split rollout) sends no `shown_to` at all; that is "shown to nobody", not a crash.
+ */
+export function shownTo(card: { shown_to?: PlayCardView['shown_to'] | null }): number[] {
+  return card.shown_to ?? []
+}
+
+/**
  * The hand cards of `seat` this viewer has been sent, in hand order.
  *
  * Read off `seat.hand` (the server's per-viewer list) and resolved through the card map; an id
@@ -57,7 +65,7 @@ export function handVisibility(
   viewerSeat: number | null,
 ): PlayHandVisibility | null {
   if (card.revealed) return 'revealed'
-  if (viewerSeat !== null && card.shown_to.includes(viewerSeat)) return 'shown'
+  if (viewerSeat !== null && shownTo(card).includes(viewerSeat)) return 'shown'
   return null
 }
 
@@ -70,7 +78,7 @@ export function handIsRevealed(cards: Pick<PlayCardView, 'revealed'>[]): boolean
 export function shownSeats(cards: Pick<PlayCardView, 'shown_to'>[]): number[] {
   const out: number[] = []
   for (const card of cards) {
-    for (const seat of card.shown_to) if (!out.includes(seat)) out.push(seat)
+    for (const seat of shownTo(card)) if (!out.includes(seat)) out.push(seat)
   }
   return out
 }
@@ -107,7 +115,9 @@ export type PlayHandMenuItem =
  *
  * - **Reveal / hide**: "Hide hand" whenever any card is revealed (the server refuses a hide
  *   with nothing revealed), otherwise "Reveal hand" — and neither on an empty hand.
- * - **Show to one player**: one entry per other seat (with nothing in hand, nothing to show).
+ * - **Show to one player**: one entry per other seat that some hand card is not shown to yet
+ *   (the server refuses a show that would change nothing; with nothing in hand, nothing to
+ *   show).
  * - **Stop showing**: one entry per seat that currently sees any of my hand privately — offered
  *   even on a hand that has emptied, though in practice the server drops a show as the card
  *   leaves, so that list empties with it.
@@ -120,10 +130,9 @@ export function handMenuItems(
   const out: PlayHandMenuItem[] = []
   if (handIsRevealed(hand)) out.push({ kind: 'hide_hand', label: 'Hide hand' })
   else if (hand.length > 0) out.push({ kind: 'reveal_hand', label: 'Reveal hand' })
-  if (hand.length > 0) {
-    for (const target of targets) {
-      out.push({ kind: 'show_hand', seat: target.id, label: `Show hand to ${target.name}` })
-    }
+  for (const target of targets) {
+    if (!hand.some((card) => !shownTo(card).includes(target.id))) continue
+    out.push({ kind: 'show_hand', seat: target.id, label: `Show hand to ${target.name}` })
   }
   for (const seat of shownSeats(hand)) {
     out.push({ kind: 'unshow_hand', seat, label: `Stop showing to ${seatName(seats, seat)}` })

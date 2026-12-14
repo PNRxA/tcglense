@@ -8,14 +8,13 @@
 //! for one action at a time but breaks across a sequence (a flag a later move forgot to
 //! clear, a patch that never told a viewer to forget a card) fails here.
 //!
-//! **What an uninvolved seat's patch says about a `show_hand`.** `patch_for` puts every
-//! changed card a viewer may not see in its `removed`, so Cara's patch of "Alice showed her
-//! hand to Bob" lists the ids of the shown cards in `removed`. That is the same thing a draw
-//! already tells every other seat (the drawn ids land in their `removed`): card ids are random
-//! per room and Cara was never shown those cards, so all she learns is that *some* hidden
-//! cards changed — which the public log line ("Alice showed their hand to Bob") says anyway.
-//! Removing an id the client never had is a no-op on its side. The tests pin that behaviour
-//! (`removed`, never `cards`) rather than special-casing it.
+//! **What an uninvolved seat's patch says about a `show_hand`: nothing.** `patch_for` puts a
+//! changed card a viewer may not see in its `removed` — except for a private show
+//! (`Changes::private_show`), where only the named seat gets one (it was just unshown the
+//! card) and every other viewer gets no id at all. Card ids are stable for a card's life on
+//! the table, so an id Cara once saw in a public zone (a card returned from a graveyard to
+//! the hand) would otherwise tell her exactly which card Alice showed Bob — the log promises
+//! only how many.
 
 use std::collections::BTreeSet;
 
@@ -149,7 +148,8 @@ fn refused(state: &mut RoomState, rng: &mut PlayRng, actor: SeatId, action: Acti
 /// another chair is sent is one revealed to the table or shown to that chair's seat; its
 /// `shown_to` is the whole list for the owner and at most `[me]` for anyone else; a seat's
 /// `hand` list is exactly the hand cards that chair may see, in hand order; and the patch
-/// sends a changed card in `cards` iff the chair may see it, else in `removed`.
+/// sends a changed card in `cards` iff the chair may see it, else in `removed` — for a
+/// private show only to the seat it names, nowhere for anyone else.
 fn assert_no_leak(state: &RoomState, changes: &Changes) {
     for viewer in VIEWERS {
         let snap = view::snapshot_for(state, viewer);
@@ -215,7 +215,9 @@ fn assert_no_leak(state: &RoomState, changes: &Changes) {
                 visible,
                 "{viewer:?}"
             );
-            assert_eq!(patch.removed.contains(id), !visible, "{viewer:?}");
+            let told_to_forget =
+                !visible && changes.private_show.is_none_or(|seat| viewer == Some(seat));
+            assert_eq!(patch.removed.contains(id), told_to_forget, "{viewer:?}");
         }
     }
 }
@@ -437,15 +439,16 @@ fn a_hand_shown_to_one_seat_reaches_that_seat_alone_and_ends_with_each_card() {
             .filter(|c| c.zone == Zone::Hand && c.owner == ALICE)
             .all(|c| c.shown_to == [BOB])
     );
-    // …and Cara and a spectator see nothing: no card, no id in the list, nothing in `cards`.
-    // Their patch carries the changed ids in `removed`, exactly as a draw does (module docs).
+    // …and Cara and a spectator see nothing: no card, no id in the list, and no shown id
+    // anywhere in their patch — not even in `removed` (module docs).
+    assert_eq!(changes.private_show, Some(BOB));
     for viewer in [Some(CARA), None] {
         let snap = view::snapshot_for(&state, viewer);
         assert!(seat_list(&snap, ALICE).is_empty());
         assert!(!snap.cards.iter().any(|c| h.contains(&c.id)));
         let (cards, removed) = patch_ids(&state, &changes, viewer);
         assert!(cards.is_empty(), "{viewer:?}");
-        assert_eq!(removed, set(&h), "{viewer:?}");
+        assert!(removed.is_empty(), "{viewer:?}");
     }
 
     // A card drawn later is not shown to Bob.
@@ -522,6 +525,86 @@ fn a_hand_shown_to_one_seat_reaches_that_seat_alone_and_ends_with_each_card() {
     assert_eq!(changes.cards, set(&[h[1]]), "only what was still shown");
     assert_eq!(patch_ids(&state, &changes, Some(BOB)).1, set(&[h[1]]));
     assert!(hand_list(&state, Some(BOB), ALICE).is_empty());
+}
+
+#[test]
+fn a_shown_card_whose_id_the_table_knows_is_never_named_to_an_uninvolved_viewer() {
+    let (mut state, mut rng) = started();
+    // A card every chair has seen: played to the (public) graveyard, then back to the hand.
+    let x = hand(&state, ALICE)[0];
+    step(&mut state, &mut rng, ALICE, mv(x, Zone::Graveyard));
+    for viewer in VIEWERS {
+        assert!(
+            view::snapshot_for(&state, viewer)
+                .cards
+                .iter()
+                .any(|c| c.id == x)
+        );
+    }
+    step(&mut state, &mut rng, ALICE, mv(x, Zone::Hand));
+
+    // Showing exactly that card to Bob: Cara and a spectator hear nothing about `x`.
+    let changes = step(&mut state, &mut rng, ALICE, show(BOB, Some(vec![x]), true));
+    assert_eq!(changes.cards, set(&[x]));
+    assert_eq!(changes.private_show, Some(BOB));
+    assert_eq!(patch_ids(&state, &changes, Some(BOB)).0, set(&[x]));
+    for viewer in [Some(CARA), None] {
+        let patch = view::patch_for(&state, &changes, viewer);
+        assert!(!patch.cards.iter().any(|c| c.id == x), "{viewer:?}");
+        assert!(!patch.removed.contains(&x), "{viewer:?}");
+        assert!(
+            patch
+                .seats
+                .iter()
+                .all(|s| s.hand.as_ref().is_some_and(|h| !h.contains(&x))),
+            "{viewer:?}"
+        );
+        // The actor's seat still rides the patch (its hand count, as everyone sees it).
+        assert!(patch.seats.iter().any(|s| s.id == ALICE), "{viewer:?}");
+    }
+
+    // Unshowing it: Bob — who had it — is told to forget it; nobody else hears of `x`.
+    let changes = step(&mut state, &mut rng, ALICE, show(BOB, Some(vec![x]), false));
+    let (cards, removed) = patch_ids(&state, &changes, Some(BOB));
+    assert_eq!((cards.is_empty(), removed), (true, set(&[x])));
+    for viewer in [Some(CARA), None] {
+        let (cards, removed) = patch_ids(&state, &changes, viewer);
+        assert!(cards.is_empty() && removed.is_empty(), "{viewer:?}");
+    }
+    // The owner sees her card change either way.
+    assert_eq!(patch_ids(&state, &changes, Some(ALICE)).0, set(&[x]));
+}
+
+#[test]
+fn a_hand_to_hand_move_ends_a_reveal_and_a_show_like_any_move() {
+    let (mut state, mut rng) = started();
+    let id = hand(&state, ALICE)[0];
+    step(&mut state, &mut rng, ALICE, show(BOB, Some(vec![id]), true));
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::Reveal {
+            card: id,
+            revealed: true,
+        },
+    );
+    let changes = step(&mut state, &mut rng, ALICE, mv(id, Zone::Hand));
+    let card = card_of(&state, id);
+    assert_eq!(card.zone, Zone::Hand);
+    assert!(!card.revealed && card.shown_to.is_empty());
+    assert_eq!(changes.private_show, None, "a normal move");
+    // Ordinary `removed` semantics: every chair but the owner is told to forget it.
+    for viewer in [Some(BOB), Some(CARA), None] {
+        let (cards, removed) = patch_ids(&state, &changes, viewer);
+        assert!(!cards.contains(&id), "{viewer:?}");
+        assert!(removed.contains(&id), "{viewer:?}");
+        assert!(
+            !hand_list(&state, viewer, ALICE).contains(&id),
+            "{viewer:?}"
+        );
+    }
+    assert!(patch_ids(&state, &changes, Some(ALICE)).0.contains(&id));
 }
 
 #[test]

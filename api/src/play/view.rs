@@ -15,8 +15,14 @@
 //!   (`engine::table::conceal`), and neither covers a card drawn later.
 //! - A changed card a viewer may not see goes into that viewer's patch `removed` — the same
 //!   whether it went hidden (unshown, left a hand for the library) or was never visible to
-//!   them (a draw, a `show_hand` to another seat): ids are random per room, so an uninvolved
-//!   seat learns only that some hidden card changed, which the public log line already says.
+//!   them (a draw). The one exception is a private show (`Changes::private_show`, from
+//!   `show_hand`): only the seat it names gets an unseen card in `removed` (it was just
+//!   unshown to it); every other viewer gets nothing about those cards, not even their ids,
+//!   so nobody but the target learns *which* cards were shown.
+//! - Ids are random per room but **stable for a card's life on the table**: a viewer who has
+//!   once seen a card (a public zone, a reveal, a show) can recognise its id later — when it
+//!   lands in their `removed` on going back to the library, or stays the same face down. See
+//!   `docs/tradeoffs.md` (re-keying a card as it goes hidden is the fix, not done).
 //! - **Battlefield / graveyard / exile / command**: public — except a `face_down`
 //!   battlefield card, which its controller sees whole and everyone else sees as an id with
 //!   `def: None`, no `face_index` and no `power_toughness` (its `counters` stay: they are
@@ -175,7 +181,8 @@ pub fn snapshot_for(state: &RoomState, viewer: Option<SeatId>) -> Snapshot {
 
 /// The delta `changes` produced, as `viewer` sees it: every changed seat in full, every
 /// changed card that is visible, every changed-but-not-visible or removed card in
-/// `removed`, the log entries from `changes.log_from`.
+/// `removed` (a private show's unseen cards only for the seat it names — module docs), the
+/// log entries from `changes.log_from`.
 pub fn patch_for(state: &RoomState, changes: &Changes, viewer: Option<SeatId>) -> Patch {
     let seats = ordered_seats(state)
         .into_iter()
@@ -191,6 +198,12 @@ pub fn patch_for(state: &RoomState, changes: &Changes, viewer: Option<SeatId>) -
             // that left the table: drop it from their local map.
             Some(card) => match card_view(card, viewer) {
                 Some(view) => cards.push(view),
+                // A private show (`show_hand`): only the named seat can have held the card (it
+                // just lost it on an unshow). Anyone else never saw it, and its id in their
+                // `removed` would say which hand card was shown — so they hear nothing.
+                None if changes
+                    .private_show
+                    .is_some_and(|seat| viewer != Some(seat)) => {}
                 None => removed.push(*id),
             },
             None => removed.push(*id),

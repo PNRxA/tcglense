@@ -160,6 +160,8 @@ pub(super) fn show_hand(
         }
         changes.cards.insert(*id);
     }
+    // Only `seat` may learn which cards these are (`view::patch_for`).
+    changes.private_show = Some(seat);
     changes.seats.insert(actor);
     let n = changing.len();
     let text = match (shown, whole) {

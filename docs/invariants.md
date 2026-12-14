@@ -2290,8 +2290,12 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   cleared together with `revealed` (`engine::table::conceal`, the one helper every path out of a
   hand calls — a move to any zone, a mulligan) the moment the card leaves the hand; a card's
   `shown_to` reaches its owner whole and anyone else filtered to their own seat (`[me]` or
-  `[]`), so nobody learns who else saw it, and an uninvolved seat's patch gets the shown ids
-  only in `removed`, as after a draw; `reveal_hand` / `show_hand` are each one action (one
+  `[]`), so nobody learns who else saw it, and a `show_hand` marks its `Changes` as a private
+  show (`Changes::private_show`): `patch_for` sends its cards to a viewer who can see them,
+  puts an unseen one in `removed` only for the seat the show names (it was just unshown it),
+  and tells every other viewer **nothing** — not even the id, which a viewer who once saw the
+  card in a public zone could recognise (ids are stable for a card's life on the table — a
+  known, pre-existing limit, `docs/tradeoffs.md`); `reveal_hand` / `show_hand` are each one action (one
   version, one log line) however big the hand; a **face-down battlefield card** is a `CardView`
   with `def: None` for everyone but its controller — an id with no identity, which is why
   `CardId`s are random `u32`s minted per room by `rng::card_id` and **never catalog ids**; a

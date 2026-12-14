@@ -435,8 +435,27 @@ describe('hand reveals: my own hand', () => {
     const markers = hand.findAll('[data-play-shown-to]')
     expect(markers).toHaveLength(1)
     expect(markers[0]!.attributes('aria-label')).toBe('Shown to Bo, Cy')
+    // On the left edge, under the "Revealed" chip: a fanned hand covers each card's right side.
+    expect(markers[0]!.classes()).toEqual(expect.arrayContaining(['left-0.5', 'top-4']))
+    expect(markers[0]!.classes()).not.toContain('right-0.5')
     // The publicly revealed one keeps the card's own "Revealed" chip.
     expect(hand.get('[aria-label="Swords to Plowshares"]').text()).toContain('Revealed')
+  })
+
+  it('offers one "Show to" per other seat in a card menu, each sending its own seat', async () => {
+    // Both entries share the id `show_to`; their render key adds the seat (`menuActionKey`).
+    const { wrapper, send } = mountTable()
+    let items = await openCardMenu(wrapper, 'Sol Ring')
+    expect(itemLabels(items).filter((label) => label.startsWith('Show to'))).toEqual([
+      'Show to Bo',
+      'Show to Cy',
+    ])
+    await pick(items, 'Show to Cy')
+    expect(send).toHaveBeenCalledWith({ type: 'show_hand', seat: CY, cards: [101], shown: true })
+    send.mockClear()
+    items = await openCardMenu(wrapper, 'Sol Ring')
+    await pick(items, 'Show to Bo')
+    expect(send).toHaveBeenCalledWith({ type: 'show_hand', seat: BO, cards: [101], shown: true })
   })
 
   it('shows one card to one seat from its own menu, and stops showing it', async () => {

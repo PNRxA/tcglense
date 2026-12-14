@@ -744,6 +744,65 @@ mod tests {
         );
     }
 
+    /// The schema object of the variant whose `type` is `tag` (any depth, `const` or `enum`).
+    fn variant_schema<'a>(
+        value: &'a serde_json::Value,
+        tag: &str,
+    ) -> Option<&'a serde_json::Map<String, serde_json::Value>> {
+        match value {
+            serde_json::Value::Object(map) => {
+                let ty = map.get("properties").and_then(|p| p.get("type"));
+                let names_tag = ty.is_some_and(|t| {
+                    t.get("const").and_then(|c| c.as_str()) == Some(tag)
+                        || t.get("enum")
+                            .and_then(|e| e.as_array())
+                            .is_some_and(|e| e.len() == 1 && e[0].as_str() == Some(tag))
+                });
+                if names_tag {
+                    return Some(map);
+                }
+                map.values().find_map(|v| variant_schema(v, tag))
+            }
+            serde_json::Value::Array(items) => items.iter().find_map(|v| variant_schema(v, tag)),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn show_hand_without_cards_is_the_whole_hand() {
+        let parsed: PlayAction = serde_json::from_value(
+            serde_json::json!({ "type": "show_hand", "seat": 7, "shown": true }),
+        )
+        .unwrap();
+        assert_eq!(
+            Action::from(parsed),
+            Action::ShowHand {
+                seat: 7,
+                cards: None,
+                shown: true
+            }
+        );
+        // …and the schema lets the assistant leave `cards` out.
+        let schema = serde_json::Value::Object((*input_schema::<PlayActionInput>()).clone());
+        let variant = variant_schema(&schema, "show_hand").expect("show_hand in the schema");
+        assert!(
+            variant
+                .get("properties")
+                .is_some_and(|p| p.get("cards").is_some()),
+            "{variant:?}"
+        );
+        let required: Vec<&str> = variant
+            .get("required")
+            .and_then(|r| r.as_array())
+            .map(|r| r.iter().filter_map(|v| v.as_str()).collect())
+            .unwrap_or_default();
+        assert!(
+            required.contains(&"seat") && required.contains(&"shown"),
+            "{required:?}"
+        );
+        assert!(!required.contains(&"cards"), "{required:?}");
+    }
+
     #[test]
     fn the_schema_tells_the_assistant_to_omit_positions() {
         let text =

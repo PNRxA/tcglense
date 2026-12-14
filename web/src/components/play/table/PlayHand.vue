@@ -7,7 +7,7 @@ import PlayHandActionBar from '@/components/play/table/PlayHandActionBar.vue'
 import PlayHandMenu from '@/components/play/table/PlayHandMenu.vue'
 import { usePlayTableContext } from '@/composables/usePlayTable'
 import { fanLayout } from '@/lib/playTable'
-import { shownToLabel } from '@/lib/playTableHand'
+import { shownTo, shownToLabel } from '@/lib/playTableHand'
 import type { PlayCardView } from '@/lib/api/play'
 
 // My hand, along the bottom edge.
@@ -98,7 +98,7 @@ function onLeave(event: PointerEvent) {
 }
 
 function shownLabel(card: PlayCardView): string {
-  return shownToLabel(card.shown_to, table.store.seats)
+  return shownToLabel(shownTo(card), table.store.seats)
 }
 </script>
 
@@ -156,16 +156,18 @@ function shownLabel(card: PlayCardView): string {
                 @blur="table.hoverCard(null, null)"
               />
             </PlayCardMenu>
-            <!-- Private shows, named: the "Revealed" chip above is the table-wide case. -->
+            <!-- Private shows, named: the "Revealed" chip above is the table-wide case. On the
+              LEFT edge, just under that chip (top-left): a fanned hand covers each card's right
+              side with the next card (`zIndex: index`), so only the left strip stays visible. -->
             <span
-              v-if="card.shown_to.length > 0"
+              v-if="shownTo(card).length > 0"
               role="img"
-              class="bg-warning/15 text-warning pointer-events-none absolute top-0.5 right-0.5 flex items-center gap-0.5 rounded px-1 text-[0.5rem] font-semibold tabular-nums"
+              class="bg-warning/15 text-warning pointer-events-none absolute top-4 left-0.5 flex items-center gap-0.5 rounded px-1 text-[0.5rem] font-semibold tabular-nums"
               :aria-label="shownLabel(card)"
               :title="shownLabel(card)"
               data-play-shown-to
             >
-              <Eye class="size-2.5" aria-hidden="true" />{{ card.shown_to.length }}
+              <Eye class="size-2.5" aria-hidden="true" />{{ shownTo(card).length }}
             </span>
           </div>
         </div>
