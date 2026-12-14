@@ -2301,9 +2301,12 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   creature row (a face-down permanent is a 2/2 creature) — filing it by its real type would
   tell every viewer whether the morph is a land, a leak no view filter could catch because
   `x`/`y` are public (`engine/layout_tests.rs` pins it). The library is addressable only through a **peek**:
-  `move_library_card` / `reorder_top` accept only ids the seat was shown (`SeatState::peeked`,
-  cleared by a shuffle, mulligan or draw) and answer `NoSuchCard` for anything else — the same
-  answer a made-up id gets, so a guessed id is never an oracle.
+  `move_library_card` / `reorder_top` / `bottom_random` accept only ids the seat was shown
+  (`SeatState::peeked` — cleared by a shuffle, a mulligan, a draw or a card entering the
+  library from another zone; a peeked card that leaves the library, is moved within it or is
+  bottomed at random drops out of it alone, the rest still addressable) and answer
+  `NoSuchCard` for anything else — the same answer a made-up id gets, so a guessed id is never
+  an oracle. `bottom_random`'s order is drawn by the engine's RNG, never the client's.
 - **Ownership and shape are the only rules the engine enforces.** A seat acts on cards it
   **controls** — the battlefield by `controller`, every other zone by `owner` — and a move to
   a non-battlefield zone lands in the **owner's** list (`move_card_core`'s `destination`), so

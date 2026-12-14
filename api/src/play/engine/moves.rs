@@ -8,7 +8,13 @@
 //! a library card as unknown, `move_library_card` requires one *that a peek has shown the
 //! actor* (`SeatState::peeked`, kept by `table`'s helpers): the library is the one zone a
 //! client may address without being able to see it, so anything it was not shown reads back
-//! as `NoSuchCard`.
+//! as `NoSuchCard`. `reorder_top` (the top of a scry, back in a chosen order) and
+//! `bottom_random` (shown cards to the bottom in an order the engine draws) are held to the
+//! same rule.
+//!
+//! The peek lasts while the order it showed holds: a shuffle, a mulligan, a draw or a card
+//! entering the library from another zone clears it; a peeked card that leaves the library,
+//! is moved within it or is bottomed at random drops out of it alone.
 
 use std::collections::BTreeSet;
 
@@ -246,6 +252,59 @@ pub(super) fn reorder_top(
     Ok(())
 }
 
+/// Put cards a peek showed the actor on the bottom of their library in a random order — "the
+/// rest on the bottom in a random order". Every id must be one this seat was shown and still
+/// in its library, or it reads as `NoSuchCard`, exactly as `reorder_top` does; unlike there,
+/// they need not be the top-most cards. The order is drawn here with the engine's RNG, so the
+/// client neither chooses nor learns it: the moved ids drop out of the peek, the rest of it
+/// survives (their positions did not change), and the log names only a count.
+pub(super) fn bottom_random(
+    state: &mut RoomState,
+    actor: SeatId,
+    cards: Vec<CardId>,
+    rng: &mut PlayRng,
+    now: DateTime<Utc>,
+    changes: &mut Changes,
+) -> Result<(), ActionError> {
+    let who = seat_name(state, actor);
+    if cards.is_empty() {
+        return Err(ActionError::Invalid("no cards given"));
+    }
+    let pos = require_seat(state, actor)?;
+    let unique: BTreeSet<CardId> = cards.iter().copied().collect();
+    if unique.len() != cards.len() {
+        return Err(ActionError::Invalid("those cards repeat"));
+    }
+    // `peeked` only ever holds ids that are still in this seat's own library (a card leaving
+    // it is forgotten), but check the library too so the rule does not lean on that alone.
+    let seat = &state.seats[pos];
+    if cards
+        .iter()
+        .any(|id| !was_peeked(state, actor, *id) || !seat.library.contains(id))
+    {
+        return Err(ActionError::NoSuchCard);
+    }
+    let mut moved = cards;
+    rng.shuffle(&mut moved);
+    let seat = &mut state.seats[pos];
+    seat.library.retain(|id| !unique.contains(id));
+    seat.library.extend_from_slice(&moved);
+    seat.peeked.retain(|id| !unique.contains(id));
+    changes.seats.insert(actor);
+    let n = moved.len();
+    let text = if n == 1 {
+        format!("{who} put 1 card on the bottom of their library")
+    } else {
+        format!(
+            "{who} put {} on the bottom of their library in a random order",
+            cards_phrase(n)
+        )
+    };
+    push_log(state, now, LogKind::Action, Some(actor), text);
+
+    Ok(())
+}
+
 /// Look at the top `n` cards — answered privately, and logged only as a count.
 pub(super) fn look_top(
     state: &mut RoomState,
@@ -425,11 +484,15 @@ fn move_card_core(
         }
     }
     // The peek is only good while the order it showed holds: a card that left the library
-    // is addressable the ordinary way now, and a card put *into* one invalidates the rest.
+    // is addressable the ordinary way now, and a card put *into* one from another zone
+    // invalidates the rest. A peeked card moved *within* the library (only
+    // `move_library_card` reaches here from the library, so owner == actor == destination)
+    // drops out alone — the actor saw every card whose position changed, so the rest of what
+    // it was shown is still where it was shown.
     if from == Zone::Library {
         forget_peeked(state, owner, id);
     }
-    if to == Zone::Library {
+    if to == Zone::Library && from != Zone::Library {
         clear_peeked(state, destination);
     }
     changes.cards.insert(id);

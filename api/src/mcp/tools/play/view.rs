@@ -593,7 +593,9 @@ pub struct PlayPeek {
     /// `look_top` (top first) or `search_library` (the whole library, in order).
     pub kind: PeekKind,
     /// Shown only to you; move one with move_library_card, put the top ones back in a chosen
-    /// order with reorder_top. Shuffling, drawing or a mulligan forgets them.
+    /// order with reorder_top, or put some on the bottom in a random order with
+    /// bottom_random. Shuffling, drawing, a mulligan or a card put into the library from
+    /// another zone forgets them.
     pub cards: Vec<PlayCard>,
     /// How many cards the look showed (more than `cards` when the answer was cut to fit).
     pub total: u32,

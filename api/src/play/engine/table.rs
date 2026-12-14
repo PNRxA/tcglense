@@ -68,8 +68,8 @@ pub(super) fn controlled(
 
 // ---------- What a seat has been shown of its own library ----------
 //
-// A library id is not addressable just because the actor owns it: `MoveLibraryCard` and
-// `ReorderTop` reach into a zone nobody may read, so the engine tracks what a peek actually
+// A library id is not addressable just because the actor owns it: `MoveLibraryCard`,
+// `ReorderTop` and `BottomRandom` reach into a zone nobody may read, so the engine tracks what a peek actually
 // showed this seat (`SeatState::peeked`) and refuses anything else as `NoSuchCard` — the
 // same answer a made-up id gets, so guessing tells a client nothing.
 
@@ -81,14 +81,16 @@ pub(super) fn set_peeked(state: &mut RoomState, seat: SeatId, ids: Vec<CardId>) 
 }
 
 /// Forget the whole peek: the order the seat was shown no longer holds (a shuffle, a
-/// mulligan, a draw off the top, anything put back into the library).
+/// mulligan, a draw off the top, a card put into the library from another zone). A peeked
+/// card moved within the library, or bottomed at random, is dropped alone instead.
 pub(super) fn clear_peeked(state: &mut RoomState, seat: SeatId) {
     if let Some(pos) = seat_pos(state, seat) {
         state.seats[pos].peeked.clear();
     }
 }
 
-/// Drop one id — it has left the library, so it is addressable the ordinary way now.
+/// Drop one id — it has left the library (addressable the ordinary way now), or moved within
+/// it to a place the rest of the peek does not vouch for.
 pub(super) fn forget_peeked(state: &mut RoomState, seat: SeatId, id: CardId) {
     if let Some(pos) = seat_pos(state, seat) {
         state.seats[pos].peeked.retain(|c| *c != id);

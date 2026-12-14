@@ -38,9 +38,10 @@
 //! single deliberate exception, and only in the direction that makes the card public.
 //!
 //! The library is the one zone a client can address without being able to read it, so
-//! `MoveLibraryCard` / `ReorderTop` are restricted to the ids a peek actually showed the
-//! actor (`SeatState::peeked`, kept by `table`'s `set_peeked` / `clear_peeked` /
-//! `forget_peeked`); anything else answers `NoSuchCard`, exactly as a made-up id does.
+//! `MoveLibraryCard` / `ReorderTop` / `BottomRandom` are restricted to the ids a peek
+//! actually showed the actor (`SeatState::peeked`, kept by `table`'s `set_peeked` /
+//! `clear_peeked` / `forget_peeked`); anything else answers `NoSuchCard`, exactly as a
+//! made-up id does.
 //!
 //! Pure: no I/O, no clocks (`now` is passed in), randomness through [`PlayRng`].
 //!
@@ -447,6 +448,9 @@ fn dispatch(
         .map(|()| None),
         Action::ReorderTop { cards } => {
             moves::reorder_top(state, actor, cards, now, changes).map(|()| None)
+        }
+        Action::BottomRandom { cards } => {
+            moves::bottom_random(state, actor, cards, rng, now, changes).map(|()| None)
         }
         Action::LookTop { n } => moves::look_top(state, actor, n, now).map(Some),
         Action::SearchLibrary => moves::search_library(state, actor, now).map(Some),

@@ -106,9 +106,10 @@ async function mountViewer() {
   const store = usePlayRoomStore()
   store.handleMessage({ type: 'snapshot', snapshot: snapshot() })
   const send = vi.spyOn(store, 'send').mockReturnValue(1)
+  let table: ReturnType<typeof usePlayTable> | undefined
   const Host = defineComponent({
     setup() {
-      usePlayTable()
+      table = usePlayTable()
       return () => h(PlayZoneViewer)
     },
   })
@@ -120,7 +121,7 @@ async function mountViewer() {
   store.handleMessage({ type: 'peek', peek: { kind: 'look_top', cards: PEEK } })
   await nextTick()
   await nextTick()
-  return { store, send }
+  return { store, send, table: table! }
 }
 
 /** The dialog portals to the body, so its buttons are found there rather than in the wrapper. */
@@ -228,5 +229,73 @@ describe('PlayZoneViewer, looking at the top of the library', () => {
 
     // An empty `reorder_top` is not an instruction, it's a rejection waiting to happen.
     expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'reorder_top' }))
+  })
+
+  it('bottoms what is still listed in a random order and closes', async () => {
+    const { store, send, table } = await mountViewer()
+
+    // "Look at the top three, put one in your hand and the rest on the bottom in a random
+    // order": the card taken is not in the list the server is asked to bury.
+    click(buttons('Hand')[1])
+    await nextTick()
+    click(buttons('Bottom in random order')[0])
+    await nextTick()
+
+    // Only the ids — the order is the server's to draw, never the client's to choose.
+    expect(send).toHaveBeenLastCalledWith({ type: 'bottom_random', cards: [1, 3] })
+    expect(table.viewer.value).toBeNull()
+    expect(store.peek).toBeNull()
+  })
+
+  it('still bottoms the rest after a card went to the bottom one at a time', async () => {
+    const { send } = await mountViewer()
+
+    click(buttons('Bottom')[0])
+    await nextTick()
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'move_library_card',
+        card: 1,
+        zone: 'library',
+        placement: 'bottom',
+      }),
+    )
+    click(buttons('Put back in this order')[0])
+
+    expect(send).toHaveBeenLastCalledWith({ type: 'reorder_top', cards: [2, 3] })
+  })
+
+  it('sends no empty bottom_random once every card was pulled out', async () => {
+    const { send, table } = await mountViewer()
+
+    for (let i = 0; i < 3; i += 1) {
+      click(buttons('Hand')[0])
+      await nextTick()
+    }
+    click(buttons('Bottom in random order')[0])
+    await nextTick()
+
+    expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'bottom_random' }))
+    expect(table.viewer.value).toBeNull()
+  })
+
+  it('offers random bottoming only for a look at the top', async () => {
+    const { store, table } = await mountViewer()
+    expect(buttons('Bottom in random order')).toHaveLength(1)
+
+    // A search shows the whole library: it ends in a shuffle, not a bottoming.
+    store.handleMessage({ type: 'peek', peek: { kind: 'search_library', cards: PEEK } })
+    await nextTick()
+    expect(buttons('Shuffle')).toHaveLength(1)
+    expect(buttons('Bottom in random order')).toHaveLength(0)
+
+    // Nor does looking through a plain pile.
+    table.closeViewer()
+    await nextTick()
+    table.openViewer({ kind: 'zone', seatId: MINE, zone: 'graveyard' })
+    await nextTick()
+    await nextTick()
+    expect(buttons('Done')).toHaveLength(1)
+    expect(buttons('Bottom in random order')).toHaveLength(0)
   })
 })
