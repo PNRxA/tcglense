@@ -84,9 +84,12 @@ const updating = computed(() => bracketQuery.isFetching.value && !pending.value)
 const tone = computed(() => bracketTone(estimate.value?.bracket ?? 0))
 
 /** The bracket definitions' date, worded like the Comprehensive Rules' effective date. */
-const rulesAsOf = computed(() =>
-  estimate.value ? formatEffectiveDate(estimate.value.rules_as_of) : '',
-)
+// Guarded because the precon route is CDN-cached: right after a deploy this SPA can be handed
+// a body from before these fields existed, and an absent date must hide the line, not throw.
+const rulesAsOf = computed(() => {
+  const asOf = estimate.value?.rules_as_of
+  return asOf ? formatEffectiveDate(asOf) : ''
+})
 
 const expanded = ref(false)
 const detailsId = useId()
@@ -180,7 +183,7 @@ const { hrefFor, onActivate, warm } = useDetailModalLink()
               class="h-1.5 rounded-full"
               :class="rung.bracket === estimate.bracket ? bracketBar(rung.bracket) : 'bg-muted'"
             />
-            <!-- Five names don't fit across a phone — they truncate to "3 · Upgr…", which
+            <!-- Five names don't fit across a phone — they truncate to "4 · High-P…", which
               is worse than not showing them. The number always fits, and the rung the deck
               landed on is spelled out in the headline two rows up either way. -->
             <p
@@ -251,7 +254,11 @@ const { hrefFor, onActivate, warm } = useDetailModalLink()
           <ul class="text-muted-foreground mt-1.5 space-y-1 text-xs">
             <li v-for="(caveat, index) in estimate.caveats" :key="index">{{ caveat }}</li>
           </ul>
-          <p class="text-muted-foreground mt-3 text-xs" data-testid="bracket-rules-as-of">
+          <p
+            v-if="estimate.rules_as_of && estimate.rules_source"
+            class="text-muted-foreground mt-3 text-xs"
+            data-testid="bracket-rules-as-of"
+          >
             <a
               :href="estimate.rules_source"
               target="_blank"

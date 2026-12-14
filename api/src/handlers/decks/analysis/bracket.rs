@@ -48,14 +48,15 @@ const BRACKET_THREE_GAME_CHANGERS: i64 = 3;
 /// bracket 5, which has no limit.
 const BRACKET_FOUR_GAME_CHANGERS: i64 = 6;
 
-/// The date of the bracket definitions this module encodes — the ladder, the categories'
-/// descriptions, the verdict and the caveats. Bumped **together with** those rules and
-/// [`BRACKET_RULES_SOURCE`] whenever Wizards revises the brackets (the procedure is
-/// `docs/operations.md` § Updating the Commander bracket rules).
+/// The date of the Wizards announcement whose bracket definitions this module encodes (the
+/// ladder, the verdict, the categories' descriptions and the caveats). Bumped with
+/// [`BRACKET_RULES_SOURCE`] and the encoded rules whenever Wizards publishes a revision; a
+/// rewording of our own descriptions or caveats with no upstream change does not bump it
+/// (the procedure is `docs/operations.md` § Updating the Commander bracket rules).
 pub(crate) const BRACKET_RULES_AS_OF: &str = "2026-12-14";
 
-/// The Wizards article that published the bracket definitions this module encodes, bumped
-/// with [`BRACKET_RULES_AS_OF`].
+/// The URL of that Wizards announcement, bumped with [`BRACKET_RULES_AS_OF`] under the same
+/// rule.
 pub(crate) const BRACKET_RULES_SOURCE: &str = "https://magic.wizards.com/en/news/announcements/commander-brackets-beta-update-december-14-2026";
 
 /// Cards listed per category. `count` stays exact — a deck's row count is caller-controlled
@@ -122,7 +123,9 @@ fn level(bracket: i32) -> (&'static str, &'static str) {
 
 // ---------- Categories ----------
 
-/// A category of card the bracket ladder is written in terms of.
+/// A category of card the bracket estimate reports. The ladder is written in terms of the
+/// first three (Game Changers, mass land denial, extra turns); tutors are reported as
+/// information — no bracket limits them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
@@ -333,7 +336,12 @@ fn estimate_bracket(format_key: &str, input: &DeckAnalysisInput) -> DeckBracketE
     for category in &mut categories {
         category.decisive = match category.signal {
             DeckBracketSignal::MassLandDenial => land_denial > 0,
-            DeckBracketSignal::GameChanger => game_changers > 0,
+            // Mass land denial alone is bracket 5, so Game Changers only put the estimate
+            // where it is when there is none — or when they'd reach bracket 5 on their own.
+            DeckBracketSignal::GameChanger => {
+                game_changers > 0
+                    && (land_denial == 0 || game_changers > BRACKET_FOUR_GAME_CHANGERS)
+            }
             _ => false,
         };
     }
@@ -356,6 +364,19 @@ fn estimate_bracket(format_key: &str, input: &DeckAnalysisInput) -> DeckBracketE
     if game_changers > BRACKET_FOUR_GAME_CHANGERS {
         reasons.push(format!(
             "{game_changers} Game Changers — {}. Bracket 4 allows at most six.",
+            named(DeckBracketSignal::GameChanger)
+        ));
+    } else if land_denial > 0 && game_changers > 0 {
+        // Context, not a cause: the land denial already put the deck at bracket 5.
+        let own_bracket = if game_changers > BRACKET_THREE_GAME_CHANGERS {
+            4
+        } else {
+            3
+        };
+        reasons.push(format!(
+            "Also {game_changers} Game {} — {}. On their own they would make this bracket \
+             {own_bracket}.",
+            plural(game_changers, "Changer", "Changers"),
             named(DeckBracketSignal::GameChanger)
         ));
     } else if game_changers > BRACKET_THREE_GAME_CHANGERS {
@@ -645,6 +666,39 @@ mod tests {
         assert!(estimate.reasons[0].contains("Brackets 1 to 4"));
     }
 
+    /// With mass land denial present, Game Changers are context unless they'd reach bracket 5
+    /// on their own — `decisive` means "this is what put the estimate where it is".
+    #[test]
+    fn game_changers_beside_land_denial_are_context_unless_they_reach_five() {
+        let with_changers = |count: i32| {
+            let mut entries =
+                vec![entry("arm", "Armageddon", MAIN, 1, 0).oracle("Destroy all lands.")];
+            entries.extend((1..=count).map(game_changer));
+            analyse_bracket(Some("Commander"), &deck(sections(), entries)).unwrap()
+        };
+
+        let one = with_changers(1);
+        assert_eq!(one.bracket, 5);
+        assert!(category(&one, DeckBracketSignal::MassLandDenial).decisive);
+        assert!(!category(&one, DeckBracketSignal::GameChanger).decisive);
+        assert_eq!(
+            one.reasons[1],
+            "Also 1 Game Changer — Game Changer 1. On their own they would make this bracket 3."
+        );
+
+        let five = with_changers(5);
+        assert_eq!(five.bracket, 5);
+        assert!(!category(&five, DeckBracketSignal::GameChanger).decisive);
+        assert!(five.reasons[1].starts_with("Also 5 Game Changers"));
+        assert!(five.reasons[1].ends_with("would make this bracket 4."));
+
+        let seven = with_changers(7);
+        assert_eq!(seven.bracket, 5);
+        assert!(category(&seven, DeckBracketSignal::MassLandDenial).decisive);
+        assert!(category(&seven, DeckBracketSignal::GameChanger).decisive);
+        assert!(seven.reasons[1].contains("Bracket 4 allows at most six."));
+    }
+
     /// Extra turns and tutors are reported but never move the number: the extra-turn rule is
     /// about intent, and no bracket limits tutors.
     #[test]
@@ -854,6 +908,11 @@ mod tests {
             game_changer(1),
         ]);
         assert_eq!(five.bracket, 5);
+        assert!(category(&five, DeckBracketSignal::MassLandDenial).decisive);
+        assert!(
+            !category(&five, DeckBracketSignal::GameChanger).decisive,
+            "one Game Changer didn't put a land-denial deck at bracket 5"
+        );
         assert_eq!(five.caveats.len(), 1);
         assert!(five.caveats[0].contains("no restrictions"));
 

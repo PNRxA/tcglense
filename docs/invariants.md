@@ -1870,9 +1870,11 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   but `game_changer` is a plain boolean and a hard-coded name list would reproduce Wizards'
   curation, so a caveat says so instead — unseen fast mana can only push a deck higher, so the
   floor holds. The rules version is on the wire: `BRACKET_RULES_AS_OF` + `BRACKET_RULES_SOURCE`
-  ride every estimate as `rules_as_of`/`rules_source` and **must be bumped together with any
-  change to the ladder, the verdict, the descriptions or the caveats**
-  (`docs/operations.md` § Updating the Commander bracket rules).
+  ride every estimate as `rules_as_of`/`rules_source` — the date and URL of the Wizards
+  announcement the encoded rules come from — and **are bumped together with the encoded rules
+  whenever Wizards publishes a revision**; a pure rewording of our own descriptions or caveats
+  with no upstream change does not bump them (`docs/operations.md` § Updating the Commander
+  bracket rules).
   Game Changers are read off the catalog's `game_changer` column (Wizards' curated list,
   published on the card); the other three are a **grammar over oracle text**
   (`analysis/signals/bracket.rs`) built on `rules`'s `ability_lines`/`has_word` rather than a second

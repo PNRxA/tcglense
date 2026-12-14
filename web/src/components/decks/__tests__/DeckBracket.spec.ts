@@ -272,6 +272,16 @@ describe('DeckBracket', () => {
     expect(link.attributes('rel')).toBe('noopener noreferrer')
   })
 
+  it('hides the rules line for a cached body from before the fields existed', async () => {
+    // The precon route is CDN-cached, so a fresh SPA can be handed an older body.
+    const { rules_as_of: _asOf, rules_source: _source, ...stale } = makeEstimate()
+    query.estimate = stale as DeckBracketEstimate
+
+    const wrapper = await mountExpanded()
+    expect(wrapper.text()).toContain("What this can't see")
+    expect(wrapper.find('[data-testid="bracket-rules-as-of"]').exists()).toBe(false)
+  })
+
   it('renders an estimated bracket 5 as a filled rung, leaving only bracket 1 greyed', async () => {
     query.estimate = makeEstimate({
       bracket: 5,
