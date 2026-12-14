@@ -15,7 +15,9 @@
 //!   [`view::patch_for`](crate::play::view::patch_for), never once and broadcast, because two
 //!   viewers of the same action are allowed to see different things. The `peek` answer to a
 //!   scry goes to the one socket that asked.
-//! - **A flood ceiling.** A token bucket ([`FRAME_RATE`] / s, burst [`FRAME_BURST`]) meters
+//! - **A flood ceiling.** A token bucket ([`FRAME_RATE`](super::bucket::FRAME_RATE) / s, burst
+//!   [`FRAME_BURST`](super::bucket::FRAME_BURST); `bucket.rs`, the table's one meter, which
+//!   an assistant seat's moves are charged to as well) meters
 //!   **every inbound frame**, not just the actions: a `resync` is a whole snapshot built and
 //!   sent per frame, so metering only `action` would leave the cheapest frame to send as the
 //!   most expensive one to serve. Over the bucket the frame is refused with `too_fast` rather
@@ -48,6 +50,7 @@ use crate::handlers::shared::require_game;
 use crate::play::types::{ClientMessage, RoomStatus, SeatId, ServerMessage};
 use crate::state::AppState;
 
+use super::bucket::TokenBucket;
 use super::registry::{Outbound, Room};
 use super::tokens::seat_by_token;
 use super::{load_room, seats_of, summary_from};
@@ -68,10 +71,6 @@ pub(crate) const IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 /// How long the writer task is given to flush what is queued once the reader is done.
 const WRITER_DRAIN: Duration = Duration::from_secs(5);
 
-/// Sustained **frames** per second one connection may send, and the burst it may spend at once
-/// (a fast sequence of taps during a combat step is legitimate; a script is not).
-pub(crate) const FRAME_RATE: f64 = 20.0;
-pub(crate) const FRAME_BURST: f64 = 40.0;
 /// Consecutive refusals before the connection is closed rather than answered — a client that
 /// ignores `too_fast` this many times in a row is not a client.
 pub(crate) const MAX_CONSECUTIVE_REJECTS: u32 = 200;
@@ -325,7 +324,7 @@ async fn read_loop(
     conn_id: u64,
     stream: &mut futures_util::stream::SplitStream<WebSocket>,
 ) {
-    let mut bucket = TokenBucket::new(FRAME_RATE, FRAME_BURST);
+    let mut bucket = TokenBucket::for_the_table();
     let mut rejects = 0u32;
     let mut last_snapshot: Option<Instant> = None;
     let mut ping = tokio::time::interval(PING_INTERVAL);
@@ -548,59 +547,4 @@ async fn close_with(
         })))
         .await;
     let _ = sink.close().await;
-}
-
-/// A simple GCRA-ish token bucket, per connection. Not the shared `governor` limiter: that
-/// one is keyed by IP or user and lives across requests, whereas this is a property of one
-/// socket and dies with it.
-struct TokenBucket {
-    rate: f64,
-    burst: f64,
-    tokens: f64,
-    last: Instant,
-}
-
-impl TokenBucket {
-    fn new(rate: f64, burst: f64) -> Self {
-        TokenBucket {
-            rate,
-            burst,
-            tokens: burst,
-            last: Instant::now(),
-        }
-    }
-
-    /// Spend one token, refilling first. `false` when the bucket is empty.
-    fn take(&mut self) -> bool {
-        let now = Instant::now();
-        let elapsed = now.duration_since(self.last).as_secs_f64();
-        self.last = now;
-        self.tokens = (self.tokens + elapsed * self.rate).min(self.burst);
-        if self.tokens >= 1.0 {
-            self.tokens -= 1.0;
-            true
-        } else {
-            false
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_bucket_allows_a_burst_then_refills_at_the_rate() {
-        let mut bucket = TokenBucket::new(FRAME_RATE, FRAME_BURST);
-        for i in 0..40 {
-            assert!(bucket.take(), "action {i} is within the burst");
-        }
-        assert!(!bucket.take(), "the 41st in the same instant is refused");
-        // Rewinding the clock stands in for time passing: half a second at 20/s is 10 tokens.
-        bucket.last -= Duration::from_millis(500);
-        for i in 0..10 {
-            assert!(bucket.take(), "refilled token {i}");
-        }
-        assert!(!bucket.take(), "and no more than the refill");
-    }
 }

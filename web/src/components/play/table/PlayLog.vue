@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { AlertTriangle, PanelRightClose, PanelRightOpen, Send } from '@lucide/vue'
+import { computed, nextTick, ref, watch } from 'vue'
+import { PanelRightClose, PanelRightOpen, Send } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { usePlayTableContext } from '@/composables/usePlayTable'
@@ -18,9 +18,12 @@ import type { PlayLogEntry } from '@/lib/api/play'
 // conversation ("I'll pass" / *passed the turn*), so they interleave and are told apart by
 // weight and punctuation instead (`logLine` does the punctuation).
 //
-// Errors are the one transient thing here: a rejected action ("not your turn") is about the
-// button you just pressed, not about the game, so it surfaces at the top of the panel and
-// clears itself.
+// Refusals are not here: a rejected action is about the button you just pressed, which is
+// rarely beside the log (on a phone the log is a closed sheet), so they surface over the
+// whole table in `PlayErrorBanner`.
+//
+// A spectator reads the log but has no chat box: the socket refuses a spectator every frame,
+// chat included.
 const table = usePlayTableContext()
 
 const draft = ref('')
@@ -44,19 +47,6 @@ watch(
     if (el) el.scrollTop = el.scrollHeight
   },
 )
-
-let errorTimer: ReturnType<typeof setTimeout> | undefined
-watch(
-  () => table.store.lastError,
-  (error) => {
-    if (errorTimer !== undefined) clearTimeout(errorTimer)
-    if (!error) return
-    errorTimer = setTimeout(() => table.store.clearError(), 6000)
-  },
-)
-onBeforeUnmount(() => {
-  if (errorTimer !== undefined) clearTimeout(errorTimer)
-})
 
 /**
  * Inside a sheet the panel is the sheet's whole body: full width, full height, always open,
@@ -95,16 +85,6 @@ function submit() {
     </div>
 
     <template v-if="expanded">
-      <div
-        v-if="table.store.lastError"
-        class="bg-destructive/10 text-destructive flex items-start gap-2 p-2 text-xs"
-        role="status"
-      >
-        <AlertTriangle class="mt-px size-3.5 shrink-0" />
-        <span class="min-w-0 flex-1">{{ table.store.lastError.message }}</span>
-        <button type="button" class="underline" @click="table.store.clearError()">Dismiss</button>
-      </div>
-
       <ol ref="list" class="min-h-0 flex-1 space-y-0.5 overflow-y-auto p-2 text-xs">
         <li v-if="entries.length === 0" class="text-muted-foreground">Nothing has happened yet.</li>
         <li
@@ -130,7 +110,10 @@ function submit() {
         </li>
       </ol>
 
-      <form class="flex gap-1 border-t p-1.5" @submit.prevent="submit">
+      <p v-if="!table.canChat.value" class="text-muted-foreground border-t p-2 text-xs">
+        Spectators can read the log but not chat.
+      </p>
+      <form v-else class="flex gap-1 border-t p-1.5" @submit.prevent="submit">
         <Input v-model="draft" class="h-8" placeholder="Say something" aria-label="Chat message" />
         <Button type="submit" variant="outline" size="icon-sm" aria-label="Send">
           <Send class="size-4" />
