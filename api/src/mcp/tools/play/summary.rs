@@ -55,6 +55,10 @@ pub struct PlaySeatHeader {
     pub life: i32,
     pub hand_count: u32,
     pub library_count: u32,
+    /// Cards in the seat's sideboard (outside the game; absent at 0) — only a count, yours
+    /// included: read the whole table for your own sideboard's cards.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub sideboard_count: u32,
     /// Conceded or out of the game.
     #[serde(skip_serializing_if = "is_false")]
     pub out: bool,
@@ -62,6 +66,10 @@ pub struct PlaySeatHeader {
 
 fn is_false(value: &bool) -> bool {
     !*value
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 /// A card a move changed, as your seat sees it now, and where it is.
@@ -139,6 +147,7 @@ pub fn summary(snapshot: &Snapshot, log: LogWindow) -> PlayTableSummary {
                 life: seat.life,
                 hand_count: seat.hand_count,
                 library_count: seat.library_count,
+                sideboard_count: seat.sideboard_count,
                 out: seat.out,
             })
             .collect(),
@@ -280,6 +289,8 @@ mod tests {
             cmc: Some(3.0),
             is_commander: false,
             is_token: false,
+            is_companion: false,
+            is_sideboard: false,
         }
     }
 
@@ -322,6 +333,8 @@ mod tests {
             graveyard: Vec::new(),
             exile: Vec::new(),
             command: Vec::new(),
+            sideboard_count: 0,
+            sideboard: Vec::new(),
         }
     }
 

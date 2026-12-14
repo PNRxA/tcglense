@@ -24,12 +24,13 @@ use crate::play::engine::layout::{Row, auto_slot, row_for};
 use crate::play::engine::log::{cards_phrase, move_label, push_log, zone_label};
 use crate::play::engine::table::{
     clamp01, clear_peeked, controlled, forget_peeked, holder_of, remove_from_zone, require_seat,
-    seat_name, seat_pos, set_peeked, was_peeked, zone_vec_mut,
+    seat_name, seat_pos, set_peeked, unseen_sideboard, was_peeked, zone_vec_mut,
 };
 use crate::play::engine::{ActionError, Changes};
 use crate::play::rng::PlayRng;
 use crate::play::types::{
-    CardId, LogKind, MAX_DRAW, MAX_HAND_SIZE, Peek, PeekKind, Placement, RoomState, SeatId, Zone,
+    CardId, CardInstance, LogKind, MAX_DRAW, MAX_HAND_SIZE, Peek, PeekKind, Placement, RoomState,
+    SeatId, Zone,
 };
 use crate::play::view::full_card_view;
 
@@ -158,8 +159,10 @@ pub(super) fn move_card(
     changes: &mut Changes,
 ) -> Result<(), ActionError> {
     // A library card is not addressable here: the actor was never shown it, so it
-    // reads as unknown (`move_library_card` is the peek-driven door).
-    controlled(state, card, actor)?;
+    // reads as unknown (`move_library_card` is the peek-driven door) — and so is another
+    // seat's sideboard card.
+    let instance = controlled(state, card, actor)?;
+    may_enter(instance, actor, zone)?;
     move_card_core(
         state, actor, card, zone, placement, x, y, face_down, now, changes,
     );
@@ -185,6 +188,11 @@ pub(super) fn move_library_card(
     changes: &mut Changes,
 ) -> Result<(), ActionError> {
     let instance = state.cards.get(&card).ok_or(ActionError::NoSuchCard)?;
+    // Another seat's sideboard is as unreadable as an id that never existed — before the zone
+    // check, which would otherwise confirm the id is there.
+    if unseen_sideboard(instance, actor) {
+        return Err(ActionError::NoSuchCard);
+    }
     if instance.zone != Zone::Library {
         return Err(ActionError::WrongZone);
     }
@@ -194,10 +202,33 @@ pub(super) fn move_library_card(
     if instance.owner != actor || !was_peeked(state, actor, card) {
         return Err(ActionError::NoSuchCard);
     }
+    may_enter(instance, actor, zone)?;
     move_card_core(
         state, actor, card, zone, placement, x, y, face_down, now, changes,
     );
 
+    Ok(())
+}
+
+/// Whether `card` may be moved by `actor` into `to`. Only the sideboard is restricted: it
+/// holds the cards a seat brought from outside the game, so only a card the actor **owns**
+/// may go there (a borrowed permanent goes home to its owner's zones, never into the
+/// borrower's sideboard — and the owner's sideboard is not the borrower's to fill), and never
+/// a token, which would cease to exist rather than wait outside the game.
+fn may_enter(card: &CardInstance, actor: SeatId, to: Zone) -> Result<(), ActionError> {
+    if to != Zone::Sideboard {
+        return Ok(());
+    }
+    if card.def.is_token {
+        return Err(ActionError::NotSideboardable(
+            "a token can't go to a sideboard",
+        ));
+    }
+    if card.owner != actor {
+        return Err(ActionError::NotSideboardable(
+            "only a card you own can go to your sideboard",
+        ));
+    }
     Ok(())
 }
 
@@ -478,7 +509,8 @@ fn move_card_core(
     if let Some(pos) = seat_pos(state, destination) {
         let list = zone_vec_mut(&mut state.seats[pos], to);
         match to {
-            Zone::Hand | Zone::Battlefield => list.push(id),
+            // A sideboard keeps the order cards arrive in, like a hand.
+            Zone::Hand | Zone::Battlefield | Zone::Sideboard => list.push(id),
             _ => match placement.unwrap_or(Placement::Top) {
                 Placement::Top => list.insert(0, id),
                 Placement::Bottom => list.push(id),

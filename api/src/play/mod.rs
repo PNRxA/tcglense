@@ -17,3 +17,6 @@ pub mod view;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod sideboard_tests;

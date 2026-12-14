@@ -124,6 +124,8 @@ export function zoneLabel(zone: PlayZone): string {
       return 'Exile'
     case 'command':
       return 'Command zone'
+    case 'sideboard':
+      return 'Sideboard'
   }
 }
 

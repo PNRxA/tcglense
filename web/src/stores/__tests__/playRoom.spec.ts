@@ -56,6 +56,8 @@ function seat(id: number, index: number, over: Partial<PlaySeatSnapshot> = {}): 
     graveyard: [],
     exile: [],
     command: [],
+    sideboard_count: 0,
+    sideboard: [],
     ...over,
   }
 }
@@ -174,6 +176,8 @@ describe('lobby frames', () => {
             deck_name: null,
             deck_card_count: null,
             commanders: [],
+            sideboard_count: 0,
+            companions: [],
           },
         ],
       },

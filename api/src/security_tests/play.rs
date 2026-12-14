@@ -993,7 +993,7 @@ async fn a_pasted_maybeboard_is_neither_shuffled_in_nor_resolved() {
 }
 
 #[tokio::test]
-async fn an_unknown_name_in_a_sideboard_does_not_fail_the_list() {
+async fn an_unknown_name_in_a_sideboard_fails_the_list_like_any_other() {
     let app = test_app_with_catalog().await;
     let (access, _) = register(&app, "host@example.com", PW).await;
     let room = create_pod(&app, &access).await;
@@ -1015,12 +1015,20 @@ async fn an_unknown_name_in_a_sideboard_does_not_fail_the_list() {
         ),
     )
     .await;
+    // A sideboard is brought to the table (its own hidden zone), so its names are resolved
+    // like the deck's — only a maybeboard may name anything.
     assert_eq!(
         status,
-        StatusCode::OK,
-        "a sideboard nobody shuffles in can name anything: {body:?}"
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "a sideboard is brought to the table: {body:?}"
     );
-    assert_eq!(body["deck_card_count"], 2);
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Definitely Not A Real Card"),
+        "{body:?}"
+    );
 }
 
 // ---------- Leaving and closing ----------

@@ -26,7 +26,7 @@ use super::{PLAY_CARVE_OUT, assistant_seat, room_not_found};
 
 pub const NAME: &str = "play_action";
 
-/// Where a card goes (the engine's `Zone`).
+/// Where a card goes (the engine's `Zone`). `sideboard` is your own cards outside the game.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "snake_case")]
@@ -37,6 +37,7 @@ pub enum PlayZone {
     Graveyard,
     Exile,
     Command,
+    Sideboard,
 }
 
 impl From<PlayZone> for Zone {
@@ -48,6 +49,7 @@ impl From<PlayZone> for Zone {
             PlayZone::Graveyard => Zone::Graveyard,
             PlayZone::Exile => Zone::Exile,
             PlayZone::Command => Zone::Command,
+            PlayZone::Sideboard => Zone::Sideboard,
         }
     }
 }
@@ -120,7 +122,10 @@ pub enum PlayAction {
     /// card into the row for its type (creatures, other permanents, artifacts, lands) beside
     /// what is already there. Give x/y (0–1, the card's centre on your battlefield) only to
     /// put a card somewhere particular — both or neither: one alone puts the other at the
-    /// middle. A token that leaves the battlefield ceases to exist.
+    /// middle. A token that leaves the battlefield ceases to exist. Your sideboard (cards
+    /// outside the game — a companion is in the command zone instead): move a card from it
+    /// with its id (a wish → hand, a companion-style cast → battlefield), or put one of your
+    /// own non-token cards into it.
     MoveCard {
         card: CardId,
         zone: PlayZone,
@@ -713,6 +718,37 @@ mod tests {
                 y: Some(0.75)
             }
         );
+    }
+
+    #[test]
+    fn every_engine_zone_is_a_zone_the_mirror_takes() {
+        // Exhaustive on purpose: a new engine zone fails to compile here until it is mirrored.
+        let every = |zone: Zone| match zone {
+            Zone::Library
+            | Zone::Hand
+            | Zone::Battlefield
+            | Zone::Graveyard
+            | Zone::Exile
+            | Zone::Command
+            | Zone::Sideboard => zone,
+        };
+        for zone in [
+            Zone::Library,
+            Zone::Hand,
+            Zone::Battlefield,
+            Zone::Graveyard,
+            Zone::Exile,
+            Zone::Command,
+            Zone::Sideboard,
+        ] {
+            let mirrored: PlayZone =
+                serde_json::from_value(serde_json::to_value(every(zone)).unwrap())
+                    .expect("the mirror reads every engine zone");
+            assert_eq!(Zone::from(mirrored), zone);
+        }
+        let text =
+            serde_json::Value::Object((*input_schema::<PlayActionInput>()).clone()).to_string();
+        assert!(text.contains("\"sideboard\""), "{text}");
     }
 
     #[test]

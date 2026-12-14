@@ -2,13 +2,14 @@
 //! decided the assistant seat may see — a [`Snapshot`] with that seat as the viewer, a [`Peek`]
 //! answered to that seat, or the lobby's [`RoomSummary`]. Nothing here reads a `RoomState`, so
 //! nothing here can widen what the seat sees: a library is a count, another seat's hand is a
-//! count plus what it revealed, and a face-down card someone else controls has no name.
+//! count plus what it revealed, another seat's sideboard is only a count, and a face-down card
+//! someone else controls has no name.
 //!
 //! What a viewer may see is the view's call; how much of it fits is this file's: the table is
 //! answered within [`MAX_TABLE_BYTES`] — a hard cap, whatever the board — shedding detail in a
 //! fixed order (rules text first, then the older log, then the graveyard and exile lists, which
 //! become counts, then every card's cost, type line and stats, and as a last resort whole cards
-//! from the longest lists, each cut counted) and naming every cut in `omitted`. A peek has its
+//! from the longest lists — your own sideboard among them — each cut counted) and naming every cut in `omitted`. A peek has its
 //! own cap ([`MAX_PEEK_BYTES`]), and a `play_action` answer fits table and peek together within
 //! [`MAX_TABLE_BYTES`]. Pure: no I/O, unit-tested below.
 
@@ -72,6 +73,9 @@ pub struct PlayCard {
     pub token: bool,
     #[serde(skip_serializing_if = "is_false")]
     pub commander: bool,
+    /// A companion: it starts in the command zone (public), and is not a commander.
+    #[serde(skip_serializing_if = "is_false")]
+    pub companion: bool,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub counters: BTreeMap<String, i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -86,6 +90,10 @@ fn is_false(value: &bool) -> bool {
 }
 
 fn is_zero(value: &u8) -> bool {
+    *value == 0
+}
+
+fn is_zero_u32(value: &u32) -> bool {
     *value == 0
 }
 
@@ -115,6 +123,7 @@ impl PlayCard {
             revealed: view.revealed && view.zone == Zone::Hand,
             token: false,
             commander: false,
+            companion: false,
             counters: view.counters.clone(),
             attached_to: view.attached_to,
             controller: (view.controller != view.owner).then_some(view.controller),
@@ -130,6 +139,7 @@ impl PlayCard {
         card.card_id = def.card_id.clone();
         card.token = def.is_token;
         card.commander = def.is_commander;
+        card.companion = def.is_companion;
         if let Some(face) = face {
             card.mana_cost = face.mana_cost.clone().filter(|c| !c.is_empty());
             card.type_line = face.type_line.clone();
@@ -195,6 +205,13 @@ pub struct PlaySeat {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exile: Option<Vec<PlayCard>>,
     pub exile_count: u32,
+    /// How many cards are in this seat's sideboard (outside the game) — public; absent at 0.
+    #[serde(skip_serializing_if = "is_zero_u32")]
+    pub sideboard_count: u32,
+    /// Your own sideboard, with the ids move_card takes (to bring one into the game); another
+    /// seat's is never listed — only its count.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sideboard: Vec<PlayCard>,
 }
 
 /// One log line.
@@ -407,6 +424,9 @@ fn play_seat(
         graveyard_count: u32::try_from(seat.graveyard.len()).unwrap_or(u32::MAX),
         exile: Some(cards_of(&seat.exile, cards, false)),
         exile_count: u32::try_from(seat.exile.len()).unwrap_or(u32::MAX),
+        sideboard_count: seat.sideboard_count,
+        // The view sends ids only for the viewer's own seat; no rules text (get_card reads it).
+        sideboard: cards_of(&seat.sideboard, cards, false),
     }
 }
 
@@ -467,6 +487,7 @@ fn fit(
             .iter_mut()
             .chain(seat.hand.iter_mut())
             .chain(seat.command.iter_mut())
+            .chain(seat.sideboard.iter_mut())
         {
             card.compact();
         }
@@ -486,12 +507,14 @@ fn fit(
 }
 
 /// The lists step 5 may cut, in the order it cuts them: the other seats' battlefields, then
-/// yours, then the command zones and the other seats' revealed cards, then your own hand.
+/// yours, then the command zones, the other seats' revealed cards and your own sideboard, then
+/// your own hand.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum CutZone {
     Battlefield,
     Command,
     Hand,
+    Sideboard,
 }
 
 impl CutZone {
@@ -500,6 +523,7 @@ impl CutZone {
             CutZone::Battlefield => "battlefield",
             CutZone::Command => "command zone",
             CutZone::Hand => "hand",
+            CutZone::Sideboard => "sideboard",
         }
     }
 
@@ -508,6 +532,7 @@ impl CutZone {
             CutZone::Battlefield => seat.battlefield.len(),
             CutZone::Command => seat.command.len(),
             CutZone::Hand => seat.hand.len(),
+            CutZone::Sideboard => seat.sideboard.len(),
         }
     }
 
@@ -516,6 +541,7 @@ impl CutZone {
             CutZone::Battlefield => &mut seat.battlefield,
             CutZone::Command => &mut seat.command,
             CutZone::Hand => &mut seat.hand,
+            CutZone::Sideboard => &mut seat.sideboard,
         }
     }
 }
@@ -534,6 +560,7 @@ fn cut_cards(table: &mut PlayTable, viewer: SeatId, budget: usize) {
             (false, CutZone::Command),
             (true, CutZone::Command),
             (false, CutZone::Hand),
+            (true, CutZone::Sideboard),
         ],
         &[(true, CutZone::Hand)],
     ];
@@ -682,6 +709,12 @@ pub struct LobbySeat {
     pub deck_card_count: Option<u32>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub commanders: Vec<String>,
+    /// Cards the loaded list brings in its sideboard (not in deck_card_count; absent at 0).
+    #[serde(skip_serializing_if = "is_zero_u32")]
+    pub sideboard_count: u32,
+    /// The loaded list's companions (they start in the command zone; not in deck_card_count).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub companions: Vec<String>,
 }
 
 impl LobbySeat {
@@ -696,6 +729,8 @@ impl LobbySeat {
             deck_name: seat.deck_name.clone(),
             deck_card_count: seat.deck_card_count,
             commanders: seat.commanders.clone(),
+            sideboard_count: seat.sideboard_count,
+            companions: seat.companions.clone(),
         }
     }
 }
@@ -761,6 +796,8 @@ mod tests {
             cmc: Some(2.0),
             is_commander: false,
             is_token: false,
+            is_companion: false,
+            is_sideboard: false,
         }
     }
 
@@ -803,6 +840,8 @@ mod tests {
             graveyard: Vec::new(),
             exile: Vec::new(),
             command: Vec::new(),
+            sideboard_count: 0,
+            sideboard: Vec::new(),
         }
     }
 
@@ -1051,5 +1090,114 @@ mod tests {
         });
         assert!(search.cards[0].text.is_none());
         assert_eq!(search.cards[0].name, "Top");
+    }
+
+    #[test]
+    fn your_sideboard_is_listed_another_seats_is_a_count_and_a_companion_is_flagged() {
+        // What the view sends seat 2: its own sideboard's ids and cards; seat 1's sideboard as
+        // a count only (no ids, no cards); seat 1's companion in the command zone.
+        let mut companion = def("Lurrus", "companion text");
+        companion.is_companion = true;
+        let cards = vec![
+            view(50, 2, Zone::Sideboard, Some(def("Wish Target", "w"))),
+            view(51, 2, Zone::Sideboard, Some(def("Lesson", "l"))),
+            view(60, 1, Zone::Command, Some(companion)),
+        ];
+        let mut theirs = seat(1, Some(vec![]), vec![]);
+        theirs.command = vec![60];
+        theirs.sideboard_count = 15;
+        let mut mine = seat(2, Some(vec![]), vec![]);
+        mine.sideboard = vec![50, 51];
+        mine.sideboard_count = 2;
+        let table = table(
+            &snapshot(cards, vec![theirs, mine], 0),
+            LogWindow::newest(DEFAULT_LOG_ENTRIES),
+        );
+        let json = serde_json::to_value(&table).unwrap();
+        let (theirs, mine) = (&json["seats"][0], &json["seats"][1]);
+        assert_eq!(theirs["sideboard_count"], 15);
+        assert!(theirs.get("sideboard").is_none(), "{theirs}");
+        assert_eq!(theirs["command"][0]["name"], "Lurrus");
+        assert_eq!(theirs["command"][0]["companion"], true);
+        assert!(theirs["command"][0].get("commander").is_none());
+        assert_eq!(mine["sideboard_count"], 2);
+        let listed: Vec<u64> = mine["sideboard"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["id"].as_u64().unwrap())
+            .collect();
+        assert_eq!(listed, [50, 51]);
+        assert_eq!(mine["sideboard"][0]["name"], "Wish Target");
+        assert!(mine["sideboard"][0].get("text").is_none(), "no rules text");
+
+        // A seat with no sideboard says nothing about one.
+        let bare = table_within(
+            &snapshot(Vec::new(), vec![seat(1, Some(vec![]), vec![])], 0),
+            LogWindow::newest(0),
+            MAX_TABLE_BYTES,
+        );
+        let json = serde_json::to_value(&bare).unwrap();
+        assert!(json["seats"][0].get("sideboard_count").is_none());
+    }
+
+    #[test]
+    fn a_huge_board_cuts_your_sideboard_before_your_hand_and_counts_it() {
+        let long = "x".repeat(MAX_CARD_TEXT);
+        let mut cards = Vec::new();
+        let mut seats = Vec::new();
+        for seat_id in 1..=6 {
+            let mut battlefield = Vec::new();
+            for n in 0..350u32 {
+                let id = seat_id as u32 * 10_000 + n;
+                let name = format!("Token Creature Number {n} Of Seat {seat_id}");
+                cards.push(view(
+                    id,
+                    seat_id,
+                    Zone::Battlefield,
+                    Some(def(&name, &long)),
+                ));
+                battlefield.push(id);
+            }
+            let mut one = seat(seat_id, Some(Vec::new()), battlefield);
+            if seat_id == 2 {
+                for n in 0..7u32 {
+                    let id = 90_000 + n;
+                    cards.push(view(id, 2, Zone::Hand, Some(def(&format!("H{n}"), &long))));
+                    one.hand.as_mut().unwrap().push(id);
+                }
+                for n in 0..15u32 {
+                    let id = 95_000 + n;
+                    let name = format!("A Sideboard Card With A Long Name {n}");
+                    cards.push(view(id, 2, Zone::Sideboard, Some(def(&name, &long))));
+                    one.sideboard.push(id);
+                }
+                one.sideboard_count = 15;
+            }
+            seats.push(one);
+        }
+        let snapshot = snapshot(cards, seats, 50);
+        let squeezed = table_within(&snapshot, LogWindow::newest(MAX_LOG_ENTRIES), 8 * 1024);
+        assert!(size_of(&squeezed) <= 8 * 1024, "{}", size_of(&squeezed));
+        let you = squeezed.seats.iter().find(|s| s.is_you).unwrap();
+        assert_eq!(you.sideboard_count, 15, "the count survives every cut");
+        if you.sideboard.len() < 15 {
+            assert!(
+                squeezed
+                    .omitted
+                    .iter()
+                    .any(|o| o.contains("sideboard") && o.contains("of 15 cards shown")),
+                "{:?}",
+                squeezed.omitted
+            );
+        }
+        // Your hand goes last of all: cut only once your sideboard is gone.
+        if you.hand.len() < 7 {
+            assert!(you.sideboard.is_empty());
+        }
+        let roomy = table(&snapshot, LogWindow::newest(MAX_LOG_ENTRIES));
+        let you = roomy.seats.iter().find(|s| s.is_you).unwrap();
+        assert_eq!(you.sideboard.len(), 15, "a 48 KiB answer keeps it whole");
+        assert_eq!(you.hand.len(), 7);
     }
 }
