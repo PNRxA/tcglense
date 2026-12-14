@@ -1,6 +1,10 @@
-//! `play_action`: one move at the assistant's own seat — the engine's [`Action`], applied
-//! through the one choke point the sockets use (`registry::apply_for_caller`), so the version
-//! bumps by exactly one and every connected browser gets its own per-viewer patch.
+//! `play_action`: a move at the assistant's own seat — the engine's [`Action`], applied
+//! through the one choke point the sockets use, so the version bumps by exactly one and every
+//! connected browser gets its own per-viewer patch — or a **batch** of up to
+//! [`MAX_BATCH_ACTIONS`] (`actions`), applied in order under one table lock, each move through
+//! that same choke point (`registry::apply_batch_for_caller`), stopping at the first refused
+//! one. A round trip is what an assistant pays for (it re-reads its whole context each call),
+//! so a cast — the taps and the move — or a turn's start is one call, not five.
 //!
 //! The input is [`PlayAction`], a tagged union that **mirrors** the engine's `Action` (same
 //! `type` tags, same field names) so its JSON Schema can carry descriptions written for an
@@ -16,7 +20,8 @@ use rmcp::model::Tool;
 use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::handlers::tools::play::registry::CallerError;
+use crate::handlers::tools::play::registry::{CallerBatch, CallerError};
+use crate::play::engine::ActionError;
 use crate::play::types::{Action, CardId, Phase, Placement, SeatId, Zone};
 
 use super::super::{ToolContext, ToolFailure, input_schema, resolve_game, write};
@@ -273,7 +278,8 @@ pub enum PlayAction {
         sides: u32,
     },
     FlipCoin,
-    /// Say something to the table (shown in the log) — narrate what you cast and why.
+    /// Say something to the table (shown in the log) — what the log of your moves can't say:
+    /// targets, choices, reasons.
     Chat {
         text: String,
     },
@@ -414,22 +420,42 @@ pub fn offered(action: &Action) -> bool {
     }
 }
 
+/// The most moves one `play_action` call may make (`actions`) — far more than one cast or one
+/// turn's start needs. It bounds **one call**; the **rate** is bounded by the assistant seat's
+/// own move meter, the socket's bucket (20 moves a second, bursts of 40; `bucket.rs`), charged
+/// per move for the whole call before any is applied — so batching saves round trips, never
+/// rate, and twenty is one second of that meter.
+pub const MAX_BATCH_ACTIONS: usize = 20;
+
+/// The answer when the seat's move meter can't cover a call's moves (nothing was applied).
+const TOO_FAST: &str = "too many moves at once at this table — nothing was changed; wait a \
+     second and send them again";
+
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct PlayActionInput {
     /// The table's invite code (you must have joined it with join_play_room).
     pub room_code: String,
-    /// The move, by its `type`.
-    pub action: PlayAction,
-    /// "full" (default — the whole table after your move) or "summary" (whose turn, each
-    /// seat's life and card counts, the newest log lines, and the cards this move changed as
-    /// your seat sees them: a fraction of the size).
+    /// One move, by its `type`. Give this or `actions`, not both.
+    #[serde(default)]
+    #[schemars(with = "PlayAction")]
+    pub action: Option<PlayAction>,
+    /// Several moves (1–20) made in order in one call, stopping at the first one the table
+    /// refuses (the ones before it stay made). look_top / search_library only as the last.
+    /// Give this or `action`, not both.
+    #[serde(default)]
+    #[schemars(with = "Vec<PlayAction>", length(min = 1, max = 20))]
+    pub actions: Option<Vec<PlayAction>>,
+    /// "full" (default — the whole table after your moves) or "summary" (whose turn, each
+    /// seat's life and card counts, the newest log lines, and the cards your moves changed as
+    /// your seat sees them now: a fraction of the size).
     #[serde(default)]
     #[schemars(with = "PlayDetail")]
     pub detail: Option<PlayDetail>,
-    /// The newest log id you have seen: the answer's log lines (at most 5) are then only those
-    /// after it, and when more came after it than fit, `omitted` counts the ones left out —
-    /// so pass it on your moves too, or chat between your moves can go unseen.
+    /// The newest log id you have seen: the answer's log lines (at most 5, plus one per further
+    /// move of a batch) are then only those after it, and when more came after it than fit,
+    /// `omitted` counts the ones left out — so pass it on your moves too, or chat between your
+    /// moves can go unseen.
     #[serde(default)]
     #[schemars(with = "u32")]
     pub after_log_id: Option<u32>,
@@ -439,22 +465,44 @@ pub struct PlayActionInput {
     pub game: Option<String>,
 }
 
-/// The table after the move (whole or in brief), and for look_top / search_library the peek.
+/// Where an `actions` batch stopped: the engine refused the move at `index`, so that move and
+/// every one after it were **not** made; the ones before it were (and are in the answer).
+#[derive(Debug, Serialize)]
+pub struct BatchRefusal {
+    /// The refused move's 0-based position in `actions`.
+    pub index: usize,
+    /// Why, as a single move's refusal says it: the table's message and its code.
+    pub error: String,
+}
+
+/// The table after the moves (whole or in brief), and for look_top / search_library the peek.
+/// For the `actions` form only — so a single move's answer stays as small as it was — how
+/// many moves were made, and where the batch stopped if it did.
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub enum PlayActionOutput {
     Table {
-        /// The table after your move, as your seat sees it (with the newest log lines).
+        /// The table after your moves, as your seat sees it (with the newest log lines).
         table: PlayTable,
         /// Only for look_top / search_library: the library cards shown to you alone.
         #[serde(skip_serializing_if = "Option::is_none")]
         peek: Option<PlayPeek>,
+        /// `actions` only: how many of the moves were made.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        applied: Option<usize>,
+        /// `actions` only, when it stopped early: the move that was refused, and why.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        refused: Option<BatchRefusal>,
     },
     Summary {
-        /// The table in brief after your move, with the cards it changed.
+        /// The table in brief after your moves, with the cards they changed (net).
         summary: PlayTableSummary,
         #[serde(skip_serializing_if = "Option::is_none")]
         peek: Option<PlayPeek>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        applied: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        refused: Option<BatchRefusal>,
     },
 }
 
@@ -462,23 +510,30 @@ pub fn tool() -> Tool {
     Tool::new(
         NAME,
         format!(
-            "Make one move at your own assistant seat in a play table's game (after the host \
-             has started it): draw, play or move a card, tap, add counters, change your life, \
-             make tokens, pass the turn, chat, look at the top of your library, concede, … — \
+            "Make moves at your own assistant seat in a play table's game (after the host has \
+             started it): draw, play or move a card, tap, add counters, change your life, make \
+             tokens, pass the turn, chat, look at the top of your library, concede, … — \
              `action` is one move, chosen by its `type`; card ids come from get_play_table. \
-             You can only act for your own seat: cards you control, your own life and \
-             counters. The table enforces ownership, not the rules of Magic — play by the \
-             rules honestly yourself, and narrate your moves with a chat action. Answers the \
-             table as your seat now sees it, and for look_top / search_library a `peek` shown \
-             only to you. With detail \"summary\" it answers the table in brief instead — whose \
-             turn, each seat's life and card counts, the newest log lines — plus \
-             `changed_cards` (each card this move changed that you may see, with its table id, \
-             name, zone and seat: after a draw, the cards you drew) and `removed_card_ids` \
-             (cards it put where you can't see them or off the table): use it for your moves, \
-             and read the full table with get_play_table when you need the whole board. Pass \
-             after_log_id (the newest log id you have seen) on your moves too: the log is then \
-             only the lines since, and `omitted` counts any it had to leave out. \
-             {PLAY_CARVE_OUT}"
+             `actions` makes several moves (up to {MAX_BATCH_ACTIONS}) in one call, in order, \
+             stopping at the first one the table refuses (the ones before it stay made: the \
+             answer's `applied` counts them and `refused` names the index and why; if the \
+             first is refused the call is an error and nothing is changed); look_top / search_library only as the last. Batch whatever you would do in a row: \
+             to start your turn, untap_all, draw 1 and set_phase main1; to cast a spell, tap \
+             the lands that pay for it and move_card it, in one call. Each move writes its own \
+             log line the whole table sees (\"Assistant tapped Mountain\"), so a chat — in the \
+             same call — is for what the log can't say (targets, choices, reasons), not a \
+             restatement. You can only act for your own seat: cards you control, your own life \
+             and counters. The table enforces ownership, not the rules of Magic — play by the \
+             rules honestly yourself. Answers the table as your seat now sees it, and for \
+             look_top / search_library a `peek` shown only to you. With detail \"summary\" it \
+             answers the table in brief instead — whose turn, each seat's life and card counts, \
+             the newest log lines — plus `changed_cards` (each card your moves changed that \
+             you may see, as it is now, with its table id, name, zone and seat: after a draw, \
+             the cards you drew) and `removed_card_ids` (cards they put where you can't see \
+             them or off the table): use it for your moves, and read the full table with \
+             get_play_table when you need the whole board. Pass after_log_id (the newest log \
+             id you have seen) on your moves too: the log is then only the lines since, and \
+             `omitted` counts any it had to leave out. {PLAY_CARVE_OUT}"
         ),
         input_schema::<PlayActionInput>(),
     )
@@ -486,47 +541,130 @@ pub fn tool() -> Tool {
     .with_annotations(write("Make a move at a play table", true))
 }
 
+/// The moves a call asks for, checked before anything is applied: exactly one of `action` and
+/// `actions`, a batch of 1–[`MAX_BATCH_ACTIONS`] with a peek (look_top / search_library) only
+/// last — what follows a peek depends on what it shows, and an answer carries one peek under
+/// one byte cap — and every move one an assistant seat is offered. Answers the engine's moves
+/// and whether this is the batch form.
+fn requested_moves(
+    action: Option<PlayAction>,
+    actions: Option<Vec<PlayAction>>,
+) -> Result<(Vec<Action>, bool), ToolFailure> {
+    let (moves, batch) = match (action, actions) {
+        (Some(action), None) => (vec![action], false),
+        (None, Some(actions)) => (actions, true),
+        (Some(_), Some(_)) => {
+            return Err(ToolFailure::new(
+                "give either `action` (one move) or `actions` (several), not both — nothing \
+                 was changed",
+            ));
+        }
+        (None, None) => {
+            return Err(ToolFailure::new(
+                "give `action` (one move) or `actions` (several) — nothing was changed",
+            ));
+        }
+    };
+    if moves.is_empty() || moves.len() > MAX_BATCH_ACTIONS {
+        return Err(ToolFailure::new(format!(
+            "`actions` takes 1 to {MAX_BATCH_ACTIONS} moves — nothing was changed"
+        )));
+    }
+    let last = moves.len() - 1;
+    if moves[..last]
+        .iter()
+        .any(|m| matches!(m, PlayAction::LookTop { .. } | PlayAction::SearchLibrary))
+    {
+        return Err(ToolFailure::new(
+            "look_top and search_library can only be the last move of `actions` (what you do \
+             next depends on what they show) — nothing was changed",
+        ));
+    }
+    let moves: Vec<Action> = moves.into_iter().map(Action::from).collect();
+    // Unreachable through the mirror, and kept so: the one gate between an assistant and the
+    // engine's host-only verbs is this predicate, not the absence of a variant alone.
+    if !moves.iter().all(offered) {
+        return Err(ToolFailure::new(
+            "that move isn't available to an assistant seat",
+        ));
+    }
+    Ok((moves, batch))
+}
+
+/// A refused move as the assistant reads it: the engine's message and its code.
+fn refusal(err: &ActionError) -> String {
+    format!("{} ({})", err, err.code())
+}
+
 pub async fn run(
     ctx: &ToolContext<'_>,
     input: PlayActionInput,
 ) -> Result<PlayActionOutput, ToolFailure> {
     let game = resolve_game(input.game.as_deref())?;
-    let action: Action = input.action.into();
-    // Unreachable through the mirror, and kept so: the one gate between an assistant and the
-    // engine's host-only verbs is this predicate, not the absence of a variant alone.
-    if !offered(&action) {
-        return Err(ToolFailure::new(
-            "that move isn't available to an assistant seat",
-        ));
-    }
+    let (moves, is_batch) = requested_moves(input.action, input.actions)?;
     let (room, seat) = assistant_seat(ctx, &game, &input.room_code).await?;
     let live = ctx.state.play.room_for(&room);
-    let moved = ctx
-        .state
-        .play
-        .apply_for_caller(&live, seat.id, action)
-        .await
-        .map_err(|err| match err {
-            CallerError::Gone => room_not_found(),
-            CallerError::Action(err) => ToolFailure::new(format!("{} ({})", err, err.code())),
-        })?;
-    // The peek first (its own cap), then the table — or the summary and the move's changes,
-    // from the seat's own patch — in what is left of the answer's budget, so the two together
-    // stay within MAX_TABLE_BYTES.
-    let peek = moved.peek.as_ref().map(PlayPeek::from);
+    // One move or several, the same seam (a single move is a batch of one): one table lock,
+    // each move through the sockets' own choke point in order. Nothing applied (the first
+    // move refused) is the error it always was; a batch stopped later answers the table after
+    // the moves it made.
+    let play = &ctx.state.play;
+    let applied = if is_batch {
+        play.apply_batch_for_caller(&live, seat.id, moves).await
+    } else {
+        match moves.into_iter().next() {
+            Some(action) => play
+                .apply_for_caller(&live, seat.id, action)
+                .await
+                .map(CallerBatch::from),
+            None => return Err(ToolFailure::new("give `action` (one move)")),
+        }
+    };
+    let batch = applied.map_err(|err| match err {
+        CallerError::Gone => room_not_found(),
+        // A single move's refusal reads as it always has; a batch's says which move it was
+        // and that the rest never ran.
+        CallerError::Action(err) if is_batch => ToolFailure::new(format!(
+            "the first move of `actions` was refused — nothing was changed: {}",
+            refusal(&err)
+        )),
+        CallerError::Action(err) => ToolFailure::new(refusal(&err)),
+        CallerError::TooFast => ToolFailure::new(TOO_FAST),
+    })?;
+    let applied = batch.patches.len();
+    let (applied, refused) = if is_batch {
+        (
+            Some(applied),
+            batch.refused.as_ref().map(|(index, err)| BatchRefusal {
+                index: *index,
+                error: refusal(err),
+            }),
+        )
+    } else {
+        (None, None)
+    };
+    // The peek first (its own cap), then the table — or the summary and the moves' changes,
+    // from the seat's own patches — in what is left of the answer's budget, so the two
+    // together stay within MAX_TABLE_BYTES.
+    let peek = batch.peek.as_ref().map(PlayPeek::from);
     let room_left = MAX_TABLE_BYTES.saturating_sub(peek.as_ref().map_or(0, view::size_of));
+    // Room for the batch's own lines: one per move made beyond the first.
     let log = LogWindow {
-        entries: ACTION_LOG_ENTRIES,
+        entries: ACTION_LOG_ENTRIES + batch.patches.len().saturating_sub(1),
         after: input.after_log_id,
     };
     Ok(match input.detail.unwrap_or_default() {
         PlayDetail::Full => PlayActionOutput::Table {
-            table: view::table_within(&moved.snapshot, log, room_left),
+            table: view::table_within(&batch.snapshot, log, room_left, true),
             peek,
+            applied,
+            refused,
         },
         PlayDetail::Summary => PlayActionOutput::Summary {
-            summary: summary::move_summary(&moved.snapshot, &moved.patch, log, room_left),
+            summary: summary::move_summary(&batch.snapshot, &batch.patches, log, room_left),
             peek,
+            applied,
+            refused,
         },
     })
 }
@@ -752,11 +890,97 @@ mod tests {
     }
 
     #[test]
+    fn a_batch_takes_the_sideboard_zone_too() {
+        // `actions`' items are the very `PlayAction` mirror, so its `move_card` zone enum is
+        // the one with `sideboard` in it — and a batch naming it parses.
+        let schema = serde_json::Value::Object((*input_schema::<PlayActionInput>()).clone());
+        let items = schema["properties"]["actions"]["items"].to_string();
+        assert!(items.contains("PlayAction"), "{items}");
+        let defs = schema
+            .get("$defs")
+            .or_else(|| schema.get("definitions"))
+            .expect("shared definitions");
+        let zones = defs["PlayZone"].to_string();
+        assert!(zones.contains("\"sideboard\""), "{zones}");
+        let input: PlayActionInput = serde_json::from_value(serde_json::json!({
+            "room_code": "ABCD",
+            "actions": [
+                { "type": "move_card", "card": 1, "zone": "sideboard" },
+                { "type": "move_card", "card": 2, "zone": "hand" },
+            ],
+        }))
+        .unwrap();
+        let (moves, batch) = requested_moves(input.action, input.actions).unwrap();
+        assert!(batch);
+        assert!(matches!(
+            &moves[0],
+            Action::MoveCard {
+                card: 1,
+                zone: Zone::Sideboard,
+                ..
+            }
+        ));
+    }
+
+    #[test]
     fn the_schema_tells_the_assistant_to_omit_positions() {
         let text =
             serde_json::Value::Object((*input_schema::<PlayActionInput>()).clone()).to_string();
         assert!(text.contains("Omit x and y"), "{text}");
         assert!(text.contains("row for its type"), "{text}");
         assert!(text.contains("both or neither"), "{text}");
+    }
+
+    fn refused(action: Option<PlayAction>, actions: Option<Vec<PlayAction>>) -> String {
+        match requested_moves(action, actions) {
+            Err(ToolFailure(message)) => message,
+            Ok(moves) => panic!("accepted {moves:?}"),
+        }
+    }
+
+    #[test]
+    fn a_call_names_its_moves_one_way_within_the_cap_with_a_peek_only_last() {
+        let draw = || PlayAction::Draw { n: 1 };
+        // One move, or a batch: the batch form is flagged so only it answers `applied`.
+        let (moves, batch) = requested_moves(Some(draw()), None).unwrap();
+        assert_eq!((moves.len(), batch), (1, false));
+        let (moves, batch) =
+            requested_moves(None, Some(vec![draw(), PlayAction::UntapAll])).unwrap();
+        assert_eq!((moves.len(), batch), (2, true));
+        // Both, neither, none, too many: refused before anything is applied.
+        assert!(refused(Some(draw()), Some(vec![draw()])).contains("not both"));
+        assert!(refused(None, None).contains("give `action`"));
+        assert!(refused(None, Some(Vec::new())).contains("1 to 20"));
+        let full = vec![PlayAction::Shuffle; MAX_BATCH_ACTIONS];
+        assert!(requested_moves(None, Some(full.clone())).is_ok());
+        let mut over = full;
+        over.push(PlayAction::Shuffle);
+        assert!(refused(None, Some(over)).contains("1 to 20"));
+        // A peek may end a batch, never sit inside one.
+        assert!(requested_moves(None, Some(vec![draw(), PlayAction::LookTop { n: 2 }])).is_ok());
+        for peek in [PlayAction::LookTop { n: 2 }, PlayAction::SearchLibrary] {
+            let message = refused(None, Some(vec![peek, draw()]));
+            assert!(message.contains("only be the last move"), "{message}");
+            assert!(message.contains("nothing was changed"), "{message}");
+        }
+    }
+
+    #[test]
+    fn the_schema_offers_one_move_or_a_capped_batch() {
+        let schema = serde_json::Value::Object((*input_schema::<PlayActionInput>()).clone());
+        let properties = schema["properties"].as_object().unwrap();
+        assert!(properties.contains_key("action") && properties.contains_key("actions"));
+        let required: Vec<&str> = schema["required"]
+            .as_array()
+            .map(|r| r.iter().filter_map(|v| v.as_str()).collect())
+            .unwrap_or_default();
+        assert_eq!(required, ["room_code"], "neither form is required alone");
+        assert_eq!(properties["actions"]["maxItems"], MAX_BATCH_ACTIONS);
+        assert_eq!(properties["actions"]["minItems"], 1);
+        // The batch's items are the very same mirror as the single move.
+        let actions = properties["actions"]["items"].to_string();
+        let action = properties["action"].to_string();
+        assert!(actions.contains("PlayAction"), "{actions}");
+        assert!(action.contains("PlayAction"), "{action}");
     }
 }

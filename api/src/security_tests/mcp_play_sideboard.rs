@@ -44,6 +44,10 @@ fn seat_in(table: &Value, seat_id: i64) -> &Value {
         .expect("seat")
 }
 
+fn seat_of_in(state: &crate::play::types::RoomState, id: i64) -> &crate::play::types::SeatState {
+    state.seats.iter().find(|s| i64::from(s.id) == id).unwrap()
+}
+
 /// Nothing of the user's sideboard — its ids, its card's name — anywhere in `answer`.
 fn assert_no_user_sideboard(answer: &Value, ids: &[u32], name: &str, what: &str) {
     let mut seen = Vec::new();
@@ -295,6 +299,146 @@ async fn the_assistant_lists_its_own_sideboard_and_only_counts_the_users() {
         );
         assert!(refused.contains("no_such_card"), "{refused}");
     }
+
+    // A batch carries sideboard moves both ways: two of its own out to its hand in one call…
+    let pair = [own_sideboard[1], own_sideboard[2]];
+    let to = |zone: &str| {
+        pair.iter()
+            .map(|card| json!({ "type": "move_card", "card": card, "zone": zone }))
+            .collect::<Vec<_>>()
+    };
+    let out = structured(
+        &call(
+            &app,
+            &key,
+            "play_action",
+            json!({ "room_code": code, "detail": "summary", "actions": to("hand") }),
+        )
+        .await,
+    );
+    assert_eq!(out["applied"], 2, "{out:?}");
+    assert!(out.get("refused").is_none(), "{out:?}");
+    let summary = &out["summary"];
+    for card in pair {
+        assert!(
+            summary["changed_cards"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["id"] == card && c["zone"] == "hand"),
+            "{summary:?}"
+        );
+    }
+    assert_eq!(seat_in(summary, assistant)["sideboard_count"], 1);
+    assert_no_user_sideboard(&out, &user_sideboard, &side_name, "a batch's summary");
+    // …and both back in another, the full table listing them in its sideboard again.
+    let back = structured(
+        &call(
+            &app,
+            &key,
+            "play_action",
+            json!({ "room_code": code, "actions": to("sideboard") }),
+        )
+        .await,
+    );
+    assert_eq!(back["applied"], 2, "{back:?}");
+    let mine = seat_in(&back["table"], assistant);
+    assert_eq!(mine["sideboard_count"], 3);
+    let listed: Vec<u64> = mine["sideboard"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].as_u64().unwrap())
+        .collect();
+    assert!(pair.iter().all(|card| listed.contains(&u64::from(*card))));
+    assert_no_user_sideboard(&back, &user_sideboard, &side_name, "a batch's table");
+
+    // A batch naming the user's sideboard card answers exactly like one naming a made-up id.
+    // As its first move: the same error, and nothing changes (not even the version).
+    let versions = || async { live.state_in_the_clear().await.unwrap().version };
+    let first_refused = |card: u32| {
+        let (app, key, code) = (&app, &key, &code);
+        async move {
+            tool_error(
+                &call(
+                    app,
+                    key,
+                    "play_action",
+                    json!({
+                        "room_code": code,
+                        "actions": [
+                            { "type": "move_card", "card": card, "zone": "hand" },
+                            { "type": "draw", "n": 1 },
+                        ],
+                    }),
+                )
+                .await,
+            )
+        }
+    };
+    let before = versions().await;
+    let foreign = first_refused(user_sideboard[1]).await;
+    assert_eq!(versions().await, before, "nothing applied");
+    let made_up = first_refused(4_000_000_001).await;
+    assert_eq!(versions().await, before, "nothing applied");
+    assert_eq!(foreign, made_up);
+    assert!(foreign.contains("no_such_card"), "{foreign}");
+    assert!(foreign.contains("nothing was changed"), "{foreign}");
+    // Later in a batch: the moves before it stand, the batch stops there, and the answer —
+    // `applied`, `refused` and all — is the made-up id's, with no trace of the user's card.
+    let stopped = |card: u32| {
+        let (app, key, code) = (&app, &key, &code);
+        async move {
+            structured(
+                &call(
+                    app,
+                    key,
+                    "play_action",
+                    json!({
+                        "room_code": code,
+                        "detail": "summary",
+                        "actions": [
+                            { "type": "chat", "text": "one moment" },
+                            { "type": "move_card", "card": card, "zone": "hand" },
+                            { "type": "draw", "n": 1 },
+                        ],
+                    }),
+                )
+                .await,
+            )
+        }
+    };
+    let hand_before = live.state_in_the_clear().await.unwrap();
+    let hand_len = |state: &crate::play::types::RoomState| {
+        state
+            .seats
+            .iter()
+            .find(|s| i64::from(s.id) == assistant)
+            .unwrap()
+            .hand
+            .len()
+    };
+    let hand_count = hand_len(&hand_before);
+    let foreign = stopped(user_sideboard[1]).await;
+    let made_up = stopped(4_000_000_001).await;
+    for answer in [&foreign, &made_up] {
+        assert_eq!(answer["applied"], 1, "{answer:?}");
+        assert_eq!(answer["refused"]["index"], 1, "{answer:?}");
+        assert!(
+            answer["summary"].get("changed_cards").is_none()
+                || answer["summary"]["changed_cards"]
+                    .as_array()
+                    .is_some_and(|c| c.is_empty()),
+            "a chat changes no card: {answer:?}"
+        );
+    }
+    assert_eq!(foreign["refused"], made_up["refused"]);
+    assert_no_user_sideboard(&foreign, &user_sideboard, &side_name, "a stopped batch");
+    let after = live.state_in_the_clear().await.unwrap();
+    // Each call made its chat (and a presence mark) — the draws after the refusal never ran,
+    // and the user's sideboard card stayed where it was.
+    assert_eq!(hand_len(&after), hand_count, "the draw never ran");
+    assert_eq!(seat_of_in(&after, human).sideboard, [user_sideboard[1]]);
 
     // The user's own view: the assistant's sideboard is a count, no card of it.
     let users = live.snapshot_for(Some(human as i32)).await.unwrap();
