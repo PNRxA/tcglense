@@ -23,8 +23,10 @@ import type { PlayCardView, PlaySeatSnapshot } from '@/lib/api/play'
 const table = usePlayTableContext()
 const store = table.store
 
+/** The chip's thumb: their commander, else whatever sits in the zone (a companion). */
 function commander(seat: PlaySeatSnapshot): PlayCardView | null {
-  return (store.cardsIn(seat.id, 'command') as PlayCardView[])[0] ?? null
+  const zone = store.cardsIn(seat.id, 'command') as PlayCardView[]
+  return zone.find((card) => card.def?.is_commander) ?? zone[0] ?? null
 }
 
 /** How many of their permanents this viewer is allowed to know exist but not identify. */
@@ -102,6 +104,11 @@ const openSeat = computed(() =>
           >
             <Hand class="size-2.5" aria-hidden="true" />{{ seat.hand_count }}
             <Layers class="ml-0.5 size-2.5" aria-hidden="true" />{{ seat.library_count }}
+            <!-- Their sideboard: a count and nothing more — not one card of it is ever sent. -->
+            <template v-if="seat.sideboard_count > 0">
+              <span class="ml-0.5" aria-hidden="true">SB</span
+              ><span class="sr-only">sideboard </span>{{ seat.sideboard_count }}
+            </template>
           </span>
         </span>
       </span>

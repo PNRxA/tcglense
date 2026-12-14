@@ -2571,8 +2571,15 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `def` carries a `card_id` **and** `has_image`; otherwise it is a text card (`PlayCard.vue`),
   which is also how an ad-hoc token typed in at the table renders — never a request that 404s.
   What a card's menu may even offer is the pure matrix `menuActionsFor` in `lib/playTable.ts`
-  (six zones × mine/theirs × format), not `v-if`s in the component, and it only decides what is
-  *offered*: the server validates everything again.
+  (seven zones × mine/theirs × format), not `v-if`s in the component, and it only decides what is
+  *offered*: the server validates everything again. A **sideboard** card offers playing it (face
+  up or down) and the moves out — nothing else (the engine refuses every other verb there); "To
+  sideboard" is offered only for a card I own that isn't a token (`canSideboard`, the same check
+  the rail's sideboard pile applies to a drop, so a `not_sideboardable` is never invited); the
+  command zone stays Commander-only as a destination except for a companion
+  (`is_companion`, badged in the command zone by `isCompanionInCommand` — never treated as a
+  commander). My sideboard pile shows only while `sideboard_count > 0`; other seats' sideboards
+  are a count only (the opponent board and the phone chip), never a list or a button.
 
 ## External ids, shopping lists and exports
 

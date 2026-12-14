@@ -26,6 +26,10 @@ import type { PlayCardView, PlayZone } from '@/lib/api/play'
 //    engine enforces nothing, and silently reordering someone's library would be worse than
 //    trusting them to press the button.
 //
+// My **sideboard** is case 1 too — its cards are only ever sent to me, so it is never someone
+// else's to open — with the same two buttons ("Play" and "Hand", a Wish) and the rest of the
+// moves on the card's own menu.
+//
 // A peek is private and one-shot; closing the dialog is what consumes it (`clearPeek`), which
 // is why every exit funnels through `table.closeViewer()`.
 const table = usePlayTableContext()
@@ -175,6 +179,7 @@ function onOpenChange(value: boolean) {
         </template>
         <template v-else>
           {{ cards.length }} {{ cards.length === 1 ? 'card' : 'cards' }}.
+          <template v-if="viewerZone === 'sideboard'">Only you can see them.</template>
         </template>
       </DialogDescription>
 

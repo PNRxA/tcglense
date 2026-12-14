@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { cardImageUrl, type ImageSize } from '@/lib/api'
 import { SITE_NAME } from '@/lib/seo'
-import { cardAriaLabel, cardName, counterChips } from '@/lib/playTable'
+import { cardAriaLabel, cardName, counterChips, isCompanionInCommand } from '@/lib/playTable'
 import type { PlayCardView } from '@/lib/api/play'
 
 // One card, anywhere on the table.
@@ -65,6 +65,11 @@ const imageUrl = computed(() => {
 
 const label = computed(() => cardAriaLabel(props.card))
 const chips = computed(() => counterChips(props.card))
+/**
+ * A companion in the command zone is labelled, so nobody reads it as a commander — on a card
+ * you can operate; a pile's or a chip's thumb is too small to letter (its label still says it).
+ */
+const companion = computed(() => props.interactive && isCompanionInCommand(props.card))
 const powerToughness = computed(() => {
   if (props.card.power_toughness) return props.card.power_toughness
   const f = face.value
@@ -160,6 +165,14 @@ const powerToughness = computed(() => {
       class="bg-info/15 text-info pointer-events-none absolute top-0.5 left-0.5 rounded px-1 text-[0.5rem] font-semibold uppercase"
       aria-hidden="true"
       >Revealed</span
+    >
+    <!-- At the foot, not the head: the head of a card is its name. -->
+    <span
+      v-if="companion"
+      class="bg-foreground/85 text-background pointer-events-none absolute inset-x-0 bottom-0.5 mx-auto w-fit rounded px-0.5 whitespace-nowrap text-[0.5rem] leading-3 font-semibold"
+      aria-hidden="true"
+      data-play-companion
+      >Companion</span
     >
   </component>
 </template>
