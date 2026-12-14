@@ -313,7 +313,7 @@ function onOpenChange(value: boolean) {
 
       <div class="mt-4 flex flex-wrap items-center justify-end gap-2">
         <div v-if="ownZone && !isPeek && viewerZone === 'graveyard'" class="mr-auto">
-          <PlayZoneVerbs source="graveyard" label="Whole graveyard…" side="top" />
+          <PlayZoneVerbs source="graveyard" label="Whole graveyard…" />
         </div>
         <p v-if="isPeek && !isLookTop" class="text-warning mr-auto text-xs">
           Remember to shuffle when you're done.

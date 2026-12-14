@@ -4,8 +4,7 @@ import PlayCard from '@/components/play/table/PlayCard.vue'
 import PlayCardMenu from '@/components/play/table/PlayCardMenu.vue'
 import PlayZoneVerbs from '@/components/play/table/PlayZoneVerbs.vue'
 import { usePlayTableContext } from '@/composables/usePlayTable'
-import { battlefieldLayout, cardPlacement } from '@/lib/playTable'
-import { cardHalfExtent } from '@/lib/playSelection'
+import { battlefieldLayout, cardPlacement, drawnCardBox } from '@/lib/playTable'
 import type { PlayCardView } from '@/lib/api/play'
 
 // One seat's board.
@@ -70,11 +69,10 @@ function onBoardPointerDown(event: PointerEvent) {
   if (target instanceof Element && target.closest('[data-play-card],button')) return
   table.selection.startMarquee(event, node, () => {
     const rect = node.getBoundingClientRect()
+    // The box as drawn (edge-inset by `cardPlacement`), not the wire's raw centre.
     return items.value.map((item) => ({
       id: item.card.id,
-      x: item.x,
-      y: item.y,
-      ...cardHalfExtent(rect, props.cardWidth, item.card.tapped),
+      ...drawnCardBox(item.x, item.y, item.card.tapped, props.cardWidth, rect),
     }))
   })
 }

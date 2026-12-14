@@ -1,11 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import {
-  cardHalfExtent,
-  marqueeHits,
-  marqueeRect,
-  selectableZone,
-  type PlayMarqueeItem,
-} from '@/lib/playSelection'
+import { marqueeHits, marqueeRect, selectableZone, type PlayMarqueeItem } from '@/lib/playSelection'
+import { cardPlacement, drawnCardBox } from '@/lib/playTable'
 import type { PlayCardView, PlayZone } from '@/lib/api/play'
 
 function card(
@@ -69,25 +64,38 @@ describe('marqueeRect', () => {
   })
 })
 
-describe('cardHalfExtent', () => {
+describe('drawnCardBox', () => {
+  const board = { width: 1000, height: 500 }
+  const at = (x: number, y: number, tapped = false) => drawnCardBox(x, y, tapped, '10%', board)
+
   it('measures a card in board fractions, its height following the board aspect', () => {
     // A 1000×500 board, cards 10% wide: 100px × ~139px → 0.05 × ~0.139 half extents.
-    const upright = cardHalfExtent({ width: 1000, height: 500 }, '10%', false)
+    const upright = at(0.5, 0.5)
     expect(upright.halfW).toBeCloseTo(0.05)
     expect(upright.halfH).toBeCloseTo((100 * (85 / 61)) / 2 / 500)
   })
 
   it('swaps the footprint of a tapped card', () => {
-    const board = { width: 1000, height: 500 }
-    const upright = cardHalfExtent(board, '10%', false)
-    const tapped = cardHalfExtent(board, '10%', true)
+    const upright = at(0.5, 0.5)
+    const tapped = at(0.5, 0.5, true)
     // In pixels the turned card is as wide as the upright one is tall, and vice versa.
     expect(tapped.halfW * board.width).toBeCloseTo(upright.halfH * board.height)
     expect(tapped.halfH * board.height).toBeCloseTo(upright.halfW * board.width)
   })
 
+  it('insets an edge card exactly as cardPlacement draws it', () => {
+    // A card at x = 0 is drawn 0..0.1 (flush with the edge), not half off the board.
+    const edge = at(0, 1)
+    expect(edge.x).toBeCloseTo(edge.halfW)
+    expect(edge.y).toBeCloseTo(1 - edge.halfH)
+    // The same inset `cardPlacement` writes as CSS: `clamp(5cqw, 0%, …)`.
+    expect(cardPlacement(0, 1, false, '10%').left).toBe('clamp(5cqw, 0%, calc(100% - 5cqw))')
+    // A card well inside the board is left where the wire put it.
+    expect(at(0.3, 0.5)).toMatchObject({ x: 0.3, y: 0.5 })
+  })
+
   it('reads an unparseable width as the default 9.5%', () => {
-    expect(cardHalfExtent({ width: 100, height: 100 }, 'wide', false).halfW).toBeCloseTo(0.0475)
+    expect(drawnCardBox(0.5, 0.5, false, 'wide', board).halfW).toBeCloseTo(0.0475)
   })
 })
 

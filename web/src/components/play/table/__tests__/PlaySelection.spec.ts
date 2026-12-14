@@ -120,11 +120,11 @@ function snapshot(): PlaySnapshot {
 
 const mounted: { unmount: () => void }[] = []
 
-function mountTable() {
+function mountTable(state: PlaySnapshot = snapshot()) {
   const store = usePlayRoomStore()
   store.game = 'mtg'
   store.code = 'ABC123'
-  store.handleMessage({ type: 'snapshot', snapshot: snapshot() })
+  store.handleMessage({ type: 'snapshot', snapshot: state })
   const send = vi.spyOn(store, 'send').mockReturnValue(1)
   const wrapper = mount(PlayTable, {
     attachTo: document.body,
@@ -285,7 +285,7 @@ describe('PlayTable whole-zone verbs', () => {
     const confirm = await confirmVerb(wrapper, 'hand', 'hand_wheel')
     // Nothing goes out until the confirm is pressed.
     expect(send).not.toHaveBeenCalled()
-    expect(document.body.textContent).toContain('all 3 cards of your hand')
+    expect(document.body.textContent).toContain('the 3 cards in your hand')
     confirm.dispatchEvent(new Event('click', { bubbles: true }))
     expect(send.mock.calls).toEqual([
       [
@@ -343,5 +343,97 @@ describe('PlayTable whole-zone verbs', () => {
         },
       ],
     ])
+  })
+})
+
+describe('PlayTable multi-select regressions', () => {
+  beforeEach(() => setActivePinia(createPinia()))
+  afterEach(() => {
+    while (mounted.length) mounted.pop()?.unmount()
+    document.body.innerHTML = ''
+  })
+
+  function boardOf(wrapper: ReturnType<typeof mount>) {
+    const board = wrapper.find('[data-play-drop="battlefield"]').element as HTMLElement
+    board.getBoundingClientRect = () =>
+      ({ left: 0, top: 0, width: 1000, height: 500, right: 1000, bottom: 500 }) as DOMRect
+    return board
+  }
+
+  it('hit-tests a card at the board edge where it is drawn, not half off the board', async () => {
+    const base = snapshot()
+    const state: PlaySnapshot = {
+      ...base,
+      cards: base.cards.map((c) => (c.id === 111 ? { ...c, x: 0, y: 0.5 } : c)),
+    }
+    const { wrapper } = mountTable(state)
+    const board = boardOf(wrapper)
+    // 0.06–0.09 across: inside the drawn box (0–0.095), outside the raw centre's (±0.0475).
+    pointer(board, 'pointerdown', 60, 200, { pointerType: 'mouse' })
+    pointer(window, 'pointermove', 90, 300)
+    pointer(window, 'pointerup', 90, 300)
+    await nextTick()
+    const picked = wrapper
+      .findAll('[data-play-picked]')
+      .map((el) => el.attributes('data-play-card'))
+    expect(picked).toEqual(['111'])
+  })
+
+  it('shows the drag count only where the drop moves the whole selection', async () => {
+    const { wrapper, send } = mountTable()
+    shiftClick(wrapper, 111)
+    shiftClick(wrapper, 113)
+    await nextTick()
+    const graveyard = wrapper.find('[data-play-drop="graveyard"]').element
+    const board = boardOf(wrapper)
+    let under: Element = board
+    const original = document.elementFromPoint
+    document.elementFromPoint = () => under
+    const badge = () => document.body.querySelector('.fixed.z-50 span.bg-primary.rounded-full')
+    try {
+      pointer(wrapper.find('[data-play-card="113"]').element, 'pointerdown', 10, 10, {
+        pointerType: 'mouse',
+      })
+      // Over my own board: a drop repositions just this card, so no count is promised.
+      pointer(window, 'pointermove', 300, 300)
+      await nextTick()
+      expect(badge()).toBeNull()
+      // Over the graveyard: the drop moves both.
+      under = graveyard
+      pointer(window, 'pointermove', 310, 310)
+      await nextTick()
+      expect(badge()?.textContent?.trim()).toBe('2')
+      pointer(window, 'pointerup', 310, 310)
+    } finally {
+      document.elementFromPoint = original
+    }
+    expect(send).toHaveBeenLastCalledWith({
+      type: 'move_cards',
+      cards: [111, 113],
+      zone: 'graveyard',
+      placement: 'top',
+      face_down: null,
+    })
+  })
+
+  it('words a one-card zone verb in the singular', async () => {
+    const base = snapshot()
+    const state: PlaySnapshot = {
+      ...base,
+      seats: base.seats.map((s) => (s.id === ME ? { ...s, hand: [101], hand_count: 1 } : s)),
+      cards: base.cards.filter((c) => c.id !== 102 && c.id !== 103),
+    }
+    const { wrapper } = mountTable(state)
+    const menu = wrapper.findAllComponents(PlayZoneVerbs).find((c) => c.props('source') === 'hand')!
+      .vm as unknown as {
+      verbs: { id: string; count: number }[]
+      ask: (verb: { id: string; count: number }) => void
+    }
+    menu.ask(menu.verbs.find((v) => v.id === 'hand_to_graveyard')!)
+    await nextTick()
+    await nextTick()
+    const text = document.body.querySelector('[data-play-dialog="zone-verb"]')?.textContent ?? ''
+    expect(text).toContain('Put the 1 card in your hand into your graveyard.')
+    expect(text).not.toContain('cards')
   })
 })

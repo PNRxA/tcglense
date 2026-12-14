@@ -97,7 +97,10 @@ export interface PlayZoneVerb {
   /** The zone the verb empties — where its menu lives. */
   source: 'graveyard' | 'hand' | 'battlefield'
   label: string
-  /** What the confirm dialog says will happen, `{n}` being the count. */
+  /**
+   * What the confirm dialog says will happen: `{n}` is the count, `{s}` the plural ending —
+   * read through {@link confirmText}, never directly.
+   */
   confirm: string
 }
 
@@ -107,69 +110,78 @@ export const PLAY_ZONE_VERBS: readonly PlayZoneVerb[] = [
     id: 'graveyard_shuffle_into_library',
     source: 'graveyard',
     label: 'Shuffle into library',
-    confirm: 'Shuffle all {n} cards of your graveyard into your library.',
+    confirm: 'Shuffle the {n} card{s} in your graveyard into your library.',
   },
   {
     id: 'graveyard_to_library_bottom',
     source: 'graveyard',
     label: 'Put on bottom of library',
-    confirm: 'Put all {n} cards of your graveyard on the bottom of your library, in order.',
+    confirm: 'Put the {n} card{s} in your graveyard on the bottom of your library, in order.',
   },
   {
     id: 'graveyard_to_exile',
     source: 'graveyard',
     label: 'Exile graveyard',
-    confirm: 'Exile all {n} cards of your graveyard.',
+    confirm: 'Exile the {n} card{s} in your graveyard.',
   },
   {
     id: 'hand_to_graveyard',
     source: 'hand',
     label: 'Discard hand',
-    confirm: 'Put all {n} cards of your hand into your graveyard.',
+    confirm: 'Put the {n} card{s} in your hand into your graveyard.',
   },
   {
     id: 'hand_to_library_bottom',
     source: 'hand',
     label: 'Hand to bottom of library',
-    confirm: 'Put all {n} cards of your hand on the bottom of your library.',
+    confirm: 'Put the {n} card{s} in your hand on the bottom of your library.',
   },
   {
     id: 'hand_redraw',
     source: 'hand',
     label: 'Shuffle hand in & redraw',
-    confirm: 'Shuffle all {n} cards of your hand into your library, then draw that many.',
+    confirm: 'Shuffle the {n} card{s} in your hand into your library, then draw that many.',
   },
   {
     id: 'hand_wheel',
     source: 'hand',
     label: 'Discard hand & draw 7',
-    confirm: 'Put all {n} cards of your hand into your graveyard, then draw seven.',
+    confirm: 'Put the {n} card{s} in your hand into your graveyard, then draw seven.',
   },
   {
     id: 'permanents_to_hand',
     source: 'battlefield',
     label: 'Return all to hand',
-    confirm: 'Return all {n} of your permanents to their owners’ hands. Tokens cease to exist.',
+    confirm: 'Return your {n} permanent{s} to their owners’ hands. Tokens cease to exist.',
   },
   {
     id: 'permanents_to_graveyard',
     source: 'battlefield',
     label: 'Put all into graveyard',
-    confirm: 'Put all {n} of your permanents into their owners’ graveyards. Tokens cease to exist.',
+    confirm: 'Put your {n} permanent{s} into their owners’ graveyards. Tokens cease to exist.',
   },
   {
     id: 'permanents_to_exile',
     source: 'battlefield',
     label: 'Exile all',
-    confirm: 'Exile all {n} of your permanents. Tokens cease to exist.',
+    confirm: 'Exile your {n} permanent{s}. Tokens cease to exist.',
   },
   {
     id: 'tokens_remove',
     source: 'battlefield',
     label: 'Remove all tokens',
-    confirm: 'Remove all {n} of your tokens from the battlefield.',
+    confirm: 'Remove your {n} token{s} from the battlefield.',
   },
 ]
+
+/** A whole-zone verb's confirm sentence for `count` cards — "the 1 card", "the 3 cards". */
+export function confirmText(verb: Pick<PlayZoneVerb, 'confirm'>, count: number): string {
+  return verb.confirm
+    .split('{n}')
+    .join(String(count))
+    .split('{s}')
+    .join(count === 1 ? '' : 's')
+}
 
 /** The whole-zone verbs a zone's menu offers, in order. */
 export function zoneVerbsFor(source: PlayZoneVerb['source']): PlayZoneVerb[] {

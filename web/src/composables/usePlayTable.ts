@@ -76,6 +76,8 @@ export interface PlayDragState {
   zone: PlayZone
   /** True once the pointer travelled past the drag threshold. */
   moved: boolean
+  /** The drop zone under the pointer while it travels — what the ghost's count promises. */
+  over?: PlayZone | null
   /** Where the press began, in viewport coordinates — the threshold measures from here. */
   originX: number
   originY: number
@@ -242,7 +244,7 @@ export function usePlayTable(): PlayTableApi {
    * about long after the last action.
    */
   const canAct = computed(() => store.status === 'playing')
-  const selection = usePlaySelection(store, canAct)
+  const selection = usePlaySelection(store, canAct, selectedId)
 
   let battlefield: HTMLElement | null = null
   function setBattlefield(el: HTMLElement | null) {
@@ -340,7 +342,8 @@ export function usePlayTable(): PlayTableApi {
     const moved =
       state.moved ||
       exceedsDragThreshold(event.clientX - state.originX, event.clientY - state.originY)
-    const next: PlayDragState = { ...state, x: event.clientX, y: event.clientY, moved }
+    const over = moved ? (dropTargetAt(event.clientX, event.clientY)?.zone ?? null) : null
+    const next: PlayDragState = { ...state, x: event.clientX, y: event.clientY, moved, over }
     drag.value = next
     if (!next.moved) return
     // Hide any hover preview the moment a drag starts — a large image under the finger is
@@ -410,7 +413,11 @@ export function usePlayTable(): PlayTableApi {
     if (target.zone === 'battlefield') {
       const point = battlefieldPoint(event.clientX, event.clientY)
       if (state.zone === 'battlefield' && isMine(card)) {
+        // Within the board a drag repositions just the dragged card, selected or not.
         send({ type: 'set_position', card: card.id, x: point.x, y: point.y })
+      } else if (isMine(card) && selection.active.value && selection.has(card.id)) {
+        // A selection from my hand or a pile lands as one `move_cards`, laid out by the server.
+        selection.moveTo('battlefield')
       } else if (isMine(card)) {
         moveCard(card, 'battlefield', { x: point.x, y: point.y })
       } else {

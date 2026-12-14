@@ -217,15 +217,46 @@ export function cardPlacement(
   tapped: boolean,
   cardWidth: string,
 ): { left: string; top: string } {
-  const parsed = Number.parseFloat(cardWidth)
-  const widthPct = Number.isFinite(parsed) && parsed > 0 ? parsed : 9.5
-  const halfW = widthPct / 2
-  const halfH = halfW * PLAY_CARD_ASPECT
-  const [alongX, alongY] = tapped ? [halfH, halfW] : [halfW, halfH]
+  const [alongX, alongY] = cardHalfExtentCqw(tapped, cardWidth)
   return {
     left: `clamp(${alongX}cqw, ${x * 100}%, calc(100% - ${alongX}cqw))`,
     top: `clamp(${alongY}cqw, ${y * 100}%, calc(100% - ${alongY}cqw))`,
   }
+}
+
+/**
+ * Half a battlefield card's drawn box along the board's x and y axes, in `cqw` (hundredths of
+ * the board's width) — the one measure {@link cardPlacement} insets by and {@link drawnCardBox}
+ * hit-tests against, so what is drawn and what is hit cannot drift apart.
+ */
+function cardHalfExtentCqw(tapped: boolean, cardWidth: string): [number, number] {
+  const parsed = Number.parseFloat(cardWidth)
+  const widthPct = Number.isFinite(parsed) && parsed > 0 ? parsed : 9.5
+  const halfW = widthPct / 2
+  const halfH = halfW * PLAY_CARD_ASPECT
+  return tapped ? [halfH, halfW] : [halfW, halfH]
+}
+
+/**
+ * Where a battlefield card is actually **drawn**, in board fractions: its centre after the
+ * same edge inset as {@link cardPlacement} (a card at `x = 0` is drawn flush with the edge,
+ * not half off it) and its half extents, for a board of the given pixel size. CSS `clamp`
+ * lets the minimum win when the bounds cross, and so does this.
+ */
+export function drawnCardBox(
+  x: number,
+  y: number,
+  tapped: boolean,
+  cardWidth: string,
+  board: Pick<PlayRect, 'width' | 'height'>,
+): { x: number; y: number; halfW: number; halfH: number } {
+  const [alongX, alongY] = cardHalfExtentCqw(tapped, cardWidth)
+  // `cqw` is a share of the width; along y it is converted to a share of the height.
+  const toHeight = board.height > 0 && board.width > 0 ? board.width / board.height : 1
+  const halfW = alongX / 100
+  const halfH = (alongY / 100) * toHeight
+  const clampTo = (value: number, half: number) => Math.max(half, Math.min(value, 1 - half))
+  return { x: clampTo(x, halfW), y: clampTo(y, halfH), halfW, halfH }
 }
 
 /** Every menu entry the table can offer. The component maps these onto `PlayAction`s. */

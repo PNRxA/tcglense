@@ -10,7 +10,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { usePlayTableContext } from '@/composables/usePlayTable'
-import { zoneVerbsFor, type PlayZoneVerb } from '@/lib/playBatch'
+import { confirmText, zoneVerbsFor, type PlayZoneVerb } from '@/lib/playBatch'
 
 // "All of this zone" verbs — Wrath of God, Bojuka Bog, Wheel of Fortune, Elixir of Immortality —
 // as one menu beside the zone they empty.
@@ -25,9 +25,8 @@ const props = withDefaults(
     source: PlayZoneVerb['source']
     /** The trigger's text; without one the trigger is an icon button. */
     label?: string | null
-    side?: 'top' | 'bottom'
   }>(),
-  { label: null, side: 'bottom' },
+  { label: null },
 )
 
 const table = usePlayTableContext()
@@ -49,7 +48,7 @@ const SOURCE_NAMES: Record<PlayZoneVerb['source'], string> = {
 const pending = ref<(PlayZoneVerb & { count: number }) | null>(null)
 
 const pendingText = computed(() =>
-  pending.value ? pending.value.confirm.replace('{n}', String(pending.value.count)) : '',
+  pending.value ? confirmText(pending.value, pending.value.count) : '',
 )
 
 function ask(verb: PlayZoneVerb & { count: number }) {
@@ -89,7 +88,7 @@ defineExpose({ verbs, ask, confirm })
         <Layers class="size-4" />
       </Button>
     </DropdownMenuTrigger>
-    <DropdownMenuContent align="end" :side="side">
+    <DropdownMenuContent align="end">
       <DropdownMenuItem
         v-for="verb in verbs"
         :key="verb.id"

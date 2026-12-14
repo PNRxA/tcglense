@@ -1,5 +1,5 @@
 import type { PlayCardView, PlayZone } from '@/lib/api/play'
-import { PLAY_CARD_ASPECT, clampFraction, type PlayPoint, type PlayRect } from '@/lib/playTable'
+import { clampFraction, type PlayPoint } from '@/lib/playTable'
 
 /**
  * The pure half of multi-select on the play table: which cards a seat may select at all, and
@@ -45,31 +45,7 @@ export function marqueeRect(a: PlayPoint, b: PlayPoint): PlayFractionRect {
   }
 }
 
-/**
- * Half a card's footprint on a board, in board fractions.
- *
- * A card's width is a share of the board's width (`cardWidth`, e.g. `'9.5%'`) and its height
- * follows from the 61:85 aspect in *pixels* — so in fractions of the board's height it depends
- * on the board's own aspect. A tapped card turns ninety degrees, which swaps the two.
- */
-export function cardHalfExtent(
-  board: Pick<PlayRect, 'width' | 'height'>,
-  cardWidth: string,
-  tapped: boolean,
-): { halfW: number; halfH: number } {
-  const parsed = Number.parseFloat(cardWidth)
-  const widthFrac = (Number.isFinite(parsed) && parsed > 0 ? parsed : 9.5) / 100
-  const heightFrac =
-    board.height > 0 ? (widthFrac * board.width * PLAY_CARD_ASPECT) / board.height : widthFrac
-  const halfW = widthFrac / 2
-  const halfH = heightFrac / 2
-  if (!tapped) return { halfW, halfH }
-  // Turned: the card's height now runs along the board's x axis, measured in pixels.
-  const ratio = board.height > 0 && board.width > 0 ? board.height / board.width : 1
-  return { halfW: halfH * ratio, halfH: halfW / ratio }
-}
-
-/** One battlefield card as the marquee sees it: its centre and its half footprint. */
+/** One battlefield card as the marquee sees it: its drawn centre and half footprint (`drawnCardBox`). */
 export interface PlayMarqueeItem {
   id: number
   x: number

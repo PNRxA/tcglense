@@ -5,6 +5,7 @@ import {
   batchActionsFor,
   batchMoveTarget,
   chunkIds,
+  confirmText,
   counterCardsFrames,
   moveCardsFrames,
   tapCardsFrames,
@@ -274,5 +275,16 @@ describe('the selection menu', () => {
     expect(batchMoveTarget('play')).toEqual({ zone: 'battlefield', placement: null })
     expect(batchMoveTarget('to_library_bottom')).toEqual({ zone: 'library', placement: 'bottom' })
     expect(batchMoveTarget('tap')).toBeNull()
+  })
+})
+
+describe('confirmText', () => {
+  it('words every verb in the singular for one card and the plural for more', () => {
+    for (const verb of PLAY_ZONE_VERBS) {
+      expect(confirmText(verb, 1)).not.toMatch(/\{|\b1 (cards|permanents|tokens)\b/)
+      expect(confirmText(verb, 3)).toMatch(/\b3 (cards|permanents|tokens)\b/)
+    }
+    const discard = PLAY_ZONE_VERBS.find((v) => v.id === 'hand_to_graveyard')!
+    expect(confirmText(discard, 1)).toBe('Put the 1 card in your hand into your graveyard.')
   })
 })

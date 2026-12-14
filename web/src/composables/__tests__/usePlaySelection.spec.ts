@@ -402,3 +402,92 @@ describe('selection flows', () => {
     expect(send.mock.calls).toEqual([[{ type: 'tap', card: 113, tapped: true }]])
   })
 })
+
+/** Drag a card from its zone and drop it on a `[data-play-drop]` of `zone`. */
+function dragOnto(api: PlayTableApi, id: number, zone: string) {
+  const target = document.createElement('div')
+  target.dataset.playDrop = zone
+  document.body.appendChild(target)
+  const original = document.elementFromPoint
+  document.elementFromPoint = () => target
+  try {
+    const card = api.store.card(id)!
+    const down = new Event('pointerdown')
+    Object.assign(down, { button: 0, clientX: 0, clientY: 0, pointerId: 1 })
+    api.startCardDrag(down as PointerEvent, card, card.zone)
+    const move = new Event('pointermove')
+    Object.assign(move, { clientX: 100, clientY: 100 })
+    window.dispatchEvent(move)
+    const over = api.drag.value?.over ?? null
+    const up = new Event('pointerup')
+    Object.assign(up, { clientX: 100, clientY: 100 })
+    window.dispatchEvent(up)
+    return over
+  } finally {
+    document.elementFromPoint = original
+    target.remove()
+  }
+}
+
+describe('selection regressions', () => {
+  beforeEach(() => setActivePinia(createPinia()))
+  afterEach(() => {
+    while (mounted.length) mounted.pop()?.unmount()
+  })
+
+  it('plays a dragged hand selection onto the board as one move_cards, then clears', () => {
+    const { api, selection, send } = makeTable()
+    for (const id of [101, 102]) selection.toggle(api.store.card(id)!)
+    const over = dragOnto(api, 102, 'battlefield')
+    expect(over).toBe('battlefield')
+    expect(send.mock.calls).toEqual([
+      [
+        {
+          type: 'move_cards',
+          cards: [101, 102],
+          zone: 'battlefield',
+          placement: null,
+          face_down: null,
+        },
+      ],
+    ])
+    expect(selection.cards.value).toEqual([])
+  })
+
+  it('repositions just the dragged card when a board selection is dragged within the board', () => {
+    const { api, selection, send } = makeTable()
+    for (const id of [111, 113]) selection.toggle(api.store.card(id)!)
+    dragOnto(api, 113, 'battlefield')
+    const types = send.mock.calls.map(([frame]) => frame.type)
+    expect(new Set(types)).toEqual(new Set(['set_position']))
+    expect(send.mock.calls.every(([frame]) => 'card' in frame && frame.card === 113)).toBe(true)
+    expect(selection.cards.value).toHaveLength(2)
+  })
+
+  it('forgets a card for good once it drops out, even if it comes back', () => {
+    const { api, store, selection } = makeTable()
+    for (const id of [111, 113]) selection.toggle(api.store.card(id)!)
+    patch(store, { cards: [card(111, 'graveyard')] })
+    patch(store, { cards: [card(111, 'battlefield')] })
+    expect(ids(selection.cards.value)).toEqual([113])
+  })
+
+  it('clears the single selection with the multi one, so it never seeds a later shift-click', () => {
+    const { api, selection } = makeTable()
+    click(api, 101) // a plain click: the hand action bar's card
+    expect(api.selectedId.value).toBe(101)
+    key('Escape')
+    expect(api.selectedId.value).toBeNull()
+    click(api, 102, { shiftKey: true })
+    expect(ids(selection.cards.value)).toEqual([102])
+
+    // …and a batch move and Done both leave no single selection behind either.
+    click(api, 101)
+    click(api, 102, { shiftKey: true })
+    selection.run('to_graveyard')
+    expect(api.selectedId.value).toBeNull()
+    click(api, 111)
+    selection.clear()
+    expect(api.selectedId.value).toBeNull()
+  })
+})

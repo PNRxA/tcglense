@@ -1,4 +1,4 @@
-import { computed, onScopeDispose, ref, shallowRef, type ComputedRef, type Ref } from 'vue'
+import { computed, onScopeDispose, ref, shallowRef, watch, type ComputedRef, type Ref } from 'vue'
 import type { usePlayRoomStore } from '@/stores/playRoom'
 import type { PlayAction, PlayCardView, PlayPlacement, PlayZone } from '@/lib/api/play'
 import {
@@ -73,7 +73,10 @@ export interface PlaySelection {
   toggle: (card: PlayCardView) => void
   /** Enter touch select mode, optionally with a first card picked. */
   startSelecting: (card?: PlayCardView | null) => void
-  /** Clear the selection and leave select mode. Answers whether there was anything to clear. */
+  /**
+   * Clear the selection (the single-card `selectedId` too) and leave select mode. Answers
+   * whether there was anything to clear.
+   */
   clear: () => boolean
   /** Run one of the selection's menu entries, then clear it. */
   run: (id: PlayBatchActionId) => void
@@ -103,7 +106,15 @@ export function promptCounterName(question = 'Counter name'): string | null {
   return name || null
 }
 
-export function usePlaySelection(store: PlayRoomStore, canAct: Ref<boolean>): PlaySelection {
+/**
+ * @param selectedId the table's single-card selection (the hand action bar's card). Clearing a
+ *   multi-selection clears it too, so a card clicked long ago never seeds a later shift-click.
+ */
+export function usePlaySelection(
+  store: PlayRoomStore,
+  canAct: Ref<boolean>,
+  selectedId: Ref<number | null>,
+): PlaySelection {
   const rawZone = ref<PlaySelectZone | null>(null)
   const rawIds = shallowRef<number[]>([])
   const touchMode = ref(false)
@@ -128,6 +139,20 @@ export function usePlaySelection(store: PlayRoomStore, canAct: Ref<boolean>): Pl
     return out
   })
 
+  let writing = false
+  // A card that drops out is gone for good: the wish list is pruned to what survived, so a
+  // creature that died and is later reanimated does not silently rejoin the selection.
+  watch(
+    cards,
+    (now) => {
+      // `set` writes the zone and the ids one after the other; mid-write is not a drop-out.
+      if (writing || now.length >= rawIds.value.length) return
+      rawIds.value = now.map((card) => card.id)
+      if (now.length === 0) rawZone.value = null
+    },
+    { flush: 'sync' },
+  )
+
   const zone = computed(() => (cards.value.length > 0 ? rawZone.value : null))
   const selectedIds = computed(() => new Set(cards.value.map((card) => card.id)))
   const active = computed(
@@ -145,8 +170,13 @@ export function usePlaySelection(store: PlayRoomStore, canAct: Ref<boolean>): Pl
   }
 
   function set(next: PlaySelectZone | null, ids: number[]) {
-    rawZone.value = next
-    rawIds.value = ids
+    writing = true
+    try {
+      rawZone.value = next
+      rawIds.value = ids
+    } finally {
+      writing = false
+    }
   }
 
   function toggle(card: PlayCardView) {
@@ -171,9 +201,10 @@ export function usePlaySelection(store: PlayRoomStore, canAct: Ref<boolean>): Pl
   }
 
   function clear(): boolean {
-    const had = rawIds.value.length > 0 || touchMode.value
+    const had = rawIds.value.length > 0 || touchMode.value || selectedId.value !== null
     set(null, [])
     touchMode.value = false
+    selectedId.value = null
     return had
   }
 

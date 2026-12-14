@@ -82,7 +82,7 @@ const summary = computed(() => {
           <MoreHorizontal class="size-4" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" side="top">
+      <DropdownMenuContent align="end">
         <DropdownMenuItem
           v-for="action in selection.actions.value"
           :key="action.id"

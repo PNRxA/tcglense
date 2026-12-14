@@ -103,7 +103,7 @@ function onLeave(event: PointerEvent) {
     <PlayHandActionBar v-else />
     <!-- The whole-hand verbs (discard, redraw, wheel): a corner button over the row. -->
     <div class="absolute top-1 right-1 z-30">
-      <PlayZoneVerbs source="hand" side="top" />
+      <PlayZoneVerbs source="hand" />
     </div>
 
     <div
