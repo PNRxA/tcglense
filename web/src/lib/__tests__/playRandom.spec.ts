@@ -5,6 +5,7 @@ import {
   PLAY_RANDOM_CANDIDATES_MAX,
   cardTypeBuckets,
   clampRoll,
+  isPubliclyReadable,
   diceLabel,
   handRandomMax,
   liveRandomEntries,
@@ -57,6 +58,8 @@ function card(id: number, typeLine: string | null, over: Partial<PlayCardView> =
     y: 0,
     attached_to: null,
     power_toughness: null,
+    visible_to: null,
+    commander_casts: 0,
     ...over,
   }
 }
@@ -144,6 +147,18 @@ describe('cardTypeBuckets', () => {
     expect(
       cardTypeBuckets([card(1, null), card(2, 'Creature', { face_down: true }), card(3, '')]),
     ).toEqual([])
+  })
+
+  it('never buckets a face-down exiled card, even one this viewer may look at', () => {
+    // The looker receives the card *with* its definition — readable to it, not to the table —
+    // so it is neither a candidate nor counted; the engine would refuse it by name.
+    const looked = card(2, 'Creature', { zone: 'exile', face_down: true, visible_to: 1 })
+    const back = card(3, null, { zone: 'exile', face_down: true, visible_to: 2 })
+    const up = card(1, 'Creature — Bear', { zone: 'exile' })
+    expect(isPubliclyReadable(looked)).toBe(false)
+    expect(isPubliclyReadable(back)).toBe(false)
+    expect(isPubliclyReadable(up)).toBe(true)
+    expect(cardTypeBuckets([up, looked, back])).toEqual([{ type: 'Creature', ids: [1] }])
   })
 
   it('leaves out a type with more candidates than the engine accepts', () => {

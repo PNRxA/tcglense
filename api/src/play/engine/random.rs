@@ -12,6 +12,11 @@
 //! - [`random_card`] — any seat's graveyard or exile, the whole zone or a proposed subset of
 //!   it, only among cards the public may read (`view::sees_def` with no viewer — the view's
 //!   one readability rule, so a card the view hides can never be a candidate or be named).
+//!   A **face-down exiled card** is never one — not even for the seat allowed to look at it
+//!   (eligibility is the public's view, not the actor's): naming it in `cards` is refused as
+//!   "the table can't see that card" (its back, and so its id, is on the table for everyone —
+//!   no oracle), and the "K of the M cards" line counts only the readable cards (M), so the
+//!   odds say nothing about the face-down ones.
 //!   An id the actor cannot know is there (a library card, another seat's hand or sideboard
 //!   card) answers `NoSuchCard`, exactly like a made-up id. It **only announces**: nothing
 //!   moves and no card changes, whoever's zone it is; the owner then moves the named card.
@@ -28,7 +33,7 @@ use crate::play::engine::table::{require_seat, seat_name, seat_pos, turn_order};
 use crate::play::engine::{ActionError, Changes, MAX_RANDOM_CANDIDATES, MAX_RANDOM_CARDS};
 use crate::play::rng::PlayRng;
 use crate::play::types::{CardId, LogKind, Placement, RandomHandOutcome, RoomState, SeatId, Zone};
-use crate::play::view::{card_view_with, sees_def, shown_library_cards};
+use crate::play::view::{knows_of, sees_def, shown_library_cards};
 
 /// "a card" / "3 cards" — the at-random lines' count.
 fn count_phrase(n: usize) -> String {
@@ -69,6 +74,9 @@ pub(super) fn random_from_hand(
         .map(|i| hand[i])
         .collect();
 
+    // What the table was shown as the action began, for `relocate`'s face-down rule (never
+    // engaged here: every outcome lands face up).
+    let library_shown = shown_library_cards(state);
     let mut names = Vec::with_capacity(picked.len());
     for id in &picked {
         match outcome {
@@ -88,7 +96,11 @@ pub(super) fn random_from_hand(
                 if let Some(card) = state.cards.get(id) {
                     names.push(move_label(&card.def.name, Zone::Hand, to, false, false));
                 }
-                // The log-free move: this action logs once, below.
+                // The log-free move: this action logs once, below. Face up, exactly the
+                // ordinary hand → graveyard / exile move (`move_card`): a hidden hand card
+                // landing face up somewhere public keeps its id — the table watches it land,
+                // so there is no id to unlink (`relocate` re-mints only a face-down crossing).
+                // The same room `PlayRng` as the pick, for anything `relocate` draws.
                 relocate(
                     state,
                     actor,
@@ -97,8 +109,11 @@ pub(super) fn random_from_hand(
                     Some(Placement::Top),
                     None,
                     None,
+                    Some(false),
                     None,
-                    None,
+                    true,
+                    &library_shown,
+                    rng,
                     changes,
                 );
             }
@@ -146,7 +161,7 @@ pub(super) fn random_card(
         Zone::Graveyard => state.seats[pos].graveyard.clone(),
         _ => state.seats[pos].exile.clone(),
     };
-    // The view's own shown-library-top set, for `sees_def` / `card_view_with`.
+    // The view's own shown-library-top set, for `sees_def` / `knows_of`.
     let library_shown = shown_library_cards(state);
     // A candidate is a card the *public* may read where it sits — `sees_def` for a
     // spectator — so the pick can be named to the whole table.
@@ -175,9 +190,10 @@ pub(super) fn random_card(
                     // A card the actor knows is there (the view gives it one) is in the wrong
                     // zone; one it does not (a library card, another seat's hand or sideboard
                     // card) reads as unknown — never an existence oracle over a hidden zone.
-                    let visible = state.cards.get(id).is_some_and(|card| {
-                        card_view_with(card, Some(actor), &library_shown).is_some()
-                    });
+                    let visible = state
+                        .cards
+                        .get(id)
+                        .is_some_and(|card| knows_of(card, Some(actor), &library_shown));
                     return Err(if visible {
                         ActionError::WrongZone
                     } else {
@@ -208,7 +224,10 @@ pub(super) fn random_card(
     };
     let place = zone_label(zone);
     let text = if cards.is_some() {
-        let all = pile.len();
+        // "K of the M": M counts only the cards everyone can read there, the same pool the
+        // whole-zone pick draws from — a face-down exiled card is never a candidate, so the
+        // announced odds say nothing about it (its back is on the table; that is all).
+        let all = pile.iter().filter(|id| shown(id)).count();
         let noun = if all == 1 { "card" } else { "cards" };
         format!(
             "{who} picked a card at random from {} of the {all} {noun} in {whose} {place}: {name}",

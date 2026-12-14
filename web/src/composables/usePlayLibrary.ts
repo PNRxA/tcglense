@@ -17,9 +17,10 @@ type LibraryEnd = NonNullable<Extract<PlayAction, { type: 'move_from_library' }>
  *
  * Split out of `usePlayTable` because the library is the one zone with a vocabulary of its
  * own: a manual Magic table has to let a player do everything a card asks of their library
- * **without seeing a hidden card** (mill, exile from the top, manifest/cloak, the bottom card,
- * revealing the top in place, Future Sight's standing reveal), and those verbs are prompts and
- * payloads with nothing to do with pointers or previews.
+ * **without seeing a hidden card** (mill, exile from the top — face up, or one face down —
+ * manifest/cloak, the bottom card, revealing the top in place, Future Sight's standing
+ * reveal), and those verbs are prompts and payloads with nothing to do with pointers or
+ * previews.
  *
  * Every verb is gated on `canAct`, like the rest of the engine (and `send` gates again); only
  * opening the revealed-top viewer is not — looking through a pile is for everyone.
@@ -40,6 +41,11 @@ export interface PlayLibraryApi {
   mill: () => void
   /** Exile the top N, unseen. */
   exileTop: () => void
+  /**
+   * The top card into my exile face down, unseen — by me too: it lands with `visible_to: null`
+   * (nobody may look), the hideaway-without-looking / Bomat Courier shape.
+   */
+  exileTopFaceDown: () => void
   /** Manifest / cloak: the top card onto my battlefield face down, unseen. */
   playTopFaceDown: () => void
   /** The bottom card of my library into my graveyard. */
@@ -145,6 +151,10 @@ export function usePlayLibrary({ store, canAct, send, viewer }: PlayLibraryDeps)
     if (n !== null) moveFromLibrary(n, 'exile', 'top')
   }
 
+  function exileTopFaceDown() {
+    moveFromLibrary(1, 'exile', 'top', true)
+  }
+
   function playTopFaceDown() {
     moveFromLibrary(1, 'battlefield', 'top', true)
   }
@@ -209,6 +219,7 @@ export function usePlayLibrary({ store, canAct, send, viewer }: PlayLibraryDeps)
     searchLibrary,
     mill,
     exileTop,
+    exileTopFaceDown,
     playTopFaceDown,
     bottomToGraveyard,
     drawFromBottom,

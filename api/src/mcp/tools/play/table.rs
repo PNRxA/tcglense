@@ -130,12 +130,16 @@ pub fn tool() -> Tool {
         NAME,
         "Read a play table you have joined, as your own assistant seat sees it: every seat's \
          life, counters, library, hand and sideboard counts, battlefield, command zone (with \
-         any companion, flagged), graveyard and exile; your own hand and sideboard (cards \
-         outside the game, with the ids move_card takes); whose turn and which phase; and the \
-         newest log lines. Other players' hands and sideboards and every library stay hidden \
-         — a library is only a count, even yours, except the top cards a seat reveals to the \
-         whole table (its library_top, yours included), which are public and may be used — \
-         and a face-down card you don't control has no name. While you sit at a table that \
+         any companion, flagged), graveyard and exile (with the counters on each card and a \
+         commander's casts); your own hand and sideboard (cards outside the game, with the ids \
+         move_card takes); whose turn and which phase; who is the monarch or has the \
+         initiative, day or night; and the newest log lines. Other players' hands and \
+         sideboards and every library stay hidden — a library is only a count, even yours, \
+         except the top cards a seat reveals to the whole table (its library_top, yours \
+         included), which are public and may be used — \
+         and a face-down card you don't control has no name, nor does a face-down card in \
+         exile unless its visible_to is your seat (it shows no counters or casts either). \
+         While you sit at a table that \
          has not finished, the decks loaded at the other seats are sealed too: the deck tools \
          refuse them as in play against you (list_decks shows only their header) until the \
          game ends or the table is closed, while the user's other decks and your own stay \

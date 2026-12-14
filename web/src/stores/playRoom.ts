@@ -11,6 +11,7 @@ import type {
   PlaySeatSnapshot,
   PlayServerMessage,
   PlaySnapshot,
+  PlayTableState,
   PlayTurn,
   PlayZone,
 } from '@/lib/api/play'
@@ -48,6 +49,11 @@ export interface PlayError {
    * announced) too, rather than reading as "nothing changed".
    */
   seq: number
+}
+
+/** No monarch, no initiative, neither day nor night — a table before anyone took one. */
+function emptyTable(): PlayTableState {
+  return { monarch: null, initiative: null, day_night: null }
 }
 
 /**
@@ -88,6 +94,8 @@ export const usePlayRoomStore = defineStore('playRoom', () => {
   /** Every card this viewer may see, by instance id. Shallow: patches replace entries. */
   const cards = shallowRef(new Map<number, PlayCardView>())
   const turn = ref<PlayTurn | null>(null)
+  /** The monarch, the initiative and day/night — whole on every snapshot and every patch. */
+  const table = ref<PlayTableState>(emptyTable())
   const log = ref<PlayLogEntry[]>([])
   const winner = ref<number | null>(null)
   /** The last `look_top` / `search_library` answer, until the UI clears it. */
@@ -234,6 +242,7 @@ export const usePlayRoomStore = defineStore('playRoom', () => {
     for (const c of snapshot.cards) next.set(c.id, c)
     cards.value = next
     turn.value = snapshot.turn
+    table.value = snapshot.table ?? emptyTable()
     log.value = snapshot.log
     // A backlog, not news: whatever it holds (a reconnect's missed rolls included) is in the
     // log, and announcing it now would replay a die that landed minutes ago.
@@ -251,6 +260,8 @@ export const usePlayRoomStore = defineStore('playRoom', () => {
     version.value = patch.version
     tableStatus.value = patch.status
     turn.value = patch.turn
+    // Carried in full by every patch (like `turn`), so it is replaced rather than merged.
+    if (patch.table) table.value = patch.table
     winner.value = patch.winner
     if (patch.seats.length) {
       const byId = new Map(patch.seats.map((s) => [s.id, s]))
@@ -329,6 +340,7 @@ export const usePlayRoomStore = defineStore('playRoom', () => {
     seats.value = []
     cards.value = new Map()
     turn.value = null
+    table.value = emptyTable()
     log.value = []
     logWatermark = 0
     announcements.value = []
@@ -392,6 +404,7 @@ export const usePlayRoomStore = defineStore('playRoom', () => {
     seats,
     cards,
     turn,
+    table,
     log,
     winner,
     peek,

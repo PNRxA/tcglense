@@ -13,12 +13,14 @@ use super::types::{
 };
 use super::view;
 
-const ALICE: SeatId = 10;
-const BOB: SeatId = 11;
-const CARA: SeatId = 12;
+mod face_down_exile;
+
+pub(super) const ALICE: SeatId = 10;
+pub(super) const BOB: SeatId = 11;
+pub(super) const CARA: SeatId = 12;
 const NAMES: [&str; 6] = ["Alice", "Bob", "Cara", "Dan", "Eve", "Finn"];
 
-fn now() -> DateTime<Utc> {
+pub(super) fn now() -> DateTime<Utc> {
     DateTime::<Utc>::from_timestamp(1_700_000_000, 0).expect("a valid timestamp")
 }
 
@@ -34,7 +36,7 @@ fn face(name: &str) -> CardFace {
     }
 }
 
-fn card_def(name: &str) -> CardDef {
+pub(super) fn card_def(name: &str) -> CardDef {
     CardDef {
         card_id: Some(format!("ext-{name}")),
         game: "mtg".to_string(),
@@ -85,12 +87,12 @@ fn seats(count: usize) -> Vec<SeatState> {
         .collect()
 }
 
-fn lobby(count: usize) -> RoomState {
+pub(super) fn lobby(count: usize) -> RoomState {
     engine::new_room_state("commander", 40, seats(count))
 }
 
 /// A started game with a deterministic RNG and a deterministic active seat (Alice).
-fn started(count: usize) -> (RoomState, PlayRng) {
+pub(super) fn started(count: usize) -> (RoomState, PlayRng) {
     let mut state = lobby(count);
     let mut rng = PlayRng::seeded(7);
     engine::start_game(&mut state, &mut rng, now()).expect("start");
@@ -98,17 +100,17 @@ fn started(count: usize) -> (RoomState, PlayRng) {
     (state, rng)
 }
 
-fn seat_of(state: &RoomState, id: SeatId) -> &SeatState {
+pub(super) fn seat_of(state: &RoomState, id: SeatId) -> &SeatState {
     state.seats.iter().find(|s| s.id == id).expect("seat")
 }
 
-fn card_of(state: &RoomState, id: CardId) -> &CardInstance {
+pub(super) fn card_of(state: &RoomState, id: CardId) -> &CardInstance {
     state.cards.get(&id).expect("card")
 }
 
 /// A card's name — the identity that survives a randomisation, which re-mints ids
 /// (`engine::library::remint`). Every test deck's names are unique.
-fn name_of(state: &RoomState, id: CardId) -> String {
+pub(super) fn name_of(state: &RoomState, id: CardId) -> String {
     card_of(state, id).def.name.clone()
 }
 
@@ -119,7 +121,7 @@ fn names_of(state: &RoomState, ids: &[CardId]) -> Vec<String> {
     names
 }
 
-fn commander_of(state: &RoomState, seat: SeatId) -> CardId {
+pub(super) fn commander_of(state: &RoomState, seat: SeatId) -> CardId {
     state
         .cards
         .values()
@@ -128,7 +130,7 @@ fn commander_of(state: &RoomState, seat: SeatId) -> CardId {
         .id
 }
 
-fn mv(card: CardId, zone: Zone) -> Action {
+pub(super) fn mv(card: CardId, zone: Zone) -> Action {
     Action::MoveCard {
         card,
         zone,
@@ -140,20 +142,46 @@ fn mv(card: CardId, zone: Zone) -> Action {
     }
 }
 
-fn act(state: &mut RoomState, rng: &mut PlayRng, actor: SeatId, action: Action) -> engine::Outcome {
+pub(super) fn act(
+    state: &mut RoomState,
+    rng: &mut PlayRng,
+    actor: SeatId,
+    action: Action,
+) -> engine::Outcome {
     engine::apply(state, actor, action, rng, now()).expect("action accepted")
 }
 
-fn fails(state: &mut RoomState, rng: &mut PlayRng, actor: SeatId, action: Action) -> ActionError {
+pub(super) fn fails(
+    state: &mut RoomState,
+    rng: &mut PlayRng,
+    actor: SeatId,
+    action: Action,
+) -> ActionError {
     engine::apply(state, actor, action, rng, now()).expect_err("action refused")
 }
 
-fn last_log(state: &RoomState) -> String {
+/// The id a moved card ended under: a card re-minted by the move (face down out of a hand
+/// or a library, or face down back into a hand or library) is recorded in
+/// `Changes::reminted`; anything else keeps its id.
+pub(super) fn landed(out: &engine::Outcome, old: CardId) -> CardId {
+    out.changes
+        .reminted
+        .iter()
+        .find(|r| r.old == old)
+        .map_or(old, |r| r.new)
+}
+
+pub(super) fn last_log(state: &RoomState) -> String {
     state.log.last().expect("a log entry").text.clone()
 }
 
 /// Put a card from Alice's hand onto her battlefield and answer its id.
-fn play_from_hand(state: &mut RoomState, rng: &mut PlayRng, seat: SeatId, at: usize) -> CardId {
+pub(super) fn play_from_hand(
+    state: &mut RoomState,
+    rng: &mut PlayRng,
+    seat: SeatId,
+    at: usize,
+) -> CardId {
     let id = seat_of(state, seat).hand[at];
     act(state, rng, seat, mv(id, Zone::Battlefield));
     id
@@ -1212,7 +1240,7 @@ fn the_log_never_names_a_card_that_stayed_hidden() {
     assert!(!last_log(&state).contains(&name));
 
     let hidden = seat_of(&state, ALICE).hand[0];
-    act(
+    let out = act(
         &mut state,
         &mut rng,
         ALICE,
@@ -1226,6 +1254,7 @@ fn the_log_never_names_a_card_that_stayed_hidden() {
             face: None,
         },
     );
+    let hidden = landed(&out, hidden);
     assert_eq!(last_log(&state), "Alice moved a card to the battlefield");
     assert!(card_of(&state, hidden).face_down);
 }
@@ -1373,7 +1402,7 @@ fn toggle_face_never_names_a_card_the_view_hides() {
     // the revealed Delver, so take the next card along).
     let hidden = seat_of(&state, ALICE).hand[1];
     let name = card_of(&state, hidden).def.name.clone();
-    act(
+    let out = act(
         &mut state,
         &mut rng,
         ALICE,
@@ -1387,6 +1416,7 @@ fn toggle_face_never_names_a_card_the_view_hides() {
             face: None,
         },
     );
+    let hidden = landed(&out, hidden);
     act(
         &mut state,
         &mut rng,
@@ -1470,7 +1500,7 @@ fn counters_add_and_are_removed_at_zero() {
 }
 
 #[test]
-fn counters_are_battlefield_only() {
+fn counters_go_on_public_zone_cards_only() {
     let (mut state, mut rng) = started(2);
     let in_hand = seat_of(&state, ALICE).hand[0];
     let counter = |card: CardId| Action::Counter {
@@ -1478,24 +1508,26 @@ fn counters_are_battlefield_only() {
         name: "+1/+1".to_string(),
         delta: 1,
     };
-    // Like `tap`: a card in a hidden zone is not counted on, so the log never has to
-    // name one.
+    // A card in a hidden zone is not counted on, so the log never has to name one.
     assert_eq!(
         fails(&mut state, &mut rng, ALICE, counter(in_hand)),
         ActionError::WrongZone
     );
     assert!(card_of(&state, in_hand).counters.is_empty());
 
+    // A graveyard, exile or the command zone is public: counters go on, and the log names
+    // the card the whole table can see.
     act(&mut state, &mut rng, ALICE, mv(in_hand, Zone::Graveyard));
+    act(&mut state, &mut rng, ALICE, counter(in_hand));
+    assert_eq!(card_of(&state, in_hand).counters.get("+1/+1"), Some(&1));
+    let name = card_of(&state, in_hand).def.name.clone();
     assert_eq!(
-        fails(&mut state, &mut rng, ALICE, counter(in_hand)),
-        ActionError::WrongZone
+        last_log(&state),
+        format!("Alice added 1 +1/+1 counter on {name} (1)")
     );
     let commander = commander_of(&state, ALICE);
-    assert_eq!(
-        fails(&mut state, &mut rng, ALICE, counter(commander)),
-        ActionError::WrongZone
-    );
+    act(&mut state, &mut rng, ALICE, counter(commander));
+    assert_eq!(card_of(&state, commander).counters.get("+1/+1"), Some(&1));
     let played = play_from_hand(&mut state, &mut rng, ALICE, 0);
     act(&mut state, &mut rng, ALICE, counter(played));
     assert_eq!(card_of(&state, played).counters.get("+1/+1"), Some(&1));
@@ -1785,7 +1817,7 @@ fn cloning_a_face_down_card_copies_it_face_down_and_unnamed() {
     let (mut state, mut rng) = started(2);
     let id = seat_of(&state, ALICE).hand[0];
     let name = card_of(&state, id).def.name.clone();
-    act(
+    let out = act(
         &mut state,
         &mut rng,
         ALICE,
@@ -1799,6 +1831,7 @@ fn cloning_a_face_down_card_copies_it_face_down_and_unnamed() {
             face: None,
         },
     );
+    let id = landed(&out, id);
     let out = act(&mut state, &mut rng, ALICE, Action::CloneCard { card: id });
     let copy_id = *out
         .changes
@@ -2120,7 +2153,7 @@ fn my_own_face_down_permanent_still_copies_face_down_beside_it() {
     let (mut state, mut rng) = started(2);
     let id = seat_of(&state, ALICE).hand[0];
     let name = card_of(&state, id).def.name.clone();
-    step(
+    let out = step(
         &mut state,
         &mut rng,
         ALICE,
@@ -2134,6 +2167,7 @@ fn my_own_face_down_permanent_still_copies_face_down_beside_it() {
             face: None,
         },
     );
+    let id = landed(&out, id);
     let out = step(&mut state, &mut rng, ALICE, Action::CloneCard { card: id });
     let copy_id = created(&state, &out);
     let copy = card_of(&state, copy_id);
@@ -2310,7 +2344,7 @@ fn a_face_down_card_given_away_is_seen_whole_by_its_new_controller_only() {
     let (mut state, mut rng) = started(3);
     let id = seat_of(&state, ALICE).hand[0];
     let name = card_of(&state, id).def.name.clone();
-    step(
+    let out = step(
         &mut state,
         &mut rng,
         ALICE,
@@ -2324,6 +2358,7 @@ fn a_face_down_card_given_away_is_seen_whole_by_its_new_controller_only() {
             face: None,
         },
     );
+    let id = landed(&out, id);
     step(&mut state, &mut rng, ALICE, give(id, BOB));
     assert!(card_of(&state, id).face_down, "it stays face down");
     assert!(
@@ -2471,7 +2506,7 @@ fn face_is_ignored_off_the_battlefield_and_face_down() {
     let (mut state, mut rng) = started(2);
     let (mdfc, _) = put_mdfc_in_hand(&mut state, ALICE);
     // Face down: a face-down card shows no face at all.
-    step(
+    let out = step(
         &mut state,
         &mut rng,
         ALICE,
@@ -2485,6 +2520,7 @@ fn face_is_ignored_off_the_battlefield_and_face_down() {
             face: Some(1),
         },
     );
+    let mdfc = landed(&out, mdfc);
     let card = card_of(&state, mdfc);
     assert_eq!((card.face_down, card.face_index), (true, 0));
     assert_eq!(last_log(&state), "Alice moved a card to the battlefield");
@@ -2561,26 +2597,35 @@ fn life_moves_and_clamps() {
     act(&mut state, &mut rng, ALICE, Action::Life { delta: -3 });
     assert_eq!(seat_of(&state, ALICE).life, 37);
     assert_eq!(last_log(&state), "Alice lost 3 life (37)");
-    // 40 → -999 takes two steps; the second is clamped short and still changes the total.
+    // 37 → -963 → -999 (clamped), then a further loss changes nothing and is refused.
     for _ in 0..2 {
         act(&mut state, &mut rng, ALICE, Action::Life { delta: -1000 });
     }
     assert_eq!(seat_of(&state, ALICE).life, -999);
+    assert_eq!(
+        last_log(&state),
+        "Alice lost 36 life (-999)",
+        "the real step"
+    );
+    assert_eq!(
+        fails(&mut state, &mut rng, ALICE, Action::Life { delta: -1000 }),
+        ActionError::Invalid("life is already at its minimum")
+    );
     // At the floor, a step the clamp swallows whole is refused rather than logged.
     let version = state.version;
-    assert!(matches!(
+    assert_eq!(
         fails(&mut state, &mut rng, ALICE, Action::Life { delta: -1 }),
-        ActionError::Invalid(_)
-    ));
+        ActionError::Invalid("life is already at its minimum")
+    );
     assert_eq!(state.version, version);
     for _ in 0..11 {
         act(&mut state, &mut rng, ALICE, Action::Life { delta: 1000 });
     }
     assert_eq!(seat_of(&state, ALICE).life, 9999);
-    assert!(matches!(
+    assert_eq!(
         fails(&mut state, &mut rng, ALICE, Action::Life { delta: 1 }),
-        ActionError::Invalid(_)
-    ));
+        ActionError::Invalid("life is already at its maximum")
+    );
     assert_eq!(seat_of(&state, ALICE).life, 9999);
     assert!(matches!(
         fails(&mut state, &mut rng, ALICE, Action::Life { delta: 0 }),
@@ -2656,11 +2701,16 @@ fn running_totals_clamp_instead_of_overflowing() {
             act(&mut state, &mut rng, ALICE, action);
         }
     }
-    for action in steps(1000) {
-        assert!(matches!(
+    let at_the_ceiling = [
+        "that counter is already at its maximum",
+        "that commander damage is already at its maximum",
+        "that counter is already at its maximum",
+    ];
+    for (action, message) in steps(1000).into_iter().zip(at_the_ceiling) {
+        assert_eq!(
             fails(&mut state, &mut rng, ALICE, action),
-            ActionError::Invalid(_)
-        ));
+            ActionError::Invalid(message)
+        );
     }
     assert_eq!(
         seat_of(&state, ALICE).counters.get("energy"),
@@ -2692,20 +2742,8 @@ fn running_totals_clamp_instead_of_overflowing() {
 }
 
 #[test]
-fn player_counters_are_vocabulary_bound_and_floor_at_zero() {
+fn player_counters_take_any_bounded_name_and_floor_at_zero() {
     let (mut state, mut rng) = started(2);
-    assert!(matches!(
-        fails(
-            &mut state,
-            &mut rng,
-            ALICE,
-            Action::PlayerCounter {
-                name: "rad".to_string(),
-                delta: 1
-            }
-        ),
-        ActionError::Invalid(_)
-    ));
     act(
         &mut state,
         &mut rng,
@@ -2827,7 +2865,8 @@ fn a_step_that_changes_nothing_is_refused_and_leaves_the_table_alone() {
     assert!(seat_of(&state, ALICE).commander_damage.is_empty());
     assert!(card_of(&state, id).counters.is_empty());
 
-    // A step bigger than the total that still changes it (2 → 0 with −5) works as before.
+    // A step bigger than the total that still changes it (2 → 0 with −5) works, and a card's
+    // log line names the step that really happened (2), not the one asked for.
     for action in steps(2) {
         act(&mut state, &mut rng, ALICE, action);
     }
@@ -2837,7 +2876,7 @@ fn a_step_that_changes_nothing_is_refused_and_leaves_the_table_alone() {
     assert_eq!(
         last_log(&state),
         format!(
-            "Alice removed 5 +1/+1 counters on {} (0)",
+            "Alice removed 2 +1/+1 counters on {} (0)",
             card_of(&state, id).def.name
         )
     );
@@ -3319,7 +3358,7 @@ fn a_revealed_hand_card_becomes_public() {
 fn a_face_down_permanent_hides_its_definition_from_everyone_else() {
     let (mut state, mut rng) = started(2);
     let id = seat_of(&state, ALICE).hand[0];
-    act(
+    let out = act(
         &mut state,
         &mut rng,
         ALICE,
@@ -3333,6 +3372,7 @@ fn a_face_down_permanent_hides_its_definition_from_everyone_else() {
             face: None,
         },
     );
+    let id = landed(&out, id);
     let mine = view::card_view(card_of(&state, id), Some(ALICE)).expect("visible to me");
     assert!(mine.def.is_some());
     for viewer in [Some(BOB), None] {

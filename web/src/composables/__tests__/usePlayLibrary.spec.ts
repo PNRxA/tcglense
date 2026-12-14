@@ -25,6 +25,7 @@ function seat(overrides: Partial<PlaySeatSnapshot> & { id: number }): PlaySeatSn
     counters: {},
     commander_damage: {},
     out: false,
+    flags: [],
     connected: true,
     library_count: 90,
     library_top: [],
@@ -76,10 +77,12 @@ function card(id: number, zone: PlayCardView['zone'], owner = ME): PlayCardView 
     face_index: 0,
     revealed: zone === 'library',
     counters: {},
+    commander_casts: 0,
     x: 0.5,
     y: 0.5,
     attached_to: null,
     power_toughness: null,
+    visible_to: null,
   }
 }
 
@@ -96,6 +99,7 @@ function snapshot(overrides: Partial<PlaySnapshot> = {}): PlaySnapshot {
     ],
     cards: [card(101, 'hand'), card(111, 'battlefield')],
     turn: { number: 1, active_seat: ME, phase: 'main1' },
+    table: { monarch: null, initiative: null, day_night: null },
     log: [],
     winner: null,
     ...overrides,
@@ -110,6 +114,7 @@ function patch(version: number, over: Partial<PlayPatch> = {}): PlayPatch {
     cards: [],
     removed: [],
     turn: { number: 1, active_seat: ME, phase: 'main1' },
+    table: { monarch: null, initiative: null, day_night: null },
     log: [],
     winner: null,
     ...over,
@@ -174,6 +179,21 @@ describe('usePlayLibrary, moving cards without looking', () => {
       zone: 'exile',
       from: 'top',
       face_down: false,
+    })
+  })
+
+  it('exiles the top card face down without looking — nobody, me included, may look', () => {
+    const { api, send } = makeTable()
+    const prompt = vi.spyOn(window, 'prompt')
+    api.exileTopFaceDown()
+    // One card, no count prompt: the server lands it with `visible_to: null`.
+    expect(prompt).not.toHaveBeenCalled()
+    expect(send).toHaveBeenLastCalledWith({
+      type: 'move_from_library',
+      n: 1,
+      zone: 'exile',
+      from: 'top',
+      face_down: true,
     })
   })
 

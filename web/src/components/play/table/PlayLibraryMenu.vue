@@ -17,8 +17,9 @@ import { usePlayTableContext } from '@/composables/usePlayTable'
 // The list scrolls when the viewport is short (the content is capped at the available height).
 //
 // The middle runs are the point of this menu: everything a card can ask of a library **without
-// anyone looking at it** — mill, exile from the top, manifest/cloak, the bottom card — and
-// revealing the top in place. None of them peeks; the server moves the cards unseen.
+// anyone looking at it** — mill, exile from the top (face up, or the top card face down, which
+// nobody — me included — may then look at), manifest/cloak, the bottom card — and revealing the
+// top in place. None of them peeks; the server moves the cards unseen.
 //
 // The standing reveal (Future Sight, Courser of Kruphix) is one checkable entry whose check is
 // the server's flag (`keeps_top_revealed` on my seat), never what this tab last sent — so it is
@@ -65,6 +66,9 @@ const table = usePlayTableContext()
     >
     <DropdownMenuItem :disabled="!table.canAct.value" @select="table.exileTop()"
       >Exile from the top…</DropdownMenuItem
+    >
+    <DropdownMenuItem :disabled="!table.canAct.value" @select="table.exileTopFaceDown()"
+      >Exile top card face down</DropdownMenuItem
     >
     <DropdownMenuItem :disabled="!table.canAct.value" @select="table.playTopFaceDown()"
       >Play top card face down</DropdownMenuItem

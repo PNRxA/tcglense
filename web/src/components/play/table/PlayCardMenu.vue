@@ -9,7 +9,7 @@ import {
   ContextMenuTrigger,
 } from '@/components/ui/context-menu'
 import { usePlayTableContext } from '@/composables/usePlayTable'
-import { PLAY_MENU_GROUPS, cardName, type PlayMenuAction } from '@/lib/playTable'
+import { PLAY_MENU_GROUPS, cardName, menuActionKey, type PlayMenuAction } from '@/lib/playTable'
 import type { PlayCardView, PlayZone } from '@/lib/api/play'
 
 // The verbs of one card, on right-click / long-press / the Menu key.
@@ -45,9 +45,9 @@ const groups = computed(() =>
         <ContextMenuSeparator v-if="index > 0" />
         <ContextMenuItem
           v-for="action in bucket.items"
-          :key="action.id"
+          :key="menuActionKey(action)"
           :variant="action.destructive ? 'destructive' : 'default'"
-          @select="table.runMenuAction(action.id, card)"
+          @select="table.runMenuAction(action.id, card, action)"
         >
           {{ action.label }}
         </ContextMenuItem>

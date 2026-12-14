@@ -2,7 +2,14 @@
 import { computed } from 'vue'
 import { cardImageUrl, type ImageSize } from '@/lib/api'
 import { SITE_NAME } from '@/lib/seo'
-import { cardAriaLabel, cardName, counterChips, isCompanionInCommand } from '@/lib/playTable'
+import {
+  cardAriaLabel,
+  cardName,
+  commanderCastsShown,
+  counterChips,
+  isCompanionInCommand,
+  isFaceDownExile,
+} from '@/lib/playTable'
 import type { PlayCardView } from '@/lib/api/play'
 
 // One card, anywhere on the table.
@@ -37,13 +44,24 @@ const props = withDefaults(
     selected?: boolean
     /** Dims the card while it is being dragged away from here. */
     dragging?: boolean
+    /**
+     * Draw its counters and commander tax on it. Off for a thumb too small to carry a chip (a
+     * pile's tile hints at them instead — `PlayZonePile`).
+     */
+    marks?: boolean
   }>(),
-  { size: 'normal', interactive: true, selected: false, dragging: false },
+  { size: 'normal', interactive: true, selected: false, dragging: false, marks: true },
 )
 
 const def = computed(() => props.card.def)
-/** A back: face down, or an identity this viewer was never given. */
-const back = computed(() => props.card.face_down || !def.value)
+/**
+ * A face-down exiled card this viewer may look at (the server sent its def only to the one seat
+ * in `visible_to`). Drawn face up — looking at it is the whole point of being allowed to — and
+ * marked, so nobody mistakes it for a public card.
+ */
+const markedFaceDown = computed(() => isFaceDownExile(props.card) && def.value !== null)
+/** A back: face down (bar the marked case), or an identity this viewer was never given. */
+const back = computed(() => !def.value || (props.card.face_down && !markedFaceDown.value))
 /** Rendered as text: an ad-hoc token, or a printing the catalog has no image for. */
 const textCard = computed(
   () => !back.value && def.value !== null && (def.value.card_id === null || !def.value.has_image),
@@ -64,7 +82,13 @@ const imageUrl = computed(() => {
 })
 
 const label = computed(() => cardAriaLabel(props.card))
-const chips = computed(() => counterChips(props.card))
+const chips = computed(() => (props.marks ? counterChips(props.card) : []))
+/**
+ * The commander tax (twice its recorded casts), shown wherever the card is — never on a card
+ * this viewer can't read or one face down in exile (`commanderCastsShown`), so the "Face down"
+ * chip has the top-right corner to itself.
+ */
+const tax = computed(() => (props.marks ? 2 * commanderCastsShown(props.card) : 0))
 /**
  * A companion in the command zone is labelled, so nobody reads it as a commander — on a card
  * you can operate; a pile's or a chip's thumb is too small to letter (its label still says it).
@@ -160,16 +184,33 @@ const powerToughness = computed(() => {
         {{ chip.name }} {{ chip.value > 0 ? `+${chip.value}` : chip.value }}
       </span>
     </div>
+    <!-- The tax rides the card too, so the whole table reads it off the commander itself. -->
+    <span
+      v-if="tax > 0"
+      class="bg-foreground text-background pointer-events-none absolute top-0.5 right-0.5 rounded px-1 text-[0.55rem] leading-4 font-semibold tabular-nums"
+      aria-hidden="true"
+      data-play-tax
+      >Tax {{ tax }}</span
+    >
+    <span
+      v-if="markedFaceDown"
+      class="bg-warning text-warning-foreground pointer-events-none absolute top-0.5 right-0.5 rounded px-1 text-[0.5rem] font-semibold uppercase shadow-sm"
+      aria-hidden="true"
+      >Face down</span
+    >
     <span
       v-if="card.revealed"
       class="bg-info/15 text-info pointer-events-none absolute top-0.5 left-0.5 rounded px-1 text-[0.5rem] font-semibold uppercase"
       aria-hidden="true"
       >Revealed</span
     >
-    <!-- At the foot, not the head: the head of a card is its name. -->
+    <!-- At the foot, not the head: the head of a card is its name — unless counter chips hold
+      the foot (a companion is public, so it may carry counters); then the top-left corner, which
+      a companion never shares (it is not revealed from a hand, nor taxed as a commander). -->
     <span
       v-if="companion"
-      class="bg-foreground/85 text-background pointer-events-none absolute inset-x-0 bottom-0.5 mx-auto w-fit rounded px-0.5 whitespace-nowrap text-[0.5rem] leading-3 font-semibold"
+      class="bg-foreground/85 text-background pointer-events-none absolute w-fit rounded px-0.5 whitespace-nowrap text-[0.5rem] leading-3 font-semibold"
+      :class="chips.length > 0 ? 'top-0.5 left-0.5' : 'inset-x-0 bottom-0.5 mx-auto'"
       aria-hidden="true"
       data-play-companion
       >Companion</span

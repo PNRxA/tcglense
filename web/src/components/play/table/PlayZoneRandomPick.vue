@@ -10,7 +10,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { usePlayTableContext } from '@/composables/usePlayTable'
-import { cardTypeBuckets } from '@/lib/playTable'
+import { cardTypeBuckets, isPubliclyReadable } from '@/lib/playTable'
 import type { PlayCardView } from '@/lib/api/play'
 
 // "Return a creature card at random from your graveyard", "an opponent exiles a card at random
@@ -26,8 +26,11 @@ const props = defineProps<{
 
 const table = usePlayTableContext()
 
-/** Only cards the table can see are candidates; the engine refuses a pick among none. */
-const shown = computed(() => props.cards.filter((card) => card.def && !card.face_down))
+/**
+ * Only cards everyone can read are candidates — never a face-down exiled card, not even one this
+ * viewer may look at; the engine refuses a pick among none.
+ */
+const shown = computed(() => props.cards.filter(isPubliclyReadable))
 const buckets = computed(() => cardTypeBuckets(props.cards))
 const disabled = computed(
   () => !table.canAct.value || table.store.mySeatId === null || shown.value.length === 0,

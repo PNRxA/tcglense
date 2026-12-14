@@ -70,6 +70,8 @@ function view(id: number, zone: PlayZone, seat: number, typeLine: string | null)
     y: 0.5,
     attached_to: null,
     power_toughness: null,
+    visible_to: null,
+    commander_casts: 0,
   }
 }
 
@@ -96,6 +98,7 @@ function seat(over: Partial<PlaySeatSnapshot> & { id: number }): PlaySeatSnapsho
     command: [],
     sideboard_count: 0,
     sideboard: [],
+    flags: [],
     ...over,
   }
 }
@@ -124,6 +127,7 @@ function snapshot(over: Partial<PlaySnapshot> = {}): PlaySnapshot {
       view(221, 'graveyard', THEIRS, 'Creature — Bear'),
     ],
     turn: { number: 2, active_seat: MINE, phase: 'main1' },
+    table: { monarch: null, initiative: null, day_night: null },
     log: [logEntry(7, 'random', 'Ana rolled a d20: 3')],
     winner: null,
     ...over,
@@ -138,6 +142,7 @@ function patch(version: number, log: PlayLogEntry[]): PlayPatch {
     cards: [],
     removed: [],
     turn: { number: 2, active_seat: MINE, phase: 'main1' },
+    table: { monarch: null, initiative: null, day_night: null },
     log,
     winner: null,
   }
@@ -392,6 +397,56 @@ describe('picking a card at random from a pile', () => {
 
     const watcher = mountTable(snapshot({ viewer_seat: null }))
     expect((await openPile(watcher.table, MINE))?.disabled).toBe(true)
+  })
+})
+
+describe('picking at random from an exile with face-down cards', () => {
+  // Ana's exile: one face-up creature, and two face-down cards — one Ana may look at (her view
+  // carries its definition) and one nobody may. Only the face-up one is the table's to pick.
+  function exileState(cards: PlayCardView[]): PlaySnapshot {
+    const base = snapshot()
+    return snapshot({
+      seats: base.seats.map((s) =>
+        s.id === MINE ? { ...s, exile: cards.map((card) => card.id) } : s,
+      ),
+      cards: [...base.cards, ...cards],
+    })
+  }
+  const faceUp = view(131, 'exile', MINE, 'Creature — Bear')
+  const looked = { ...view(132, 'exile', MINE, 'Creature'), face_down: true, visible_to: MINE }
+  const hidden = { ...view(133, 'exile', MINE, null), face_down: true }
+
+  async function openExile(table: ReturnType<typeof usePlayTable>) {
+    table.openViewer({ kind: 'zone', seatId: MINE, zone: 'exile' })
+    await nextTick()
+    await nextTick()
+    return [...document.body.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+      b.textContent?.includes('Pick at random'),
+    )
+  }
+
+  it('counts and proposes only the face-up cards', async () => {
+    const { send, table } = mountTable(exileState([faceUp, looked, hidden]))
+    const trigger = await openExile(table)
+    expect(trigger?.disabled).toBe(false)
+    await openMenu(trigger)
+    const creature = menuItem('Creature')
+    expect(creature?.textContent).toContain('1')
+    expect(creature?.textContent).not.toContain('2')
+    creature?.click()
+    await tick()
+    await nextTick()
+    expect(send).toHaveBeenCalledWith({
+      type: 'random_card',
+      seat: MINE,
+      zone: 'exile',
+      cards: [131],
+    })
+  })
+
+  it('is disabled when every card there is face down, even one I may look at', async () => {
+    const { table } = mountTable(exileState([looked, hidden]))
+    expect((await openExile(table))?.disabled).toBe(true)
   })
 })
 

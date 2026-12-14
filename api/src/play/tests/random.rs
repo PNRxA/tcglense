@@ -680,6 +680,195 @@ fn a_random_card_skips_a_card_the_table_cannot_see() {
     assert_eq!(state, snapshot);
 }
 
+// ---------- random_card and face-down exile ----------
+
+/// `seat` exiles `up` hand cards face up and `down` face down (the latter re-minted, as a
+/// hidden hand card going face down is); answers (face-up ids, face-down ids).
+fn exile_mixed(
+    state: &mut RoomState,
+    rng: &mut PlayRng,
+    seat: SeatId,
+    up: usize,
+    down: usize,
+) -> (Vec<CardId>, Vec<CardId>) {
+    let ids: Vec<CardId> = seat_of(state, seat).hand[0..up + down].to_vec();
+    for (i, id) in ids.iter().enumerate() {
+        act(
+            state,
+            rng,
+            seat,
+            Action::MoveCard {
+                card: *id,
+                zone: Zone::Exile,
+                placement: None,
+                x: None,
+                y: None,
+                face_down: Some(i >= up),
+                face: None,
+            },
+        );
+    }
+    let exile = &seat_of(state, seat).exile;
+    let face_up: Vec<CardId> = ids[..up].to_vec();
+    let face_down: Vec<CardId> = exile
+        .iter()
+        .copied()
+        .filter(|id| card_of(state, *id).face_down)
+        .collect();
+    assert_eq!(face_down.len(), down);
+    assert!(face_up.iter().all(|id| exile.contains(id)));
+    (face_up, face_down)
+}
+
+/// Whether `line` names `id`'s card (by its full name at the end of the line — the dummy
+/// names nest, "Card 1-1" inside "Card 1-10").
+fn names(state: &RoomState, line: &str, id: CardId) -> bool {
+    line.ends_with(&format!(": {}", card_of(state, id).def.name))
+}
+
+#[test]
+fn a_face_down_exiled_card_is_never_picked_whoever_asks() {
+    // Bob owns the pile and may look at his face-down card; Alice may not. Neither ever
+    // draws it: eligibility is what the public may read, not what the actor may.
+    let mut seen = BTreeSet::new();
+    for seed in 0..64 {
+        let (mut state, _) = started(2);
+        let mut rng = PlayRng::seeded(seed);
+        let (up, down) = exile_mixed(&mut state, &mut rng, BOB, 2, 2);
+        for id in &down {
+            assert_eq!(card_of(&state, *id).visible_to, Some(BOB), "Bob looked");
+        }
+        for actor in [ALICE, BOB] {
+            act(
+                &mut state,
+                &mut rng,
+                actor,
+                pick_card(BOB, Zone::Exile, None),
+            );
+            let line = last_log(&state);
+            assert!(!line.contains("face-down"), "{line}");
+            for id in &down {
+                assert!(!names(&state, &line, *id), "{line}");
+            }
+            let at = up
+                .iter()
+                .position(|id| names(&state, &line, *id))
+                .unwrap_or_else(|| panic!("names a face-up card: {line}"));
+            seen.insert(at);
+        }
+    }
+    assert_eq!(seen.len(), 2, "both face-up cards turn up");
+}
+
+#[test]
+fn a_face_down_exiled_card_named_as_a_candidate_is_refused_even_for_its_looker() {
+    let (mut state, mut rng) = started(3);
+    let (up, down) = exile_mixed(&mut state, &mut rng, BOB, 2, 1);
+    // Bob hands the look to Cara: Bob (the owner, no longer looking), Cara (the looker) and
+    // Alice (neither) all get the same refusal — the card's back and id are on the table for
+    // everyone, so "the table can't see that card" tells nobody anything new.
+    act(
+        &mut state,
+        &mut rng,
+        BOB,
+        Action::LetLook {
+            card: down[0],
+            seat: Some(CARA),
+        },
+    );
+    assert_eq!(card_of(&state, down[0]).visible_to, Some(CARA));
+    let snapshot = state.clone();
+    for actor in [ALICE, BOB, CARA] {
+        for cards in [vec![down[0]], vec![up[0], down[0]], vec![down[0], up[1]]] {
+            assert_eq!(
+                fails(
+                    &mut state,
+                    &mut rng,
+                    actor,
+                    pick_card(BOB, Zone::Exile, Some(cards.clone()))
+                ),
+                ActionError::Invalid("the table can't see that card"),
+                "{actor} {cards:?}"
+            );
+            assert_eq!(state, snapshot, "a refusal changed the table");
+        }
+    }
+}
+
+#[test]
+fn the_k_of_m_count_is_only_the_cards_everyone_can_read() {
+    let (mut state, mut rng) = started(2);
+    let (up, down) = exile_mixed(&mut state, &mut rng, BOB, 3, 2);
+    assert_eq!(seat_of(&state, BOB).exile.len(), 5);
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        pick_card(BOB, Zone::Exile, Some(vec![up[2], up[0]])),
+    );
+    let line = last_log(&state);
+    assert!(
+        line.starts_with("Alice picked a card at random from 2 of the 3 cards in Bob's exile: "),
+        "{line}"
+    );
+    assert!(
+        names(&state, &line, up[0]) || names(&state, &line, up[2]),
+        "{line}"
+    );
+    for id in &down {
+        assert!(!names(&state, &line, *id), "{line}");
+    }
+}
+
+#[test]
+fn a_pile_of_only_face_down_cards_has_nothing_to_pick() {
+    let (mut state, mut rng) = started(2);
+    exile_mixed(&mut state, &mut rng, BOB, 0, 2);
+    let snapshot = state.clone();
+    for actor in [ALICE, BOB] {
+        assert_eq!(
+            fails(
+                &mut state,
+                &mut rng,
+                actor,
+                pick_card(BOB, Zone::Exile, None)
+            ),
+            ActionError::Invalid("there is no card there to pick")
+        );
+        assert_eq!(state, snapshot);
+    }
+}
+
+#[test]
+fn a_hand_card_discarded_or_exiled_at_random_keeps_its_id_and_lands_face_up() {
+    // Exactly the ordinary face-up hand → graveyard / exile move: no re-mint (the table
+    // watches it land), face up, nobody's look — one version, one `random` line.
+    for outcome in [RandomHandOutcome::Discard, RandomHandOutcome::Exile] {
+        let (mut state, mut rng) = started(2);
+        let hand: Vec<CardId> = seat_of(&state, ALICE).hand.clone();
+        let (version, log) = (state.version, state.log.len());
+        let out = act(&mut state, &mut rng, ALICE, from_hand(3, outcome));
+        assert_eq!(state.version, version + 1);
+        assert_eq!(state.log.len(), log + 1);
+        assert!(out.changes.reminted.is_empty(), "{outcome:?}");
+        assert!(out.changes.removed.is_empty(), "{outcome:?}");
+        let alice = seat_of(&state, ALICE);
+        let pile = if outcome == RandomHandOutcome::Discard {
+            &alice.graveyard
+        } else {
+            &alice.exile
+        };
+        assert_eq!(pile.len(), 3);
+        for id in pile {
+            assert!(hand.contains(id), "the same id: {outcome:?}");
+            let card = card_of(&state, *id);
+            assert!(!card.face_down && card.visible_to.is_none());
+            assert!(view::sees_def(card, None, &BTreeSet::new()));
+            assert!(last_log(&state).contains(card.def.name.as_str()));
+        }
+    }
+}
+
 // ---------- random_player ----------
 
 #[test]
@@ -968,8 +1157,8 @@ fn a_random_card_never_reaches_into_a_sideboard() {
 #[test]
 fn a_random_card_candidate_is_exactly_what_a_spectator_may_read() {
     // The candidates are the view's own rule (`view::sees_def` for nobody in particular): a
-    // pile card forced unreadable — a stand-in for a future face-down exile card — is never
-    // a candidate, while every readable one is.
+    // pile card forced unreadable is never a candidate, while every readable one is. (The
+    // real unreadable pile card — a face-down exiled one — is pinned in the section below.)
     let (mut state, mut rng) = started(2);
     let pile = bin_from_hand(&mut state, &mut rng, ALICE, 3);
     let hidden = pile[1];
