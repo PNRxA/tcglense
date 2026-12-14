@@ -17,7 +17,7 @@ use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::handlers::tools::play::registry::CallerError;
-use crate::play::types::{Action, CardId, Phase, Placement, SeatId, Zone};
+use crate::play::types::{Action, CardId, Phase, Placement, RandomHandOutcome, SeatId, Zone};
 
 use super::super::{ToolContext, ToolFailure, input_schema, resolve_game, write};
 use super::summary::{self, PlayDetail, PlayTableSummary};
@@ -66,6 +66,49 @@ impl From<PlayPlacement> for Placement {
         match placement {
             PlayPlacement::Top => Placement::Top,
             PlayPlacement::Bottom => Placement::Bottom,
+        }
+    }
+}
+
+/// A public pile a card can be picked from at random (the engine's `Zone`, narrowed to the
+/// two `random_card` accepts).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(rename_all = "snake_case")]
+pub enum PlayPileZone {
+    Graveyard,
+    Exile,
+}
+
+impl From<PlayPileZone> for Zone {
+    fn from(zone: PlayPileZone) -> Self {
+        match zone {
+            PlayPileZone::Graveyard => Zone::Graveyard,
+            PlayPileZone::Exile => Zone::Exile,
+        }
+    }
+}
+
+/// What happens to the cards picked at random from your hand (the engine's
+/// `RandomHandOutcome`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(rename_all = "snake_case")]
+pub enum PlayRandomHandOutcome {
+    /// Into your graveyard.
+    Discard,
+    /// Into your exile.
+    Exile,
+    /// They stay in your hand, revealed to the table.
+    Reveal,
+}
+
+impl From<PlayRandomHandOutcome> for RandomHandOutcome {
+    fn from(outcome: PlayRandomHandOutcome) -> Self {
+        match outcome {
+            PlayRandomHandOutcome::Discard => RandomHandOutcome::Discard,
+            PlayRandomHandOutcome::Exile => RandomHandOutcome::Exile,
+            PlayRandomHandOutcome::Reveal => RandomHandOutcome::Reveal,
         }
     }
 }
@@ -263,11 +306,42 @@ pub enum PlayAction {
     SetPhase {
         phase: PlayPhase,
     },
-    /// Roll a die with this many sides.
+    /// Roll count dice (1–20, default 1) with this many sides (2–1000). The table draws every
+    /// result and logs them (and their total) for everyone.
     Roll {
         sides: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "u32")]
+        count: Option<u32>,
     },
     FlipCoin,
+    /// "Discard / exile / reveal N cards at random": the table picks count cards (1–20; more
+    /// than your hand holds takes the whole hand) at random from YOUR hand — you never choose
+    /// which — and discards them (graveyard), exiles them, or reveals them (they stay in your
+    /// hand). The log names the cards picked.
+    RandomFromHand {
+        count: u32,
+        outcome: PlayRandomHandOutcome,
+    },
+    /// "A card at random from a graveyard / exile": the table picks one card at random from
+    /// any seat's graveyard or exile (seat — yours or another's) and names it in the log.
+    /// cards (card ids in that zone, at most 100) limits the pick to those — e.g. only the
+    /// creature cards — and the log says how many of how many. Nothing moves: to act on the
+    /// pick, its owner moves it with move_card.
+    RandomCard {
+        seat: SeatId,
+        zone: PlayPileZone,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "Vec<CardId>")]
+        cards: Option<Vec<CardId>>,
+    },
+    /// "A player / opponent at random": the table picks one seat still in the game (with
+    /// opponent true, never yours) and names it in the log. Nothing else changes — it does
+    /// not pass the turn.
+    RandomPlayer {
+        #[serde(default)]
+        opponent: bool,
+    },
     /// Say something to the table (shown in the log) — narrate what you cast and why.
     Chat {
         text: String,
@@ -361,8 +435,18 @@ impl From<PlayAction> for Action {
             PlayAction::SetPhase { phase } => Action::SetPhase {
                 phase: phase.into(),
             },
-            PlayAction::Roll { sides } => Action::Roll { sides },
+            PlayAction::Roll { sides, count } => Action::Roll { sides, count },
             PlayAction::FlipCoin => Action::FlipCoin,
+            PlayAction::RandomFromHand { count, outcome } => Action::RandomFromHand {
+                count,
+                outcome: outcome.into(),
+            },
+            PlayAction::RandomCard { seat, zone, cards } => Action::RandomCard {
+                seat,
+                zone: zone.into(),
+                cards,
+            },
+            PlayAction::RandomPlayer { opponent } => Action::RandomPlayer { opponent },
             PlayAction::Chat { text } => Action::Chat { text },
             PlayAction::LookTop { n } => Action::LookTop { n },
             PlayAction::SearchLibrary => Action::SearchLibrary,
@@ -400,6 +484,9 @@ pub fn offered(action: &Action) -> bool {
         | Action::SetPhase { .. }
         | Action::Roll { .. }
         | Action::FlipCoin
+        | Action::RandomFromHand { .. }
+        | Action::RandomCard { .. }
+        | Action::RandomPlayer { .. }
         | Action::Chat { .. }
         | Action::LookTop { .. }
         | Action::SearchLibrary
@@ -459,7 +546,9 @@ pub fn tool() -> Tool {
         format!(
             "Make one move at your own assistant seat in a play table's game (after the host \
              has started it): draw, play or move a card, tap, add counters, change your life, \
-             make tokens, pass the turn, chat, look at the top of your library, concede, … — \
+             make tokens, pass the turn, chat, look at the top of your library, roll dice, \
+             pick cards or a player at random (the table draws every random result and logs \
+             it for everyone — never decide one yourself), concede, … — \
              `action` is one move, chosen by its `type`; card ids come from get_play_table. \
              You can only act for your own seat: cards you control, your own life and \
              counters. The table enforces ownership, not the rules of Magic — play by the \
@@ -606,8 +695,21 @@ mod tests {
             PlayAction::SetPhase {
                 phase: PlayPhase::Combat,
             },
-            PlayAction::Roll { sides: 20 },
+            PlayAction::Roll {
+                sides: 20,
+                count: Some(3),
+            },
             PlayAction::FlipCoin,
+            PlayAction::RandomFromHand {
+                count: 2,
+                outcome: PlayRandomHandOutcome::Discard,
+            },
+            PlayAction::RandomCard {
+                seat: 7,
+                zone: PlayPileZone::Graveyard,
+                cards: Some(vec![1, 2]),
+            },
+            PlayAction::RandomPlayer { opponent: true },
             PlayAction::Chat {
                 text: "hi".to_string(),
             },
@@ -653,8 +755,8 @@ mod tests {
                 "{tag} missing from the schema"
             );
         }
-        // …the samples cover every mirror variant (28), and the three left out are not offered.
-        assert_eq!(offered_tags.len(), 28);
+        // …the samples cover every mirror variant (31), and the three left out are not offered.
+        assert_eq!(offered_tags.len(), 31);
         for withheld in ["set_active", "end_game", "set_position"] {
             assert!(!text.contains(&format!("\"{withheld}\"")), "{withheld}");
         }
@@ -713,6 +815,54 @@ mod tests {
                 y: Some(0.75)
             }
         );
+    }
+
+    #[test]
+    fn the_random_moves_read_their_omitted_fields_as_the_engine_does() {
+        // A roll without count is one die; a random_card without cards is the whole zone; a
+        // random_player without opponent may pick anyone — the same defaults as the socket's.
+        let parsed: PlayAction =
+            serde_json::from_value(serde_json::json!({ "type": "roll", "sides": 6 })).unwrap();
+        assert_eq!(
+            Action::from(parsed),
+            Action::Roll {
+                sides: 6,
+                count: None
+            }
+        );
+        let parsed: PlayAction = serde_json::from_value(
+            serde_json::json!({ "type": "random_card", "seat": 3, "zone": "exile" }),
+        )
+        .unwrap();
+        assert_eq!(
+            Action::from(parsed),
+            Action::RandomCard {
+                seat: 3,
+                zone: Zone::Exile,
+                cards: None
+            }
+        );
+        let parsed: PlayAction =
+            serde_json::from_value(serde_json::json!({ "type": "random_player" })).unwrap();
+        assert_eq!(
+            Action::from(parsed),
+            Action::RandomPlayer { opponent: false }
+        );
+        // Only the two public piles are offered for a random card.
+        for zone in ["library", "hand", "battlefield", "command"] {
+            let refused = serde_json::from_value::<PlayAction>(
+                serde_json::json!({ "type": "random_card", "seat": 3, "zone": zone }),
+            );
+            assert!(refused.is_err(), "{zone}");
+        }
+        for outcome in ["discard", "exile", "reveal"] {
+            let parsed: PlayAction = serde_json::from_value(
+                serde_json::json!({ "type": "random_from_hand", "count": 1, "outcome": outcome }),
+            )
+            .unwrap();
+            let engine = serde_json::to_value(Action::from(parsed)).unwrap();
+            assert_eq!(engine["outcome"], outcome);
+        }
     }
 
     #[test]

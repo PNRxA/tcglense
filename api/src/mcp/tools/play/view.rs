@@ -201,7 +201,8 @@ pub struct PlaySeat {
 #[derive(Debug, Clone, Serialize)]
 pub struct PlayLogLine {
     pub id: u32,
-    /// `action`, `chat` or `system`.
+    /// `action`, `chat`, `system` or `random` (a result the table drew: a roll, a coin, a
+    /// card or player picked at random).
     pub kind: crate::play::types::LogKind,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seat_id: Option<SeatId>,

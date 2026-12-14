@@ -1,0 +1,241 @@
+//! The at-random picks: what a manual table cannot do by hand without someone choosing.
+//! Each draws its result here, from the room's [`PlayRng`] over candidates enumerated in a
+//! fixed order from the state (never from anything the client sent but the pool it may
+//! propose), and announces it in **one** [`LogKind::Random`] line the whole table reads.
+//!
+//! - [`random_from_hand`] — the actor's **own** hand only: `count` cards drawn without
+//!   replacement, then discarded / exiled through the ordinary move (`moves::relocate`, so
+//!   every side effect of a move holds) or revealed. The log names them — they land
+//!   somewhere public or are revealed — through `log::move_label` / `log::hidden_label`.
+//! - [`random_card`] — any seat's graveyard or exile, the whole zone or a proposed subset of
+//!   it, only among cards the table can see (`log::is_shown`). It **only announces**: nothing
+//!   moves and no card changes, whoever's zone it is; the owner then moves the named card.
+//! - [`random_player`] — a seat still in the game (or an opponent). Announces only.
+
+use chrono::{DateTime, Utc};
+
+use crate::play::engine::log::{hidden_label, is_shown, move_label, push_log, zone_label};
+use crate::play::engine::moves::relocate;
+use crate::play::engine::table::{require_seat, seat_name, seat_pos, turn_order};
+use crate::play::engine::{ActionError, Changes, MAX_RANDOM_CANDIDATES, MAX_RANDOM_CARDS};
+use crate::play::rng::PlayRng;
+use crate::play::types::{CardId, LogKind, Placement, RandomHandOutcome, RoomState, SeatId, Zone};
+use crate::play::view::card_view;
+
+/// "a card" / "3 cards" — the at-random lines' count.
+fn count_phrase(n: usize) -> String {
+    if n == 1 {
+        "a card".to_string()
+    } else {
+        format!("{n} cards")
+    }
+}
+
+/// Pick `count` cards (1..=[`MAX_RANDOM_CARDS`], clamped to the hand) at random from the
+/// actor's hand — every card in it a candidate, a revealed one too — and discard, exile or
+/// reveal them. An empty hand is refused.
+pub(super) fn random_from_hand(
+    state: &mut RoomState,
+    actor: SeatId,
+    count: u32,
+    outcome: RandomHandOutcome,
+    rng: &mut PlayRng,
+    now: DateTime<Utc>,
+    changes: &mut Changes,
+) -> Result<(), ActionError> {
+    let who = seat_name(state, actor);
+    if count == 0 || count > MAX_RANDOM_CARDS {
+        return Err(ActionError::Invalid(
+            "pick between 1 and 20 cards at random",
+        ));
+    }
+    let pos = require_seat(state, actor)?;
+    // Hand order is the candidates' order: fixed by the state, never by the client.
+    let hand = state.seats[pos].hand.clone();
+    if hand.is_empty() {
+        return Err(ActionError::Invalid("your hand is empty"));
+    }
+    let picked: Vec<CardId> = rng
+        .sample(hand.len(), count as usize)
+        .into_iter()
+        .map(|i| hand[i])
+        .collect();
+
+    let mut names = Vec::with_capacity(picked.len());
+    for id in &picked {
+        match outcome {
+            RandomHandOutcome::Reveal => {
+                if let Some(card) = state.cards.get_mut(id) {
+                    card.revealed = true;
+                    names.push(hidden_label(card));
+                }
+                changes.cards.insert(*id);
+            }
+            RandomHandOutcome::Discard | RandomHandOutcome::Exile => {
+                let to = if outcome == RandomHandOutcome::Discard {
+                    Zone::Graveyard
+                } else {
+                    Zone::Exile
+                };
+                if let Some(card) = state.cards.get(id) {
+                    names.push(move_label(&card.def.name, Zone::Hand, to, false, false));
+                }
+                // The move's own line is dropped: this action logs once, below.
+                let _ = relocate(
+                    state,
+                    actor,
+                    *id,
+                    to,
+                    Some(Placement::Top),
+                    None,
+                    None,
+                    None,
+                    changes,
+                );
+            }
+        }
+    }
+    changes.seats.insert(actor);
+
+    let n = names.len();
+    let cards = count_phrase(n);
+    let list = names.join(", ");
+    let text = match outcome {
+        RandomHandOutcome::Discard => format!("{who} discarded {cards} at random: {list}"),
+        RandomHandOutcome::Exile => {
+            format!("{who} exiled {cards} at random from their hand: {list}")
+        }
+        RandomHandOutcome::Reveal => {
+            format!("{who} revealed {cards} at random from their hand: {list}")
+        }
+    };
+    push_log(state, now, LogKind::Random, Some(actor), text);
+
+    Ok(())
+}
+
+/// Announce a card picked at random from `seat`'s graveyard or exile — among `cards` when
+/// given (each in that zone, once, at most [`MAX_RANDOM_CANDIDATES`]), else the whole zone.
+/// Only cards the table can see are candidates. Moves nothing.
+pub(super) fn random_card(
+    state: &mut RoomState,
+    actor: SeatId,
+    seat: SeatId,
+    zone: Zone,
+    cards: Option<Vec<CardId>>,
+    rng: &mut PlayRng,
+    now: DateTime<Utc>,
+) -> Result<(), ActionError> {
+    let who = seat_name(state, actor);
+    if !matches!(zone, Zone::Graveyard | Zone::Exile) {
+        return Err(ActionError::Invalid(
+            "pick at random from a graveyard or exile",
+        ));
+    }
+    let pos = seat_pos(state, seat).ok_or(ActionError::NoSuchSeat)?;
+    let pile: Vec<CardId> = match zone {
+        Zone::Graveyard => state.seats[pos].graveyard.clone(),
+        _ => state.seats[pos].exile.clone(),
+    };
+    let shown = |id: &CardId| state.cards.get(id).is_some_and(is_shown);
+
+    let candidates: Vec<CardId> = match &cards {
+        None => pile.iter().copied().filter(shown).collect(),
+        Some(given) => {
+            if given.is_empty() {
+                return Err(ActionError::Invalid("no cards given"));
+            }
+            if given.len() > MAX_RANDOM_CANDIDATES {
+                return Err(ActionError::Invalid("pick among at most 100 cards"));
+            }
+            let mut seen = std::collections::BTreeSet::new();
+            if !given.iter().all(|id| seen.insert(*id)) {
+                return Err(ActionError::Invalid("those cards repeat"));
+            }
+            for id in given {
+                if !pile.contains(id) {
+                    // A card the actor can see elsewhere is in the wrong zone; one it cannot
+                    // (a library card, another seat's hand) reads as unknown — never an
+                    // existence oracle over a hidden zone.
+                    let visible = state
+                        .cards
+                        .get(id)
+                        .is_some_and(|card| card_view(card, Some(actor)).is_some());
+                    return Err(if visible {
+                        ActionError::WrongZone
+                    } else {
+                        ActionError::NoSuchCard
+                    });
+                }
+                if !shown(id) {
+                    return Err(ActionError::Invalid("the table can't see that card"));
+                }
+            }
+            // The zone's own order, not the order proposed.
+            pile.iter()
+                .copied()
+                .filter(|id| given.contains(id))
+                .collect()
+        }
+    };
+    if candidates.is_empty() {
+        return Err(ActionError::Invalid("there is no card there to pick"));
+    }
+
+    let pick = candidates[rng.below(candidates.len() as u32) as usize];
+    let name = state.cards.get(&pick).map(hidden_label).unwrap_or_default();
+    let whose = if seat == actor {
+        "their".to_string()
+    } else {
+        format!("{}'s", state.seats[pos].name)
+    };
+    let place = zone_label(zone);
+    let text = if cards.is_some() {
+        let all = pile.len();
+        let noun = if all == 1 { "card" } else { "cards" };
+        format!(
+            "{who} picked a card at random from {} of the {all} {noun} in {whose} {place}: {name}",
+            candidates.len()
+        )
+    } else {
+        format!("{who} picked a card at random from {whose} {place}: {name}")
+    };
+    push_log(state, now, LogKind::Random, Some(actor), text);
+
+    Ok(())
+}
+
+/// Announce a seat still in the game picked at random (with `opponent`, never the actor).
+pub(super) fn random_player(
+    state: &mut RoomState,
+    actor: SeatId,
+    opponent: bool,
+    rng: &mut PlayRng,
+    now: DateTime<Utc>,
+) -> Result<(), ActionError> {
+    let who = seat_name(state, actor);
+    // Table order: fixed by the state.
+    let candidates: Vec<usize> = turn_order(state)
+        .into_iter()
+        .filter(|i| !state.seats[*i].out && !(opponent && state.seats[*i].id == actor))
+        .collect();
+    if candidates.is_empty() {
+        return Err(ActionError::Invalid(if opponent {
+            "there is no opponent left to pick"
+        } else {
+            "there is no player left to pick"
+        }));
+    }
+    let pick = candidates[rng.below(candidates.len() as u32) as usize];
+    let name = state.seats[pick].name.clone();
+    let what = if opponent { "an opponent" } else { "a player" };
+    push_log(
+        state,
+        now,
+        LogKind::Random,
+        Some(actor),
+        format!("{who} picked {what} at random: {name}"),
+    );
+
+    Ok(())
+}

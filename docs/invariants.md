@@ -1066,7 +1066,10 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   version, a per-viewer patch to every socket; a move the engine refuses changes nothing (not
   even presence). **(4) The input mirrors `Action`.**
   `play_action`'s `action` is `PlayAction`, the engine enum's tags and fields with
-  assistant-facing docs and a defaulted `count`; an omitted `x`/`y` passes through as absent
+  assistant-facing docs and a defaulted `count` (`create_token`'s; `roll`'s `count`, a
+  `random_card`'s `cards` and a `random_player`'s `opponent` stay absent / `false` exactly as
+  on the socket, and `random_card`'s `zone` is narrowed to `graveyard` / `exile` in the schema —
+  the same JSON either way); an omitted `x`/`y` passes through as absent
   (never a made-up centre) so the engine's auto-layout files the card into its type's row —
   the descriptions tell the assistant to omit them; the conversion is an exhaustive
   `match`, `action::offered` is an exhaustive `match` over `Action` (checked at run time
@@ -2264,7 +2267,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   entries this call added however many fell off the front. A refused action leaves the state
   untouched — every arm validates before it mutates — so an `ActionError` is never half an
   action. A new action goes in the arm's own module (`engine::moves` zones + the two library
-  reads, `engine::cards` permanents + tokens, `engine::players` life/turn/chat/endings) over
+  reads, `engine::cards` permanents + tokens, `engine::players` life/turn/dice/chat/endings, `engine::random` the at-random picks) over
   the shared lookups in `engine::table`; the ownership check `controlled` and the holder rule
   `holder_of` have exactly one definition each and keep it. A battlefield arrival **without
   a position** is placed by the one auto-layout, `engine::layout::auto_slot` — four rows by
@@ -2323,6 +2326,23 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   enforced anywhere**, deliberately; this is a manual table, the log is the record, and
   "fixing" that would be a different product. Said once here so no future rule-check has a
   precedent to cite.
+- **Every random outcome at the table is the engine's draw, announced once to everyone.** A
+  roll (`count` dice), a coin, `random_from_hand`, `random_card` and `random_player` draw
+  their result inside `engine::apply` from the room's `PlayRng` — never supplied, chosen or
+  seeded by a client, and nothing about a draw goes back privately — over candidates
+  enumerated in a fixed order from the state (hand order, zone order, `turn_order`), and log
+  it as **one** `LogKind::Random` line for the whole table (one version, however many dice
+  or cards; a refusal is decided before anything is drawn). `random_from_hand` is the hand
+  **owner's** alone (no seat parameter): it picks without replacement (`PlayRng::sample`)
+  over the whole hand, moves a discard / exile through the ordinary move body
+  (`moves::relocate`, its per-card line dropped for the one line), and names only cards that
+  land somewhere public or become revealed — through `log::move_label` / `log::hidden_label`,
+  never `def.name` directly. `random_card` reads a public pile only (graveyard / exile, any
+  seat's), draws only among cards `log::is_shown` says the table can see (the predicate
+  `hidden_label` names by), and **only announces — it never moves or changes a card**, even
+  the actor's own: ownership stays with the ordinary move. `random_player` only announces
+  too (never sets the active seat). A shuffle and `bottom_random` have no outcome to show
+  and stay `Action` lines.
 - **A seat, not an account, is the unit of authorization — and the invite code is not a
   credential.** A guest joins with nothing but a display name, so everything a seat does is
   proved by its **seat token**: 32 CSPRNG bytes through `auth::secret`, stored only as a

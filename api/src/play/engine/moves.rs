@@ -374,7 +374,7 @@ pub(super) fn search_library(
 }
 
 /// The shared body of `move_card` / `move_library_card`, after the caller has established
-/// that `id` exists and the actor may move it.
+/// that `id` exists and the actor may move it: [`relocate`], then its one log line.
 #[allow(clippy::too_many_arguments)]
 fn move_card_core(
     state: &mut RoomState,
@@ -388,9 +388,28 @@ fn move_card_core(
     now: DateTime<Utc>,
     changes: &mut Changes,
 ) {
-    let Some(card) = state.cards.get(&id) else {
-        return;
-    };
+    if let Some(text) = relocate(state, actor, id, to, placement, x, y, face_down, changes) {
+        push_log(state, now, LogKind::Action, Some(actor), text);
+    }
+}
+
+/// The move itself, without its log line — every side effect (the battlefield resets, a
+/// token's deletion, detaching, placement, the peek bookkeeping, `changes`) — answering the
+/// line a lone move logs (`None` for an unknown id, which moves nothing). `move_card_core`
+/// logs it; `random::random_from_hand` moves several cards and logs them as one line.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn relocate(
+    state: &mut RoomState,
+    actor: SeatId,
+    id: CardId,
+    to: Zone,
+    placement: Option<Placement>,
+    x: Option<f32>,
+    y: Option<f32>,
+    face_down: Option<bool>,
+    changes: &mut Changes,
+) -> Option<String> {
+    let card = state.cards.get(&id)?;
     let from = card.zone;
     let holder = holder_of(card);
     let owner = card.owner;
@@ -435,8 +454,7 @@ fn move_card_core(
     if leaving_battlefield && is_token {
         state.cards.remove(&id);
         changes.removed.insert(id);
-        push_log(state, now, LogKind::Action, Some(actor), text);
-        return;
+        return Some(text);
     }
 
     let touching_battlefield = from == Zone::Battlefield || to == Zone::Battlefield;
@@ -500,5 +518,5 @@ fn move_card_core(
         clear_peeked(state, destination);
     }
     changes.cards.insert(id);
-    push_log(state, now, LogKind::Action, Some(actor), text);
+    Some(text)
 }
