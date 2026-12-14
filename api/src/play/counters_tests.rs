@@ -4,7 +4,7 @@
 //! action shares. Each step asserts the engine's contract — a success bumps the version by
 //! exactly one and appends at most one log line; a refusal changes nothing at all.
 
-use super::engine::{self, ActionError, NOTHING_TO_CHANGE};
+use super::engine::{self, ActionError};
 use super::rng::PlayRng;
 use super::tests::{
     ALICE, BOB, act, card_def, card_of, commander_of, fails, last_log, mv, now, play_from_hand,
@@ -43,10 +43,6 @@ pub(super) fn refused(
     let err = fails(state, rng, actor, action);
     assert_eq!(*state, before, "a refusal leaves the table untouched");
     err
-}
-
-fn nothing() -> ActionError {
-    ActionError::Invalid(NOTHING_TO_CHANGE)
 }
 
 fn counter(card: CardId, name: &str, delta: i32) -> Action {
@@ -116,7 +112,7 @@ fn a_suspended_card_lives_its_whole_life_in_exile() {
     // A further tick has nothing to remove: refused, no version, no log.
     assert_eq!(
         refused(&mut state, &mut rng, ALICE, counter(card, "time", -1)),
-        nothing()
+        ActionError::Invalid("that card has none of that counter to remove")
     );
 
     // Even a counter left behind falls off when it is cast — the spell is a new object.
@@ -333,7 +329,7 @@ fn a_commanders_casts_follow_it_through_every_zone() {
     );
     assert_eq!(
         refused(&mut state, &mut rng, ALICE, cast(general, -1)),
-        nothing()
+        ActionError::Invalid("that commander hasn't been cast")
     );
     step(&mut state, &mut rng, ALICE, cast(general, 500));
     assert_eq!(
@@ -342,7 +338,7 @@ fn a_commanders_casts_follow_it_through_every_zone() {
     );
     assert_eq!(
         refused(&mut state, &mut rng, ALICE, cast(general, 1)),
-        nothing()
+        ActionError::Invalid("that cast count is already at its maximum")
     );
     for delta in [0, i32::MIN, i32::MAX] {
         assert!(matches!(
@@ -780,7 +776,7 @@ fn player_counters_are_bounded_free_text() {
     // "−" on a counter the seat doesn't hold is a no-op, refused — cap or no cap.
     assert_eq!(
         refused(&mut state, &mut rng, ALICE, player_counter("poison", -1)),
-        nothing()
+        ActionError::Invalid("that counter is already at zero")
     );
     // Another seat's counters are its own.
     assert!(seat_of(&state, BOB).counters.is_empty());
@@ -829,7 +825,7 @@ fn every_total_that_would_not_move_is_refused() {
                 delta: -1
             }
         ),
-        nothing()
+        ActionError::Invalid("that commander damage is already at zero")
     );
     step(
         &mut state,
@@ -860,7 +856,7 @@ fn every_total_that_would_not_move_is_refused() {
                 delta: -1
             }
         ),
-        nothing()
+        ActionError::Invalid("that commander damage is already at zero")
     );
 
     // Life at its floor and its ceiling.
@@ -868,12 +864,12 @@ fn every_total_that_would_not_move_is_refused() {
     state.seats[pos].life = engine::MIN_LIFE;
     assert_eq!(
         refused(&mut state, &mut rng, ALICE, Action::Life { delta: -1 }),
-        nothing()
+        ActionError::Invalid("life is already at its minimum")
     );
     state.seats[pos].life = engine::MAX_LIFE;
     assert_eq!(
         refused(&mut state, &mut rng, ALICE, Action::Life { delta: 5 }),
-        nothing()
+        ActionError::Invalid("life is already at its maximum")
     );
     step(&mut state, &mut rng, ALICE, Action::Life { delta: -5 });
 
@@ -881,8 +877,293 @@ fn every_total_that_would_not_move_is_refused() {
     let card = play_from_hand(&mut state, &mut rng, ALICE, 0);
     assert_eq!(
         refused(&mut state, &mut rng, ALICE, counter(card, "+1/+1", -1)),
-        nothing()
+        ActionError::Invalid("that card has none of that counter to remove")
     );
-    // The message is the one the SPA can recognise.
-    assert_eq!(nothing().to_string(), "nothing to change");
+}
+
+// ---------- The library: revealed tops, re-minted ids ----------
+
+fn library_move(card: CardId, zone: Zone, placement: Option<Placement>) -> Action {
+    Action::MoveLibraryCard {
+        card,
+        zone,
+        placement,
+        x: None,
+        y: None,
+        face_down: None,
+    }
+}
+
+/// The one id in `state` whose card is named `name` (every test deck's names are unique).
+fn id_named(state: &RoomState, name: &str) -> CardId {
+    let ids: Vec<CardId> = state
+        .cards
+        .values()
+        .filter(|c| c.def.name == name)
+        .map(|c| c.id)
+        .collect();
+    assert_eq!(ids.len(), 1, "{name}");
+    ids[0]
+}
+
+#[test]
+fn a_revealed_library_top_is_readable_but_takes_no_counter_or_cast() {
+    let (mut state, mut rng) = started(2);
+    let general = commander_of(&state, ALICE);
+    step(&mut state, &mut rng, ALICE, cast(general, 1));
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::MoveCard {
+            card: general,
+            zone: Zone::Library,
+            placement: Some(Placement::Top),
+            x: None,
+            y: None,
+            face_down: None,
+            face: None,
+        },
+    );
+    step(&mut state, &mut rng, ALICE, Action::RevealTop { n: 1 });
+    assert_eq!(seat_of(&state, ALICE).library[0], general);
+
+    // Every seat can read the shown top (`view::sees_def` with the shown tops) — and acting on
+    // it is a zone answer, the one `clone_card` gives a shown top: a library is not a zone a
+    // counter or a cast is recorded in, for its owner or anyone else.
+    for actor in [ALICE, BOB] {
+        assert_eq!(
+            refused(&mut state, &mut rng, actor, counter(general, "+1/+1", 1)),
+            ActionError::WrongZone,
+            "{actor:?} counter"
+        );
+        assert_eq!(
+            refused(&mut state, &mut rng, actor, cast(general, 1)),
+            ActionError::WrongZone,
+            "{actor:?} cast"
+        );
+    }
+    // A library card below the shown top is unknown to every seat, its owner included — the
+    // answer a made-up id gets.
+    let below = seat_of(&state, ALICE).library[1];
+    for actor in [ALICE, BOB] {
+        assert_eq!(
+            refused(&mut state, &mut rng, actor, counter(below, "+1/+1", 1)),
+            ActionError::NoSuchCard
+        );
+        assert_eq!(
+            refused(&mut state, &mut rng, actor, cast(below, 1)),
+            ActionError::NoSuchCard
+        );
+    }
+    // So is another seat's unrevealed hand card (no `not_your_card` existence oracle).
+    let bobs = seat_of(&state, BOB).hand[0];
+    assert_eq!(
+        refused(&mut state, &mut rng, ALICE, counter(bobs, "+1/+1", 1)),
+        ActionError::NoSuchCard
+    );
+    assert_eq!(
+        refused(&mut state, &mut rng, ALICE, cast(bobs, 1)),
+        ActionError::NoSuchCard
+    );
+    // Revealed, it is readable: a zone answer.
+    step(
+        &mut state,
+        &mut rng,
+        BOB,
+        Action::Reveal {
+            card: bobs,
+            revealed: true,
+        },
+    );
+    assert_eq!(
+        refused(&mut state, &mut rng, ALICE, counter(bobs, "+1/+1", 1)),
+        ActionError::WrongZone
+    );
+
+    // The shown top carries no counters (a library card never has any) and its cast count,
+    // which every viewer may read: the card is readable to all of them.
+    for viewer in [Some(ALICE), Some(BOB), None] {
+        let snapshot = view::snapshot_for(&state, viewer);
+        let seen = snapshot
+            .cards
+            .iter()
+            .find(|c| c.id == general)
+            .expect("the shown top is in every view");
+        assert!(seen.revealed && seen.zone == Zone::Library);
+        assert!(seen.counters.is_empty());
+        assert_eq!(seen.commander_casts, 1);
+    }
+}
+
+#[test]
+fn a_commanders_casts_survive_a_shuffle_into_the_library_and_its_counters_do_not() {
+    let (mut state, mut rng) = started(2);
+    let general = commander_of(&state, ALICE);
+    let name = card_of(&state, general).def.name.clone();
+    step(&mut state, &mut rng, ALICE, cast(general, 2));
+    step(&mut state, &mut rng, ALICE, counter(general, "+1/+1", 3));
+    assert_eq!(card_of(&state, general).counters.get("+1/+1"), Some(&3));
+
+    // Into the library: the counters fall off (a zone change), the casts stay.
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::MoveCard {
+            card: general,
+            zone: Zone::Library,
+            placement: Some(Placement::Top),
+            x: None,
+            y: None,
+            face_down: None,
+            face: None,
+        },
+    );
+    assert!(card_of(&state, general).counters.is_empty());
+
+    // The shuffle re-mints every library id (`library::remint`): the old id is gone, and the
+    // commander under its fresh one keeps its cast count — commander tax is the card's, not
+    // the id's — and no counter.
+    let version = state.version;
+    let outcome = act(&mut state, &mut rng, ALICE, Action::Shuffle);
+    assert_eq!(state.version, version.wrapping_add(1));
+    assert!(!state.cards.contains_key(&general), "the old id is gone");
+    let fresh = id_named(&state, &name);
+    assert_ne!(fresh, general);
+    assert_eq!(card_of(&state, fresh).commander_casts, 2);
+    assert!(card_of(&state, fresh).counters.is_empty());
+    // Nobody is sent the fresh id, so nobody can pair it with the old one: the patch takes the
+    // old id away from every viewer (it was public a move ago) and shows no library card.
+    for viewer in [Some(ALICE), Some(BOB), None] {
+        let patch = view::patch_for(&state, &outcome.changes, viewer);
+        assert!(patch.cards.iter().all(|c| c.id != fresh));
+    }
+
+    // Find it (a search shows the whole library), put it on top, show it: every viewer reads
+    // its two casts there — no new information, the card is readable to them all.
+    act(&mut state, &mut rng, ALICE, Action::SearchLibrary);
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        library_move(fresh, Zone::Library, Some(Placement::Top)),
+    );
+    step(&mut state, &mut rng, ALICE, Action::RevealTop { n: 1 });
+    for viewer in [Some(ALICE), Some(BOB), None] {
+        let snapshot = view::snapshot_for(&state, viewer);
+        let seen = snapshot
+            .cards
+            .iter()
+            .find(|c| c.id == fresh)
+            .expect("shown");
+        assert_eq!(seen.commander_casts, 2);
+        assert!(seen.counters.is_empty());
+    }
+
+    // Back to the command zone: two casts, no counters, and the next cast is the third.
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        library_move(fresh, Zone::Command, None),
+    );
+    assert_eq!(card_of(&state, fresh).zone, Zone::Command);
+    assert_eq!(card_of(&state, fresh).commander_casts, 2);
+    assert!(card_of(&state, fresh).counters.is_empty());
+    step(&mut state, &mut rng, ALICE, cast(fresh, 1));
+    assert_eq!(
+        last_log(&state),
+        format!("Alice has cast {name} from the command zone 3 times (tax 6)")
+    );
+}
+
+#[test]
+fn every_no_look_library_move_clears_counters_and_keeps_casts() {
+    // `move_from_library` (mill, exile, manifest, to hand) and a `from_top` placement all go
+    // through `moves::relocate` — the zone change that clears counters.
+    for (zone, face_down) in [
+        (Zone::Graveyard, None),
+        (Zone::Exile, None),
+        (Zone::Battlefield, Some(true)),
+        (Zone::Hand, None),
+    ] {
+        let (mut state, mut rng) = started(2);
+        let general = commander_of(&state, ALICE);
+        step(&mut state, &mut rng, ALICE, cast(general, 2));
+        step(&mut state, &mut rng, ALICE, counter(general, "+1/+1", 2));
+        step(
+            &mut state,
+            &mut rng,
+            ALICE,
+            Action::MoveCard {
+                card: general,
+                zone: Zone::Library,
+                placement: Some(Placement::FromTop(1)),
+                x: None,
+                y: None,
+                face_down: None,
+                face: None,
+            },
+        );
+        assert!(card_of(&state, general).counters.is_empty());
+        // A stray counter cannot exist in a library; plant one to prove the move clears it.
+        state
+            .cards
+            .get_mut(&general)
+            .unwrap()
+            .counters
+            .insert("x".to_string(), 1);
+        step(
+            &mut state,
+            &mut rng,
+            ALICE,
+            Action::MoveFromLibrary {
+                n: 1,
+                zone,
+                from: None,
+                face_down,
+            },
+        );
+        let card = card_of(&state, general);
+        assert_eq!(card.zone, zone);
+        assert!(card.counters.is_empty(), "{zone:?}");
+        assert_eq!(card.commander_casts, 2, "{zone:?}");
+        if face_down == Some(true) {
+            // A manifested commander is face down: its casts hidden from the other seats.
+            let seen = view::card_view(card, Some(BOB)).expect("an id on the battlefield");
+            assert!(seen.def.is_none());
+            assert_eq!(seen.commander_casts, 0);
+        }
+    }
+}
+
+#[test]
+fn knows_of_is_exactly_when_the_view_holds_the_card() {
+    // The trackers' readability check (`view::knows_of`) and the view (`card_view_with`) must
+    // never disagree, a shown library top and a face-down permanent included.
+    let (mut state, mut rng) = started(2);
+    let card = play_from_hand(&mut state, &mut rng, ALICE, 0);
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::SetFaceDown {
+            card,
+            face_down: true,
+        },
+    );
+    step(&mut state, &mut rng, BOB, Action::RevealTop { n: 2 });
+    let shown = view::shown_library_cards(&state);
+    assert_eq!(shown.len(), 2);
+    for viewer in [Some(ALICE), Some(BOB), None] {
+        for instance in state.cards.values() {
+            assert_eq!(
+                view::knows_of(instance, viewer, &shown),
+                view::card_view_with(instance, viewer, &shown).is_some(),
+                "{viewer:?} {:?}",
+                instance.zone
+            );
+        }
+    }
 }

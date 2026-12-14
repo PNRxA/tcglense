@@ -1,20 +1,21 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Bot, Crown, WifiOff } from '@lucide/vue'
+import { Bot, Crown, Eye, WifiOff } from '@lucide/vue'
 import PlayBattlefield from '@/components/play/table/PlayBattlefield.vue'
 import PlayCard from '@/components/play/table/PlayCard.vue'
 import PlayCardMenu from '@/components/play/table/PlayCardMenu.vue'
 import PlaySeatMarkers from '@/components/play/table/PlaySeatMarkers.vue'
 import { usePlayTableContext } from '@/composables/usePlayTable'
-import { seatColor } from '@/lib/playTable'
+import { revealedTopLabel, seatColor } from '@/lib/playTable'
 import { cardHasMarks } from '@/lib/playCounters'
 import type { PlayCardView, PlaySeatSnapshot, PlayZone } from '@/lib/api/play'
 
 // One opponent, as seen from across the table.
 //
 // What is shown is decided by the server, not here: their hand and library arrive as **counts**
-// (`hand_count` / `library_count`, with no ids at all), their face-down permanents arrive with
-// `def: null`. So this board cannot leak what it doesn't have — the privacy rule lives in
+// (`hand_count` / `library_count`, with no ids at all) — except a library top they have
+// revealed (`library_top`), which every viewer gets as real cards — and their face-down
+// permanents arrive with `def: null`. So this board cannot leak what it doesn't have — the privacy rule lives in
 // `view.rs`, and the UI simply renders whatever it was given.
 //
 // Their battlefield is the real thing scaled down (proportioned so the server's four rows all
@@ -45,6 +46,10 @@ const damageTaken = computed(() =>
 function markedIn(zone: 'graveyard' | 'exile'): number {
   return (table.store.cardsIn(props.seat.id, zone) as PlayCardView[]).filter(cardHasMarks).length
 }
+/** Their library's revealed top, top first — public, so shown face up. */
+const libraryTop = computed<PlayCardView[]>(
+  () => table.store.cardsIn(props.seat.id, 'library') as PlayCardView[],
+)
 const isActive = computed(() => table.store.turn?.active_seat === props.seat.id)
 
 function openZone(zone: PlayZone) {
@@ -112,7 +117,30 @@ function sourceName(seatId: number): string {
       <span class="bg-muted text-muted-foreground rounded px-1.5 py-0.5">
         Hand {{ seat.hand_count }}
       </span>
-      <span class="bg-muted text-muted-foreground rounded px-1.5 py-0.5">
+      <!-- A revealed top turns the library count into a way in: the top card face up, and a
+           click lists everything showing. -->
+      <button
+        v-if="libraryTop.length > 0"
+        type="button"
+        class="bg-info/15 text-info hover:bg-info/25 flex items-center gap-1 rounded px-1.5 py-0.5"
+        :aria-label="`Library ${seat.library_count}, ${revealedTopLabel(libraryTop)}`"
+        data-play-revealed
+        @click="table.openRevealedTop(seat.id)"
+      >
+        <span class="w-4 shrink-0">
+          <PlayCard
+            :card="libraryTop[0]!"
+            :game="table.store.game"
+            size="small"
+            :interactive="false"
+            :marks="false"
+          />
+        </span>
+        Library {{ seat.library_count }} <Eye class="size-3" aria-hidden="true" />{{
+          libraryTop.length
+        }}
+      </button>
+      <span v-else class="bg-muted text-muted-foreground rounded px-1.5 py-0.5">
         Library {{ seat.library_count }}
       </span>
       <!-- A count only: their sideboard's cards are never sent, so there is nothing to open. -->

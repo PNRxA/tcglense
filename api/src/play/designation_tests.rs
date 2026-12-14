@@ -6,7 +6,7 @@
 //! line; a refusal changes nothing).
 
 use super::counters_tests::{refused, step};
-use super::engine::{self, ActionError, NOTHING_TO_CHANGE};
+use super::engine::{self, ActionError};
 use super::rng::PlayRng;
 use super::tests::{ALICE, BOB, CARA, act, card_of, last_log, lobby, now, seat_of, started};
 use super::types::{
@@ -37,10 +37,6 @@ fn blessing(on: bool) -> Action {
 
 fn day_night(value: Option<DayNight>) -> Action {
     Action::SetDayNight { value }
-}
-
-fn nothing() -> ActionError {
-    ActionError::Invalid(NOTHING_TO_CHANGE)
 }
 
 #[test]
@@ -139,7 +135,7 @@ fn day_and_night_are_set_by_anyone_in_and_refused_unchanged() {
     assert_eq!(last_log(&state), "Alice made it day");
     assert_eq!(
         refused(&mut state, &mut rng, BOB, day_night(Some(DayNight::Day))),
-        nothing()
+        ActionError::Invalid("it is already day")
     );
     step(&mut state, &mut rng, BOB, day_night(Some(DayNight::Night)));
     assert_eq!(last_log(&state), "Bob made it night");
@@ -148,7 +144,7 @@ fn day_and_night_are_set_by_anyone_in_and_refused_unchanged() {
     assert_eq!(last_log(&state), "Alice cleared day/night");
     assert_eq!(
         refused(&mut state, &mut rng, ALICE, day_night(None)),
-        nothing()
+        ActionError::Invalid("it is already neither day nor night")
     );
 }
 
@@ -168,13 +164,13 @@ fn the_citys_blessing_is_the_seats_own_and_survives_a_concede() {
     assert_eq!(last_log(&state), "Alice has the city's blessing");
     assert_eq!(
         refused(&mut state, &mut rng, ALICE, blessing(true)),
-        nothing()
+        ActionError::Invalid("you already have the city's blessing")
     );
     step(&mut state, &mut rng, ALICE, blessing(false));
     assert_eq!(last_log(&state), "Alice no longer has the city's blessing");
     assert_eq!(
         refused(&mut state, &mut rng, ALICE, blessing(false)),
-        nothing()
+        ActionError::Invalid("you don't have the city's blessing")
     );
 
     // The patch of a flag change carries the seat, flags and all, to every viewer.
@@ -304,4 +300,54 @@ fn a_table_saved_before_designations_and_cast_counts_still_reads() {
     snap.as_object_mut().unwrap().remove("table");
     let back: super::types::Snapshot = serde_json::from_value(snap).unwrap();
     assert_eq!(back.table, TableState::default());
+}
+
+#[test]
+fn an_out_host_keeps_its_table_powers_but_never_a_designation_or_day_night() {
+    let (mut state, mut rng) = started(3);
+    assert!(seat_of(&state, ALICE).is_host);
+    step(&mut state, &mut rng, ALICE, take(Designation::Monarch));
+    step(&mut state, &mut rng, ALICE, take(Designation::Initiative));
+    step(&mut state, &mut rng, ALICE, blessing(true));
+    assert_eq!(state.turn.active_seat, Some(ALICE));
+
+    // The active host concedes holding both: one version, one log line saying both are
+    // unclaimed and passing the turn (the concede's own walk).
+    let log_before = state.log.len();
+    let version = state.version;
+    step(&mut state, &mut rng, ALICE, Action::Concede);
+    assert_eq!(state.version, version + 1);
+    assert_eq!(state.log.len(), log_before + 1);
+    assert_eq!(
+        last_log(&state),
+        "Alice conceded — the monarch and the initiative are unclaimed — Bob's turn (turn 2)"
+    );
+    assert_eq!(state.table.monarch, None);
+    assert_eq!(state.table.initiative, None);
+    assert_eq!(state.turn.active_seat, Some(BOB));
+
+    // Out, the host can take nothing back, set no day/night and touch no seat flag…
+    for action in [
+        take(Designation::Monarch),
+        take(Designation::Initiative),
+        give_up(Designation::Monarch),
+        day_night(Some(DayNight::Day)),
+        blessing(false),
+    ] {
+        assert_eq!(
+            refused(&mut state, &mut rng, ALICE, action),
+            ActionError::SeatOut
+        );
+    }
+    // …while its host power still works (and passes the turn to a seat still in).
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::SetActive { seat: CARA },
+    );
+    assert_eq!(state.turn.active_seat, Some(CARA));
+    // A seat still in takes the monarch that went unclaimed.
+    step(&mut state, &mut rng, BOB, take(Designation::Monarch));
+    assert_eq!(state.table.monarch, Some(BOB));
 }

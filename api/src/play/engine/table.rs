@@ -8,6 +8,7 @@
 
 use crate::play::engine::ActionError;
 use crate::play::types::{CardId, CardInstance, RoomState, SeatId, SeatState, Zone};
+use crate::play::view::{knows_of, shown_library_cards, shown_top};
 
 pub(super) fn seat_pos(state: &RoomState, seat: SeatId) -> Option<usize> {
     state.seats.iter().position(|s| s.id == seat)
@@ -67,6 +68,31 @@ pub(super) fn controlled(
     Ok(card)
 }
 
+/// Look up a card for the card trackers (`counter`, `commander_cast`), which live on cards
+/// in the four **public** zones only. The readability rule is the view's
+/// ([`knows_of`] — [`sees_def`](crate::play::view::sees_def) with the shown library tops):
+/// a card the actor's view does not hold at all (any unshown library card, another seat's
+/// unrevealed hand card, another seat's sideboard card) is [`ActionError::NoSuchCard`], like a
+/// made-up id; a card it may read in a hidden zone — its own hand or sideboard card, a
+/// revealed hand card, a library card shown on top (`reveal_top` / `keep_top_revealed`, its
+/// own or another seat's: readable by every seat) — is [`ActionError::WrongZone`]. Who may
+/// act on it (controller / owner) is the caller's check.
+pub(super) fn tracked_card(
+    state: &RoomState,
+    id: CardId,
+    actor: SeatId,
+) -> Result<&CardInstance, ActionError> {
+    let card = state.cards.get(&id).ok_or(ActionError::NoSuchCard)?;
+    if !knows_of(card, Some(actor), &shown_library_cards(state)) {
+        return Err(ActionError::NoSuchCard);
+    }
+    // Exhaustive on purpose — a new zone is decided here.
+    match card.zone {
+        Zone::Battlefield | Zone::Graveyard | Zone::Exile | Zone::Command => Ok(card),
+        Zone::Hand | Zone::Library | Zone::Sideboard => Err(ActionError::WrongZone),
+    }
+}
+
 /// A card in a sideboard that is not `actor`'s: the one zone nobody but its owner is ever
 /// shown, so every action that names such an id answers [`ActionError::NoSuchCard`] —
 /// checked **before** any zone or ownership answer, which would otherwise confirm the id
@@ -80,7 +106,12 @@ pub(super) fn unseen_sideboard(card: &CardInstance, actor: SeatId) -> bool {
 // A library id is not addressable just because the actor owns it: `MoveLibraryCard`,
 // `ReorderTop` and `BottomRandom` reach into a zone nobody may read, so the engine tracks what a peek actually
 // showed this seat (`SeatState::peeked`) and refuses anything else as `NoSuchCard` — the
-// same answer a made-up id gets, so guessing tells a client nothing.
+// same answer a made-up id gets, so guessing tells a client nothing. A card the seat shows
+// the whole table (`view::shown_top`) it has seen exactly as the table has, so it counts too.
+//
+// The one-shot `reveal_top` (`SeatState::revealed_top`) lasts exactly as long as a peek of
+// the same cards would — it shows an order, and the order is what these helpers guard — so
+// it is cleared and trimmed by the *same* helpers and cannot drift from the peek's rule.
 
 /// Record exactly what a peek showed (`look_top` = the top n, `search_library` = all of it).
 pub(super) fn set_peeked(state: &mut RoomState, seat: SeatId, ids: Vec<CardId>) {
@@ -89,26 +120,34 @@ pub(super) fn set_peeked(state: &mut RoomState, seat: SeatId, ids: Vec<CardId>) 
     }
 }
 
-/// Forget the whole peek: the order the seat was shown no longer holds (a shuffle, a
-/// mulligan, a draw off the top, a card put into the library from another zone). A peeked
-/// card moved within the library, or bottomed at random, is dropped alone instead.
+/// Forget the whole peek — and the one-shot reveal of the top: the order the seat was shown
+/// no longer holds (a shuffle, a mulligan, a draw off the top, a card put into the library
+/// from another zone). A peeked card moved within the library, or bottomed at random, is
+/// dropped alone instead. The standing `keeps_top_revealed` is never cleared here.
 pub(super) fn clear_peeked(state: &mut RoomState, seat: SeatId) {
     if let Some(pos) = seat_pos(state, seat) {
         state.seats[pos].peeked.clear();
+        state.seats[pos].revealed_top.clear();
     }
 }
 
-/// Drop one id — it has left the library (addressable the ordinary way now), or moved within
-/// it to a place the rest of the peek does not vouch for.
+/// Drop one id from the peek and the one-shot reveal — it has left the library (addressable
+/// the ordinary way now), or moved within it to a place the rest of the peek does not vouch
+/// for.
 pub(super) fn forget_peeked(state: &mut RoomState, seat: SeatId, id: CardId) {
     if let Some(pos) = seat_pos(state, seat) {
         state.seats[pos].peeked.retain(|c| *c != id);
+        state.seats[pos].revealed_top.retain(|c| *c != id);
     }
 }
 
-/// Was this library card shown to `seat`?
+/// Was this library card shown to `seat` — by a peek, or because the seat shows it to the
+/// whole table (`view::shown_top`)?
 pub(super) fn was_peeked(state: &RoomState, seat: SeatId, id: CardId) -> bool {
-    seat_pos(state, seat).is_some_and(|pos| state.seats[pos].peeked.contains(&id))
+    seat_pos(state, seat).is_some_and(|pos| {
+        let seat = &state.seats[pos];
+        seat.peeked.contains(&id) || shown_top(seat).contains(&id)
+    })
 }
 
 pub(super) fn zone_vec_mut(seat: &mut SeatState, zone: Zone) -> &mut Vec<CardId> {

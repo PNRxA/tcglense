@@ -23,8 +23,8 @@ use serde::{Deserialize, Serialize};
 use crate::handlers::tools::play::registry::{CallerBatch, CallerError};
 use crate::play::engine::ActionError;
 use crate::play::types::{
-    Action, CardId, DayNight, Designation, PLAYER_COUNTERS, Phase, Placement, SeatFlag, SeatId,
-    Zone,
+    Action, CardId, DayNight, Designation, LibraryEnd, PLAYER_COUNTERS, Phase, Placement, SeatFlag,
+    SeatId, Zone,
 };
 
 use super::super::{ToolContext, ToolFailure, input_schema, resolve_game, write};
@@ -62,13 +62,15 @@ impl From<PlayZone> for Zone {
     }
 }
 
-/// Top or bottom of an ordered zone (the engine's `Placement`).
+/// Where in an ordered zone (the engine's `Placement`): "top", "bottom", or
+/// {"from_top": n} — n-th from the top, 1 = the top (a shorter zone puts it on the bottom).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "snake_case")]
 pub enum PlayPlacement {
     Top,
     Bottom,
+    FromTop(u32),
 }
 
 impl From<PlayPlacement> for Placement {
@@ -76,6 +78,25 @@ impl From<PlayPlacement> for Placement {
         match placement {
             PlayPlacement::Top => Placement::Top,
             PlayPlacement::Bottom => Placement::Bottom,
+            PlayPlacement::FromTop(n) => Placement::FromTop(n),
+        }
+    }
+}
+
+/// Which end of your library (the engine's `LibraryEnd`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(rename_all = "snake_case")]
+pub enum PlayLibraryEnd {
+    Top,
+    Bottom,
+}
+
+impl From<PlayLibraryEnd> for LibraryEnd {
+    fn from(end: PlayLibraryEnd) -> Self {
+        match end {
+            PlayLibraryEnd::Top => LibraryEnd::Top,
+            PlayLibraryEnd::Bottom => LibraryEnd::Bottom,
         }
     }
 }
@@ -173,14 +194,16 @@ pub enum PlayAction {
     Draw {
         n: u32,
     },
-    /// Shuffle your library.
+    /// Shuffle your library (every card in it gets a new id).
     Shuffle,
-    /// Shuffle your hand into your library and draw hand_size.
+    /// Shuffle your hand into your library and draw hand_size (every card in both gets a new
+    /// id).
     Mulligan {
         hand_size: u32,
     },
     /// Move a card you control to one of your zones: cast or play it (battlefield), discard
-    /// (graveyard), exile, bounce (hand), put it on top/bottom of your library (placement).
+    /// (graveyard), exile, bounce (hand), put it into your library (placement "top", "bottom" or
+    /// {"from_top": n} — n-th from the top, 1 = the top).
     /// face_down puts it onto the battlefield face down. Omit x and y: the table files the
     /// card into the row for its type (creatures, other permanents, artifacts, lands) beside
     /// what is already there. Give x/y (0–1, the card's centre on your battlefield) only to
@@ -210,8 +233,9 @@ pub enum PlayAction {
         #[schemars(with = "u8")]
         face: Option<u8>,
     },
-    /// Move a library card you were just shown by look_top / search_library (a tutor, or a
-    /// scry to the bottom). Onto the battlefield, omit x and y as for move_card.
+    /// Move a library card you were just shown by look_top / search_library, or one on top of
+    /// your library that you show the table (library_top) — a tutor, a scry to the bottom,
+    /// playing the revealed top card. Onto the battlefield, omit x and y as for move_card.
     MoveLibraryCard {
         card: CardId,
         zone: PlayZone,
@@ -228,15 +252,42 @@ pub enum PlayAction {
         #[schemars(with = "bool")]
         face_down: Option<bool>,
     },
-    /// Put the top cards you were shown back on top in this order (first = new top).
+    /// Put the top cards you were shown (by look_top / search_library, or revealed on top of
+    /// your own library — its library_top) back on top in this order (first = new top).
     ReorderTop {
         cards: Vec<CardId>,
     },
-    /// Put library cards you were shown by look_top / search_library on the bottom of your
-    /// library in a random order the table draws ("the rest on the bottom in a random
-    /// order"); they need not be the top ones.
+    /// Put library cards you were shown by look_top / search_library, or revealed on top of
+    /// your own library (its library_top), on the bottom of your library in a random order
+    /// the table draws ("the rest on the bottom in a random order"); they need not be the
+    /// top ones. They get new card ids there.
     BottomRandom {
         cards: Vec<CardId>,
+    },
+    /// Move n cards (1–30) straight off the top (from omitted or "top") or the bottom of your
+    /// library without looking at them first: mill (graveyard), "exile the top card" (exile),
+    /// put it onto the battlefield (face_down true to manifest or cloak — battlefield only), or
+    /// into your hand. Battlefield cards are placed for you. Nothing is shown to you privately.
+    MoveFromLibrary {
+        n: u32,
+        zone: PlayZone,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "PlayLibraryEnd")]
+        from: Option<PlayLibraryEnd>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "bool")]
+        face_down: Option<bool>,
+    },
+    /// Reveal the top n cards (1–30) of your library to the whole table, where they are (they
+    /// show in your seat's library_top); n 0 stops. A draw, shuffle or reordering ends it;
+    /// putting some of them on the bottom hides just those.
+    RevealTop {
+        n: u32,
+    },
+    /// Play with the top card of your library revealed to the table (on true — Future Sight,
+    /// Courser of Kruphix), whichever card is on top; on false stops.
+    KeepTopRevealed {
+        on: bool,
     },
     /// Tap (tapped true) or untap one of your permanents.
     Tap {
@@ -442,6 +493,19 @@ impl From<PlayAction> for Action {
             },
             PlayAction::ReorderTop { cards } => Action::ReorderTop { cards },
             PlayAction::BottomRandom { cards } => Action::BottomRandom { cards },
+            PlayAction::MoveFromLibrary {
+                n,
+                zone,
+                from,
+                face_down,
+            } => Action::MoveFromLibrary {
+                n,
+                zone: zone.into(),
+                from: from.map(Into::into),
+                face_down,
+            },
+            PlayAction::RevealTop { n } => Action::RevealTop { n },
+            PlayAction::KeepTopRevealed { on } => Action::KeepTopRevealed { on },
             PlayAction::Tap { card, tapped } => Action::Tap { card, tapped },
             PlayAction::UntapAll => Action::UntapAll,
             PlayAction::ToggleFace { card } => Action::ToggleFace { card },
@@ -514,6 +578,9 @@ pub fn offered(action: &Action) -> bool {
         | Action::MoveLibraryCard { .. }
         | Action::ReorderTop { .. }
         | Action::BottomRandom { .. }
+        | Action::MoveFromLibrary { .. }
+        | Action::RevealTop { .. }
+        | Action::KeepTopRevealed { .. }
         | Action::Tap { .. }
         | Action::UntapAll
         | Action::ToggleFace { .. }
@@ -638,7 +705,8 @@ pub fn tool() -> Tool {
             "Make moves at your own assistant seat in a play table's game (after the host has \
              started it): draw, play or move a card, tap, add counters, change your life, make \
              tokens, record a commander cast, take the monarch or the initiative, set day or \
-             night, pass the turn, chat, look at the top of your library, concede, … — \
+             night, pass the turn, chat, look at or reveal the top of your library, mill, \
+             concede, … — \
              `action` is one move, chosen by its `type`; card ids come from get_play_table. \
              `actions` makes several moves (up to {MAX_BATCH_ACTIONS}) in one call, in order, \
              stopping at the first one the table refuses (the ones before it stay made: the \
@@ -826,6 +894,22 @@ mod tests {
             },
             PlayAction::ReorderTop { cards: vec![3, 4] },
             PlayAction::BottomRandom { cards: vec![5, 6] },
+            PlayAction::MoveLibraryCard {
+                card: 7,
+                zone: PlayZone::Library,
+                placement: Some(PlayPlacement::FromTop(7)),
+                x: Some(0.5),
+                y: Some(0.5),
+                face_down: Some(false),
+            },
+            PlayAction::MoveFromLibrary {
+                n: 3,
+                zone: PlayZone::Battlefield,
+                from: Some(PlayLibraryEnd::Bottom),
+                face_down: Some(true),
+            },
+            PlayAction::RevealTop { n: 3 },
+            PlayAction::KeepTopRevealed { on: true },
             PlayAction::Tap {
                 card: 1,
                 tapped: true,
@@ -938,8 +1022,10 @@ mod tests {
                 "{tag} missing from the schema"
             );
         }
-        // …the samples cover every mirror variant (33), and the three left out are not offered.
-        assert_eq!(offered_tags.len(), 33);
+        // …the samples cover every mirror variant (36), and the three left out are not offered.
+        assert_eq!(offered_tags.len(), 36);
+        // The placement's `from_top` form is in the schema too.
+        assert!(text.contains("from_top"), "{text}");
         for withheld in ["set_active", "end_game", "set_position"] {
             assert!(!text.contains(&format!("\"{withheld}\"")), "{withheld}");
         }

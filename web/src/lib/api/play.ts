@@ -10,6 +10,7 @@ export type {
   PlayDayNight,
   PlayDesignation,
   PlayJoinResponse,
+  PlayLibraryEnd,
   PlayLogEntry,
   PlayLogKind,
   PlayPatch,

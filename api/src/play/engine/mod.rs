@@ -24,7 +24,9 @@
 //!   passes the turn on to the next seat still in (the same walk as `pass_turn`).
 //! - A change that changes nothing (a `delta` the clamp swallows whole — a decrement at zero
 //!   or the floor, an increment at the ceiling — or a set to the value already held) is
-//!   refused with [`NOTHING_TO_CHANGE`] rather than logged as a change that didn't happen.
+//!   refused with an `Invalid` that says why, in the arm itself ("life is already at its
+//!   maximum", "that counter is already at zero", "it is already day", …) rather than logged
+//!   as a change that didn't happen.
 //! - Every successful call bumps `state.version` by exactly one and (except
 //!   `set_position`) appends one log line, so the socket's patch stream is a total order.
 //! - A token (`def.is_token`) leaving the battlefield is deleted (`Changes::removed`).
@@ -33,9 +35,12 @@
 //!   face 0 (or the `face` a `move_card` names); moving it off the battlefield does the
 //!   same reset. Cards attached to a card
 //!   that leaves the battlefield are detached (they stay where they are).
-//! - Ordered zones: `placement` `Top` (default) inserts at index 0, `Bottom` pushes.
-//!   `library[0]` / `graveyard[0]` are the tops. `hand` appends at the end.
-//! - Bounds: `Draw.n`/`LookTop.n` ≤ `MAX_DRAW` (clamped to what is there), `Mulligan.hand_size`
+//! - Ordered zones: `placement` `Top` (default) inserts at index 0, `Bottom` pushes,
+//!   `FromTop(n)` inserts at `n - 1` (1-based; clamped to the bottom; 0 or past
+//!   `MAX_DECK_CARDS` refused by both move doors). `library[0]` / `graveyard[0]` are the
+//!   tops. `hand` appends at the end.
+//! - Bounds: `Draw.n` / `LookTop.n` / `MoveFromLibrary.n` 1..=`MAX_DRAW` (clamped to what is
+//!   there), `RevealTop.n` 0..=`MAX_DRAW` (0 stops it), `Mulligan.hand_size`
 //!   ≤ `MAX_HAND_SIZE`, `Roll.sides` in 2..=1000, `Chat.text` 1..=`MAX_CHAT` chars after
 //!   trim, `Counter.name` 1..=`MAX_COUNTER_NAME`, `CreateToken.count` 1..=20 (its text
 //!   fields and colour letters bounded in `cards::create_token`), `x`/`y` clamped into
@@ -44,9 +49,9 @@
 //!   *before* any arithmetic; totals then saturate and clamp (life into `MIN_LIFE..=MAX_LIFE`,
 //!   commander casts into `0..=MAX_COMMANDER_CASTS`, every other total into `0..=MAX_TOTAL`),
 //!   so an `i32::MIN` / `i32::MAX` input can neither panic nor wrap. **A change that leaves its
-//!   total where it was** (a `-1` at zero, a `+1` at a cap) is refused with [`nothing_to_change`]
-//!   — no version, no log line — as is a designation / flag / day-night set to what it already
-//!   is.
+//!   total where it was** (a `-1` at zero, a `+1` at a cap) is refused — its arm's own
+//!   "already at …" `Invalid`, no version, no log line — as is a designation / flag /
+//!   day-night set to what it already is.
 //! - Counters live only on cards in a **public** zone (battlefield, graveyard, exile, command)
 //!   and are cleared by **every** zone change (CR 400.7: a card that changes zones is a new
 //!   object) — so no card in a hand or a library ever carries one. `commander_casts` is not a
@@ -64,13 +69,24 @@
 //! The library is the one zone a client can address without being able to read it, so
 //! `MoveLibraryCard` / `ReorderTop` / `BottomRandom` are restricted to the ids a peek
 //! actually showed the actor (`SeatState::peeked`, kept by `table`'s `set_peeked` /
-//! `clear_peeked` / `forget_peeked`); anything else answers `NoSuchCard`, exactly as a
-//! made-up id does.
+//! `clear_peeked` / `forget_peeked`) or that the actor shows the whole table
+//! (`view::shown_top`); anything else answers `NoSuchCard`, exactly as a made-up id does.
+//! `MoveFromLibrary` needs no id at all — it takes the top or bottom n blind — and
+//! `RevealTop` / `KeepTopRevealed` show the top in place (see [`library`]): what the table sees
+//! of a library is derived by `view::shown_top`, and `apply` normalises the one-shot reveal
+//! and patches every card that came into or out of view after every action.
+//!
+//! `CardId`s never change, with one exception: **every action that randomises a library's
+//! order re-mints the ids it randomises** (`library::remint` — `Shuffle` / `Mulligan` the
+//! whole library, `BottomRandom` the cards it moves), so an id the table knew (a revealed
+//! top, a hand card, a public card put into the library) cannot be followed through the
+//! randomisation. Viewers get the old ids they may hold as `removed`.
 //!
 //! Pure: no I/O, no clocks (`now` is passed in), randomness through [`PlayRng`].
 //!
 //! The reducer is split by what an action touches: [`moves`] (zones, the library and the
-//! two private peeks), [`cards`] (a permanent's tap / counters / faces / attachments /
+//! two private peeks), [`library`] (the no-look library moves and the revealed top),
+//! [`cards`] (a permanent's tap / counters / faces / attachments /
 //! control, and minting tokens), [`players`] (life, counters, the turn, dice, chat and the
 //! two endings), with [`table`] holding the shared lookups and [`log`] the phrasing. This
 //! file keeps the vocabulary ([`Changes`], [`ActionError`], [`Outcome`]), the lifecycle
@@ -80,6 +96,7 @@ mod cards;
 mod layout;
 #[cfg(test)]
 mod layout_tests;
+mod library;
 mod log;
 mod moves;
 mod players;
@@ -118,15 +135,6 @@ pub const MAX_DIE_SIDES: u32 = 1000;
 /// step bounded, the totals only have to saturate and clamp.
 pub(super) fn valid_delta(delta: i32) -> bool {
     delta != 0 && (-MAX_LIFE_DELTA..=MAX_LIFE_DELTA).contains(&delta)
-}
-
-/// What every total-changing action (and every set-to-the-same-value one) answers when the
-/// step would leave the table exactly as it is — the one message, so the SPA can recognise it.
-pub const NOTHING_TO_CHANGE: &str = "nothing to change";
-
-/// The refusal for a no-op change ([`NOTHING_TO_CHANGE`]).
-pub(super) fn nothing_to_change() -> ActionError {
-    ActionError::Invalid(NOTHING_TO_CHANGE)
 }
 
 /// What one applied action touched — the socket layer turns this into per-viewer patches.
@@ -256,6 +264,8 @@ pub fn new_seat_state(
         out: false,
         flags: BTreeSet::new(),
         peeked: Vec::new(),
+        revealed_top: Vec::new(),
+        keeps_top_revealed: false,
         connections: 0,
         library: Vec::new(),
         hand: Vec::new(),
@@ -412,7 +422,13 @@ pub fn apply(
 
     let log_len = state.log.len();
     let mut changes = Changes::default();
+    let shown_before = library::shown_tops(state);
     let peek = dispatch(state, actor, action, rng, now, &mut changes)?;
+    // What the table sees of each library is derived (`view::shown_top`); keep the one-shot
+    // reveals honest whatever the action did, and patch every card that came into or went out
+    // of view.
+    library::normalise_reveals(state);
+    library::note_shown(&shown_before, &library::shown_tops(state), &mut changes);
 
     state.version = state.version.wrapping_add(1);
     changes.log_from = settle_log(state, log_len);
@@ -514,6 +530,19 @@ fn dispatch(
         }
         Action::BottomRandom { cards } => {
             moves::bottom_random(state, actor, cards, rng, now, changes).map(|()| None)
+        }
+        Action::MoveFromLibrary {
+            n,
+            zone,
+            from,
+            face_down,
+        } => library::move_from_library(state, actor, n, zone, from, face_down, now, changes)
+            .map(|()| None),
+        Action::RevealTop { n } => {
+            library::reveal_top(state, actor, n, now, changes).map(|()| None)
+        }
+        Action::KeepTopRevealed { on } => {
+            library::keep_top_revealed(state, actor, on, now, changes).map(|()| None)
         }
         Action::LookTop { n } => moves::look_top(state, actor, n, now).map(Some),
         Action::SearchLibrary => moves::search_library(state, actor, now).map(Some),

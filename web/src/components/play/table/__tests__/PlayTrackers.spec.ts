@@ -37,6 +37,8 @@ function seat(over: Partial<PlaySeatSnapshot> & { id: number }): PlaySeatSnapsho
     flags: [],
     connected: true,
     library_count: 90,
+    library_top: [],
+    keeps_top_revealed: false,
     hand_count: 0,
     hand: over.id === MINE ? [] : null,
     battlefield: [],
@@ -102,7 +104,7 @@ function serve(store: ReturnType<typeof usePlayRoomStore>, action: PlayAction): 
       const name = normalizeCounterName(action.name)!
       const before = me.counters[name] ?? 0
       const total = Math.max(0, before + action.delta)
-      if (total === before) return // "nothing to change"
+      if (total === before) return // refused: "that counter is already at zero"
       if (before === 0 && Object.keys(me.counters).length >= MAX_PLAYER_COUNTERS) return
       const counters = { ...me.counters }
       if (total === 0) delete counters[name]

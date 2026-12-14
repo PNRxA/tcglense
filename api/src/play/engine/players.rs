@@ -10,9 +10,7 @@ use chrono::{DateTime, Utc};
 
 use crate::play::engine::log::push_log;
 use crate::play::engine::table::{require_host, require_seat, seat_name, seat_pos, turn_order};
-use crate::play::engine::{
-    ActionError, Changes, MAX_LIFE, MAX_TOTAL, MIN_LIFE, nothing_to_change, valid_delta,
-};
+use crate::play::engine::{ActionError, Changes, MAX_LIFE, MAX_TOTAL, MIN_LIFE, valid_delta};
 use crate::play::engine::{MAX_DIE_SIDES, MIN_DIE_SIDES};
 use crate::play::rng::PlayRng;
 use crate::play::types::{
@@ -35,8 +33,13 @@ pub(super) fn life(
     let pos = require_seat(state, actor)?;
     let before = state.seats[pos].life;
     let life = before.saturating_add(delta).clamp(MIN_LIFE, MAX_LIFE);
+    // A step the clamp swallows whole would log a change that never happened.
     if life == before {
-        return Err(nothing_to_change());
+        return Err(ActionError::Invalid(if delta > 0 {
+            "life is already at its maximum"
+        } else {
+            "life is already at its minimum"
+        }));
     }
     state.seats[pos].life = life;
     changes.seats.insert(actor);
@@ -95,7 +98,11 @@ pub(super) fn player_counter(
     let before = seat.counters.get(&name).copied().unwrap_or(0);
     let total = before.saturating_add(delta).clamp(0, MAX_TOTAL);
     if total == before {
-        return Err(nothing_to_change());
+        return Err(ActionError::Invalid(if delta > 0 {
+            "that counter is already at its maximum"
+        } else {
+            "that counter is already at zero"
+        }));
     }
     if before == 0 && seat.counters.len() >= MAX_PLAYER_COUNTERS {
         return Err(ActionError::Invalid(
@@ -141,7 +148,11 @@ pub(super) fn commander_damage(
     let before = seat.commander_damage.get(&from_seat).copied().unwrap_or(0);
     let total = before.saturating_add(delta).clamp(0, MAX_TOTAL);
     if total == before {
-        return Err(nothing_to_change());
+        return Err(ActionError::Invalid(if delta > 0 {
+            "that commander damage is already at its maximum"
+        } else {
+            "that commander damage is already at zero"
+        }));
     }
     if total == 0 {
         seat.commander_damage.remove(&from_seat);
@@ -216,7 +227,10 @@ pub(super) fn set_seat_flag(
         flags.remove(&flag)
     };
     if !changed {
-        return Err(nothing_to_change());
+        return Err(ActionError::Invalid(match (flag, on) {
+            (SeatFlag::CitysBlessing, true) => "you already have the city's blessing",
+            (SeatFlag::CitysBlessing, false) => "you don't have the city's blessing",
+        }));
     }
     changes.seats.insert(actor);
     let text = match (flag, on) {
@@ -238,7 +252,11 @@ pub(super) fn set_day_night(
     let who = seat_name(state, actor);
     require_seat(state, actor)?;
     if state.table.day_night == value {
-        return Err(nothing_to_change());
+        return Err(ActionError::Invalid(match value {
+            Some(DayNight::Day) => "it is already day",
+            Some(DayNight::Night) => "it is already night",
+            None => "it is already neither day nor night",
+        }));
     }
     state.table.day_night = value;
     let text = match value {

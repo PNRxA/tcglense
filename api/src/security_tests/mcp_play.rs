@@ -22,6 +22,9 @@
 //!   a change, on its timeout, at once when the room closes or leaves memory, and one per seat;
 //!   a `your_turn` wait answers at once on the assistant's turn and on the user's chat (its
 //!   conditions in full: `handlers::tools::play::registry`'s wait tests).
+//! - **A revealed library top is public.** A `reveal_top` / `keep_top_revealed` reaches every
+//!   other socket (a spectator's too) and the assistant's reads as whole cards in `library_top`;
+//!   a no-look `move_from_library` works through `play_action` and answers no peek.
 //! - **Nothing is lost to eviction.** Assistant activity keeps a room in memory, a stale handle
 //!   lands its move on the live table, and a reloaded table keeps the assistant seat.
 
@@ -2031,4 +2034,178 @@ async fn a_settling_wait_answers_after_the_quiet_and_its_bound_is_checked() {
     assert!(took < Duration::from_secs(10), "{took:?}");
     assert_eq!(settled["summary"]["version"].as_u64().unwrap(), version + 2);
     assert_eq!(seat_in(&settled["summary"], human)["life"], 18);
+}
+
+#[tokio::test]
+async fn a_revealed_library_top_reaches_every_other_seat_and_the_assistant_alike() {
+    let app = mcp_app().await;
+    let (code, _, human, assistant, _, key) =
+        started_duel(&app, "mcp-play-reveal@example.com").await;
+    let row = room_row(&app, &code).await;
+    let live = app.state.play.room_for(&row);
+    // A spectator's socket and the user's own: the assistant's reveal reaches both as a card.
+    let (_, _spectator, mut watcher) = app.state.play.register(&live, None);
+    let (_, conn, mut rx) = app.state.play.register(&live, Some(human as i32));
+    let _ = table_of(&call(&app, &key, "get_play_table", json!({ "room_code": code })).await);
+    while rx.try_recv().is_ok() {}
+    while watcher.try_recv().is_ok() {}
+
+    let state = live.state_in_the_clear().await.unwrap();
+    let seat_state = |id: i64| state.seats.iter().find(|s| i64::from(s.id) == id).unwrap();
+    let mine = seat_state(assistant).library[0];
+    let theirs = seat_state(human).library[0];
+    let my_name = state.cards[&mine].def.name.clone();
+    let their_name = state.cards[&theirs].def.name.clone();
+
+    let revealed = structured(
+        &call(
+            &app,
+            &key,
+            "play_action",
+            json!({ "room_code": code, "action": { "type": "reveal_top", "n": 1 } }),
+        )
+        .await,
+    );
+    let table = &revealed["table"];
+    assert_eq!(seat_in(table, assistant)["library_top"][0]["id"], mine);
+    assert_eq!(seat_in(table, assistant)["library_top"][0]["name"], my_name);
+    assert!(revealed.get("peek").is_none());
+    for socket in [&mut rx, &mut watcher] {
+        let mut shown = false;
+        while let Ok(frame) = socket.try_recv() {
+            if let Outbound::Frame(ServerMessage::Patch { patch }) = frame {
+                let seat = patch
+                    .seats
+                    .iter()
+                    .find(|s| i64::from(s.id) == assistant)
+                    .unwrap();
+                assert_eq!(seat.library_top, vec![mine]);
+                let card = patch.cards.iter().find(|c| c.id == mine).expect("sent");
+                assert!(card.revealed && card.def.is_some());
+                shown = true;
+            }
+        }
+        assert!(shown, "the reveal reached the socket");
+    }
+    let snapshot = live.snapshot_for(Some(human as i32)).await.unwrap();
+    assert!(
+        snapshot
+            .cards
+            .iter()
+            .any(|c| c.id == mine && c.def.is_some())
+    );
+
+    // The user's standing reveal reaches the assistant's table, its summary and nothing more.
+    app.state
+        .play
+        .apply_action(
+            &live,
+            conn,
+            human as i32,
+            Action::KeepTopRevealed { on: true },
+        )
+        .await
+        .expect("the user's keep_top_revealed");
+    let table = table_of(&call(&app, &key, "get_play_table", json!({ "room_code": code })).await);
+    let top = &seat_in(&table, human)["library_top"];
+    assert_eq!(top.as_array().unwrap().len(), 1);
+    assert_eq!(top[0]["id"], theirs);
+    assert_eq!(top[0]["name"], their_name);
+    let brief = structured(
+        &call(
+            &app,
+            &key,
+            "get_play_table",
+            json!({ "room_code": code, "detail": "summary" }),
+        )
+        .await,
+    );
+    assert_eq!(
+        seat_in(&brief["summary"], human)["library_top"],
+        json!([theirs])
+    );
+    // Its hand is still a count to the assistant.
+    assert_eq!(seat_in(&table, human)["hand"], json!([]));
+}
+
+#[tokio::test]
+async fn move_from_library_mills_through_play_action_with_no_peek() {
+    let app = mcp_app().await;
+    let (code, _, human, assistant, _, key) = started_duel(&app, "mcp-play-mill@example.com").await;
+    let row = room_row(&app, &code).await;
+    let live = app.state.play.room_for(&row);
+    let state = live.state_in_the_clear().await.unwrap();
+    let assistant_seat = state
+        .seats
+        .iter()
+        .find(|s| i64::from(s.id) == assistant)
+        .unwrap();
+    let top = assistant_seat.library[0];
+    let name = state.cards[&top].def.name.clone();
+    let version = state.version;
+
+    // A refused shape changes nothing.
+    let refused = call(
+        &app,
+        &key,
+        "play_action",
+        json!({ "room_code": code, "action": {
+            "type": "move_from_library", "n": 1, "zone": "graveyard", "face_down": true
+        } }),
+    )
+    .await;
+    assert!(tool_error(&refused).contains("invalid"), "{refused:?}");
+    let unchanged = live.state_in_the_clear().await.unwrap();
+    assert_eq!(unchanged.cards, state.cards);
+
+    let milled = structured(
+        &call(
+            &app,
+            &key,
+            "play_action",
+            json!({ "room_code": code, "detail": "summary", "action": {
+                "type": "move_from_library", "n": 3, "zone": "graveyard", "from": "top"
+            } }),
+        )
+        .await,
+    );
+    assert!(milled.get("peek").is_none(), "{milled}");
+    let summary = &milled["summary"];
+    let changed = summary["changed_cards"].as_array().unwrap();
+    let card = changed
+        .iter()
+        .find(|c| c["id"] == top)
+        .expect("the milled card");
+    assert_eq!(card["zone"], "graveyard");
+    assert_eq!(card["name"], name);
+    // A one-card library: clamped to the one card there. (The first accepted move also marks
+    // the seat present, which logs a line of its own after it.)
+    let me = seat_in(summary, assistant)["name"].as_str().unwrap();
+    let line = format!("{me} put the top card of their library into their graveyard: {name}");
+    assert!(
+        summary["log"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l["text"] == line.as_str()),
+        "{summary}"
+    );
+    let after = live.state_in_the_clear().await.unwrap();
+    let seat = after
+        .seats
+        .iter()
+        .find(|s| i64::from(s.id) == assistant)
+        .unwrap();
+    assert!(seat.library.is_empty());
+    assert_eq!(seat.graveyard[0], top);
+    assert!(seat.peeked.is_empty());
+    assert!(after.version > version);
+    // The user sees it in the assistant's graveyard.
+    let snapshot = live.snapshot_for(Some(human as i32)).await.unwrap();
+    assert!(
+        snapshot
+            .cards
+            .iter()
+            .any(|c| c.id == top && c.zone == crate::play::types::Zone::Graveyard)
+    );
 }

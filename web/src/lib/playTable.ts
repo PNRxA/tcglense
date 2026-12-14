@@ -281,6 +281,7 @@ export type PlayMenuActionId =
   | 'to_hand'
   | 'to_library_top'
   | 'to_library_bottom'
+  | 'to_library_nth'
   | 'to_graveyard'
   | 'to_exile'
   | 'to_command'
@@ -323,7 +324,8 @@ const PUBLIC_ZONES: readonly PlayZone[] = ['battlefield', 'graveyard', 'exile', 
 
 /**
  * May this viewer make a token copy of this card? Mirrors the engine's `clone_card` gate
- * (`view::sees_def` plus "not from a hand, a library or a sideboard"): a seat still in the game
+ * (`view::sees_def` plus "not from a hand, a library or a sideboard" — a card shown on top of a
+ * library is readable, but never copied): a seat still in the game
  * may copy any card it can read in a public zone — anyone's battlefield, graveyard, exile or
  * command zone.
  * "Can read" is exactly "the view gave it a `def`": the server strips the `def` off whatever the
@@ -560,6 +562,11 @@ export function menuActionsFor(
       from: ['battlefield', 'hand', 'graveyard', 'exile', 'command', 'sideboard'],
     },
     {
+      id: 'to_library_nth',
+      label: 'Into library, N-th from top…',
+      from: ['battlefield', 'hand', 'graveyard', 'exile', 'command', 'sideboard'],
+    },
+    {
       id: 'to_graveyard',
       label: 'To graveyard',
       from: ['battlefield', 'hand', 'exile', 'command', 'sideboard'],
@@ -737,7 +744,20 @@ export const PLAY_PHASES = [
 ] as const
 
 /** Bounds the table's own prompts honour, so a prompt can't ask for something 422-able. */
-export const PLAY_LOOK_TOP_MAX = 10
+/**
+ * The most cards one library prompt may name — look at, mill, exile or reveal the top N.
+ *
+ * Mirrors the engine's `MAX_DRAW` (`api/src/play/types.rs`), the one bound every
+ * library-count action (`draw`, `look_top`, `move_from_library`, `reveal_top`) is checked
+ * against. One constant for all four prompts, so "mill 20" and "look at 20" can't disagree.
+ */
+export const PLAY_LIBRARY_COUNT_MAX = 30
+/**
+ * The deepest "N-th from the top" a prompt may ask for. Mirrors the engine's
+ * `MAX_DECK_CARDS` (`api/src/play/types.rs`): past it `{ from_top }` is refused outright, and
+ * below it a position deeper than the zone simply lands on the bottom.
+ */
+export const PLAY_LIBRARY_POSITION_MAX = 400
 export const PLAY_TOKEN_COUNT_MAX = 20
 /**
  * The engine's `MAX_COUNTER_NAME`. A longer name is not truncated server-side — the whole
@@ -805,4 +825,49 @@ export function parseCount(raw: string | null, min: number, max: number): number
   const value = Number.parseInt(raw.trim(), 10)
   if (!Number.isFinite(value)) return null
   return Math.min(max, Math.max(min, value))
+}
+
+/**
+ * A "how many cards from the top" answer, as the 1-based position `{ from_top }` carries —
+ * or null for anything that isn't one (a cancel, text, zero, past
+ * {@link PLAY_LIBRARY_POSITION_MAX}).
+ *
+ * Strict where {@link parseCount} clamps: a count of "0" sensibly means "the least I may ask
+ * for", but a position of "0" is a typo, and guessing "on top" for it would put a card
+ * somewhere the player didn't say.
+ */
+export function parseFromTop(raw: string | null): number | null {
+  if (raw === null) return null
+  const match = /^\s*(\d+)\s*(?:st|nd|rd|th)?\s*$/i.exec(raw)
+  if (!match?.[1]) return null
+  const value = Number.parseInt(match[1], 10)
+  if (value < 1 || value > PLAY_LIBRARY_POSITION_MAX) return null
+  return value
+}
+
+/**
+ * A "how many cards" answer for a **public, irreversible** library move (mill, exile from the
+ * top, reveal) — an integer in 1..={@link PLAY_LIBRARY_COUNT_MAX}, or null for anything else
+ * (a cancel, text, zero, a negative, past the bound).
+ *
+ * Strict where {@link parseCount} clamps: clamping is harmless for the private `look_top`
+ * (the worst case is seeing one card more or fewer), but here a clamped "0" would mill a card
+ * and a clamped "50" thirty, cards the player never asked to move, in front of the table.
+ */
+export function parseLibraryCount(raw: string | null): number | null {
+  if (raw === null) return null
+  const match = /^\s*(\d+)\s*$/.exec(raw)
+  if (!match?.[1]) return null
+  const value = Number.parseInt(match[1], 10)
+  if (value < 1 || value > PLAY_LIBRARY_COUNT_MAX) return null
+  return value
+}
+
+/** What a library pile says when its top is showing: "top card revealed: Ponder". */
+export function revealedTopLabel(cards: PlayCardView[]): string {
+  if (cards.length === 0) return ''
+  const names = cards.map(cardName).join(', ')
+  return cards.length === 1
+    ? `top card revealed: ${names}`
+    : `top ${cards.length} revealed: ${names}`
 }
