@@ -24,7 +24,8 @@ pub(crate) enum WaitUntil {
     /// Answers at once when that already holds — and when the wait finds a table but the
     /// caller named neither `after_log_id` nor `since` (the version it last saw): it has not
     /// seen this table (the host may have started the game between its lobby read and this
-    /// wait), so it must read it before it waits for anything.
+    /// wait), so it must read it before it waits for anything — never settled
+    /// ([`PlayRegistry::wait_for_change`]'s `settle`), nor is any wait that began in a lobby.
     YourTurn {
         after_log_id: Option<u32>,
         since: Option<u32>,
@@ -48,6 +49,19 @@ enum Condition {
 }
 
 impl Condition {
+    /// Whether this condition, once met on a table, may settle: not a `your_turn` wait on a
+    /// table the caller has not seen (it reads now — the opening hand must not be slept
+    /// through). A `change` wait past a stale `since` does settle: that is the burst it is for.
+    fn settles(&self) -> bool {
+        !matches!(
+            self,
+            Condition::YourTurn {
+                unseen_table: true,
+                ..
+            }
+        )
+    }
+
     fn resolve(until: WaitUntil, state: Option<&RoomState>) -> Self {
         match until {
             WaitUntil::Change { since } => Condition::Change { since },
@@ -118,7 +132,11 @@ impl PlayRegistry {
     /// is the **same** wait (the same slot, the same receiver — subscribed before the first
     /// look, so no change between the condition and the settle is missed) and it never runs
     /// past `timeout`; everything that ends a wait at once still does (the game over, the seat
-    /// out, the room closed or gone from memory, a newer wait), and a lobby never settles.
+    /// out, the room closed or gone from memory, a newer wait). It never settles a wait that
+    /// **began in the lobby** (either mode: the start answers at once) nor a `your_turn` wait
+    /// on a table the caller named neither a version nor a log line of — both are a table the
+    /// caller has not seen. A `change` wait past a stale `since` and a `your_turn` wait ended
+    /// by the turn passing do settle.
     ///
     /// Bounded by the caller (`mcp/tools/play` caps it), and free of the database: the waiter
     /// resolved its seat before and re-reads after, so a long wait never pins a connection.
@@ -140,6 +158,9 @@ impl PlayRegistry {
         let mut rx = room.changed.subscribe();
         let deadline = tokio::time::Instant::now() + timeout;
         let mut condition: Option<Condition> = None;
+        // Whether the first look found no table: the start then ends the wait at once, in
+        // either mode — the opening hand is never slept through.
+        let mut began_in_lobby = false;
         let settle_from = loop {
             if !self.is_live(&room) {
                 return;
@@ -147,8 +168,14 @@ impl PlayRegistry {
             {
                 let table = room.table.lock().await;
                 let state = table.state.as_ref();
-                let condition = condition.get_or_insert_with(|| Condition::resolve(until, state));
+                let condition = condition.get_or_insert_with(|| {
+                    began_in_lobby = state.is_none();
+                    Condition::resolve(until, state)
+                });
                 if condition.met(state, seat) {
+                    if began_in_lobby || !condition.settles() {
+                        return;
+                    }
                     break state.and_then(|state| settling_version(state, seat));
                 }
             }

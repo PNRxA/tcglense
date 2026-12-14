@@ -900,14 +900,17 @@ page of its own). Two choices to keep:
   costs is the *number* of calls, not their size: one cast was seven (five taps, the move, a
   chat), a turn's start three, and a wait on its own turn woke once per point of life the user
   tapped off. Three changes, each the smallest that removes a class of calls. **`actions`**
-  (≤ 20) makes several moves in one call — under one table lock, each move through the very
+  (≤ 20) makes several moves in one call — charged move by move to the seat's copy of the
+  socket's own bucket, so it saves round trips and never rate (the HTTP limiters charge a call)
+  — under one table lock, each move through the very
   choke point a socket's takes, so the engine and the sockets see exactly the moves they would
   have seen one call at a time (each its own version, log line and patch). The log line each
   move writes is why the description demotes chat to "what the log can't say". **A peek only
   last:** what follows a look depends on what it shows, and an answer carries one peek under
   one cap. **`settle_seconds`** (≤ 15) keeps a wait whose end has come going until the table
   has been quiet that long — a burst of the user's taps is one answer — inside the same
-  bounded wait. **Rules text once per distinct card face per answer, never a basic land's**,
+  bounded wait. **Rules text once per distinct card face per table (or move summary), never a
+  basic land's** (a peek is separate and carries each card's text),
   and `card_text: false` for a re-read: the fourth copy of a creature and every
   "({T}: Add {G}.)" were the bulk of a full read. **Deliberately not done:** *an auto-pay
   `cast`* — the table enforces ownership, not Magic's rules, and doesn't know what mana a land

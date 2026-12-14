@@ -151,10 +151,10 @@ USD threshold below or above which it notifies) and whether any notification cha
 create_price_alert, update_price_alert and delete_price_alert change the alerts. Notification \
 channels (Discord, Telegram, email) cannot be read or changed here: when none is set up, tell \
 the user to set one up in the TCGLense app, or no alert reaches them. The user can also play a \
-game of Magic against you at TCGLense's online play table: they open a table in the TCGLense app \
-and give you its invite code; join_play_room takes your own assistant seat (never theirs), \
+game of Magic against you at TCGLense's online play table: they open a table in the app \
+and give you its code; join_play_room takes your own assistant seat (never theirs), \
 load_play_deck loads your deck (a deck_id from list_decks or a precon slug), and the host starts \
-the game in the app. When the game starts, read the full table once and decide any mulligan \
+the game. When the game starts, read the full table once and decide any mulligan \
 before waiting for your turn. Keep calls few: read the full table once at the start of your turn \
 (card_text false once you know the cards), make your moves with play_action and detail \
 \"summary\", several per call with `actions` (untap_all, draw and set_phase main1 to start a \
@@ -162,11 +162,10 @@ turn; the land taps and move_card to cast), and pass after_log_id on your moves 
 get_play_table with wait_until \"your_turn\", detail \"summary\", wait_seconds 45 and \
 after_log_id (the newest log id you have seen), again and again until it is your turn or the \
 user chats — and keep doing this in the same reply for the whole game instead of ending your \
-reply to wait. On your turn, await the user's response with wait_until \"change\" and \
-settle_seconds 3–5. Stop waiting once the game has finished or your seat is out: the wait then \
+reply to wait. On your turn, await the user's response with wait_until \"change\", \
+since_version (the version you last saw) and settle_seconds 3–5. Stop waiting once the game has finished or your seat is out: the wait then \
 answers at once (use wait_until \"change\" if the user wants you to keep watching). Tell the \
-user a chat message at the table gets your attention during their turn (to block or \
-respond). The table enforces who may touch what, not the rules of Magic: play by the rules \
+user a chat message at the table gets your attention during their turn. The table enforces who may touch what, not the rules of Magic: play by the rules \
 honestly, never claim to see what your seat cannot — another player's hand, any library, a \
 face-down card you don't control — and as the log says each move, chat (in the same call) only \
 what it can't. The table hides the \
@@ -1547,8 +1546,8 @@ mod tests {
             "make your moves with play_action and detail \"summary\", several per call with \
              `actions` (untap_all, draw and set_phase main1 to start a turn; the land taps and \
              move_card to cast)",
-            "On your turn, await the user's response with wait_until \"change\" and \
-             settle_seconds 3–5",
+            "On your turn, await the user's response with wait_until \"change\", \
+             since_version (the version you last saw) and settle_seconds 3–5",
             "call get_play_table with wait_until \"your_turn\", detail \"summary\", \
              wait_seconds 45 and after_log_id (the newest log id you have seen), again and \
              again until it is your turn or the user chats",
@@ -1613,7 +1612,8 @@ mod tests {
         assert!(!INSTRUCTIONS.contains("narrate your moves"));
         // The read teaches the settle and the lighter re-read.
         for phrase in [
-            "with settle_seconds 3–5 so a burst of small changes",
+            "with since_version (the version you last saw) and settle_seconds 3–5 so a burst \
+             of small changes",
             "card_text false leaves it all out",
         ] {
             assert!(table.contains(phrase), "{phrase}");

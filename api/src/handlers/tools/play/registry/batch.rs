@@ -66,6 +66,11 @@ impl PlayRegistry {
     /// once, **after** the moves, and only when at least one was accepted — so a batch whose
     /// first move is refused changes nothing at all, and is answered as that move's
     /// [`CallerError::Action`].
+    ///
+    /// Before anything is applied the seat's move meter (the socket's own bucket, 20 a second,
+    /// bursts of 40) is charged one token per move for the **whole** batch; when it can't
+    /// cover them the call is [`CallerError::TooFast`] and nothing is applied — so batching
+    /// saves an assistant round trips, never rate.
     pub(crate) async fn apply_batch_for_caller(
         &self,
         room: &Arc<Room>,
@@ -93,6 +98,11 @@ impl PlayRegistry {
             let Some(state) = state.as_mut() else {
                 return Err(CallerError::Action(ActionError::NotPlaying));
             };
+            // The seat's move meter, one token a move, for the whole batch before any of it:
+            // a batch saves round trips, never rate — and is never half-applied for it.
+            if !room.take_moves(actor, actions.len()) {
+                return Err(CallerError::TooFast);
+            }
             let mut patches = Vec::with_capacity(actions.len());
             let mut peek = None;
             let mut refused = None;
@@ -350,5 +360,51 @@ mod tests {
         assert!(matches!(err, CallerError::Action(ActionError::NoSuchCard)));
         // Not even presence: the version is where it was.
         assert_eq!(version(&room).await, before);
+    }
+
+    fn chats(n: usize) -> Vec<Action> {
+        (0..n)
+            .map(|i| Action::Chat {
+                text: format!("line {i}"),
+            })
+            .collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_seat_moves_no_faster_than_a_socket_whatever_the_batching() {
+        let (registry, room) = live_room();
+        // Two full batches spend the burst of forty…
+        for _ in 0..2 {
+            registry
+                .apply_batch_for_caller(&room, ASSISTANT, chats(20))
+                .await
+                .expect("within the burst");
+        }
+        let before = version(&room).await;
+        // …so a third at once is refused whole, nothing applied — a single move too.
+        let err = registry
+            .apply_batch_for_caller(&room, ASSISTANT, chats(20))
+            .await
+            .expect_err("over the burst");
+        assert!(matches!(err, CallerError::TooFast));
+        assert!(matches!(
+            registry
+                .apply_for_caller(&room, ASSISTANT, chats(1).remove(0))
+                .await,
+            Err(CallerError::TooFast)
+        ));
+        assert_eq!(version(&room).await, before);
+        // A second later the meter has refilled twenty: the batch goes through.
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        let batch = registry
+            .apply_batch_for_caller(&room, ASSISTANT, chats(20))
+            .await
+            .expect("refilled");
+        assert_eq!(batch.patches.len(), 20);
+        // The meter is the seat's: the user's own moves are the socket's business.
+        registry
+            .apply_action(&room, 0, HUMAN, chats(1).remove(0))
+            .await
+            .expect("not metered here");
     }
 }

@@ -415,10 +415,16 @@ pub fn offered(action: &Action) -> bool {
     }
 }
 
-/// The most moves one `play_action` call may make (`actions`). Twenty is the socket's own
-/// per-connection bucket (20 moves a second, bursts of 40) — a batch is never more than a
-/// browser could send in a second — and far more than one cast or one turn's start needs.
+/// The most moves one `play_action` call may make (`actions`) — far more than one cast or one
+/// turn's start needs. It bounds **one call**; the **rate** is bounded by the assistant seat's
+/// own move meter, the socket's bucket (20 moves a second, bursts of 40; `bucket.rs`), charged
+/// per move for the whole call before any is applied — so batching saves round trips, never
+/// rate, and twenty is one second of that meter.
 pub const MAX_BATCH_ACTIONS: usize = 20;
+
+/// The answer when the seat's move meter can't cover a call's moves (nothing was applied).
+const TOO_FAST: &str = "too many moves at once at this table — nothing was changed; wait a \
+     second and send them again";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
@@ -505,8 +511,8 @@ pub fn tool() -> Tool {
              `action` is one move, chosen by its `type`; card ids come from get_play_table. \
              `actions` makes several moves (up to {MAX_BATCH_ACTIONS}) in one call, in order, \
              stopping at the first one the table refuses (the ones before it stay made: the \
-             answer's `applied` counts them and `refused` names the index and why); \
-             look_top / search_library only as the last. Batch whatever you would do in a row: \
+             answer's `applied` counts them and `refused` names the index and why; if the \
+             first is refused the call is an error and nothing is changed); look_top / search_library only as the last. Batch whatever you would do in a row: \
              to start your turn, untap_all, draw 1 and set_phase main1; to cast a spell, tap \
              the lands that pay for it and move_card it, in one call. Each move writes its own \
              log line the whole table sees (\"Assistant tapped Mountain\"), so a chat — in the \
@@ -611,7 +617,14 @@ pub async fn run(
     };
     let batch = applied.map_err(|err| match err {
         CallerError::Gone => room_not_found(),
+        // A single move's refusal reads as it always has; a batch's says which move it was
+        // and that the rest never ran.
+        CallerError::Action(err) if is_batch => ToolFailure::new(format!(
+            "the first move of `actions` was refused — nothing was changed: {}",
+            refusal(&err)
+        )),
         CallerError::Action(err) => ToolFailure::new(refusal(&err)),
+        CallerError::TooFast => ToolFailure::new(TOO_FAST),
     })?;
     let applied = batch.patches.len();
     let (applied, refused) = if is_batch {

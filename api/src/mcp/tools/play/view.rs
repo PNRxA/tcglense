@@ -371,7 +371,7 @@ pub fn table(snapshot: &Snapshot, log: LogWindow, card_text: bool) -> PlayTable 
 
 /// [`table`] within `budget` bytes (what is left of [`MAX_TABLE_BYTES`] beside a peek).
 ///
-/// Rules text is given **once per distinct card face** per answer ([`TextOnce`], in the
+/// Rules text is given **once per distinct card face** per table ([`TextOnce`], in the
 /// answer's reading order — seat by seat, hand, battlefield, command zone): the second Forest
 /// or the fourth copy of a creature carries none, its first copy a few lines up already did.
 /// `card_text: false` is no text at all — the caller's choice, not a cut, so no `omitted` note.

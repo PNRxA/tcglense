@@ -56,6 +56,8 @@ use crate::play::types::{
 };
 use crate::play::view;
 
+use super::bucket::TokenBucket;
+
 /// How often dirty rooms are written back (and idle ones evicted).
 pub(crate) const SWEEP_INTERVAL: Duration = Duration::from_secs(2);
 /// How long a room with no connections stays in memory before it is persisted and dropped.
@@ -97,6 +99,10 @@ struct Connections {
     /// older one ([`Room::begin_wait`]) — and a room with any is never idle.
     waits: HashMap<SeatId, (u64, Arc<tokio::sync::Notify>)>,
     next_wait: u64,
+    /// Each assistant seat's move meter — the socket's own bucket (`bucket.rs`), since an
+    /// assistant has no socket to carry one and the HTTP limiters charge a call, not a move.
+    /// In memory only: a room that leaves memory starts its seats on a full bucket.
+    moves: HashMap<SeatId, TokenBucket>,
 }
 
 impl Connections {
@@ -106,6 +112,7 @@ impl Connections {
             empty_since: Some(Instant::now()),
             waits: HashMap::new(),
             next_wait: 0,
+            moves: HashMap::new(),
         }
     }
 
@@ -149,6 +156,9 @@ pub(crate) enum CallerError {
     Gone,
     /// The engine refused the move (nothing changed).
     Action(ActionError),
+    /// The seat's move meter can't cover the call's moves right now (nothing changed): the
+    /// socket's own rate, which a batch must not multiply.
+    TooFast,
 }
 
 impl From<ActionError> for CallerError {
@@ -237,6 +247,18 @@ impl Room {
             changed: tokio::sync::watch::Sender::new(0),
             closed: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// Spend `moves` tokens of `seat`'s move meter at once — all or none (`false`, nothing
+    /// spent). Called under the table lock; takes the connections lock after it, the one order.
+    fn take_moves(&self, seat: SeatId, moves: usize) -> bool {
+        self.connections
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .moves
+            .entry(seat)
+            .or_insert_with(TokenBucket::for_the_table)
+            .take_n(moves)
     }
 
     /// An assistant read or moved: restart the idle clock.

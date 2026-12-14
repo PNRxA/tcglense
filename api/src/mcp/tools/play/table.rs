@@ -74,8 +74,10 @@ pub struct GetPlayTableInput {
     /// Inside a wait: once it would answer, keep waiting until the table has not changed for
     /// this many seconds (0–15, default 0), each change restarting the count — never past
     /// wait_seconds. On your own turn, waiting for the user to respond (blocks, a life total
-    /// changed in several taps), pass 3–5 with wait_until "change": a burst of small changes
-    /// is then one answer. It answers at once as usual when the game ends or your seat is out.
+    /// changed in several taps), pass 3–5 with wait_until "change" and since_version (the
+    /// version you last saw): a burst of small changes is then one answer. It answers at once
+    /// as usual when the game ends or your seat is out, and never settles a wait begun in the
+    /// lobby (the start answers at once) or a your_turn wait on a table you haven't read.
     #[serde(default)]
     #[schemars(range(min = 0, max = 15))]
     #[schemars(with = "u32")]
@@ -93,8 +95,8 @@ pub struct GetPlayTableInput {
     #[schemars(with = "PlayDetail")]
     pub detail: Option<PlayDetail>,
     /// false: the full table without any rules text (names, costs, type lines, stats and
-    /// state stay) — for a re-read once you know the cards. Default true. Each card's text is
-    /// given once per answer anyway (later copies carry none), a basic land's never.
+    /// state stay) — for a re-read once you know the cards. Default true. Each card face's text
+    /// is given once per table anyway (later copies carry none), a basic land's never.
     #[serde(default)]
     #[schemars(with = "bool")]
     pub card_text: Option<bool>,
@@ -137,8 +139,8 @@ pub fn tool() -> Tool {
          readable; a precon an opponent plays is public, so don't look it up unless the user \
          asks. Card ids here are the table's \
          own (what play_action takes); a card's card_id reads its full text with get_card. \
-         Rules text comes once per answer (later copies of a card, and basic lands, carry \
-         none); card_text false leaves it all out — for a re-read once you know the cards. \
+         Rules text comes once per distinct card face per table (later copies, and basic \
+         lands, carry none); card_text false leaves it all out — for a re-read once you know the cards. \
          Before the host starts the game this answers the lobby instead. detail \"summary\" \
          answers only whose turn it is, each seat's life and card counts and the log lines — \
          read the full table when you need the board (at the start of your turn). To wait for \
@@ -151,7 +153,8 @@ pub fn tool() -> Tool {
          seat is out — the wait then answers at once; use wait_until \"change\" if the user \
          wants you to keep watching. wait_until \"change\" with since_version instead answers \
          on any change — use it on your own turn when you wait for the user to respond, where \
-         \"your_turn\" would answer at once, with settle_seconds 3–5 so a burst of small \
+         \"your_turn\" would answer at once, with since_version (the version you last saw) and \
+         settle_seconds 3–5 so a burst of small \
          changes (blocks, a life total tapped down) is one answer instead of one each. Only one wait per seat is held at a time — a new \
          one ends the older one at once. A table that doesn't fit the size budget names what it left out in `omitted`, \
          and so does a log cut short after after_log_id.",

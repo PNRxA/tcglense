@@ -501,3 +501,45 @@ async fn a_your_turn_wait_settles_after_the_turn_passes() {
     act(&registry, &room, HUMAN, chat("your go")).await;
     assert_eq!(waiting.await.unwrap(), BEAT * 2 + SETTLE);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_wait_begun_in_the_lobby_ends_at_the_start_without_settling() {
+    let settle = Duration::from_secs(5);
+    for until in [WaitUntil::Change { since: None }, YOUR_TURN] {
+        let (registry, room) = live_room(None);
+        let waiting = settling_wait(&registry, &room, until, settle);
+        tokio::time::sleep(BEAT).await;
+        // The host starts the game…
+        room.table.lock().await.state = Some(started(2));
+        room.notify();
+        // …and the user starts playing at once, inside the settle window.
+        for _ in 0..3 {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            act(&registry, &room, HUMAN, tick()).await;
+        }
+        assert_eq!(waiting.await.unwrap(), BEAT, "{until:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_your_turn_wait_on_an_unseen_table_never_settles() {
+    let (registry, room) = live_room(Some(started(2)));
+    let unseen = WaitUntil::YourTurn {
+        after_log_id: None,
+        since: None,
+    };
+    assert_eq!(
+        settling_wait(&registry, &room, unseen, Duration::from_secs(5))
+            .await
+            .unwrap(),
+        Duration::ZERO
+    );
+    // A stale `since` on a change wait does settle: that is the burst it is for.
+    let stale = WaitUntil::Change { since: Some(0) };
+    assert_eq!(
+        settling_wait(&registry, &room, stale, SETTLE)
+            .await
+            .unwrap(),
+        SETTLE
+    );
+}

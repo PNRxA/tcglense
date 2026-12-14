@@ -1828,10 +1828,29 @@ async fn a_batch_stops_at_the_first_refused_move_and_refuses_nothing_applied_as_
         .await,
     );
     assert!(
-        message.contains("no_such_card") || message.contains("not_your_card"),
+        message.starts_with("the first move of `actions` was refused — nothing was changed: "),
+        "{message}"
+    );
+    assert!(
+        message.ends_with("(no_such_card)") || message.ends_with("(not_your_card)"),
         "{message}"
     );
     assert_eq!(version_in_the_clear(&app, &code).await, before + 1);
+    // The single form's refusal is the engine's message alone, as it always was.
+    let single = tool_error(
+        &call(
+            &app,
+            &key,
+            "play_action",
+            json!({ "room_code": code, "action":
+                { "type": "move_card", "card": their_card, "zone": "battlefield" } }),
+        )
+        .await,
+    );
+    assert!(
+        single == "no such card (no_such_card)" || single.ends_with("(not_your_card)"),
+        "{single}"
+    );
 
     // Malformed calls are refused before anything is applied: both forms, neither, an empty
     // or oversized batch, a peek before the end.
