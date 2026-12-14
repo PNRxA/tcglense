@@ -76,6 +76,7 @@ function card(id: number, over: Partial<PlayCardView> = {}): PlayCardView {
     y: 0,
     attached_to: null,
     power_toughness: null,
+    visible_to: null,
     ...over,
   }
 }
@@ -376,5 +377,167 @@ describe('errors, peeks and teardown', () => {
     expect(store.cards.size).toBe(0)
     expect(store.mySeatId).toBeNull()
     expect(store.connection).toBe('idle')
+  })
+})
+
+describe('a face-down card in exile, through a whole sequence', () => {
+  // Ana (seat 1) foretells a card from her unrevealed hand, lets Bo (seat 2) look at it, Bo
+  // turns it face up, and Ana puts it back in her hand. Cy (seat 3) and a spectator watch.
+  //
+  // Each viewer gets its own stream, exactly as `view::patch_for` builds it: the def reaches
+  // only the `visible_to` seat, everyone else gets the scrubbed id (def null, x/y 0, no
+  // counters), and the foretell re-mints the card — the hand id 10 is `removed`, the exiled
+  // card is a new id 77. The bug this pins is a single-action test passing while the *next*
+  // frame (a let_look, a turn up) finds nothing to update.
+  const BOLT = {
+    card_id: 'bolt',
+    game: 'mtg',
+    name: 'Lightning Bolt',
+    faces: [
+      {
+        name: 'Lightning Bolt',
+        mana_cost: '{R}',
+        type_line: 'Instant',
+        oracle_text: null,
+        power: null,
+        toughness: null,
+        loyalty: null,
+      },
+    ],
+    back_image: false,
+    has_image: true,
+    colors: ['R'],
+    cmc: 1,
+    is_commander: false,
+    is_token: false,
+  }
+  type Viewer = 1 | 2 | 3 | null
+
+  /** The exiled card as `viewer` sees it while `visibleTo` may look. */
+  function exiled(viewer: Viewer, visibleTo: number | null): PlayCardView {
+    const looks = viewer !== null && viewer === visibleTo
+    return card(77, {
+      zone: 'exile',
+      face_down: true,
+      visible_to: visibleTo,
+      def: looks ? BOLT : null,
+    })
+  }
+
+  function stream(viewer: Viewer): { type: 'snapshot' | 'patch'; body: unknown }[] {
+    const anaHand = viewer === 1 ? [10] : null
+    const anaHandCards = viewer === 1 ? [card(10, { zone: 'hand', def: BOLT })] : []
+    return [
+      {
+        type: 'snapshot',
+        body: snapshot({
+          viewer_seat: viewer,
+          seats: [seat(1, 0, { hand: anaHand, hand_count: 1 }), seat(2, 1), seat(3, 2)],
+          cards: anaHandCards,
+        }),
+      },
+      // v6: Ana exiles it face down → re-minted as 77, only Ana may look.
+      {
+        type: 'patch',
+        body: patch({
+          version: 6,
+          seats: [seat(1, 0, { hand: viewer === 1 ? [] : null, hand_count: 0, exile: [77] })],
+          cards: [exiled(viewer, 1)],
+          removed: [10],
+        }),
+      },
+      // v7: Ana lets Bo look — Ana's copy loses its def, Bo's gains it.
+      { type: 'patch', body: patch({ version: 7, cards: [exiled(viewer, 2)] }) },
+      // v8: Bo turns it face up — public now.
+      {
+        type: 'patch',
+        body: patch({
+          version: 8,
+          cards: [card(77, { zone: 'exile', def: BOLT, face_down: false, visible_to: null })],
+        }),
+      },
+      // v9: back to Ana's hand — Ana keeps the id, everyone else is told it left.
+      viewer === 1
+        ? {
+            type: 'patch',
+            body: patch({
+              version: 9,
+              seats: [seat(1, 0, { hand: [77], hand_count: 1, exile: [] })],
+              cards: [card(77, { zone: 'hand', def: BOLT })],
+            }),
+          }
+        : {
+            type: 'patch',
+            body: patch({
+              version: 9,
+              seats: [seat(1, 0, { hand: null, hand_count: 1, exile: [] })],
+              removed: [77],
+            }),
+          },
+    ]
+  }
+
+  function play(viewer: Viewer, frames: number) {
+    const store = connectedStore()
+    for (const frame of stream(viewer).slice(0, frames)) {
+      if (frame.type === 'snapshot') {
+        store.handleMessage({ type: 'snapshot', snapshot: frame.body as PlaySnapshot })
+      } else {
+        store.handleMessage({ type: 'patch', patch: frame.body as PlayPatch })
+      }
+    }
+    expect(socket.frames()).not.toContainEqual({ type: 'resync' })
+    return store
+  }
+
+  it('re-keys the foretold card: the hand id is gone, the exiled one is new', () => {
+    for (const viewer of [1, 2, 3, null] as Viewer[]) {
+      const store = play(viewer, 2)
+      expect(store.card(10)).toBeUndefined()
+      expect(store.cardsIn(1, 'exile').map((c) => c.id)).toEqual([77])
+      expect(store.cardsIn(1, 'hand')).toEqual([])
+    }
+  })
+
+  it('shows the def only to the looker after the foretell', () => {
+    expect(play(1, 2).card(77)?.def?.name).toBe('Lightning Bolt')
+    expect(play(2, 2).card(77)?.def).toBeNull()
+    expect(play(3, 2).card(77)?.def).toBeNull()
+    expect(play(null, 2).card(77)?.def).toBeNull()
+    // Who may look is public to everyone.
+    expect(play(null, 2).card(77)?.visible_to).toBe(1)
+  })
+
+  it('hands the def over on let_look — the old looker keeps the card, without its def', () => {
+    const ana = play(1, 3)
+    expect(ana.card(77)).toMatchObject({ def: null, face_down: true, visible_to: 2 })
+    expect(ana.cardsIn(1, 'exile')).toHaveLength(1)
+    expect(play(2, 3).card(77)?.def?.name).toBe('Lightning Bolt')
+    expect(play(3, 3).card(77)?.def).toBeNull()
+    expect(play(null, 3).card(77)?.def).toBeNull()
+  })
+
+  it('makes it public for everyone once turned face up', () => {
+    for (const viewer of [1, 2, 3, null] as Viewer[]) {
+      expect(play(viewer, 4).card(77)).toMatchObject({
+        face_down: false,
+        visible_to: null,
+        def: { name: 'Lightning Bolt' },
+      })
+    }
+  })
+
+  it('takes it off every other table when it goes back to the hand', () => {
+    expect(
+      play(1, 5)
+        .cardsIn(1, 'hand')
+        .map((c) => c.id),
+    ).toEqual([77])
+    for (const viewer of [2, 3, null] as Viewer[]) {
+      const store = play(viewer, 5)
+      expect(store.card(77)).toBeUndefined()
+      expect(store.cardsIn(1, 'exile')).toEqual([])
+      expect(store.version).toBe(9)
+    }
   })
 })

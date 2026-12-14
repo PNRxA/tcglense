@@ -18,6 +18,7 @@ import {
   PLAY_LONG_PRESS_MS,
   PLAY_LOOK_TOP_MAX,
   exceedsDragThreshold,
+  mayActOn as mayActOnCard,
   menuActionsFor,
   parseCount,
   pointToFraction,
@@ -153,7 +154,8 @@ export interface PlayTableApi {
   playCard: (card: PlayCardView, at?: PlayPoint | null, faceDown?: boolean) => void
   moveCard: (card: PlayCardView, zone: PlayZone, opts?: MoveOptions) => void
   moveLibraryCard: (cardId: number, zone: PlayZone, opts?: MoveOptions) => void
-  runMenuAction: (id: PlayMenuActionId, card: PlayCardView) => void
+  /** `seat` is the `let_look` entry's target (`null` = nobody); ignored by every other id. */
+  runMenuAction: (id: PlayMenuActionId, card: PlayCardView, seat?: number | null) => void
   menuFor: (card: PlayCardView, zone: PlayZone) => ReturnType<typeof menuActionsFor>
   draw: (n: number) => void
   untapAll: () => void
@@ -167,6 +169,11 @@ export interface PlayTableApi {
   chat: (text: string) => void
   /** Whether a card belongs to the viewer's own seat (so it may be acted on). */
   isMine: (card: PlayCardView) => boolean
+  /**
+   * Whether the viewer may act on a card at all — `isMine`, widened by exactly one case: a
+   * face-down exiled card also answers to the seat that may look at it (`visible_to`).
+   */
+  mayActOn: (card: PlayCardView) => boolean
 }
 
 export interface MoveOptions {
@@ -314,6 +321,10 @@ export function usePlayTable(): PlayTableApi {
 
   function isMine(card: PlayCardView): boolean {
     return store.mySeatId !== null && card.controller === store.mySeatId
+  }
+
+  function mayActOn(card: PlayCardView): boolean {
+    return mayActOnCard(card, store.mySeatId)
   }
 
   // ---- moves -------------------------------------------------------------------------
@@ -578,6 +589,28 @@ export function usePlayTable(): PlayTableApi {
     preview.value = null
   }
 
+  // A preview holds a copy of the card it was opened on, so it follows the store: a card that
+  // lost its identity for this viewer (a `let_look` handed the look away) shows what the store
+  // now says, and a card that left the table under it — including a face-down move that came
+  // back re-minted under a new id, the old one in `removed` — closes it instead of leaving a
+  // picture of a card nobody can find. A library card (a peek's photograph) is never in the
+  // store to begin with, so its absence there means nothing.
+  watch(
+    () => {
+      const id = preview.value?.card.id
+      return id === undefined ? undefined : (store.card(id) ?? null)
+    },
+    (fresh) => {
+      const current = preview.value
+      if (!current) return
+      if (fresh === null) {
+        if (current.card.zone !== 'library') preview.value = null
+        return
+      }
+      if (fresh && fresh !== current.card) preview.value = { ...current, card: fresh }
+    },
+  )
+
   // ---- zone viewer -------------------------------------------------------------------
 
   function openViewer(state: PlayViewerState) {
@@ -659,7 +692,10 @@ export function usePlayTable(): PlayTableApi {
   // ---- the menu ----------------------------------------------------------------------
 
   function menuFor(card: PlayCardView, zone: PlayZone) {
-    const actions = menuActionsFor(card, zone, isMine(card), store.format)
+    const actions = menuActionsFor(card, zone, isMine(card), store.format, {
+      seatId: store.mySeatId,
+      seats: store.seats,
+    })
     // Once the game is over the only thing left to do with a card is look at it.
     return canAct.value ? actions : actions.filter((action) => action.id === 'view')
   }
@@ -675,7 +711,7 @@ export function usePlayTable(): PlayTableApi {
    * second source of truth for "where is this" is exactly the kind of thing that drifts one
    * refactor later into a move from a zone the card already left.
    */
-  function runMenuAction(id: PlayMenuActionId, card: PlayCardView) {
+  function runMenuAction(id: PlayMenuActionId, card: PlayCardView, seat: number | null = null) {
     // "View larger" is not a game action, so it survives the end of the game.
     if (!canAct.value && id !== 'view') return
     switch (id) {
@@ -751,6 +787,14 @@ export function usePlayTable(): PlayTableApi {
         return
       case 'to_exile':
         moveCard(card, 'exile', { placement: 'top' })
+        return
+      case 'to_exile_face_down':
+        // Lands in the owner's exile, face down, with only me allowed to look (the server sets
+        // `visible_to`). From an unrevealed hand it comes back under a new id.
+        moveCard(card, 'exile', { placement: 'top', faceDown: true })
+        return
+      case 'let_look':
+        send({ type: 'let_look', card: card.id, seat })
         return
       case 'to_command':
         moveCard(card, 'command')
@@ -928,6 +972,7 @@ export function usePlayTable(): PlayTableApi {
     flipCoin,
     chat,
     isMine,
+    mayActOn,
   }
   provide(PLAY_TABLE_KEY, api)
   return api

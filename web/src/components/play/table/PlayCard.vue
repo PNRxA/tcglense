@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { cardImageUrl, type ImageSize } from '@/lib/api'
 import { SITE_NAME } from '@/lib/seo'
-import { cardAriaLabel, cardName, counterChips } from '@/lib/playTable'
+import { cardAriaLabel, cardName, counterChips, isFaceDownExile } from '@/lib/playTable'
 import type { PlayCardView } from '@/lib/api/play'
 
 // One card, anywhere on the table.
@@ -42,8 +42,14 @@ const props = withDefaults(
 )
 
 const def = computed(() => props.card.def)
-/** A back: face down, or an identity this viewer was never given. */
-const back = computed(() => props.card.face_down || !def.value)
+/**
+ * A face-down exiled card this viewer may look at (the server sent its def only to the one seat
+ * in `visible_to`). Drawn face up — looking at it is the whole point of being allowed to — and
+ * marked, so nobody mistakes it for a public card.
+ */
+const markedFaceDown = computed(() => isFaceDownExile(props.card) && def.value !== null)
+/** A back: face down (bar the marked case), or an identity this viewer was never given. */
+const back = computed(() => !def.value || (props.card.face_down && !markedFaceDown.value))
 /** Rendered as text: an ad-hoc token, or a printing the catalog has no image for. */
 const textCard = computed(
   () => !back.value && def.value !== null && (def.value.card_id === null || !def.value.has_image),
@@ -155,6 +161,12 @@ const powerToughness = computed(() => {
         {{ chip.name }} {{ chip.value > 0 ? `+${chip.value}` : chip.value }}
       </span>
     </div>
+    <span
+      v-if="markedFaceDown"
+      class="bg-warning text-warning-foreground pointer-events-none absolute top-0.5 right-0.5 rounded px-1 text-[0.5rem] font-semibold uppercase shadow-sm"
+      aria-hidden="true"
+      >Face down</span
+    >
     <span
       v-if="card.revealed"
       class="bg-info/15 text-info pointer-events-none absolute top-0.5 left-0.5 rounded px-1 text-[0.5rem] font-semibold uppercase"

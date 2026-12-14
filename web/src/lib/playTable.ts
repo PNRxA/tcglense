@@ -253,7 +253,9 @@ export type PlayMenuActionId =
   | 'to_library_bottom'
   | 'to_graveyard'
   | 'to_exile'
+  | 'to_exile_face_down'
   | 'to_command'
+  | 'let_look'
   | 'view'
 
 /** A menu entry: what it says, and which run of the menu it belongs to. */
@@ -261,9 +263,108 @@ export interface PlayMenuAction {
   id: PlayMenuActionId
   label: string
   /** Entries are rendered in group order with a separator between groups. */
-  group: 'state' | 'counters' | 'move' | 'view'
+  group: 'state' | 'look' | 'counters' | 'move' | 'view'
   /** A move that can't be undone by moving back (a token ceasing to exist). */
   destructive?: boolean
+  /** `let_look` only: the seat to hand the look to, `null` = nobody. */
+  seat?: number | null
+}
+
+/**
+ * Who is asking for a menu: the viewer's seat (`null` = a spectator) and the table's seats, by
+ * name. Only a face-down exiled card needs it — the one card whose verbs depend on a seat other
+ * than its owner or controller (`visible_to`).
+ */
+export interface PlayMenuViewer {
+  seatId: number | null
+  seats: Pick<PlaySeatSnapshot, 'id' | 'name'>[]
+}
+
+/**
+ * A card face down in exile — foretold, hideaway, Gonti's loot. Its identity reaches only the
+ * one seat in `visible_to` (the server's `view.rs` decides; `def: null` for everyone else).
+ */
+export function isFaceDownExile(card: PlayCardView): boolean {
+  return card.zone === 'exile' && card.face_down
+}
+
+/**
+ * Whether this seat may act on a card: the battlefield answers to its controller, a face-down
+ * exiled card to its owner **and** its looker (`visible_to`), every other zone to its owner.
+ * Mirrors the engine's `controlled`; the server checks again regardless.
+ */
+export function mayActOn(card: PlayCardView, seatId: number | null): boolean {
+  if (seatId === null) return false
+  if (card.zone === 'battlefield') return card.controller === seatId
+  if (isFaceDownExile(card) && card.visible_to === seatId) return true
+  return card.owner === seatId
+}
+
+/** "Only Ana may look" — who may look at a face-down exiled card, from its public `visible_to`. */
+export function faceDownLookLabel(card: PlayCardView, viewer: PlayMenuViewer): string {
+  const looker = card.visible_to
+  if (looker === null) return 'Nobody may look'
+  if (looker === viewer.seatId) return 'Only you may look'
+  const seat = viewer.seats.find((entry) => entry.id === looker)
+  return seat ? `Only ${seat.name} may look` : 'Only another player may look'
+}
+
+/**
+ * The menu of a face-down exiled card, for a seat that may act on it (its owner or its looker).
+ *
+ * Every move other than onto the battlefield lands in the **owner's** zone (the engine's rule),
+ * so a looker who is not the owner reads "To owner's hand" — Gonti's controller can play the
+ * card, but sending it "to hand" returns it to its owner. No "Transform": the engine refuses it
+ * on a face-down exiled card, because its log line would say whether the card is double-faced.
+ * An owner who may not look still gets every verb (it is their card) but not "View larger" —
+ * there is nothing for them to see.
+ */
+function faceDownExileActions(
+  card: PlayCardView,
+  viewer: PlayMenuViewer,
+  commander: boolean,
+): PlayMenuAction[] {
+  const me = viewer.seatId
+  const owner = me !== null && card.owner === me
+  const out: PlayMenuAction[] = [
+    { id: 'face_up', label: 'Turn face up', group: 'state' },
+    { id: 'play', label: 'Play', group: 'state' },
+    { id: 'play_face_down', label: 'Play face down', group: 'state' },
+  ]
+  for (const seat of viewer.seats) {
+    if (seat.id === card.visible_to || seat.id === me) continue
+    out.push({ id: 'let_look', label: `Let ${seat.name} look`, group: 'look', seat: seat.id })
+  }
+  if (me !== null && card.visible_to !== me) {
+    out.push({ id: 'let_look', label: 'Look at it myself', group: 'look', seat: me })
+  }
+  if (card.visible_to !== null) {
+    out.push({ id: 'let_look', label: 'Let nobody look', group: 'look', seat: null })
+  }
+  const whose = (mine: string, theirs: string) => (owner ? mine : theirs)
+  out.push(
+    { id: 'to_hand', label: whose('To hand', "To owner's hand"), group: 'move' },
+    {
+      id: 'to_library_top',
+      label: whose('To top of library', "To top of owner's library"),
+      group: 'move',
+    },
+    {
+      id: 'to_library_bottom',
+      label: whose('To bottom of library', "To bottom of owner's library"),
+      group: 'move',
+    },
+    { id: 'to_graveyard', label: whose('To graveyard', "To owner's graveyard"), group: 'move' },
+  )
+  if (commander) {
+    out.push({
+      id: 'to_command',
+      label: whose('To command zone', "To owner's command zone"),
+      group: 'move',
+    })
+  }
+  if (card.def) out.push({ id: 'view', label: 'View larger', group: 'view' })
+  return out
 }
 
 /** Whether this card's current face has a loyalty number worth stepping. */
@@ -295,10 +396,17 @@ export function menuActionsFor(
   zone: PlayZone,
   isMine: boolean,
   format: string,
+  viewer: PlayMenuViewer = { seatId: null, seats: [] },
 ): PlayMenuAction[] {
   const out: PlayMenuAction[] = []
   const commander = format === 'commander'
   const token = card.def?.is_token ?? false
+
+  // A face-down exiled card answers to its owner *and* its looker, and to nobody else — not
+  // even for a look, since a seat that may not look has nothing to see.
+  if (zone === 'exile' && card.face_down) {
+    return mayActOn(card, viewer.seatId) ? faceDownExileActions(card, viewer, commander) : []
+  }
 
   if (!isMine) {
     // Someone else's card: the only legal reach across the table is taking control of a
@@ -335,6 +443,10 @@ export function menuActionsFor(
   }
   if (zone === 'graveyard' || zone === 'exile' || zone === 'command') {
     out.push({ id: 'play', label: zone === 'command' ? 'Cast' : 'Play', group: 'state' })
+  }
+  if (zone === 'exile') {
+    // A face-up exiled card of mine (the face-down one returned above).
+    out.push({ id: 'face_down', label: 'Turn face down', group: 'state' })
   }
   if ((card.def?.faces.length ?? 0) > 1) {
     out.push({ id: 'transform', label: 'Transform', group: 'state' })
@@ -375,6 +487,11 @@ export function menuActionsFor(
     },
     { id: 'to_exile', label: 'To exile', from: ['battlefield', 'hand', 'graveyard', 'command'] },
     {
+      id: 'to_exile_face_down',
+      label: 'Exile face down',
+      from: ['battlefield', 'hand', 'graveyard'],
+    },
+    {
       id: 'to_command',
       label: 'To command zone',
       from: ['battlefield', 'hand', 'graveyard', 'exile'],
@@ -392,7 +509,7 @@ export function menuActionsFor(
 }
 
 /** The menu's groups, in the order they render. */
-export const PLAY_MENU_GROUPS = ['state', 'counters', 'move', 'view'] as const
+export const PLAY_MENU_GROUPS = ['state', 'look', 'counters', 'move', 'view'] as const
 
 /** The counters a card carries, as chips, in a stable order. */
 export function counterChips(card: PlayCardView): { name: string; value: number }[] {
@@ -423,7 +540,10 @@ export function cardName(card: PlayCardView): string {
  */
 export function cardAriaLabel(card: PlayCardView): string {
   const parts = [card.face_down && !card.def ? PLAY_HIDDEN_CARD_NAME : cardName(card)]
-  if (card.face_down) parts.push('face down')
+  // A face-down exiled card shown to me is the one face-down card drawn face up, so the label
+  // has to say why I can read it — and that nobody else can.
+  if (isFaceDownExile(card) && card.def) parts.push('face down, only you can see it')
+  else if (card.face_down) parts.push('face down')
   if (card.tapped) parts.push('tapped')
   const counters = counterChips(card)
   if (counters.length === 1 && counters[0]) {

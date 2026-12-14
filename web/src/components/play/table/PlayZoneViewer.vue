@@ -7,7 +7,7 @@ import { Input } from '@/components/ui/input'
 import PlayCard from '@/components/play/table/PlayCard.vue'
 import PlayCardMenu from '@/components/play/table/PlayCardMenu.vue'
 import { usePlayTableContext } from '@/composables/usePlayTable'
-import { cardName, zoneLabel } from '@/lib/playTable'
+import { cardName, faceDownLookLabel, isFaceDownExile, zoneLabel } from '@/lib/playTable'
 import type { PlayCardView, PlayZone } from '@/lib/api/play'
 
 // Looking through a pile — three jobs that are the same dialog.
@@ -144,9 +144,39 @@ function take(card: PlayCardView, zone: PlayZone) {
   table.closeViewer()
 }
 
-function pull(card: PlayCardView, zone: PlayZone, placement: 'top' | 'bottom' | null = null) {
-  // No position onto the battlefield: the server files it into the row for its type.
-  table.moveLibraryCard(card.id, zone, { placement })
+/**
+ * Whether this pile's card gets its verbs here: anything in my own pile, plus a face-down card
+ * in someone else's exile that I am the one allowed to look at (Gonti, Hostage Taker's like) —
+ * the engine lets that seat move it, turn it up or hand the look on.
+ */
+function actable(card: PlayCardView): boolean {
+  return ownZone.value || table.mayActOn(card)
+}
+
+/** "Only Ana may look" under a face-down exiled card: who may look is public, what it is isn't. */
+function lookLabel(card: PlayCardView): string {
+  return faceDownLookLabel(card, { seatId: table.store.mySeatId, seats: table.store.seats })
+}
+
+/** A card I don't own goes back to its owner's hand, whoever moves it. */
+function handLabel(card: PlayCardView): string {
+  return card.owner === table.store.mySeatId ? 'Hand' : "Owner's hand"
+}
+
+function turnFaceUp(card: PlayCardView) {
+  table.runMenuAction('face_up', card)
+}
+
+function pull(
+  card: PlayCardView,
+  zone: PlayZone,
+  placement: 'top' | 'bottom' | null = null,
+  faceDown = false,
+) {
+  // No position onto the battlefield: the server files it into the row for its type. A
+  // face-down exile comes back under a new id (the old one in `removed`) — this dialog keys
+  // the photograph by the old one, which is exactly the id to drop from it.
+  table.moveLibraryCard(card.id, zone, { placement, faceDown: faceDown ? true : null })
   // It has left the library (or the top of it): drop it from both this dialog's lists, so
   // what is on screen is what a `reorder_top` may still name.
   ordered.value = ordered.value.filter((entry) => entry.id !== card.id)
@@ -194,13 +224,19 @@ function onOpenChange(value: boolean) {
           :class="isLookTop ? 'sm:grid-cols-[repeat(auto-fill,minmax(8rem,1fr))]' : ''"
         >
           <li v-for="(card, index) in cards" :key="card.id" class="space-y-1">
-            <PlayCardMenu v-if="ownZone" :card="card" :zone="viewerZone">
+            <PlayCardMenu v-if="!isPeek && actable(card)" :card="card" :zone="viewerZone">
               <PlayCard :card="card" :game="table.store.game" size="small" />
             </PlayCardMenu>
             <PlayCard v-else :card="card" :game="table.store.game" size="small" />
+            <p
+              v-if="isFaceDownExile(card)"
+              class="text-muted-foreground text-center text-[0.65rem] leading-tight"
+            >
+              {{ lookLabel(card) }}
+            </p>
 
             <!-- My own pile: the two moves worth a button, so touch never needs the menu. -->
-            <div v-if="ownZone && !isPeek" class="flex justify-center gap-1">
+            <div v-if="!isPeek && actable(card)" class="flex flex-wrap justify-center gap-1">
               <Button
                 variant="ghost"
                 size="sm"
@@ -217,7 +253,17 @@ function onOpenChange(value: boolean) {
                 :disabled="!table.canAct.value"
                 @click="take(card, 'hand')"
               >
-                Hand
+                {{ handLabel(card) }}
+              </Button>
+              <Button
+                v-if="isFaceDownExile(card)"
+                variant="ghost"
+                size="sm"
+                class="px-1.5"
+                :disabled="!table.canAct.value"
+                @click="turnFaceUp(card)"
+              >
+                Face up
               </Button>
             </div>
 
@@ -264,6 +310,14 @@ function onOpenChange(value: boolean) {
                   @click="pull(card, 'library', 'bottom')"
                 >
                   Bottom
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  class="px-1.5"
+                  @click="pull(card, 'exile', 'top', true)"
+                >
+                  Exile face down
                 </Button>
               </div>
             </template>

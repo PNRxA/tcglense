@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, h } from 'vue'
+import { defineComponent, h, nextTick } from 'vue'
 import { mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { usePlayTable, type PlayTableApi } from '@/composables/usePlayTable'
 import { usePlayRoomStore } from '@/stores/playRoom'
-import type { PlayCardView, PlaySeatSnapshot, PlaySnapshot } from '@/lib/api/play'
+import type { PlayCardView, PlayPatch, PlaySeatSnapshot, PlaySnapshot } from '@/lib/api/play'
 
 // The table engine on its own — the rules that are about *input*, not about markup.
 //
@@ -74,6 +74,7 @@ function card(id: number, zone: PlayCardView['zone'], owner = 1): PlayCardView {
     y: 0.5,
     attached_to: null,
     power_toughness: null,
+    visible_to: null,
   }
 }
 
@@ -250,5 +251,145 @@ describe('usePlayTable', () => {
     // Chat is not a table verb — a pod talks after the game.
     api.chat('gg')
     expect(send).toHaveBeenCalledWith({ type: 'chat', text: 'gg' })
+  })
+  describe('a face-down card in exile', () => {
+    // Ana is seat 1 (the table's viewer), Bo seat 2. `exiled` is the card as Ana's socket
+    // carries it: the def only while she is the one allowed to look.
+    function exiled(id: number, owner: number, visibleTo: number | null): PlayCardView {
+      const base = card(id, 'exile', owner)
+      return {
+        ...base,
+        face_down: true,
+        visible_to: visibleTo,
+        def: visibleTo === 1 ? base.def : null,
+        x: 0,
+        y: 0,
+      }
+    }
+    const TWO_SEATS = [
+      seat({ id: 1 }),
+      seat({ id: 2, seat_index: 1, name: 'Bo', hand: null, battlefield: [], exile: [] }),
+    ]
+
+    function patchOf(version: number, over: Partial<PlayPatch>): PlayPatch {
+      return {
+        version,
+        status: 'playing',
+        seats: [],
+        cards: [],
+        removed: [],
+        turn: { number: 1, active_seat: 1, phase: 'main1' },
+        log: [],
+        winner: null,
+        ...over,
+      }
+    }
+
+    it('foretells from hand, survives the re-mint, then hands the look on with the new id', async () => {
+      const { api, store, send } = makeTable(snapshot({ seats: TWO_SEATS }))
+      const hand = store.card(101)!
+      // The phone flow: tap selects, the hover preview is up.
+      api.selectedId.value = 101
+      api.hoverCard(hand, anchor, 'mouse')
+      expect(api.menuFor(hand, 'hand').map((a) => a.id)).toContain('to_exile_face_down')
+
+      api.runMenuAction('to_exile_face_down', hand)
+      expect(send).toHaveBeenLastCalledWith({
+        type: 'move_card',
+        card: 101,
+        zone: 'exile',
+        placement: 'top',
+        x: null,
+        y: null,
+        face_down: true,
+      })
+
+      // The server re-mints: 101 is `removed`, the exiled card is 555.
+      store.handleMessage({
+        type: 'patch',
+        patch: patchOf(2, {
+          seats: [{ ...TWO_SEATS[0]!, hand: [], hand_count: 0, exile: [555] }],
+          cards: [exiled(555, 1, 1)],
+          removed: [101],
+        }),
+      })
+      await nextTick()
+      // Nothing dangles on the vanished id: no selection, no preview of a card that is gone.
+      expect(api.selectedHandCard.value).toBeNull()
+      expect(api.preview.value).toBeNull()
+
+      const foretold = store.card(555)!
+      const menu = api.menuFor(foretold, 'exile')
+      const letBo = menu.find((a) => a.id === 'let_look' && a.seat === 2)!
+      expect(letBo.label).toBe('Let Bo look')
+      api.runMenuAction(letBo.id, foretold, letBo.seat)
+      expect(send).toHaveBeenLastCalledWith({ type: 'let_look', card: 555, seat: 2 })
+
+      const nobody = menu.find((a) => a.id === 'let_look' && a.seat === null)!
+      api.runMenuAction(nobody.id, foretold, nobody.seat)
+      expect(send).toHaveBeenLastCalledWith({ type: 'let_look', card: 555, seat: null })
+
+      api.runMenuAction('face_up', foretold)
+      expect(send).toHaveBeenLastCalledWith({ type: 'set_face_down', card: 555, face_down: false })
+    })
+
+    it('follows a pinned preview to the back when the look is handed away', async () => {
+      const { api, store } = makeTable(
+        snapshot({
+          seats: [{ ...TWO_SEATS[0]!, exile: [555] }, TWO_SEATS[1]!],
+          cards: [exiled(555, 1, 1)],
+        }),
+      )
+      api.pinPreview(store.card(555)!, null)
+      expect(api.preview.value?.card.def).not.toBeNull()
+
+      store.handleMessage({
+        type: 'patch',
+        patch: patchOf(2, { cards: [exiled(555, 1, 2)] }),
+      })
+      await nextTick()
+      // The def is gone from this viewer's store, so it must be gone from the preview too.
+      expect(api.preview.value?.card.def).toBeNull()
+      expect(api.preview.value?.card.visible_to).toBe(2)
+    })
+
+    it("gives the looker of an opponent's card its verbs, owner-worded, and sends them", () => {
+      const { api, store, send } = makeTable(
+        snapshot({
+          seats: [TWO_SEATS[0]!, { ...TWO_SEATS[1]!, exile: [777] }],
+          cards: [card(101, 'hand'), exiled(777, 2, 1)],
+        }),
+      )
+      const loot = store.card(777)!
+      expect(api.isMine(loot)).toBe(false)
+      expect(api.mayActOn(loot)).toBe(true)
+      const labels = api.menuFor(loot, 'exile').map((a) => a.label)
+      expect(labels).toContain("To owner's hand")
+      expect(labels).toContain('Let Bo look')
+
+      api.runMenuAction('play', loot)
+      expect(send).toHaveBeenLastCalledWith(
+        expect.objectContaining({ type: 'move_card', card: 777, zone: 'battlefield' }),
+      )
+      api.runMenuAction('play_face_down', loot)
+      expect(send).toHaveBeenLastCalledWith(
+        expect.objectContaining({ type: 'move_card', card: 777, face_down: true }),
+      )
+      api.runMenuAction('to_hand', loot)
+      expect(send).toHaveBeenLastCalledWith(
+        expect.objectContaining({ type: 'move_card', card: 777, zone: 'hand' }),
+      )
+    })
+
+    it('offers a third seat nothing on a card someone else may look at', () => {
+      const { api, store } = makeTable(
+        snapshot({
+          seats: [TWO_SEATS[0]!, { ...TWO_SEATS[1]!, exile: [777] }],
+          cards: [exiled(777, 2, 2)],
+        }),
+      )
+      expect(api.mayActOn(store.card(777)!)).toBe(false)
+      expect(api.menuFor(store.card(777)!, 'exile')).toEqual([])
+    })
   })
 })

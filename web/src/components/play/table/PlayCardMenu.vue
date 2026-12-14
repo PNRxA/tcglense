@@ -45,9 +45,9 @@ const groups = computed(() =>
         <ContextMenuSeparator v-if="index > 0" />
         <ContextMenuItem
           v-for="action in bucket.items"
-          :key="action.id"
+          :key="`${action.id}:${action.seat}`"
           :variant="action.destructive ? 'destructive' : 'default'"
-          @select="table.runMenuAction(action.id, card)"
+          @select="table.runMenuAction(action.id, card, action.seat)"
         >
           {{ action.label }}
         </ContextMenuItem>

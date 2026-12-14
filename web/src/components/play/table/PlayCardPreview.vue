@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import { X } from '@lucide/vue'
 import PlayCard from '@/components/play/table/PlayCard.vue'
 import { usePlayTableContext } from '@/composables/usePlayTable'
-import { cardName } from '@/lib/playTable'
+import { cardName, isFaceDownExile } from '@/lib/playTable'
 
 // The card, big enough to read.
 //
@@ -88,7 +88,11 @@ const oracle = computed(() => {
         :aria-label="cardName(table.preview.value.card)"
       >
         <PlayCard
-          :card="{ ...table.preview.value.card, tapped: false, face_down: false }"
+          :card="{
+            ...table.preview.value.card,
+            tapped: false,
+            face_down: isFaceDownExile(table.preview.value.card),
+          }"
           :game="table.store.game"
           size="large"
           :interactive="false"

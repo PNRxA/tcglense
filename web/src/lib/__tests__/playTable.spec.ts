@@ -7,8 +7,10 @@ import {
   clampFraction,
   counterChips,
   exceedsDragThreshold,
+  faceDownLookLabel,
   fanLayout,
   logLine,
+  mayActOn,
   menuActionsFor,
   parseCount,
   pointToFraction,
@@ -60,6 +62,7 @@ function card(overrides: Partial<PlayCardView> = {}): PlayCardView {
     y: 0.5,
     attached_to: null,
     power_toughness: null,
+    visible_to: null,
     ...overrides,
   }
 }
@@ -277,6 +280,149 @@ describe('menuActionsFor', () => {
     const actions = menuActionsFor(token, 'battlefield', true, 'commander')
     expect(actions.find((action) => action.id === 'to_graveyard')?.destructive).toBe(true)
     expect(actions.find((action) => action.id === 'tap')?.destructive).toBeUndefined()
+  })
+})
+
+describe('a face-down card in exile', () => {
+  // Seats: 1 = me (Ana), 2 = Bo, 3 = Cy. The card is owned by `owner`; `visible_to` is the one
+  // seat the server sent its def to. A seat that may not look gets `def: null` (the scrubbed
+  // view), so every fixture here mirrors what that seat's socket would actually carry.
+  const SEATS = [
+    { id: 1, name: 'Ana' },
+    { id: 2, name: 'Bo' },
+    { id: 3, name: 'Cy' },
+  ]
+  const viewer = (seatId: number | null) => ({ seatId, seats: SEATS })
+  function exiled(owner: number, visibleTo: number | null, me: number | null) {
+    return card({
+      zone: 'exile',
+      face_down: true,
+      owner,
+      controller: owner,
+      visible_to: visibleTo,
+      x: 0,
+      y: 0,
+      def: me !== null && visibleTo === me ? card().def : null,
+    })
+  }
+  function menu(owner: number, visibleTo: number | null, me: number | null, format = 'commander') {
+    const subject = exiled(owner, visibleTo, me)
+    return menuActionsFor(subject, 'exile', subject.controller === me, format, viewer(me))
+  }
+  const labels = (actions: ReturnType<typeof menu>) => actions.map((a) => a.label)
+
+  it('answers to its owner and to its looker, and to nobody else', () => {
+    expect(mayActOn(exiled(1, 1, 1), 1)).toBe(true)
+    expect(mayActOn(exiled(1, 2, 1), 1)).toBe(true) // owner who may not look
+    expect(mayActOn(exiled(2, 1, 1), 1)).toBe(true) // looker who is not the owner (Gonti)
+    expect(mayActOn(exiled(2, 3, 1), 1)).toBe(false) // a third seat
+    expect(mayActOn(exiled(2, null, null), null)).toBe(false) // a spectator
+    // The widening is face-down exile only: a face-up exiled card of theirs stays theirs.
+    expect(mayActOn({ ...exiled(2, null, 1), face_down: false }, 1)).toBe(false)
+  })
+
+  it('gives the owner who may look every verb, owner-worded, and no transform', () => {
+    const actions = menu(1, 1, 1)
+    expect(actions.map((a) => a.id)).toEqual([
+      'face_up',
+      'play',
+      'play_face_down',
+      'let_look',
+      'let_look',
+      'let_look',
+      'to_hand',
+      'to_library_top',
+      'to_library_bottom',
+      'to_graveyard',
+      'to_command',
+      'view',
+    ])
+    expect(labels(actions)).toContain('To hand')
+    expect(actions.filter((a) => a.id === 'let_look').map((a) => [a.label, a.seat])).toEqual([
+      ['Let Bo look', 2],
+      ['Let Cy look', 3],
+      ['Let nobody look', null],
+    ])
+  })
+
+  it('never offers transform, even for a double-faced card', () => {
+    const subject = exiled(1, 1, 1)
+    const dfc = {
+      ...subject,
+      def: { ...subject.def!, faces: [...subject.def!.faces, ...subject.def!.faces] },
+    }
+    expect(
+      menuActionsFor(dfc, 'exile', true, 'commander', viewer(1)).map((a) => a.id),
+    ).not.toContain('transform')
+  })
+
+  it('lets an owner who may not look act, take the look back, but not view it', () => {
+    const actions = menu(1, 2, 1)
+    expect(actions.map((a) => a.id)).toContain('face_up')
+    expect(actions.map((a) => a.id)).not.toContain('view')
+    expect(actions.filter((a) => a.id === 'let_look').map((a) => [a.label, a.seat])).toEqual([
+      ['Let Cy look', 3],
+      ['Look at it myself', 1],
+      ['Let nobody look', null],
+    ])
+  })
+
+  it('offers an owner of a card nobody may look at the look for any seat, themselves included', () => {
+    const looks = menu(1, null, 1).filter((a) => a.id === 'let_look')
+    expect(looks.map((a) => a.seat)).toEqual([2, 3, 1])
+  })
+
+  it("words a looker's moves as the owner's zones — that is where they land", () => {
+    const actions = menu(2, 1, 1)
+    expect(labels(actions)).toEqual(
+      expect.arrayContaining([
+        'Turn face up',
+        'Play',
+        "To owner's hand",
+        "To top of owner's library",
+        "To bottom of owner's library",
+        "To owner's graveyard",
+        "To owner's command zone",
+        'View larger',
+      ]),
+    )
+    // The looker can hand it back to the owner, or on, but is not offered itself.
+    expect(actions.filter((a) => a.id === 'let_look').map((a) => a.seat)).toEqual([2, 3, null])
+  })
+
+  it('offers a third seat and a spectator nothing at all, not even a look', () => {
+    expect(menu(2, 3, 1)).toEqual([])
+    expect(menu(2, 2, null)).toEqual([])
+  })
+
+  it('hides the command zone outside Commander here too', () => {
+    expect(menu(1, 1, 1, 'constructed').map((a) => a.id)).not.toContain('to_command')
+  })
+
+  it('says who may look, from the public visible_to', () => {
+    expect(faceDownLookLabel(exiled(1, 1, 1), viewer(1))).toBe('Only you may look')
+    expect(faceDownLookLabel(exiled(1, 2, 1), viewer(1))).toBe('Only Bo may look')
+    expect(faceDownLookLabel(exiled(1, null, 1), viewer(1))).toBe('Nobody may look')
+    expect(faceDownLookLabel(exiled(1, 9, 1), viewer(1))).toBe('Only another player may look')
+    expect(faceDownLookLabel(exiled(1, 2, null), viewer(null))).toBe('Only Bo may look')
+  })
+
+  it('offers "Exile face down" from hand, my permanent and my graveyard', () => {
+    expect(ids('hand')).toContain('to_exile_face_down')
+    expect(ids('battlefield')).toContain('to_exile_face_down')
+    expect(ids('graveyard')).toContain('to_exile_face_down')
+    expect(ids('exile')).not.toContain('to_exile_face_down')
+    expect(ids('battlefield', false)).not.toContain('to_exile_face_down')
+  })
+
+  it('offers turning a face-up exiled card of mine face down', () => {
+    expect(ids('exile')).toContain('face_down')
+    expect(ids('exile', false)).not.toContain('face_down')
+  })
+
+  it("labels the looker's marked face as face down and only theirs, a back as a back", () => {
+    expect(cardAriaLabel(exiled(1, 1, 1))).toBe('Sol Ring, face down, only you can see it')
+    expect(cardAriaLabel(exiled(1, 2, 1))).toBe('Face-down card, face down')
   })
 })
 

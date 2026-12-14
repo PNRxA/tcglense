@@ -6,4 +6,4 @@ import type { PlayZone } from "./PlayZone";
  * A card as one viewer sees it. `def: None` means the viewer may know the card exists (a
  * face-down permanent someone else controls) but not what it is.
  */
-export type PlayCardView = { id: number, def: PlayCardDef | null, owner: number, controller: number, zone: PlayZone, tapped: boolean, face_down: boolean, face_index: number, revealed: boolean, counters: { [key in string]: number }, x: number, y: number, attached_to: number | null, power_toughness: string | null, };
+export type PlayCardView = { id: number, def: PlayCardDef | null, owner: number, controller: number, zone: PlayZone, tapped: boolean, face_down: boolean, face_index: number, revealed: boolean, counters: { [key in string]: number }, x: number, y: number, attached_to: number | null, power_toughness: string | null, visible_to: number | null, };
