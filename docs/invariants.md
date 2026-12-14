@@ -995,7 +995,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   **(2) Hidden information — and its limit.** `get_play_table` and `play_action` answer
   `view::snapshot_for` with the **assistant seat** as viewer — never the user's seat although
   the credential is the user's, never a `RoomState` — projected by `tools/play/view.rs`, which
-  reads only the view (a card the snapshot did not carry cannot be named); a peek
+  reads only the view (a card the snapshot did not carry cannot be named — another seat's hand
+  is what it revealed or showed to the assistant's seat, marked `revealed` / `shown_to`); a peek
   (`look_top` / `search_library`) is in the asking call's answer and goes to no socket. The
   slim `detail: "summary"` answer of both tools (`tools/play/summary.rs`, `PlayTableSummary`)
   obeys the same rule: its turn, seat headers and log come from that same snapshot, and after a
@@ -1109,9 +1110,10 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (never a made-up centre) so the engine's auto-layout files the card into its type's row —
   the descriptions tell the assistant to omit them; the conversion is an exhaustive
   `match`, `action::offered` is an exhaustive `match` over `Action` (checked at run time
-  too), and a test pins every offered tag through serde both ways (31 of them, the no-look
-  `move_from_library`, `reveal_top` and `keep_top_revealed` and the `{ from_top: n }`
-  placement included) — `set_active` / `end_game`
+  too), and a test pins every offered tag through serde both ways (39 of them, the no-look
+  `move_from_library`, `reveal_top` and `keep_top_revealed`, the hand's `reveal_hand` and
+  `show_hand`, `let_look`, `commander_cast`, `set_designation`, `set_seat_flag`,
+  `set_day_night` and the `{ from_top: n }` placement included) — `set_active` / `end_game`
   (the host's; an assistant seat never is) and `set_position` (a screen drag) are never
   offered. A seat's revealed library top is public, so the table answer carries it as cards
   (`PlaySeat::library_top`, top first, shed like the other cards and, as a last resort, cut
@@ -2337,7 +2339,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   entries this call added however many fell off the front. A refused action leaves the state
   untouched — every arm validates before it mutates — so an `ActionError` is never half an
   action. A new action goes in the arm's own module (`engine::moves` zones + the two library
-  reads, `engine::cards` permanents + tokens, `engine::players` life/turn/chat/endings) over
+  reads, `engine::cards` permanents + tokens, `engine::hand` hand reveals/shows, `engine::players` life/turn/chat/endings) over
   the shared lookups in `engine::table`; the ownership check `controlled` and the holder rule
   `holder_of` have exactly one definition each and keep it. A battlefield arrival **without
   a position** is placed by the one auto-layout, `engine::layout::auto_slot` — four rows by
@@ -2372,8 +2374,35 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   card in the symmetric difference goes into `Changes::cards` (and its seat into
   `Changes::seats`), so each viewer's patch sends a newly shown card and puts one no longer
   shown in `removed`; and after every successful action `revealed_top` is normalised to the
-  prefix it still forms — the safety net for an action that forgot to clear it; a **hand** is ids for its own seat and a count (`hand_count`) plus whatever
-  that seat `revealed` for everyone else; a **sideboard** (`Zone::Sideboard`,
+  prefix it still forms — the safety net for an action that forgot to clear it. A shown top's
+  `revealed: true` is a **view** flag (`card_view_with` sets it on a `zone: library` card; the
+  `CardInstance::revealed` field is only ever set on a hand card), so a revealed hand card and a
+  revealed library top are told apart by `zone`, and neither `reveal_hand` nor `reveal_top`
+  touches the other; a **hand** is ids for its own seat and a count (`hand_count`) plus, for
+  everyone else, the cards that viewer may see — `sees_def` again: a hand card is visible to
+  its owner, to everyone when `revealed`, and to exactly the seats in its `shown_to` (never a
+  spectator), granted only by the owner through `show_hand`, per card, never extended to a
+  later draw, and cleared together with `revealed` (`engine::table::conceal`, the one helper
+  every path out of a hand calls — `moves::relocate` for every move to any zone, the sideboard
+  included, a mulligan before its re-mint — and that `concede` calls on every card of the
+  conceding seat's hand, which stays in the hand but hidden again — an out seat can't act to
+  stop a reveal; same action, one version, the log line unchanged — a card that was revealed
+  reaching every other viewer's `removed`, one only shown privately only the `removed` of the
+  seats it was shown to) the moment the card leaves the hand; a card's `shown_to` reaches its
+  owner whole and anyone else filtered to their own seat (`[me]` or `[]`), so nobody learns who
+  else saw it, and a private show is listed per card in `Changes::private_to` (every card a
+  `show_hand` changes under its one seat; a concede's shown-only cards under the seats they
+  were shown to): `patch_for` sends such a card to a viewer who can see it, puts an unseen one
+  in `removed` only for the seats listed (they were just unshown it), and tells every other
+  viewer **nothing** — not even the id, which a viewer who once saw the card in a public zone could
+  recognise (ids are stable outside the one re-mint mechanism — a randomisation or the
+  face-down boundary; a privately shown hand card going face down sends its old id to its
+  owner and the seats it was shown to only, `Changes::private_to` under the old id widening
+  `Remint::held_by`; a mulligan's old hand goes to every viewer alike, shown or not —
+  `docs/tradeoffs.md`); seeing a hand card grants nothing else —
+  `clone_card` refuses a hand card the actor can read as `wrong_zone`, and every other
+  card-addressed action needs the actor to control it; `reveal_hand` / `show_hand` are each one
+  action (one version, one log line) however big the hand; a **sideboard** (`Zone::Sideboard`,
   `SeatState.sideboard` — the cards a seat brought from outside the game) is ids for its own
   seat and only a count (`sideboard_count`) for everyone else, spectators and an assistant seat
   included — never revealed, so `card_view_with` answers `None` for any viewer but the owner
@@ -2454,10 +2483,13 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   rule in prose (`engine::log`): `move_label` says "a card" whenever the source and
   destination are both hidden (library, hand, sideboard) or the card is going face down,
   `hidden_label` says "a face-down card" / "a card" for anything the view hides (a face-down
-  permanent, an unrevealed hand card, any library or sideboard card, a face-down exiled card —
-  whose arrival reads "moved a card to the exile face down" / "exiled the top card of their
-  library face down", and which as a source is hidden: "a card" into a hand, library or
-  sideboard, named anywhere public), a draw says how many and never what, and
+  permanent, an unrevealed hand card — one merely shown to a seat included, since the log is
+  public — any library or sideboard card, a face-down exiled card — whose arrival reads "moved
+  a card to the exile face down" / "exiled the top card of their library face down", and which
+  as a source is hidden: "a card" into a hand, library or sideboard, named anywhere public),
+  the log names a hand card only for a public reveal (`reveal`, `reveal_hand`, bounded by
+  `log::name_list`; `show_hand` says how many and to whom, never which), a draw says how many
+  and never what, and
   `look_top` / `search_library` log only that they happened. A new action that can name a card
   must go through those two helpers (or a `log.rs` helper built on `move_label`, like
   `move_from_library`'s `library_move_text`, which names the cards only for a public
