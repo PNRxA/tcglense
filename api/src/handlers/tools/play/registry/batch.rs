@@ -265,6 +265,7 @@ mod tests {
             x: None,
             y: None,
             face_down: None,
+            face: None,
         }
     }
 

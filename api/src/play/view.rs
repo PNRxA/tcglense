@@ -45,6 +45,23 @@ pub fn full_card_view(card: &CardInstance) -> CardView {
     }
 }
 
+/// May `viewer` see what this card **is** (its `def`)? The one visibility predicate: both
+/// [`card_view`] and the engine's `clone_card` (a seat may copy only a card it can see) call
+/// it, so a new kind of hidden card is one change here and every reader follows.
+///
+/// - a library card: nobody (its owner included — the order is the secret);
+/// - a hand card: its owner, or everyone once it is `revealed`;
+/// - a face-down battlefield card: its controller only;
+/// - everything else (battlefield face up, graveyard, exile, command zone): everyone.
+pub fn sees_def(card: &CardInstance, viewer: Option<SeatId>) -> bool {
+    match card.zone {
+        Zone::Library => false,
+        Zone::Hand => viewer == Some(card.owner) || card.revealed,
+        Zone::Battlefield if card.face_down => viewer == Some(card.controller),
+        _ => true,
+    }
+}
+
 /// The card as `viewer` sees it; `None` when the viewer may not know it is there at all
 /// (in a library, or in someone else's hand and not revealed).
 ///
@@ -55,17 +72,14 @@ pub fn full_card_view(card: &CardInstance) -> CardView {
 /// commander has any). Its `counters` stay: counters sit on top of the card in paper and
 /// everyone can count them.
 pub fn card_view(card: &CardInstance, viewer: Option<SeatId>) -> Option<CardView> {
+    if sees_def(card, viewer) {
+        return Some(full_card_view(card));
+    }
     match card.zone {
-        // A library is a count to everyone, its owner included — the order is the secret.
-        Zone::Library => None,
-        Zone::Hand => {
-            if viewer == Some(card.owner) || card.revealed {
-                Some(full_card_view(card))
-            } else {
-                None
-            }
-        }
-        Zone::Battlefield if card.face_down && viewer != Some(card.controller) => {
+        // A hidden zone: the viewer may not know the card is there at all.
+        Zone::Library | Zone::Hand => None,
+        // A public zone holding a card the viewer may not read: an id with no identity.
+        _ => {
             let mut view = full_card_view(card);
             view.def = None;
             view.face_index = 0;
@@ -74,7 +88,6 @@ pub fn card_view(card: &CardInstance, viewer: Option<SeatId>) -> Option<CardView
             view.commander_casts = 0;
             Some(view)
         }
-        _ => Some(full_card_view(card)),
     }
 }
 

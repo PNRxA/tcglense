@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{DateTime, Utc};
 
 use crate::play::engine::layout::{auto_slot, row_for};
-use crate::play::engine::log::{hidden_label, push_log};
+use crate::play::engine::log::{hidden_label, push_log, zone_label};
 use crate::play::engine::table::{
     clamp01, controlled, remove_from_zone, require_seat, seat_name, seat_pos,
 };
@@ -24,6 +24,7 @@ use crate::play::types::{
     CardDef, CardFace, CardId, CardInstance, LogKind, MAX_COMMANDER_CASTS, MAX_COUNTER_NAME,
     RoomState, SeatId, Zone,
 };
+use crate::play::view::sees_def;
 
 /// A typed-in token's name / type line bound.
 const MAX_TOKEN_TEXT: usize = 120;
@@ -420,25 +421,7 @@ pub(super) fn take_control(
     }
     let from = instance.controller;
     let label = hidden_label(instance);
-    let row = row_for(&instance.def, instance.face_index, instance.face_down);
-    // No position: the first free slot of the card's row on the actor's board (read off the
-    // face the table sees — a face-down card is a creature).
-    let (x, y) = match (x, y) {
-        (None, None) => auto_slot(state, actor, row, Some(card)),
-        (x, y) => (clamp01(x.unwrap_or(0.5)), clamp01(y.unwrap_or(0.5))),
-    };
-    remove_from_zone(state, from, Zone::Battlefield, card);
-    if let Some(instance) = state.cards.get_mut(&card) {
-        instance.controller = actor;
-        instance.x = x;
-        instance.y = y;
-    }
-    if let Some(pos) = seat_pos(state, actor) {
-        state.seats[pos].battlefield.push(card);
-    }
-    changes.cards.insert(card);
-    changes.seats.insert(from);
-    changes.seats.insert(actor);
+    change_controller(state, card, from, actor, x, y, changes);
     push_log(
         state,
         now,
@@ -448,6 +431,88 @@ pub(super) fn take_control(
     );
 
     Ok(())
+}
+
+/// Hand a battlefield card the actor controls to seat `to` — the giving direction of
+/// [`take_control`], through the same [`change_controller`] body, so whatever one does to
+/// the card the other does too. The receiver must be another seat ([`ActionError::Invalid`]
+/// for the actor itself), a real one ([`ActionError::NoSuchSeat`]) and still in the game
+/// ([`ActionError::Invalid`] for a seat that is `out` — it can't act on the card any more).
+/// No position: the card takes the first free slot of its row on the receiver's board.
+///
+/// A face-down card stays face down: the view shows a face-down permanent whole to its
+/// **controller** only (`view::sees_def`), so from here on the receiver sees what it is and
+/// every other seat — the giver included — sees an id with no `def`; the log says "a
+/// face-down card".
+pub(super) fn give_control(
+    state: &mut RoomState,
+    actor: SeatId,
+    card: CardId,
+    to: SeatId,
+    now: DateTime<Utc>,
+    changes: &mut Changes,
+) -> Result<(), ActionError> {
+    let who = seat_name(state, actor);
+    let instance = controlled(state, card, actor)?;
+    if instance.zone != Zone::Battlefield {
+        return Err(ActionError::WrongZone);
+    }
+    let label = hidden_label(instance);
+    if to == actor {
+        return Err(ActionError::Invalid("you already control that card"));
+    }
+    let receiver = require_seat(state, to)?;
+    if state.seats[receiver].out {
+        return Err(ActionError::Invalid("that seat is out of the game"));
+    }
+    let to_name = state.seats[receiver].name.clone();
+    change_controller(state, card, actor, to, None, None, changes);
+    push_log(
+        state,
+        now,
+        LogKind::Action,
+        Some(actor),
+        format!("{who} gave control of {label} to {to_name}"),
+    );
+
+    Ok(())
+}
+
+/// The one body of a change of control, after the caller has validated it: lift a battlefield
+/// card out of `from`'s battlefield and put it on `to`'s at `x`/`y` (with neither, the first
+/// free slot of its row, read off the face the table sees — a face-down card is a creature).
+/// Only `controller` and the position change: ownership never moves, and tapped state,
+/// counters, face, face-down-ness and attachments (both the card's own `attached_to` and
+/// whatever is attached to it) are left exactly as they were.
+fn change_controller(
+    state: &mut RoomState,
+    card: CardId,
+    from: SeatId,
+    to: SeatId,
+    x: Option<f32>,
+    y: Option<f32>,
+    changes: &mut Changes,
+) {
+    let Some(instance) = state.cards.get(&card) else {
+        return;
+    };
+    let row = row_for(&instance.def, instance.face_index, instance.face_down);
+    let (x, y) = match (x, y) {
+        (None, None) => auto_slot(state, to, row, Some(card)),
+        (x, y) => (clamp01(x.unwrap_or(0.5)), clamp01(y.unwrap_or(0.5))),
+    };
+    remove_from_zone(state, from, Zone::Battlefield, card);
+    if let Some(instance) = state.cards.get_mut(&card) {
+        instance.controller = to;
+        instance.x = x;
+        instance.y = y;
+    }
+    if let Some(pos) = seat_pos(state, to) {
+        state.seats[pos].battlefield.push(card);
+    }
+    changes.cards.insert(card);
+    changes.seats.insert(from);
+    changes.seats.insert(to);
 }
 
 /// Mint `count` identical tokens on the actor's battlefield.
@@ -492,6 +557,8 @@ pub(super) fn create_token(
     {
         return Err(ActionError::Invalid("that card id is too long"));
     }
+    // A blank id is no id: it would claim an image (`has_image`) the SPA can't address.
+    let card_id = card_id.filter(|id| !id.trim().is_empty());
     if let Some(pt) = &power_toughness
         && pt.chars().count() > MAX_TOKEN_PT
     {
@@ -566,7 +633,26 @@ pub(super) fn create_token(
     Ok(())
 }
 
-/// Copy a battlefield card the actor controls as a token beside it.
+/// Copy, as a token under the actor's control, any card the actor can **see** in a public
+/// zone: a battlefield, graveyard, exile or command zone, any seat's.
+///
+/// What the actor may copy is exactly what the view lets it read — [`sees_def`], the one
+/// predicate `view::card_view` filters with — so a card whose `def` the actor may not see
+/// (another seat's face-down permanent, another seat's unrevealed hand card, any library
+/// card) answers [`ActionError::NoSuchCard`], the very answer a made-up id gets: refusing it
+/// any other way would turn the copy into an oracle over what the view hides. A card it may
+/// see but that sits in a hand (its own, or one revealed to it) is [`ActionError::WrongZone`]:
+/// a copied spell has been cast, so on this table it is on a battlefield or in a graveyard
+/// already, and copying out of a hand would only ever show the table a hidden card.
+///
+/// The copy carries the source's `def` (as a token, never a commander) and — only when the
+/// source is on a battlefield — its `face_index`, its typed `power_toughness` override and,
+/// for the actor's own face-down permanent, its face-down-ness (a copy must not be a way to
+/// show the table what the original is; the log then says "a face-down card"). Never its
+/// counters, attachments or tapped state: this is a manual table, add those by hand. The
+/// copy is the actor's (owner and controller); a copy of the actor's own permanent lands
+/// beside it, anything else takes the first free slot of its row on the actor's battlefield.
+/// It is a token, so leaving the battlefield deletes it.
 pub(super) fn clone_card(
     state: &mut RoomState,
     actor: SeatId,
@@ -576,19 +662,53 @@ pub(super) fn clone_card(
     changes: &mut Changes,
 ) -> Result<(), ActionError> {
     let who = seat_name(state, actor);
-    let instance = controlled(state, card, actor)?;
-    if instance.zone != Zone::Battlefield {
+    let instance = state.cards.get(&card).ok_or(ActionError::NoSuchCard)?;
+    if !sees_def(instance, Some(actor)) {
+        return Err(ActionError::NoSuchCard);
+    }
+    if matches!(instance.zone, Zone::Hand | Zone::Library) {
         return Err(ActionError::WrongZone);
     }
+    let pos = require_seat(state, actor)?;
     let mut def = instance.def.clone();
     def.is_token = true;
     def.is_commander = false;
     let label = hidden_label(instance);
-    // A copy of a face-down permanent is itself face down: making the copy must not be a
-    // way to show the table what the original is (and the log says "a face-down card").
-    let (face_down, face_index) = (instance.face_down, instance.face_index);
-    let (x, y, power_toughness) = (instance.x, instance.y, instance.power_toughness.clone());
-    let pos = require_seat(state, actor)?;
+    let on_battlefield = instance.zone == Zone::Battlefield;
+    let beside_own = on_battlefield && instance.controller == actor;
+    let (face_down, face_index, power_toughness) = if on_battlefield {
+        (
+            instance.face_down,
+            instance.face_index,
+            instance.power_toughness.clone(),
+        )
+    } else {
+        (false, 0, None)
+    };
+    let text = if beside_own {
+        format!("{who} copied {label}")
+    } else if on_battlefield {
+        format!(
+            "{who} copied {}'s {label}",
+            seat_name(state, instance.controller)
+        )
+    } else if instance.owner == actor {
+        format!(
+            "{who} copied {label} from their {}",
+            zone_label(instance.zone)
+        )
+    } else {
+        format!(
+            "{who} copied {label} from {}'s {}",
+            seat_name(state, instance.owner),
+            zone_label(instance.zone)
+        )
+    };
+    let (x, y) = if beside_own {
+        (clamp01(instance.x + TOKEN_SPREAD), clamp01(instance.y))
+    } else {
+        auto_slot(state, actor, row_for(&def, face_index, face_down), None)
+    };
     let id = rng.card_id(&state.cards);
     let copy = CardInstance {
         id,
@@ -601,8 +721,8 @@ pub(super) fn clone_card(
         face_index,
         revealed: false,
         counters: BTreeMap::new(),
-        x: clamp01(x + TOKEN_SPREAD),
-        y: clamp01(y),
+        x,
+        y,
         attached_to: None,
         power_toughness,
         // A copy is a new object, and never a commander: it has been cast from nowhere.
@@ -612,13 +732,7 @@ pub(super) fn clone_card(
     state.seats[pos].battlefield.push(id);
     changes.cards.insert(id);
     changes.seats.insert(actor);
-    push_log(
-        state,
-        now,
-        LogKind::Action,
-        Some(actor),
-        format!("{who} copied {label}"),
-    );
+    push_log(state, now, LogKind::Action, Some(actor), text);
 
     Ok(())
 }

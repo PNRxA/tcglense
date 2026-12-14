@@ -161,6 +161,7 @@ fn every_zone_change_clears_a_cards_counters() {
             x: None,
             y: None,
             face_down: None,
+            face: None,
         },
     );
     assert_eq!(card_of(&state, card).counters.get("flood"), Some(&2));
@@ -254,6 +255,7 @@ fn a_face_down_permanents_counters_are_logged_without_its_name() {
             x: None,
             y: None,
             face_down: Some(true),
+            face: None,
         },
     );
     step(&mut state, &mut rng, ALICE, counter(card, "+1/+1", 1));
@@ -406,6 +408,107 @@ fn a_face_down_commander_hides_its_casts_and_a_copy_has_none() {
     );
     let seen = view::card_view(card_of(&state, general), Some(BOB)).expect("public");
     assert_eq!(seen.commander_casts, 3);
+}
+
+#[test]
+fn a_copy_give_control_and_a_back_face_keep_the_counter_rules() {
+    let (mut state, mut rng) = started(2);
+    let general = commander_of(&state, ALICE);
+    step(&mut state, &mut rng, ALICE, cast(general, 2));
+    step(&mut state, &mut rng, ALICE, counter(general, "time", 3));
+    let new_card = |state: &RoomState, before: &[CardId]| -> CardId {
+        *state
+            .cards
+            .keys()
+            .find(|id| !before.contains(id))
+            .expect("the copy")
+    };
+
+    // A copy of another seat's command-zone commander carrying counters: a token of Bob's,
+    // with no counters and no casts — a copy copies neither.
+    let before: Vec<CardId> = state.cards.keys().copied().collect();
+    step(
+        &mut state,
+        &mut rng,
+        BOB,
+        Action::CloneCard { card: general },
+    );
+    let copy = new_card(&state, &before);
+    let copied = card_of(&state, copy);
+    assert_eq!((copied.owner, copied.zone), (BOB, Zone::Battlefield));
+    assert!(copied.counters.is_empty());
+    assert_eq!(copied.commander_casts, 0);
+    assert!(copied.def.is_token && !copied.def.is_commander);
+    // …so the cast count is nobody's to record on it.
+    assert_eq!(
+        refused(&mut state, &mut rng, BOB, cast(copy, 1)),
+        ActionError::Invalid("that card isn't a commander")
+    );
+
+    // A copy of a battlefield permanent with counters on it has none either.
+    step(&mut state, &mut rng, ALICE, mv(general, Zone::Battlefield));
+    assert!(card_of(&state, general).counters.is_empty());
+    step(&mut state, &mut rng, ALICE, counter(general, "+1/+1", 2));
+    let before: Vec<CardId> = state.cards.keys().copied().collect();
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::CloneCard { card: general },
+    );
+    let copy = new_card(&state, &before);
+    assert!(card_of(&state, copy).counters.is_empty());
+    assert_eq!(card_of(&state, copy).commander_casts, 0);
+
+    // Giving control is no zone change: counters and casts stay, and the cast count is still
+    // the owner's to record — never the new controller's.
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::GiveControl {
+            card: general,
+            to: BOB,
+        },
+    );
+    assert_eq!(card_of(&state, general).controller, BOB);
+    assert_eq!(card_of(&state, general).counters.get("+1/+1"), Some(&2));
+    assert_eq!(card_of(&state, general).commander_casts, 2);
+    assert_eq!(
+        refused(&mut state, &mut rng, BOB, cast(general, 1)),
+        ActionError::NotYourCard
+    );
+    step(&mut state, &mut rng, ALICE, cast(general, 1));
+    assert_eq!(card_of(&state, general).commander_casts, 3);
+
+    // Playing a back face is a zone change like any other: exile → battlefield as the back
+    // clears the counters it had in exile.
+    let card = seat_of(&state, ALICE).hand[0];
+    {
+        let def = &mut state.cards.get_mut(&card).expect("the card").def;
+        let mut back = def.faces[0].clone();
+        back.name = format!("{} // back", def.name);
+        def.faces.push(back);
+        def.back_image = true;
+    }
+    step(&mut state, &mut rng, ALICE, mv(card, Zone::Exile));
+    step(&mut state, &mut rng, ALICE, counter(card, "time", 4));
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::MoveCard {
+            card,
+            zone: Zone::Battlefield,
+            placement: None,
+            x: None,
+            y: None,
+            face_down: None,
+            face: Some(1),
+        },
+    );
+    assert_eq!(card_of(&state, card).face_index, 1);
+    assert!(card_of(&state, card).counters.is_empty());
 }
 
 // ---------- Player counters ----------
