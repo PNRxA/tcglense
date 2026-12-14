@@ -16,6 +16,10 @@ pub mod types;
 pub mod view;
 
 #[cfg(test)]
+mod counters_tests;
+#[cfg(test)]
+mod designation_tests;
+#[cfg(test)]
 mod library_tests;
 #[cfg(test)]
 mod tests;

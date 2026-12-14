@@ -64,6 +64,7 @@ function card(id: number, name: string): PlayCardView {
     y: 0,
     attached_to: null,
     power_toughness: null,
+    commander_casts: 0,
     visible_to: null,
   }
 }
@@ -80,6 +81,7 @@ function seat(overrides: Partial<PlaySeatSnapshot> = {}): PlaySeatSnapshot {
     counters: {},
     commander_damage: {},
     out: false,
+    flags: [],
     connected: true,
     library_count: 92,
     library_top: [],
@@ -107,6 +109,7 @@ function snapshot(): PlaySnapshot {
     cards: [],
     turn: { number: 1, active_seat: MINE, phase: 'main1' },
     log: [],
+    table: { monarch: null, initiative: null, day_night: null },
     winner: null,
   }
 }
@@ -123,6 +126,7 @@ function libraryPatch(version: number, libraryCount: number): PlayPatch {
     removed: [],
     turn: { number: 1, active_seat: MINE, phase: 'main1' },
     log: [],
+    table: { monarch: null, initiative: null, day_night: null },
     winner: null,
   }
 }
@@ -202,6 +206,7 @@ function patch(version: number, over: Partial<PlayPatch> = {}): PlayPatch {
     cards: [],
     removed: [],
     turn: { number: 1, active_seat: MINE, phase: 'main1' },
+    table: { monarch: null, initiative: null, day_night: null },
     log: [],
     winner: null,
     ...over,
@@ -590,6 +595,7 @@ describe('PlayZoneViewer, a face-down card in exile', () => {
         cards: [exiled(9, MINE, BO, MINE)],
         removed: [],
         turn: { number: 1, active_seat: MINE, phase: 'main1' },
+        table: { monarch: null, initiative: null, day_night: null },
         log: [],
         winner: null,
       },
@@ -611,6 +617,7 @@ describe('PlayZoneViewer, a face-down card in exile', () => {
         cards: [{ ...exiled(9, MINE, null, MINE), def: def('Opt'), face_down: false }],
         removed: [],
         turn: { number: 1, active_seat: MINE, phase: 'main1' },
+        table: { monarch: null, initiative: null, day_night: null },
         log: [],
         winner: null,
       },
@@ -655,6 +662,230 @@ describe('PlayZoneViewer, exiling face down out of a look', () => {
     expect(byLabel('More for Brainstorm')).toBeNull()
     click(buttons('Put back in this order')[0])
     expect(send).toHaveBeenLastCalledWith({ type: 'reorder_top', cards: [1, 3] })
+  })
+})
+
+describe('PlayZoneViewer, counters and commander tax off the battlefield', () => {
+  const THEIRS = 2
+
+  /** My exile (a suspended card) and command zone, plus their exile, then the viewer on `zone`. */
+  async function mountPile(seatId: number, zone: 'exile' | 'command', { out = false } = {}) {
+    const store = usePlayRoomStore()
+    const suspended = { ...card(10, 'Lotus Bloom'), zone: 'exile' as const, counters: { time: 3 } }
+    const commander = {
+      ...card(11, 'Atraxa'),
+      def: { ...def('Atraxa'), is_commander: true },
+      zone: 'command' as const,
+      commander_casts: 2,
+    }
+    const theirs = {
+      ...card(20, 'Ancestral Vision'),
+      owner: THEIRS,
+      controller: THEIRS,
+      zone: 'exile' as const,
+      counters: { time: 4 },
+    }
+    store.handleMessage({
+      type: 'snapshot',
+      snapshot: {
+        ...snapshot(),
+        seats: [
+          { ...seat(), exile: [10], command: [11], out },
+          { ...seat(), id: THEIRS, seat_index: 1, name: 'Bo', exile: [20] },
+        ],
+        cards: [suspended, commander, theirs],
+      },
+    })
+    const send = vi.spyOn(store, 'send').mockReturnValue(1)
+    let table!: ReturnType<typeof usePlayTable>
+    const Host = defineComponent({
+      setup() {
+        table = usePlayTable()
+        return () => h(PlayZoneViewer)
+      },
+    })
+    mounted.push(
+      mount(Host, { global: { plugins: [[VueQueryPlugin, { queryClient: new QueryClient() }]] } }),
+    )
+    table.openViewer({ kind: 'zone', seatId, zone })
+    await nextTick()
+    await nextTick()
+    return { store, send }
+  }
+
+  it('shows and steps the counters on my exiled card, exact payloads', async () => {
+    const { store, send } = await mountPile(MINE, 'exile')
+    expect(document.body.textContent).toContain('time 3')
+
+    click(byLabel('Remove a time counter'))
+    expect(send).toHaveBeenLastCalledWith({ type: 'counter', card: 10, name: 'time', delta: -1 })
+    click(byLabel('Add a time counter'))
+    expect(send).toHaveBeenLastCalledWith({ type: 'counter', card: 10, name: 'time', delta: 1 })
+
+    // Ticked down to nothing by the server: the steppers go with the counter.
+    store.handleMessage({
+      type: 'patch',
+      patch: {
+        version: 2,
+        status: 'playing',
+        seats: [],
+        cards: [{ ...store.card(10)!, counters: {} }],
+        removed: [],
+        turn: store.turn!,
+        table: store.table,
+        log: [],
+        winner: null,
+      },
+    })
+    await nextTick()
+    expect(byLabel('Remove a time counter')).toBeNull()
+  })
+
+  it('shows my commander’s tax and records / undoes a cast', async () => {
+    const { send } = await mountPile(MINE, 'command')
+    expect(document.body.querySelector('[data-play-tax]')?.textContent?.trim()).toBe('Tax 4')
+    expect(document.body.querySelector('[aria-label*="commander tax 4"]')).not.toBeNull()
+
+    click(byLabel('Record a cast from the command zone'))
+    expect(send).toHaveBeenLastCalledWith({ type: 'commander_cast', card: 11, delta: 1 })
+    click(byLabel('Undo a cast from the command zone'))
+    expect(send).toHaveBeenLastCalledWith({ type: 'commander_cast', card: 11, delta: -1 })
+  })
+
+  it('disables every stepper once my seat is out of the game', async () => {
+    // The engine refuses every move from a seat that is out, so the buttons say so up front.
+    const { send } = await mountPile(MINE, 'exile', { out: true })
+    expect(document.body.textContent).toContain('time 3')
+    for (const label of ['Remove a time counter', 'Add a time counter']) {
+      expect(byLabel(label)).toHaveProperty('disabled', true)
+      click(byLabel(label))
+    }
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('disables the commander-cast steppers once my seat is out of the game', async () => {
+    const { send } = await mountPile(MINE, 'command', { out: true })
+    expect(document.body.querySelector('[data-play-tax]')?.textContent?.trim()).toBe('Tax 4')
+    for (const label of [
+      'Record a cast from the command zone',
+      'Undo a cast from the command zone',
+    ]) {
+      expect(byLabel(label)).toHaveProperty('disabled', true)
+      click(byLabel(label))
+    }
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('shows their exiled card’s counters but offers me nothing to change', async () => {
+    const { send } = await mountPile(THEIRS, 'exile')
+    expect(
+      document.body.querySelector('[aria-label*="Ancestral Vision"]')?.getAttribute('aria-label'),
+    ).toContain('4 time counters')
+    expect(document.body.textContent).toContain('time +4')
+    expect(byLabel('Remove a time counter')).toBeNull()
+    expect(send).not.toHaveBeenCalled()
+  })
+})
+
+describe('PlayZoneViewer, a face-down exiled card beside a counted one', () => {
+  // The engine refuses `counter` / `commander_cast` on a face-down exiled card for every seat
+  // and the view scrubs both for a seat that may not look — so the card shows no counter, no
+  // cast, no tax and no stepper, even if its data still carried some, while the card beside it
+  // keeps all of main's counter UI. Both chips render, neither on top of the other.
+  const BO = 2
+
+  async function mountMixed(visibleTo: number | null) {
+    const store = usePlayRoomStore()
+    const suspended = { ...card(10, 'Lotus Bloom'), zone: 'exile' as const, counters: { time: 3 } }
+    const looks = visibleTo === MINE
+    const faceDown: PlayCardView = {
+      ...card(9, 'Atraxa'),
+      zone: 'exile',
+      face_down: true,
+      visible_to: visibleTo,
+      def: looks ? { ...def('Atraxa'), is_commander: true } : null,
+      // Stale data the server would never send: the UI must not show it anyway.
+      counters: { time: 2 },
+      commander_casts: 2,
+    }
+    store.handleMessage({
+      type: 'snapshot',
+      snapshot: {
+        ...snapshot(),
+        seats: [
+          { ...seat(), exile: [10, 9] },
+          { ...seat(), id: BO, seat_index: 1, name: 'Bo' },
+        ],
+        cards: [suspended, faceDown],
+      },
+    })
+    const send = vi.spyOn(store, 'send').mockReturnValue(1)
+    let table!: ReturnType<typeof usePlayTable>
+    const Host = defineComponent({
+      setup() {
+        table = usePlayTable()
+        return () => h(PlayZoneViewer)
+      },
+    })
+    mounted.push(
+      mount(Host, { global: { plugins: [[VueQueryPlugin, { queryClient: new QueryClient() }]] } }),
+    )
+    table.openViewer({ kind: 'zone', seatId: MINE, zone: 'exile' })
+    await nextTick()
+    await nextTick()
+    return { store, send }
+  }
+
+  function cardEl(id: number): HTMLElement | null {
+    return document.body.querySelector(`[data-play-card="${id}"]`)
+  }
+
+  async function menuOf(id: number): Promise<string[]> {
+    cardEl(id)?.dispatchEvent(
+      new MouseEvent('contextmenu', { bubbles: true, clientX: 5, clientY: 5 }),
+    )
+    await nextTick()
+    await nextTick()
+    return [...document.body.querySelectorAll('[role="menuitem"]')].map(
+      (item) => item.textContent?.trim() ?? '',
+    )
+  }
+
+  it('marks the looked-at card face down and keeps the neighbour’s counters and steppers', async () => {
+    await mountMixed(MINE)
+    // Our chip on the face-down card, main's counter chip on the suspended one.
+    expect(cardEl(9)?.textContent).toContain('Face down')
+    expect(cardEl(9)?.textContent).not.toContain('time')
+    expect(cardEl(10)?.textContent).toContain('time +3')
+    expect(cardEl(10)?.textContent).not.toContain('Face down')
+    // Exactly one set of steppers: the suspended card's.
+    expect(document.body.querySelectorAll('[aria-label="Remove a time counter"]')).toHaveLength(1)
+    expect(document.body.querySelectorAll('[data-play-card-counters]')).toHaveLength(1)
+    // No tax and no cast stepper for a commander that is face down in exile.
+    expect(document.body.querySelector('[data-play-tax]')).toBeNull()
+    expect(byLabel('Record a cast from the command zone')).toBeNull()
+    expect(cardEl(9)?.getAttribute('aria-label')).toBe('Atraxa, face down, only you can see it')
+    expect(document.body.textContent).toContain('Only you may look')
+  })
+
+  it('offers the looker no counter or commander-cast entry on it', async () => {
+    await mountMixed(MINE)
+    const items = await menuOf(9)
+    expect(items).toContain('Turn face up')
+    for (const item of items) expect(item).not.toMatch(/counter|cast|tax|Loyalty|\+1\/\+1/i)
+  })
+
+  it('shows the owner who may not look a bare back: no chip, no counter, no cast', async () => {
+    await mountMixed(BO)
+    expect(cardEl(9)?.getAttribute('aria-label')).toBe('Face-down card, face down')
+    expect(cardEl(9)?.textContent).not.toContain('Face down')
+    expect(cardEl(9)?.textContent).not.toContain('time')
+    expect(document.body.querySelector('[data-play-tax]')).toBeNull()
+    expect(document.body.querySelectorAll('[data-play-card-counters]')).toHaveLength(1)
+    expect(document.body.textContent).toContain('Only Bo may look')
+    const items = await menuOf(9)
+    expect(items).toContain('Look at it myself')
+    for (const item of items) expect(item).not.toMatch(/counter|cast|tax/i)
   })
 })
 

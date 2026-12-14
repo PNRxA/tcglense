@@ -13,4 +13,10 @@ export type PlayCardView = { id: number, def: PlayCardDef | null, owner: number,
  * Sent to every viewer — *who* may look is public, *what* the card is is not. `None` in
  * every other state.
  */
-visible_to: number | null, };
+visible_to: number | null, 
+/**
+ * Times this commander was cast from the command zone (tax = 2 × it); `0` for every
+ * other card, for a face-down card someone else controls, and for a face-down card in
+ * exile to every viewer but its `visible_to` seat.
+ */
+commander_casts: number, };

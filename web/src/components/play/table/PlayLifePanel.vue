@@ -3,8 +3,19 @@ import { computed, ref, useId, watch } from 'vue'
 import { Minus, Plus } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import PlaySeatMarkers from '@/components/play/table/PlaySeatMarkers.vue'
+import PlayTrackerControls from '@/components/play/table/PlayTrackerControls.vue'
 import { usePlayTableContext } from '@/composables/usePlayTable'
 import { lifeSetDelta, seatColor } from '@/lib/playTable'
+import {
+  MAX_COUNTER_NAME,
+  MAX_PLAYER_COUNTERS,
+  canAddPlayerCounter,
+  missingSuggestions,
+  normalizeCounterName,
+  playerCounterLabel,
+  playerCounterRows,
+} from '@/lib/playCounters'
 
 // My own totals, beside my board.
 //
@@ -38,11 +49,14 @@ const props = withDefaults(
 const table = usePlayTableContext()
 
 const seat = computed(() => table.store.mySeat)
-const counters = [
-  { name: 'poison', label: 'Poison' },
-  { name: 'energy', label: 'Energy' },
-  { name: 'experience', label: 'Experience' },
-] as const
+// Player counters are free text (the engine bounds them): every one the seat holds is a
+// stepper row, the suggestions not yet held are one-tap adds, and "other…" takes any name. A
+// counter stepped to zero disappears, which is why the rows are "what I have" rather than a
+// fixed list.
+const rows = computed(() => (seat.value ? playerCounterRows(seat.value) : []))
+const suggestions = computed(() => (seat.value ? missingSuggestions(seat.value) : []))
+const canAdd = computed(() => (seat.value ? canAddPlayerCounter(seat.value) : false))
+const counterDraft = ref('')
 
 const draft = ref('')
 const errorId = useId()
@@ -84,13 +98,20 @@ function applyDraft() {
   resyncDraft()
 }
 
-function counterValue(name: string): number {
-  return seat.value?.counters[name] ?? 0
+function bumpCounter(name: string, delta: number) {
+  // A "−" at zero changes nothing, and the engine refuses a no-op: never send one.
+  if (!table.canAct.value || (delta < 0 && (seat.value?.counters[name] ?? 0) <= 0)) return
+  table.playerCounter(name, delta)
 }
 
-function bumpCounter(name: string, delta: number) {
-  if (!table.canAct.value || (delta < 0 && counterValue(name) <= 0)) return
-  table.send({ type: 'player_counter', name, delta })
+/** Start tracking a typed-in counter (or step it, if the seat already has one by that name). */
+function addOther() {
+  const name = normalizeCounterName(counterDraft.value)
+  if (!name || !seat.value) return
+  const existing = (seat.value.counters[name] ?? 0) > 0
+  if (!existing && !canAdd.value) return
+  bumpCounter(name, 1)
+  counterDraft.value = ''
 }
 
 function commanderDamage(fromSeat: number): number {
@@ -99,7 +120,7 @@ function commanderDamage(fromSeat: number): number {
 
 function bumpCommanderDamage(fromSeat: number, delta: number) {
   if (!table.canAct.value || (delta < 0 && commanderDamage(fromSeat) <= 0)) return
-  table.send({ type: 'commander_damage', from_seat: fromSeat, delta })
+  table.commanderDamage(fromSeat, delta)
 }
 
 const showsCommanderDamage = computed(() => table.store.format === 'commander')
@@ -169,29 +190,76 @@ const showsCommanderDamage = computed(() => table.store.format === 'commander')
       {{ draftError }}
     </p>
 
-    <div class="space-y-1">
-      <div v-for="counter in counters" :key="counter.name" class="flex items-center gap-1">
-        <span class="min-w-0 flex-1 truncate text-xs">{{ counter.label }}</span>
+    <!-- What I hold that the whole table sees (the monarch, the initiative, my blessing). -->
+    <PlaySeatMarkers :seat="seat" :table="table.store.table" :counters="false" />
+
+    <div class="space-y-1" aria-label="Your counters" role="group">
+      <div v-for="row in rows" :key="row.name" class="flex items-center gap-1">
+        <span
+          class="min-w-0 flex-1 truncate text-xs"
+          :class="row.name === 'poison' ? 'text-destructive font-medium' : ''"
+          :title="row.label"
+          >{{ row.label }}</span
+        >
         <Button
           variant="ghost"
           size="icon-sm"
-          :disabled="!table.canAct.value || counterValue(counter.name) <= 0"
-          :aria-label="`Less ${counter.label.toLowerCase()}`"
-          @click="bumpCounter(counter.name, -1)"
+          :disabled="!table.canAct.value || row.value <= 0"
+          :aria-label="`Less ${row.label.toLowerCase()}`"
+          @click="bumpCounter(row.name, -1)"
         >
           <Minus class="size-3.5" />
         </Button>
-        <span class="w-5 text-center text-sm tabular-nums">{{ counterValue(counter.name) }}</span>
+        <span class="w-5 text-center text-sm tabular-nums">{{ row.value }}</span>
         <Button
           variant="ghost"
           size="icon-sm"
           :disabled="!table.canAct.value"
-          :aria-label="`More ${counter.label.toLowerCase()}`"
-          @click="bumpCounter(counter.name, 1)"
+          :aria-label="`More ${row.label.toLowerCase()}`"
+          @click="bumpCounter(row.name, 1)"
         >
           <Plus class="size-3.5" />
         </Button>
       </div>
+
+      <div v-if="suggestions.length > 0" class="flex flex-wrap gap-1 pt-0.5">
+        <Button
+          v-for="name in suggestions"
+          :key="name"
+          variant="outline"
+          size="sm"
+          class="h-6 px-1.5 text-[0.65rem]"
+          :disabled="!table.canAct.value || !canAdd"
+          :aria-label="`Add ${playerCounterLabel(name).toLowerCase()}`"
+          :data-play-suggest="name"
+          @click="bumpCounter(name, 1)"
+        >
+          <Plus class="size-3" />{{ playerCounterLabel(name) }}
+        </Button>
+      </div>
+
+      <form class="flex gap-1" @submit.prevent="addOther">
+        <Input
+          v-model="counterDraft"
+          class="h-7 text-xs"
+          :maxlength="MAX_COUNTER_NAME"
+          placeholder="Other…"
+          aria-label="Track another counter"
+          :disabled="!table.canAct.value || !canAdd"
+        />
+        <Button
+          type="submit"
+          variant="outline"
+          size="sm"
+          class="h-7 px-2 text-xs"
+          :disabled="!table.canAct.value || !canAdd || !normalizeCounterName(counterDraft)"
+        >
+          Add
+        </Button>
+      </form>
+      <p v-if="!canAdd" class="text-muted-foreground text-[0.6rem]">
+        {{ MAX_PLAYER_COUNTERS }} counters at most — step one to zero to make room.
+      </p>
     </div>
 
     <div v-if="showsCommanderDamage && table.store.opponents.length > 0" class="space-y-1">
@@ -227,5 +295,7 @@ const showsCommanderDamage = computed(() => table.store.format === 'commander')
         </Button>
       </div>
     </div>
+
+    <PlayTrackerControls />
   </section>
 </template>

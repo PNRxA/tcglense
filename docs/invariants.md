@@ -1169,8 +1169,17 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   fixed order — rules text, older log, graveyard/exile contents, then every card's cost, type
   line and stats — and as a last resort cuts whole cards from the end of the longest lists
   (other seats' battlefields, then the assistant's, then command zones, revealed library tops
-  and revealed cards, the assistant's own hand last), each cut list named in `omitted` with "N of M cards shown": a
-  table read never exceeds `MAX_TABLE_BYTES` whatever the board. A peek has its own cap
+  and revealed cards, the assistant's own hand last), each cut list named in `omitted` with "N
+  of M cards shown" (at a budget barely above the seats themselves, those notes fold into one
+  with the summed counts — still counted): a table read never exceeds `MAX_TABLE_BYTES` whatever
+  the board — the table and the summary both carry the shared state (the monarch, the
+  initiative, day/night, every seat's flags and player counters, `library_top` and
+  `keeps_top_revealed`; counters and `commander_casts` on public-zone cards, a shown commander's
+  casts on a revealed library top), and the cap tests pin it at its worst, all of it together
+  (six seats × `MAX_PLAYER_COUNTERS` names, each the costliest legal one in JSON within both the
+  character and the byte bound — `view::tests::worst_player_counters`, 16 `"` + 8 four-byte
+  characters, 64 bytes escaped — beside a 30-card shown top per seat, a full sideboard count,
+  every flag and designation). A peek has its own cap
   (`MAX_PEEK_BYTES`; costs, then catalog ids, then the cards past those that fit, keeping the
   top, with `total`), and `play_action` fits its table into what the peek left of
   `MAX_TABLE_BYTES`. The summary has caps of its own: `MAX_SUMMARY_BYTES` (8 KiB — chat is
@@ -2407,11 +2416,24 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   not that seat. That rule lives **inside `view::sees_def`** (`viewer == visible_to`, never a
   spectator), so `card_view_with` and `clone_card` follow it alike; every viewer that may not
   read it gets `view::scrubbed_exile_view`: an id, `owner`, `zone`, `face_down`, `visible_to`
-  and nothing else (no `def`, face 0, no P/T, no counters, `x`/`y` 0, untapped, unrevealed,
-  unattached, `controller` = owner — a stale field would fingerprint it). `visible_to` rides
-  every view (*who* may look is public, *what* it is is not). It is handed on (or to nobody,
-  or back) only by `let_look` (owner or current looker; logged naming the seats, never the
-  card), and it ends — `visible_to` back to `None` — when the card is turned face up (public,
+  and nothing else (no `def`, face 0, no P/T, no counters, no `commander_casts`, `x`/`y` 0,
+  untapped, unrevealed, unattached, `controller` = owner — a stale field would fingerprint it;
+  it is built field by field, so a new `CardView` field is a compile error there until it is
+  decided). `visible_to` rides every view (*who* may look is public, *what* it is is not). The
+  card is still **known of** by everyone (`view::knows_of`: a public zone; the scrubbed id is
+  in every view), so the card trackers never answer it `no_such_card`: it carries **no
+  counters** — turning a face-up exiled card down (`set_face_down`, or a move within exile
+  that leaves it face down) clears them, so the looker's view can't differ from the scrub by
+  them and they don't come back face up — and `counter` / `commander_cast` refuse it in
+  `table::tracked_card` before reading anything about the card, by who asks alone:
+  `WrongZone` to a seat it answers to (owner, looker — `table::answers_to`), `NotYourCard` to
+  everyone else, so a commander and a vanilla card (casts, counters, a no-op) answer alike.
+  Its `commander_casts` stay on the instance (a re-mint moves the whole instance,
+  `library::rekey`) and only the looker sees them. It is handed on (or to nobody, or back)
+  only by `let_look` (owner or current looker; logged naming the seats, never the card; a
+  seat that is `out` is refused `Invalid` "that seat is out of the game", as `give_control`
+  and `set_active` refuse one — a looker who concedes later keeps the look but, out, can't act
+  on it; handing it to whoever already has it is an "already …" `Invalid` no-op), and it ends — `visible_to` back to `None` — when the card is turned face up (public,
   named) or leaves exile; an exile → exile re-order keeps it unless `face_down: false`. The
   move body (`moves::relocate`, shared by every door — `move_card`, `move_library_card`,
   `move_from_library`) re-mints through the same `Remint` record in two directions: going
@@ -2518,7 +2540,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   shown top → `wrong_zone` for its owner and another seat, the unshown card below →
   `no_such_card`). The
   copy is the actor's token: the `def` (never a commander), plus `face_index`,
-  `power_toughness` and face-down-ness only from a battlefield source — never counters,
+  `power_toughness` and face-down-ness only from a battlefield source — never counters (a
+  battlefield source's included: a copy doesn't copy counters), `commander_casts` (0),
   attachments or tapped state. A face-down exiled card follows `sees_def` like every other
   card: only its `visible_to` seat may copy it (anyone else — its owner too, when it may not
   look — `no_such_card`), and the copy, a public face-up token, shows the table the card, so
@@ -2528,7 +2551,10 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   peek): out of it to any zone, and into it only a card the actor **owns** that is not a token
   (`moves::may_enter` → `NotSideboardable`, nothing changed) — a borrowed permanent or a token
   never waits outside the game. Every other card action is refused on a sideboard card —
-  `WrongZone` for those that address a card where it sits, `NoSuchCard` for `ReorderTop` /
+  `WrongZone` for those that address a card where it sits (`Counter` and `CommanderCast`
+  included: the sideboard is no public zone, and a card moving into or out of it loses its
+  counters like any zone change — its `commander_casts` survive, seen by its owner alone while
+  it is there), `NoSuchCard` for `ReorderTop` /
   `BottomRandom` (their ids must come from the last peek, which never holds one); `ToggleFace`
   is `WrongZone` too (the owner already sees both faces, and a flip nobody can see would only
   put a hidden id in everyone else's patch). Draws, shuffles, mulligans and the two library
@@ -2536,9 +2562,12 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   Nor is it a public zone for the reaches across the table: `view::sees_def` is true there
   for the owner alone, `clone_card` checks `unseen_sideboard` first (another seat's =
   `NoSuchCard`) and refuses the actor's own as `WrongZone` (a token copy would show the table
-  a hidden card), `TakeControl`/`GiveControl` answer the same pair, every token (the token
+  a hidden card), `TakeControl`/`GiveControl` answer the same pair — and so does
+  `CommanderCast`, which checks `unseen_sideboard` before ownership —, every token (the token
   dialog's emblems, dungeons and helper cards, every copy) is `NotSideboardable`, a `MoveCard`
-  out of it honours `face` exactly as from a hand, and one into it lands on face `0`. A seat
+  out of it honours `face` exactly as from a hand, and one into it lands on face `0`. A
+  companion is a public command-zone card like any other there: its owner may put counters on
+  it (no `CommanderCast` — it is not a commander). A seat
   changes only its **own** life, player counters and commander damage taken
   (the damage map is keyed by the *source* seat but written by the seat that took it, as at a
   real table). Host-only verbs are `Start` (a socket frame, not an `Action` — it needs the
@@ -2551,13 +2580,77 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (still `Playing` only), while `SetActive` refuses an out target (`Invalid`). A `delta` the
   clamp swallows whole (life at its floor/ceiling, a player counter / commander damage / card
   counter decremented at zero or incremented at `MAX_TOTAL`) is refused `Invalid` before
-  anything is written — never a logged no-op. A **token** (`def.is_token`) leaving the battlefield is deleted, not moved
+  anything is written — never a logged no-op — each arm with its own "already …" message (point
+  (5) of the next rule). A **token** (`def.is_token`) leaving the battlefield is deleted, not moved
   (`Changes::removed`) — including a token *printing* loaded from a decklist, which is what
   `is_token` on the `CardDef` is for. Everything else about Magic — priority, timing, the
   stack (not modelled), legality, whether that creature could really attack — is **not
   enforced anywhere**, deliberately; this is a manual table, the log is the record, and
   "fixing" that would be a different product. Said once here so no future rule-check has a
   precedent to cite.
+- **Counters, cast counts, designations: what the engine records, never automates.**
+  (1) **Counters live only on cards in a public zone** — battlefield, graveyard, exile,
+  command, a companion waiting there included. One check, shared by `counter` and
+  `commander_cast` and run before any ownership answer: `table::tracked_card`, over the view's
+  own readability rule (`view::knows_of` — `sees_def` with the shown library tops, or a public
+  zone): a card the actor's view does not hold (an unshown library card, another seat's
+  sideboard or unrevealed hand card) is `NoSuchCard`, like a made-up id, so neither is an
+  existence oracle; a readable card in a hidden zone — a hand card, the actor's own
+  **sideboard** card, a library top shown by `reveal_top` / `keep_top_revealed` (readable by
+  every seat, so `WrongZone` for every seat, as `clone_card` answers it) — is `WrongZone`. A
+  new readability rule is a change to `view.rs`, never a parallel one here. And **every zone
+  change clears them** (`from != to` in `moves::relocate`, which every move goes through —
+  `move_card`, `move_library_card`, into and out of the sideboard, and every no-look
+  `move_from_library` (mill, exile, manifest, to hand) — and `draw` / `mulligan`; CR 400.7, a
+  card that changes zones is a new object),
+  so no hand, library or sideboard card ever carries one and a suspended card gets its time counters after it lands in
+  exile. A move within one zone and a change of control (`take_control` / `give_control`, one
+  `change_controller` body, no zone change) keep them; a `move_card` with a `face` (a back face
+  played from anywhere) is a zone change like any other and clears them. Off the battlefield the holder is
+  the owner, so only the owner counts on it (`controlled`, unchanged). A new path that moves a
+  card between zones must clear them too. A **face-down card in exile** takes none (refused in
+  `tracked_card`, by who asks alone — see the hidden-information rule) and turning one face
+  down there clears them. (2) **`commander_casts` is a per-card field, not a
+  counter**: it survives every zone change (a commander parked in a sideboard keeps it — seen
+  by its owner alone while there, since nobody else gets that card's view) and a library
+  re-mint (`library::remint` moves the whole instance under its fresh id, so shuffling a
+  commander into the library keeps its tax; the count is shown only to a viewer who may read
+  the card — a shown library top to everyone, like its name — so it pairs no old and new id
+  for anyone), only the **owner**
+  moves it (`commander_cast`, on a face-up `def.is_commander` card in a public zone — never a
+  companion, `0..=MAX_COMMANDER_CASTS`), a `clone_card`
+  copy starts at 0, and `view::card_view_with` zeroes it for a face-down card seen by anyone but its
+  controller, and `scrubbed_exile_view` for a face-down exiled card seen by anyone but its
+  `visible_to` seat (only a commander has one — a tell); every re-mint, `relocate`'s face-down
+  ones included, keeps it (`library::rekey`, after the zone change has cleared the counters). (3) **Player counters are bounded free
+  text**: `players::player_counter_name` (trim, collapse whitespace, lowercase, 1–24
+  characters (`MAX_COUNTER_NAME`) and at most 48 bytes (`MAX_PLAYER_COUNTER_NAME_BYTES` — the
+  summary can only shed log lines, so its worst case needs a byte bound), no control
+  characters) is the one normaliser, `PLAYER_COUNTERS` are only
+  suggestions, and a seat holds at most `MAX_PLAYER_COUNTERS` (12) non-zero names — a new 13th
+  is refused, an existing one still moves (the MCP caps' worst case is pinned at that bound).
+  The life-counter tool's own vocabulary (`lib/lifeCounters.ts`, `life_events.counter`) is a
+  different feature and is not coupled to this. (4) **Designations and day/night** are
+  `RoomState.table` (`TableState`, carried whole by every `Snapshot` / `Patch` like `turn`, so
+  an action that changes only it still makes a valid version-plus-one patch) and seat flags
+  `SeatState.flags`: any seat still in the game **takes** the monarch / the initiative (from
+  whoever had it) or sets day/night; only the holder gives a designation up; a seat sets only
+  its own flags. Nothing is automated (no draw, no venture, no CR 724.4 hand-off). A seat that
+  **concedes** — the only path that sets `out` — leaves its designations **unclaimed**, said in
+  the concede's own single log line (before the winner or the turn it passes on: "Alice conceded
+  — the monarch is unclaimed — Cara's turn (turn 4)"); its flags stay. `start_game` clears `table` and every
+  seat's flags. (5) **A no-op is refused, consistently**: `life`, `player_counter`,
+  `commander_damage`, `counter` and `commander_cast` whose clamped total equals the current one,
+  and a flag / day-night set to its current value, answer `ActionError::Invalid` with the
+  arm's own message, in the style the life / counter / commander-damage arms set ("life is
+  already at its minimum", "that counter is already at zero", "that card has none of that
+  counter to remove", "that commander damage is already at zero", "that commander hasn't been
+  cast", "that cast count is already at its maximum", "it is already day", "you already have
+  the city's blessing", `set_designation`'s "you already hold that" / "you don't hold
+  that", and `let_look`'s "you may already look at that card" / "that seat may already look at
+  that card" / "nobody may look at that card already") — no version, no log line. (`set_face_down`
+  to the face it already shows is not a no-op refusal, on the battlefield or in exile alike.) One rule, no shared string: a new total-changing arm
+  refuses its no-op the same way. Every new key is `#[serde(default)]`, so an older persisted table loads.
 - **A seat, not an account, is the unit of authorization — and the invite code is not a
   credential.** A guest joins with nothing but a display name, so everything a seat does is
   proved by its **seat token**: 32 CSPRNG bytes through `auth::secret`, stored only as a

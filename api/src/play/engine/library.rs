@@ -225,6 +225,19 @@ pub(super) fn keep_top_revealed(
 /// here — a library card is nobody's to see, unless `note_shown` finds it on a shown top.
 /// Nothing else holds a library id across an action: a library card carries no attachment,
 /// no other card points at it, and no layer caches ids between calls.
+/// Give the card `old` a fresh id: the **whole** instance moves to the new key (its `id`
+/// field set) — so whatever belongs to the card for the game (`commander_casts`) survives
+/// every re-mint, a shuffle's and `moves::relocate`'s alike, and whatever the caller already
+/// cleared (a zone change's counters) stays cleared. The one re-keying body; recording the
+/// [`Remint`] and fixing up the zone lists is the caller's. `None` for an unknown id.
+pub(super) fn rekey(state: &mut RoomState, old: CardId, rng: &mut PlayRng) -> Option<CardId> {
+    let mut card = state.cards.remove(&old)?;
+    let fresh = rng.card_id(&state.cards);
+    card.id = fresh;
+    state.cards.insert(fresh, card);
+    Some(fresh)
+}
+
 pub(super) fn remint(
     state: &mut RoomState,
     pos: usize,
@@ -238,12 +251,9 @@ pub(super) fn remint(
         let Some(at) = state.seats[pos].library.iter().position(|c| c == old) else {
             continue;
         };
-        let Some(mut card) = state.cards.remove(old) else {
+        let Some(fresh) = rekey(state, *old, rng) else {
             continue;
         };
-        let fresh = rng.card_id(&state.cards);
-        card.id = fresh;
-        state.cards.insert(fresh, card);
         let seat = &mut state.seats[pos];
         seat.library[at] = fresh;
         seat.peeked.retain(|c| c != old);

@@ -10,6 +10,7 @@ import {
   canSideboard,
   cardAriaLabel,
   cardPlacement,
+  commanderCastsShown,
   clampFraction,
   counterChips,
   controlReceivers,
@@ -21,6 +22,7 @@ import {
   lifeSetDelta,
   logLine,
   mayActOn,
+  menuActionKey,
   menuActionsFor,
   parseCount,
   parseFromTop,
@@ -77,6 +79,7 @@ function card(overrides: Partial<PlayCardView> = {}): PlayCardView {
     y: 0.5,
     attached_to: null,
     power_toughness: null,
+    commander_casts: 0,
     visible_to: null,
     ...overrides,
   }
@@ -515,6 +518,67 @@ describe('a face-down card in exile', () => {
     expect(cardAriaLabel(exiled(1, 1, 1))).toBe('Sol Ring, face down, only you can see it')
     expect(cardAriaLabel(exiled(1, 2, 1))).toBe('Face-down card, face down')
   })
+
+  // The engine refuses `counter` and `commander_cast` on a face-down exiled card for every
+  // seat, its looker included — so no seat is offered either, whatever the card carries.
+  const COUNTER_IDS = [
+    'plus_one',
+    'minus_one',
+    'loyalty_up',
+    'loyalty_down',
+    'counter_custom',
+    'counter_up',
+    'counter_down',
+    'commander_cast',
+    'commander_uncast',
+  ]
+  /** The card at its most tempting: a commander, carrying (stale) counters and casts. */
+  function loaded(owner: number, visibleTo: number | null, me: number | null) {
+    const subject = exiled(owner, visibleTo, me)
+    return {
+      ...subject,
+      def: subject.def && { ...subject.def, is_commander: true },
+      counters: { time: 2 },
+      commander_casts: 3,
+    }
+  }
+
+  it.each([
+    ['the owner who may look', 1, 1],
+    ['the owner who may not look', 1, 2],
+    ['the owner nobody may look at', 1, null],
+    ['the looker who is not the owner', 2, 1],
+  ])('offers %s no counter and no commander-cast entry', (_who, owner, visibleTo) => {
+    const subject = loaded(owner, visibleTo, 1)
+    const offered = menuActionsFor(subject, 'exile', owner === 1, 'commander', ctx(1)).map(
+      (a) => a.id,
+    )
+    expect(offered.length).toBeGreaterThan(0)
+    for (const id of COUNTER_IDS) expect(offered).not.toContain(id)
+  })
+
+  it('shows no counter chip, cast count or tax for it — looker or not', () => {
+    for (const subject of [loaded(1, 1, 1), loaded(1, 2, 1), loaded(2, 3, 1)]) {
+      expect(counterChips(subject)).toEqual([])
+      expect(commanderCastsShown(subject)).toBe(0)
+      expect(cardAriaLabel(subject)).not.toMatch(/counter|cast|tax/)
+    }
+  })
+
+  it('never shows casts on a card this viewer cannot read', () => {
+    // A face-down permanent someone else controls: no def, so no commander to tax.
+    const morph = card({ face_down: true, def: null, controller: 2, owner: 2, commander_casts: 2 })
+    expect(commanderCastsShown(morph)).toBe(0)
+    // Its counters stay public on the battlefield.
+    expect(counterChips({ ...morph, counters: { '+1/+1': 1 } })).toEqual([
+      { name: '+1/+1', value: 1 },
+    ])
+  })
+
+  it('keys every let_look entry apart', () => {
+    const keys = menu(1, 1, 1).map(menuActionKey)
+    expect(new Set(keys).size).toBe(keys.length)
+  })
 })
 
 describe('menuActionsFor, the sideboard and the companion', () => {
@@ -616,11 +680,15 @@ describe('menuActionsFor, the sideboard and the companion', () => {
     expect(actions).toEqual(
       expect.arrayContaining(['play', 'to_hand', 'to_graveyard', 'to_exile', 'to_sideboard']),
     )
-    // The same menu a commander there gets — nothing more, nothing less.
+    // The same menu a commander there gets — less the commander's own cast count (a
+    // companion is no commander, so it has no tax to record).
     const commander = card({ zone: 'command', def: { ...card().def!, is_commander: true } })
     expect(actions).toEqual(
-      menuActionsFor(commander, 'command', true, 'commander').map((a) => a.id),
+      menuActionsFor(commander, 'command', true, 'commander')
+        .map((a) => a.id)
+        .filter((id) => id !== 'commander_cast' && id !== 'commander_uncast'),
     )
+    expect(actions).toContain('counter_custom')
   })
 
   it('lets a companion go back to the command zone outside Commander, where it lives', () => {
@@ -986,6 +1054,147 @@ describe('cardPlacement', () => {
   it('reads an unparseable width as the default 9.5%', () => {
     expect(cardPlacement(0.5, 0.5, false, 'wide')).toEqual(cardPlacement(0.5, 0.5, false, '9.5%'))
     expect(cardPlacement(0.5, 0.5, false, '0%')).toEqual(cardPlacement(0.5, 0.5, false, '9.5%'))
+  })
+})
+
+describe('menuActionsFor — counters off the battlefield and commander casts', () => {
+  const PUBLIC: PlayZone[] = ['battlefield', 'graveyard', 'exile', 'command']
+
+  function entries(zone: PlayZone, mine: boolean, overrides: Partial<PlayCardView> = {}) {
+    return menuActionsFor(card({ zone, ...overrides }), zone, mine, 'commander')
+  }
+
+  function counterEntries(zone: PlayZone, mine: boolean, overrides: Partial<PlayCardView> = {}) {
+    return entries(zone, mine, overrides)
+      .filter((a) => ['counter_up', 'counter_down', 'counter_custom'].includes(a.id))
+      .map((a) => menuActionKey(a))
+  }
+
+  it('offers the owner "add a counter" in every public zone, and never in the hand', () => {
+    for (const zone of PUBLIC) expect(counterEntries(zone, true)).toEqual(['counter_custom'])
+    expect(counterEntries('hand', true)).toEqual([])
+  })
+
+  it('never offers a counter or a cast in the sideboard; a companion counts like the command zone', () => {
+    // The sideboard is hidden (the engine answers `wrong_zone`): nothing to count there, even
+    // on a commander parked in it with casts recorded.
+    expect(counterEntries('sideboard', true)).toEqual([])
+    const parked = { def: { ...card().def!, is_commander: true }, commander_casts: 2 }
+    const ids = entries('sideboard', true, parked).map((a) => a.id)
+    expect(
+      ids.some(
+        (id) => ['commander_cast', 'commander_uncast'].includes(id) || id.startsWith('counter'),
+      ),
+    ).toBe(false)
+    // A companion is an ordinary public command-zone card: counters, but no commander cast.
+    const companion = { def: { ...card().def!, is_companion: true } }
+    expect(counterEntries('command', true, companion)).toEqual(['counter_custom'])
+    expect(entries('command', true, companion).some((a) => a.id === 'commander_cast')).toBe(false)
+  })
+
+  it('never offers a counter or a cast on a library card, a revealed top included', () => {
+    // A shown library top is readable by everyone, but the engine answers `wrong_zone` to a
+    // counter or a commander cast on it (owner and opponent alike): nothing to offer.
+    const shownCommander = {
+      zone: 'library' as const,
+      revealed: true,
+      def: { ...card().def!, is_commander: true },
+      commander_casts: 2,
+    }
+    for (const mine of [true, false]) {
+      expect(counterEntries('library', mine, shownCommander)).toEqual([])
+      const ids = entries('library', mine, shownCommander).map((a) => a.id)
+      expect(ids.some((id) => id.startsWith('counter') || id.startsWith('commander_'))).toBe(false)
+    }
+  })
+
+  it('offers someone else nothing to change about a counter, anywhere', () => {
+    for (const zone of [...PUBLIC, 'hand' as const]) {
+      expect(counterEntries(zone, false, { counters: { time: 3 } })).toEqual([])
+    }
+  })
+
+  it('offers a −1 (and a +1) for every counter already on the card, in exile too', () => {
+    expect(counterEntries('exile', true, { counters: { time: 3, charge: 1 } })).toEqual([
+      'counter_up:charge',
+      'counter_down:charge',
+      'counter_up:time',
+      'counter_down:time',
+      'counter_custom',
+    ])
+    const down = entries('graveyard', true, { counters: { charge: 2 } }).find(
+      (a) => a.id === 'counter_down',
+    )
+    expect(down).toMatchObject({ label: 'Remove a charge counter', counter: 'charge' })
+  })
+
+  it('never offers a − for a counter that is not there (the engine refuses a no-op)', () => {
+    const ids = entries('exile', true, { counters: { time: 0 } }).map((a) => a.id)
+    expect(ids).not.toContain('counter_down')
+    expect(ids).not.toContain('counter_up')
+  })
+
+  it('does not double the battlefield’s own +1/+1 entry, but does offer its removal', () => {
+    const keys = counterEntries('battlefield', true, { counters: { '+1/+1': 2 } })
+    expect(keys).toContain('counter_down:+1/+1')
+    expect(keys).not.toContain('counter_up:+1/+1')
+  })
+
+  it('offers "Loyalty −1" only while the planeswalker has loyalty to lose', () => {
+    const planeswalker = {
+      def: {
+        ...card().def!,
+        faces: [{ ...card().def!.faces[0]!, type_line: 'Planeswalker', loyalty: '3' }],
+      },
+    }
+    expect(entries('battlefield', true, planeswalker).map((a) => a.id)).not.toContain(
+      'loyalty_down',
+    )
+    const keys = entries('battlefield', true, { ...planeswalker, counters: { loyalty: 3 } }).map(
+      (a) => menuActionKey(a),
+    )
+    expect(keys).toContain('loyalty_down')
+    // Loyalty already has its own two entries — no per-counter duplicate of either.
+    expect(keys).not.toContain('counter_down:loyalty')
+    expect(keys).not.toContain('counter_up:loyalty')
+  })
+
+  const commander = { def: { ...card().def!, is_commander: true } }
+
+  function castIds(zone: PlayZone, mine: boolean, overrides: Partial<PlayCardView> = {}) {
+    return entries(zone, mine, overrides)
+      .map((a) => a.id)
+      .filter((id) => id === 'commander_cast' || id === 'commander_uncast')
+  }
+
+  it('offers the owner’s face-up commander a recorded cast in every public zone', () => {
+    for (const zone of PUBLIC) expect(castIds(zone, true, commander)).toEqual(['commander_cast'])
+    expect(castIds('command', true, { ...commander, commander_casts: 2 })).toEqual([
+      'commander_cast',
+      'commander_uncast',
+    ])
+  })
+
+  it('offers no cast entries off a commander, face down, in hand, or to anyone else', () => {
+    expect(castIds('command', true)).toEqual([])
+    expect(castIds('battlefield', true, { ...commander, face_down: true })).toEqual([])
+    expect(castIds('hand', true, commander)).toEqual([])
+    expect(castIds('command', false, commander)).toEqual([])
+    // A commander I control but someone else owns: the engine checks the owner.
+    expect(castIds('battlefield', true, { ...commander, owner: 2, controller: 1 })).toEqual([])
+  })
+
+  it('gives every per-counter entry its own key', () => {
+    const keys = entries('exile', true, { counters: { a: 1, b: 1 } }).map(menuActionKey)
+    expect(new Set(keys).size).toBe(keys.length)
+  })
+})
+
+describe('cardAriaLabel — commander tax', () => {
+  it('says how often a commander was cast and the tax it carries', () => {
+    expect(cardAriaLabel(card({ commander_casts: 2 }))).toBe(
+      'Sol Ring, cast 2 times, commander tax 4',
+    )
   })
 })
 

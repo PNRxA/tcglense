@@ -90,6 +90,7 @@ fn assert_scrubbed(view: &CardView, owner: SeatId, visible_to: Option<SeatId>) {
     assert!(!view.tapped);
     assert!(!view.revealed);
     assert!(view.attached_to.is_none());
+    assert_eq!(view.commander_casts, 0, "a cast count says \"commander\"");
 }
 
 /// After `out`, `id` is face down in `owner`'s exile, `looker` alone sees it (by name), and
@@ -523,9 +524,27 @@ fn a_look_handed_to_nobody_hides_it_from_its_owner_until_taken_back() {
         "Alice may now look at a face-down card in exile"
     );
     assert_face_down_in_exile(&state, &out, id, ALICE, Some(ALICE), &name);
-    // Setting what it already is is still one step.
-    let out = step(&mut state, &mut rng, ALICE, let_look(id, Some(ALICE)));
-    assert_face_down_in_exile(&state, &out, id, ALICE, Some(ALICE), &name);
+    // Handing the look to whoever already has it is a no-op, refused like every other one
+    // (an "already …" `Invalid`, nothing changed) — for each of the three ways to name it.
+    assert_eq!(
+        refused(&mut state, &mut rng, ALICE, let_look(id, Some(ALICE))),
+        ActionError::Invalid("you may already look at that card")
+    );
+    step(&mut state, &mut rng, ALICE, let_look(id, Some(BOB)));
+    assert_eq!(
+        refused(&mut state, &mut rng, ALICE, let_look(id, Some(BOB))),
+        ActionError::Invalid("that seat may already look at that card")
+    );
+    step(&mut state, &mut rng, ALICE, let_look(id, None));
+    assert_eq!(
+        refused(&mut state, &mut rng, ALICE, let_look(id, None)),
+        ActionError::Invalid("nobody may look at that card already")
+    );
+    // The ownership answer still comes first: a stranger naming the no-op is `NotYourCard`.
+    assert_eq!(
+        refused(&mut state, &mut rng, CARA, let_look(id, None)),
+        ActionError::NotYourCard
+    );
     assert_log_silent(&state, from, &name);
 }
 
@@ -1162,33 +1181,48 @@ fn a_face_down_exiled_card_goes_onto_the_battlefield_face_down() {
 }
 
 #[test]
-fn a_seat_out_of_the_game_may_be_let_look_but_may_not_act() {
-    let (mut state, mut rng) = started(3);
+fn a_seat_out_of_the_game_may_not_be_let_look_and_a_looker_who_concedes_keeps_it() {
+    // Four seats, so two may concede and the game still goes on.
+    let (mut state, mut rng) = started(4);
     act(&mut state, &mut rng, CARA, Action::Concede);
     assert!(seat_of(&state, CARA).out);
     let (id, name) = foretell(&mut state, &mut rng, ALICE);
-    // A seat that conceded still exists and still watches the table, so the look may go to
-    // it (a manual table does not judge whether that is useful).
-    let out = step(&mut state, &mut rng, ALICE, let_look(id, Some(CARA)));
-    assert_face_down_in_exile(&state, &out, id, ALICE, Some(CARA), &name);
-    // The looker is out: every action of its is `SeatOut`, and nothing changes.
+    // Naming a seat that is out is refused the way `give_control` / `set_active` refuse it.
+    assert_eq!(
+        refused(&mut state, &mut rng, ALICE, let_look(id, Some(CARA))),
+        ActionError::Invalid("that seat is out of the game")
+    );
+
+    // A looker who concedes later keeps the look (the card is still exiled; its owner can
+    // take the look back) — but, out, it may act on the card no more.
+    let out = step(&mut state, &mut rng, ALICE, let_look(id, Some(BOB)));
+    assert_face_down_in_exile(&state, &out, id, ALICE, Some(BOB), &name);
+    act(&mut state, &mut rng, BOB, Action::Concede);
+    assert!(seat_of(&state, BOB).out);
+    assert_eq!(card_of(&state, id).visible_to, Some(BOB));
     for action in [
         mv(id, Zone::Battlefield),
-        let_look(id, Some(BOB)),
+        let_look(id, Some(ALICE)),
         Action::SetFaceDown {
             card: id,
             face_down: false,
         },
     ] {
         assert_eq!(
-            refused(&mut state, &mut rng, CARA, action),
+            refused(&mut state, &mut rng, BOB, action),
             ActionError::SeatOut
         );
     }
-    // The owner still may.
-    let out = step(&mut state, &mut rng, ALICE, let_look(id, Some(CARA)));
-    assert_face_down_in_exile(&state, &out, id, ALICE, Some(CARA), &name);
-    // After the game ends the card stays hidden from everyone but the looker.
+    // The owner still may — taking the look back; handing it to the out seat again is refused.
+    let out = step(&mut state, &mut rng, ALICE, let_look(id, Some(ALICE)));
+    assert_face_down_in_exile(&state, &out, id, ALICE, Some(ALICE), &name);
+    assert_eq!(
+        refused(&mut state, &mut rng, ALICE, let_look(id, Some(BOB))),
+        ActionError::Invalid("that seat is out of the game")
+    );
+    step(&mut state, &mut rng, ALICE, let_look(id, None));
+    // After the game ends the card stays hidden from everyone, its owner included, while
+    // nobody may look.
     act(
         &mut state,
         &mut rng,
@@ -1198,11 +1232,7 @@ fn a_seat_out_of_the_game_may_be_let_look_but_may_not_act() {
     assert_eq!(state.status, RoomStatus::Finished);
     for viewer in VIEWERS {
         let snap = in_snapshot(&state, viewer, id).expect("listed");
-        if viewer == Some(CARA) {
-            assert_eq!(snap.def.map(|d| d.name), Some(name.clone()));
-        } else {
-            assert_scrubbed(&snap, ALICE, Some(CARA));
-        }
+        assert_scrubbed(&snap, ALICE, None);
     }
 }
 
@@ -1543,5 +1573,271 @@ fn a_shuffle_rides_the_one_remint_record() {
         let top = seat_of(&state, ALICE).library[0];
         assert!(fresh.contains(&top));
         assert!(patch.cards.iter().any(|c| c.id == top), "{viewer:?}");
+    }
+}
+
+// ---------- (i) the card trackers: counters and commander casts ----------
+
+fn counter(card: CardId, delta: i32) -> Action {
+    Action::Counter {
+        card,
+        name: "+1/+1".to_string(),
+        delta,
+    }
+}
+
+fn cast(card: CardId, delta: i32) -> Action {
+    Action::CommanderCast { card, delta }
+}
+
+/// `seat`'s commander, cast `casts` times, then exiled face down from the command zone by
+/// its owner (a public card: it keeps its id, and its owner is the one who may look).
+fn exiled_commander(state: &mut RoomState, rng: &mut PlayRng, seat: SeatId, casts: i32) -> CardId {
+    let general = commander_of(state, seat);
+    for _ in 0..casts {
+        step(state, rng, seat, cast(general, 1));
+    }
+    step(state, rng, seat, counter(general, 2));
+    let out = step(state, rng, seat, exile_face_down(general));
+    assert_eq!(
+        landed(&out, general),
+        general,
+        "public → face down keeps its id"
+    );
+    let card = card_of(state, general);
+    assert!(card.face_down && card.zone == Zone::Exile);
+    assert!(card.counters.is_empty(), "the zone change cleared them");
+    assert_eq!(card.commander_casts, casts, "casts survive the move");
+    general
+}
+
+/// `counter` and `commander_cast` on a face-down exiled card are refused for **every** seat,
+/// before anything about the card is read: a commander with casts and a vanilla foretold
+/// card get the same answer from each seat — `wrong_zone` to the seats it answers to (its
+/// owner, its looker), `not_your_card` to everyone else — whoever may look, and whatever
+/// the step (an increment, or a decrement that would be a no-op).
+#[test]
+fn the_trackers_refuse_a_face_down_exiled_card_alike_whatever_it_is() {
+    let (mut state, mut rng) = started(3);
+    let general = exiled_commander(&mut state, &mut rng, ALICE, 2);
+    let (vanilla, _) = foretell(&mut state, &mut rng, ALICE);
+    let actions: [fn(CardId) -> Action; 4] = [
+        |c| counter(c, 1),
+        |c| counter(c, -1),
+        |c| cast(c, 1),
+        |c| cast(c, -1),
+    ];
+    for looker in [Some(ALICE), Some(BOB), None] {
+        if looker != Some(ALICE) {
+            step(&mut state, &mut rng, ALICE, let_look(general, looker));
+            step(&mut state, &mut rng, ALICE, let_look(vanilla, looker));
+        }
+        for actor in [ALICE, BOB, CARA] {
+            let expected = if actor == ALICE || Some(actor) == looker {
+                ActionError::WrongZone
+            } else {
+                ActionError::NotYourCard
+            };
+            for action in actions {
+                let on_general = refused(&mut state, &mut rng, actor, action(general));
+                let on_vanilla = refused(&mut state, &mut rng, actor, action(vanilla));
+                assert_eq!(on_general, on_vanilla, "{actor} with {looker:?} looking");
+                assert_eq!(on_general, expected, "{actor} with {looker:?} looking");
+            }
+        }
+    }
+    // Turned face up in exile, the commander is an ordinary public card again: its owner
+    // counts on it and records casts; the vanilla card is told apart only now.
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::SetFaceDown {
+            card: general,
+            face_down: false,
+        },
+    );
+    step(&mut state, &mut rng, ALICE, counter(general, 1));
+    step(&mut state, &mut rng, ALICE, cast(general, 1));
+    assert_eq!(card_of(&state, general).commander_casts, 3);
+    assert_eq!(
+        refused(&mut state, &mut rng, BOB, cast(general, 1)),
+        ActionError::NotYourCard
+    );
+}
+
+/// A commander with casts, exiled face down: every viewer but its looker — in the snapshot
+/// and in the move's own patch — gets exactly what a vanilla foretold card gives them
+/// (apart from the id), so nothing tells it is a commander; the casts survive the round
+/// trip back to the command zone, and every re-mint (into a hand and out of it face down).
+#[test]
+fn a_face_down_exiled_commander_is_indistinguishable_and_keeps_its_casts() {
+    let (mut state, mut rng) = started(3);
+    let general = commander_of(&state, ALICE);
+    for _ in 0..3 {
+        step(&mut state, &mut rng, ALICE, cast(general, 1));
+    }
+    let exile_out = step(&mut state, &mut rng, ALICE, exile_face_down(general));
+    // The exile move's own patch is scrubbed for everyone but the owner (who may look).
+    for viewer in [Some(BOB), Some(CARA), None] {
+        let (g, removed) = in_patch(&state, &exile_out, viewer, general);
+        assert!(!removed);
+        assert_scrubbed(&g.expect("patched"), ALICE, Some(ALICE));
+    }
+    let vanilla_old = seat_of(&state, ALICE).hand[0];
+    let vanilla_out = step(&mut state, &mut rng, ALICE, exile_face_down(vanilla_old));
+    let vanilla = landed(&vanilla_out, vanilla_old);
+    for looker in [None, Some(BOB)] {
+        // First nobody may look (the owner then sees what everyone else does), then Bob.
+        let general_out = step(&mut state, &mut rng, ALICE, let_look(general, looker));
+        let vanilla_out = step(&mut state, &mut rng, ALICE, let_look(vanilla, looker));
+        for viewer in VIEWERS {
+            let g_snap = in_snapshot(&state, viewer, general).expect("listed");
+            let v_snap = in_snapshot(&state, viewer, vanilla).expect("listed");
+            let g_patch = in_patch(&state, &general_out, viewer, general)
+                .0
+                .expect("patched");
+            let v_patch = in_patch(&state, &vanilla_out, viewer, vanilla)
+                .0
+                .expect("patched");
+            if viewer.is_some() && viewer == looker {
+                assert_eq!(g_snap.commander_casts, 3, "the looker sees the whole card");
+                assert!(g_snap.def.is_some_and(|d| d.is_commander));
+                continue;
+            }
+            for (mut g, v) in [(g_snap, v_snap), (g_patch, v_patch)] {
+                assert_scrubbed(&g, ALICE, looker);
+                assert_eq!(g.id, general);
+                g.id = v.id;
+                assert_eq!(g, v, "{viewer:?}: a commander reads as any face-down card");
+            }
+        }
+        let json = serde_json::to_string(&view::snapshot_for(&state, Some(CARA))).expect("json");
+        assert!(!json.contains("\"commander_casts\":3"), "{json}");
+    }
+    // The round trip: back to the command zone (face up, public) — still cast three times.
+    step(&mut state, &mut rng, ALICE, mv(general, Zone::Command));
+    assert_eq!(card_of(&state, general).commander_casts, 3);
+    for viewer in VIEWERS {
+        let seen = in_snapshot(&state, viewer, general).expect("public");
+        assert_eq!(seen.commander_casts, 3, "{viewer:?}");
+    }
+    // Re-mints carry the whole instance: face down into exile, into the hand (a face-down
+    // card going back into hiding gets a fresh id), out of the hand face down (another).
+    step(&mut state, &mut rng, ALICE, exile_face_down(general));
+    let out = step(&mut state, &mut rng, ALICE, mv(general, Zone::Hand));
+    let in_hand = landed(&out, general);
+    assert_ne!(in_hand, general, "re-minted going back into the hand");
+    assert_eq!(card_of(&state, in_hand).commander_casts, 3);
+    let out = step(&mut state, &mut rng, ALICE, exile_face_down(in_hand));
+    let exiled = landed(&out, in_hand);
+    assert_ne!(exiled, in_hand, "re-minted going face down out of the hand");
+    assert_eq!(card_of(&state, exiled).commander_casts, 3);
+    for viewer in [Some(BOB), Some(CARA), None] {
+        assert_scrubbed(
+            &in_snapshot(&state, viewer, exiled).expect("listed"),
+            ALICE,
+            Some(ALICE),
+        );
+    }
+    step(&mut state, &mut rng, ALICE, mv(exiled, Zone::Command));
+    step(&mut state, &mut rng, ALICE, cast(exiled, 1));
+    assert_eq!(card_of(&state, exiled).commander_casts, 4);
+}
+
+/// A face-up exiled card with counters (a suspended card's time counters), turned face
+/// down: the counters go — the looker's view carries none, like everyone else's scrubbed
+/// one — and they do not come back when it is turned face up. The same for an exile
+/// re-order that turns it down. Its commander casts are not counters: kept, and hidden.
+#[test]
+fn turning_an_exiled_card_face_down_sheds_its_counters_for_good() {
+    let (mut state, mut rng) = started(3);
+    let general = commander_of(&state, ALICE);
+    step(&mut state, &mut rng, ALICE, cast(general, 1));
+    step(&mut state, &mut rng, ALICE, mv(general, Zone::Exile));
+    step(&mut state, &mut rng, ALICE, counter(general, 3));
+    assert_eq!(card_of(&state, general).counters.get("+1/+1"), Some(&3));
+    let out = step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::SetFaceDown {
+            card: general,
+            face_down: true,
+        },
+    );
+    let card = card_of(&state, general);
+    assert!(card.counters.is_empty(), "turned down, it sheds them");
+    assert_eq!(card.commander_casts, 1, "casts are not counters");
+    let name = card.def.name.clone();
+    assert_face_down_in_exile(&state, &out, general, ALICE, Some(ALICE), &name);
+    let own = in_snapshot(&state, Some(ALICE), general).expect("listed");
+    assert!(own.counters.is_empty());
+    assert_eq!(own.commander_casts, 1, "the looker sees the casts");
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::SetFaceDown {
+            card: general,
+            face_down: false,
+        },
+    );
+    for viewer in VIEWERS {
+        let seen = in_snapshot(&state, viewer, general).expect("public");
+        assert!(seen.counters.is_empty(), "{viewer:?}: they don't come back");
+        assert_eq!(seen.commander_casts, 1);
+    }
+
+    // The same through a move within exile that turns it face down.
+    step(&mut state, &mut rng, ALICE, counter(general, 2));
+    let out = step(&mut state, &mut rng, ALICE, exile_face_down(general));
+    assert_eq!(landed(&out, general), general);
+    assert!(card_of(&state, general).counters.is_empty());
+    assert_face_down_in_exile(&state, &out, general, ALICE, Some(ALICE), &name);
+    // Turned face up by a move within exile, then a face-up re-order: that one keeps them
+    // (a graveyard re-order would too).
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::MoveCard {
+            card: general,
+            zone: Zone::Exile,
+            placement: None,
+            x: None,
+            y: None,
+            face_down: Some(false),
+            face: None,
+        },
+    );
+    assert!(!card_of(&state, general).face_down);
+    assert!(card_of(&state, general).counters.is_empty());
+    step(&mut state, &mut rng, ALICE, counter(general, 2));
+    step(&mut state, &mut rng, ALICE, mv(general, Zone::Exile));
+    assert_eq!(card_of(&state, general).counters.get("+1/+1"), Some(&2));
+}
+
+/// `view::knows_of` and the view agree on a face-down exiled card: everyone knows it is
+/// there (the scrubbed id), whoever may look — so the trackers' first check never answers
+/// `no_such_card` for it, and the refusal comes from the exile rule instead.
+#[test]
+fn everyone_knows_of_a_face_down_exiled_card() {
+    let (mut state, mut rng) = started(3);
+    let (id, _) = foretell(&mut state, &mut rng, ALICE);
+    for looker in [Some(ALICE), Some(BOB), None] {
+        if looker != Some(ALICE) {
+            step(&mut state, &mut rng, ALICE, let_look(id, looker));
+        }
+        let shown = view::shown_library_cards(&state);
+        let card = card_of(&state, id);
+        for viewer in VIEWERS {
+            assert!(view::knows_of(card, viewer, &shown), "{viewer:?}");
+            assert!(view::card_view_with(card, viewer, &shown).is_some());
+            assert_eq!(
+                view::sees_def(card, viewer, &shown),
+                viewer.is_some() && viewer == looker
+            );
+        }
     }
 }

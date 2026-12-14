@@ -4,8 +4,9 @@
 //!
 //! Every one of these starts with the same ownership question — [`controlled`] — and most
 //! then insist on the battlefield, which is the only zone where these concepts mean
-//! anything. The exceptions are about exile's face-down cards: `set_face_down` works in
-//! exile too, and `let_look` hands the look at a face-down exiled card to another seat.
+//! anything. The exceptions: counters (and a commander's cast count) are recorded on a card in
+//! any public zone — but never on a face-down card in exile — and `set_face_down` works in
+//! exile too, where `let_look` hands the look at a face-down exiled card to another seat.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -14,12 +15,14 @@ use chrono::{DateTime, Utc};
 use crate::play::engine::layout::{auto_slot, row_for};
 use crate::play::engine::log::{hidden_label, push_log, zone_label};
 use crate::play::engine::table::{
-    clamp01, controlled, remove_from_zone, require_seat, seat_name, seat_pos, unseen_sideboard,
+    clamp01, controlled, holder_of, remove_from_zone, require_seat, seat_name, seat_pos,
+    tracked_card, unseen_sideboard,
 };
 use crate::play::engine::{ActionError, Changes, MAX_TOKEN_COUNT, MAX_TOTAL, valid_delta};
 use crate::play::rng::PlayRng;
 use crate::play::types::{
-    CardDef, CardFace, CardId, CardInstance, LogKind, MAX_COUNTER_NAME, RoomState, SeatId, Zone,
+    CardDef, CardFace, CardId, CardInstance, LogKind, MAX_COMMANDER_CASTS, MAX_COUNTER_NAME,
+    RoomState, SeatId, Zone,
 };
 use crate::play::view::{sees_def, shown_library_cards};
 
@@ -198,6 +201,14 @@ pub(super) fn set_face_down(
                 (true, false) => Some(actor),
                 (false, _) => None,
             };
+            // A face-down exiled card carries no counters (none may be put on it, and every
+            // non-looker's scrubbed view shows none): turning one down sheds the counters it
+            // had face up, so the looker's view can't differ from the others' by them and they
+            // don't come back when it is turned up. (`commander_casts` is not a counter: it is
+            // kept, and hidden by the scrub.)
+            if face_down {
+                instance.counters.clear();
+            }
         }
     }
     changes.cards.insert(card);
@@ -216,8 +227,11 @@ pub(super) fn set_face_down(
 /// Hand the look at a face-down card in exile to another seat (`Some`), to the actor itself,
 /// or to nobody (`None`). Its owner or its current `visible_to` seat only ([`controlled`]);
 /// anything but a face-down exiled card is `WrongZone`, a seat that isn't at the table
-/// `NoSuchSeat`. Setting the value it already has is still an action (a version, a line).
-/// The log names the seats, never the card.
+/// `NoSuchSeat`, a seat out of the game `Invalid` — the rule `give_control` and `set_active`
+/// apply to a seat they name (a looker who concedes later keeps the look: the card is still
+/// exiled, and its owner can take it back). Handing the look to whoever already has it is
+/// refused with an "already …" `Invalid`, like every no-op. The log names the seats, never the
+/// card.
 pub(super) fn let_look(
     state: &mut RoomState,
     actor: SeatId,
@@ -231,8 +245,19 @@ pub(super) fn let_look(
     if instance.zone != Zone::Exile || !instance.face_down {
         return Err(ActionError::WrongZone);
     }
+    let current = instance.visible_to;
     if let Some(seat) = seat {
-        require_seat(state, seat)?;
+        let pos = require_seat(state, seat)?;
+        if state.seats[pos].out {
+            return Err(ActionError::Invalid("that seat is out of the game"));
+        }
+    }
+    if current == seat {
+        return Err(ActionError::Invalid(match seat {
+            Some(seat) if seat == actor => "you may already look at that card",
+            Some(_) => "that seat may already look at that card",
+            None => "nobody may look at that card already",
+        }));
     }
     if let Some(instance) = state.cards.get_mut(&card) {
         instance.visible_to = seat;
@@ -254,10 +279,13 @@ pub(super) fn let_look(
 }
 
 /// Add `delta` to a named counter on a card; a result at or below zero removes it, and the
-/// total clamps at [`MAX_TOTAL`]. A step that changes nothing (removing a counter the card
-/// doesn't have, adding at the ceiling) is refused rather than logged. Battlefield only, like [`tap`]: counters on a card in a
-/// hidden zone would be bookkeeping nobody can check, and the log line would have to name
-/// a card the table was never shown.
+/// total clamps at [`MAX_TOTAL`]. Any **public** zone — the battlefield, a graveyard, exile,
+/// the command zone (a suspended card's time counters, an exiled card with an ability that
+/// counts them; a companion there too) — never a hand, a library or a sideboard: counters
+/// there would be bookkeeping nobody can check, and the log line would have to name a card the
+/// table was never shown. Off the battlefield the card's controller is its owner, so only the
+/// owner counts on it. Every zone change clears them (`moves`), so a card only ever carries the
+/// counters of where it is.
 pub(super) fn counter(
     state: &mut RoomState,
     actor: SeatId,
@@ -277,11 +305,13 @@ pub(super) fn counter(
     if !valid_delta(delta) {
         return Err(ActionError::Invalid("that counter change is out of bounds"));
     }
-    let instance = controlled(state, card, actor)?;
-    if instance.zone != Zone::Battlefield {
-        return Err(ActionError::WrongZone);
+    // The view's readability rule first (`tracked_card`; a face-down card in exile is refused
+    // there, by who is asking alone), then who may count on it: the controller on the
+    // battlefield, the owner everywhere else (`holder_of`).
+    let instance = tracked_card(state, card, actor)?;
+    if holder_of(instance) != actor {
+        return Err(ActionError::NotYourCard);
     }
-    let label = hidden_label(instance);
     let before = instance.counters.get(&trimmed).copied().unwrap_or(0);
     let total = before.saturating_add(delta).clamp(0, MAX_TOTAL);
     // A step the floor or the ceiling swallows whole would log a change that never happened.
@@ -292,6 +322,7 @@ pub(super) fn counter(
             "that card has none of that counter to remove"
         }));
     }
+    let label = hidden_label(instance);
     if let Some(instance) = state.cards.get_mut(&card) {
         if total == 0 {
             instance.counters.remove(&trimmed);
@@ -300,8 +331,8 @@ pub(super) fn counter(
         }
     }
     changes.cards.insert(card);
-    let verb = if delta > 0 { "added" } else { "removed" };
-    let step = delta.unsigned_abs();
+    let verb = if total > before { "added" } else { "removed" };
+    let step = total.abs_diff(before);
     push_log(
         state,
         now,
@@ -310,6 +341,69 @@ pub(super) fn counter(
         format!(
             "{who} {verb} {step} {trimmed} counter{} on {label} ({total})",
             if step == 1 { "" } else { "s" }
+        ),
+    );
+
+    Ok(())
+}
+
+/// Record a cast of the actor's own commander from the command zone (or take one back):
+/// `commander_casts` moves by `delta`, floored at 0 and capped at [`MAX_COMMANDER_CASTS`]. The
+/// **owner's** to record wherever the card sits — the tax is the owner's even while someone
+/// else controls the permanent — and only on a commander in a public zone, face up (a
+/// face-down card's casts are hidden from the table, so they are not changed blind either).
+pub(super) fn commander_cast(
+    state: &mut RoomState,
+    actor: SeatId,
+    card: CardId,
+    delta: i32,
+    now: DateTime<Utc>,
+    changes: &mut Changes,
+) -> Result<(), ActionError> {
+    let who = seat_name(state, actor);
+    if !valid_delta(delta) {
+        return Err(ActionError::Invalid(
+            "that cast count change is out of bounds",
+        ));
+    }
+    // The view's readability rule first (`tracked_card`: an unreadable card is `NoSuchCard`,
+    // a readable one in a hidden zone — a revealed library top included — `WrongZone`, a
+    // face-down card in exile refused by who is asking alone), then the owner's alone,
+    // wherever the card sits — and only then anything about the card (face down, a commander,
+    // a no-op), so no refusal says what a hidden card is.
+    let instance = tracked_card(state, card, actor)?;
+    if instance.owner != actor {
+        return Err(ActionError::NotYourCard);
+    }
+    if instance.face_down {
+        return Err(ActionError::Invalid("that card is face down"));
+    }
+    if !instance.def.is_commander {
+        return Err(ActionError::Invalid("that card isn't a commander"));
+    }
+    let before = instance.commander_casts;
+    let casts = before.saturating_add(delta).clamp(0, MAX_COMMANDER_CASTS);
+    if casts == before {
+        return Err(ActionError::Invalid(if delta > 0 {
+            "that cast count is already at its maximum"
+        } else {
+            "that commander hasn't been cast"
+        }));
+    }
+    let label = hidden_label(instance);
+    if let Some(instance) = state.cards.get_mut(&card) {
+        instance.commander_casts = casts;
+    }
+    changes.cards.insert(card);
+    push_log(
+        state,
+        now,
+        LogKind::Action,
+        Some(actor),
+        format!(
+            "{who} has cast {label} from the command zone {casts} time{} (tax {})",
+            if casts == 1 { "" } else { "s" },
+            casts * 2
         ),
     );
 
@@ -619,6 +713,7 @@ pub(super) fn create_token(
             attached_to: None,
             power_toughness: power_toughness.clone(),
             visible_to: None,
+            commander_casts: 0,
         };
         state.cards.insert(id, instance);
         state.seats[pos].battlefield.push(id);
@@ -764,6 +859,8 @@ pub(super) fn clone_card(
         attached_to: None,
         power_toughness,
         visible_to: None,
+        // A copy is a new object, and never a commander: it has been cast from nowhere.
+        commander_casts: 0,
     };
     state.cards.insert(id, copy);
     state.seats[pos].battlefield.push(id);

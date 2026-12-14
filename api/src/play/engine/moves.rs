@@ -12,6 +12,9 @@
 //! `bottom_random` (shown cards to the bottom in an order the engine draws) are held to the
 //! same rule.
 //!
+//! Every path that changes a card's zone (`move_card_core`, `draw`, `mulligan`) clears its
+//! counters — a card only ever carries the counters of the zone it is in.
+//!
 //! The peek lasts while the order it showed holds: a shuffle, a mulligan, a draw or a card
 //! entering the library from another zone clears it; a peeked card that leaves the library,
 //! is moved within it or is bottomed at random drops out of it alone.
@@ -33,7 +36,7 @@ use std::collections::BTreeSet;
 use chrono::{DateTime, Utc};
 
 use crate::play::engine::layout::{Row, auto_slot, row_for};
-use crate::play::engine::library::remint;
+use crate::play::engine::library::{rekey, remint};
 use crate::play::engine::log::{
     cards_phrase, library_position_phrase, move_label, push_log, zone_label,
 };
@@ -68,6 +71,8 @@ pub(super) fn draw(
         if let Some(card) = state.cards.get_mut(id) {
             card.zone = Zone::Hand;
             card.revealed = false;
+            // A zone change makes a new object (CR 400.7); a library card carries none anyway.
+            card.counters.clear();
         }
         changes.cards.insert(*id);
     }
@@ -134,6 +139,7 @@ pub(super) fn mulligan(
         if let Some(card) = state.cards.get_mut(id) {
             card.zone = Zone::Library;
             card.revealed = false;
+            card.counters.clear();
         }
         changes.cards.insert(*id);
     }
@@ -150,6 +156,7 @@ pub(super) fn mulligan(
     for id in &hand {
         if let Some(card) = state.cards.get_mut(id) {
             card.zone = Zone::Hand;
+            card.counters.clear();
         }
         changes.cards.insert(*id);
     }
@@ -712,7 +719,15 @@ pub(super) fn relocate(
             card.face_index = 0;
         }
         card.visible_to = visible_to;
-        if leaving_battlefield {
+        // Every zone change clears the card's counters, not only leaving the battlefield
+        // (CR 400.7: a card that changes zones is a new object) — a suspended card gets its
+        // time counters after it lands in exile and loses them when it is cast. A move within
+        // one zone (a graveyard reordered) keeps them — except an exile re-order that leaves
+        // the card face down: a face-down exiled card carries none (the scrubbed view shows
+        // none, and `set_face_down` clears them the same way), so turning one down on the way
+        // can't hide counters that reappear when it is turned up. `commander_casts` is not a
+        // counter and always survives (a re-mint below moves the whole instance).
+        if from != to || into_exile_face_down {
             card.counters.clear();
         }
         // Nothing turns a card over inside a sideboard (`toggle_face` refuses it there), so
@@ -750,13 +765,9 @@ pub(super) fn relocate(
     // A hidden card going face down, or a face-down card going back into hiding, sheds the id
     // the table may once have seen it under. Nothing else names the old id: whatever was
     // attached to it was detached above, and the peek forgot it.
-    let id = match remint {
-        Some(held_by) => {
-            let fresh = rng.card_id(&state.cards);
-            if let Some(mut card) = state.cards.remove(&id) {
-                card.id = fresh;
-                state.cards.insert(fresh, card);
-            }
+    // (The counters were cleared above, by the zone change, before the re-key.)
+    let id = match remint.and_then(|held_by| Some((held_by, rekey(state, id, rng)?))) {
+        Some((held_by, fresh)) => {
             changes.cards.remove(&id);
             changes.reminted.push(Remint {
                 old: id,

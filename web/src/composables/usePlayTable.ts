@@ -21,14 +21,24 @@ import {
   canSideboard,
   controlReceivers,
   exceedsDragThreshold,
+  isFaceDownExile,
   mayActOn as mayActOnCard,
   menuActionsFor,
   parseCount,
   pointToFraction,
+  type PlayMenuAction,
   type PlayMenuActionId,
   type PlayPoint,
 } from '@/lib/playTable'
-import type { PlayAction, PlayCardView, PlayPlacement, PlayZone } from '@/lib/api/play'
+import type {
+  PlayAction,
+  PlayCardView,
+  PlayDayNight,
+  PlayDesignation,
+  PlayPlacement,
+  PlaySeatFlag,
+  PlayZone,
+} from '@/lib/api/play'
 
 /**
  * The table's engine: everything about *using* the table that isn't markup.
@@ -173,8 +183,12 @@ export interface PlayTableApi extends PlayLibraryApi {
   moveCard: (card: PlayCardView, zone: PlayZone, opts?: MoveOptions) => void
   /** The action id of the move, so a peek can attribute a refusal to it; null if not sent. */
   moveLibraryCard: (cardId: number, zone: PlayZone, opts?: MoveOptions) => number | null
-  /** `seat` is the `let_look` entry's target (`null` = nobody); ignored by every other id. */
-  runMenuAction: (id: PlayMenuActionId, card: PlayCardView, seat?: number | null) => void
+  /**
+   * `entry` carries what a per-target entry names: `seat` is a `let_look` entry's target
+   * (`null` = nobody), `counter` the counter a `counter_up` / `counter_down` entry steps; every
+   * other id ignores both.
+   */
+  runMenuAction: (id: PlayMenuActionId, card: PlayCardView, entry?: PlayMenuTarget) => void
   menuFor: (card: PlayCardView, zone: PlayZone) => ReturnType<typeof menuActionsFor>
   draw: (n: number) => void
   untapAll: () => void
@@ -184,6 +198,16 @@ export interface PlayTableApi extends PlayLibraryApi {
   roll: (sides: number) => void
   flipCoin: () => void
   chat: (text: string) => void
+  /** Step a named counter on a card (`counter`; result ≤ 0 removes it). */
+  cardCounter: (card: PlayCardView, name: string, delta: number) => void
+  /** Record (+1) or take back (−1) a cast of my commander from the command zone. */
+  commanderCast: (card: PlayCardView, delta: number) => void
+  /** Step one of my own player counters (free text, normalised by the engine). */
+  playerCounter: (name: string, delta: number) => void
+  commanderDamage: (fromSeat: number, delta: number) => void
+  setDesignation: (designation: PlayDesignation, held: boolean) => void
+  setSeatFlag: (flag: PlaySeatFlag, on: boolean) => void
+  setDayNight: (value: PlayDayNight | null) => void
   /** Whether a card belongs to the viewer's own seat (so it may be acted on). */
   isMine: (card: PlayCardView) => boolean
   /**
@@ -192,6 +216,9 @@ export interface PlayTableApi extends PlayLibraryApi {
    */
   mayActOn: (card: PlayCardView) => boolean
 }
+
+/** What a per-target menu entry names beside its id (see `PlayMenuAction`). */
+export type PlayMenuTarget = Pick<PlayMenuAction, 'seat' | 'counter'>
 
 export interface MoveOptions {
   placement?: PlayPlacement | null
@@ -752,6 +779,50 @@ export function usePlayTable(): PlayTableApi {
     send({ type: 'chat', text: trimmed.slice(0, 500) })
   }
 
+  // ---- trackers: counters, designations, day/night --------------------------------
+  //
+  // Manual records only — nothing here draws a card for the monarch or ventures for the
+  // initiative. Each is gated on `canAct` like every other verb — the game is on and my seat
+  // is still in it (the engine refuses every move from a seat that is out, or a spectator);
+  // the components also disable the buttons in the states the engine would refuse ("nothing
+  // to change" for a no-op).
+
+  function cardCounter(card: PlayCardView, name: string, delta: number) {
+    if (!canAct.value) return
+    addCounter(card, name, delta)
+  }
+
+  function commanderCast(card: PlayCardView, delta: number) {
+    // The engine refuses a cast on a face-down exiled card for every seat (looker included).
+    if (!canAct.value || isFaceDownExile(card)) return
+    send({ type: 'commander_cast', card: card.id, delta })
+  }
+
+  function playerCounter(name: string, delta: number) {
+    if (!canAct.value) return
+    send({ type: 'player_counter', name, delta })
+  }
+
+  function commanderDamage(fromSeat: number, delta: number) {
+    if (!canAct.value) return
+    send({ type: 'commander_damage', from_seat: fromSeat, delta })
+  }
+
+  function setDesignation(designation: PlayDesignation, held: boolean) {
+    if (!canAct.value) return
+    send({ type: 'set_designation', designation, held })
+  }
+
+  function setSeatFlag(flag: PlaySeatFlag, on: boolean) {
+    if (!canAct.value) return
+    send({ type: 'set_seat_flag', flag, on })
+  }
+
+  function setDayNight(value: PlayDayNight | null) {
+    if (!canAct.value) return
+    send({ type: 'set_day_night', value })
+  }
+
   // ---- the menu ----------------------------------------------------------------------
 
   function menuFor(card: PlayCardView, zone: PlayZone) {
@@ -767,6 +838,8 @@ export function usePlayTable(): PlayTableApi {
   }
 
   function addCounter(card: PlayCardView, name: string, delta: number) {
+    // Refused by the engine for every seat on a face-down exiled card — never sent.
+    if (isFaceDownExile(card)) return
     send({ type: 'counter', card: card.id, name, delta })
   }
 
@@ -777,10 +850,20 @@ export function usePlayTable(): PlayTableApi {
    * second source of truth for "where is this" is exactly the kind of thing that drifts one
    * refactor later into a move from a zone the card already left.
    */
-  function runMenuAction(id: PlayMenuActionId, card: PlayCardView, seat: number | null = null) {
+  function runMenuAction(id: PlayMenuActionId, card: PlayCardView, entry: PlayMenuTarget = {}) {
+    const { counter } = entry
+    const seat = entry.seat ?? null
     // "View larger" is not a game action, so it survives the end of the game.
     if (!canAct.value && id !== 'view') return
     switch (id) {
+      case 'counter_up':
+      case 'counter_down':
+        if (counter) addCounter(card, counter, id === 'counter_up' ? 1 : -1)
+        return
+      case 'commander_cast':
+      case 'commander_uncast':
+        commanderCast(card, id === 'commander_cast' ? 1 : -1)
+        return
       case 'tap':
       case 'untap':
         send({ type: 'tap', card: card.id, tapped: id === 'tap' })
@@ -1064,6 +1147,13 @@ export function usePlayTable(): PlayTableApi {
     roll,
     flipCoin,
     chat,
+    cardCounter,
+    commanderCast,
+    playerCounter,
+    commanderDamage,
+    setDesignation,
+    setSeatFlag,
+    setDayNight,
     isMine,
     mayActOn,
   }

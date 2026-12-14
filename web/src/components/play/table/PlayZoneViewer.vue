@@ -12,6 +12,7 @@ import {
 import { Input } from '@/components/ui/input'
 import PlayCard from '@/components/play/table/PlayCard.vue'
 import PlayCardMenu from '@/components/play/table/PlayCardMenu.vue'
+import PlayCardCounterControls from '@/components/play/table/PlayCardCounterControls.vue'
 import { usePlayTableContext } from '@/composables/usePlayTable'
 import { usePlayPeek } from '@/composables/usePlayPeek'
 import { cardName, faceDownLookLabel, isFaceDownExile, zoneLabel } from '@/lib/playTable'
@@ -307,6 +308,14 @@ function onOpenChange(value: boolean) {
             >
               {{ lookLabel(card) }}
             </p>
+
+            <!-- My own public pile: its counters and a commander's casts, as steppers — never
+                 on a face-down exiled card, which takes neither (the engine refuses both for
+                 every seat, its looker included). -->
+            <PlayCardCounterControls
+              v-if="ownZone && !isPeek && viewerZone !== 'hand' && !isFaceDownExile(card)"
+              :card="card"
+            />
 
             <!-- My own pile (or a face-down exiled card I may act on): the two moves worth a
                  button, so touch never needs the menu. -->

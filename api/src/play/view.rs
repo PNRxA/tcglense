@@ -10,22 +10,32 @@
 //!   `zone: library` and `revealed: true` for **every** viewer alike, listed top first in
 //!   `SeatSnapshot::library_top`; no library card outside that prefix is ever shown, whatever
 //!   `SeatState::revealed_top` holds.
+//!   A shown card carries no counters (every zone change clears them, so no library card has
+//!   any) and shows its `commander_casts` (a commander shuffled into its library keeps them,
+//!   and every viewer may read the card) — the engine's card trackers refuse it all the same
+//!   (`engine::table::tracked_card`: a library is not a zone a counter or a cast is recorded in).
 //! - **Hand**: the owner sees ids + cards; everyone else sees a count, plus any card the
 //!   owner `revealed` (which then appears in `SeatSnapshot::hand` for them too).
 //! - **Battlefield / graveyard / exile / command**: public — except a `face_down`
 //!   battlefield card, which its controller sees whole and everyone else sees as an id with
-//!   `def: None`, no `face_index` and no `power_toughness` (its `counters` stay: they are
-//!   public on a face-down permanent in paper too).
+//!   `def: None`, no `face_index`, no `power_toughness` and no `commander_casts` (its
+//!   `counters` stay: they are public on a face-down permanent in paper too). Counters on a
+//!   card in a graveyard, exile or the command zone are public like the card.
 //! - **A face-down card in exile** is seen whole by its one `visible_to` seat and by nobody
 //!   else — its owner included when the owner is not that seat, every other seat and every
 //!   spectator get an id with no identity and nothing stale ([`scrubbed_exile_view`]: no
-//!   `def`, face 0, no P/T, no counters, `x`/`y` 0, untapped, unrevealed, unattached,
-//!   controller = owner). `visible_to` itself rides every view: *who* may look is public.
-//!   The graveyard has no face-down state and stays public.
+//!   `def`, face 0, no P/T, no counters, no `commander_casts`, `x`/`y` 0, untapped,
+//!   unrevealed, unattached, controller = owner). `visible_to` itself rides every view: *who*
+//!   may look is public. It is still *known of* by everyone ([`knows_of`]: it sits in a
+//!   public zone), so the card trackers answer it `wrong_zone`, never `no_such_card`. The
+//!   graveyard has no face-down state and stays public.
 //! - **Sideboard**: the owner sees ids + cards; everyone else — opponents, spectators, an
 //!   assistant seat — a count (`sideboard_count`) and nothing more. Never revealed, so unlike
-//!   a hand there is no exception: another seat's sideboard card has no view at all, and a
+//!   a hand there is no exception: another seat's sideboard card has no view at all (so no
+//!   `commander_casts` either; it carries no counters — every zone change clears them), and a
 //!   card moving into it reaches everyone else's patch as `removed`.
+//! - **The table-wide state** (`TableState`: monarch, initiative, day/night) and every seat's
+//!   `flags` and player counters are public, and ride every snapshot and patch.
 //! - A spectator (`viewer == None`) sees what "everyone else" sees.
 //! - **Re-mints** (`Changes::reminted`, the one mechanism: a library randomisation, a card
 //!   going face down out of a hidden zone, a face-down card going back into one):
@@ -61,13 +71,17 @@ pub fn full_card_view(card: &CardInstance) -> CardView {
         attached_to: card.attached_to,
         power_toughness: card.power_toughness.clone(),
         visible_to: card.visible_to,
+        commander_casts: card.commander_casts,
     }
 }
 
 /// A face-down exiled card for anyone but its `visible_to` seat: the id, its owner and zone,
 /// that it is face down and who may look — and nothing else, not even a stale field (a card
 /// bounced from the battlefield and later exiled face down would otherwise carry its old
-/// coordinates, a fingerprint of what it was).
+/// coordinates, a fingerprint of what it was). Built field by field (no `..` spread), so a
+/// new `CardView` field is a compile error here until it is decided: `commander_casts` is 0
+/// (a cast count says "this is a commander"; the instance keeps it), `counters` empty (none
+/// can be put on it while it is face down, and turning one face down clears them).
 fn scrubbed_exile_view(card: &CardInstance) -> CardView {
     CardView {
         id: card.id,
@@ -85,6 +99,7 @@ fn scrubbed_exile_view(card: &CardInstance) -> CardView {
         attached_to: None,
         power_toughness: None,
         visible_to: card.visible_to,
+        commander_casts: 0,
     }
 }
 
@@ -136,6 +151,19 @@ pub fn sees_def(card: &CardInstance, viewer: Option<SeatId>, shown: &BTreeSet<Ca
     }
 }
 
+/// May `viewer` know this card is **there** at all — is it in their view, with or without its
+/// `def`? Exactly when [`card_view_with`] answers `Some`: a card whose `def` they may read
+/// ([`sees_def`]), or one in a public zone (a face-down permanent someone else controls is an
+/// id with no identity, but it is on the table for everyone). The engine's card trackers
+/// (`counter`, `commander_cast`) refuse a card this says no to as `NoSuchCard`, the answer a
+/// made-up id gets, so they are no oracle over what the view hides.
+pub fn knows_of(card: &CardInstance, viewer: Option<SeatId>, shown: &BTreeSet<CardId>) -> bool {
+    match card.zone {
+        Zone::Library | Zone::Hand | Zone::Sideboard => sees_def(card, viewer, shown),
+        Zone::Battlefield | Zone::Graveyard | Zone::Exile | Zone::Command => true,
+    }
+}
+
 /// [`card_view_with`] for a table with no library top shown — every library card `None`.
 /// (Only for callers that hold no `RoomState`, i.e. tests; the views pass the real set.)
 #[cfg(test)]
@@ -151,8 +179,9 @@ pub fn card_view(card: &CardInstance, viewer: Option<SeatId>) -> Option<CardView
 /// A face-down permanent someone else controls keeps only what a sleeve face-down on a real
 /// table shows: it loses its `def`, its `face_index` (0 — which face is up is part of what
 /// the card *is*, and a 1 would say "this is a double-faced card") and its
-/// `power_toughness` (a printed 3/3 on a morph is a tell). Its `counters` stay: counters
-/// sit on top of the card in paper and everyone can count them.
+/// `power_toughness` (a printed 3/3 on a morph is a tell) and its `commander_casts` (only a
+/// commander has any). Its `counters` stay: counters sit on top of the card in paper and
+/// everyone can count them.
 pub fn card_view_with(
     card: &CardInstance,
     viewer: Option<SeatId>,
@@ -179,6 +208,8 @@ pub fn card_view_with(
             view.def = None;
             view.face_index = 0;
             view.power_toughness = None;
+            // A cast count says "this is a commander" — and which one, to anyone counting.
+            view.commander_casts = 0;
             Some(view)
         }
     }
@@ -215,6 +246,7 @@ pub fn seat_snapshot(state: &RoomState, seat: &SeatState, viewer: Option<SeatId>
         counters: seat.counters.clone(),
         commander_damage: seat.commander_damage.clone(),
         out: seat.out,
+        flags: seat.flags.iter().copied().collect(),
         connected: seat.connections > 0,
         library_count: seat.library.len() as u32,
         library_top: shown_top(seat),
@@ -260,6 +292,7 @@ pub fn snapshot_for(state: &RoomState, viewer: Option<SeatId>) -> Snapshot {
         seats,
         cards,
         turn: state.turn,
+        table: state.table,
         log: state.log[from..].to_vec(),
         winner: state.winner,
     }
@@ -319,6 +352,7 @@ pub fn patch_for(state: &RoomState, changes: &Changes, viewer: Option<SeatId>) -
         cards,
         removed,
         turn: state.turn,
+        table: state.table,
         log: state.log[from..].to_vec(),
         winner: state.winner,
     }
