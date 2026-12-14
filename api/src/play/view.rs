@@ -3,8 +3,13 @@
 //! `RoomState`, only what these functions return.
 //!
 //! Visibility rules:
-//! - **Library**: never visible to anyone (a count). A `look_top` / `search_library` answer
-//!   is a one-off [`Peek`](crate::play::types::Peek), not a change in visibility.
+//! - **Library**: a count to everyone, its owner included. A `look_top` / `search_library`
+//!   answer is a one-off [`Peek`](crate::play::types::Peek), not a change in visibility.
+//!   The one exception is the seat's **shown top** ([`shown_top`]: a `reveal_top`, or the
+//!   top card while it plays with it revealed) — those cards are full views with
+//!   `zone: library` and `revealed: true` for **every** viewer alike, listed top first in
+//!   `SeatSnapshot::library_top`; no library card outside that prefix is ever shown, whatever
+//!   `SeatState::revealed_top` holds.
 //! - **Hand**: the owner sees ids + cards; everyone else sees a count, plus any card the
 //!   owner `revealed` (which then appears in `SeatSnapshot::hand` for them too).
 //! - **Battlefield / graveyard / exile / command**: public — except a `face_down`
@@ -12,6 +17,8 @@
 //!   `def: None`, no `face_index` and no `power_toughness` (its `counters` stay: they are
 //!   public on a face-down permanent in paper too).
 //! - A spectator (`viewer == None`) sees what "everyone else" sees.
+
+use std::collections::BTreeSet;
 
 use crate::play::engine::Changes;
 use crate::play::types::{
@@ -41,6 +48,43 @@ pub fn full_card_view(card: &CardInstance) -> CardView {
     }
 }
 
+/// The library cards `seat` shows the table, top first — **the** definition, used by the
+/// views and by the engine alike: the longest prefix of the library whose ids are all in
+/// `revealed_top` (a one-shot `reveal_top`), extended to at least the top card while
+/// `keeps_top_revealed` holds and the library is not empty. A stale id in `revealed_top` —
+/// one that left the library, or no longer sits in that prefix — is never shown.
+pub fn shown_top(seat: &SeatState) -> Vec<CardId> {
+    let mut n = seat
+        .library
+        .iter()
+        .take_while(|id| seat.revealed_top.contains(id))
+        .count();
+    if seat.keeps_top_revealed && !seat.library.is_empty() {
+        n = n.max(1);
+    }
+    seat.library[..n].to_vec()
+}
+
+/// Every seat's shown library top, as one set (computed once per snapshot / patch).
+fn shown_library_cards(state: &RoomState) -> BTreeSet<CardId> {
+    state.seats.iter().flat_map(shown_top).collect()
+}
+
+/// [`card_view`], plus the one way a library card becomes visible: it is in its owner's
+/// [`shown_top`] (`shown`), and then every viewer sees it whole, marked `revealed`.
+fn card_view_with(
+    card: &CardInstance,
+    viewer: Option<SeatId>,
+    shown: &BTreeSet<CardId>,
+) -> Option<CardView> {
+    if card.zone == Zone::Library && shown.contains(&card.id) {
+        let mut view = full_card_view(card);
+        view.revealed = true;
+        return Some(view);
+    }
+    card_view(card, viewer)
+}
+
 /// The card as `viewer` sees it; `None` when the viewer may not know it is there at all
 /// (in a library, or in someone else's hand and not revealed).
 ///
@@ -52,6 +96,7 @@ pub fn full_card_view(card: &CardInstance) -> CardView {
 pub fn card_view(card: &CardInstance, viewer: Option<SeatId>) -> Option<CardView> {
     match card.zone {
         // A library is a count to everyone, its owner included — the order is the secret.
+        // (A revealed top card is shown by `card_view_with`, which knows the seat.)
         Zone::Library => None,
         Zone::Hand => {
             if viewer == Some(card.owner) || card.revealed {
@@ -98,6 +143,7 @@ pub fn seat_snapshot(state: &RoomState, seat: &SeatState, viewer: Option<SeatId>
         out: seat.out,
         connected: seat.connections > 0,
         library_count: seat.library.len() as u32,
+        library_top: shown_top(seat),
         hand_count: seat.hand.len() as u32,
         hand: Some(hand),
         battlefield: seat.battlefield.clone(),
@@ -121,10 +167,11 @@ pub fn snapshot_for(state: &RoomState, viewer: Option<SeatId>) -> Snapshot {
         .into_iter()
         .map(|seat| seat_snapshot(state, seat, viewer))
         .collect();
+    let shown = shown_library_cards(state);
     let cards = state
         .cards
         .values()
-        .filter_map(|card| card_view(card, viewer))
+        .filter_map(|card| card_view_with(card, viewer, &shown))
         .collect();
     let from = state.log.len().saturating_sub(SNAPSHOT_LOG);
     Snapshot {
@@ -151,13 +198,15 @@ pub fn patch_for(state: &RoomState, changes: &Changes, viewer: Option<SeatId>) -
         .map(|seat| seat_snapshot(state, seat, viewer))
         .collect();
 
+    let shown = shown_library_cards(state);
     let mut cards = Vec::new();
     let mut removed: Vec<CardId> = changes.removed.iter().copied().collect();
     for id in &changes.cards {
         match state.cards.get(id) {
             // A card that changed into a zone this viewer can't see reads the same as one
-            // that left the table: drop it from their local map.
-            Some(card) => match card_view(card, viewer) {
+            // that left the table: drop it from their local map. (`engine::apply` puts every
+            // card that entered or left a seat's shown library top into `changes.cards`.)
+            Some(card) => match card_view_with(card, viewer, &shown) {
                 Some(view) => cards.push(view),
                 None => removed.push(*id),
             },

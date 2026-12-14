@@ -27,6 +27,7 @@ function seat(overrides: Partial<PlaySeatSnapshot> & { id: number }): PlaySeatSn
     out: false,
     connected: true,
     library_count: 90,
+    library_top: [],
     hand_count: 1,
     hand: [101],
     battlefield: [111],

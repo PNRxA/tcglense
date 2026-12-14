@@ -1,16 +1,22 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { ChevronDown, ChevronUp } from '@lucide/vue'
+import { ChevronDown, ChevronUp, MoreHorizontal } from '@lucide/vue'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import PlayCard from '@/components/play/table/PlayCard.vue'
 import PlayCardMenu from '@/components/play/table/PlayCardMenu.vue'
 import { usePlayTableContext } from '@/composables/usePlayTable'
 import { cardName, zoneLabel } from '@/lib/playTable'
-import type { PlayCardView, PlayZone } from '@/lib/api/play'
+import type { PlayCardView, PlayPlacement, PlayZone } from '@/lib/api/play'
 
-// Looking through a pile — three jobs that are the same dialog.
+// Looking through a pile — four jobs that are the same dialog.
 //
 // 1. **A public zone** (anyone's graveyard, exile or command zone; my own hand). A list, with
 //    the owner's own cards carrying their normal context menu.
@@ -21,10 +27,19 @@ import type { PlayCardView, PlayZone } from '@/lib/api/play'
 //    "bottom in random order" (`bottom_random`: the server draws the order, so the player
 //    neither picks nor learns it). Cards can also be pulled straight out to hand / battlefield
 //    / graveyard / bottom one at a time; the rest of the look stays usable after each.
+//    The four commonest moves are buttons; the rest (exile, face down, N-th from the top) sit
+//    behind a per-card "more" menu, so a card's row stays two short lines on a phone instead
+//    of seven buttons wrapping into a column taller than the card.
 // 3. **Searching my library** (`search_library`). The whole library by name with a filter, each
 //    card movable. It ends with a shuffle reminder rather than an automatic shuffle: the
 //    engine enforces nothing, and silently reordering someone's library would be worse than
 //    trusting them to press the button.
+//
+// 4. **A revealed library top** (`library_top`, a `zone` view of `library`). The cards every
+//    viewer can see on top of a seat's library, top first. Read-only for anyone else's; on my
+//    own each card gets the look's per-card moves — the engine lets an owner move a revealed
+//    card without a peek. The list is the store's, so a card that stops being shown simply
+//    leaves it, and the engine closes the viewer when the last one goes.
 //
 // A peek is private and one-shot; closing the dialog is what consumes it (`clearPeek`), which
 // is why every exit funnels through `table.closeViewer()`.
@@ -90,6 +105,10 @@ const title = computed(() => {
   }
   const seat = table.store.seatById(current.seatId)
   const owner = seat && seat.id !== table.store.mySeatId ? `${seat.name}'s ` : 'Your '
+  if (current.zone === 'library') {
+    const whose = seat && seat.id !== table.store.mySeatId ? `${seat.name}'s` : 'your'
+    return `Revealed on top of ${whose} library`
+  }
   return `${owner}${zoneLabel(current.zone).toLowerCase()}`
 })
 
@@ -101,6 +120,13 @@ const ownZone = computed(() => {
 const viewerZone = computed<PlayZone>(() =>
   state.value?.kind === 'zone' ? state.value.zone : 'library',
 )
+
+/** My own revealed library top: its cards move like a look's (`move_library_card`). */
+const ownRevealedTop = computed(() => ownZone.value && viewerZone.value === 'library')
+/** One of my own public piles, whose cards carry their ordinary menu and buttons. */
+const ownPublicZone = computed(() => ownZone.value && viewerZone.value !== 'library')
+/** Cards still in my library, which move through `move_library_card`. */
+const libraryMoves = computed(() => isPeek.value || ownRevealedTop.value)
 
 function move(index: number, delta: number) {
   const next = [...ordered.value]
@@ -144,13 +170,25 @@ function take(card: PlayCardView, zone: PlayZone) {
   table.closeViewer()
 }
 
-function pull(card: PlayCardView, zone: PlayZone, placement: 'top' | 'bottom' | null = null) {
-  // No position onto the battlefield: the server files it into the row for its type.
-  table.moveLibraryCard(card.id, zone, { placement })
+function pull(
+  card: PlayCardView,
+  zone: PlayZone,
+  placement: PlayPlacement | null = null,
+  faceDown = false,
+) {
+  // No position onto the battlefield: the server files it into the row for its type — a
+  // face-down card into the creature row, so its row can't give it away.
+  table.moveLibraryCard(card.id, zone, { placement, faceDown: faceDown ? true : null })
   // It has left the library (or the top of it): drop it from both this dialog's lists, so
   // what is on screen is what a `reorder_top` may still name.
   ordered.value = ordered.value.filter((entry) => entry.id !== card.id)
   pulled.value = new Set(pulled.value).add(card.id)
+}
+
+/** Put a card back N-th from the top — the same prompt as every other "N-th from the top…". */
+function pullNth(card: PlayCardView) {
+  const placement = table.askFromTop()
+  if (placement) pull(card, 'library', placement)
 }
 
 function onOpenChange(value: boolean) {
@@ -173,6 +211,9 @@ function onOpenChange(value: boolean) {
         <template v-else-if="isPeek">
           Everything in your library. Take what you need, then shuffle.
         </template>
+        <template v-else-if="viewerZone === 'library'">
+          Showing to the whole table, top card first.
+        </template>
         <template v-else>
           {{ cards.length }} {{ cards.length === 1 ? 'card' : 'cards' }}.
         </template>
@@ -194,13 +235,13 @@ function onOpenChange(value: boolean) {
           :class="isLookTop ? 'sm:grid-cols-[repeat(auto-fill,minmax(8rem,1fr))]' : ''"
         >
           <li v-for="(card, index) in cards" :key="card.id" class="space-y-1">
-            <PlayCardMenu v-if="ownZone" :card="card" :zone="viewerZone">
+            <PlayCardMenu v-if="ownPublicZone" :card="card" :zone="viewerZone">
               <PlayCard :card="card" :game="table.store.game" size="small" />
             </PlayCardMenu>
             <PlayCard v-else :card="card" :game="table.store.game" size="small" />
 
             <!-- My own pile: the two moves worth a button, so touch never needs the menu. -->
-            <div v-if="ownZone && !isPeek" class="flex justify-center gap-1">
+            <div v-if="ownPublicZone" class="flex justify-center gap-1">
               <Button
                 variant="ghost"
                 size="sm"
@@ -221,7 +262,7 @@ function onOpenChange(value: boolean) {
               </Button>
             </div>
 
-            <template v-if="isPeek">
+            <template v-if="libraryMoves">
               <div v-if="isLookTop" class="flex justify-center gap-1">
                 <Button
                   variant="outline"
@@ -265,6 +306,24 @@ function onOpenChange(value: boolean) {
                 >
                   Bottom
                 </Button>
+                <DropdownMenu>
+                  <DropdownMenuTrigger as-child>
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      :aria-label="`More for ${cardName(card)}`"
+                    >
+                      <MoreHorizontal class="size-4" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuItem @select="pull(card, 'exile', 'top')">Exile</DropdownMenuItem>
+                    <DropdownMenuItem @select="pull(card, 'battlefield', null, true)">
+                      Play face down
+                    </DropdownMenuItem>
+                    <DropdownMenuItem @select="pullNth(card)">N-th from the top…</DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
               </div>
             </template>
           </li>

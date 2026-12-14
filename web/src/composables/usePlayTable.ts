@@ -12,11 +12,11 @@ import {
 } from 'vue'
 import { usePlayRoomStore } from '@/stores/playRoom'
 import { useWakeLock, type WakeLock } from '@/composables/useWakeLock'
+import { usePlayLibrary, type PlayLibraryApi } from '@/composables/usePlayLibrary'
 import {
   PLAY_COUNTER_NAME_MAX,
   PLAY_DEFAULT_DROP,
   PLAY_LONG_PRESS_MS,
-  PLAY_LOOK_TOP_MAX,
   exceedsDragThreshold,
   menuActionsFor,
   parseCount,
@@ -104,7 +104,8 @@ export interface PlayPreviewState {
   pinned: boolean
 }
 
-export interface PlayTableApi {
+/** The table engine. The library verbs live in their own slice (`usePlayLibrary`). */
+export interface PlayTableApi extends PlayLibraryApi {
   store: ReturnType<typeof usePlayRoomStore>
   /** The card the pointer or keyboard focus is on — what a bare `T`/`F` acts upon. */
   hoveredId: Ref<number | null>
@@ -159,8 +160,6 @@ export interface PlayTableApi {
   untapAll: () => void
   shuffle: () => void
   mulligan: () => void
-  lookTop: () => void
-  searchLibrary: () => void
   passTurn: () => void
   roll: (sides: number) => void
   flipCoin: () => void
@@ -601,6 +600,8 @@ export function usePlayTable(): PlayTableApi {
 
   // ---- table verbs -------------------------------------------------------------------
 
+  const library = usePlayLibrary({ store, canAct, send, viewer })
+
   function draw(n: number) {
     if (!canAct.value) return
     send({ type: 'draw', n })
@@ -621,18 +622,6 @@ export function usePlayTable(): PlayTableApi {
     const size = parseCount(window.prompt('Mulligan to how many cards?', '7'), 0, 20)
     if (size === null) return
     send({ type: 'mulligan', hand_size: size })
-  }
-
-  function lookTop() {
-    if (!canAct.value) return
-    const n = parseCount(window.prompt('Look at how many cards?', '1'), 1, PLAY_LOOK_TOP_MAX)
-    if (n === null) return
-    send({ type: 'look_top', n })
-  }
-
-  function searchLibrary() {
-    if (!canAct.value) return
-    send({ type: 'search_library' })
   }
 
   function passTurn() {
@@ -746,6 +735,11 @@ export function usePlayTable(): PlayTableApi {
       case 'to_library_bottom':
         moveCard(card, 'library', { placement: 'bottom' })
         return
+      case 'to_library_nth': {
+        const placement = library.askFromTop()
+        if (placement) moveCard(card, 'library', { placement })
+        return
+      }
       case 'to_graveyard':
         moveCard(card, 'graveyard', { placement: 'top' })
         return
@@ -921,8 +915,7 @@ export function usePlayTable(): PlayTableApi {
     untapAll,
     shuffle,
     mulligan,
-    lookTop,
-    searchLibrary,
+    ...library,
     passTurn,
     roll,
     flipCoin,

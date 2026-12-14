@@ -1,8 +1,9 @@
 //! The compact shapes the play tools answer with, built **only** from what `view.rs` already
 //! decided the assistant seat may see — a [`Snapshot`] with that seat as the viewer, a [`Peek`]
 //! answered to that seat, or the lobby's [`RoomSummary`]. Nothing here reads a `RoomState`, so
-//! nothing here can widen what the seat sees: a library is a count, another seat's hand is a
-//! count plus what it revealed, and a face-down card someone else controls has no name.
+//! nothing here can widen what the seat sees: a library is a count (plus the top cards its seat
+//! shows the whole table, `library_top`), another seat's hand is a count plus what it revealed,
+//! and a face-down card someone else controls has no name.
 //!
 //! What a viewer may see is the view's call; how much of it fits is this file's: the table is
 //! answered within [`MAX_TABLE_BYTES`] — a hard cap, whatever the board — shedding detail in a
@@ -180,8 +181,14 @@ pub struct PlaySeat {
     /// Conceded or out of the game.
     #[serde(skip_serializing_if = "is_false")]
     pub out: bool,
-    /// The number of cards in the library — its order and contents are hidden from everyone.
+    /// The number of cards in the library — its order and contents are hidden from everyone,
+    /// except the top cards this seat shows the table (`library_top`).
     pub library_count: u32,
+    /// The top cards of this seat's library that it shows the whole table (a reveal_top, or the
+    /// top card while it plays with it revealed), top first — everyone sees the same. Absent
+    /// when none are.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub library_top: Vec<PlayCard>,
     pub hand_count: u32,
     /// Your whole hand, in order; for another seat only the cards it has revealed.
     pub hand: Vec<PlayCard>,
@@ -399,6 +406,7 @@ fn play_seat(
         commander_damage: seat.commander_damage.clone(),
         out: seat.out,
         library_count: seat.library_count,
+        library_top: cards_of(&seat.library_top, cards, with_text),
         hand_count: seat.hand_count,
         hand: cards_of(hand_ids, cards, with_text),
         battlefield: cards_of(&seat.battlefield, cards, with_text),
@@ -467,6 +475,7 @@ fn fit(
             .iter_mut()
             .chain(seat.hand.iter_mut())
             .chain(seat.command.iter_mut())
+            .chain(seat.library_top.iter_mut())
         {
             card.compact();
         }
@@ -486,11 +495,13 @@ fn fit(
 }
 
 /// The lists step 5 may cut, in the order it cuts them: the other seats' battlefields, then
-/// yours, then the command zones and the other seats' revealed cards, then your own hand.
+/// yours, then the command zones, the revealed library tops and the other seats' revealed
+/// cards, then your own hand. A library top is cut from its bottom, so its top card stays.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum CutZone {
     Battlefield,
     Command,
+    LibraryTop,
     Hand,
 }
 
@@ -499,6 +510,7 @@ impl CutZone {
         match self {
             CutZone::Battlefield => "battlefield",
             CutZone::Command => "command zone",
+            CutZone::LibraryTop => "revealed library top",
             CutZone::Hand => "hand",
         }
     }
@@ -507,6 +519,7 @@ impl CutZone {
         match self {
             CutZone::Battlefield => seat.battlefield.len(),
             CutZone::Command => seat.command.len(),
+            CutZone::LibraryTop => seat.library_top.len(),
             CutZone::Hand => seat.hand.len(),
         }
     }
@@ -515,6 +528,7 @@ impl CutZone {
         match self {
             CutZone::Battlefield => &mut seat.battlefield,
             CutZone::Command => &mut seat.command,
+            CutZone::LibraryTop => &mut seat.library_top,
             CutZone::Hand => &mut seat.hand,
         }
     }
@@ -533,6 +547,8 @@ fn cut_cards(table: &mut PlayTable, viewer: SeatId, budget: usize) {
         &[
             (false, CutZone::Command),
             (true, CutZone::Command),
+            (false, CutZone::LibraryTop),
+            (true, CutZone::LibraryTop),
             (false, CutZone::Hand),
         ],
         &[(true, CutZone::Hand)],
@@ -797,6 +813,7 @@ mod tests {
             out: false,
             connected: true,
             library_count: 50,
+            library_top: Vec::new(),
             hand_count: 3,
             hand,
             battlefield,

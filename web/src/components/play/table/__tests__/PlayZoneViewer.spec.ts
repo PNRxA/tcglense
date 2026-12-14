@@ -6,7 +6,13 @@ import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import PlayZoneViewer from '../PlayZoneViewer.vue'
 import { usePlayTable } from '@/composables/usePlayTable'
 import { usePlayRoomStore } from '@/stores/playRoom'
-import type { PlayCardDef, PlayCardView, PlaySeatSnapshot, PlaySnapshot } from '@/lib/api/play'
+import type {
+  PlayCardDef,
+  PlayCardView,
+  PlayPatch,
+  PlaySeatSnapshot,
+  PlaySnapshot,
+} from '@/lib/api/play'
 
 // Looking at the top of your library is the one place on the table where the client holds a
 // list the server does not: a peek is a photograph, and "put them back in this order" names
@@ -73,6 +79,7 @@ function seat(): PlaySeatSnapshot {
     out: false,
     connected: true,
     library_count: 92,
+    library_top: [],
     hand_count: 0,
     hand: [],
     battlefield: [],
@@ -138,6 +145,38 @@ function byLabel(label: string): HTMLElement | null {
 
 function click(el: HTMLElement | null | undefined) {
   el?.dispatchEvent(new Event('click', { bubbles: true }))
+}
+
+/**
+ * Open a dropdown from its trigger and pick an entry: reka opens on a primary-button `click`
+ * and runs an item's `select` on its `click`.
+ */
+async function pickFromMenu(trigger: HTMLElement | null, label: string) {
+  if (!trigger) throw new Error('no menu trigger')
+  trigger.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0 }))
+  await nextTick()
+  await nextTick()
+  const item = [...document.body.querySelectorAll('[role="menuitem"]')].find(
+    (el) => el.textContent?.trim() === label,
+  )
+  if (!(item instanceof HTMLElement)) throw new Error(`no menu item "${label}"`)
+  click(item)
+  await nextTick()
+  await nextTick()
+}
+
+function patch(version: number, over: Partial<PlayPatch> = {}): PlayPatch {
+  return {
+    version,
+    status: 'playing',
+    seats: [],
+    cards: [],
+    removed: [],
+    turn: { number: 1, active_seat: MINE, phase: 'main1' },
+    log: [],
+    winner: null,
+    ...over,
+  }
 }
 
 beforeEach(() => {
@@ -328,5 +367,178 @@ describe('PlayZoneViewer, looking at the top of the library', () => {
     await nextTick()
     expect(buttons('Done')).toHaveLength(1)
     expect(buttons('Bottom in random order')).toHaveLength(0)
+  })
+})
+
+describe('PlayZoneViewer, the per-card "more" moves on a look', () => {
+  it('exiles one card of a look of three and keeps the other two usable', async () => {
+    const { send } = await mountViewer()
+
+    await pickFromMenu(byLabel('More for Brainstorm'), 'Exile')
+    expect(send).toHaveBeenLastCalledWith({
+      type: 'move_library_card',
+      card: 2,
+      zone: 'exile',
+      placement: 'top',
+      x: null,
+      y: null,
+      face_down: null,
+    })
+    // The exiled card leaves the look; the other two keep every button, with their own ids.
+    expect(buttons('Hand')).toHaveLength(2)
+    click(buttons('Bottom')[1])
+    await nextTick()
+    expect(send).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'move_library_card', card: 3, placement: 'bottom' }),
+    )
+    click(buttons('Hand')[0])
+    await nextTick()
+    expect(send).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'move_library_card', card: 1, zone: 'hand' }),
+    )
+    expect(buttons('Hand')).toHaveLength(0)
+  })
+
+  it('plays a card from the look face down, with no position', async () => {
+    const { send } = await mountViewer()
+    await pickFromMenu(byLabel('More for Ponder'), 'Play face down')
+    expect(send).toHaveBeenLastCalledWith({
+      type: 'move_library_card',
+      card: 1,
+      zone: 'battlefield',
+      placement: null,
+      x: null,
+      y: null,
+      face_down: true,
+    })
+  })
+
+  it('puts a card N-th from the top, then puts the rest back without it', async () => {
+    const { send } = await mountViewer()
+    vi.spyOn(window, 'prompt').mockReturnValueOnce('5')
+    await pickFromMenu(byLabel('More for Ponder'), 'N-th from the top…')
+    expect(send).toHaveBeenLastCalledWith({
+      type: 'move_library_card',
+      card: 1,
+      zone: 'library',
+      placement: { from_top: 5 },
+      x: null,
+      y: null,
+      face_down: null,
+    })
+    click(buttons('Put back in this order')[0])
+    expect(send).toHaveBeenLastCalledWith({ type: 'reorder_top', cards: [2, 3] })
+  })
+
+  it.each([['0'], ['top'], [null]])(
+    'sends nothing and keeps the card listed for an N-th answer of %j',
+    async (raw) => {
+      const { send } = await mountViewer()
+      vi.spyOn(window, 'prompt').mockReturnValueOnce(raw)
+      await pickFromMenu(byLabel('More for Ponder'), 'N-th from the top…')
+      expect(send).not.toHaveBeenCalled()
+      expect(buttons('Hand')).toHaveLength(3)
+    },
+  )
+})
+
+describe('PlayZoneViewer, a revealed library top', () => {
+  const BO = 2
+
+  function bo(libraryTop: number[]): PlaySeatSnapshot {
+    return {
+      ...seat(),
+      id: BO,
+      seat_index: 1,
+      name: 'Bo',
+      is_host: false,
+      hand: null,
+      library_top: libraryTop,
+    }
+  }
+
+  function theirs(id: number, name: string): PlayCardView {
+    return { ...card(id, name), owner: BO, controller: BO, revealed: true }
+  }
+
+  it("shows an opponent's revealed top read-only, and closes when it stops showing", async () => {
+    const { store, send, table } = await mountViewer()
+    table.closeViewer()
+    store.handleMessage({
+      type: 'snapshot',
+      snapshot: { ...snapshot(), seats: [seat(), bo([])] },
+    })
+    store.handleMessage({
+      type: 'patch',
+      patch: patch(2, {
+        seats: [bo([901, 902])],
+        cards: [theirs(901, 'Lotus Petal'), theirs(902, 'Opt')],
+      }),
+    })
+    table.openRevealedTop(BO)
+    await nextTick()
+    await nextTick()
+
+    expect(document.body.textContent).toContain("Revealed on top of Bo's library")
+    expect(document.body.textContent).toContain('Lotus Petal')
+    // Somebody else's library: nothing to press.
+    expect(buttons('Hand')).toHaveLength(0)
+    expect(buttons('Bottom')).toHaveLength(0)
+
+    store.handleMessage({
+      type: 'patch',
+      patch: patch(3, { seats: [bo([])], removed: [901, 902] }),
+    })
+    await nextTick()
+    await nextTick()
+    expect(table.viewer.value).toBeNull()
+    expect(document.body.textContent).not.toContain('Lotus Petal')
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('moves my own revealed card without a peek, and the list follows the patches', async () => {
+    const { store, send, table } = await mountViewer()
+    table.closeViewer()
+    const mine = (id: number, name: string): PlayCardView => ({ ...card(id, name), revealed: true })
+    store.handleMessage({
+      type: 'patch',
+      patch: patch(2, {
+        seats: [{ ...seat(), library_top: [801, 802] }],
+        cards: [mine(801, 'Forest'), mine(802, 'Island')],
+      }),
+    })
+    table.openRevealedTop(MINE)
+    await nextTick()
+    await nextTick()
+    expect(buttons('Hand')).toHaveLength(2)
+
+    // Courser of Kruphix: play the land off the top.
+    click(buttons('Play')[0])
+    await nextTick()
+    expect(send).toHaveBeenLastCalledWith({
+      type: 'move_library_card',
+      card: 801,
+      zone: 'battlefield',
+      placement: null,
+      x: null,
+      y: null,
+      face_down: null,
+    })
+    // The server moves it: it leaves the library top (and the map, as a library card).
+    store.handleMessage({
+      type: 'patch',
+      patch: patch(3, {
+        seats: [{ ...seat(), library_top: [802], battlefield: [801] }],
+        cards: [{ ...mine(801, 'Forest'), zone: 'battlefield', revealed: false }],
+      }),
+    })
+    await nextTick()
+    await nextTick()
+    expect(buttons('Hand')).toHaveLength(1)
+    click(buttons('Bin')[0])
+    await nextTick()
+    expect(send).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'move_library_card', card: 802, zone: 'graveyard' }),
+    )
   })
 })

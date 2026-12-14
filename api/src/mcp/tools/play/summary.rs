@@ -55,6 +55,10 @@ pub struct PlaySeatHeader {
     pub life: i32,
     pub hand_count: u32,
     pub library_count: u32,
+    /// The ids of the top cards of this seat's library that it shows the whole table, top
+    /// first (absent when none are) — read them with get_play_table.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub library_top: Vec<CardId>,
     /// Conceded or out of the game.
     #[serde(skip_serializing_if = "is_false")]
     pub out: bool,
@@ -139,6 +143,7 @@ pub fn summary(snapshot: &Snapshot, log: LogWindow) -> PlayTableSummary {
                 life: seat.life,
                 hand_count: seat.hand_count,
                 library_count: seat.library_count,
+                library_top: seat.library_top.clone(),
                 out: seat.out,
             })
             .collect(),
@@ -316,6 +321,7 @@ mod tests {
             out: false,
             connected: true,
             library_count: 53,
+            library_top: Vec::new(),
             hand_count: 7,
             hand: Some(Vec::new()),
             battlefield: Vec::new(),

@@ -2,14 +2,9 @@
 import { computed } from 'vue'
 import PlayCard from '@/components/play/table/PlayCard.vue'
 import PlayCardMenu from '@/components/play/table/PlayCardMenu.vue'
+import PlayLibraryMenu from '@/components/play/table/PlayLibraryMenu.vue'
 import PlayZonePile from '@/components/play/table/PlayZonePile.vue'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu'
+import { DropdownMenu, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { usePlayTableContext } from '@/composables/usePlayTable'
 import type { PlayCardView } from '@/lib/api/play'
 
@@ -45,9 +40,11 @@ import type { PlayCardView } from '@/lib/api/play'
 // so a card dragged onto "Graveyard" lands in the graveyard either way.
 //
 // The library is the only pile with a menu rather than an action, because it is the only one
-// with more than one obvious thing to do to it — draw, look, search, shuffle, mulligan — and
-// every one of those is a decision you make deliberately. The other two open the viewer, which
-// is what "look through my graveyard" means.
+// with more than one obvious thing to do to it — draw, look, search, mill, reveal, shuffle,
+// mulligan — and every one of those is a decision you make deliberately. Both rails render the
+// one `PlayLibraryMenu`. The other two open the viewer, which is what "look through my
+// graveyard" means. A revealed library top shows face up on the pile (`library_top`); the
+// menu's "View revealed cards" opens it, since a click on this pile is the menu's.
 const table = usePlayTableContext()
 
 /**
@@ -114,21 +111,13 @@ function hover(event: PointerEvent | FocusEvent, card: PlayCardView | null) {
           zone="library"
           label="Library"
           :count="seat.library_count"
+          :revealed="table.myLibraryTop.value"
           :game="table.store.game"
           dense
           menu
         />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" side="top">
-        <DropdownMenuItem @select="table.draw(1)">Draw a card</DropdownMenuItem>
-        <DropdownMenuItem @select="table.draw(7)">Draw seven</DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem @select="table.lookTop()">Look at the top…</DropdownMenuItem>
-        <DropdownMenuItem @select="table.searchLibrary()">Search library…</DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem @select="table.shuffle()">Shuffle</DropdownMenuItem>
-        <DropdownMenuItem @select="table.mulligan()">Mulligan…</DropdownMenuItem>
-      </DropdownMenuContent>
+      <PlayLibraryMenu side="top" />
     </DropdownMenu>
     <PlayZonePile
       zone="graveyard"
@@ -203,21 +192,13 @@ function hover(event: PointerEvent | FocusEvent, card: PlayCardView | null) {
         <PlayZonePile
           zone="library"
           :count="seat.library_count"
+          :revealed="table.myLibraryTop.value"
           :game="table.store.game"
           menu
           class="shrink-0"
         />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start">
-        <DropdownMenuItem @select="table.draw(1)">Draw a card</DropdownMenuItem>
-        <DropdownMenuItem @select="table.draw(7)">Draw seven</DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem @select="table.lookTop()">Look at the top…</DropdownMenuItem>
-        <DropdownMenuItem @select="table.searchLibrary()">Search library…</DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem @select="table.shuffle()">Shuffle</DropdownMenuItem>
-        <DropdownMenuItem @select="table.mulligan()">Mulligan…</DropdownMenuItem>
-      </DropdownMenuContent>
+      <PlayLibraryMenu />
     </DropdownMenu>
 
     <PlayZonePile

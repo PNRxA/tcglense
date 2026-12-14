@@ -1137,7 +1137,7 @@ fn the_log_never_names_a_card_that_stayed_hidden() {
             face_down: None,
         },
     );
-    assert_eq!(last_log(&state), "Alice moved a card to the library");
+    assert_eq!(last_log(&state), "Alice put a card on top of their library");
     assert!(!last_log(&state).contains(&name));
 
     let hidden = seat_of(&state, ALICE).hand[0];

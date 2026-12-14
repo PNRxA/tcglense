@@ -118,11 +118,24 @@ export const usePlayRoomStore = defineStore('playRoom', () => {
     return cards.value.get(id)
   }
 
-  /** The visible cards of one seat's zone, in the zone's stored order. */
+  /**
+   * The visible cards of one seat's zone, in the zone's stored order.
+   *
+   * For a library that is only its **revealed top** (`library_top`, top first) — the one part of
+   * a library anyone may see, shown to every viewer alike. Everything else in a library is a
+   * count. Those cards sit in the map with `zone: 'library'`; every other reader goes through a
+   * seat's own id list for its zone, so they never turn up anywhere but here, and a patch that
+   * stops showing one both drops it from the map (`removed`) and shrinks `library_top`.
+   */
   function cardsIn(seatId: number, zone: PlayZone): PlayCardView[] {
     const seat = seatById(seatId)
     if (!seat) return []
-    const ids = zone === 'hand' ? (seat.hand ?? []) : zone === 'library' ? [] : seat[zone]
+    const ids =
+      zone === 'hand'
+        ? (seat.hand ?? [])
+        : zone === 'library'
+          ? (seat.library_top ?? [])
+          : seat[zone]
     const out: PlayCardView[] = []
     for (const id of ids) {
       const c = cards.value.get(id)
