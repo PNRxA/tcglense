@@ -19,6 +19,7 @@ function card(
     face_down: false,
     face_index: 0,
     revealed: false,
+    shown_to: [],
     counters: {},
     x: 0.5,
     y: 0.5,

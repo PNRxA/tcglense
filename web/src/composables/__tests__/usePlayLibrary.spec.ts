@@ -76,6 +76,7 @@ function card(id: number, zone: PlayCardView['zone'], owner = ME): PlayCardView 
     face_down: false,
     face_index: 0,
     revealed: zone === 'library',
+    shown_to: [],
     counters: {},
     commander_casts: 0,
     x: 0.5,

@@ -74,8 +74,14 @@
 //! themselves ride the private [`Outcome::peek`]. **One hidden-label helper**: a line that
 //! names a card is built by `log::hidden_label` (the card where it sits) or
 //! `log::move_label` (the card crossing zones) — never by formatting `def.name` in an arm,
-//! so the next action cannot open a hole the two helpers closed. `cards::reveal` is the
-//! single deliberate exception, and only in the direction that makes the card public.
+//! so the next action cannot open a hole the two helpers closed. `cards::reveal` and
+//! `hand::reveal_hand` are the deliberate exceptions, and only in the direction that makes
+//! the cards public (`hand::show_hand`, a show to one seat, never names a card).
+//!
+//! A card leaving a hand — any move, a mulligan — goes through `table::conceal`, which ends
+//! both its public reveal and its show to particular seats (`shown_to`) at once; so does
+//! every card of a conceding seat's hand (it stays in the hand, hidden again — an out seat
+//! can't act to stop a reveal).
 //!
 //! The library is the one zone a client can address without being able to read it, so
 //! `MoveLibraryCard` / `ReorderTop` / `BottomRandom` are restricted to the ids a peek
@@ -108,7 +114,8 @@
 //! The reducer is split by what an action touches: [`moves`] (zones, the library and the
 //! two private peeks), [`library`] (the no-look library moves and the revealed top),
 //! [`cards`] (a permanent's tap / counters / faces / attachments /
-//! control, and minting tokens), [`players`] (life, counters, the turn, dice, chat and the
+//! control, and minting tokens), [`hand`] (revealing a hand to the table, showing hand cards
+//! to one seat), [`players`] (life, counters, the turn, dice, chat and the
 //! two endings), [`batch`] (the many-card twins of a move, a tap and a counter — one action,
 //! all or nothing, over the single actions' own bodies), with [`table`] holding the shared
 //! lookups and [`log`] the phrasing. This
@@ -117,6 +124,7 @@
 
 mod batch;
 mod cards;
+mod hand;
 mod layout;
 #[cfg(test)]
 mod layout_tests;
@@ -130,6 +138,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
 
+#[cfg(test)]
+pub(crate) use crate::play::engine::hand::MAX_REVEAL_NAMES;
 use crate::play::engine::log::{push_log, settle_log};
 use crate::play::engine::table::{seat_pos, turn_order};
 use crate::play::rng::PlayRng;
@@ -179,6 +189,16 @@ pub struct Changes {
     /// Index into `state.log` of the first entry this action appended (`state.log.len()`
     /// when it appended none). The log is capped, so this is computed *after* trimming.
     pub log_from: usize,
+    /// Changed cards (in `cards`) whose id only some seats may hear about — a hand card that
+    /// was shown privately and is no longer visible to them. For a card listed here that a
+    /// viewer can't see, `view::patch_for` puts it in `removed` only for the seats listed (the
+    /// only viewers that could have held it) and tells every other viewer **nothing** — not
+    /// even the id, which would say *which* hand card was shown. A `show_hand` lists every card
+    /// it changed under its one seat; a `concede` lists each card of the conceding hand that was
+    /// shown to seats but never revealed to the table, under those seats. A re-minted card's
+    /// **old** id may be listed too (`moves::relocate`: a privately shown hand card going face
+    /// down): those seats then hear the old id in `removed` besides [`Remint::held_by`].
+    pub private_to: BTreeMap<CardId, BTreeSet<SeatId>>,
 }
 
 /// One card re-keyed under a fresh id — the one re-mint mechanism: a library randomised
@@ -405,6 +425,7 @@ pub fn start_game(
                 face_down: false,
                 face_index: 0,
                 revealed: false,
+                shown_to: Vec::new(),
                 counters: BTreeMap::new(),
                 x: 0.5,
                 y: 0.5,
@@ -644,6 +665,12 @@ fn dispatch(
         }
         Action::Reveal { card, revealed } => {
             cards::reveal(state, actor, card, revealed, now, changes).map(|()| None)
+        }
+        Action::RevealHand { revealed } => {
+            hand::reveal_hand(state, actor, revealed, now, changes).map(|()| None)
+        }
+        Action::ShowHand { seat, cards, shown } => {
+            hand::show_hand(state, actor, seat, cards, shown, now, changes).map(|()| None)
         }
         Action::Attach { card, to } => {
             cards::attach(state, actor, card, to, now, changes).map(|()| None)

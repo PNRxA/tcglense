@@ -201,6 +201,14 @@ pub(super) fn remove_from_zone(state: &mut RoomState, holder: SeatId, zone: Zone
     }
 }
 
+/// A card leaves a hand: whatever it was shown as there — to the table (`revealed`) or to
+/// particular seats (`shown_to`) — ends with it. Every path that takes a card out of a hand
+/// calls this, so no path can forget one of the two.
+pub(super) fn conceal(card: &mut CardInstance) {
+    card.revealed = false;
+    card.shown_to.clear();
+}
+
 pub(super) fn clamp01(v: f32) -> f32 {
     if v.is_nan() { 0.5 } else { v.clamp(0.0, 1.0) }
 }

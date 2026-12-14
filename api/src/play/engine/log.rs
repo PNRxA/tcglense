@@ -10,10 +10,12 @@
 //! [`hidden_label`] (the card as it stands) or [`move_label`] (the card as it crosses
 //! zones, which decides on the source and destination instead). No arm may format
 //! `card.def.name` into a log line itself: the exceptions are `cards::reveal`,
-//! [`reveal_top_text`] (`reveal_top`), `cards::set_face_down` turning a card face up, and
-//! `cards::clone_card` copying a face-down exiled card its looker may read (the copy is a
-//! public token) — where naming the card *is* the action, and only in the direction that
-//! makes it public. A new action that can name a card is a new caller of these two, never a new
+//! `hand::reveal_hand`, [`reveal_top_text`] (`reveal_top`), `cards::set_face_down` turning a
+//! card face up, and `cards::clone_card` copying a face-down exiled card its looker may read
+//! (the copy is a public token) — where naming the card *is* the action, and only in the
+//! direction that makes it public. A hand card merely shown to one seat (`shown_to`,
+//! `hand::show_hand`) is still hidden from the table, so the log still says "a card". A new
+//! action that can name a card is a new caller of these two, never a new
 //! rule — the view (`view::card_view`) hides exactly what they hide, and the two must stay
 //! in step.
 
@@ -29,10 +31,11 @@ pub(super) const MAX_NAMED_IN_LINE: usize = 10;
 
 /// How the log names a card *where it sits*: anything the table has not been shown is
 /// unnamed. A face-down permanent is "a face-down card" (everyone can see something is
-/// there); a card in a hand that its seat has not `revealed`, any library card and any
-/// sideboard card are "a card". A face-down card in exile is "a face-down card" too — even
-/// the seat that may look at it is not the table. Everything else — the battlefield face up,
-/// a graveyard, exile face up, the command zone — is public, and named.
+/// there); a card in a hand that its seat has not `revealed` (shown to one seat by
+/// `show_hand` or not — the log is public), any library card and any sideboard card are
+/// "a card". A face-down card in exile is "a face-down card" too — even the seat that may
+/// look at it is not the table. Everything else — the battlefield face up, a graveyard,
+/// exile face up, the command zone — is public, and named.
 pub(super) fn hidden_label(card: &CardInstance) -> String {
     match card.zone {
         Zone::Battlefield | Zone::Exile if card.face_down => "a face-down card".to_string(),
@@ -154,7 +157,7 @@ pub(super) fn library_position_phrase(index: usize, len: usize) -> String {
 }
 
 /// `A, B, C`, or past [`MAX_NAMED_IN_LINE`] `A, …, J and 20 more`.
-fn name_list(names: &[String]) -> String {
+pub(super) fn name_list(names: &[String]) -> String {
     if names.len() <= MAX_NAMED_IN_LINE {
         return names.join(", ");
     }

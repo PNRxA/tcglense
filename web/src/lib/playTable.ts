@@ -1,5 +1,6 @@
 import type { PlayCardView, PlayLogEntry, PlaySeatSnapshot, PlayZone } from '@/lib/api/play'
 import { seatColor as chartSeatColor } from '@/lib/lifeSeries'
+import { shareTargets, shownTo } from '@/lib/playTableHand'
 
 /**
  * The play table's pure maths and vocabulary — everything the table needs to decide that has
@@ -300,6 +301,8 @@ export type PlayMenuActionId =
   | 'commander_uncast'
   | 'reveal'
   | 'unreveal'
+  | 'show_to'
+  | 'unshow_to'
   | 'attach'
   | 'detach'
   | 'clone'
@@ -326,20 +329,24 @@ export interface PlayMenuAction {
   id: PlayMenuActionId
   label: string
   /** Entries are rendered in group order with a separator between groups. */
-  group: 'state' | 'look' | 'counters' | 'move' | 'view'
+  group: 'state' | 'share' | 'look' | 'counters' | 'move' | 'view'
   /** A move that can't be undone by moving back (a token ceasing to exist). */
   destructive?: boolean
-  /** `let_look` only: the seat to hand the look to, `null` = nobody. */
+  /**
+   * The seat a per-seat entry is about: a `show_to` / `unshow_to` entry's seat, or a
+   * `let_look` entry's seat to hand the look to (`null` = nobody).
+   */
   seat?: number | null
   /** The counter a `counter_up` / `counter_down` entry steps. */
   counter?: string
 }
 
 /**
- * A menu entry's stable key — a per-counter entry shares its id with its siblings, and so does
- * a per-seat `let_look` entry.
+ * A menu entry's stable render key — a per-counter entry shares its id with its siblings, and so
+ * does a per-seat entry ("Show to Bob" and "Show to Cara" are both `show_to`; every `let_look`
+ * target is `let_look`), so the id alone would repeat in a `v-for`.
  */
-export function menuActionKey(action: PlayMenuAction): string {
+export function menuActionKey(action: Pick<PlayMenuAction, 'id' | 'seat' | 'counter'>): string {
   if (action.counter !== undefined) return `${action.id}:${action.counter}`
   if (action.seat !== undefined) return `${action.id}@${action.seat ?? 'nobody'}`
   return action.id
@@ -587,8 +594,12 @@ function faceDownExileActions(
  * A token is called out where it matters: moving one off the battlefield destroys it, so those
  * entries are marked destructive rather than silently eating the card.
  *
+ * A card in my hand can also be **shown to one player** (every other seat in `ctx.seats`, an out
+ * one included — it still watches): one "Show to <name>" per seat it isn't shown to yet, one
+ * "Stop showing to <name>" per seat it is.
+ *
  * `ctx` says who is looking; without it the viewer is taken to be a seated player still in the
- * game, and no give-control receiver is known.
+ * game, and no give-control receiver or show target is known.
  */
 export function menuActionsFor(
   card: PlayCardView,
@@ -613,8 +624,9 @@ export function menuActionsFor(
   }
 
   if (!viewer || viewer.out) {
-    // A spectator, or a seat out of the game: the engine takes no verb from either.
-    if (isMine || PUBLIC_ZONES.includes(zone)) {
+    // A spectator, or a seat out of the game: the engine takes no verb from either. A hand
+    // card of someone else's reaches it only when revealed (or shown to it): a look, too.
+    if (isMine || PUBLIC_ZONES.includes(zone) || (zone === 'hand' && card.def)) {
       out.push({ id: 'view', label: 'View larger', group: 'view' })
     }
     return out
@@ -629,6 +641,10 @@ export function menuActionsFor(
     }
     if (canCopy(card, viewer, zone)) out.push(copy)
     if (PUBLIC_ZONES.includes(zone)) {
+      out.push({ id: 'view', label: 'View larger', group: 'view' })
+    } else if (zone === 'hand' && card.def) {
+      // A hand card of theirs only reaches this viewer when it was revealed or shown to them —
+      // a look is all it offers (a long press on a phone has no hover preview to fall back on).
       out.push({ id: 'view', label: 'View larger', group: 'view' })
     }
     return out
@@ -657,6 +673,18 @@ export function menuActionsFor(
         ? { id: 'unreveal', label: 'Stop revealing', group: 'state' }
         : { id: 'reveal', label: 'Reveal', group: 'state' },
     )
+    for (const target of ctx ? shareTargets(ctx.seats, viewer.id) : []) {
+      out.push(
+        shownTo(card).includes(target.id)
+          ? {
+              id: 'unshow_to',
+              label: `Stop showing to ${target.name}`,
+              group: 'share',
+              seat: target.id,
+            }
+          : { id: 'show_to', label: `Show to ${target.name}`, group: 'share', seat: target.id },
+      )
+    }
   }
   if (zone === 'graveyard' || zone === 'exile' || zone === 'command') {
     const verb = zone === 'command' ? 'Cast' : 'Play'
@@ -824,7 +852,7 @@ function commanderCastSteps(card: PlayCardView): PlayMenuAction[] {
 }
 
 /** The menu's groups, in the order they render. */
-export const PLAY_MENU_GROUPS = ['state', 'look', 'counters', 'move', 'view'] as const
+export const PLAY_MENU_GROUPS = ['state', 'share', 'look', 'counters', 'move', 'view'] as const
 
 /**
  * The counters a card carries, as chips, in a stable order. None on a face-down exiled card:

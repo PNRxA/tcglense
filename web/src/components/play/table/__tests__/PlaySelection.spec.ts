@@ -54,6 +54,7 @@ function view(
     face_down: false,
     face_index: 0,
     revealed: false,
+    shown_to: [],
     counters: {},
     x: 0.5,
     y: 0.5,
@@ -445,5 +446,38 @@ describe('PlayTable multi-select regressions', () => {
     const text = document.body.querySelector('[data-play-dialog="zone-verb"]')?.textContent ?? ''
     expect(text).toContain('Put the 1 card in your hand into your graveyard.')
     expect(text).not.toContain('cards')
+  })
+})
+
+describe('PlayTable multi-select and revealed hands', () => {
+  beforeEach(() => setActivePinia(createPinia()))
+  afterEach(() => {
+    while (mounted.length) mounted.pop()?.unmount()
+    document.body.innerHTML = ''
+  })
+
+  it("renders an opponent's revealed hand card but never lets it join a selection", async () => {
+    const base = snapshot()
+    const state: PlaySnapshot = {
+      ...base,
+      seats: base.seats.map((s) => (s.id === THEM ? { ...s, hand: [261], hand_count: 1 } : s)),
+      cards: [...base.cards, view(261, 'hand', THEM, { revealed: true })],
+    }
+    const { wrapper, send } = mountTable(state)
+    const theirs = wrapper.find('[data-play-card="261"]')
+    expect(theirs.exists()).toBe(true)
+    // Its menu offers no "Select…", and a modifier click picks nothing.
+    const menu = wrapper
+      .findAllComponents(PlayCardMenu)
+      .find((m) => (m.props('card') as PlayCardView).id === 261)!
+    expect((menu.vm as unknown as { offerSelect: boolean }).offerSelect).toBe(false)
+    shiftClick(wrapper, 101)
+    shiftClick(wrapper, 261)
+    await nextTick()
+    const picked = wrapper
+      .findAll('[data-play-picked]')
+      .map((el) => el.attributes('data-play-card'))
+    expect(picked).toEqual(['101'])
+    expect(send).not.toHaveBeenCalled()
   })
 })

@@ -7,7 +7,13 @@ import type { PlayZone } from "./PlayZone";
  * face-down permanent someone else controls, or a face-down card in exile the viewer is not
  * the `visible_to` seat of) but not what it is.
  */
-export type PlayCardView = { id: number, def: PlayCardDef | null, owner: number, controller: number, zone: PlayZone, tapped: boolean, face_down: boolean, face_index: number, revealed: boolean, counters: { [key in string]: number }, x: number, y: number, attached_to: number | null, power_toughness: string | null, 
+export type PlayCardView = { id: number, def: PlayCardDef | null, owner: number, controller: number, zone: PlayZone, tapped: boolean, face_down: boolean, face_index: number, revealed: boolean, 
+/**
+ * A hand card shown to particular seats (`show_hand`): its **owner** sees every seat it
+ * is shown to; any other viewer sees only its own seat id here (`[me]`, "shown to you
+ * privately") or nothing. Always empty outside a hand.
+ */
+shown_to: Array<number>, counters: { [key in string]: number }, x: number, y: number, attached_to: number | null, power_toughness: string | null, 
 /**
  * For a face-down card in exile: the one seat that may look at it (`None` = nobody may).
  * Sent to every viewer — *who* may look is public, *what* the card is is not. `None` in

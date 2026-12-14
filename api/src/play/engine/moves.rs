@@ -45,8 +45,8 @@ use crate::play::engine::log::{
     cards_phrase, library_position_phrase, move_label, push_log, zone_label,
 };
 use crate::play::engine::table::{
-    clamp01, clear_peeked, controlled, forget_peeked, holder_of, remove_from_zone, require_seat,
-    seat_name, seat_pos, set_peeked, was_peeked, zone_vec_mut,
+    clamp01, clear_peeked, conceal, controlled, forget_peeked, holder_of, remove_from_zone,
+    require_seat, seat_name, seat_pos, set_peeked, was_peeked, zone_vec_mut,
 };
 use crate::play::engine::{ActionError, Changes, HeldBy, Remint};
 use crate::play::rng::PlayRng;
@@ -74,7 +74,8 @@ pub(super) fn draw(
     for id in &drawn {
         if let Some(card) = state.cards.get_mut(id) {
             card.zone = Zone::Hand;
-            card.revealed = false;
+            // Off the library: nothing to carry, but a card entering a hand starts unshown.
+            conceal(card);
             // A zone change makes a new object (CR 400.7); a library card carries none anyway.
             card.counters.clear();
         }
@@ -201,7 +202,7 @@ fn hand_into_library_and_draw(
     for id in &old {
         if let Some(card) = state.cards.get_mut(id) {
             card.zone = Zone::Library;
-            card.revealed = false;
+            conceal(card);
             card.counters.clear();
         }
         changes.cards.insert(*id);
@@ -678,6 +679,10 @@ pub(super) fn move_card_core(
 ///   every viewer held its (scrubbed) id ([`HeldBy::Everyone`]), and the card played face up
 ///   later under that id would say which face-down card it was.
 ///
+/// A hand card shown privately to seats (`shown_to`) and going face down is a hidden source
+/// too; those seats held its old id as well, so they are listed under it in
+/// `changes.private_to` and hear it in `removed` alongside the owner — no one else does.
+///
 /// The old id leaves the peek and `changes.cards`; the new one goes into `changes.cards`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn relocate(
@@ -735,6 +740,14 @@ pub(super) fn relocate(
     } else {
         None
     };
+    // A hand card shown privately (`show_hand`) was held by the seats it was shown to as well
+    // as by its owner: a re-mint tells them its old id too (`Changes::private_to` under the
+    // old id widens `held_by` in `view::patch_for`), and nobody else.
+    let shown_privately: BTreeSet<SeatId> = if remint.is_some() && from == Zone::Hand {
+        card.shown_to.iter().copied().collect()
+    } else {
+        BTreeSet::new()
+    };
 
     // Only the battlefield is the *controller's*: every other zone belongs to the card's
     // owner, so a borrowed permanent goes to its owner's graveyard and the loan ends there.
@@ -775,7 +788,9 @@ pub(super) fn relocate(
     if let Some(card) = state.cards.get_mut(&id) {
         card.zone = to;
         card.controller = destination;
-        card.revealed = false;
+        // Any move ends a reveal / a show — out of the hand, or even hand → hand (it was
+        // picked up and put back: the table saw it go).
+        conceal(card);
         if touching_battlefield {
             card.tapped = false;
             card.attached_to = None;
@@ -843,6 +858,9 @@ pub(super) fn relocate(
     let id = match remint.and_then(|held_by| Some((held_by, rekey(state, id, rng)?))) {
         Some((held_by, fresh)) => {
             changes.cards.remove(&id);
+            if !shown_privately.is_empty() {
+                changes.private_to.insert(id, shown_privately);
+            }
             changes.reminted.push(Remint {
                 old: id,
                 new: fresh,

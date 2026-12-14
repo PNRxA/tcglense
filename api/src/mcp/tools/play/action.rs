@@ -355,6 +355,25 @@ pub enum PlayAction {
         card: CardId,
         revealed: bool,
     },
+    /// Reveal your whole hand to the table (revealed true — "target player reveals their
+    /// hand") or stop revealing it (false), in one move. Only the cards in your hand now: a
+    /// card you draw later is not revealed. Refused when every card in your (non-empty) hand
+    /// is already revealed — nothing would change.
+    RevealHand {
+        revealed: bool,
+    },
+    /// Show cards in your hand to ONE other seat only (seat: its seat id) — "target opponent
+    /// looks at your hand" — or stop (shown false). Omit cards for your whole hand as it is
+    /// now (stopping: every card shown to that seat), or list the hand card ids to show. Each
+    /// card stays shown to that seat until it leaves your hand or you stop; a card drawn later
+    /// is not shown. The log says how many cards and to whom, never which.
+    ShowHand {
+        seat: SeatId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "Vec<CardId>")]
+        cards: Option<Vec<CardId>>,
+        shown: bool,
+    },
     /// Attach your Aura/Equipment to a battlefield card (to), or detach it (to omitted).
     Attach {
         card: CardId,
@@ -581,6 +600,8 @@ impl From<PlayAction> for Action {
             PlayAction::Counter { card, name, delta } => Action::Counter { card, name, delta },
             PlayAction::CommanderCast { card, delta } => Action::CommanderCast { card, delta },
             PlayAction::Reveal { card, revealed } => Action::Reveal { card, revealed },
+            PlayAction::RevealHand { revealed } => Action::RevealHand { revealed },
+            PlayAction::ShowHand { seat, cards, shown } => Action::ShowHand { seat, cards, shown },
             PlayAction::Attach { card, to } => Action::Attach { card, to },
             PlayAction::TakeControl { card, x, y } => Action::TakeControl { card, x, y },
             PlayAction::GiveControl { card, to } => Action::GiveControl { card, to },
@@ -673,6 +694,8 @@ pub fn offered(action: &Action) -> bool {
         | Action::Counter { .. }
         | Action::CommanderCast { .. }
         | Action::Reveal { .. }
+        | Action::RevealHand { .. }
+        | Action::ShowHand { .. }
         | Action::Attach { .. }
         | Action::TakeControl { .. }
         | Action::GiveControl { .. }
@@ -793,9 +816,9 @@ pub fn tool() -> Tool {
         format!(
             "Make moves at your own assistant seat in a play table's game (after the host has \
              started it): draw, play or move a card (or many at once), tap, add counters, change your life, make \
-             tokens, record a commander cast, take the monarch or the initiative, set day or \
-             night, pass the turn, chat, look at or reveal the top of your library, mill, \
-             concede, … — \
+             tokens, reveal your hand or show it to one seat, record a commander cast, take \
+             the monarch or the initiative, set day or night, pass the turn, chat, look at or \
+             reveal the top of your library, mill, concede, … — \
              `action` is one move, chosen by its `type`; card ids come from get_play_table. \
              `actions` makes several moves (up to {MAX_BATCH_ACTIONS}) in one call, in order, \
              stopping at the first one the table refuses (the ones before it stay made: the \
@@ -1028,6 +1051,12 @@ mod tests {
                 card: 1,
                 revealed: true,
             },
+            PlayAction::RevealHand { revealed: true },
+            PlayAction::ShowHand {
+                seat: 7,
+                cards: Some(vec![1, 2]),
+                shown: true,
+            },
             PlayAction::Attach {
                 card: 1,
                 to: Some(2),
@@ -1136,10 +1165,10 @@ mod tests {
                 "{tag} missing from the schema"
             );
         }
-        // …the samples cover every mirror variant (41, the four many-card actions
+        // …the samples cover every mirror variant (43, the four many-card actions
         // `move_cards` / `tap_cards` / `counter_cards` / `redraw_hand` included), and the three
         // left out are not offered.
-        assert_eq!(offered_tags.len(), 41);
+        assert_eq!(offered_tags.len(), 43);
         // The placement's `from_top` form is in the schema too.
         assert!(text.contains("from_top"), "{text}");
         for withheld in ["set_active", "end_game", "set_position"] {
@@ -1200,6 +1229,65 @@ mod tests {
                 y: Some(0.75)
             }
         );
+    }
+
+    /// The schema object of the variant whose `type` is `tag` (any depth, `const` or `enum`).
+    fn variant_schema<'a>(
+        value: &'a serde_json::Value,
+        tag: &str,
+    ) -> Option<&'a serde_json::Map<String, serde_json::Value>> {
+        match value {
+            serde_json::Value::Object(map) => {
+                let ty = map.get("properties").and_then(|p| p.get("type"));
+                let names_tag = ty.is_some_and(|t| {
+                    t.get("const").and_then(|c| c.as_str()) == Some(tag)
+                        || t.get("enum")
+                            .and_then(|e| e.as_array())
+                            .is_some_and(|e| e.len() == 1 && e[0].as_str() == Some(tag))
+                });
+                if names_tag {
+                    return Some(map);
+                }
+                map.values().find_map(|v| variant_schema(v, tag))
+            }
+            serde_json::Value::Array(items) => items.iter().find_map(|v| variant_schema(v, tag)),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn show_hand_without_cards_is_the_whole_hand() {
+        let parsed: PlayAction = serde_json::from_value(
+            serde_json::json!({ "type": "show_hand", "seat": 7, "shown": true }),
+        )
+        .unwrap();
+        assert_eq!(
+            Action::from(parsed),
+            Action::ShowHand {
+                seat: 7,
+                cards: None,
+                shown: true
+            }
+        );
+        // …and the schema lets the assistant leave `cards` out.
+        let schema = serde_json::Value::Object((*input_schema::<PlayActionInput>()).clone());
+        let variant = variant_schema(&schema, "show_hand").expect("show_hand in the schema");
+        assert!(
+            variant
+                .get("properties")
+                .is_some_and(|p| p.get("cards").is_some()),
+            "{variant:?}"
+        );
+        let required: Vec<&str> = variant
+            .get("required")
+            .and_then(|r| r.as_array())
+            .map(|r| r.iter().filter_map(|v| v.as_str()).collect())
+            .unwrap_or_default();
+        assert!(
+            required.contains(&"seat") && required.contains(&"shown"),
+            "{required:?}"
+        );
+        assert!(!required.contains(&"cards"), "{required:?}");
     }
 
     #[test]

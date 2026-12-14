@@ -79,6 +79,7 @@ function card(overrides: Partial<PlayCardView> = {}): PlayCardView {
     y: 0.5,
     attached_to: null,
     power_toughness: null,
+    shown_to: [],
     commander_casts: 0,
     visible_to: null,
     ...overrides,
@@ -262,8 +263,84 @@ describe('menuActionsFor', () => {
     // accepted.
     expect(ids('battlefield', false)).toEqual(['take_control', 'clone', 'view'])
     expect(ids('graveyard', false)).toEqual(['clone', 'view'])
-    // Their hand isn't even visible, so there is nothing to offer at all.
-    expect(ids('hand', false)).toEqual([])
+    // A hand card of theirs reaches me only once revealed or shown to me: a look, nothing more
+    // — never a copy (the engine keeps the hand out of `clone_card`). Otherwise it isn't even
+    // visible, so there is nothing to offer at all.
+    expect(ids('hand', false)).toEqual(['view'])
+    expect(ids('hand', false, 'commander', { def: null })).toEqual([])
+    // A spectator or an out seat may still look at a hand card it was shown.
+    for (const viewer of [null, { id: 1, out: true }]) {
+      expect(
+        menuActionsFor(card({ owner: 2, controller: 2 }), 'hand', false, 'commander', {
+          viewer,
+          seats: [],
+        }).map((action) => action.id),
+      ).toEqual(['view'])
+    }
+  })
+
+  /** Me (seat 1) and the seats around me, as the menu's context names them. */
+  function shareCtx(...others: [number, string][]) {
+    return {
+      viewer: { id: 1, out: false },
+      seats: [
+        { id: 1, name: 'Me', out: false },
+        ...others.map(([id, name]) => ({ id, name, out: false })),
+      ],
+    }
+  }
+
+  it('offers a hand card "Show to" each other seat, and "Stop showing" where it is shown', () => {
+    const ctx = shareCtx([2, 'Bo'], [3, 'Cy'])
+    const actions = menuActionsFor(card({ shown_to: [3] }), 'hand', true, 'commander', ctx)
+    const share = actions.filter((action) => action.group === 'share')
+    expect(share).toEqual([
+      { id: 'show_to', label: 'Show to Bo', group: 'share', seat: 2 },
+      { id: 'unshow_to', label: 'Stop showing to Cy', group: 'share', seat: 3 },
+    ])
+    // An out seat still watches the table, so it can still be shown a card.
+    const withOut = { ...ctx, seats: ctx.seats.map((seat) => ({ ...seat, out: seat.id === 2 })) }
+    expect(
+      menuActionsFor(card(), 'hand', true, 'commander', withOut)
+        .filter((action) => action.id === 'show_to')
+        .map((action) => action.seat),
+    ).toEqual([2, 3])
+    // Only a hand card can be shown, and never someone else's.
+    expect(
+      menuActionsFor(card(), 'battlefield', true, 'commander', ctx).some(
+        (action) => action.group === 'share',
+      ),
+    ).toBe(false)
+    expect(
+      menuActionsFor(card({ owner: 2, controller: 2 }), 'hand', false, 'commander', ctx).map(
+        (action) => action.id,
+      ),
+    ).toEqual(['view'])
+    // A spectator or a seat out of the game is offered no show at all (the engine refuses it).
+    for (const viewer of [null, { id: 1, out: true }]) {
+      expect(
+        menuActionsFor(card(), 'hand', true, 'commander', { ...ctx, viewer }).some(
+          (action) => action.group === 'share',
+        ),
+      ).toBe(false)
+    }
+  })
+
+  it('keys every entry uniquely when a hand card can be shown to several seats', () => {
+    const ctx = shareCtx([2, 'Bo'], [3, 'Cy'], [4, 'Di'])
+    const actions = menuActionsFor(card({ shown_to: [4] }), 'hand', true, 'commander', ctx)
+    const keys = actions.map(menuActionKey)
+    expect(new Set(keys).size).toBe(keys.length)
+    expect(actions.filter((action) => action.id === 'show_to').map((a) => a.seat)).toEqual([2, 3])
+    expect(keys).toEqual(expect.arrayContaining(['show_to@2', 'show_to@3', 'unshow_to@4']))
+    // A card from an older server (no `shown_to`) is offered a show to every seat, no crash.
+    const old = card() as Partial<PlayCardView>
+    delete old.shown_to
+    expect(
+      menuActionsFor(old as PlayCardView, 'hand', true, 'commander', ctx)
+        .filter((action) => action.id === 'show_to')
+        .map((action) => action.seat),
+    ).toEqual([2, 3, 4])
   })
 
   it('hides the command zone outside Commander', () => {
@@ -828,7 +905,14 @@ describe('the copy / give-control / back-face rules', () => {
       }
       const hidden = { ...theirs, def: null, face_down: true }
       expect(menu(hidden, 'battlefield', false).map((a) => a.id)).toEqual(['take_control', 'view'])
-      expect(menu({ ...theirs, zone: 'hand', revealed: true }, 'hand', false)).toEqual([])
+      // A hand card they revealed (or showed me) is readable, but the hand is out of the copy:
+      // only a closer look.
+      for (const shown of [{ revealed: true }, { shown_to: [ME.id] }]) {
+        expect(menu({ ...theirs, zone: 'hand', ...shown }, 'hand', false).map((a) => a.id)).toEqual(
+          ['view'],
+        )
+      }
+      expect(menu({ ...theirs, zone: 'hand', def: null }, 'hand', false)).toEqual([])
     })
 
     it('gives a spectator, and a seat out of the game, only a closer look', () => {

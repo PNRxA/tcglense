@@ -35,6 +35,12 @@ import {
   type PlayMenuActionId,
   type PlayPoint,
 } from '@/lib/playTable'
+import {
+  handMenuAction,
+  shareTargets as shareTargetsOf,
+  type PlayHandMenuItem,
+  type PlayShareTarget,
+} from '@/lib/playTableHand'
 import type {
   PlayAction,
   PlayCardView,
@@ -194,11 +200,15 @@ export interface PlayTableApi extends PlayLibraryApi {
   moveLibraryCard: (cardId: number, zone: PlayZone, opts?: MoveOptions) => number | null
   /**
    * `entry` carries what a per-target entry names: `seat` is a `let_look` entry's target
-   * (`null` = nobody), `counter` the counter a `counter_up` / `counter_down` entry steps; every
-   * other id ignores both.
+   * (`null` = nobody) or a `show_to` / `unshow_to` entry's seat, `counter` the counter a
+   * `counter_up` / `counter_down` entry steps; every other id ignores both.
    */
   runMenuAction: (id: PlayMenuActionId, card: PlayCardView, entry?: PlayMenuTarget) => void
   menuFor: (card: PlayCardView, zone: PlayZone) => ReturnType<typeof menuActionsFor>
+  /** Every other seat at the table — whom my hand (or one card of it) can be shown to. */
+  shareTargets: ComputedRef<PlayShareTarget[]>
+  /** Send the one action a hand-level menu entry stands for (reveal/hide, show/stop showing). */
+  runHandMenuItem: (item: PlayHandMenuItem) => void
   draw: (n: number) => void
   untapAll: () => void
   shuffle: () => void
@@ -656,10 +666,11 @@ export function usePlayTable(): PlayTableApi {
   // A preview holds a copy of the card it was opened on, so it follows the store: a card that
   // lost its identity for this viewer (a `let_look` handed the look away) shows what the store
   // now says, and a card that left the table under it — including a face-down move that came
-  // back re-minted under a new id, the old one in `removed` — closes it instead of leaving a
-  // picture of a card nobody can find. A peek's photograph is a library card that was never in
-  // the store, so its absence there means nothing — but a revealed library top *is* the
-  // store's (`library_top`), so a card the store held and then dropped closes it, whatever zone.
+  // back re-minted under a new id, the old one in `removed`, or a hand card of theirs hidden
+  // again or no longer shown to me — closes it instead of leaving a picture of a card nobody
+  // can find. A peek's photograph is a library card that was never in the store, so its
+  // absence there means nothing — but a revealed library top *is* the store's
+  // (`library_top`), so a card the store held and then dropped closes it, whatever zone.
   watch(
     (): [number | undefined, PlayCardView | null] => {
       const id = preview.value?.card.id
@@ -792,6 +803,13 @@ export function usePlayTable(): PlayTableApi {
 
   // ---- the menu ----------------------------------------------------------------------
 
+  const shareTargets = computed(() => shareTargetsOf(store.seats, store.mySeatId))
+
+  function runHandMenuItem(item: PlayHandMenuItem) {
+    if (!canAct.value) return
+    send(handMenuAction(item))
+  }
+
   function menuFor(card: PlayCardView, zone: PlayZone) {
     const actions = menuActionsFor(card, zone, isMine(card), store.format, {
       viewer: store.mySeat,
@@ -799,8 +817,9 @@ export function usePlayTable(): PlayTableApi {
     })
     // `canAct` is the one gate (note 5): a finished game, a spectator and a conceded seat are
     // left only a closer look. `ctx` is passed for what the entries depend on (the copy,
-    // give-control and face-down-exile `let_look` rules); its own spectator/out collapse is the
-    // same predicate, so the two can't disagree.
+    // give-control and face-down-exile `let_look` rules, and the seats a hand card can be
+    // shown to); its own spectator/out collapse is the same predicate, so the two can't
+    // disagree.
     return canAct.value ? actions : actions.filter((action) => action.id === 'view')
   }
 
@@ -862,6 +881,12 @@ export function usePlayTable(): PlayTableApi {
       case 'reveal':
       case 'unreveal':
         send({ type: 'reveal', card: card.id, revealed: id === 'reveal' })
+        return
+      case 'show_to':
+      case 'unshow_to':
+        // Only this card, to only that seat — and only while it stays in my hand.
+        if (seat === null) return
+        send({ type: 'show_hand', seat, cards: [card.id], shown: id === 'show_to' })
         return
       case 'attach':
         attachFor.value = card.id
@@ -1104,6 +1129,8 @@ export function usePlayTable(): PlayTableApi {
     moveLibraryCard,
     runMenuAction,
     menuFor,
+    shareTargets,
+    runHandMenuItem,
     draw,
     untapAll,
     shuffle,

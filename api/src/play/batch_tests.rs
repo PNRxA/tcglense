@@ -1395,3 +1395,211 @@ fn counter_cards_answers_each_card_exactly_as_counter_does() {
     }
     assert!(last_log(&state).starts_with("Alice added 1 time counter on each of "));
 }
+
+// ---------- Hands shown and revealed (#791): a batch is N single moves, per viewer ----------
+
+const VIEWERS: [Option<SeatId>; 4] = [Some(ALICE), Some(BOB), Some(CARA), None];
+
+/// Three seats; Alice's hand: [0] revealed to the table, [1] shown to Bob alone, [2] shown to
+/// Cara alone, [3] unshown. Answers the table and those four ids.
+fn shown_hand() -> (RoomState, PlayRng, Vec<CardId>) {
+    let (mut state, mut rng) = started(3);
+    let hand: Vec<CardId> = seat_of(&state, ALICE).hand[..4].to_vec();
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::Reveal {
+            card: hand[0],
+            revealed: true,
+        },
+    );
+    for (card, seat) in [(hand[1], BOB), (hand[2], CARA)] {
+        act(
+            &mut state,
+            &mut rng,
+            ALICE,
+            Action::ShowHand {
+                seat,
+                cards: Some(vec![card]),
+                shown: true,
+            },
+        );
+    }
+    (state, rng, hand)
+}
+
+/// A snapshot with what legitimately differs between one action and N (the version, the log)
+/// blanked.
+fn comparable(state: &RoomState, viewer: Option<SeatId>) -> crate::play::types::Snapshot {
+    let mut snap = view::snapshot_for(state, viewer);
+    snap.version = 0;
+    snap.log.clear();
+    snap
+}
+
+#[test]
+fn a_batch_of_shown_and_revealed_hand_cards_is_n_single_moves_to_every_viewer() {
+    // For each destination: the batch on one table, the same cards moved one at a time on an
+    // identical one (in the order the batch itself moves them, so the RNG — and so every
+    // re-minted id — matches). Every viewer, a spectator included, ends with the same view,
+    // and the batch's one patch per viewer carries exactly the ids the N patches carried
+    // together — each card's own conceal, re-mint and private `held_by` widening, never one
+    // card's to another card's viewers.
+    for (zone, face_down) in [
+        (Zone::Graveyard, None),
+        (Zone::Library, None),
+        (Zone::Exile, Some(true)),
+    ] {
+        let (mut batched, mut rng_b, hand) = shown_hand();
+        let (mut single, mut rng_s, _) = shown_hand();
+
+        let out = act(
+            &mut batched,
+            &mut rng_b,
+            ALICE,
+            Action::MoveCards {
+                cards: hand.clone(),
+                zone,
+                placement: None,
+                face_down,
+            },
+        );
+        // A top placement into an ordered zone moves the list last-first.
+        let mut singles = Vec::new();
+        for id in hand.iter().rev() {
+            singles.push(act(
+                &mut single,
+                &mut rng_s,
+                ALICE,
+                Action::MoveCard {
+                    card: *id,
+                    zone,
+                    placement: None,
+                    x: None,
+                    y: None,
+                    face_down,
+                    face: None,
+                },
+            ));
+        }
+
+        for viewer in VIEWERS.iter() {
+            assert_eq!(
+                comparable(&batched, *viewer),
+                comparable(&single, *viewer),
+                "{zone:?} as {viewer:?}"
+            );
+            let patch = view::patch_for(&batched, &out.changes, *viewer);
+            let mut want_cards = std::collections::BTreeSet::new();
+            let mut want_removed = std::collections::BTreeSet::new();
+            // Replay the singles' patches against the single table's final state: each card
+            // moved once and nothing else changed, so its final view is what its patch showed.
+            for one in &singles {
+                let p = view::patch_for(&single, &one.changes, *viewer);
+                want_cards.extend(p.cards.iter().map(|c| c.id));
+                want_removed.extend(p.removed.iter().copied());
+            }
+            let got_cards: std::collections::BTreeSet<CardId> =
+                patch.cards.iter().map(|c| c.id).collect();
+            let got_removed: std::collections::BTreeSet<CardId> =
+                patch.removed.iter().copied().collect();
+            assert_eq!(got_cards, want_cards, "{zone:?} cards as {viewer:?}");
+            assert_eq!(got_removed, want_removed, "{zone:?} removed as {viewer:?}");
+            // (`removed` may name an id this viewer never saw — a changed card it can't see is
+            // `removed` to it, indistinguishable from one leaving the table: `patch_for`'s rule
+            // for a single move too, and the equality above pins the batch to exactly that.)
+            // Everything shown is in its view now.
+            let now: std::collections::BTreeSet<CardId> = comparable(&batched, *viewer)
+                .cards
+                .iter()
+                .map(|c| c.id)
+                .collect();
+            for id in &got_cards {
+                assert!(now.contains(id), "{zone:?}: {viewer:?} shown {id}");
+            }
+        }
+
+        // The private shows specifically: into exile face down, the card shown to Bob is
+        // re-minted and its old id goes to Bob (and Alice), never to Cara or a spectator —
+        // and the card shown to Cara the other way round.
+        if zone == Zone::Exile {
+            for (old, told, untold) in [(hand[1], BOB, CARA), (hand[2], CARA, BOB)] {
+                assert!(out.changes.reminted.iter().any(|r| r.old == old));
+                let told_patch = view::patch_for(&batched, &out.changes, Some(told));
+                assert!(told_patch.removed.contains(&old), "{told} holds {old}");
+                for viewer in [Some(untold), None] {
+                    let p = view::patch_for(&batched, &out.changes, viewer);
+                    assert!(!p.removed.contains(&old), "{viewer:?} learns of {old}");
+                }
+            }
+            // The revealed card was watched going down: it keeps its id.
+            assert!(out.changes.reminted.iter().all(|r| r.old != hand[0]));
+        }
+        // Every moved card is concealed wherever it went.
+        for card in batched.cards.values() {
+            assert!(card.shown_to.is_empty() && !card.revealed, "{zone:?}");
+        }
+    }
+}
+
+#[test]
+fn redraw_hand_with_shown_and_revealed_cards_is_a_mulligan_to_every_viewer() {
+    let (mut redrawn, mut rng_r, _) = shown_hand();
+    let (mut mulled, mut rng_m, _) = shown_hand();
+    let a = act(
+        &mut redrawn,
+        &mut rng_r,
+        ALICE,
+        Action::RedrawHand { n: Some(7) },
+    );
+    let b = act(
+        &mut mulled,
+        &mut rng_m,
+        ALICE,
+        Action::Mulligan { hand_size: 7 },
+    );
+    for viewer in VIEWERS {
+        assert_eq!(comparable(&redrawn, viewer), comparable(&mulled, viewer));
+        assert_eq!(
+            view::patch_for(&redrawn, &a.changes, viewer).removed,
+            view::patch_for(&mulled, &b.changes, viewer).removed
+        );
+    }
+    for card in redrawn.cards.values() {
+        assert!(card.shown_to.is_empty() && !card.revealed);
+    }
+}
+
+#[test]
+fn a_revealed_hand_card_is_named_like_move_card_names_it() {
+    // Revealed or not, a hand card going somewhere public is named and one going somewhere
+    // hidden is "a card" — `move_label`'s rule, which `move_hides` mirrors: so a batch of a
+    // revealed and an unrevealed card to the graveyard names both, and to the library counts.
+    let (mut state, mut rng, hand) = shown_hand();
+    let names: Vec<String> = hand
+        .iter()
+        .map(|id| card_of(&state, *id).def.name.clone())
+        .collect();
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        batch(vec![hand[0], hand[3]], Zone::Graveyard),
+    );
+    assert_eq!(
+        last_log(&state),
+        format!("Alice moved {} and {} to the graveyard", names[0], names[3])
+    );
+    let (mut state, mut rng, hand) = shown_hand();
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        batch(vec![hand[0], hand[1]], Zone::Library),
+    );
+    assert_eq!(
+        last_log(&state),
+        "Alice put 2 cards from their hand on top of their library"
+    );
+}

@@ -18,6 +18,7 @@ function shown(id: number): PlayCardView {
     face_down: false,
     face_index: 0,
     revealed: true,
+    shown_to: [],
     counters: {},
     commander_casts: 0,
     x: 0.5,

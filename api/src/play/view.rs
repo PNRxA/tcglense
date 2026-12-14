@@ -15,7 +15,29 @@
 //!   and every viewer may read the card) — the engine's card trackers refuse it all the same
 //!   (`engine::table::tracked_card`: a library is not a zone a counter or a cast is recorded in).
 //! - **Hand**: the owner sees ids + cards; everyone else sees a count, plus any card the
-//!   owner `revealed` (which then appears in `SeatSnapshot::hand` for them too).
+//!   owner `revealed` to the table, plus — for a seat, never a spectator — any card the owner
+//!   showed to *that seat* with `show_hand` (`CardInstance::shown_to`). Those cards then
+//!   appear in `SeatSnapshot::hand` for that viewer too, in hand order. A card's `shown_to`
+//!   reaches its owner whole and anyone else filtered to their own seat (`[me]` or `[]`), so a
+//!   client can tell "shown to you privately" from "revealed to the table" and nobody learns
+//!   who *else* was shown it. Both flags end when the card leaves the hand
+//!   (`engine::table::conceal`), and neither covers a card drawn later.
+//! - A changed card a viewer may not see goes into that viewer's patch `removed` — the same
+//!   whether it went hidden (unshown, left a hand for the library) or was never visible to
+//!   them (a draw). The one exception is a private show (`Changes::private_to`, from
+//!   `show_hand`, or a concede ending one): only the seats it names get an unseen card in
+//!   `removed` (it was just unshown to them); every other viewer gets nothing about those
+//!   cards, not even their ids, so nobody but the target learns *which* cards were shown.
+//!   A privately shown hand card that goes face down is re-minted (`relocate`); its old id
+//!   reaches its owner (`Remint::held_by`) and the seats it was shown to (`private_to` under
+//!   the old id) — the same seats, by the same record. A hand put back by a mulligan is
+//!   re-minted with every viewer holding the old ids (each saw them drawn, as `removed`), so
+//!   a shown card there tells nobody anything a never-shown one doesn't.
+//! - Ids are random per room and stable except through a re-mint (below): a viewer who has
+//!   once seen a card (a public zone, a reveal, a show) can recognise its id later while it
+//!   keeps it — when it lands in their `removed` on going back to the library, or turns face
+//!   down on the battlefield in front of them. A randomised library, a hidden card going face
+//!   down and a face-down card going back into hiding all shed it. See `docs/tradeoffs.md`.
 //! - **Battlefield / graveyard / exile / command**: public — except a `face_down`
 //!   battlefield card, which its controller sees whole and everyone else sees as an id with
 //!   `def: None`, no `face_index`, no `power_toughness` and no `commander_casts` (its
@@ -51,9 +73,9 @@ use crate::play::types::{
     SeatState, Snapshot, Zone,
 };
 
-/// The card in the clear — every field, `def` included. Used for the viewers who are
-/// allowed to see it, and for the private `peek` answers (which show library cards to their
-/// owner without changing anyone's visibility).
+/// The card in the clear — every field, `def` and the whole `shown_to` included. Used for
+/// the private `peek` answers (library cards, shown to their owner — `shown_to` is always
+/// empty there) and, through [`card_view`], which filters `shown_to` for anyone but the owner.
 pub fn full_card_view(card: &CardInstance) -> CardView {
     CardView {
         id: card.id,
@@ -65,6 +87,7 @@ pub fn full_card_view(card: &CardInstance) -> CardView {
         face_down: card.face_down,
         face_index: card.face_index,
         revealed: card.revealed,
+        shown_to: card.shown_to.clone(),
         counters: card.counters.clone(),
         x: card.x,
         y: card.y,
@@ -81,7 +104,8 @@ pub fn full_card_view(card: &CardInstance) -> CardView {
 /// coordinates, a fingerprint of what it was). Built field by field (no `..` spread), so a
 /// new `CardView` field is a compile error here until it is decided: `commander_casts` is 0
 /// (a cast count says "this is a commander"; the instance keeps it), `counters` empty (none
-/// can be put on it while it is face down, and turning one face down clears them).
+/// can be put on it while it is face down, and turning one face down clears them),
+/// `shown_to` empty (a hand-only fact, cleared on leaving the hand).
 fn scrubbed_exile_view(card: &CardInstance) -> CardView {
     CardView {
         id: card.id,
@@ -93,6 +117,9 @@ fn scrubbed_exile_view(card: &CardInstance) -> CardView {
         face_down: true,
         face_index: 0,
         revealed: false,
+        // Only a hand card is ever shown to a seat (`conceal` clears it on leaving the hand),
+        // and nothing about this card is shown: empty, decided here, not inherited.
+        shown_to: Vec::new(),
         counters: Default::default(),
         x: 0.0,
         y: 0.0,
@@ -127,13 +154,17 @@ pub fn shown_library_cards(state: &RoomState) -> BTreeSet<CardId> {
 }
 
 /// May `viewer` see what this card **is** (its `def`)? The one visibility predicate: both
-/// [`card_view_with`] and the engine's `clone_card` (a seat may copy only a card it can see)
+/// [`card_view_with`] (and through it every snapshot and patch, and the hand list of
+/// [`seat_snapshot`]) and the engine's `clone_card` (a seat may copy only a card it can see)
 /// call it, so a new kind of hidden card is one change here and every reader follows.
 /// `shown` is [`shown_library_cards`] — the one way a library card becomes readable.
 ///
 /// - a library card: everyone while it is in its owner's shown top (`shown`), nobody
 ///   otherwise (its owner included — the order is the secret);
-/// - a hand card: its owner, or everyone once it is `revealed`;
+/// - a hand card: its owner, everyone once it is `revealed`, and exactly the seats in its
+///   `shown_to` (a `show_hand` to that seat — never a spectator). Reading is all it grants:
+///   `clone_card` keeps the hand out by zone (`wrong_zone`), and every other card-addressed
+///   action needs the actor to control the card;
 /// - a sideboard card: its owner only, never revealed (seeing it is not copying it —
 ///   `clone_card` refuses its owner as `wrong_zone`, and every other seat as `no_such_card`);
 /// - a face-down battlefield card: its controller only;
@@ -143,7 +174,11 @@ pub fn shown_library_cards(state: &RoomState) -> BTreeSet<CardId> {
 pub fn sees_def(card: &CardInstance, viewer: Option<SeatId>, shown: &BTreeSet<CardId>) -> bool {
     match card.zone {
         Zone::Library => shown.contains(&card.id),
-        Zone::Hand => viewer == Some(card.owner) || card.revealed,
+        Zone::Hand => {
+            viewer == Some(card.owner)
+                || card.revealed
+                || viewer.is_some_and(|seat| card.shown_to.contains(&seat))
+        }
         Zone::Sideboard => viewer == Some(card.owner),
         Zone::Battlefield if card.face_down => viewer == Some(card.controller),
         Zone::Exile if card.face_down => viewer.is_some() && viewer == card.visible_to,
@@ -173,8 +208,12 @@ pub fn card_view(card: &CardInstance, viewer: Option<SeatId>) -> Option<CardView
 
 /// The card as `viewer` sees it, `shown` being [`shown_library_cards`]; `None` when the
 /// viewer may not know it is there at all (in a library outside its owner's shown top, in
-/// someone else's hand and not revealed, or in someone else's sideboard). A shown library
-/// top card is a full view with `revealed: true` for every viewer.
+/// someone else's hand and neither revealed nor shown to the viewer, or in someone else's
+/// sideboard). A shown library top card is a full view with `revealed: true` for every
+/// viewer — told apart from a revealed hand card by its `zone`.
+///
+/// A hand card's `shown_to` reaches its owner whole and anyone else filtered to their own
+/// seat (`[me]` or `[]`): who *else* was shown it is the owner's business.
 ///
 /// A face-down permanent someone else controls keeps only what a sleeve face-down on a real
 /// table shows: it loses its `def`, its `face_index` (0 — which face is up is part of what
@@ -187,46 +226,61 @@ pub fn card_view_with(
     viewer: Option<SeatId>,
     shown: &BTreeSet<CardId>,
 ) -> Option<CardView> {
-    if sees_def(card, viewer, shown) {
+    let mut view = if sees_def(card, viewer, shown) {
         let mut view = full_card_view(card);
         // A shown library top is public to every viewer alike, and says so.
         if card.zone == Zone::Library {
             view.revealed = true;
         }
-        return Some(view);
-    }
-    match card.zone {
-        // A hidden zone: the viewer may not know the card is there at all (a sideboard is
-        // its owner's alone — nothing there is ever revealed, so it has no exception; a
-        // library card outside its owner's shown top is a count to everyone).
-        Zone::Library | Zone::Hand | Zone::Sideboard => None,
-        // A face-down card in exile the viewer may not look at: nothing stale either.
-        Zone::Exile => Some(scrubbed_exile_view(card)),
-        // A public zone holding a card the viewer may not read: an id with no identity.
-        Zone::Battlefield | Zone::Graveyard | Zone::Command => {
-            let mut view = full_card_view(card);
-            view.def = None;
-            view.face_index = 0;
-            view.power_toughness = None;
-            // A cast count says "this is a commander" — and which one, to anyone counting.
-            view.commander_casts = 0;
-            Some(view)
+        view
+    } else {
+        match card.zone {
+            // A hidden zone: the viewer may not know the card is there at all (a sideboard is
+            // its owner's alone — nothing there is ever revealed, so it has no exception; a
+            // library card outside its owner's shown top is a count to everyone).
+            Zone::Library | Zone::Hand | Zone::Sideboard => return None,
+            // A face-down card in exile the viewer may not look at: nothing stale either.
+            Zone::Exile => scrubbed_exile_view(card),
+            // A public zone holding a card the viewer may not read: an id with no identity.
+            Zone::Battlefield | Zone::Graveyard | Zone::Command => {
+                let mut view = full_card_view(card);
+                view.def = None;
+                view.face_index = 0;
+                view.power_toughness = None;
+                // A cast count says "this is a commander" — and which one, to anyone counting.
+                view.commander_casts = 0;
+                view
+            }
         }
+    };
+    // Outside a hand the list is always empty (`conceal`), but it is filtered on every
+    // branch so that never has to be relied on.
+    if viewer != Some(card.owner) {
+        view.shown_to.retain(|seat| Some(*seat) == viewer);
     }
+    Some(view)
 }
 
 /// One seat as `viewer` sees it (see the module docs for `hand`).
 ///
-/// The room is a parameter because `revealed` lives on the card instances, not on the
-/// seat: for a non-owner viewer the hand lists exactly the cards this seat has revealed.
+/// The room is a parameter because `revealed` / `shown_to` live on the card instances, not
+/// on the seat: for a non-owner viewer the hand lists exactly the hand cards [`sees_def`]
+/// lets it read — revealed to the table, or shown to that viewer.
 pub fn seat_snapshot(state: &RoomState, seat: &SeatState, viewer: Option<SeatId>) -> SeatSnapshot {
     let hand = if viewer == Some(seat.id) {
         seat.hand.clone()
     } else {
+        // A hand card's readability never depends on a library's shown top.
+        let no_library = BTreeSet::new();
         seat.hand
             .iter()
             .copied()
-            .filter(|id| state.cards.get(id).is_some_and(|c| c.revealed))
+            .filter(|id| {
+                state
+                    .cards
+                    .get(id)
+                    .is_some_and(|c| sees_def(c, viewer, &no_library))
+            })
             .collect()
     };
     // The sideboard's ids are the owner's alone; everyone else is told how many.
@@ -304,10 +358,18 @@ pub fn snapshot_for(state: &RoomState, viewer: Option<SeatId>) -> Snapshot {
 ///
 /// **Re-mints** ([`Changes::reminted`]) are the one exception to "not visible → `removed`":
 /// - the **old** id goes into `removed` only for a viewer whose view could hold it
-///   ([`crate::play::engine::Remint::held_by`]: everyone, one seat, or nobody) — telling anyone else would link
-///   an id they once saw public (and had already dropped) to the card it now is;
+///   ([`crate::play::engine::Remint::held_by`]: everyone, one seat, or nobody — widened by
+///   the seats [`Changes::private_to`] lists under the old id: a privately shown hand card
+///   going face down was held by the seats it was shown to as well as by its owner) —
+///   telling anyone else would link an id they once saw public (and had already dropped) to
+///   the card it now is, or say which hand card was shown;
 /// - the **new** id is sent in `cards` when the viewer may see it and is otherwise skipped,
 ///   never put in `removed` — that would hand the viewer the new id of a card it can't see.
+///
+/// **A private show ending** (`show_hand`, a concede — [`Changes::private_to`]) is the other:
+/// a changed card the viewer can't see goes into `removed` only for the seats it was shown
+/// to; anyone else never saw it, and its id in their `removed` would say which hand card was
+/// shown — so they hear nothing.
 pub fn patch_for(state: &RoomState, changes: &Changes, viewer: Option<SeatId>) -> Patch {
     let seats = ordered_seats(state)
         .into_iter()
@@ -318,11 +380,15 @@ pub fn patch_for(state: &RoomState, changes: &Changes, viewer: Option<SeatId>) -
     let shown = shown_library_cards(state);
     let mut cards = Vec::new();
     let mut removed: Vec<CardId> = changes.removed.iter().copied().collect();
+    // Is `viewer` one of the seats a private show listed?
+    let held = |seats: &BTreeSet<SeatId>| viewer.is_some_and(|v| seats.contains(&v));
     removed.extend(
         changes
             .reminted
             .iter()
-            .filter(|r| r.held_by.includes(viewer))
+            .filter(|r| {
+                r.held_by.includes(viewer) || changes.private_to.get(&r.old).is_some_and(held)
+            })
             .map(|r| r.old),
     );
     let fresh: BTreeSet<CardId> = changes.reminted.iter().map(|r| r.new).collect();
@@ -336,6 +402,8 @@ pub fn patch_for(state: &RoomState, changes: &Changes, viewer: Option<SeatId>) -
             Some(card) => match card_view_with(card, viewer, &shown) {
                 Some(view) => cards.push(view),
                 None if fresh.contains(id) => {}
+                // A private show ending: only the seats it was shown to can have held the card.
+                None if changes.private_to.get(id).is_some_and(|seats| !held(seats)) => {}
                 None => removed.push(*id),
             },
             None => removed.push(*id),

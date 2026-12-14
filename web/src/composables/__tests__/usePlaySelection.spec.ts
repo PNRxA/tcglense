@@ -73,6 +73,7 @@ function card(
     face_down: false,
     face_index: 0,
     revealed: false,
+    shown_to: [],
     counters: {},
     x: 0.5,
     y: 0.5,
@@ -715,6 +716,60 @@ describe('selection after the second merge with main', () => {
     selection.run('to_exile_face_down')
     expect(send.mock.calls).toEqual([
       [{ type: 'move_cards', cards: [101, 102], zone: 'exile', placement: 'top', face_down: true }],
+    ])
+  })
+})
+
+describe('selection after the hands-and-reveals merge', () => {
+  beforeEach(() => setActivePinia(createPinia()))
+  afterEach(() => {
+    while (mounted.length) mounted.pop()?.unmount()
+  })
+
+  it("never selects another seat's revealed or shown hand card — it is only to be looked at", () => {
+    const base = snapshot()
+    const { api, selection } = makeTable({
+      ...base,
+      seats: base.seats.map((s) => (s.id === THEM ? { ...s, hand: [261, 262] } : s)),
+      cards: [
+        ...base.cards,
+        card(261, 'hand', THEM, { revealed: true }),
+        card(262, 'hand', THEM, { shown_to: [ME] }),
+      ],
+    })
+    for (const id of [261, 262]) selection.toggle(api.store.card(id)!)
+    expect(selection.cards.value).toEqual([])
+    expect(selection.canSelect(api.store.card(261)!)).toBe(false)
+    // A modifier click on one is no selection either, and a selection of mine stays mine.
+    selection.toggle(api.store.card(101)!)
+    selection.toggle(api.store.card(261)!)
+    expect(ids(selection.cards.value)).toEqual([101])
+  })
+
+  it('moves my whole hand, revealed and privately shown cards included', () => {
+    const base = snapshot()
+    const state = {
+      ...base,
+      seats: base.seats.map((s) =>
+        s.id === ME ? { ...s, hand: [101, 102, 103], hand_count: 3 } : s,
+      ),
+      cards: [
+        ...base.cards.map((c) => (c.id === 101 ? { ...c, revealed: true } : c)),
+        card(103, 'hand', ME, { shown_to: [THEM] }),
+      ],
+    }
+    const discard = makeTable(state)
+    discard.selection.runZoneVerb('hand_to_graveyard')
+    discard.selection.runZoneVerb('hand_to_library_bottom')
+    discard.selection.runZoneVerb('hand_wheel')
+    discard.selection.runZoneVerb('hand_redraw')
+    const all = [101, 102, 103]
+    expect(discard.send.mock.calls).toEqual([
+      [{ type: 'move_cards', cards: all, zone: 'graveyard', placement: 'top', face_down: null }],
+      [{ type: 'move_cards', cards: all, zone: 'library', placement: 'bottom', face_down: null }],
+      [{ type: 'move_cards', cards: all, zone: 'graveyard', placement: 'top', face_down: null }],
+      [{ type: 'draw', n: 7 }],
+      [{ type: 'redraw_hand', n: null }],
     ])
   })
 })

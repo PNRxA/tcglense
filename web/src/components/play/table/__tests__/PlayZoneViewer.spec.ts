@@ -64,6 +64,7 @@ function card(id: number, name: string): PlayCardView {
     y: 0,
     attached_to: null,
     power_toughness: null,
+    shown_to: [],
     commander_casts: 0,
     visible_to: null,
   }

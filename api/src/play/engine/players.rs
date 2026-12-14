@@ -9,7 +9,9 @@
 use chrono::{DateTime, Utc};
 
 use crate::play::engine::log::push_log;
-use crate::play::engine::table::{require_host, require_seat, seat_name, seat_pos, turn_order};
+use crate::play::engine::table::{
+    conceal, require_host, require_seat, seat_name, seat_pos, turn_order,
+};
 use crate::play::engine::{ActionError, Changes, MAX_LIFE, MAX_TOTAL, MIN_LIFE, valid_delta};
 use crate::play::engine::{MAX_DIE_SIDES, MIN_DIE_SIDES};
 use crate::play::rng::PlayRng;
@@ -429,6 +431,15 @@ pub(super) fn chat(
 /// `Untap`, the count +1) — an out seat can't act, so leaving the turn on it would strand
 /// the table. Still one log line: "… conceded — the monarch is unclaimed — Cara's turn
 /// (turn 4)".
+///
+/// The conceding seat's hand stays where it is but goes back to hidden: every card it had
+/// revealed to the table or shown to other seats is concealed (`table::conceal`) — an out
+/// seat can no longer act, so it could never stop revealing or showing them. A card that was
+/// revealed to the table goes in every other viewer's `removed`; one only shown privately
+/// goes in `removed` for the seats it was shown to and nobody else (`Changes::private_to`),
+/// exactly as a `show_hand` stop would. Showing a hand *to* an out seat stays allowed: it
+/// still watches. All of it — the concealing, the designations, the turn — is this one
+/// action: one version, one log line.
 pub(super) fn concede(
     state: &mut RoomState,
     actor: SeatId,
@@ -439,6 +450,21 @@ pub(super) fn concede(
     let pos = require_seat(state, actor)?;
     state.seats[pos].out = true;
     changes.seats.insert(actor);
+    for id in state.seats[pos].hand.clone() {
+        if let Some(card) = state.cards.get_mut(&id)
+            && (card.revealed || !card.shown_to.is_empty())
+        {
+            // A card only ever shown privately: its id goes to the seats that saw it, no one
+            // else (a public card was everyone's, so everyone forgets it).
+            if !card.revealed {
+                changes
+                    .private_to
+                    .insert(id, card.shown_to.iter().copied().collect());
+            }
+            conceal(card);
+            changes.cards.insert(id);
+        }
+    }
     let mut released = Vec::new();
     for designation in [Designation::Monarch, Designation::Initiative] {
         let holder = state.table.holder_mut(designation);
