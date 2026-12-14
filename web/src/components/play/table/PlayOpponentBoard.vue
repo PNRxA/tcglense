@@ -4,8 +4,10 @@ import { Bot, Crown, WifiOff } from '@lucide/vue'
 import PlayBattlefield from '@/components/play/table/PlayBattlefield.vue'
 import PlayCard from '@/components/play/table/PlayCard.vue'
 import PlayCardMenu from '@/components/play/table/PlayCardMenu.vue'
+import PlaySeatMarkers from '@/components/play/table/PlaySeatMarkers.vue'
 import { usePlayTableContext } from '@/composables/usePlayTable'
 import { seatColor } from '@/lib/playTable'
+import { cardHasMarks } from '@/lib/playCounters'
 import type { PlayCardView, PlaySeatSnapshot, PlayZone } from '@/lib/api/play'
 
 // One opponent, as seen from across the table.
@@ -39,7 +41,10 @@ const damageTaken = computed(() =>
     .map(([from, value]) => ({ from: Number(from), value }))
     .filter((row) => row.value > 0),
 )
-const poison = computed(() => props.seat.counters.poison ?? 0)
+/** How many of their cards in a pile carry counters (a suspended card deep in exile). */
+function markedIn(zone: 'graveyard' | 'exile'): number {
+  return (table.store.cardsIn(props.seat.id, zone) as PlayCardView[]).filter(cardHasMarks).length
+}
 const isActive = computed(() => table.store.turn?.active_seat === props.seat.id)
 
 function openZone(zone: PlayZone) {
@@ -93,10 +98,10 @@ function sourceName(seatId: number): string {
       >
     </div>
 
+    <!-- Every player counter, designation and flag the seat holds — poison still the loud one. -->
+    <PlaySeatMarkers :seat="seat" :table="table.store.table" />
+
     <div class="flex flex-wrap items-center gap-1 text-[0.7rem]">
-      <span v-if="poison > 0" class="bg-destructive/15 text-destructive rounded px-1.5 py-0.5">
-        {{ poison }} poison
-      </span>
       <span
         v-for="row in damageTaken"
         :key="row.from"
@@ -115,14 +120,20 @@ function sourceName(seatId: number): string {
         class="bg-muted text-muted-foreground hover:text-foreground rounded px-1.5 py-0.5"
         @click="openZone('graveyard')"
       >
-        Graveyard {{ seat.graveyard.length }}
+        Graveyard {{ seat.graveyard.length
+        }}<span v-if="markedIn('graveyard') > 0" class="text-info">
+          · {{ markedIn('graveyard') }} with counters</span
+        >
       </button>
       <button
         type="button"
         class="bg-muted text-muted-foreground hover:text-foreground rounded px-1.5 py-0.5"
         @click="openZone('exile')"
       >
-        Exile {{ seat.exile.length }}
+        Exile {{ seat.exile.length
+        }}<span v-if="markedIn('exile') > 0" class="text-info">
+          · {{ markedIn('exile') }} with counters</span
+        >
       </button>
     </div>
 

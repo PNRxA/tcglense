@@ -90,6 +90,7 @@ function seat(): PlaySeatSnapshot {
     counters: {},
     commander_damage: {},
     out: false,
+    flags: [],
     connected: true,
     library_count: 92,
     hand_count: 0,
@@ -112,6 +113,7 @@ function snapshot(): PlaySnapshot {
     cards: [],
     turn: { number: 1, active_seat: 11, phase: 'main1' },
     log: [],
+    table: { monarch: null, initiative: null, day_night: null },
     winner: null,
   }
 }

@@ -38,9 +38,20 @@ withDefaults(
     label?: string | null
     /** Trim the tile for a short viewport, where every row competes with the battlefield. */
     dense?: boolean
+    /**
+     * How many cards in the pile carry counters or a commander's recorded casts. The thumb is
+     * too small to draw them on, and the card carrying them is often not the top one (a
+     * suspended card under a newer exile), so the tile says "something in here is marked".
+     */
+    marked?: number
   }>(),
-  { top: null, droppable: true, menu: false, label: null, dense: false },
+  { top: null, droppable: true, menu: false, label: null, dense: false, marked: 0 },
 )
+
+function pileLabel(zone: PlayZone, count: number, marked: number): string {
+  const base = `${zoneLabel(zone)}, ${count} ${count === 1 ? 'card' : 'cards'}`
+  return marked > 0 ? `${base}, ${marked} with counters` : base
+}
 </script>
 
 <template>
@@ -49,11 +60,18 @@ withDefaults(
     :data-play-drop="droppable ? zone : undefined"
     class="hover:border-ring/60 hover:bg-accent/40 flex w-full items-center gap-1.5 rounded-lg border px-1.5 text-left transition-colors"
     :class="dense ? 'py-0.5' : 'py-1'"
-    :aria-label="`${zoneLabel(zone)}, ${count} ${count === 1 ? 'card' : 'cards'}`"
+    :aria-label="pileLabel(zone, count, marked)"
   >
     <!-- Fixed-width thumb column, so three tiles line their text up whatever they show. -->
     <span class="shrink-0" :class="dense ? 'w-5' : 'w-7'">
-      <PlayCard v-if="top" :card="top" :game="game" size="small" :interactive="false" />
+      <PlayCard
+        v-if="top"
+        :card="top"
+        :game="game"
+        size="small"
+        :interactive="false"
+        :marks="false"
+      />
       <span
         v-else-if="count > 0"
         class="bg-muted border-border/60 block aspect-[61/85] w-full rounded-sm border"
@@ -69,7 +87,17 @@ withDefaults(
       <span class="text-muted-foreground block truncate text-[0.65rem] leading-tight">
         {{ label ?? zoneLabel(zone) }}
       </span>
-      <span class="block text-sm leading-tight font-semibold tabular-nums">{{ count }}</span>
+      <span class="flex items-center gap-1">
+        <span class="text-sm leading-tight font-semibold tabular-nums">{{ count }}</span>
+        <span
+          v-if="marked > 0"
+          class="bg-info/15 text-info rounded px-1 text-[0.55rem] leading-3.5 font-semibold tabular-nums"
+          :title="`${marked} ${marked === 1 ? 'card has' : 'cards have'} counters`"
+          aria-hidden="true"
+          data-play-pile-marked
+          >●{{ marked }}</span
+        >
+      </span>
     </span>
     <ChevronDown v-if="menu" class="text-muted-foreground/70 size-3 shrink-0" aria-hidden="true" />
   </button>

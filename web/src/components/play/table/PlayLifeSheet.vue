@@ -8,8 +8,8 @@ import { usePlayTableContext } from '@/composables/usePlayTable'
 // The full panel is a 176px-wide column of steppers — a quarter of a phone's width, spent on
 // numbers that change a few times a turn. So on a phone it moves into a sheet, opened from the
 // life chip in the turn bar. The chip keeps the part you look at constantly (the number) and
-// the ±1 you press most; everything else — poison, energy, experience, commander damage per
-// opponent — is one tap away in here.
+// the ±1 you press most; everything else — your counters, commander damage per opponent, the
+// monarch / initiative / city's blessing / day-night trackers — is one tap away in here.
 const table = usePlayTableContext()
 </script>
 

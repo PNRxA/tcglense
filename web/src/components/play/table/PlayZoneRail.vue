@@ -11,6 +11,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { usePlayTableContext } from '@/composables/usePlayTable'
+import { cardHasMarks } from '@/lib/playCounters'
 import type { PlayCardView } from '@/lib/api/play'
 
 // My own zones, as a rail down the left of the board.
@@ -70,6 +71,13 @@ function pileTop(zone: 'graveyard' | 'exile'): PlayCardView | null {
 }
 
 const graveyard = computed(() => pileTop('graveyard'))
+
+/** How many cards in one of my piles carry counters or recorded casts (the tile's hint). */
+function markedIn(zone: 'graveyard' | 'exile' | 'command'): number {
+  const id = seatId.value
+  if (id === null) return 0
+  return (table.store.cardsIn(id, zone) as PlayCardView[]).filter(cardHasMarks).length
+}
 const commanders = computed<PlayCardView[]>(() =>
   seatId.value === null ? [] : (table.store.cardsIn(seatId.value, 'command') as PlayCardView[]),
 )
@@ -105,6 +113,7 @@ function hover(event: PointerEvent | FocusEvent, card: PlayCardView | null) {
       :count="commanders.length"
       :top="commanders[0] ?? null"
       :game="table.store.game"
+      :marked="markedIn('command')"
       dense
       @click="openZone('command')"
     />
@@ -136,6 +145,7 @@ function hover(event: PointerEvent | FocusEvent, card: PlayCardView | null) {
       :count="seat.graveyard.length"
       :top="graveyard"
       :game="table.store.game"
+      :marked="markedIn('graveyard')"
       dense
       @click="openZone('graveyard')"
     />
@@ -144,6 +154,7 @@ function hover(event: PointerEvent | FocusEvent, card: PlayCardView | null) {
       label="Exile"
       :count="seat.exile.length"
       :game="table.store.game"
+      :marked="markedIn('exile')"
       dense
       @click="openZone('exile')"
     />
@@ -225,6 +236,7 @@ function hover(event: PointerEvent | FocusEvent, card: PlayCardView | null) {
       :count="seat.graveyard.length"
       :top="graveyard"
       :game="table.store.game"
+      :marked="markedIn('graveyard')"
       class="shrink-0"
       @click="openZone('graveyard')"
     />
@@ -232,6 +244,7 @@ function hover(event: PointerEvent | FocusEvent, card: PlayCardView | null) {
       zone="exile"
       :count="seat.exile.length"
       :game="table.store.game"
+      :marked="markedIn('exile')"
       class="shrink-0"
       @click="openZone('exile')"
     />

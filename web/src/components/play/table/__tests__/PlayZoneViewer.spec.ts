@@ -56,6 +56,7 @@ function card(id: number, name: string): PlayCardView {
     y: 0,
     attached_to: null,
     power_toughness: null,
+    commander_casts: 0,
   }
 }
 
@@ -71,6 +72,7 @@ function seat(): PlaySeatSnapshot {
     counters: {},
     commander_damage: {},
     out: false,
+    flags: [],
     connected: true,
     library_count: 92,
     hand_count: 0,
@@ -93,6 +95,7 @@ function snapshot(): PlaySnapshot {
     cards: [],
     turn: { number: 1, active_seat: MINE, phase: 'main1' },
     log: [],
+    table: { monarch: null, initiative: null, day_night: null },
     winner: null,
   }
 }
@@ -328,5 +331,103 @@ describe('PlayZoneViewer, looking at the top of the library', () => {
     await nextTick()
     expect(buttons('Done')).toHaveLength(1)
     expect(buttons('Bottom in random order')).toHaveLength(0)
+  })
+})
+
+describe('PlayZoneViewer, counters and commander tax off the battlefield', () => {
+  const THEIRS = 2
+
+  /** My exile (a suspended card) and command zone, plus their exile, then the viewer on `zone`. */
+  async function mountPile(seatId: number, zone: 'exile' | 'command') {
+    const store = usePlayRoomStore()
+    const suspended = { ...card(10, 'Lotus Bloom'), zone: 'exile' as const, counters: { time: 3 } }
+    const commander = {
+      ...card(11, 'Atraxa'),
+      def: { ...def('Atraxa'), is_commander: true },
+      zone: 'command' as const,
+      commander_casts: 2,
+    }
+    const theirs = {
+      ...card(20, 'Ancestral Vision'),
+      owner: THEIRS,
+      controller: THEIRS,
+      zone: 'exile' as const,
+      counters: { time: 4 },
+    }
+    store.handleMessage({
+      type: 'snapshot',
+      snapshot: {
+        ...snapshot(),
+        seats: [
+          { ...seat(), exile: [10], command: [11] },
+          { ...seat(), id: THEIRS, seat_index: 1, name: 'Bo', exile: [20] },
+        ],
+        cards: [suspended, commander, theirs],
+      },
+    })
+    const send = vi.spyOn(store, 'send').mockReturnValue(1)
+    let table!: ReturnType<typeof usePlayTable>
+    const Host = defineComponent({
+      setup() {
+        table = usePlayTable()
+        return () => h(PlayZoneViewer)
+      },
+    })
+    mounted.push(
+      mount(Host, { global: { plugins: [[VueQueryPlugin, { queryClient: new QueryClient() }]] } }),
+    )
+    table.openViewer({ kind: 'zone', seatId, zone })
+    await nextTick()
+    await nextTick()
+    return { store, send }
+  }
+
+  it('shows and steps the counters on my exiled card, exact payloads', async () => {
+    const { store, send } = await mountPile(MINE, 'exile')
+    expect(document.body.textContent).toContain('time 3')
+
+    click(byLabel('Remove a time counter'))
+    expect(send).toHaveBeenLastCalledWith({ type: 'counter', card: 10, name: 'time', delta: -1 })
+    click(byLabel('Add a time counter'))
+    expect(send).toHaveBeenLastCalledWith({ type: 'counter', card: 10, name: 'time', delta: 1 })
+
+    // Ticked down to nothing by the server: the steppers go with the counter.
+    store.handleMessage({
+      type: 'patch',
+      patch: {
+        version: 2,
+        status: 'playing',
+        seats: [],
+        cards: [{ ...store.card(10)!, counters: {} }],
+        removed: [],
+        turn: store.turn!,
+        table: store.table,
+        log: [],
+        winner: null,
+      },
+    })
+    await nextTick()
+    expect(byLabel('Remove a time counter')).toBeNull()
+  })
+
+  it('shows my commander’s tax and records / undoes a cast', async () => {
+    const { send } = await mountPile(MINE, 'command')
+    expect(document.body.querySelector('[data-play-tax]')?.textContent?.trim()).toBe('Tax 4')
+    expect(document.body.querySelector('[aria-label*="commander tax 4"]')).not.toBeNull()
+
+    click(byLabel('Record a cast from the command zone'))
+    expect(send).toHaveBeenLastCalledWith({ type: 'commander_cast', card: 11, delta: 1 })
+    click(byLabel('Undo a cast from the command zone'))
+    expect(send).toHaveBeenLastCalledWith({ type: 'commander_cast', card: 11, delta: -1 })
+  })
+
+  it('shows their exiled card’s counters but offers me nothing to change', async () => {
+    const { send } = await mountPile(THEIRS, 'exile')
+    expect(
+      document.body.querySelector('[aria-label*="Ancestral Vision"]')?.getAttribute('aria-label'),
+    ).toContain('4 time counters')
+    expect(document.body.textContent).toContain('time +4')
+    expect(byLabel('Remove a time counter')).toBeNull()
+    expect(send).not.toHaveBeenCalled()
   })
 })

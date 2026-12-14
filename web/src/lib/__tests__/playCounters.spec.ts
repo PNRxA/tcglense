@@ -1,0 +1,73 @@
+import { describe, expect, it } from 'vitest'
+import {
+  MAX_PLAYER_COUNTERS,
+  canAddPlayerCounter,
+  cardHasMarks,
+  commanderTax,
+  missingSuggestions,
+  normalizeCounterName,
+  playerCounterRows,
+  seatMarkers,
+} from '@/lib/playCounters'
+
+// The client half of the engine's counter bounds (`api/src/play/engine/players.rs`
+// `player_counter_name`): a name the UI sends must be one the engine keeps under the same key,
+// or "+" on a row would start a second counter instead of stepping the first.
+
+describe('normalizeCounterName', () => {
+  it('trims, collapses whitespace and lowercases, as the engine stores it', () => {
+    expect(normalizeCounterName('  Lore   Counters ')).toBe('lore counters')
+    expect(normalizeCounterName('POISON')).toBe('poison')
+  })
+
+  it('refuses an empty name, one past 24 characters, and control characters', () => {
+    expect(normalizeCounterName('   ')).toBeNull()
+    expect(normalizeCounterName('x'.repeat(24))).toBe('x'.repeat(24))
+    expect(normalizeCounterName('x'.repeat(25))).toBeNull()
+    expect(normalizeCounterName('a\u0007b')).toBeNull()
+  })
+})
+
+describe('player counter rows and the cap', () => {
+  it('orders poison first, then the suggestions, then the rest by name; zero is gone', () => {
+    const rows = playerCounterRows({ counters: { zeal: 1, energy: 2, poison: 1, rad: 0 } })
+    expect(rows.map((row) => row.name)).toEqual(['poison', 'energy', 'zeal'])
+    expect(rows[2]!.label).toBe('Zeal')
+  })
+
+  it('stops offering a new counter at twelve', () => {
+    const eleven = Object.fromEntries(
+      Array.from({ length: MAX_PLAYER_COUNTERS - 1 }, (_, i) => [`c${i}`, 1]),
+    )
+    expect(canAddPlayerCounter({ counters: eleven })).toBe(true)
+    expect(canAddPlayerCounter({ counters: { ...eleven, last: 1 } })).toBe(false)
+  })
+
+  it('suggests only what the seat is not tracking yet', () => {
+    expect(missingSuggestions({ counters: { poison: 2 } })).not.toContain('poison')
+    expect(missingSuggestions({ counters: {} })).toContain('ring')
+  })
+})
+
+describe('seatMarkers and card marks', () => {
+  it('lists poison, designations, flags, then counters, and can leave the counters out', () => {
+    const seat = { id: 2, counters: { poison: 1 }, flags: ['citys_blessing' as const] }
+    const table = { monarch: 2, initiative: 2, day_night: null }
+    expect(seatMarkers(seat, table).map((m) => m.key)).toEqual([
+      'c:poison',
+      'd:monarch',
+      'd:initiative',
+      'f:citys_blessing',
+    ])
+    expect(seatMarkers(seat, table, { counters: false }).map((m) => m.key)).not.toContain(
+      'c:poison',
+    )
+  })
+
+  it('reads a commander’s tax and whether a card carries anything', () => {
+    expect(commanderTax({ commander_casts: 3 })).toBe(6)
+    expect(cardHasMarks({ counters: {}, commander_casts: 0 })).toBe(false)
+    expect(cardHasMarks({ counters: { time: 1 }, commander_casts: 0 })).toBe(true)
+    expect(cardHasMarks({ counters: {}, commander_casts: 1 })).toBe(true)
+  })
+})

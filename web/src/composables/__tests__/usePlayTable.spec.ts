@@ -25,6 +25,7 @@ function seat(overrides: Partial<PlaySeatSnapshot> & { id: number }): PlaySeatSn
     counters: {},
     commander_damage: {},
     out: false,
+    flags: [],
     connected: true,
     library_count: 90,
     hand_count: 1,
@@ -74,6 +75,7 @@ function card(id: number, zone: PlayCardView['zone'], owner = 1): PlayCardView {
     y: 0.5,
     attached_to: null,
     power_toughness: null,
+    commander_casts: 0,
   }
 }
 
@@ -88,6 +90,7 @@ function snapshot(overrides: Partial<PlaySnapshot> = {}): PlaySnapshot {
     cards: [card(101, 'hand'), card(111, 'battlefield')],
     turn: { number: 1, active_seat: 1, phase: 'main1' },
     log: [],
+    table: { monarch: null, initiative: null, day_night: null },
     winner: null,
     ...overrides,
   }
@@ -250,5 +253,118 @@ describe('usePlayTable', () => {
     // Chat is not a table verb — a pod talks after the game.
     api.chat('gg')
     expect(send).toHaveBeenCalledWith({ type: 'chat', text: 'gg' })
+  })
+})
+
+describe('usePlayTable — counters and trackers', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+  })
+
+  afterEach(() => {
+    while (mounted.length) mounted.pop()?.unmount()
+  })
+
+  /** One of my cards in exile with a time counter, and my commander in the command zone. */
+  function withPiles(over: Partial<PlaySnapshot> = {}): PlaySnapshot {
+    const exiled: PlayCardView = { ...card(121, 'exile'), counters: { time: 2 } }
+    const commander: PlayCardView = {
+      ...card(131, 'command'),
+      def: { ...card(131, 'command').def!, is_commander: true },
+      commander_casts: 1,
+    }
+    return snapshot({
+      seats: [seat({ id: 1, exile: [121], command: [131] })],
+      cards: [card(101, 'hand'), card(111, 'battlefield'), exiled, commander],
+      ...over,
+    })
+  }
+
+  it('runs a menu sequence on an exile card: −1, −1 and the "−" is gone at zero', () => {
+    const { api, store, send } = makeTable(withPiles())
+    const exiled = () => api.store.card(121)!
+    const down = () => api.menuFor(exiled(), 'exile').find((action) => action.id === 'counter_down')
+
+    api.runMenuAction('counter_down', exiled(), down()!.counter)
+    expect(send).toHaveBeenLastCalledWith({ type: 'counter', card: 121, name: 'time', delta: -1 })
+
+    // The server answers; the next "−" reads the new count.
+    store.handleMessage({
+      type: 'patch',
+      patch: {
+        version: 2,
+        status: 'playing',
+        seats: [],
+        cards: [{ ...exiled(), counters: { time: 1 } }],
+        removed: [],
+        turn: store.turn!,
+        table: store.table,
+        log: [],
+        winner: null,
+      },
+    })
+    api.runMenuAction('counter_down', exiled(), down()!.counter)
+    expect(send).toHaveBeenLastCalledWith({ type: 'counter', card: 121, name: 'time', delta: -1 })
+
+    store.handleMessage({
+      type: 'patch',
+      patch: {
+        version: 3,
+        status: 'playing',
+        seats: [],
+        cards: [{ ...exiled(), counters: {} }],
+        removed: [],
+        turn: store.turn!,
+        table: store.table,
+        log: [],
+        winner: null,
+      },
+    })
+    expect(down()).toBeUndefined()
+    expect(send).toHaveBeenCalledTimes(2)
+  })
+
+  it('records and undoes a commander cast with the exact payload', () => {
+    const { api, send } = makeTable(withPiles())
+    const commander = api.store.card(131)!
+    const ids = api.menuFor(commander, 'command').map((action) => action.id)
+    expect(ids).toEqual(expect.arrayContaining(['commander_cast', 'commander_uncast']))
+
+    api.runMenuAction('commander_cast', commander)
+    expect(send).toHaveBeenLastCalledWith({ type: 'commander_cast', card: 131, delta: 1 })
+    api.runMenuAction('commander_uncast', commander)
+    expect(send).toHaveBeenLastCalledWith({ type: 'commander_cast', card: 131, delta: -1 })
+  })
+
+  it('offers a spectator nothing to change on any card', () => {
+    const { api } = makeTable(withPiles({ viewer_seat: null }))
+    for (const id of [121, 131]) {
+      const card = api.store.card(id)!
+      const actions = api.menuFor(card, card.zone).map((action) => action.id)
+      expect(actions).toEqual(['view'])
+    }
+    expect(api.canTrack.value).toBe(false)
+  })
+
+  it('sends the tracker verbs only while my seat is still in the game', () => {
+    const { api, send } = makeTable()
+    api.setDesignation('monarch', true)
+    api.setSeatFlag('citys_blessing', true)
+    api.setDayNight('night')
+    api.setDayNight(null)
+    api.playerCounter('rad', 1)
+    expect(send.mock.calls.map(([action]) => action)).toEqual([
+      { type: 'set_designation', designation: 'monarch', held: true },
+      { type: 'set_seat_flag', flag: 'citys_blessing', on: true },
+      { type: 'set_day_night', value: 'night' },
+      { type: 'set_day_night', value: null },
+      { type: 'player_counter', name: 'rad', delta: 1 },
+    ])
+
+    setActivePinia(createPinia())
+    const out = makeTable(snapshot({ seats: [seat({ id: 1, out: true })] }))
+    out.api.setDesignation('monarch', true)
+    out.api.setDayNight('day')
+    expect(out.send).not.toHaveBeenCalled()
   })
 })

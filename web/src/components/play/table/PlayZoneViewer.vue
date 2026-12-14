@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import PlayCard from '@/components/play/table/PlayCard.vue'
 import PlayCardMenu from '@/components/play/table/PlayCardMenu.vue'
+import PlayCardCounterControls from '@/components/play/table/PlayCardCounterControls.vue'
 import { usePlayTableContext } from '@/composables/usePlayTable'
 import { cardName, zoneLabel } from '@/lib/playTable'
 import type { PlayCardView, PlayZone } from '@/lib/api/play'
@@ -198,6 +199,12 @@ function onOpenChange(value: boolean) {
               <PlayCard :card="card" :game="table.store.game" size="small" />
             </PlayCardMenu>
             <PlayCard v-else :card="card" :game="table.store.game" size="small" />
+
+            <!-- My own public pile: its counters and a commander's casts, as steppers. -->
+            <PlayCardCounterControls
+              v-if="ownZone && !isPeek && viewerZone !== 'hand'"
+              :card="card"
+            />
 
             <!-- My own pile: the two moves worth a button, so touch never needs the menu. -->
             <div v-if="ownZone && !isPeek" class="flex justify-center gap-1">
