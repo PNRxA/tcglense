@@ -136,8 +136,10 @@ export function tokenFromCard(card: Card, count: unknown): CreateTokenAction {
   return {
     type: 'create_token',
     name: clampTokenText(name, PLAY_TOKEN_TEXT_MAX) ?? 'Token',
-    // An id that wouldn't fit is dropped rather than refused: the copy renders as text.
-    card_id: card.id.length <= PLAY_TOKEN_CARD_ID_MAX ? card.id : null,
+    // An id that wouldn't fit is dropped rather than refused: the copy renders as text. So
+    // is the id of a printing with no image — the engine reads "has an id" as "has art", and
+    // the table would draw a broken image instead of the text card.
+    card_id: card.has_image && card.id.length <= PLAY_TOKEN_CARD_ID_MAX ? card.id : null,
     type_line: clampTokenText(typeLine, PLAY_TOKEN_TEXT_MAX),
     power_toughness:
       power && toughness ? clampTokenText(`${power}/${toughness}`, PLAY_TOKEN_PT_MAX) : null,

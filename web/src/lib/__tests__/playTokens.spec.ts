@@ -110,6 +110,10 @@ describe('clamps', () => {
 })
 
 describe('tokenFromCard', () => {
+  it('sends no card id for a printing without an image, so it renders as text', () => {
+    expect(tokenFromCard(card({ has_image: false }), 1).card_id).toBeNull()
+  })
+
   it('sends an ordinary token printing as it is, with no position', () => {
     expect(tokenFromCard(card(), 2)).toEqual({
       type: 'create_token',

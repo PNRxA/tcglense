@@ -216,6 +216,7 @@ describe('PlayTokenDialog', () => {
       data: [
         result({
           id: 'long-1',
+          has_image: true,
           name: 'N'.repeat(150),
           type_line: 'T'.repeat(150),
         }),

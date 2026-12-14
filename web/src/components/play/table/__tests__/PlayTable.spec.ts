@@ -332,8 +332,10 @@ describe('PlayTable', () => {
     // My hand: playing and revealing, never tapping.
     expect(byCard.get(101)).toEqual(expect.arrayContaining(['play', 'reveal']))
     expect(byCard.get(101)).not.toContain('tap')
-    // Their permanent: the one reach across the table, and a closer look.
-    expect(byCard.get(211)).toEqual(['take_control', 'view'])
+    // Their permanent: the reaches across the table, and a closer look.
+    expect(byCard.get(211)).toEqual(['take_control', 'clone', 'view'])
+    // Their face-down permanent: no def in my view, so nothing to copy.
+    expect(byCard.get(212)).toEqual(['take_control', 'view'])
   })
 
   it('reads the log with the seat that did it, and chat as speech', () => {
@@ -617,5 +619,296 @@ describe('PlayTable hand selection', () => {
     await wrapper.vm.$nextTick()
     // The preview is a fixed overlay; on touch it must never appear at all.
     expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+  })
+})
+
+/** Open a card's context menu the way a right-click does; reka portals it to the body. */
+async function openMenu(el: Element) {
+  el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+  await nextTick()
+  await nextTick()
+}
+
+/** The open menu's entries, by the text they show. */
+function menuItems(): string[] {
+  return [...document.body.querySelectorAll('[role="menuitem"]')].map(
+    (el) => el.textContent?.trim() ?? '',
+  )
+}
+
+/** Choose one entry of the open menu, as a click on it does. */
+async function choose(label: string) {
+  const item = [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+    (el) => el.textContent?.trim() === label,
+  )
+  expect(item, `menu entry "${label}" in ${JSON.stringify(menuItems())}`).toBeDefined()
+  item!.click()
+  await nextTick()
+  await nextTick()
+}
+
+/** A dialog button (dialogs portal to the body), by its text. */
+function bodyButton(text: string): HTMLElement | undefined {
+  return [...document.body.querySelectorAll<HTMLElement>('button')].find(
+    (b) => b.textContent?.trim() === text,
+  )
+}
+
+const THIRD = 3
+
+/** A modal double-faced card: two faces, a picture each. */
+const VALKI = def('Valki, God of Lies', {
+  faces: [
+    { ...def('x').faces[0]!, name: 'Valki, God of Lies', type_line: 'Legendary Creature' },
+    { ...def('x').faces[0]!, name: 'Tibalt, Cosmic Impostor', type_line: 'Planeswalker' },
+  ],
+  back_image: true,
+})
+
+/** A split card: two faces on one picture. */
+const FIRE_ICE = def('Fire // Ice', {
+  faces: [
+    { ...def('x').faces[0]!, name: 'Fire', type_line: 'Instant' },
+    { ...def('x').faces[0]!, name: 'Ice', type_line: 'Instant' },
+  ],
+})
+
+describe('PlayTable card menus: copy, give control, play a back face', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+  })
+
+  afterEach(() => {
+    while (mounted.length) mounted.pop()?.unmount()
+    document.body.innerHTML = ''
+  })
+
+  it('copies my own permanent and gives it to the one other seat, from its menu', async () => {
+    const { wrapper, send } = mountTable()
+    await openMenu(wrapper.get('[aria-label="Llanowar Elves"]').element)
+    expect(menuItems()).toEqual(expect.arrayContaining(['Make a token copy', 'Give control to Bo']))
+    expect(menuItems()).not.toContain('Take control')
+    await choose('Make a token copy')
+    expect(send).toHaveBeenLastCalledWith({ type: 'clone_card', card: 111 })
+
+    await openMenu(wrapper.get('[aria-label="Llanowar Elves"]').element)
+    await choose('Give control to Bo')
+    expect(send).toHaveBeenLastCalledWith({ type: 'give_control', card: 111, to: THEIRS })
+  })
+
+  it("copies an opponent's permanent from their board, but never their face-down one", async () => {
+    const { wrapper, send } = mountTable()
+    const board = wrapper.get('[aria-label="Bo, 37 life"]')
+    await openMenu(board.get('[aria-label="Birds of Paradise"]').element)
+    expect(menuItems()).toEqual(['Take control', 'Make a token copy', 'View larger'])
+    await choose('Make a token copy')
+    expect(send).toHaveBeenLastCalledWith({ type: 'clone_card', card: 211 })
+
+    await openMenu(board.get('[aria-label="Face-down card, face down"]').element)
+    expect(menuItems()).toEqual(['Take control', 'View larger'])
+  })
+
+  it("copies a card out of an opponent's graveyard in the zone viewer", async () => {
+    const base = snapshot()
+    const { wrapper, send } = mountTable(
+      snapshot({
+        seats: base.seats.map((s) => (s.id === THEIRS ? { ...s, graveyard: [221] } : s)),
+        cards: [...base.cards, view(221, 'graveyard', THEIRS, def('Grave Titan'))],
+      }),
+    )
+    const board = wrapper.get('[aria-label="Bo, 37 life"]')
+    await board
+      .findAll('button')
+      .find((b) => b.text().startsWith('Graveyard'))!
+      .trigger('click')
+    await nextTick()
+    await nextTick()
+    const dialog = document.body.querySelector('[role="dialog"]')!
+    expect(dialog.textContent).toContain("Bo's graveyard")
+
+    // Its context menu says it in the table's words…
+    await openMenu(dialog.querySelector('[aria-label="Grave Titan"]')!)
+    expect(menuItems()).toEqual(['Make a token copy', 'View larger'])
+    await choose('Make a token copy')
+    expect(send).toHaveBeenLastCalledWith({ type: 'clone_card', card: 221 })
+    send.mockClear()
+
+    // …and a finger gets a button for it, with no long press.
+    const copy = bodyButton('Copy')
+    expect(copy).toBeDefined()
+    copy!.click()
+    expect(send).toHaveBeenCalledWith({ type: 'clone_card', card: 221 })
+  })
+
+  it('picks the receiver in a dialog when more than one seat could take it', async () => {
+    const base = snapshot()
+    const { wrapper, send } = mountTable(
+      snapshot({
+        seats: [
+          ...base.seats,
+          seat({ id: THIRD, seat_index: 2, name: 'Cy' }),
+          seat({ id: 4, seat_index: 3, name: 'Di', out: true }),
+        ],
+      }),
+    )
+    await openMenu(wrapper.get('[aria-label="Llanowar Elves"]').element)
+    expect(menuItems()).not.toContain('Give control to Bo')
+    await choose('Give control to…')
+    const picks = [...document.body.querySelectorAll<HTMLElement>('[data-play-give-to]')]
+    // Every other seat still in the game — never me, never the seat that is out.
+    expect(picks.map((b) => b.textContent?.trim())).toEqual(['Bo', 'Cy'])
+    picks[1]!.click()
+    await nextTick()
+    expect(send).toHaveBeenLastCalledWith({ type: 'give_control', card: 111, to: THIRD })
+    await nextTick()
+    expect(document.body.querySelector('[data-play-give-to]')).toBeNull()
+  })
+
+  it('plays a double-faced card from hand as its back face, with no position', async () => {
+    const base = snapshot()
+    const { wrapper, send } = mountTable(
+      snapshot({ cards: base.cards.map((c) => (c.id === 101 ? { ...c, def: VALKI } : c)) }),
+    )
+    await openMenu(wrapper.get('[aria-label="Valki, God of Lies"]').element)
+    expect(menuItems()).toContain('Transform')
+    await choose('Play as Tibalt, Cosmic Impostor')
+    expect(send).toHaveBeenLastCalledWith({
+      type: 'move_card',
+      card: 101,
+      zone: 'battlefield',
+      placement: null,
+      x: null,
+      y: null,
+      face_down: null,
+      face: 1,
+    })
+  })
+
+  it('keeps the back face in the hand bar\'s "more" list, off its three quick buttons', async () => {
+    const base = snapshot()
+    const { wrapper } = mountTable(
+      snapshot({ cards: base.cards.map((c) => (c.id === 101 ? { ...c, def: VALKI } : c)) }),
+    )
+    const card = wrapper.get('[aria-label="Valki, God of Lies"]')
+    pointer(card.element, 'pointerdown', 10, 10)
+    pointer(window, 'pointerup', 10, 10)
+    await nextTick()
+    const bar = wrapper.findComponent(PlayHandActionBar)
+    const more = (bar.vm as unknown as { more: { id: string; label: string }[] }).more
+    expect(more.find((a) => a.id === 'play_back_face')?.label).toBe(
+      'Play as Tibalt, Cosmic Impostor',
+    )
+    expect(bar.findAll('button').map((b) => b.text())).not.toContain(
+      'Play as Tibalt, Cosmic Impostor',
+    )
+  })
+
+  it('offers no back face for a split card, and calls its toggle what it is', async () => {
+    const base = snapshot()
+    const { wrapper } = mountTable(
+      snapshot({ cards: base.cards.map((c) => (c.id === 101 ? { ...c, def: FIRE_ICE } : c)) }),
+    )
+    await openMenu(wrapper.get('[aria-label="Fire"]').element)
+    expect(menuItems()).toContain('Play')
+    expect(menuItems()).toContain('Switch half')
+    expect(menuItems()).not.toContain('Transform')
+    expect(menuItems().some((label) => label.startsWith('Play as'))).toBe(false)
+  })
+
+  it('offers a spectator nothing but a closer look', async () => {
+    const { wrapper } = mountTable(snapshot({ viewer_seat: null }))
+    const board = wrapper.findAll('article').find((a) => a.text().includes('Bo'))!
+    await openMenu(board.get('[aria-label="Birds of Paradise"]').element)
+    expect(menuItems()).toEqual(['View larger'])
+  })
+})
+
+describe('PlayTable across patches: a copy and a change of control, in sequence', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+  })
+
+  afterEach(() => {
+    while (mounted.length) mounted.pop()?.unmount()
+    document.body.innerHTML = ''
+  })
+
+  /** A patch the way the socket delivers one, one version on from the store's. */
+  function patch(
+    store: ReturnType<typeof usePlayRoomStore>,
+    seats: PlaySeatSnapshot[],
+    cards: PlayCardView[],
+  ) {
+    store.handleMessage({
+      type: 'patch',
+      patch: {
+        version: store.version + 1,
+        status: 'playing',
+        seats,
+        cards,
+        removed: [],
+        turn: store.turn!,
+        log: [],
+        winner: null,
+      },
+    })
+  }
+
+  it('a copy is my own permanent; a card I gave away is theirs to me', async () => {
+    const { wrapper, store, send } = mountTable()
+    const mine = () => store.seatById(MINE)!
+    const theirs = () => store.seatById(THEIRS)!
+
+    // 1. Copy their Birds: the server answers with a token on *my* battlefield.
+    const board = () => wrapper.get('[aria-label="Bo, 37 life"]')
+    await openMenu(board().get('[aria-label="Birds of Paradise"]').element)
+    await choose('Make a token copy')
+    expect(send).toHaveBeenLastCalledWith({ type: 'clone_card', card: 211 })
+    const birds = store.card(211)!
+    patch(
+      store,
+      [{ ...mine(), battlefield: [...mine().battlefield, 300] }],
+      [view(300, 'battlefield', MINE, { ...birds.def!, is_token: true }, { x: 0.1, y: 0.1 })],
+    )
+    await nextTick()
+
+    // The copy sits on my board and has my permanent's whole menu — a token's moves off the
+    // battlefield marked destructive, because it stops existing.
+    const myBoard = wrapper.get('[aria-label="Battlefield"][data-play-drop="battlefield"]')
+    const copy = myBoard.get('[aria-label="Birds of Paradise"]')
+    await openMenu(copy.element)
+    expect(menuItems()).toEqual(
+      expect.arrayContaining(['Tap', 'Make a token copy', 'Give control to Bo', 'To graveyard']),
+    )
+    expect(menuItems()).not.toContain('Take control')
+    const bin = [...document.body.querySelectorAll('[role="menuitem"]')].find(
+      (el) => el.textContent?.trim() === 'To graveyard',
+    )
+    expect(bin?.getAttribute('data-variant')).toBe('destructive')
+    await choose('Tap')
+    expect(send).toHaveBeenLastCalledWith({ type: 'tap', card: 300, tapped: true })
+
+    // 2. Give my Elves to Bo: the patch moves it onto their board, under their control.
+    await openMenu(myBoard.get('[aria-label="Llanowar Elves"]').element)
+    await choose('Give control to Bo')
+    expect(send).toHaveBeenLastCalledWith({ type: 'give_control', card: 111, to: THEIRS })
+    const elves = store.card(111)!
+    patch(
+      store,
+      [
+        { ...mine(), battlefield: mine().battlefield.filter((id) => id !== 111) },
+        { ...theirs(), battlefield: [...theirs().battlefield, 111] },
+      ],
+      [{ ...elves, controller: THEIRS, x: 0.4, y: 0.1 }],
+    )
+    await nextTick()
+
+    expect(myBoard.find('[aria-label="Llanowar Elves"]').exists()).toBe(false)
+    const given = board().get('[aria-label="Llanowar Elves"]')
+    // Still mine by ownership, theirs by control: the opponent-card menu now.
+    await openMenu(given.element)
+    expect(menuItems()).toEqual(['Take control', 'Make a token copy', 'View larger'])
+    await choose('Take control')
+    expect(send).toHaveBeenLastCalledWith({ type: 'take_control', card: 111, x: null, y: null })
   })
 })
