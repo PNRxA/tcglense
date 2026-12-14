@@ -29,10 +29,16 @@ pub(super) fn life(
         return Err(ActionError::Invalid("that life change is out of bounds"));
     }
     let pos = require_seat(state, actor)?;
-    let life = state.seats[pos]
-        .life
-        .saturating_add(delta)
-        .clamp(MIN_LIFE, MAX_LIFE);
+    let before = state.seats[pos].life;
+    let life = before.saturating_add(delta).clamp(MIN_LIFE, MAX_LIFE);
+    // A step the clamp swallows whole would log a change that never happened.
+    if life == before {
+        return Err(ActionError::Invalid(if delta > 0 {
+            "life is already at its maximum"
+        } else {
+            "life is already at its minimum"
+        }));
+    }
     state.seats[pos].life = life;
     changes.seats.insert(actor);
     let verb = if delta > 0 { "gained" } else { "lost" };
@@ -48,7 +54,8 @@ pub(super) fn life(
 }
 
 /// One of [`PLAYER_COUNTERS`]; the result floors at zero (which removes the key) and
-/// clamps at [`MAX_TOTAL`].
+/// clamps at [`MAX_TOTAL`]. A step that changes nothing (a decrement at zero, an increment
+/// at the ceiling) is refused, so the log never records a no-op.
 pub(super) fn player_counter(
     state: &mut RoomState,
     actor: SeatId,
@@ -67,13 +74,15 @@ pub(super) fn player_counter(
     }
     let pos = require_seat(state, actor)?;
     let seat = &mut state.seats[pos];
-    let total = seat
-        .counters
-        .get(&name)
-        .copied()
-        .unwrap_or(0)
-        .saturating_add(delta)
-        .clamp(0, MAX_TOTAL);
+    let before = seat.counters.get(&name).copied().unwrap_or(0);
+    let total = before.saturating_add(delta).clamp(0, MAX_TOTAL);
+    if total == before {
+        return Err(ActionError::Invalid(if delta > 0 {
+            "that counter is already at its maximum"
+        } else {
+            "that counter is already at zero"
+        }));
+    }
     if total == 0 {
         seat.counters.remove(&name);
     } else {
@@ -92,7 +101,8 @@ pub(super) fn player_counter(
 }
 
 /// Commander damage the actor **took** from `from_seat`'s commander; the total floors at
-/// zero (which removes the entry) and clamps at [`MAX_TOTAL`].
+/// zero (which removes the entry) and clamps at [`MAX_TOTAL`]. A step that changes nothing
+/// is refused, like [`player_counter`]'s.
 pub(super) fn commander_damage(
     state: &mut RoomState,
     actor: SeatId,
@@ -109,13 +119,15 @@ pub(super) fn commander_damage(
     let source_name = state.seats[source].name.clone();
     let pos = require_seat(state, actor)?;
     let seat = &mut state.seats[pos];
-    let total = seat
-        .commander_damage
-        .get(&from_seat)
-        .copied()
-        .unwrap_or(0)
-        .saturating_add(delta)
-        .clamp(0, MAX_TOTAL);
+    let before = seat.commander_damage.get(&from_seat).copied().unwrap_or(0);
+    let total = before.saturating_add(delta).clamp(0, MAX_TOTAL);
+    if total == before {
+        return Err(ActionError::Invalid(if delta > 0 {
+            "that commander damage is already at its maximum"
+        } else {
+            "that commander damage is already at zero"
+        }));
+    }
     if total == 0 {
         seat.commander_damage.remove(&from_seat);
     } else {
@@ -140,32 +152,12 @@ pub(super) fn pass_turn(
     now: DateTime<Utc>,
 ) -> Result<(), ActionError> {
     let who = seat_name(state, actor);
-    let order = turn_order(state);
-    if order.is_empty() {
+    if state.seats.is_empty() {
         return Err(ActionError::NoSuchSeat);
     }
-    let current = state
-        .turn
-        .active_seat
-        .and_then(|id| order.iter().position(|i| state.seats[*i].id == id));
-    let start = current.map(|p| p + 1).unwrap_or(0);
-    let mut next = None;
-    for step in 0..order.len() {
-        let index = order[(start + step) % order.len()];
-        if !state.seats[index].out {
-            next = Some(index);
-            break;
-        }
-    }
-    let Some(index) = next else {
+    let Some((next_name, number)) = advance_turn(state) else {
         return Err(ActionError::Invalid("no seat is left to take a turn"));
     };
-    let next_id = state.seats[index].id;
-    let next_name = state.seats[index].name.clone();
-    state.turn.active_seat = Some(next_id);
-    state.turn.phase = Phase::Untap;
-    state.turn.number = state.turn.number.saturating_add(1);
-    let number = state.turn.number;
     push_log(
         state,
         now,
@@ -175,6 +167,28 @@ pub(super) fn pass_turn(
     );
 
     Ok(())
+}
+
+/// The turn walk [`pass_turn`] and [`concede`] share: from the seat after the active one in
+/// table order (the first seat when none is active), wrapping, the first seat not `out`
+/// becomes active — the active seat itself comes last, so it keeps the turn only when it is
+/// the one seat still in. The phase goes back to `Untap` and the turn count goes up by one.
+/// Answers the new active seat's name and the turn number, or `None` (nothing written)
+/// when every seat is out.
+fn advance_turn(state: &mut RoomState) -> Option<(String, u32)> {
+    let order = turn_order(state);
+    let current = state
+        .turn
+        .active_seat
+        .and_then(|id| order.iter().position(|i| state.seats[*i].id == id));
+    let start = current.map(|p| p + 1).unwrap_or(0);
+    let index = (0..order.len())
+        .map(|step| order[(start + step) % order.len()])
+        .find(|index| !state.seats[*index].out)?;
+    state.turn.active_seat = Some(state.seats[index].id);
+    state.turn.phase = Phase::Untap;
+    state.turn.number = state.turn.number.saturating_add(1);
+    Some((state.seats[index].name.clone(), state.turn.number))
 }
 
 pub(super) fn set_phase(
@@ -196,7 +210,9 @@ pub(super) fn set_phase(
     Ok(())
 }
 
-/// Host only: point the turn at a seat without advancing the count.
+/// Host only: point the turn at a seat without advancing the count. A seat that is out of
+/// the game can't be given the turn — it could do nothing with it. The host may do this even
+/// after conceding (see `apply`), so a table whose host is out is never stranded.
 pub(super) fn set_active(
     state: &mut RoomState,
     actor: SeatId,
@@ -206,6 +222,9 @@ pub(super) fn set_active(
     let who = seat_name(state, actor);
     require_host(state, actor)?;
     let pos = seat_pos(state, seat).ok_or(ActionError::NoSuchSeat)?;
+    if state.seats[pos].out {
+        return Err(ActionError::Invalid("that seat is out of the game"));
+    }
     let name = state.seats[pos].name.clone();
     state.turn.active_seat = Some(seat);
     push_log(
@@ -279,7 +298,10 @@ pub(super) fn chat(
     Ok(())
 }
 
-/// The actor drops out; the last seat standing wins.
+/// The actor drops out; the last seat standing wins. When the game goes on and the actor
+/// held the turn, the turn moves on exactly as a pass would ([`advance_turn`]: the next seat
+/// still in, `Untap`, the count +1) — an out seat can't act, so leaving the turn on it would
+/// strand the table. Still one log line: "… conceded — Cara's turn (turn 4)".
 pub(super) fn concede(
     state: &mut RoomState,
     actor: SeatId,
@@ -300,6 +322,13 @@ pub(super) fn concede(
         state.winner = Some(winner);
         changes.seats.insert(winner);
         format!("{who} conceded — {winner_name} wins")
+    } else if !alive.is_empty() && state.turn.active_seat == Some(actor) {
+        match advance_turn(state) {
+            Some((next_name, number)) => {
+                format!("{who} conceded — {next_name}'s turn (turn {number})")
+            }
+            None => format!("{who} conceded"),
+        }
     } else {
         format!("{who} conceded")
     };

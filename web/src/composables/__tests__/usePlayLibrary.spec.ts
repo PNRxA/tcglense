@@ -310,9 +310,22 @@ describe('usePlayLibrary, moving cards without looking', () => {
     expect(api.canStopRevealing.value).toBe(true)
   })
 
-  it('stands every library verb down once the game is finished', () => {
-    const { api, send } = makeTable(snapshot({ status: 'finished', winner: ME }))
-    vi.spyOn(window, 'prompt').mockReturnValue('3')
+  it.each([
+    ['the game is finished', snapshot({ status: 'finished', winner: ME })],
+    // `canAct`'s other two gates: a seat that conceded, and a spectator (no seat of mine).
+    [
+      'my seat conceded',
+      snapshot({
+        seats: [
+          seat({ id: ME, out: true }),
+          seat({ id: BO, seat_index: 1, name: 'Bo', hand: null, battlefield: [] }),
+        ],
+      }),
+    ],
+    ['I only watch', snapshot({ viewer_seat: null })],
+  ])('stands every library verb down once %s, and asks nothing', (_, state) => {
+    const { api, send } = makeTable(state)
+    const prompt = vi.spyOn(window, 'prompt').mockReturnValue('3')
     api.mill()
     api.exileTop()
     api.playTopFaceDown()
@@ -323,6 +336,8 @@ describe('usePlayLibrary, moving cards without looking', () => {
     api.keepTopRevealed(true)
     api.lookTop()
     api.searchLibrary()
+    expect(api.askFromTop()).toBeNull()
+    expect(prompt).not.toHaveBeenCalled()
     expect(send).not.toHaveBeenCalled()
   })
 })

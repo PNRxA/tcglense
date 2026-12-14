@@ -26,6 +26,9 @@ import { usePlayTableContext } from '@/composables/usePlayTable'
 // "Stop revealing" ends a one-shot `reveal_top`, so it is offered only while one can be
 // showing (`canStopRevealing`): not for the standing rule's lone card, which only the checkbox
 // turns off.
+//
+// Every verb goes flat (`canAct`) for a spectator, a seat that conceded and a finished game —
+// the socket would refuse them all — but "View revealed cards" stays: looking is for everyone.
 withDefaults(defineProps<{ side?: 'top' | 'bottom' }>(), { side: 'bottom' })
 
 const table = usePlayTableContext()
@@ -33,20 +36,36 @@ const table = usePlayTableContext()
 
 <template>
   <DropdownMenuContent align="start" :side="side" class="w-60">
-    <DropdownMenuItem @select="table.draw(1)">Draw a card</DropdownMenuItem>
-    <DropdownMenuItem @select="table.draw(7)">Draw seven</DropdownMenuItem>
-    <DropdownMenuItem @select="table.drawFromBottom()">Draw from the bottom</DropdownMenuItem>
+    <DropdownMenuItem :disabled="!table.canAct.value" @select="table.draw(1)"
+      >Draw a card</DropdownMenuItem
+    >
+    <DropdownMenuItem :disabled="!table.canAct.value" @select="table.draw(7)"
+      >Draw seven</DropdownMenuItem
+    >
+    <DropdownMenuItem :disabled="!table.canAct.value" @select="table.drawFromBottom()"
+      >Draw from the bottom</DropdownMenuItem
+    >
     <DropdownMenuSeparator />
-    <DropdownMenuItem @select="table.lookTop()">Look at the top…</DropdownMenuItem>
-    <DropdownMenuItem @select="table.searchLibrary()">Search library…</DropdownMenuItem>
+    <DropdownMenuItem :disabled="!table.canAct.value" @select="table.lookTop()"
+      >Look at the top…</DropdownMenuItem
+    >
+    <DropdownMenuItem :disabled="!table.canAct.value" @select="table.searchLibrary()"
+      >Search library…</DropdownMenuItem
+    >
     <DropdownMenuSeparator />
     <DropdownMenuLabel class="text-muted-foreground text-xs font-normal">
       Without looking
     </DropdownMenuLabel>
-    <DropdownMenuItem @select="table.mill()">Mill…</DropdownMenuItem>
-    <DropdownMenuItem @select="table.exileTop()">Exile from the top…</DropdownMenuItem>
-    <DropdownMenuItem @select="table.playTopFaceDown()">Play top card face down</DropdownMenuItem>
-    <DropdownMenuItem @select="table.bottomToGraveyard()">
+    <DropdownMenuItem :disabled="!table.canAct.value" @select="table.mill()"
+      >Mill…</DropdownMenuItem
+    >
+    <DropdownMenuItem :disabled="!table.canAct.value" @select="table.exileTop()"
+      >Exile from the top…</DropdownMenuItem
+    >
+    <DropdownMenuItem :disabled="!table.canAct.value" @select="table.playTopFaceDown()"
+      >Play top card face down</DropdownMenuItem
+    >
+    <DropdownMenuItem :disabled="!table.canAct.value" @select="table.bottomToGraveyard()">
       Bottom card to graveyard
     </DropdownMenuItem>
     <DropdownMenuSeparator />
@@ -57,18 +76,29 @@ const table = usePlayTableContext()
     >
       View revealed cards
     </DropdownMenuItem>
-    <DropdownMenuItem @select="table.revealTop()">Reveal the top…</DropdownMenuItem>
-    <DropdownMenuItem v-if="table.canStopRevealing.value" @select="table.stopRevealing()">
+    <DropdownMenuItem :disabled="!table.canAct.value" @select="table.revealTop()"
+      >Reveal the top…</DropdownMenuItem
+    >
+    <DropdownMenuItem
+      v-if="table.canStopRevealing.value"
+      :disabled="!table.canAct.value"
+      @select="table.stopRevealing()"
+    >
       Stop revealing
     </DropdownMenuItem>
     <DropdownMenuCheckboxItem
+      :disabled="!table.canAct.value"
       :model-value="table.myKeepsTopRevealed.value"
       @select="table.keepTopRevealed(!table.myKeepsTopRevealed.value)"
     >
       Play with the top card revealed
     </DropdownMenuCheckboxItem>
     <DropdownMenuSeparator />
-    <DropdownMenuItem @select="table.shuffle()">Shuffle</DropdownMenuItem>
-    <DropdownMenuItem @select="table.mulligan()">Mulligan…</DropdownMenuItem>
+    <DropdownMenuItem :disabled="!table.canAct.value" @select="table.shuffle()"
+      >Shuffle</DropdownMenuItem
+    >
+    <DropdownMenuItem :disabled="!table.canAct.value" @select="table.mulligan()"
+      >Mulligan…</DropdownMenuItem
+    >
   </DropdownMenuContent>
 </template>

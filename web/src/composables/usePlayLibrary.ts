@@ -21,7 +21,8 @@ type LibraryEnd = NonNullable<Extract<PlayAction, { type: 'move_from_library' }>
  * revealing the top in place, Future Sight's standing reveal), and those verbs are prompts and
  * payloads with nothing to do with pointers or previews.
  *
- * Every verb is gated on `canAct`, like the rest of the engine.
+ * Every verb is gated on `canAct`, like the rest of the engine (and `send` gates again); only
+ * opening the revealed-top viewer is not — looking through a pile is for everyone.
  */
 export interface PlayLibraryApi {
   /** My library's revealed top (`library_top`), top first — what every viewer can see. */
@@ -97,14 +98,15 @@ export function usePlayLibrary({ store, canAct, send, viewer }: PlayLibraryDeps)
   /**
    * How many cards for a public, irreversible move (mill, exile, reveal)? Strict: anything
    * but 1..=30 sends nothing, and an answer that isn't a cancel says why through the table's
-   * ordinary error line, rather than moving a clamped number of cards nobody asked for.
+   * ordinary refusal banner (`store.showError`, the path a server refusal takes), rather than
+   * moving a clamped number of cards nobody asked for.
    */
   function askMoveCount(question: string): number | null {
     const raw = window.prompt(question, '1')
     if (raw === null) return null
     const n = parseLibraryCount(raw)
     if (n === null) {
-      store.lastError = { id: null, code: 'invalid_count', message: PLAY_LIBRARY_COUNT_HINT }
+      store.showError({ id: null, code: 'invalid_count', message: PLAY_LIBRARY_COUNT_HINT })
     }
     return n
   }
@@ -173,6 +175,8 @@ export function usePlayLibrary({ store, canAct, send, viewer }: PlayLibraryDeps)
   }
 
   function askFromTop(): PlayPlacement | null {
+    // A placement is only ever asked for to send a move: nothing to ask a seat that can't act.
+    if (!canAct.value) return null
     const n = parseFromTop(
       window.prompt('Put it how many cards from the top? (1 = on top, 2 = second…)', '2'),
     )

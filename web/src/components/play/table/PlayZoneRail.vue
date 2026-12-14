@@ -44,7 +44,8 @@ import type { PlayCardView } from '@/lib/api/play'
 // mulligan — and every one of those is a decision you make deliberately. Both rails render the
 // one `PlayLibraryMenu`. The other two open the viewer, which is what "look through my
 // graveyard" means. A revealed library top shows face up on the pile (`library_top`); the
-// menu's "View revealed cards" opens it, since a click on this pile is the menu's.
+// menu's "View revealed cards" opens it, since a click on this pile is the menu's. A seat that
+// conceded keeps its rail to look at, but the library's verbs go flat with the rest (`canAct`).
 const table = usePlayTableContext()
 
 /**

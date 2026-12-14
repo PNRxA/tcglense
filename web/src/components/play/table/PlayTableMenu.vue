@@ -22,9 +22,12 @@ import { seatColor } from '@/lib/playTable'
 // Two rules decide what the menu even offers, and they are computed rather than marked up so
 // they can be asserted directly:
 //
-// - **Concede is yours.** Any seated player may scoop; a spectator has nothing to concede.
-// - **Ending the game and moving the active seat are the host's.** The engine answers
+// - **Concede is yours.** Any seated player still in the game may scoop; a spectator has
+//   nothing to concede, and neither has a seat that already did.
+// - **Ending the game and moving the active seat are the host's** — even a host who has
+//   conceded, because somebody still has to run the table (`canHost`). The engine answers
 //   `HostOnly` to anyone else, so offering them would be offering a button that can only fail.
+//   Nor is a seat that is out offered as the active one: the engine refuses that too.
 //
 // Concede is the only one that confirms, because it is the only one you can reach in one
 // press from a live game — the other two already sit behind a dialog that makes you choose
@@ -37,17 +40,25 @@ interface PlayTableMenuItem {
   id: 'concede' | 'end_game' | 'set_active'
   label: string
   destructive?: boolean
+  /** The gate this item rides: a seat in the game, or the host. */
+  enabled: boolean
 }
 
 const items = computed<PlayTableMenuItem[]>(() => {
   const out: PlayTableMenuItem[] = []
-  if (store.mySeatId !== null) out.push({ id: 'concede', label: 'Concede', destructive: true })
+  if (store.mySeat && !store.mySeat.out) {
+    out.push({ id: 'concede', label: 'Concede', destructive: true, enabled: table.canAct.value })
+  }
   if (store.isHost) {
-    out.push({ id: 'end_game', label: 'End game…' })
-    out.push({ id: 'set_active', label: 'Set active player…' })
+    const enabled = table.canHost.value
+    out.push({ id: 'end_game', label: 'End game…', enabled })
+    out.push({ id: 'set_active', label: 'Set active player…', enabled })
   }
   return out
 })
+
+/** The seats the turn may be handed to: only those still in the game. */
+const activeCandidates = computed(() => store.seats.filter((seat) => !seat.out))
 
 /** The host's items are a separate run in the menu, so the separator knows where to go. */
 const hostFrom = computed(() => items.value.findIndex((item) => item.id !== 'concede'))
@@ -83,7 +94,7 @@ function setActive(seatId: number) {
   table.send({ type: 'set_active', seat: seatId })
 }
 
-defineExpose({ items, select })
+defineExpose({ items, select, activeCandidates })
 </script>
 
 <template>
@@ -98,7 +109,7 @@ defineExpose({ items, select })
         <DropdownMenuSeparator v-if="hostFrom > 0 && index === hostFrom" />
         <DropdownMenuItem
           :variant="item.destructive ? 'destructive' : 'default'"
-          :disabled="!table.canAct.value"
+          :disabled="!item.enabled"
           @select="select(item.id)"
         >
           {{ item.label }}
@@ -184,11 +195,12 @@ defineExpose({ items, select })
       >
       <div class="mt-4 space-y-1">
         <button
-          v-for="seat in store.seats"
+          v-for="seat in activeCandidates"
           :key="seat.id"
           type="button"
           class="hover:bg-accent/50 flex w-full items-center gap-2 rounded-md border px-3 py-2 text-left text-sm transition-colors"
           :class="store.turn?.active_seat === seat.id ? 'border-primary bg-accent/40' : ''"
+          :data-play-active-seat="seat.id"
           @click="setActive(seat.id)"
         >
           <span

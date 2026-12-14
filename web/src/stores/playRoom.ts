@@ -38,7 +38,20 @@ export interface PlayError {
   id: number | null
   code: string
   message: string
+  /**
+   * Which refusal this is, counting from 1 per store. Two identical refusals in a row are two
+   * things that went wrong, and the banner keys on this so the second one shows (and is
+   * announced) too, rather than reading as "nothing changed".
+   */
+  seq: number
 }
+
+/**
+ * How long a refusal stays on screen. The timer is the store's own, not a component's: a
+ * refusal must clear on schedule whether or not whatever renders it is mounted, or it turns
+ * up later, stale, the next time that surface opens.
+ */
+export const PLAY_ERROR_TTL_MS = 6000
 
 export const usePlayRoomStore = defineStore('playRoom', () => {
   // ---- identity ----
@@ -76,6 +89,8 @@ export const usePlayRoomStore = defineStore('playRoom', () => {
   /** The last `look_top` / `search_library` answer, until the UI clears it. */
   const peek = ref<PlayPeek | null>(null)
   const lastError = ref<PlayError | null>(null)
+  let errorSeq = 0
+  let errorTimer: ReturnType<typeof setTimeout> | undefined
   /** A monotonically increasing id stamped on outgoing actions, echoed on `error`. */
   let nextActionId = 1
   /**
@@ -173,7 +188,7 @@ export const usePlayRoomStore = defineStore('playRoom', () => {
         peek.value = message.peek
         return
       case 'error':
-        lastError.value = { id: message.id, code: message.code, message: message.message }
+        showError({ id: message.id, code: message.code, message: message.message })
         return
       case 'pong':
         return
@@ -181,6 +196,17 @@ export const usePlayRoomStore = defineStore('playRoom', () => {
         closedReason.value = message.reason
         return
     }
+  }
+
+  /** Record a refusal and (re)start the one timer that clears it. */
+  function showError(error: Omit<PlayError, 'seq'>): void {
+    errorSeq += 1
+    lastError.value = { ...error, seq: errorSeq }
+    if (errorTimer !== undefined) clearTimeout(errorTimer)
+    errorTimer = setTimeout(() => {
+      errorTimer = undefined
+      lastError.value = null
+    }, PLAY_ERROR_TTL_MS)
   }
 
   function applySnapshot(snapshot: PlaySnapshot): void {
@@ -261,6 +287,9 @@ export const usePlayRoomStore = defineStore('playRoom', () => {
     socket?.disconnect()
     socket = null
     connection.value = 'idle'
+    // A refusal is about a button just pressed on *this* connection; it means nothing once
+    // the connection is gone, and its timer must not outlive the page.
+    clearError()
   }
 
   /** Forget everything (leaving the room page). */
@@ -283,7 +312,7 @@ export const usePlayRoomStore = defineStore('playRoom', () => {
     log.value = []
     winner.value = null
     peek.value = null
-    lastError.value = null
+    clearError()
   }
 
   /** Send a table action. Returns the action id (echoed on a rejection), or null if offline. */
@@ -312,6 +341,8 @@ export const usePlayRoomStore = defineStore('playRoom', () => {
   }
 
   function clearError(): void {
+    if (errorTimer !== undefined) clearTimeout(errorTimer)
+    errorTimer = undefined
     lastError.value = null
   }
 
@@ -338,6 +369,7 @@ export const usePlayRoomStore = defineStore('playRoom', () => {
     winner,
     peek,
     lastError,
+    showError,
     mySeat,
     isHost,
     opponents,

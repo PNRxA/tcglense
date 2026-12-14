@@ -17,6 +17,7 @@ import {
   PLAY_COUNTER_NAME_MAX,
   PLAY_DEFAULT_DROP,
   PLAY_LONG_PRESS_MS,
+  boardHost,
   exceedsDragThreshold,
   menuActionsFor,
   parseCount,
@@ -56,10 +57,14 @@ import type { PlayAction, PlayCardView, PlayPlacement, PlayZone } from '@/lib/ap
  *    on the card under the pointer, so the keyboard stands down entirely while a dialog, sheet
  *    or menu is open (see {@link overlayOpen}) and ignores auto-repeat — the two ways a
  *    shortcut turns into something nobody asked for.
- * 5. **A finished game is a record, not a table.** Every verb that would change the game is
- *    gated on `canAct` here as well as disabled in the UI, so a keyboard shortcut, a stale
- *    click and a drag already in flight all stop at the same line. Chat, the log and looking
- *    through a pile keep working — that is what people do immediately after a game ends.
+ * 5. **Only a seat still in a live game acts.** Every verb that would change the game is
+ *    gated on `canAct` — playing, I hold a seat, and that seat hasn't conceded — here as well
+ *    as disabled in the UI, so a keyboard shortcut, a stale click and a drag already in flight
+ *    all stop at the same line. `send` itself applies the same gates by action type, so a
+ *    component that sends directly can't slip past them: the host's `set_active` / `end_game`
+ *    ride `canHost` (an out host still runs the table), and `chat` rides `canChat` (any seat,
+ *    out or not, before or after the end; never a spectator — the socket refuses a spectator
+ *    everything). The log and looking through a pile keep working for everyone.
  */
 
 /** How often a position update goes out while a card is still under the finger. */
@@ -114,8 +119,15 @@ export interface PlayTableApi extends PlayLibraryApi {
   preview: Ref<PlayPreviewState | null>
   viewer: Ref<PlayViewerState | null>
   tokenOpen: Ref<boolean>
-  /** Whether the game is still on. False once it is finished: every verb below stands down. */
+  /**
+   * Whether I may change the game: it is `playing`, I hold a seat, and that seat is not out.
+   * False for a spectator, a seat that conceded and a finished game: every verb stands down.
+   */
   canAct: ComputedRef<boolean>
+  /** The host's two table verbs (`set_active`, `end_game`): host + playing, conceded or not. */
+  canHost: ComputedRef<boolean>
+  /** Whether I may chat: any seat, in the game or out of it. A spectator may not. */
+  canChat: ComputedRef<boolean>
   /** Viewport narrower than Tailwind's `sm` — the phone layout. */
   isPhone: Ref<boolean>
   /** Viewport shorter than ~500px — a phone held sideways, where height is the scarce axis. */
@@ -149,11 +161,13 @@ export interface PlayTableApi extends PlayLibraryApi {
   closePreview: () => void
   openViewer: (state: PlayViewerState) => void
   closeViewer: () => void
-  send: (action: PlayAction) => void
+  /** Send one action if its gate allows; the action id (echoed on a refusal), or null. */
+  send: (action: PlayAction) => number | null
   tapCard: (card: PlayCardView) => void
   playCard: (card: PlayCardView, at?: PlayPoint | null, faceDown?: boolean) => void
   moveCard: (card: PlayCardView, zone: PlayZone, opts?: MoveOptions) => void
-  moveLibraryCard: (cardId: number, zone: PlayZone, opts?: MoveOptions) => void
+  /** The action id of the move, so a peek can attribute a refusal to it; null if not sent. */
+  moveLibraryCard: (cardId: number, zone: PlayZone, opts?: MoveOptions) => number | null
   runMenuAction: (id: PlayMenuActionId, card: PlayCardView) => void
   menuFor: (card: PlayCardView, zone: PlayZone) => ReturnType<typeof menuActionsFor>
   draw: (n: number) => void
@@ -298,17 +312,38 @@ export function usePlayTable(): PlayTableApi {
   /**
    * The one gate on every verb. A room is only playable while it says `playing` — a lobby has
    * no table yet and a finished one is a result, which people keep looking at and talking
-   * about long after the last action.
+   * about long after the last action — and only by a seat still in it: the socket answers a
+   * spectator `spectator` and a conceded seat `seat_out` for everything but chat, so offering
+   * either of them a verb is offering a button that can only fail.
    */
-  const canAct = computed(() => store.status === 'playing')
+  const canAct = computed(
+    () => store.status === 'playing' && store.mySeat !== null && !store.mySeat.out,
+  )
+  /** The host keeps the table's two host verbs after conceding — someone has to end it. */
+  const canHost = computed(() => store.status === 'playing' && store.isHost)
+  const canChat = computed(() => store.mySeatId !== null)
 
   let battlefield: HTMLElement | null = null
   function setBattlefield(el: HTMLElement | null) {
     battlefield = el
   }
 
-  function send(action: PlayAction) {
-    store.send(action)
+  /** Which gate an action rides — see note 5 above. */
+  function allowed(action: PlayAction): boolean {
+    switch (action.type) {
+      case 'chat':
+        return canChat.value
+      case 'set_active':
+      case 'end_game':
+        return canHost.value
+      default:
+        return canAct.value
+    }
+  }
+
+  function send(action: PlayAction): number | null {
+    if (!allowed(action)) return null
+    return store.send(action)
   }
 
   function isMine(card: PlayCardView): boolean {
@@ -332,8 +367,8 @@ export function usePlayTable(): PlayTableApi {
 
   /** The same move for a card the viewer only knows about through a peek. */
   function moveLibraryCard(cardId: number, zone: PlayZone, opts: MoveOptions = {}) {
-    if (!canAct.value) return
-    send({
+    if (!canAct.value) return null
+    return send({
       type: 'move_library_card',
       card: cardId,
       zone,
@@ -405,11 +440,28 @@ export function usePlayTable(): PlayTableApi {
     // exactly what you don't want while placing a card.
     if (preview.value && !preview.value.pinned) preview.value = null
     if (state.zone !== 'battlefield') return
+    const dragged = store.card(state.cardId)
+    if (dragged && isPinnedUnderHost(dragged)) return
     const now = Date.now()
     if (now - lastPositionAt < POSITION_THROTTLE_MS) return
     lastPositionAt = now
     const point = battlefieldPoint(event.clientX, event.clientY)
     send({ type: 'set_position', card: state.cardId, x: point.x, y: point.y })
+  }
+
+  /**
+   * Whether a battlefield card is drawn under a host on its own board.
+   *
+   * Such a card is drawn at its **host's** position (`battlefieldLayout`), whatever its own
+   * `x`/`y` say — so a `set_position` for it is accepted, changes nothing anyone can see, and
+   * the card snaps back under its host. Its position is the relationship; it moves with the
+   * host, and the menu's "Detach" is how it gets a place of its own. A drag of one to another
+   * zone (the graveyard, say) is still a move, and still works. Only a host on the same board
+   * counts (`boardHost`, the layout's own rule): a card attached to another seat's permanent,
+   * or whose host changed hands or left, is drawn at its own `x`/`y` and drags like any other.
+   */
+  function isPinnedUnderHost(card: PlayCardView): boolean {
+    return boardHost(card, store.card) !== undefined
   }
 
   /**
@@ -448,7 +500,7 @@ export function usePlayTable(): PlayTableApi {
     if (!target) {
       // Dropped on nothing. A battlefield card keeps wherever the stream last put it; a card
       // from elsewhere goes back where it was, which needs no action at all.
-      if (state.zone === 'battlefield' && isMine(card)) {
+      if (state.zone === 'battlefield' && isMine(card) && !isPinnedUnderHost(card)) {
         const point = battlefieldPoint(event.clientX, event.clientY)
         send({ type: 'set_position', card: card.id, x: point.x, y: point.y })
       }
@@ -457,7 +509,10 @@ export function usePlayTable(): PlayTableApi {
     if (target.zone === 'battlefield') {
       const point = battlefieldPoint(event.clientX, event.clientY)
       if (state.zone === 'battlefield' && isMine(card)) {
-        send({ type: 'set_position', card: card.id, x: point.x, y: point.y })
+        // Drawn under its host (see `isPinnedUnderHost`), so there is nothing to send.
+        if (!isPinnedUnderHost(card)) {
+          send({ type: 'set_position', card: card.id, x: point.x, y: point.y })
+        }
       } else if (isMine(card)) {
         moveCard(card, 'battlefield', { x: point.x, y: point.y })
       } else {
@@ -640,6 +695,7 @@ export function usePlayTable(): PlayTableApi {
   }
 
   function chat(text: string) {
+    if (!canChat.value) return
     const trimmed = text.trim()
     if (!trimmed) return
     send({ type: 'chat', text: trimmed.slice(0, 500) })
@@ -801,7 +857,9 @@ export function usePlayTable(): PlayTableApi {
       return
     }
     if (overlayOpen()) return
-    if (store.status !== 'playing') return
+    // Every shortcut below is a game verb: a spectator, a conceded seat and a finished game
+    // have none (the verbs check again; this keeps `preventDefault` off keys that do nothing).
+    if (!canAct.value) return
     const card = focusCard.value
     switch (event.key.toLowerCase()) {
       case 't':
@@ -885,6 +943,8 @@ export function usePlayTable(): PlayTableApi {
     viewer,
     tokenOpen,
     canAct,
+    canHost,
+    canChat,
     isPhone,
     isShort,
     compact,

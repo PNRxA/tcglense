@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import type {
   PlayCardView,
@@ -8,7 +8,7 @@ import type {
   PlaySnapshot,
 } from '@/lib/api/play'
 import type { SocketLike } from '@/lib/playSocket'
-import { usePlayRoomStore } from '@/stores/playRoom'
+import { PLAY_ERROR_TTL_MS, usePlayRoomStore } from '@/stores/playRoom'
 
 // The store is where "what the server said" becomes "what's on screen", and the failure modes
 // are all silent ones: a dropped frame leaving the table one action behind forever, a token
@@ -332,10 +332,15 @@ describe('reading the table', () => {
 })
 
 describe('errors, peeks and teardown', () => {
-  it('keeps the last error and the last peek until the UI clears them', () => {
+  it('keeps the last error until it is cleared, and the last peek until the UI clears it', () => {
     const store = connectedStore()
     store.handleMessage({ type: 'error', id: 4, code: 'not_your_card', message: 'Not yours' })
-    expect(store.lastError).toEqual({ id: 4, code: 'not_your_card', message: 'Not yours' })
+    expect(store.lastError).toEqual({
+      id: 4,
+      code: 'not_your_card',
+      message: 'Not yours',
+      seq: 1,
+    })
     store.clearError()
     expect(store.lastError).toBeNull()
 
@@ -378,5 +383,57 @@ describe('errors, peeks and teardown', () => {
     expect(store.cards.size).toBe(0)
     expect(store.mySeatId).toBeNull()
     expect(store.connection).toBe('idle')
+  })
+})
+
+describe("a refusal clears itself on the store's own clock", () => {
+  // The timer used to live in `PlayLog`, which on a phone sits in a closed sheet: a refusal
+  // made there never cleared, and turned up — stale — whenever the log was next opened.
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('clears after the TTL with nothing mounted to clear it', () => {
+    const store = connectedStore()
+    store.handleMessage({ type: 'error', id: 1, code: 'seat_out', message: 'You are out' })
+    expect(store.lastError?.message).toBe('You are out')
+
+    vi.advanceTimersByTime(PLAY_ERROR_TTL_MS - 1)
+    expect(store.lastError).not.toBeNull()
+    vi.advanceTimersByTime(1)
+    expect(store.lastError).toBeNull()
+  })
+
+  it('restarts the clock for each refusal, and tells two identical ones apart', () => {
+    const store = connectedStore()
+    const frame = { type: 'error', id: 7, code: 'invalid', message: 'No' } as const
+    store.handleMessage(frame)
+    const first = store.lastError?.seq
+    vi.advanceTimersByTime(PLAY_ERROR_TTL_MS - 100)
+
+    // The same words again are a second thing that went wrong, not the first one lingering:
+    // a new `seq` (which the banner keys on) and a full TTL from now.
+    store.handleMessage(frame)
+    expect(store.lastError?.seq).toBe((first ?? 0) + 1)
+    vi.advanceTimersByTime(PLAY_ERROR_TTL_MS - 1)
+    expect(store.lastError).not.toBeNull()
+    vi.advanceTimersByTime(1)
+    expect(store.lastError).toBeNull()
+  })
+
+  it('drops a refusal, and its timer, when the connection goes', () => {
+    const store = connectedStore()
+    store.handleMessage({ type: 'error', id: 2, code: 'invalid', message: 'No' })
+    store.disconnect()
+    expect(store.lastError).toBeNull()
+
+    // A later refusal gets its own full TTL; the old timer can't cut it short.
+    store.handleMessage({ type: 'error', id: 3, code: 'invalid', message: 'Again' })
+    vi.advanceTimersByTime(PLAY_ERROR_TTL_MS - 1)
+    expect(store.lastError?.message).toBe('Again')
   })
 })

@@ -986,7 +986,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `get_play_table` (the one read), `play_action` and `leave_play_room` — over the play
   handlers' own cores (`assistant::join_as_assistant_for` / `assistant_seat_for`,
   `seats::load_seat_deck_for` / `set_seat_ready_for` / `remove_seat_for`, and the registry's
-  `apply_for_caller` / `read_for` / `wait_for_change`), so every rule of § Tools: the online
+  `apply_for_caller` / `apply_batch_for_caller` / `read_for` / `wait_for_change`), so every rule of § Tools: the online
   table holds. **(1) The seat is the account's.** A tool resolves *room code → the caller's
   assistant seat*, re-checking on **every** call that the caller still hosts the room or holds
   a seat in it (`assistant::at_the_table`, the join's own predicate); an unknown code, a room
@@ -1003,7 +1003,11 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   that move — `view::patch_for(state, &changes, Some(actor))`, the per-viewer filter the
   sockets get, built inside `apply_for_caller` under the table lock and returned in its
   `CallerMove` — never from a `RoomState` in the tool (a changed card the seat may no longer
-  see is a removed id, never a card).
+  see is a removed id, never a card). After a batch they are the **net** effect: the applied
+  moves' own patches folded in order (`summary::fold_patches` — a later patch's card replaces
+  the earlier view and leaves the removed set, a later removed id leaves the changed cards),
+  so a drawn card put back on top is a removed id and a card touched twice is listed once, as
+  its last patch showed it.
   `security_tests::mcp_play` checks the assistant's answer against the table in the clear (no
   id or name from the user's hand or any library). **Away from the table, the deck seal.** The
   assistant plays on the user's own credential, which could otherwise read the list in the
@@ -1064,8 +1068,32 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   are held back. **(3) One choke point.** A move is
   `registry::apply_for_caller`, the body `apply_action` runs (`apply_and_fan_out`): one
   version, a per-viewer patch to every socket; a move the engine refuses changes nothing (not
-  even presence). **(4) The input mirrors `Action`.**
-  `play_action`'s `action` is `PlayAction`, the engine enum's tags and fields with
+  even presence). **A batch is that choke point, several times, under one lock.**
+  `play_action`'s `actions` (1–`MAX_BATCH_ACTIONS` = 20 — the cap on one call; exactly
+  one of `action` / `actions`, else refused with nothing applied) is
+  `registry::apply_batch_for_caller` (`registry/batch.rs`; `apply_for_caller` is its batch of
+  one): the table lock taken **once**, the handle re-validated by `adopt` as for one move,
+  then each move through `apply_and_fan_out` **in order** — each its own version, log line and
+  per-viewer patch to every socket, so neither the engine nor the sockets see anything new —
+  **stopping at the first move the engine refuses, the moves before it kept** (the engine is
+  not transactional; a batch is not atomic, like the deck tools). Presence is marked once,
+  after the moves, and only when one was accepted, so a batch whose **first** move is refused
+  changes nothing and is an `isError` (for the `actions` form saying the first move was
+  refused and nothing was changed; the single form's message unchanged); a batch stopped later is
+  a normal answer with `applied` and `refused: { index, error }` (the moves from `index` on
+  were not made) — those two fields only on the `actions` form, so a single move's answer is
+  unchanged. Every move is checked by `offered` and a peek (`look_top` / `search_library`) may
+  only be the **last** move, both before anything is applied (what follows a peek depends on
+  what it shows, and an answer carries one peek under one cap); the answer's log window grows
+  by one line per move beyond the first. **The rate is the socket's.** The HTTP limiters charge a
+  call, not a move, so each assistant seat carries the socket's own bucket (`play/bucket.rs`,
+  20/s, burst 40; one per seat on the live `Room`, in memory only — a room back from eviction
+  starts it full): under the table lock, after `adopt` and before anything is applied, the call
+  takes one token per move for the whole batch (`take_n`, all or nothing) — a single move is a
+  batch of one — and when it can't, the call is refused whole (`CallerError::TooFast`, "too many
+  moves at once at this table", never an engine refusal, never a partial batch). Batching
+  saves round trips, never rate. **(4) The input mirrors `Action`.**
+  `play_action`'s `action` (and each of `actions`) is `PlayAction`, the engine enum's tags and fields with
   assistant-facing docs and a defaulted `count`; an omitted `x`/`y` passes through as absent
   (never a made-up centre) so the engine's auto-layout files the card into its type's row —
   the descriptions tell the assistant to omit them; the conversion is an exhaustive
@@ -1103,11 +1131,30 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   is true — when the room is closed (`close_room` notifies; the re-read is "room not found"),
   evicted (the sweep notifies what it drops; the re-read hydrates the live table), or, in the
   lobby, on any change, a removed seat included. A wait in flight keeps the room from counting
-  as idle. **(6) Presence** is lit by the assistant's first read or *accepted* move on a table
+  as idle. **The settle** (`settle_seconds`, ≤ `MAX_SETTLE_SECONDS` = 15, over is refused):
+  once the condition holds on a table still `playing` with the seat in the game, the **same**
+  wait (one slot, one receiver subscribed before the first look) goes on until the version has
+  not changed for that long — each new version restarts the quiet — and never past the
+  `wait_seconds` deadline, so 45 s stays the bound on one call; the game over, the seat out,
+  the room closed or evicted and a newer wait still end it at once, and it never settles a wait
+  that **began in the lobby** (either mode: the start answers at once) nor a `your_turn` wait on
+  a table the caller named neither a version nor a log line of — both a table it hasn't seen,
+  whose opening hand must not be slept through; a `change` wait past a stale `since_version`
+  and a `your_turn` wait ended by the turn passing do settle (`registry/wait.rs`). The
+  instructions' own-turn recipe names `since_version` (else the `change` wait is met at the
+  first look and only sleeps the settle). It turns a burst of the user's small changes on the assistant's own
+  turn into one answer. **(6) Presence** is lit by the assistant's first read or *accepted* move on a table
   that shows its seat absent — one `engine::set_connected` (`mark_present_locked`; after a move
   it is its own version and patch), only for a write-capable credential — and never dimmed
   (MCP has no disconnect); a lobby has no presence for it (the SPA shows a badge and no dot, on
-  the lobby and on the table). **(7) Budgets are hard caps.** `tools/play/view.rs` sheds in a
+  the lobby and on the table). **(7) Budgets are hard caps.** Before any cut, a card's rules
+  text is given **once per distinct card face per table (or move summary)** (`view::TextOnce`: catalog id +
+  face up, a name for a card with no catalog id; the first copy in reading order — seat by
+  seat, revealed library top, hand, battlefield, command zone — carries it, later copies none; a move summary's
+  changed cards too; a peek is separate and carries each of its cards' text), and **never for a basic land** (`decks::is_basic_land_type_line` on the
+  face shown — table, summary and peek alike); `get_play_table`'s `card_text: false` answers the
+  full table with no text at all — the caller's choice, not a cut, so no `omitted` note (no
+  effect on `detail: "summary"`). `tools/play/view.rs` then sheds in a
   fixed order — rules text, older log, graveyard/exile contents, then every card's cost, type
   line and stats — and as a last resort cuts whole cards from the end of the longest lists
   (other seats' battlefields, then the assistant's, then command zones, revealed library tops
@@ -1120,7 +1167,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   cards `MAX_MOVE_SUMMARY_BYTES` (16 KiB, or less beside a peek: rules text, then costs / type
   lines / stats, then whole changed cards from the end, counted with a pointer to the full
   read); `after_log_id` (on `get_play_table` and on `play_action`, both details) lines cut by
-  `log_entries` / the move's five, by a later cut to fit, or no longer kept are counted in
+  `log_entries` / the move's five (plus one per further move of a batch), by a later cut to fit, or no longer kept are counted in
   `omitted` — one note, recounted (`view::recount_missed`) after the last cut that drops log
   lines, so it states what the answer finally carries (log ids are consecutive, so the count
   is exact). The four writes
@@ -2373,7 +2420,15 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (the damage map is keyed by the *source* seat but written by the seat that took it, as at a
   real table). Host-only verbs are `Start` (a socket frame, not an `Action` — it needs the
   database), `SetActive` and `EndGame`; `Concede` finishes the game when it leaves one seat
-  standing. A **token** (`def.is_token`) leaving the battlefield is deleted, not moved
+  standing. **An out seat is never left holding the table:** everything but `Chat` from an
+  out seat is `SeatOut` (`engine::apply`), so a concession by the active seat that doesn't end
+  the game passes the turn on in the same action — `players::advance_turn`, the one walk
+  `PassTurn` uses too (next seat still in by table order, wrapping, count +1, `Untap`), one
+  version and one log line — and an out **host** keeps exactly `SetActive` and `EndGame`
+  (still `Playing` only), while `SetActive` refuses an out target (`Invalid`). A `delta` the
+  clamp swallows whole (life at its floor/ceiling, a player counter / commander damage / card
+  counter decremented at zero or incremented at `MAX_TOTAL`) is refused `Invalid` before
+  anything is written — never a logged no-op. A **token** (`def.is_token`) leaving the battlefield is deleted, not moved
   (`Changes::removed`) — including a token *printing* loaded from a decklist, which is what
   `is_token` on the `CardDef` is for. Everything else about Magic — priority, timing, the
   stack (not modelled), legality, whether that creature could really attack — is **not
@@ -2437,8 +2492,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   / `EndGame` stay with the human. The flag rides `SeatState.is_assistant` (`#[serde(default)]`
   for older persisted tables), `SeatSnapshot` and `SeatView` (ts-rs), so both lobby and table
   badge it. Its moves go through the same choke point as a socket's
-  (`registry::apply_for_caller` and `apply_action` share `apply_and_fan_out`; the former also
-  hands the request its own seat's patch of the move, `CallerMove`), and its reads are
+  (`registry::apply_for_caller` / `apply_batch_for_caller` and `apply_action` share
+  `apply_and_fan_out`; the former also hand the request its own seat's patch of each move,
+  `CallerMove` / `CallerBatch`), and its reads are
   `view::snapshot_for` with **its** seat as viewer, a peek answered to the calling request.
   Every write that fans out to the sockets also bumps the room's change notifier
   (`Room::notify`), which is what the MCP read's bounded wait sleeps on — never a poll, never
@@ -2534,7 +2590,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   of it.
 - **The socket bypasses both HTTP limiters, so it has its own.** The per-IP and per-user
   middlewares run on requests; after the upgrade there are none, so `ws.rs` carries a
-  per-connection token bucket (`FRAME_RATE` 20/s, `FRAME_BURST` 40) that answers an over-rate
+  per-connection token bucket (`FRAME_RATE` 20/s, `FRAME_BURST` 40; `play/bucket.rs`, the same
+  meter an assistant seat's MCP moves are charged to, per move — § MCP server) that answers an over-rate
   frame with `error { code: "too_fast" }` rather than dropping it silently — not the shared
   `governor` limiter, which is keyed by IP or user and outlives the request. It meters **every
   inbound frame**, not just `action`: `hello`, `resync`, `ping`, a binary frame and text this

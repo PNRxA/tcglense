@@ -1,7 +1,8 @@
 //! Unit tests for the assistant's bounded wait ([`PlayRegistry::wait_for_change`]) and its two
 //! conditions ([`WaitUntil`]): a real registry and room, the real engine through the sockets'
 //! own choke point (`apply_action`), on tokio's paused clock — so "it kept waiting until the
-//! timeout" is a 30-second virtual wait measured exactly, never a real sleep.
+//! timeout" is a 30-second virtual wait measured exactly, never a real sleep. The settle
+//! (`settle_seconds`) is measured the same way.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -84,11 +85,21 @@ fn wait(
     room: &Arc<Room>,
     until: WaitUntil,
 ) -> tokio::task::JoinHandle<Duration> {
+    settling_wait(registry, room, until, Duration::ZERO)
+}
+
+/// [`wait`] with a settle (`get_play_table`'s `settle_seconds`).
+fn settling_wait(
+    registry: &Arc<PlayRegistry>,
+    room: &Arc<Room>,
+    until: WaitUntil,
+    settle: Duration,
+) -> tokio::task::JoinHandle<Duration> {
     let (registry, room) = (registry.clone(), room.clone());
     tokio::spawn(async move {
         let began = tokio::time::Instant::now();
         registry
-            .wait_for_change(&room, ASSISTANT, until, TIMEOUT)
+            .wait_for_change(&room, ASSISTANT, until, TIMEOUT, settle)
             .await;
         began.elapsed()
     })
@@ -340,4 +351,195 @@ async fn your_turn_on_a_table_the_caller_never_named_answers_at_once() {
         since: Some(version(&room).await),
     };
     assert_eq!(wait(&registry, &room, since).await.unwrap(), TIMEOUT);
+}
+
+const SETTLE: Duration = Duration::from_secs(3);
+
+/// A `change` wait by a caller that has read the table at its current version.
+async fn change_since_now(room: &Room) -> WaitUntil {
+    WaitUntil::Change {
+        since: Some(version(room).await),
+    }
+}
+
+/// Life lost one point at a time, the way a user taps it down in the browser.
+fn tick() -> Action {
+    Action::Life { delta: -1 }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_settling_wait_answers_a_burst_of_changes_once_after_the_quiet() {
+    let (registry, room) = live_room(Some(started(2)));
+    let since = change_since_now(&room).await;
+    let waiting = settling_wait(&registry, &room, since, SETTLE);
+    // Three changes, each inside the settle window of the one before.
+    tokio::time::sleep(BEAT).await;
+    act(&registry, &room, HUMAN, tick()).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    act(&registry, &room, HUMAN, tick()).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    act(&registry, &room, HUMAN, tick()).await;
+    // One answer, a full settle after the last change.
+    assert_eq!(waiting.await.unwrap(), BEAT * 5 + SETTLE);
+}
+
+#[tokio::test(start_paused = true)]
+async fn settle_zero_is_the_plain_wait() {
+    let (registry, room) = live_room(Some(started(2)));
+    let since = change_since_now(&room).await;
+    let waiting = settling_wait(&registry, &room, since, Duration::ZERO);
+    tokio::time::sleep(BEAT).await;
+    act(&registry, &room, HUMAN, tick()).await;
+    act(&registry, &room, HUMAN, tick()).await;
+    assert_eq!(waiting.await.unwrap(), BEAT);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_settle_never_outlives_the_wait() {
+    let (registry, room) = live_room(Some(started(2)));
+    let since = change_since_now(&room).await;
+    let waiting = settling_wait(&registry, &room, since, SETTLE);
+    // The user never stops: a change every two seconds, well past the wait's deadline.
+    let (mover, mover_room) = (registry.clone(), room.clone());
+    let ticking = tokio::spawn(async move {
+        for _ in 0..30 {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            act(
+                &mover,
+                &mover_room,
+                HUMAN,
+                Action::Chat {
+                    text: "hm".to_string(),
+                },
+            )
+            .await;
+        }
+    });
+    assert_eq!(waiting.await.unwrap(), TIMEOUT);
+    ticking.abort();
+
+    // A condition that only holds near the deadline settles only until the deadline.
+    let (registry, room) = live_room(Some(started(2)));
+    let since = change_since_now(&room).await;
+    let waiting = settling_wait(&registry, &room, since, SETTLE);
+    tokio::time::sleep(TIMEOUT - BEAT).await;
+    act(&registry, &room, HUMAN, tick()).await;
+    assert_eq!(waiting.await.unwrap(), TIMEOUT);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_settle_ends_at_once_when_the_game_ends_or_the_seat_is_out() {
+    // The user concedes a duel mid-settle: the game is over, there is nothing to settle.
+    let (registry, room) = live_room(Some(started(2)));
+    let since = change_since_now(&room).await;
+    let waiting = settling_wait(&registry, &room, since, SETTLE);
+    tokio::time::sleep(BEAT).await;
+    act(&registry, &room, HUMAN, tick()).await;
+    tokio::time::sleep(BEAT).await;
+    act(&registry, &room, HUMAN, Action::Concede).await;
+    assert_eq!(waiting.await.unwrap(), BEAT * 2);
+
+    // A finished table never settles at all.
+    assert_eq!(
+        settling_wait(&registry, &room, WaitUntil::Change { since: None }, SETTLE)
+            .await
+            .unwrap(),
+        Duration::ZERO
+    );
+
+    // The assistant's seat is out of a three-seat game that goes on: no settle either.
+    let (registry, room) = live_room(Some(started(3)));
+    act(&registry, &room, ASSISTANT, Action::Concede).await;
+    assert_eq!(
+        settling_wait(&registry, &room, YOUR_TURN, SETTLE)
+            .await
+            .unwrap(),
+        Duration::ZERO
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_settle_ends_at_once_when_the_room_closes_or_a_newer_wait_begins() {
+    let (registry, room) = live_room(Some(started(2)));
+    let since = change_since_now(&room).await;
+    let waiting = settling_wait(&registry, &room, since, SETTLE);
+    tokio::time::sleep(BEAT).await;
+    act(&registry, &room, HUMAN, tick()).await;
+    tokio::time::sleep(BEAT).await;
+    registry.close_room(1, "closed");
+    assert_eq!(waiting.await.unwrap(), BEAT * 2);
+
+    let (registry, room) = live_room(Some(started(2)));
+    let since = change_since_now(&room).await;
+    let older = settling_wait(&registry, &room, since, SETTLE);
+    tokio::time::sleep(BEAT).await;
+    act(&registry, &room, HUMAN, tick()).await;
+    tokio::time::sleep(BEAT).await;
+    let newer = wait(&registry, &room, change_since_now(&room).await);
+    assert_eq!(older.await.unwrap(), BEAT * 2);
+    assert_eq!(newer.await.unwrap(), TIMEOUT);
+
+    // Evicted from memory mid-settle: the re-read answers the live table at once.
+    let (registry, room) = live_room(Some(started(2)));
+    let since = change_since_now(&room).await;
+    let waiting = settling_wait(&registry, &room, since, SETTLE);
+    tokio::time::sleep(BEAT).await;
+    act(&registry, &room, HUMAN, tick()).await;
+    tokio::time::sleep(BEAT).await;
+    registry.forget(1);
+    assert_eq!(waiting.await.unwrap(), BEAT * 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_your_turn_wait_settles_after_the_turn_passes() {
+    // The user passes, then keeps fiddling (a chat a beat later): one answer after the quiet.
+    let (registry, room) = live_room(Some(started(2)));
+    let waiting = settling_wait(&registry, &room, YOUR_TURN, SETTLE);
+    tokio::time::sleep(BEAT).await;
+    act(&registry, &room, HUMAN, Action::PassTurn).await;
+    tokio::time::sleep(BEAT).await;
+    act(&registry, &room, HUMAN, chat("your go")).await;
+    assert_eq!(waiting.await.unwrap(), BEAT * 2 + SETTLE);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wait_begun_in_the_lobby_ends_at_the_start_without_settling() {
+    let settle = Duration::from_secs(5);
+    for until in [WaitUntil::Change { since: None }, YOUR_TURN] {
+        let (registry, room) = live_room(None);
+        let waiting = settling_wait(&registry, &room, until, settle);
+        tokio::time::sleep(BEAT).await;
+        // The host starts the game…
+        room.table.lock().await.state = Some(started(2));
+        room.notify();
+        // …and the user starts playing at once, inside the settle window.
+        for _ in 0..3 {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            act(&registry, &room, HUMAN, tick()).await;
+        }
+        assert_eq!(waiting.await.unwrap(), BEAT, "{until:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_your_turn_wait_on_an_unseen_table_never_settles() {
+    let (registry, room) = live_room(Some(started(2)));
+    let unseen = WaitUntil::YourTurn {
+        after_log_id: None,
+        since: None,
+    };
+    assert_eq!(
+        settling_wait(&registry, &room, unseen, Duration::from_secs(5))
+            .await
+            .unwrap(),
+        Duration::ZERO
+    );
+    // A stale `since` on a change wait does settle: that is the burst it is for.
+    let stale = WaitUntil::Change { since: Some(0) };
+    assert_eq!(
+        settling_wait(&registry, &room, stale, SETTLE)
+            .await
+            .unwrap(),
+        SETTLE
+    );
 }

@@ -13,6 +13,7 @@ import { Input } from '@/components/ui/input'
 import PlayCard from '@/components/play/table/PlayCard.vue'
 import PlayCardMenu from '@/components/play/table/PlayCardMenu.vue'
 import { usePlayTableContext } from '@/composables/usePlayTable'
+import { usePlayPeek } from '@/composables/usePlayPeek'
 import { cardName, zoneLabel } from '@/lib/playTable'
 import type { PlayCardView, PlayPlacement, PlayZone } from '@/lib/api/play'
 
@@ -33,8 +34,8 @@ import type { PlayCardView, PlayPlacement, PlayZone } from '@/lib/api/play'
 // 3. **Searching my library** (`search_library`). The whole library by name with a filter, each
 //    card movable. It ends with a shuffle reminder rather than an automatic shuffle: the
 //    engine enforces nothing, and silently reordering someone's library would be worse than
-//    trusting them to press the button.
-//
+//    trusting them to press the button. That button shuffles **and closes**: the shuffle
+//    clears the server's peek, so every card still listed would be refused if pressed.
 // 4. **A revealed library top** (`library_top`, a `zone` view of `library`). The cards every
 //    viewer can see on top of a seat's library, top first. Read-only for anyone else's; on my
 //    own each card gets the look's per-card moves — the engine lets an owner move a revealed
@@ -42,39 +43,23 @@ import type { PlayCardView, PlayPlacement, PlayZone } from '@/lib/api/play'
 //    leaves it, and the engine closes the viewer when the last one goes.
 //
 // A peek is private and one-shot; closing the dialog is what consumes it (`clearPeek`), which
-// is why every exit funnels through `table.closeViewer()`.
+// is why every exit funnels through `table.closeViewer()`. The lists behind cases 2 and 3 —
+// and how they stay true when the server's peek goes stale — are `usePlayPeek`'s.
 const table = usePlayTableContext()
+const session = usePlayPeek(table)
+const { peek, ordered, pulled, stale } = session
 
 const filter = ref('')
-/** The peek's cards in the order the player has arranged them (case 2). */
-const ordered = ref<PlayCardView[]>([])
-/**
- * Cards pulled out of this peek while it was open.
- *
- * A peek is a photograph of the library taken when the server answered; pulling a card to
- * hand moves it *now*, and the photograph is instantly wrong. That matters most for
- * `reorder_top`, which the engine refuses outright when the list names a card no longer in
- * the library — so a Brainstorm that put one card in hand and then pressed "put back in this
- * order" used to be rejected wholesale, losing the ordering the player had just done.
- */
-const pulled = ref(new Set<number>())
 
 const state = computed(() => table.viewer.value)
-const peek = computed(() => table.store.peek)
 const open = computed(() => state.value !== null)
 
 const isPeek = computed(() => state.value?.kind === 'peek' && peek.value !== null)
 const isLookTop = computed(() => isPeek.value && peek.value?.kind === 'look_top')
 
-watch(
-  peek,
-  (next) => {
-    ordered.value = next ? [...next.cards] : []
-    pulled.value = new Set()
-    filter.value = ''
-  },
-  { immediate: true },
-)
+watch(peek, () => {
+  filter.value = ''
+})
 
 const zoneCards = computed<PlayCardView[]>(() => {
   const current = state.value
@@ -128,20 +113,9 @@ const ownPublicZone = computed(() => ownZone.value && viewerZone.value !== 'libr
 /** Cards still in my library, which move through `move_library_card`. */
 const libraryMoves = computed(() => isPeek.value || ownRevealedTop.value)
 
-function move(index: number, delta: number) {
-  const next = [...ordered.value]
-  const target = index + delta
-  const card = next[index]
-  const swap = next[target]
-  if (!card || !swap) return
-  next[index] = swap
-  next[target] = card
-  ordered.value = next
-}
-
 function putBack() {
   // Nothing to send while the table can't act — and keep the look open rather than throw it away.
-  if (!table.canAct.value) return
+  if (!session.canMove.value) return
   // Only the cards still on top: `ordered` has already dropped whatever was pulled out, and
   // an empty list is nothing to say at all.
   const ids = ordered.value.map((card) => card.id)
@@ -150,7 +124,7 @@ function putBack() {
 }
 
 function bottomRandom() {
-  if (!table.canAct.value) return
+  if (!session.canMove.value) return
   // The same "what is still listed" as `putBack`; the order is the server's to draw.
   const ids = ordered.value.map((card) => card.id)
   if (ids.length > 0) table.send({ type: 'bottom_random', cards: ids })
@@ -170,20 +144,20 @@ function take(card: PlayCardView, zone: PlayZone) {
   table.closeViewer()
 }
 
-function pull(
-  card: PlayCardView,
-  zone: PlayZone,
-  placement: PlayPlacement | null = null,
-  faceDown = false,
-) {
-  // No position onto the battlefield: the server files it into the row for its type — a
-  // face-down card into the creature row, so its row can't give it away.
-  table.moveLibraryCard(card.id, zone, { placement, faceDown: faceDown ? true : null })
-  // It has left the library (or the top of it): drop it from both this dialog's lists, so
-  // what is on screen is what a `reorder_top` may still name.
-  ordered.value = ordered.value.filter((entry) => entry.id !== card.id)
-  pulled.value = new Set(pulled.value).add(card.id)
+/** "Search, then shuffle": the search is over once the library is shuffled. */
+function shuffleAndClose() {
+  if (!table.canAct.value) return
+  table.shuffle()
+  table.closeViewer()
 }
+
+/** The four ways out of a peek, one button each per card. */
+const PULLS: { label: string; zone: PlayZone; placement: PlayPlacement | null }[] = [
+  { label: 'Hand', zone: 'hand', placement: null },
+  { label: 'Play', zone: 'battlefield', placement: null },
+  { label: 'Bin', zone: 'graveyard', placement: 'top' },
+  { label: 'Bottom', zone: 'library', placement: 'bottom' },
+]
 
 /**
  * Put a card back N-th from the top — the same prompt as every other "N-th from the top…".
@@ -199,6 +173,7 @@ function pull(
  * one follow-up is a shuffle, which any position survives), so they always send the move.
  */
 function pullNth(card: PlayCardView) {
+  if (!session.canMove.value) return
   const placement = table.askFromTop()
   if (placement === null || typeof placement !== 'object') return
   const position = placement.from_top
@@ -208,7 +183,7 @@ function pullNth(card: PlayCardView) {
     ordered.value = rest
     return
   }
-  pull(card, 'library', placement)
+  session.pull(card, 'library', placement)
 }
 
 function onOpenChange(value: boolean) {
@@ -238,6 +213,25 @@ function onOpenChange(value: boolean) {
           {{ cards.length }} {{ cards.length === 1 ? 'card' : 'cards' }}.
         </template>
       </DialogDescription>
+
+      <div
+        v-if="isPeek && stale"
+        class="bg-warning/15 text-warning mt-3 flex flex-wrap items-center gap-2 rounded-md px-3 py-2 text-sm"
+        role="status"
+        data-play-peek-stale
+      >
+        <span class="min-w-0 flex-1">
+          Your library changed since you looked, so these cards may not be where they were.
+        </span>
+        <Button
+          size="sm"
+          variant="outline"
+          :disabled="!table.canAct.value"
+          @click="session.lookAgain()"
+        >
+          {{ isLookTop ? 'Look again' : 'Search again' }}
+        </Button>
+      </div>
 
       <Input
         v-if="isPeek && !isLookTop"
@@ -287,58 +281,50 @@ function onOpenChange(value: boolean) {
                 <Button
                   variant="outline"
                   size="icon-sm"
-                  :disabled="index === 0"
+                  :disabled="index === 0 || !session.canMove.value"
                   :aria-label="`Move ${cardName(card)} up`"
-                  @click="move(index, -1)"
+                  @click="session.moveUp(index, -1)"
                 >
                   <ChevronUp class="size-4" />
                 </Button>
                 <Button
                   variant="outline"
                   size="icon-sm"
-                  :disabled="index === cards.length - 1"
+                  :disabled="index === cards.length - 1 || !session.canMove.value"
                   :aria-label="`Move ${cardName(card)} down`"
-                  @click="move(index, 1)"
+                  @click="session.moveUp(index, 1)"
                 >
                   <ChevronDown class="size-4" />
                 </Button>
               </div>
               <div class="flex flex-wrap justify-center gap-1">
-                <Button variant="ghost" size="sm" class="px-1.5" @click="pull(card, 'hand')">
-                  Hand
-                </Button>
-                <Button variant="ghost" size="sm" class="px-1.5" @click="pull(card, 'battlefield')">
-                  Play
-                </Button>
                 <Button
+                  v-for="move in PULLS"
+                  :key="move.label"
                   variant="ghost"
                   size="sm"
                   class="px-1.5"
-                  @click="pull(card, 'graveyard', 'top')"
+                  :disabled="!session.canMove.value"
+                  @click="session.pull(card, move.zone, move.placement)"
                 >
-                  Bin
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  class="px-1.5"
-                  @click="pull(card, 'library', 'bottom')"
-                >
-                  Bottom
+                  {{ move.label }}
                 </Button>
                 <DropdownMenu>
                   <DropdownMenuTrigger as-child>
                     <Button
                       variant="ghost"
                       size="icon-sm"
+                      :disabled="!session.canMove.value"
                       :aria-label="`More for ${cardName(card)}`"
                     >
                       <MoreHorizontal class="size-4" />
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end">
-                    <DropdownMenuItem @select="pull(card, 'exile', 'top')">Exile</DropdownMenuItem>
-                    <DropdownMenuItem @select="pull(card, 'battlefield', null, true)">
+                    <DropdownMenuItem @select="session.pull(card, 'exile', 'top')">
+                      Exile
+                    </DropdownMenuItem>
+                    <DropdownMenuItem @select="session.pull(card, 'battlefield', null, true)">
                       Play face down
                     </DropdownMenuItem>
                     <DropdownMenuItem @select="pullNth(card)">N-th from the top…</DropdownMenuItem>
@@ -354,18 +340,23 @@ function onOpenChange(value: boolean) {
         <p v-if="isPeek && !isLookTop" class="text-warning mr-auto text-xs">
           Remember to shuffle when you're done.
         </p>
-        <Button v-if="isPeek && !isLookTop" variant="outline" @click="table.shuffle()">
-          Shuffle
+        <Button
+          v-if="isPeek && !isLookTop"
+          variant="outline"
+          :disabled="!table.canAct.value"
+          @click="shuffleAndClose"
+        >
+          Shuffle &amp; close
         </Button>
         <Button
           v-if="isLookTop"
           variant="outline"
-          :disabled="!table.canAct.value"
+          :disabled="!session.canMove.value"
           @click="bottomRandom"
         >
           Bottom in random order
         </Button>
-        <Button v-if="isLookTop" :disabled="!table.canAct.value" @click="putBack">
+        <Button v-if="isLookTop" :disabled="!session.canMove.value" @click="putBack">
           Put back in this order
         </Button>
         <Button variant="outline" @click="table.closeViewer()">Done</Button>

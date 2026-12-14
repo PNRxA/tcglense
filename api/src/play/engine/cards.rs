@@ -190,7 +190,8 @@ pub(super) fn set_face_down(
 }
 
 /// Add `delta` to a named counter on a card; a result at or below zero removes it, and the
-/// total clamps at [`MAX_TOTAL`]. Battlefield only, like [`tap`]: counters on a card in a
+/// total clamps at [`MAX_TOTAL`]. A step that changes nothing (removing a counter the card
+/// doesn't have, adding at the ceiling) is refused rather than logged. Battlefield only, like [`tap`]: counters on a card in a
 /// hidden zone would be bookkeeping nobody can check, and the log line would have to name
 /// a card the table was never shown.
 pub(super) fn counter(
@@ -217,18 +218,19 @@ pub(super) fn counter(
         return Err(ActionError::WrongZone);
     }
     let label = hidden_label(instance);
-    let mut total = 0;
+    let before = instance.counters.get(&trimmed).copied().unwrap_or(0);
+    let total = before.saturating_add(delta).clamp(0, MAX_TOTAL);
+    // A step the floor or the ceiling swallows whole would log a change that never happened.
+    if total == before {
+        return Err(ActionError::Invalid(if delta > 0 {
+            "that counter is already at its maximum"
+        } else {
+            "that card has none of that counter to remove"
+        }));
+    }
     if let Some(instance) = state.cards.get_mut(&card) {
-        total = instance
-            .counters
-            .get(&trimmed)
-            .copied()
-            .unwrap_or(0)
-            .saturating_add(delta)
-            .min(MAX_TOTAL);
-        if total <= 0 {
+        if total == 0 {
             instance.counters.remove(&trimmed);
-            total = 0;
         } else {
             instance.counters.insert(trimmed.clone(), total);
         }
