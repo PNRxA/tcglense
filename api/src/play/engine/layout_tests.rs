@@ -92,6 +92,7 @@ fn in_hand(state: &mut RoomState, seat: SeatId, name: &str, type_line: Option<&s
             y: 0.5,
             attached_to: None,
             power_toughness: None,
+            commander_casts: 0,
         },
     );
     let pos = state.seats.iter().position(|s| s.id == seat).unwrap();

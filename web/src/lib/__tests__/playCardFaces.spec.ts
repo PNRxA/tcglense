@@ -44,6 +44,7 @@ describe('previewFaces', () => {
       y: 0.5,
       attached_to: null,
       power_toughness: null,
+      commander_casts: 0,
     }
   }
 

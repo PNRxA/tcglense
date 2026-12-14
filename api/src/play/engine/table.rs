@@ -8,7 +8,7 @@
 
 use crate::play::engine::ActionError;
 use crate::play::types::{CardId, CardInstance, RoomState, SeatId, SeatState, Zone};
-use crate::play::view::shown_top;
+use crate::play::view::{knows_of, shown_library_cards, shown_top};
 
 pub(super) fn seat_pos(state: &RoomState, seat: SeatId) -> Option<usize> {
     state.seats.iter().position(|s| s.id == seat)
@@ -66,6 +66,31 @@ pub(super) fn controlled(
         return Err(ActionError::NotYourCard);
     }
     Ok(card)
+}
+
+/// Look up a card for the card trackers (`counter`, `commander_cast`), which live on cards
+/// in the four **public** zones only. The readability rule is the view's
+/// ([`knows_of`] — [`sees_def`](crate::play::view::sees_def) with the shown library tops):
+/// a card the actor's view does not hold at all (any unshown library card, another seat's
+/// unrevealed hand card, another seat's sideboard card) is [`ActionError::NoSuchCard`], like a
+/// made-up id; a card it may read in a hidden zone — its own hand or sideboard card, a
+/// revealed hand card, a library card shown on top (`reveal_top` / `keep_top_revealed`, its
+/// own or another seat's: readable by every seat) — is [`ActionError::WrongZone`]. Who may
+/// act on it (controller / owner) is the caller's check.
+pub(super) fn tracked_card(
+    state: &RoomState,
+    id: CardId,
+    actor: SeatId,
+) -> Result<&CardInstance, ActionError> {
+    let card = state.cards.get(&id).ok_or(ActionError::NoSuchCard)?;
+    if !knows_of(card, Some(actor), &shown_library_cards(state)) {
+        return Err(ActionError::NoSuchCard);
+    }
+    // Exhaustive on purpose — a new zone is decided here.
+    match card.zone {
+        Zone::Battlefield | Zone::Graveyard | Zone::Exile | Zone::Command => Ok(card),
+        Zone::Hand | Zone::Library | Zone::Sideboard => Err(ActionError::WrongZone),
+    }
 }
 
 /// A card in a sideboard that is not `actor`'s: the one zone nobody but its owner is ever

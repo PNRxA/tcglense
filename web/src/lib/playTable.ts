@@ -263,6 +263,10 @@ export type PlayMenuActionId =
   | 'loyalty_up'
   | 'loyalty_down'
   | 'counter_custom'
+  | 'counter_up'
+  | 'counter_down'
+  | 'commander_cast'
+  | 'commander_uncast'
   | 'reveal'
   | 'unreveal'
   | 'attach'
@@ -292,6 +296,13 @@ export interface PlayMenuAction {
   group: 'state' | 'counters' | 'move' | 'view'
   /** A move that can't be undone by moving back (a token ceasing to exist). */
   destructive?: boolean
+  /** The counter a `counter_up` / `counter_down` entry steps. */
+  counter?: string
+}
+
+/** A menu entry's stable key — a per-counter entry shares its id with its siblings. */
+export function menuActionKey(action: PlayMenuAction): string {
+  return action.counter === undefined ? action.id : `${action.id}:${action.counter}`
 }
 
 /**
@@ -305,7 +316,10 @@ export interface PlayMenuContext {
   seats: Pick<PlaySeatSnapshot, 'id' | 'name' | 'out'>[]
 }
 
-/** The zones whose cards everyone at the table may read (a face-down permanent aside). */
+/**
+ * The zones whose cards everyone at the table may read (a face-down permanent aside) — and so
+ * the zones a card's counters (and its commander casts) may be changed in.
+ */
 const PUBLIC_ZONES: readonly PlayZone[] = ['battlefield', 'graveyard', 'exile', 'command']
 
 /**
@@ -504,7 +518,15 @@ export function menuActionsFor(
         out.push({ id: 'loyalty_down', label: 'Loyalty −1', group: 'counters' })
       }
     }
+  }
+  if (PUBLIC_ZONES.includes(zone)) {
+    // Counters ride a card in every public zone (a suspended card's time counters in exile,
+    // a graveyard card's), so each one already on it gets its own quick step.
+    out.push(...counterSteps(card, zone))
     out.push({ id: 'counter_custom', label: 'Add a counter…', group: 'counters' })
+    out.push(...commanderCastSteps(card))
+  }
+  if (zone === 'battlefield') {
     if (card.attached_to === null) {
       out.push({ id: 'attach', label: 'Attach to…', group: 'counters' })
     } else {
@@ -580,6 +602,57 @@ export function menuActionsFor(
   return out
 }
 
+/**
+ * A "−1" for every counter on the card and a "+1" for each one no fixed entry already adds
+ * (`+1/+1`, `-1/-1` and a planeswalker's `loyalty` have their own on the battlefield).
+ */
+function counterSteps(card: PlayCardView, zone: PlayZone): PlayMenuAction[] {
+  const fixed = new Set<string>()
+  if (zone === 'battlefield') {
+    fixed.add('+1/+1')
+    fixed.add('-1/-1')
+    if (hasLoyalty(card)) fixed.add('loyalty')
+  }
+  const out: PlayMenuAction[] = []
+  for (const chip of counterChips(card)) {
+    if (chip.value <= 0) continue
+    if (!fixed.has(chip.name)) {
+      out.push({
+        id: 'counter_up',
+        label: `Add a ${chip.name} counter`,
+        group: 'counters',
+        counter: chip.name,
+      })
+    }
+    // A planeswalker's loyalty already has its own "Loyalty −1".
+    if (chip.name === 'loyalty' && fixed.has('loyalty')) continue
+    out.push({
+      id: 'counter_down',
+      label: `Remove a ${chip.name} counter`,
+      group: 'counters',
+      counter: chip.name,
+    })
+  }
+  return out
+}
+
+/**
+ * Recording a commander's casts from the command zone (the tax is twice it). Only the owner's
+ * own face-up commander — `menuActionsFor` is only asked about the viewer's own cards here, and
+ * a commander someone else has taken control of is excluded, because the engine checks the
+ * **owner**. "Undo" only while there is a cast to undo.
+ */
+function commanderCastSteps(card: PlayCardView): PlayMenuAction[] {
+  if (!card.def?.is_commander || card.face_down || card.owner !== card.controller) return []
+  const out: PlayMenuAction[] = [
+    { id: 'commander_cast', label: 'Cast from command zone (+1 tax)', group: 'counters' },
+  ]
+  if ((card.commander_casts ?? 0) > 0) {
+    out.push({ id: 'commander_uncast', label: 'Undo a cast (−1)', group: 'counters' })
+  }
+  return out
+}
+
 /** The menu's groups, in the order they render. */
 export const PLAY_MENU_GROUPS = ['state', 'counters', 'move', 'view'] as const
 
@@ -632,6 +705,10 @@ export function cardAriaLabel(card: PlayCardView): string {
     parts.push(counters.map((chip) => `${chip.value} ${chip.name}`).join(', '))
   }
   if (card.attached_to !== null) parts.push('attached')
+  const casts = card.commander_casts ?? 0
+  if (casts > 0) {
+    parts.push(`cast ${casts} ${casts === 1 ? 'time' : 'times'}, commander tax ${2 * casts}`)
+  }
   return parts.join(', ')
 }
 

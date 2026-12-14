@@ -502,6 +502,7 @@ fn another_seats_sideboard_id_answers_exactly_like_a_made_up_one() {
                 name: "+1/+1".into(),
                 delta: 1,
             },
+            Action::CommanderCast { card, delta: 1 },
             Action::Reveal {
                 card,
                 revealed: true,
@@ -564,6 +565,13 @@ fn nothing_but_a_move_applies_to_your_own_sideboard_card() {
             Action::Counter {
                 card: mine,
                 name: "+1/+1".into(),
+                delta: 1,
+            },
+            ActionError::WrongZone,
+        ),
+        (
+            Action::CommanderCast {
+                card: mine,
                 delta: 1,
             },
             ActionError::WrongZone,

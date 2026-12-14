@@ -3625,6 +3625,35 @@ worth knowing before changing anything:
   record (it is the only thing that remembers the die came up 17), the client refuses to
   *offer* actions the server would reject (`menuActionsFor`), and the server validates
   ownership and shape and nothing else.
+- **Counters, trackers and designations: recorded, never automated — and four calls in
+  particular.** (a) **Player counters are bounded free text, not a vocabulary.** A fixed list
+  (it was poison / energy / experience) means a deploy for every mechanic Wizards prints —
+  rad, tickets, speed, the Ring's temptation level — and a player who can't track a homebrew
+  counter at all. Free text costs a normaliser (one counter whatever the spelling, no control
+  characters) and a bound (12 names a seat, 1–24 characters and at most 48 bytes each, so
+  the MCP answers' byte caps still have a worst case to pin); `PLAYER_COUNTERS` survives as the SPA's and the assistant's
+  suggestions. (b) **A concede leaves the monarch / the initiative unclaimed instead of
+  handing it on (CR 724.4 / 725.4).** The rule passes it to the active player — or, when the
+  leaving player is the active one, to the next player in turn order. Encoding that is a slice of the rules engine the table refuses to be,
+  and it would be wrong whenever the players' turn pointer is (the turn is a shared pointer,
+  not a gate). Clearing it, in the concede's own log line, is honest: anyone still in takes it
+  with one click. (c) **Commander tax is a per-card field, not a counter.** Every zone change
+  clears counters (CR 400.7 — which is what makes suspend work), but the number of casts from
+  the command zone belongs to the commander for the whole game; as a counter it would vanish
+  the first time the commander died. A field the owner moves is also why it has its own action
+  rather than a reserved counter name. It survives a library re-mint (`library::remint` moves
+  the whole instance under its fresh id — shuffling a commander into the library must not reset
+  its tax), which pairs nothing for anyone: the count is shown only to a viewer who may read
+  the card (`view::sees_def`), and such a viewer reads its name anyway. (d) **A no-op is refused, not logged.** "−" at zero used
+  to bump the version and write "Alice's poison is now 0" — noise in the one record the table
+  keeps, and a patch for nothing. Each refusal says why in its own arm, in the wording the
+  life / counter / commander-damage refusals already used ("life is already at its maximum",
+  "that counter is already at zero", "it is already day", "you already have the city's
+  blessing") — one rule, not one shared string. The SPA disables the buttons that would make
+  one, so the refusal only surfaces in a race (two clicks landing on the same total) and shows
+  like any other refused action. Not built, by design: the Ring-bearer (a card counter plus the `ring` player counter
+  do it) and dungeon progress (a player counter, or a helper card) — both are bookkeeping the
+  generic tools already cover.
 - **A revealed library top is derived, not a stored visibility flag — and a draw ends a
   one-shot reveal.** `reveal_top` stores only the ids the seat showed (`revealed_top`), and
   `keep_top_revealed` only a boolean; what the table sees is `view::shown_top` — the prefix of

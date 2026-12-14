@@ -4,8 +4,10 @@ import { Bot, Eye, EyeOff, Hand, Layers, WifiOff } from '@lucide/vue'
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
 import PlayCard from '@/components/play/table/PlayCard.vue'
 import PlayOpponentBoard from '@/components/play/table/PlayOpponentBoard.vue'
+import PlaySeatMarkers from '@/components/play/table/PlaySeatMarkers.vue'
 import { usePlayTableContext } from '@/composables/usePlayTable'
 import { seatColor } from '@/lib/playTable'
+import { seatMarkers } from '@/lib/playCounters'
 import type { PlayCardView, PlaySeatSnapshot } from '@/lib/api/play'
 
 // The other players, on a phone.
@@ -49,6 +51,15 @@ function faceDownCount(seat: PlaySeatSnapshot): number {
   ).length
 }
 
+/**
+ * A button's contents aren't read out past its label, so the chip *describes* itself with its
+ * markers (every one, including those folded into "+N").
+ */
+function markersDescription(seat: PlaySeatSnapshot): string | undefined {
+  const markers = seatMarkers(seat, store.table).map((marker) => marker.label)
+  return markers.length > 0 ? markers.join(', ') : undefined
+}
+
 const openSeat = computed(() =>
   table.openOpponent.value === null ? null : (store.seatById(table.openOpponent.value) ?? null),
 )
@@ -70,6 +81,7 @@ const openSeat = computed(() =>
         seat.out ? 'opacity-60' : '',
       ]"
       :aria-label="chipLabel(seat)"
+      :aria-description="markersDescription(seat)"
       @click="table.openOpponent.value = seat.id"
     >
       <span class="w-7 shrink-0">
@@ -79,6 +91,7 @@ const openSeat = computed(() =>
           :game="store.game"
           size="small"
           :interactive="false"
+          :marks="false"
         />
         <span
           v-else
@@ -131,6 +144,8 @@ const openSeat = computed(() =>
             <Eye class="size-2.5" aria-hidden="true" />{{ revealedCount(seat) }}
           </span>
         </span>
+        <!-- Their counters and designations, on one line: three chips at most, then "+N". -->
+        <PlaySeatMarkers :seat="seat" :table="store.table" :limit="3" dense class="mt-0.5" />
       </span>
       <span
         v-if="faceDownCount(seat) > 0"

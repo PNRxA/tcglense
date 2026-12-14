@@ -48,6 +48,7 @@ function seat(id: number, index: number, over: Partial<PlaySeatSnapshot> = {}): 
     counters: {},
     commander_damage: {},
     out: false,
+    flags: [],
     connected: true,
     library_count: 92,
     library_top: [],
@@ -80,6 +81,7 @@ function card(id: number, over: Partial<PlayCardView> = {}): PlayCardView {
     y: 0,
     attached_to: null,
     power_toughness: null,
+    commander_casts: 0,
     ...over,
   }
 }
@@ -97,6 +99,7 @@ function snapshot(over: Partial<PlaySnapshot> = {}): PlaySnapshot {
     cards: [card(10), card(11)],
     turn: TURN,
     log: [],
+    table: { monarch: null, initiative: null, day_night: null },
     winner: null,
     ...over,
   }
@@ -111,6 +114,7 @@ function patch(over: Partial<PlayPatch> = {}): PlayPatch {
     removed: [],
     turn: TURN,
     log: [],
+    table: { monarch: null, initiative: null, day_night: null },
     winner: null,
     ...over,
   }
@@ -434,6 +438,144 @@ describe('errors, peeks and teardown', () => {
     expect(store.cards.size).toBe(0)
     expect(store.mySeatId).toBeNull()
     expect(store.connection).toBe('idle')
+  })
+})
+
+describe('counters, trackers and designations across a patch stream', () => {
+  const NONE = { monarch: null, initiative: null, day_night: null }
+
+  it('keeps the table state from the snapshot and replaces it from every patch', () => {
+    const store = connectedStore()
+    store.handleMessage({
+      type: 'snapshot',
+      snapshot: snapshot({ table: { ...NONE, day_night: 'day' } }),
+    })
+    expect(store.table).toEqual({ monarch: null, initiative: null, day_night: 'day' })
+
+    // Seat 2 becomes the monarch …
+    store.handleMessage({
+      type: 'patch',
+      patch: patch({ version: 6, table: { monarch: 2, initiative: null, day_night: 'day' } }),
+    })
+    expect(store.table.monarch).toBe(2)
+
+    // … seat 3 takes it (and night falls) …
+    store.handleMessage({
+      type: 'patch',
+      patch: patch({ version: 7, table: { monarch: 3, initiative: 2, day_night: 'night' } }),
+    })
+    expect(store.table).toEqual({ monarch: 3, initiative: 2, day_night: 'night' })
+
+    // … and the holder concedes: the patch carries the seat out and the crown unclaimed.
+    store.handleMessage({
+      type: 'patch',
+      patch: patch({
+        version: 8,
+        seats: [seat(3, 2, { out: true, flags: ['citys_blessing'] })],
+        table: { monarch: null, initiative: 2, day_night: 'night' },
+      }),
+    })
+    expect(store.table.monarch).toBeNull()
+    expect(store.table.initiative).toBe(2)
+    expect(store.seatById(3)?.out).toBe(true)
+    // A conceded seat keeps its flags.
+    expect(store.seatById(3)?.flags).toEqual(['citys_blessing'])
+    expect(store.version).toBe(8)
+
+    // A patch that changes nothing about the table still carries it whole.
+    store.handleMessage({
+      type: 'patch',
+      patch: patch({ version: 9, table: { monarch: null, initiative: 2, day_night: 'night' } }),
+    })
+    expect(store.table).toEqual({ monarch: null, initiative: 2, day_night: 'night' })
+  })
+
+  it('follows a counter on an exile card up, down to gone, and off with the card', () => {
+    const store = connectedStore()
+    store.handleMessage({
+      type: 'snapshot',
+      snapshot: snapshot({
+        seats: [seat(1, 0), seat(2, 1, { exile: [20] }), seat(3, 2)],
+        cards: [card(20, { owner: 2, controller: 2, zone: 'exile' })],
+      }),
+    })
+
+    store.handleMessage({
+      type: 'patch',
+      patch: patch({
+        version: 6,
+        cards: [card(20, { owner: 2, controller: 2, zone: 'exile', counters: { time: 2 } })],
+      }),
+    })
+    expect(store.card(20)?.counters).toEqual({ time: 2 })
+
+    store.handleMessage({
+      type: 'patch',
+      patch: patch({
+        version: 7,
+        cards: [card(20, { owner: 2, controller: 2, zone: 'exile', counters: { time: 1 } })],
+      }),
+    })
+    store.handleMessage({
+      type: 'patch',
+      patch: patch({
+        version: 8,
+        cards: [card(20, { owner: 2, controller: 2, zone: 'exile', counters: {} })],
+      }),
+    })
+    expect(store.card(20)?.counters).toEqual({})
+    expect(store.cardsIn(2, 'exile').map((c) => c.id)).toEqual([20])
+
+    // Cast from exile: the card arrives on the battlefield (counters cleared by the move).
+    store.handleMessage({
+      type: 'patch',
+      patch: patch({
+        version: 9,
+        seats: [seat(2, 1, { exile: [], battlefield: [20] })],
+        cards: [card(20, { owner: 2, controller: 2, zone: 'battlefield' })],
+      }),
+    })
+    expect(store.cardsIn(2, 'exile')).toEqual([])
+    expect(store.cardsIn(2, 'battlefield').map((c) => c.zone)).toEqual(['battlefield'])
+    expect(store.card(20)?.counters).toEqual({})
+  })
+
+  it('keeps a commander’s recorded casts through a zone change and a player counter set', () => {
+    const store = connectedStore()
+    store.handleMessage({
+      type: 'snapshot',
+      snapshot: snapshot({
+        seats: [seat(1, 0), seat(2, 1, { command: [30] }), seat(3, 2)],
+        cards: [card(30, { owner: 2, controller: 2, zone: 'command', commander_casts: 1 })],
+      }),
+    })
+    store.handleMessage({
+      type: 'patch',
+      patch: patch({
+        version: 6,
+        seats: [seat(2, 1, { command: [], battlefield: [30] })],
+        cards: [card(30, { owner: 2, controller: 2, zone: 'battlefield', commander_casts: 2 })],
+      }),
+    })
+    store.handleMessage({
+      type: 'patch',
+      patch: patch({
+        version: 7,
+        seats: [seat(2, 1, { battlefield: [30], counters: { poison: 2, 'the ring': 1 } })],
+      }),
+    })
+    expect(store.card(30)?.commander_casts).toBe(2)
+    expect(store.seatById(2)?.counters).toEqual({ poison: 2, 'the ring': 1 })
+  })
+
+  it('reset forgets the table state', () => {
+    const store = connectedStore()
+    store.handleMessage({
+      type: 'snapshot',
+      snapshot: snapshot({ table: { monarch: 1, initiative: 1, day_night: 'night' } }),
+    })
+    store.reset()
+    expect(store.table).toEqual(NONE)
   })
 })
 

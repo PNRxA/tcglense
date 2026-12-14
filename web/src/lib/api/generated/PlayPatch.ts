@@ -3,12 +3,17 @@ import type { PlayCardView } from "./PlayCardView";
 import type { PlayLogEntry } from "./PlayLogEntry";
 import type { PlayRoomStatus } from "./PlayRoomStatus";
 import type { PlaySeatSnapshot } from "./PlaySeatSnapshot";
+import type { PlayTableState } from "./PlayTableState";
 import type { PlayTurn } from "./PlayTurn";
 
 /**
  * The delta one applied action produced, as one viewer sees it. `seats` carries every
  * changed seat in full (they're small); `cards` every changed card the viewer may see;
  * `removed` every changed card the viewer may no longer see (left the table, or went
- * somewhere hidden). `turn`/`status`/`winner` ride every patch — they're three words.
+ * somewhere hidden). `turn`/`status`/`winner`/`table` ride every patch — they're a few words.
  */
-export type PlayPatch = { version: number, status: PlayRoomStatus, seats: Array<PlaySeatSnapshot>, cards: Array<PlayCardView>, removed: Array<number>, turn: PlayTurn, log: Array<PlayLogEntry>, winner: number | null, };
+export type PlayPatch = { version: number, status: PlayRoomStatus, seats: Array<PlaySeatSnapshot>, cards: Array<PlayCardView>, removed: Array<number>, turn: PlayTurn, 
+/**
+ * The monarch, the initiative and day/night — always in full, like `turn`.
+ */
+table: PlayTableState, log: Array<PlayLogEntry>, winner: number | null, };

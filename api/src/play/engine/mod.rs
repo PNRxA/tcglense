@@ -10,16 +10,23 @@
 //!   answers `NoSuchCard` to every action, exactly like an id that never existed. Its owner
 //!   moves cards out of it with plain `MoveCard`; into it goes only a card the actor **owns**
 //!   that is not a token (`NotSideboardable` otherwise). Nothing else applies there (no tap,
-//!   counter, face, reveal, attachment, copy or change of control — `WrongZone`; a move out
-//!   of it takes `face` like a hand card's, a move into it lands on face 0), and draws,
-//!   shuffles, mulligans and library reads never touch it.
-//! - A seat changes only its **own** life, counters and commander damage taken.
+//!   counter, commander cast, face, reveal, attachment, copy or change of control —
+//!   `WrongZone`; a move out of it takes `face` like a hand card's, a move into it lands on
+//!   face 0, its counters cleared like every zone change), and draws, shuffles, mulligans and
+//!   library reads never touch it.
+//! - A seat changes only its **own** life, counters, commander damage taken and seat flags.
+//!   The table-wide designations (the monarch, the initiative) are *taken* by the actor and
+//!   given up only by their holder; day/night any seat in the game may set. A seat that
+//!   concedes leaves the designations it held unclaimed (nothing passes automatically).
 //! - `start`, `set_active`, `end_game` are host-only, and the last two stay open to a host
 //!   who is out; `set_active` never hands the turn to an out seat. `concede` with one seat
 //!   left finishes the game with that seat as winner; otherwise, from the active seat, it
 //!   passes the turn on to the next seat still in (the same walk as `pass_turn`).
-//! - A `delta` the clamp swallows whole (a decrement at zero / the floor, an increment at
-//!   the ceiling) is refused (`Invalid`) rather than logged as a change that didn't happen.
+//! - A change that changes nothing (a `delta` the clamp swallows whole — a decrement at zero
+//!   or the floor, an increment at the ceiling — or a set to the value already held) is
+//!   refused with an `Invalid` that says why, in the arm itself ("life is already at its
+//!   maximum", "that counter is already at zero", "it is already day", …) rather than logged
+//!   as a change that didn't happen.
 //! - Every successful call bumps `state.version` by exactly one and (except
 //!   `set_position`) appends one log line, so the socket's patch stream is a total order.
 //! - A token (`def.is_token`) leaving the battlefield is deleted (`Changes::removed`).
@@ -37,11 +44,18 @@
 //!   ≤ `MAX_HAND_SIZE`, `Roll.sides` in 2..=1000, `Chat.text` 1..=`MAX_CHAT` chars after
 //!   trim, `Counter.name` 1..=`MAX_COUNTER_NAME`, `CreateToken.count` 1..=20 (its text
 //!   fields and colour letters bounded in `cards::create_token`), `x`/`y` clamped into
-//!   0.0..=1.0. **Every `delta`** — `Life`, `PlayerCounter`, `CommanderDamage`, `Counter` —
-//!   is non-zero and ±[`MAX_LIFE_DELTA`], checked by [`valid_delta`] *before* any
-//!   arithmetic; totals then saturate and clamp (life into `MIN_LIFE..=MAX_LIFE`, every
-//!   other total into `0..=MAX_TOTAL`), so an `i32::MIN` / `i32::MAX` input can neither
-//!   panic nor wrap.
+//!   0.0..=1.0. **Every `delta`** — `Life`, `PlayerCounter`, `CommanderDamage`, `Counter`,
+//!   `CommanderCast` — is non-zero and ±[`MAX_LIFE_DELTA`], checked by [`valid_delta`]
+//!   *before* any arithmetic; totals then saturate and clamp (life into `MIN_LIFE..=MAX_LIFE`,
+//!   commander casts into `0..=MAX_COMMANDER_CASTS`, every other total into `0..=MAX_TOTAL`),
+//!   so an `i32::MIN` / `i32::MAX` input can neither panic nor wrap. **A change that leaves its
+//!   total where it was** (a `-1` at zero, a `+1` at a cap) is refused — its arm's own
+//!   "already at …" `Invalid`, no version, no log line — as is a designation / flag /
+//!   day-night set to what it already is.
+//! - Counters live only on cards in a **public** zone (battlefield, graveyard, exile, command)
+//!   and are cleared by **every** zone change (CR 400.7: a card that changes zones is a new
+//!   object) — so no card in a hand or a library ever carries one. `commander_casts` is not a
+//!   counter and survives every move.
 //!
 //! The log is third-person and leak-free: a card nobody was shown is "a card" (hand →
 //! library, library → hand, anything going face down), a draw says how many rather than
@@ -97,7 +111,7 @@ use crate::play::engine::table::{seat_pos, turn_order};
 use crate::play::rng::PlayRng;
 use crate::play::types::{
     Action, CardDef, CardId, CardInstance, LogKind, MIN_PLAYERS, Peek, Phase, RoomState,
-    RoomStatus, SeatId, SeatState, TurnState, Zone,
+    RoomStatus, SeatId, SeatState, TableState, TurnState, Zone,
 };
 
 /// The opening hand every seat is dealt by [`start_game`].
@@ -219,6 +233,7 @@ pub fn new_room_state(format: &str, starting_life: i32, seats: Vec<SeatState>) -
             active_seat: None,
             phase: Phase::Untap,
         },
+        table: TableState::default(),
         log: Vec::new(),
         next_log_id: 1,
         winner: None,
@@ -247,6 +262,7 @@ pub fn new_seat_state(
         counters: BTreeMap::new(),
         commander_damage: BTreeMap::new(),
         out: false,
+        flags: BTreeSet::new(),
         peeked: Vec::new(),
         revealed_top: Vec::new(),
         keeps_top_revealed: false,
@@ -322,6 +338,7 @@ pub fn start_game(
                 y: 0.5,
                 attached_to: None,
                 power_toughness: None,
+                commander_casts: 0,
             };
             state.cards.insert(id, instance);
             changes.cards.insert(id);
@@ -346,6 +363,8 @@ pub fn start_game(
         seat.hand = hand;
         seat.command = command;
         seat.sideboard = sideboard;
+        // A new game owes nothing to an old one's designations.
+        seat.flags.clear();
         changes.seats.insert(seat_id);
     }
 
@@ -361,6 +380,7 @@ pub fn start_game(
         phase: Phase::Untap,
     };
     state.winner = None;
+    state.table = TableState::default();
     push_log(
         state,
         now,
@@ -543,6 +563,9 @@ fn dispatch(
         Action::Counter { card, name, delta } => {
             cards::counter(state, actor, card, name, delta, now, changes).map(|()| None)
         }
+        Action::CommanderCast { card, delta } => {
+            cards::commander_cast(state, actor, card, delta, now, changes).map(|()| None)
+        }
         Action::Reveal { card, revealed } => {
             cards::reveal(state, actor, card, revealed, now, changes).map(|()| None)
         }
@@ -590,6 +613,15 @@ fn dispatch(
         }
         Action::CommanderDamage { from_seat, delta } => {
             players::commander_damage(state, actor, from_seat, delta, now, changes).map(|()| None)
+        }
+        Action::SetDesignation { designation, held } => {
+            players::set_designation(state, actor, designation, held, now).map(|()| None)
+        }
+        Action::SetSeatFlag { flag, on } => {
+            players::set_seat_flag(state, actor, flag, on, now, changes).map(|()| None)
+        }
+        Action::SetDayNight { value } => {
+            players::set_day_night(state, actor, value, now).map(|()| None)
         }
         Action::PassTurn => players::pass_turn(state, actor, now).map(|()| None),
         Action::SetPhase { phase } => players::set_phase(state, actor, phase, now).map(|()| None),
