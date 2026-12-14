@@ -109,6 +109,7 @@ fn to_battlefield(card: CardId, face_down: Option<bool>) -> Action {
         x: None,
         y: None,
         face_down,
+        face: None,
     }
 }
 
@@ -260,6 +261,7 @@ fn a_slot_taken_by_a_dragged_card_is_skipped_and_a_freed_one_reused() {
             x: Some(FIRST_X + 0.01),
             y: Some(ROW_Y[0] - 0.02),
             face_down: None,
+            face: None,
         },
     );
     let first = play(&mut state, &mut rng, ALICE, "Bear", "Creature — Bear");
@@ -279,6 +281,7 @@ fn a_slot_taken_by_a_dragged_card_is_skipped_and_a_freed_one_reused() {
             x: None,
             y: None,
             face_down: None,
+            face: None,
         },
     );
     let third = play(&mut state, &mut rng, ALICE, "Elk", "Creature — Elk");
@@ -295,6 +298,7 @@ fn a_slot_taken_by_a_dragged_card_is_skipped_and_a_freed_one_reused() {
             x: None,
             y: None,
             face_down: None,
+            face: None,
         },
     );
     let fourth = play(&mut state, &mut rng, ALICE, "Ox", "Creature — Ox");
@@ -441,6 +445,7 @@ fn a_freed_front_row_slot_is_refilled_after_the_row_overflowed() {
             x: None,
             y: None,
             face_down: None,
+            face: None,
         },
     );
     let next = play(&mut state, &mut rng, ALICE, "Refill", "Creature");
@@ -469,6 +474,7 @@ fn a_slot_freed_mid_row_is_taken_after_an_overflow_too() {
             x: None,
             y: None,
             face_down: None,
+            face: None,
         },
     );
     let next = play(&mut state, &mut rng, ALICE, "Refill", "Land");
@@ -524,6 +530,7 @@ fn face_down_from_the_library_takes_the_creature_row_too() {
             x: None,
             y: None,
             face_down: None,
+            face: None,
         },
     );
     act(&mut state, &mut rng, ALICE, Action::LookTop { n: 1 });
@@ -558,6 +565,7 @@ fn an_explicit_position_is_honoured_unchanged() {
             x: Some(0.33),
             y: Some(0.44),
             face_down: None,
+            face: None,
         },
     );
     assert_eq!(at(&state, id), (0.33, 0.44));
@@ -574,6 +582,7 @@ fn an_explicit_position_is_honoured_unchanged() {
             x: Some(0.2),
             y: None,
             face_down: None,
+            face: None,
         },
     );
     assert_eq!(at(&state, other), (0.2, 0.5));
@@ -695,6 +704,7 @@ fn attached_cards_take_no_slot() {
             x: Some(FIRST_X + STEP_X),
             y: Some(ROW_Y[0]),
             face_down: None,
+            face: None,
         },
     );
     act(

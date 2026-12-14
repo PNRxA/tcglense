@@ -443,6 +443,12 @@ pub enum Action {
         x: Option<f32>,
         y: Option<f32>,
         face_down: Option<bool>,
+        /// Onto the battlefield face up: which of `def.faces` it enters showing (a modal
+        /// double-faced card played as its back face). Absent = face 0, as before; out of
+        /// range = `invalid`; ignored for any other destination and when going face down.
+        #[serde(default)]
+        #[cfg_attr(test, ts(optional = nullable))]
+        face: Option<u8>,
     },
     /// A card the actor was shown by `look_top` / `search_library` (still in the library).
     MoveLibraryCard {
@@ -507,6 +513,13 @@ pub enum Action {
         x: Option<f32>,
         y: Option<f32>,
     },
+    /// Hand a battlefield card the actor controls to seat `to` (still in the game): it moves
+    /// to `to`'s battlefield at the first free slot of its type's row. The giving direction
+    /// of `take_control`, sharing its body — ownership never moves.
+    GiveControl {
+        card: CardId,
+        to: SeatId,
+    },
     /// Make a token under the actor's control. `card_id` = a catalog token printing when
     /// picked from the search; otherwise a typed text card.
     CreateToken {
@@ -522,7 +535,10 @@ pub enum Action {
         /// How many identical tokens (1..=20).
         count: u32,
     },
-    /// Copy a battlefield card the actor controls as a token next to it.
+    /// Copy, as a token under the actor's control, any card the actor can see in a public
+    /// zone — any seat's battlefield, graveyard, exile or command zone (never a hand or a
+    /// library). A copy of the actor's own permanent lands beside it; anything else takes
+    /// the first free slot of its type's row on the actor's battlefield.
     CloneCard {
         card: CardId,
     },
