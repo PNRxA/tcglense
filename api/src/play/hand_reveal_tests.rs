@@ -11,10 +11,16 @@
 //! **What an uninvolved seat's patch says about a `show_hand`: nothing.** `patch_for` puts a
 //! changed card a viewer may not see in its `removed` — except for a private show
 //! (`Changes::private_to`), where only the named seat gets one (it was just unshown the
-//! card) and every other viewer gets no id at all. Card ids are stable for a card's life on
-//! the table, so an id Cara once saw in a public zone (a card returned from a graveyard to
+//! card) and every other viewer gets no id at all. A hand card keeps its id while it stays in
+//! the hand, so an id Cara once saw in a public zone (a card returned from a graveyard to
 //! the hand) would otherwise tell her exactly which card Alice showed Bob — the log promises
 //! only how many.
+//!
+//! Ids are stable except through the engine's one re-mint mechanism (`Changes::reminted`):
+//! a shuffle or mulligan, a hidden card going face down, a face-down card going back into
+//! hiding. A privately shown hand card going face down is re-minted too, and its old id reaches
+//! its owner (`Remint::held_by`) and the seats it was shown to (`private_to` under the old id)
+//! — nobody else; `assert_no_leak` checks every re-mint per chair.
 
 use std::collections::BTreeSet;
 
@@ -23,7 +29,8 @@ use chrono::{DateTime, Utc};
 use super::engine::{self, ActionError, Changes};
 use super::rng::PlayRng;
 use super::types::{
-    Action, CardDef, CardFace, CardId, CardInstance, RoomState, SeatId, SeatState, Snapshot, Zone,
+    Action, CardDef, CardFace, CardId, CardInstance, Designation, RoomState, SeatId, SeatState,
+    Snapshot, Zone,
 };
 use super::view;
 
@@ -179,6 +186,8 @@ fn assert_no_leak(state: &RoomState, changes: &Changes) {
             }
             if real.zone != Zone::Hand {
                 assert!(!real.revealed && real.shown_to.is_empty(), "{}", card.id);
+                // …and no view of it carries a stale list, the scrubbed exile view included.
+                assert!(card.shown_to.is_empty(), "{viewer:?} / {}", card.id);
             }
         }
         for seat in &snap.seats {
@@ -209,6 +218,20 @@ fn assert_no_leak(state: &RoomState, changes: &Changes) {
         }
         let shown = view::shown_library_cards(state);
         let patch = view::patch_for(state, changes, viewer);
+        // A re-minted card's new id is never in `removed`; its old id is, exactly for the
+        // viewers `held_by` names plus the seats a private show listed under it.
+        let fresh: BTreeSet<CardId> = changes.reminted.iter().map(|r| r.new).collect();
+        for remint in &changes.reminted {
+            assert!(!changes.cards.contains(&remint.old));
+            assert!(!state.cards.contains_key(&remint.old));
+            let held = remint.held_by.includes(viewer)
+                || changes
+                    .private_to
+                    .get(&remint.old)
+                    .is_some_and(|seats| viewer.is_some_and(|v| seats.contains(&v)));
+            assert_eq!(patch.removed.contains(&remint.old), held, "{viewer:?}");
+            assert!(!patch.removed.contains(&remint.new), "{viewer:?}");
+        }
         for id in &changes.cards {
             let visible = state
                 .cards
@@ -220,6 +243,7 @@ fn assert_no_leak(state: &RoomState, changes: &Changes) {
                 "{viewer:?}"
             );
             let told_to_forget = !visible
+                && !fresh.contains(id)
                 && changes
                     .private_to
                     .get(id)
@@ -1282,4 +1306,410 @@ fn conceding_with_nothing_shown_touches_no_card() {
     let (mut state, mut rng) = started();
     let changes = step(&mut state, &mut rng, BOB, Action::Concede);
     assert!(changes.cards.is_empty());
+}
+
+// ---------- against the face-down exile, counters, designations and no-op rules ----------
+
+fn mv_face_down(card: CardId, zone: Zone) -> Action {
+    Action::MoveCard {
+        card,
+        zone,
+        placement: None,
+        x: None,
+        y: None,
+        face_down: Some(true),
+        face: None,
+    }
+}
+
+/// The one re-mint `changes` recorded for `old`.
+fn remint_of(changes: &Changes, old: CardId) -> engine::Remint {
+    *changes
+        .reminted
+        .iter()
+        .find(|r| r.old == old)
+        .expect("a re-mint of that id")
+}
+
+#[test]
+fn a_shown_hand_card_exiled_face_down_loses_the_show_and_only_its_looker_reads_it() {
+    let (mut state, mut rng) = started();
+    let h = hand(&state, ALICE);
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        show(BOB, Some(vec![h[0], h[1]]), true),
+    );
+
+    // Exiled face down out of the hand: a hidden source, so a fresh id. Alice moved it (she
+    // looked), so she is the one `visible_to` seat; the show is over.
+    let changes = step(&mut state, &mut rng, ALICE, mv_face_down(h[0], Zone::Exile));
+    assert!(!state.cards.contains_key(&h[0]));
+    let remint = remint_of(&changes, h[0]);
+    let new = remint.new;
+    assert_eq!(remint.held_by, engine::HeldBy::Seat(ALICE));
+    // Bob held the old id too (it was shown to him) — and he alone besides Alice hears it.
+    assert_eq!(changes.private_to.get(&h[0]), Some(&BTreeSet::from([BOB])));
+    let card = card_of(&state, new);
+    assert_eq!((card.zone, card.face_down), (Zone::Exile, true));
+    assert_eq!(card.visible_to, Some(ALICE));
+    assert!(!card.revealed && card.shown_to.is_empty());
+    for (viewer, hears_old) in [
+        (Some(ALICE), true),
+        (Some(BOB), true),
+        (Some(CARA), false),
+        (None, false),
+    ] {
+        let (cards, removed) = patch_ids(&state, &changes, viewer);
+        assert_eq!(removed.contains(&h[0]), hears_old, "{viewer:?}");
+        assert!(!removed.contains(&new), "{viewer:?}");
+        assert!(cards.contains(&new), "{viewer:?}: a public zone");
+        let snap = view::snapshot_for(&state, viewer);
+        let seen = snap.cards.iter().find(|c| c.id == new).expect("listed");
+        // Only the looker reads it; the seat it was shown to in hand does not.
+        assert_eq!(seen.def.is_some(), viewer == Some(ALICE), "{viewer:?}");
+        assert!(seen.shown_to.is_empty() && !seen.revealed, "{viewer:?}");
+    }
+    // Bob's view of Alice's hand is down to the one card still shown to him.
+    assert_eq!(hand_list(&state, Some(BOB), ALICE), vec![h[1]]);
+
+    // Handing the look to Cara: now Cara reads it, Bob still doesn't, and no `shown_to`
+    // comes back with it.
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::LetLook {
+            card: new,
+            seat: Some(CARA),
+        },
+    );
+    let shown = view::shown_library_cards(&state);
+    for viewer in VIEWERS {
+        assert_eq!(
+            view::sees_def(card_of(&state, new), viewer, &shown),
+            viewer == Some(CARA),
+            "{viewer:?}"
+        );
+    }
+    assert!(card_of(&state, new).shown_to.is_empty());
+
+    // Back to the hand: a face-down card going into hiding sheds the id everyone held. It
+    // arrives unshown — the old show is not restored — and `visible_to` is gone, so Cara's
+    // look ends with the exile and Bob never regains it.
+    let changes = step(&mut state, &mut rng, ALICE, mv(new, Zone::Hand));
+    let back = remint_of(&changes, new);
+    assert_eq!(back.held_by, engine::HeldBy::Everyone);
+    let card = card_of(&state, back.new);
+    assert_eq!(card.zone, Zone::Hand);
+    assert!(card.shown_to.is_empty() && !card.revealed && card.visible_to.is_none());
+    for viewer in [Some(BOB), Some(CARA), None] {
+        assert!(
+            !hand_list(&state, viewer, ALICE).contains(&back.new),
+            "{viewer:?}"
+        );
+        let (cards, removed) = patch_ids(&state, &changes, viewer);
+        assert!(removed.contains(&new) && !removed.contains(&back.new));
+        assert!(!cards.contains(&back.new));
+    }
+    assert_eq!(hand_list(&state, Some(BOB), ALICE), vec![h[1]]);
+}
+
+#[test]
+fn a_shown_hand_card_exiled_face_down_with_no_look_is_read_by_nobody() {
+    let (mut state, mut rng) = started();
+    let h = hand(&state, ALICE);
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        show(BOB, Some(vec![h[0]]), true),
+    );
+    step(&mut state, &mut rng, ALICE, mv_face_down(h[0], Zone::Exile));
+    let new = *seat_of(&state, ALICE).exile.first().expect("exiled");
+    // Alice hands the look away to nobody: no seat reads it — Bob, who saw it in hand,
+    // included.
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::LetLook {
+            card: new,
+            seat: None,
+        },
+    );
+    let shown = view::shown_library_cards(&state);
+    for viewer in VIEWERS {
+        assert!(!view::sees_def(card_of(&state, new), viewer, &shown));
+    }
+}
+
+#[test]
+fn a_revealed_hand_card_going_face_down_keeps_its_id_the_table_watched() {
+    let (mut state, mut rng) = started();
+    let h = hand(&state, ALICE);
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::Reveal {
+            card: h[0],
+            revealed: true,
+        },
+    );
+    // Revealed (and shown to Bob as well): not a hidden source — no re-mint, and the move
+    // ends both flags.
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        show(BOB, Some(vec![h[0]]), true),
+    );
+    let changes = step(&mut state, &mut rng, ALICE, mv_face_down(h[0], Zone::Exile));
+    assert!(changes.reminted.is_empty());
+    assert!(changes.private_to.is_empty());
+    let card = card_of(&state, h[0]);
+    assert!(card.face_down && !card.revealed && card.shown_to.is_empty());
+}
+
+#[test]
+fn a_formerly_shown_card_shuffled_away_carries_nothing_to_its_new_id() {
+    let (mut state, mut rng) = started();
+    let h = hand(&state, ALICE);
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        show(BOB, Some(vec![h[0]]), true),
+    );
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::Reveal {
+            card: h[0],
+            revealed: true,
+        },
+    );
+    // Into the library under the same id (everyone is told to forget it)…
+    step(&mut state, &mut rng, ALICE, mv(h[0], Zone::Library));
+    // …then a shuffle re-mints the whole library: nobody held a library id, so nobody hears
+    // the old one again, and the new one carries no flag.
+    let changes = step(&mut state, &mut rng, ALICE, Action::Shuffle);
+    let remint = remint_of(&changes, h[0]);
+    assert_eq!(remint.held_by, engine::HeldBy::Nobody);
+    let card = card_of(&state, remint.new);
+    assert!(!card.revealed && card.shown_to.is_empty());
+    for viewer in VIEWERS {
+        assert!(!patch_ids(&state, &changes, viewer).1.contains(&h[0]));
+    }
+}
+
+#[test]
+fn a_mulligan_of_a_privately_shown_hand_tells_everyone_the_same_thing() {
+    let (mut state, mut rng) = started();
+    let h = hand(&state, ALICE);
+    // Two cards shown to Bob, the rest never shown: after the mulligan no chair can tell which.
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        show(BOB, Some(vec![h[0], h[1]]), true),
+    );
+    let changes = step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::Mulligan { hand_size: 7 },
+    );
+    // Every old hand id was in every chair's patch of its draw, so every chair forgets it —
+    // shown or not, the same rule (`HeldBy::Everyone`); a private show adds nothing here.
+    for id in &h {
+        assert_eq!(remint_of(&changes, *id).held_by, engine::HeldBy::Everyone);
+        assert!(!changes.private_to.contains_key(id));
+    }
+    let new_hand = hand(&state, ALICE);
+    for viewer in VIEWERS {
+        let (cards, removed) = patch_ids(&state, &changes, viewer);
+        assert_eq!(
+            removed.intersection(&set(&h)).count(),
+            h.len(),
+            "{viewer:?}"
+        );
+        // The new hand is Alice's alone, and no new id is ever in `removed`.
+        for id in &new_hand {
+            assert!(!removed.contains(id), "{viewer:?}");
+            assert_eq!(cards.contains(id), viewer == Some(ALICE), "{viewer:?}");
+            let card = card_of(&state, *id);
+            assert!(!card.revealed && card.shown_to.is_empty());
+        }
+    }
+}
+
+#[test]
+fn trackers_aimed_at_a_seen_hand_card_answer_wrong_zone_and_change_nothing() {
+    let (mut state, mut rng) = started();
+    // Alice's commander goes to her hand (h_cmd), and is shown to Bob; h[0] is revealed.
+    let general = *seat_of(&state, ALICE).command.first().expect("a commander");
+    step(&mut state, &mut rng, ALICE, mv(general, Zone::Hand));
+    let h = hand(&state, ALICE);
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        show(BOB, Some(vec![general]), true),
+    );
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::Reveal {
+            card: h[0],
+            revealed: true,
+        },
+    );
+    let counter = |card| Action::Counter {
+        card,
+        name: "+1/+1".to_string(),
+        delta: 1,
+    };
+    let cast = |card| Action::CommanderCast { card, delta: 1 };
+    // Bob may read the shown card: it is a card in the wrong zone, never a made-up id. Cara
+    // may not: the made-up-id answer, so the error does not say it exists.
+    for action in [counter(general), cast(general)] {
+        assert_eq!(
+            refused(&mut state, &mut rng, BOB, action.clone()),
+            ActionError::WrongZone
+        );
+        assert_eq!(
+            refused(&mut state, &mut rng, CARA, action),
+            ActionError::NoSuchCard
+        );
+    }
+    // A card revealed to the table is readable by every seat — `wrong_zone` to both.
+    for seat in [BOB, CARA] {
+        for action in [counter(h[0]), cast(h[0])] {
+            assert_eq!(
+                refused(&mut state, &mut rng, seat, action),
+                ActionError::WrongZone
+            );
+        }
+    }
+    // An unshown, unrevealed hand card: unknown to both.
+    let hidden = *h.iter().find(|id| **id != h[0] && **id != general).unwrap();
+    for seat in [BOB, CARA] {
+        assert_eq!(
+            refused(&mut state, &mut rng, seat, counter(hidden)),
+            ActionError::NoSuchCard
+        );
+    }
+    // Its owner is told the zone is wrong too (her own hand).
+    assert_eq!(
+        refused(&mut state, &mut rng, ALICE, counter(general)),
+        ActionError::WrongZone
+    );
+}
+
+#[test]
+fn a_concede_with_a_designation_and_a_seen_hand_is_one_action() {
+    let (mut state, mut rng) = started();
+    let h = hand(&state, ALICE);
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::SetDesignation {
+            designation: Designation::Monarch,
+            held: true,
+        },
+    );
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::Reveal {
+            card: h[0],
+            revealed: true,
+        },
+    );
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        show(BOB, Some(vec![h[1]]), true),
+    );
+    assert_eq!(state.table.monarch, Some(ALICE));
+    assert_eq!(state.turn.active_seat, Some(ALICE));
+
+    // `step` asserts one version and one log line.
+    let changes = step(&mut state, &mut rng, ALICE, Action::Concede);
+    assert_eq!(
+        last_log(&state),
+        "Alice conceded — the monarch is unclaimed — Bob's turn (turn 2)"
+    );
+    assert_eq!(state.table.monarch, None);
+    assert_eq!(state.turn.active_seat, Some(BOB));
+    assert!(
+        h.iter()
+            .all(|id| !card_of(&state, *id).revealed && card_of(&state, *id).shown_to.is_empty())
+    );
+    assert_eq!(changes.private_to, [(h[1], BTreeSet::from([BOB]))].into());
+    for viewer in VIEWERS {
+        let patch = view::patch_for(&state, &changes, viewer);
+        assert_eq!(patch.table.monarch, None, "{viewer:?}");
+        assert_eq!(patch.turn.active_seat, Some(BOB), "{viewer:?}");
+        assert_eq!(patch.log.len(), 1, "{viewer:?}");
+        let removed: BTreeSet<CardId> = patch.removed.iter().copied().collect();
+        let expected = match viewer {
+            Some(ALICE) => BTreeSet::new(),
+            Some(BOB) => set(&h[..2]),
+            _ => set(&h[..1]),
+        };
+        assert_eq!(removed, expected, "{viewer:?}");
+    }
+}
+
+#[test]
+fn revealing_an_already_revealed_hand_is_a_refused_no_op_but_an_empty_hand_is_not() {
+    let (mut state, mut rng) = started();
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::RevealHand { revealed: true },
+    );
+    assert_eq!(
+        refused(
+            &mut state,
+            &mut rng,
+            ALICE,
+            Action::RevealHand { revealed: true }
+        ),
+        ActionError::Invalid("your hand is already revealed")
+    );
+    // A card drawn since is not revealed: revealing the hand again is a change, and allowed.
+    step(&mut state, &mut rng, ALICE, Action::Draw { n: 1 });
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::RevealHand { revealed: true },
+    );
+    // An empty hand says "no cards" every time: real information, never a no-op.
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::Mulligan { hand_size: 0 },
+    );
+    for _ in 0..2 {
+        step(
+            &mut state,
+            &mut rng,
+            ALICE,
+            Action::RevealHand { revealed: true },
+        );
+        assert_eq!(last_log(&state), "Alice revealed their hand (no cards)");
+    }
 }

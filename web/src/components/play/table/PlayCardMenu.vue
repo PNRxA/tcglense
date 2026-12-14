@@ -47,7 +47,7 @@ const groups = computed(() =>
           v-for="action in bucket.items"
           :key="menuActionKey(action)"
           :variant="action.destructive ? 'destructive' : 'default'"
-          @select="table.runMenuAction(action.id, card, action.seat)"
+          @select="table.runMenuAction(action.id, card, action)"
         >
           {{ action.label }}
         </ContextMenuItem>

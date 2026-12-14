@@ -113,8 +113,11 @@ export type PlayHandMenuItem =
 /**
  * What the hand menu offers, given my hand as it is and the seats around me.
  *
- * - **Reveal / hide**: "Hide hand" whenever any card is revealed (the server refuses a hide
- *   with nothing revealed), otherwise "Reveal hand" — and neither on an empty hand.
+ * - **Reveal / hide**: "Reveal hand" while some card of a non-empty hand is not revealed yet
+ *   (the server refuses revealing a hand that is all revealed already as a no-op — a card drawn
+ *   since is what makes it a change again), and "Hide hand" whenever any card is revealed (the
+ *   server refuses a hide with nothing revealed) — so a partly revealed hand offers both, and an
+ *   empty hand neither.
  * - **Show to one player**: one entry per other seat that some hand card is not shown to yet
  *   (the server refuses a show that would change nothing; with nothing in hand, nothing to
  *   show).
@@ -128,8 +131,10 @@ export function handMenuItems(
   seats: Pick<PlaySeatSnapshot, 'id' | 'name'>[],
 ): PlayHandMenuItem[] {
   const out: PlayHandMenuItem[] = []
+  if (hand.some((card) => !card.revealed)) {
+    out.push({ kind: 'reveal_hand', label: 'Reveal hand' })
+  }
   if (handIsRevealed(hand)) out.push({ kind: 'hide_hand', label: 'Hide hand' })
-  else if (hand.length > 0) out.push({ kind: 'reveal_hand', label: 'Reveal hand' })
   for (const target of targets) {
     if (!hand.some((card) => !shownTo(card).includes(target.id))) continue
     out.push({ kind: 'show_hand', seat: target.id, label: `Show hand to ${target.name}` })

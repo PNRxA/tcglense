@@ -30,6 +30,8 @@ function card(id: number, overrides: Partial<PlayCardView> = {}): PlayCardView {
     attached_to: null,
     power_toughness: null,
     shown_to: [],
+    commander_casts: 0,
+    visible_to: null,
     ...overrides,
   }
 }
@@ -113,11 +115,27 @@ describe('handMenuItems', () => {
       targets,
       SEATS,
     )
+    // Partly revealed: card 2 is not revealed yet, so revealing the hand is still a change.
     expect(items.map((item) => item.label)).toEqual([
+      'Reveal hand',
       'Hide hand',
       'Show hand to Bo',
       'Show hand to Cy',
       'Stop showing to Cy',
+    ])
+  })
+
+  it('does not offer "Reveal hand" once every card of the hand is revealed', () => {
+    // The server refuses that reveal as a no-op ("your hand is already revealed").
+    const items = handMenuItems(
+      [card(1, { revealed: true }), card(2, { revealed: true })],
+      targets,
+      SEATS,
+    )
+    expect(items.map((item) => item.label)).toEqual([
+      'Hide hand',
+      'Show hand to Bo',
+      'Show hand to Cy',
     ])
   })
 

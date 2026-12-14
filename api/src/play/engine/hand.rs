@@ -28,8 +28,10 @@ use crate::play::types::{CardId, LogKind, RoomState, SeatId, Zone};
 pub const MAX_REVEAL_NAMES: usize = crate::play::engine::log::MAX_NAMED_IN_LINE;
 
 /// Reveal the actor's whole hand to the table (or stop revealing it). Revealing an empty hand
-/// succeeds — "no cards" is real game information; stopping when nothing is revealed is
-/// refused. Only the cards in the hand *now* are flagged.
+/// succeeds (every time) — "no cards" is real game information. Like every other no-op, a
+/// change that changes nothing is refused with an `Invalid` and touches nothing: revealing a
+/// non-empty hand every card of which is already revealed ("your hand is already revealed"),
+/// and stopping when nothing is revealed. Only the cards in the hand *now* are flagged.
 pub(super) fn reveal_hand(
     state: &mut RoomState,
     actor: SeatId,
@@ -46,6 +48,14 @@ pub(super) fn reveal_hand(
             .any(|id| state.cards.get(id).is_some_and(|c| c.revealed))
     {
         return Err(ActionError::Invalid("no card in your hand is revealed"));
+    }
+    if revealed
+        && !hand.is_empty()
+        && hand
+            .iter()
+            .all(|id| state.cards.get(id).is_none_or(|c| c.revealed))
+    {
+        return Err(ActionError::Invalid("your hand is already revealed"));
     }
     // Not `hidden_label`: this action is what makes the cards public.
     let mut names = Vec::with_capacity(hand.len());

@@ -112,6 +112,8 @@ function view(
     y: 0.5,
     attached_to: null,
     power_toughness: null,
+    commander_casts: 0,
+    visible_to: null,
     ...overrides,
   }
 }
@@ -127,6 +129,7 @@ function seat(overrides: Partial<PlaySeatSnapshot> & { id: number }): PlaySeatSn
     counters: {},
     commander_damage: {},
     out: false,
+    flags: [],
     connected: true,
     library_count: 53,
     library_top: [],
@@ -203,6 +206,7 @@ function snapshot(overrides: Partial<PlaySnapshot> = {}): PlaySnapshot {
       view(231, 'command', THEIRS, JEGANTHA),
     ],
     turn: { number: 2, active_seat: MINE, phase: 'main1' },
+    table: { monarch: null, initiative: null, day_night: null },
     log: [],
     winner: null,
     ...overrides,
@@ -216,6 +220,7 @@ function patch(over: Partial<PlayPatch> & { version: number }): PlayPatch {
     cards: [],
     removed: [],
     turn: { number: 2, active_seat: MINE, phase: 'main1' },
+    table: { monarch: null, initiative: null, day_night: null },
     log: [],
     winner: null,
     ...over,

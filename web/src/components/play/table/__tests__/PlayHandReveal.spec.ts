@@ -72,6 +72,8 @@ function view(
     attached_to: null,
     power_toughness: null,
     shown_to: [],
+    commander_casts: 0,
+    visible_to: null,
     ...overrides,
   }
 }
@@ -86,6 +88,7 @@ function seat(overrides: Partial<PlaySeatSnapshot> & { id: number }): PlaySeatSn
     life: 40,
     counters: {},
     commander_damage: {},
+    flags: [],
     out: false,
     connected: true,
     library_count: 90,
@@ -152,6 +155,7 @@ function snapshot(
       seat({ id: CY, seat_index: 2, name: 'Cy', is_assistant: true, hand_count: 6 }),
     ],
     cards: [...myHand, ...boHand, ...boTop],
+    table: { monarch: null, initiative: null, day_night: null },
     turn: { number: 3, active_seat: BO, phase: 'main1' },
     log: [],
     winner: null,
@@ -165,6 +169,7 @@ function patch(version: number, over: Partial<PlayPatch>): PlayPatch {
     seats: [],
     cards: [],
     removed: [],
+    table: { monarch: null, initiative: null, day_night: null },
     turn: { number: 3, active_seat: BO, phase: 'main1' },
     log: [],
     winner: null,
@@ -364,6 +369,11 @@ describe('hand reveals on a phone', () => {
     const strip = wrapper.getComponent(PlayOpponentStrip)
     const chip = strip.get('[aria-label="Bo, 37 life — open their board"]')
     expect(chip.get('[data-play-visible-hand]').text()).toBe('2')
+    // A hand icon, never the eye the revealed-library-top chip uses — the two stay distinct.
+    const visible = chip.get('[data-play-visible-hand]')
+    expect(visible.attributes('aria-label')).toBe('2 of their hand cards visible to you')
+    expect(visible.get('svg').classes().join(' ')).toMatch(/lucide-hand/)
+    expect(visible.get('svg').classes().join(' ')).not.toMatch(/lucide-eye/)
     // Cy has shown nothing: no chip at all.
     expect(
       strip
@@ -415,11 +425,12 @@ describe('hand reveals: my own hand', () => {
       snapshot({
         myHand: [
           view(101, 'hand', MINE, 'Sol Ring', { revealed: true }),
-          view(102, 'hand', MINE, 'Swords to Plowshares'),
+          view(102, 'hand', MINE, 'Swords to Plowshares', { revealed: true }),
         ],
       }),
     )
     const items = await openHandMenu(wrapper)
+    // Every card is revealed already: revealing again would be a refused no-op.
     expect(itemLabels(items)).not.toContain('Reveal hand')
     await pick(items, 'Hide hand')
     expect(send).toHaveBeenCalledWith({ type: 'reveal_hand', revealed: false })

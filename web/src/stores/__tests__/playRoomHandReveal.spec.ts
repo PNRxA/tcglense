@@ -67,6 +67,8 @@ function card(id: number, over: Partial<PlayCardView> = {}): PlayCardView {
     attached_to: null,
     power_toughness: null,
     shown_to: [],
+    commander_casts: 0,
+    visible_to: null,
     ...over,
   }
 }
@@ -82,6 +84,7 @@ function seat(id: number, over: Partial<PlaySeatSnapshot> = {}): PlaySeatSnapsho
     life: 40,
     counters: {},
     commander_damage: {},
+    flags: [],
     out: false,
     connected: true,
     library_count: 90,
@@ -113,6 +116,7 @@ function snapshot(viewer: number | null): PlaySnapshot {
     viewer_seat: viewer,
     seats: [owner([]), seat(VIEWER, { hand: [], hand_count: 0 }), seat(OTHER)],
     cards: [],
+    table: { monarch: null, initiative: null, day_night: null },
     turn: TURN,
     log: [],
     winner: null,
@@ -126,6 +130,7 @@ function patch(version: number, over: Partial<PlayPatch>): PlayPatch {
     seats: [],
     cards: [],
     removed: [],
+    table: { monarch: null, initiative: null, day_night: null },
     turn: TURN,
     log: [],
     winner: null,

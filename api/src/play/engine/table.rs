@@ -8,7 +8,7 @@
 
 use crate::play::engine::ActionError;
 use crate::play::types::{CardId, CardInstance, RoomState, SeatId, SeatState, Zone};
-use crate::play::view::shown_top;
+use crate::play::view::{knows_of, shown_library_cards, shown_top};
 
 pub(super) fn seat_pos(state: &RoomState, seat: SeatId) -> Option<usize> {
     state.seats.iter().position(|s| s.id == seat)
@@ -53,6 +53,13 @@ pub(super) fn holder_of(card: &CardInstance) -> SeatId {
 /// Look up a card `actor` controls. A library card is never addressable this way — the
 /// actor was not shown it, so it reads as unknown — and neither is another seat's sideboard
 /// card ([`unseen_sideboard`]).
+///
+/// The one widening: a **face-down card in exile** answers to its owner *and* to its
+/// `visible_to` seat (the one seat that may look at it — a Gonti player may play the card it
+/// exiled from an opponent). Every caller that is not about exile insists on its own zone
+/// (the battlefield, the hand) after this check, and `toggle_face` refuses a face-down exiled
+/// card outright, so the widening reaches only a move, `set_face_down` and `let_look`
+/// (`give_control` is battlefield-only; `clone_card` asks `view::sees_def`, not this).
 pub(super) fn controlled(
     state: &RoomState,
     id: CardId,
@@ -62,10 +69,58 @@ pub(super) fn controlled(
     if card.zone == Zone::Library || unseen_sideboard(card, actor) {
         return Err(ActionError::NoSuchCard);
     }
-    if holder_of(card) != actor {
+    if !answers_to(card, actor) {
         return Err(ActionError::NotYourCard);
     }
     Ok(card)
+}
+
+/// Does this card answer to `actor` — the seat whose zone list holds it ([`holder_of`]), or,
+/// for a **face-down card in exile**, its `visible_to` seat too (the one widening; see
+/// [`controlled`]). Decided on public facts only: the owner, the controller and `visible_to`
+/// ride every view of the card.
+pub(super) fn answers_to(card: &CardInstance, actor: SeatId) -> bool {
+    let looker = card.zone == Zone::Exile && card.face_down && card.visible_to == Some(actor);
+    holder_of(card) == actor || looker
+}
+
+/// Look up a card for the card trackers (`counter`, `commander_cast`), which live on cards
+/// in the four **public** zones only. The readability rule is the view's
+/// ([`knows_of`] — [`sees_def`](crate::play::view::sees_def) with the shown library tops):
+/// a card the actor's view does not hold at all (any unshown library card, another seat's
+/// unrevealed hand card, another seat's sideboard card) is [`ActionError::NoSuchCard`], like a
+/// made-up id; a card it may read in a hidden zone — its own hand or sideboard card, a
+/// revealed hand card, a library card shown on top (`reveal_top` / `keep_top_revealed`, its
+/// own or another seat's: readable by every seat) — is [`ActionError::WrongZone`]. Who may
+/// act on it (controller / owner) is the caller's check.
+///
+/// A **face-down card in exile** is known of by everyone (it sits in a public zone — the
+/// scrubbed view lists it) but is no place a tracker records anything: no counter goes on a
+/// card the table can't see, and a cast count would say "this is a commander". It is refused
+/// here, before the caller looks at anything about the card (a commander or not, its counters,
+/// a no-op), and the answer depends only on who is asking — [`ActionError::WrongZone`] to a
+/// seat it [`answers_to`] (its owner, its `visible_to` seat), [`ActionError::NotYourCard`] to
+/// everyone else (what a face-up card someone else holds answers) — so the refusal is no
+/// oracle over what the card is.
+pub(super) fn tracked_card(
+    state: &RoomState,
+    id: CardId,
+    actor: SeatId,
+) -> Result<&CardInstance, ActionError> {
+    let card = state.cards.get(&id).ok_or(ActionError::NoSuchCard)?;
+    if !knows_of(card, Some(actor), &shown_library_cards(state)) {
+        return Err(ActionError::NoSuchCard);
+    }
+    // Exhaustive on purpose — a new zone is decided here.
+    match card.zone {
+        Zone::Exile if card.face_down => Err(if answers_to(card, actor) {
+            ActionError::WrongZone
+        } else {
+            ActionError::NotYourCard
+        }),
+        Zone::Battlefield | Zone::Graveyard | Zone::Exile | Zone::Command => Ok(card),
+        Zone::Hand | Zone::Library | Zone::Sideboard => Err(ActionError::WrongZone),
+    }
 }
 
 /// A card in a sideboard that is not `actor`'s: the one zone nobody but its owner is ever

@@ -429,6 +429,24 @@ fn onto_the_battlefield_face_up_or_face_down() {
         ALICE,
         from_library(1, Zone::Battlefield, None, Some(true)),
     );
+    // Going face down out of the hidden library, it sheds the id it had there (the one
+    // re-mint mechanism — nobody but a peek could hold that id, and no peek did).
+    let old = next;
+    let next = out
+        .changes
+        .reminted
+        .iter()
+        .find(|r| r.old == old)
+        .map(|r| r.new)
+        .expect("re-minted");
+    assert!(!state.cards.contains_key(&old));
+    for viewer in VIEWERS {
+        assert!(
+            !view::patch_for(&state, &out.changes, viewer)
+                .removed
+                .contains(&old)
+        );
+    }
     let card = &state.cards[&next];
     assert!(card.face_down);
     assert_eq!(
@@ -492,7 +510,9 @@ fn move_from_library_refuses_bad_shapes_and_changes_nothing() {
         from_library(1, Zone::Library, None, None),
         from_library(1, Zone::Command, None, None),
         from_library(1, Zone::Graveyard, None, Some(true)),
-        from_library(1, Zone::Exile, None, Some(true)),
+        // Exile takes cards face down (nobody may look — `face_down_exile.rs`); a library, a
+        // hand and a graveyard never.
+        from_library(1, Zone::Library, None, Some(true)),
         from_library(1, Zone::Hand, Some(LibraryEnd::Bottom), Some(true)),
     ] {
         assert!(matches!(
