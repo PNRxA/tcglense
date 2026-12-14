@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Bot, EyeOff, Hand, Layers, WifiOff } from '@lucide/vue'
+import { Bot, Eye, EyeOff, Hand, Layers, WifiOff } from '@lucide/vue'
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
 import PlayCard from '@/components/play/table/PlayCard.vue'
 import PlayOpponentBoard from '@/components/play/table/PlayOpponentBoard.vue'
@@ -23,8 +23,23 @@ import type { PlayCardView, PlaySeatSnapshot } from '@/lib/api/play'
 const table = usePlayTableContext()
 const store = table.store
 
+/** The chip's thumb: their commander, else whatever sits in the zone (a companion). */
 function commander(seat: PlaySeatSnapshot): PlayCardView | null {
-  return (store.cardsIn(seat.id, 'command') as PlayCardView[])[0] ?? null
+  const zone = store.cardsIn(seat.id, 'command') as PlayCardView[]
+  return zone.find((card) => card.def?.is_commander) ?? zone[0] ?? null
+}
+
+/** How many cards of their library's top they are showing the table (`library_top`). */
+function revealedCount(seat: PlaySeatSnapshot): number {
+  return store.cardsIn(seat.id, 'library').length
+}
+
+/** The chip's accessible name: who, their life, a sideboard and a revealed library top if any. */
+function chipLabel(seat: PlaySeatSnapshot): string {
+  const sideboard = seat.sideboard_count > 0 ? `, sideboard ${seat.sideboard_count}` : ''
+  const revealed = revealedCount(seat)
+  const top = revealed > 0 ? `, ${revealed} revealed on top of their library` : ''
+  return `${seat.name}, ${seat.life} life${sideboard}${top} — open their board`
 }
 
 /** How many of their permanents this viewer is allowed to know exist but not identify. */
@@ -54,7 +69,7 @@ const openSeat = computed(() =>
         store.turn?.active_seat === seat.id ? 'border-primary/60' : '',
         seat.out ? 'opacity-60' : '',
       ]"
-      :aria-label="`${seat.name}, ${seat.life} life — open their board`"
+      :aria-label="chipLabel(seat)"
       @click="table.openOpponent.value = seat.id"
     >
       <span class="w-7 shrink-0">
@@ -102,6 +117,18 @@ const openSeat = computed(() =>
           >
             <Hand class="size-2.5" aria-hidden="true" />{{ seat.hand_count }}
             <Layers class="ml-0.5 size-2.5" aria-hidden="true" />{{ seat.library_count }}
+            <!-- Their sideboard: a count and nothing more — not one card of it is ever sent. -->
+            <template v-if="seat.sideboard_count > 0">
+              <span class="ml-0.5" aria-hidden="true">SB</span>{{ seat.sideboard_count }}
+            </template>
+          </span>
+          <!-- Their library top is showing: the board in the sheet has it face up. -->
+          <span
+            v-if="revealedCount(seat) > 0"
+            class="bg-info/15 text-info flex shrink-0 items-center gap-0.5 rounded px-1 text-[0.6rem] tabular-nums"
+            aria-hidden="true"
+          >
+            <Eye class="size-2.5" aria-hidden="true" />{{ revealedCount(seat) }}
           </span>
         </span>
       </span>

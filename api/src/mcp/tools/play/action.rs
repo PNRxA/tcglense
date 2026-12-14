@@ -1,6 +1,10 @@
-//! `play_action`: one move at the assistant's own seat — the engine's [`Action`], applied
-//! through the one choke point the sockets use (`registry::apply_for_caller`), so the version
-//! bumps by exactly one and every connected browser gets its own per-viewer patch.
+//! `play_action`: a move at the assistant's own seat — the engine's [`Action`], applied
+//! through the one choke point the sockets use, so the version bumps by exactly one and every
+//! connected browser gets its own per-viewer patch — or a **batch** of up to
+//! [`MAX_BATCH_ACTIONS`] (`actions`), applied in order under one table lock, each move through
+//! that same choke point (`registry::apply_batch_for_caller`), stopping at the first refused
+//! one. A round trip is what an assistant pays for (it re-reads its whole context each call),
+//! so a cast — the taps and the move — or a turn's start is one call, not five.
 //!
 //! The input is [`PlayAction`], a tagged union that **mirrors** the engine's `Action` (same
 //! `type` tags, same field names) so its JSON Schema can carry descriptions written for an
@@ -16,8 +20,9 @@ use rmcp::model::Tool;
 use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::handlers::tools::play::registry::CallerError;
-use crate::play::types::{Action, CardId, Phase, Placement, SeatId, Zone};
+use crate::handlers::tools::play::registry::{CallerBatch, CallerError};
+use crate::play::engine::ActionError;
+use crate::play::types::{Action, CardId, LibraryEnd, Phase, Placement, SeatId, Zone};
 
 use super::super::{ToolContext, ToolFailure, input_schema, resolve_game, write};
 use super::summary::{self, PlayDetail, PlayTableSummary};
@@ -26,7 +31,7 @@ use super::{PLAY_CARVE_OUT, assistant_seat, room_not_found};
 
 pub const NAME: &str = "play_action";
 
-/// Where a card goes (the engine's `Zone`).
+/// Where a card goes (the engine's `Zone`). `sideboard` is your own cards outside the game.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "snake_case")]
@@ -37,6 +42,7 @@ pub enum PlayZone {
     Graveyard,
     Exile,
     Command,
+    Sideboard,
 }
 
 impl From<PlayZone> for Zone {
@@ -48,17 +54,20 @@ impl From<PlayZone> for Zone {
             PlayZone::Graveyard => Zone::Graveyard,
             PlayZone::Exile => Zone::Exile,
             PlayZone::Command => Zone::Command,
+            PlayZone::Sideboard => Zone::Sideboard,
         }
     }
 }
 
-/// Top or bottom of an ordered zone (the engine's `Placement`).
+/// Where in an ordered zone (the engine's `Placement`): "top", "bottom", or
+/// {"from_top": n} — n-th from the top, 1 = the top (a shorter zone puts it on the bottom).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "snake_case")]
 pub enum PlayPlacement {
     Top,
     Bottom,
+    FromTop(u32),
 }
 
 impl From<PlayPlacement> for Placement {
@@ -66,6 +75,25 @@ impl From<PlayPlacement> for Placement {
         match placement {
             PlayPlacement::Top => Placement::Top,
             PlayPlacement::Bottom => Placement::Bottom,
+            PlayPlacement::FromTop(n) => Placement::FromTop(n),
+        }
+    }
+}
+
+/// Which end of your library (the engine's `LibraryEnd`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(rename_all = "snake_case")]
+pub enum PlayLibraryEnd {
+    Top,
+    Bottom,
+}
+
+impl From<PlayLibraryEnd> for LibraryEnd {
+    fn from(end: PlayLibraryEnd) -> Self {
+        match end {
+            PlayLibraryEnd::Top => LibraryEnd::Top,
+            PlayLibraryEnd::Bottom => LibraryEnd::Bottom,
         }
     }
 }
@@ -108,25 +136,32 @@ pub enum PlayAction {
     Draw {
         n: u32,
     },
-    /// Shuffle your library.
+    /// Shuffle your library (every card in it gets a new id).
     Shuffle,
-    /// Shuffle your hand into your library and draw hand_size.
+    /// Shuffle your hand into your library and draw hand_size (every card in both gets a new
+    /// id).
     Mulligan {
         hand_size: u32,
     },
     /// Move a card you control to one of your zones: cast or play it (battlefield), discard
-    /// (graveyard), exile, bounce (hand), put it on top/bottom of your library (placement).
+    /// (graveyard), exile, bounce (hand), put it into your library (placement "top", "bottom" or
+    /// {"from_top": n} — n-th from the top, 1 = the top).
     /// face_down puts it onto the battlefield face down, or with zone exile into its owner's
     /// exile face down (foretell, hideaway): only you may then look at it, until you hand the
     /// look on with let_look. A face-down exiled card whose visible_to is you is yours to move
     /// even if another seat owns it (onto your battlefield; any other zone is its owner's).
-    /// Going face down from your library or an unrevealed hand card gives the card a new id,
-    /// and so does a face-down card returning to a hand or library: read the new id from the
-    /// answer (the old id is in removed_card_ids). Omit x and y: the table files the
+    /// Going face down from your library, an unrevealed hand card or your sideboard gives the
+    /// card a new id, and so does a face-down card returning to a hand, library or sideboard:
+    /// read the new id from the answer (the old id is in removed_card_ids). Omit x and y: the table files the
     /// card into the row for its type (creatures, other permanents, artifacts, lands) beside
     /// what is already there. Give x/y (0–1, the card's centre on your battlefield) only to
     /// put a card somewhere particular — both or neither: one alone puts the other at the
-    /// middle. A token that leaves the battlefield ceases to exist.
+    /// middle. A token that leaves the battlefield ceases to exist. face (battlefield, face
+    /// up only) plays a double-faced card showing that face: 1 = its back (a modal
+    /// double-faced card cast as its back face); omitted = its front. Your sideboard (cards
+    /// outside the game — a companion is in the command zone instead): move a card from it
+    /// with its id (a wish → hand, a companion-style cast → battlefield, face as above), or
+    /// put one of your own non-token cards into it.
     MoveCard {
         card: CardId,
         zone: PlayZone,
@@ -142,10 +177,15 @@ pub enum PlayAction {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(with = "bool")]
         face_down: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "u8")]
+        face: Option<u8>,
     },
-    /// Move a library card you were just shown by look_top / search_library (a tutor, or a
-    /// scry to the bottom). Onto the battlefield, omit x and y as for move_card; face_down
-    /// with zone exile exiles it face down (hideaway) under a new id, as for move_card.
+    /// Move a library card you were just shown by look_top / search_library, or one on top of
+    /// your library that you show the table (library_top) — a tutor, a scry to the bottom,
+    /// playing the revealed top card. Onto the battlefield, omit x and y as for move_card;
+    /// face_down with zone exile exiles it face down (hideaway) as for move_card (a card the
+    /// table was not shown gets a new id).
     MoveLibraryCard {
         card: CardId,
         zone: PlayZone,
@@ -162,15 +202,45 @@ pub enum PlayAction {
         #[schemars(with = "bool")]
         face_down: Option<bool>,
     },
-    /// Put the top cards you were shown back on top in this order (first = new top).
+    /// Put the top cards you were shown (by look_top / search_library, or revealed on top of
+    /// your own library — its library_top) back on top in this order (first = new top).
     ReorderTop {
         cards: Vec<CardId>,
     },
-    /// Put library cards you were shown by look_top / search_library on the bottom of your
-    /// library in a random order the table draws ("the rest on the bottom in a random
-    /// order"); they need not be the top ones.
+    /// Put library cards you were shown by look_top / search_library, or revealed on top of
+    /// your own library (its library_top), on the bottom of your library in a random order
+    /// the table draws ("the rest on the bottom in a random order"); they need not be the
+    /// top ones. They get new card ids there.
     BottomRandom {
         cards: Vec<CardId>,
+    },
+    /// Move n cards (1–30) straight off the top (from omitted or "top") or the bottom of your
+    /// library without looking at them first: mill (graveyard), "exile the top card" (exile),
+    /// put it onto the battlefield (face_down true to manifest or cloak), or into your hand.
+    /// With zone exile, face_down true exiles them face down without anyone looking — nobody,
+    /// you included, may look at them (their visible_to is absent) until let_look names a seat;
+    /// each gets a new id. Battlefield cards are placed for you. Nothing is shown to you
+    /// privately.
+    MoveFromLibrary {
+        n: u32,
+        zone: PlayZone,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "PlayLibraryEnd")]
+        from: Option<PlayLibraryEnd>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "bool")]
+        face_down: Option<bool>,
+    },
+    /// Reveal the top n cards (1–30) of your library to the whole table, where they are (they
+    /// show in your seat's library_top); n 0 stops. A draw, shuffle or reordering ends it;
+    /// putting some of them on the bottom hides just those.
+    RevealTop {
+        n: u32,
+    },
+    /// Play with the top card of your library revealed to the table (on true — Future Sight,
+    /// Courser of Kruphix), whichever card is on top; on false stops.
+    KeepTopRevealed {
+        on: bool,
     },
     /// Tap (tapped true) or untap one of your permanents.
     Tap {
@@ -230,6 +300,12 @@ pub enum PlayAction {
         #[schemars(with = "f32")]
         y: Option<f32>,
     },
+    /// Hand one of your permanents to another seat still in the game (to = its seat id): it
+    /// joins the row for its type on their battlefield. Its owner never changes.
+    GiveControl {
+        card: CardId,
+        to: SeatId,
+    },
     /// Create count (1–20) identical tokens on your battlefield: a name, and optionally a type
     /// line, power/toughness ("2/2") and colours (W U B R G). Omit x and y: each token takes
     /// the next free place in the row for its type line, side by side (give both or neither —
@@ -256,7 +332,11 @@ pub enum PlayAction {
         #[serde(default = "one")]
         count: u32,
     },
-    /// Make a token copy of a permanent you control.
+    /// Make a token copy of any card you can see on a battlefield or in a graveyard, exile or
+    /// command zone — any seat's, never a hand, a library or a sideboard. The copy is yours,
+    /// on your battlefield (beside the original when that is your own permanent), and as a
+    /// token it ceases to exist when it leaves the battlefield. It has no counters: add them
+    /// yourself.
     CloneCard {
         card: CardId,
     },
@@ -286,7 +366,8 @@ pub enum PlayAction {
         sides: u32,
     },
     FlipCoin,
-    /// Say something to the table (shown in the log) — narrate what you cast and why.
+    /// Say something to the table (shown in the log) — what the log of your moves can't say:
+    /// targets, choices, reasons.
     Chat {
         text: String,
     },
@@ -317,6 +398,7 @@ impl From<PlayAction> for Action {
                 x,
                 y,
                 face_down,
+                face,
             } => Action::MoveCard {
                 card,
                 zone: zone.into(),
@@ -324,6 +406,7 @@ impl From<PlayAction> for Action {
                 x,
                 y,
                 face_down,
+                face,
             },
             PlayAction::MoveLibraryCard {
                 card,
@@ -342,6 +425,19 @@ impl From<PlayAction> for Action {
             },
             PlayAction::ReorderTop { cards } => Action::ReorderTop { cards },
             PlayAction::BottomRandom { cards } => Action::BottomRandom { cards },
+            PlayAction::MoveFromLibrary {
+                n,
+                zone,
+                from,
+                face_down,
+            } => Action::MoveFromLibrary {
+                n,
+                zone: zone.into(),
+                from: from.map(Into::into),
+                face_down,
+            },
+            PlayAction::RevealTop { n } => Action::RevealTop { n },
+            PlayAction::KeepTopRevealed { on } => Action::KeepTopRevealed { on },
             PlayAction::Tap { card, tapped } => Action::Tap { card, tapped },
             PlayAction::UntapAll => Action::UntapAll,
             PlayAction::ToggleFace { card } => Action::ToggleFace { card },
@@ -351,6 +447,7 @@ impl From<PlayAction> for Action {
             PlayAction::Reveal { card, revealed } => Action::Reveal { card, revealed },
             PlayAction::Attach { card, to } => Action::Attach { card, to },
             PlayAction::TakeControl { card, x, y } => Action::TakeControl { card, x, y },
+            PlayAction::GiveControl { card, to } => Action::GiveControl { card, to },
             PlayAction::CreateToken {
                 name,
                 card_id,
@@ -402,6 +499,9 @@ pub fn offered(action: &Action) -> bool {
         | Action::MoveLibraryCard { .. }
         | Action::ReorderTop { .. }
         | Action::BottomRandom { .. }
+        | Action::MoveFromLibrary { .. }
+        | Action::RevealTop { .. }
+        | Action::KeepTopRevealed { .. }
         | Action::Tap { .. }
         | Action::UntapAll
         | Action::ToggleFace { .. }
@@ -411,6 +511,7 @@ pub fn offered(action: &Action) -> bool {
         | Action::Reveal { .. }
         | Action::Attach { .. }
         | Action::TakeControl { .. }
+        | Action::GiveControl { .. }
         | Action::CreateToken { .. }
         | Action::CloneCard { .. }
         | Action::Life { .. }
@@ -429,22 +530,42 @@ pub fn offered(action: &Action) -> bool {
     }
 }
 
+/// The most moves one `play_action` call may make (`actions`) — far more than one cast or one
+/// turn's start needs. It bounds **one call**; the **rate** is bounded by the assistant seat's
+/// own move meter, the socket's bucket (20 moves a second, bursts of 40; `bucket.rs`), charged
+/// per move for the whole call before any is applied — so batching saves round trips, never
+/// rate, and twenty is one second of that meter.
+pub const MAX_BATCH_ACTIONS: usize = 20;
+
+/// The answer when the seat's move meter can't cover a call's moves (nothing was applied).
+const TOO_FAST: &str = "too many moves at once at this table — nothing was changed; wait a \
+     second and send them again";
+
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct PlayActionInput {
     /// The table's invite code (you must have joined it with join_play_room).
     pub room_code: String,
-    /// The move, by its `type`.
-    pub action: PlayAction,
-    /// "full" (default — the whole table after your move) or "summary" (whose turn, each
-    /// seat's life and card counts, the newest log lines, and the cards this move changed as
-    /// your seat sees them: a fraction of the size).
+    /// One move, by its `type`. Give this or `actions`, not both.
+    #[serde(default)]
+    #[schemars(with = "PlayAction")]
+    pub action: Option<PlayAction>,
+    /// Several moves (1–20) made in order in one call, stopping at the first one the table
+    /// refuses (the ones before it stay made). look_top / search_library only as the last.
+    /// Give this or `action`, not both.
+    #[serde(default)]
+    #[schemars(with = "Vec<PlayAction>", length(min = 1, max = 20))]
+    pub actions: Option<Vec<PlayAction>>,
+    /// "full" (default — the whole table after your moves) or "summary" (whose turn, each
+    /// seat's life and card counts, the newest log lines, and the cards your moves changed as
+    /// your seat sees them now: a fraction of the size).
     #[serde(default)]
     #[schemars(with = "PlayDetail")]
     pub detail: Option<PlayDetail>,
-    /// The newest log id you have seen: the answer's log lines (at most 5) are then only those
-    /// after it, and when more came after it than fit, `omitted` counts the ones left out —
-    /// so pass it on your moves too, or chat between your moves can go unseen.
+    /// The newest log id you have seen: the answer's log lines (at most 5, plus one per further
+    /// move of a batch) are then only those after it, and when more came after it than fit,
+    /// `omitted` counts the ones left out — so pass it on your moves too, or chat between your
+    /// moves can go unseen.
     #[serde(default)]
     #[schemars(with = "u32")]
     pub after_log_id: Option<u32>,
@@ -454,22 +575,44 @@ pub struct PlayActionInput {
     pub game: Option<String>,
 }
 
-/// The table after the move (whole or in brief), and for look_top / search_library the peek.
+/// Where an `actions` batch stopped: the engine refused the move at `index`, so that move and
+/// every one after it were **not** made; the ones before it were (and are in the answer).
+#[derive(Debug, Serialize)]
+pub struct BatchRefusal {
+    /// The refused move's 0-based position in `actions`.
+    pub index: usize,
+    /// Why, as a single move's refusal says it: the table's message and its code.
+    pub error: String,
+}
+
+/// The table after the moves (whole or in brief), and for look_top / search_library the peek.
+/// For the `actions` form only — so a single move's answer stays as small as it was — how
+/// many moves were made, and where the batch stopped if it did.
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub enum PlayActionOutput {
     Table {
-        /// The table after your move, as your seat sees it (with the newest log lines).
+        /// The table after your moves, as your seat sees it (with the newest log lines).
         table: PlayTable,
         /// Only for look_top / search_library: the library cards shown to you alone.
         #[serde(skip_serializing_if = "Option::is_none")]
         peek: Option<PlayPeek>,
+        /// `actions` only: how many of the moves were made.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        applied: Option<usize>,
+        /// `actions` only, when it stopped early: the move that was refused, and why.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        refused: Option<BatchRefusal>,
     },
     Summary {
-        /// The table in brief after your move, with the cards it changed.
+        /// The table in brief after your moves, with the cards they changed (net).
         summary: PlayTableSummary,
         #[serde(skip_serializing_if = "Option::is_none")]
         peek: Option<PlayPeek>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        applied: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        refused: Option<BatchRefusal>,
     },
 }
 
@@ -477,26 +620,36 @@ pub fn tool() -> Tool {
     Tool::new(
         NAME,
         format!(
-            "Make one move at your own assistant seat in a play table's game (after the host \
-             has started it): draw, play or move a card, tap, add counters, change your life, \
-             make tokens, pass the turn, chat, look at the top of your library, concede, … — \
+            "Make moves at your own assistant seat in a play table's game (after the host has \
+             started it): draw, play or move a card, tap, add counters, change your life, make \
+             tokens, pass the turn, chat, look at or reveal the top of your library, mill, \
+             concede, … — \
              `action` is one move, chosen by its `type`; card ids come from get_play_table. \
-             You can only act for your own seat: cards you control (and a face-down card in \
-             exile whose visible_to is you), your own life and counters. The table enforces \
-             ownership, not the rules of Magic — play by the rules honestly yourself, and \
-             narrate your moves with a chat action. Answers the \
-             table as your seat now sees it, and for look_top / search_library a `peek` shown \
-             only to you. With detail \"summary\" it answers the table in brief instead — whose \
-             turn, each seat's life and card counts, the newest log lines — plus \
-             `changed_cards` (each card this move changed that you may see, with its table id, \
-             name, zone and seat: after a draw, the cards you drew) and `removed_card_ids` \
-             (cards it put where you can't see them or off the table, and the old id of a card \
-             given a new one: going face down from a library or an unrevealed hand, or a \
-             face-down card returning to a hand or library — read the new id from the \
-             answer): use it for your moves, and read the full table with get_play_table when you need the whole board. Pass \
-             after_log_id (the newest log id you have seen) on your moves too: the log is then \
-             only the lines since, and `omitted` counts any it had to leave out. \
-             {PLAY_CARVE_OUT}"
+             `actions` makes several moves (up to {MAX_BATCH_ACTIONS}) in one call, in order, \
+             stopping at the first one the table refuses (the ones before it stay made: the \
+             answer's `applied` counts them and `refused` names the index and why; if the \
+             first is refused the call is an error and nothing is changed); look_top / search_library only as the last. Batch whatever you would do in a row: \
+             to start your turn, untap_all, draw 1 and set_phase main1; to cast a spell, tap \
+             the lands that pay for it and move_card it, in one call. Each move writes its own \
+             log line the whole table sees (\"Assistant tapped Mountain\"), so a chat — in the \
+             same call — is for what the log can't say (targets, choices, reasons), not a \
+             restatement. You can only act for your own seat: cards you control (and a \
+             face-down card in exile whose visible_to is you), your own life and counters. The \
+             table enforces ownership, not the rules of Magic — play by the rules honestly \
+             yourself. Answers the table as your seat now sees it, and for \
+             look_top / search_library a `peek` shown only to you. With detail \"summary\" it \
+             answers the table in brief instead — whose turn, each seat's life and card counts, \
+             the newest log lines — plus `changed_cards` (each card your moves changed that \
+             you may see, as it is now, with its table id, name, zone and seat: after a draw, \
+             the cards you drew) and `removed_card_ids` (cards they put where you can't see \
+             them or off the table, and the old id of a card given a new one: a shuffle, going \
+             face down from a library, an unrevealed hand or your sideboard, or a face-down \
+             card returning to a hand or library — read the new id from the answer; a later \
+             move in the same batch naming the old id is refused as an unknown card, so end \
+             the batch there): use it for your moves, and read the full table with \
+             get_play_table when you need the whole board. Pass after_log_id (the newest log \
+             id you have seen) on your moves too: the log is then only the lines since, and \
+             `omitted` counts any it had to leave out. {PLAY_CARVE_OUT}"
         ),
         input_schema::<PlayActionInput>(),
     )
@@ -504,47 +657,130 @@ pub fn tool() -> Tool {
     .with_annotations(write("Make a move at a play table", true))
 }
 
+/// The moves a call asks for, checked before anything is applied: exactly one of `action` and
+/// `actions`, a batch of 1–[`MAX_BATCH_ACTIONS`] with a peek (look_top / search_library) only
+/// last — what follows a peek depends on what it shows, and an answer carries one peek under
+/// one byte cap — and every move one an assistant seat is offered. Answers the engine's moves
+/// and whether this is the batch form.
+fn requested_moves(
+    action: Option<PlayAction>,
+    actions: Option<Vec<PlayAction>>,
+) -> Result<(Vec<Action>, bool), ToolFailure> {
+    let (moves, batch) = match (action, actions) {
+        (Some(action), None) => (vec![action], false),
+        (None, Some(actions)) => (actions, true),
+        (Some(_), Some(_)) => {
+            return Err(ToolFailure::new(
+                "give either `action` (one move) or `actions` (several), not both — nothing \
+                 was changed",
+            ));
+        }
+        (None, None) => {
+            return Err(ToolFailure::new(
+                "give `action` (one move) or `actions` (several) — nothing was changed",
+            ));
+        }
+    };
+    if moves.is_empty() || moves.len() > MAX_BATCH_ACTIONS {
+        return Err(ToolFailure::new(format!(
+            "`actions` takes 1 to {MAX_BATCH_ACTIONS} moves — nothing was changed"
+        )));
+    }
+    let last = moves.len() - 1;
+    if moves[..last]
+        .iter()
+        .any(|m| matches!(m, PlayAction::LookTop { .. } | PlayAction::SearchLibrary))
+    {
+        return Err(ToolFailure::new(
+            "look_top and search_library can only be the last move of `actions` (what you do \
+             next depends on what they show) — nothing was changed",
+        ));
+    }
+    let moves: Vec<Action> = moves.into_iter().map(Action::from).collect();
+    // Unreachable through the mirror, and kept so: the one gate between an assistant and the
+    // engine's host-only verbs is this predicate, not the absence of a variant alone.
+    if !moves.iter().all(offered) {
+        return Err(ToolFailure::new(
+            "that move isn't available to an assistant seat",
+        ));
+    }
+    Ok((moves, batch))
+}
+
+/// A refused move as the assistant reads it: the engine's message and its code.
+fn refusal(err: &ActionError) -> String {
+    format!("{} ({})", err, err.code())
+}
+
 pub async fn run(
     ctx: &ToolContext<'_>,
     input: PlayActionInput,
 ) -> Result<PlayActionOutput, ToolFailure> {
     let game = resolve_game(input.game.as_deref())?;
-    let action: Action = input.action.into();
-    // Unreachable through the mirror, and kept so: the one gate between an assistant and the
-    // engine's host-only verbs is this predicate, not the absence of a variant alone.
-    if !offered(&action) {
-        return Err(ToolFailure::new(
-            "that move isn't available to an assistant seat",
-        ));
-    }
+    let (moves, is_batch) = requested_moves(input.action, input.actions)?;
     let (room, seat) = assistant_seat(ctx, &game, &input.room_code).await?;
     let live = ctx.state.play.room_for(&room);
-    let moved = ctx
-        .state
-        .play
-        .apply_for_caller(&live, seat.id, action)
-        .await
-        .map_err(|err| match err {
-            CallerError::Gone => room_not_found(),
-            CallerError::Action(err) => ToolFailure::new(format!("{} ({})", err, err.code())),
-        })?;
-    // The peek first (its own cap), then the table — or the summary and the move's changes,
-    // from the seat's own patch — in what is left of the answer's budget, so the two together
-    // stay within MAX_TABLE_BYTES.
-    let peek = moved.peek.as_ref().map(PlayPeek::from);
+    // One move or several, the same seam (a single move is a batch of one): one table lock,
+    // each move through the sockets' own choke point in order. Nothing applied (the first
+    // move refused) is the error it always was; a batch stopped later answers the table after
+    // the moves it made.
+    let play = &ctx.state.play;
+    let applied = if is_batch {
+        play.apply_batch_for_caller(&live, seat.id, moves).await
+    } else {
+        match moves.into_iter().next() {
+            Some(action) => play
+                .apply_for_caller(&live, seat.id, action)
+                .await
+                .map(CallerBatch::from),
+            None => return Err(ToolFailure::new("give `action` (one move)")),
+        }
+    };
+    let batch = applied.map_err(|err| match err {
+        CallerError::Gone => room_not_found(),
+        // A single move's refusal reads as it always has; a batch's says which move it was
+        // and that the rest never ran.
+        CallerError::Action(err) if is_batch => ToolFailure::new(format!(
+            "the first move of `actions` was refused — nothing was changed: {}",
+            refusal(&err)
+        )),
+        CallerError::Action(err) => ToolFailure::new(refusal(&err)),
+        CallerError::TooFast => ToolFailure::new(TOO_FAST),
+    })?;
+    let applied = batch.patches.len();
+    let (applied, refused) = if is_batch {
+        (
+            Some(applied),
+            batch.refused.as_ref().map(|(index, err)| BatchRefusal {
+                index: *index,
+                error: refusal(err),
+            }),
+        )
+    } else {
+        (None, None)
+    };
+    // The peek first (its own cap), then the table — or the summary and the moves' changes,
+    // from the seat's own patches — in what is left of the answer's budget, so the two
+    // together stay within MAX_TABLE_BYTES.
+    let peek = batch.peek.as_ref().map(PlayPeek::from);
     let room_left = MAX_TABLE_BYTES.saturating_sub(peek.as_ref().map_or(0, view::size_of));
+    // Room for the batch's own lines: one per move made beyond the first.
     let log = LogWindow {
-        entries: ACTION_LOG_ENTRIES,
+        entries: ACTION_LOG_ENTRIES + batch.patches.len().saturating_sub(1),
         after: input.after_log_id,
     };
     Ok(match input.detail.unwrap_or_default() {
         PlayDetail::Full => PlayActionOutput::Table {
-            table: view::table_within(&moved.snapshot, log, room_left),
+            table: view::table_within(&batch.snapshot, log, room_left, true),
             peek,
+            applied,
+            refused,
         },
         PlayDetail::Summary => PlayActionOutput::Summary {
-            summary: summary::move_summary(&moved.snapshot, &moved.patch, log, room_left),
+            summary: summary::move_summary(&batch.snapshot, &batch.patches, log, room_left),
             peek,
+            applied,
+            refused,
         },
     })
 }
@@ -566,6 +802,7 @@ mod tests {
                 x: Some(0.25),
                 y: Some(0.75),
                 face_down: Some(true),
+                face: Some(1),
             },
             PlayAction::MoveLibraryCard {
                 card: 2,
@@ -577,6 +814,22 @@ mod tests {
             },
             PlayAction::ReorderTop { cards: vec![3, 4] },
             PlayAction::BottomRandom { cards: vec![5, 6] },
+            PlayAction::MoveLibraryCard {
+                card: 7,
+                zone: PlayZone::Library,
+                placement: Some(PlayPlacement::FromTop(7)),
+                x: Some(0.5),
+                y: Some(0.5),
+                face_down: Some(false),
+            },
+            PlayAction::MoveFromLibrary {
+                n: 3,
+                zone: PlayZone::Battlefield,
+                from: Some(PlayLibraryEnd::Bottom),
+                face_down: Some(true),
+            },
+            PlayAction::RevealTop { n: 3 },
+            PlayAction::KeepTopRevealed { on: true },
             PlayAction::Tap {
                 card: 1,
                 tapped: true,
@@ -609,6 +862,7 @@ mod tests {
                 x: Some(0.5),
                 y: Some(0.5),
             },
+            PlayAction::GiveControl { card: 1, to: 7 },
             PlayAction::CreateToken {
                 name: "Soldier".to_string(),
                 card_id: Some("tok".to_string()),
@@ -680,8 +934,10 @@ mod tests {
                 "{tag} missing from the schema"
             );
         }
-        // …the samples cover every mirror variant (29), and the three left out are not offered.
-        assert_eq!(offered_tags.len(), 29);
+        // …the samples cover every mirror variant (33), and the three left out are not offered.
+        assert_eq!(offered_tags.len(), 33);
+        // The placement's `from_top` form is in the schema too.
+        assert!(text.contains("from_top"), "{text}");
         for withheld in ["set_active", "end_game", "set_position"] {
             assert!(!text.contains(&format!("\"{withheld}\"")), "{withheld}");
         }
@@ -724,7 +980,7 @@ mod tests {
         )
         .unwrap();
         match Action::from(parsed) {
-            Action::MoveCard { x, y, .. } => assert_eq!((x, y), (None, None)),
+            Action::MoveCard { x, y, face, .. } => assert_eq!((x, y, face), (None, None, None)),
             other => panic!("{other:?}"),
         }
         // A position given still rides through untouched.
@@ -743,11 +999,128 @@ mod tests {
     }
 
     #[test]
+    fn every_engine_zone_is_a_zone_the_mirror_takes() {
+        // Exhaustive on purpose: a new engine zone fails to compile here until it is mirrored.
+        let every = |zone: Zone| match zone {
+            Zone::Library
+            | Zone::Hand
+            | Zone::Battlefield
+            | Zone::Graveyard
+            | Zone::Exile
+            | Zone::Command
+            | Zone::Sideboard => zone,
+        };
+        for zone in [
+            Zone::Library,
+            Zone::Hand,
+            Zone::Battlefield,
+            Zone::Graveyard,
+            Zone::Exile,
+            Zone::Command,
+            Zone::Sideboard,
+        ] {
+            let mirrored: PlayZone =
+                serde_json::from_value(serde_json::to_value(every(zone)).unwrap())
+                    .expect("the mirror reads every engine zone");
+            assert_eq!(Zone::from(mirrored), zone);
+        }
+        let text =
+            serde_json::Value::Object((*input_schema::<PlayActionInput>()).clone()).to_string();
+        assert!(text.contains("\"sideboard\""), "{text}");
+    }
+
+    #[test]
+    fn a_batch_takes_the_sideboard_zone_too() {
+        // `actions`' items are the very `PlayAction` mirror, so its `move_card` zone enum is
+        // the one with `sideboard` in it — and a batch naming it parses.
+        let schema = serde_json::Value::Object((*input_schema::<PlayActionInput>()).clone());
+        let items = schema["properties"]["actions"]["items"].to_string();
+        assert!(items.contains("PlayAction"), "{items}");
+        let defs = schema
+            .get("$defs")
+            .or_else(|| schema.get("definitions"))
+            .expect("shared definitions");
+        let zones = defs["PlayZone"].to_string();
+        assert!(zones.contains("\"sideboard\""), "{zones}");
+        let input: PlayActionInput = serde_json::from_value(serde_json::json!({
+            "room_code": "ABCD",
+            "actions": [
+                { "type": "move_card", "card": 1, "zone": "sideboard" },
+                { "type": "move_card", "card": 2, "zone": "hand" },
+            ],
+        }))
+        .unwrap();
+        let (moves, batch) = requested_moves(input.action, input.actions).unwrap();
+        assert!(batch);
+        assert!(matches!(
+            &moves[0],
+            Action::MoveCard {
+                card: 1,
+                zone: Zone::Sideboard,
+                ..
+            }
+        ));
+    }
+
+    #[test]
     fn the_schema_tells_the_assistant_to_omit_positions() {
         let text =
             serde_json::Value::Object((*input_schema::<PlayActionInput>()).clone()).to_string();
         assert!(text.contains("Omit x and y"), "{text}");
         assert!(text.contains("row for its type"), "{text}");
         assert!(text.contains("both or neither"), "{text}");
+    }
+
+    fn refused(action: Option<PlayAction>, actions: Option<Vec<PlayAction>>) -> String {
+        match requested_moves(action, actions) {
+            Err(ToolFailure(message)) => message,
+            Ok(moves) => panic!("accepted {moves:?}"),
+        }
+    }
+
+    #[test]
+    fn a_call_names_its_moves_one_way_within_the_cap_with_a_peek_only_last() {
+        let draw = || PlayAction::Draw { n: 1 };
+        // One move, or a batch: the batch form is flagged so only it answers `applied`.
+        let (moves, batch) = requested_moves(Some(draw()), None).unwrap();
+        assert_eq!((moves.len(), batch), (1, false));
+        let (moves, batch) =
+            requested_moves(None, Some(vec![draw(), PlayAction::UntapAll])).unwrap();
+        assert_eq!((moves.len(), batch), (2, true));
+        // Both, neither, none, too many: refused before anything is applied.
+        assert!(refused(Some(draw()), Some(vec![draw()])).contains("not both"));
+        assert!(refused(None, None).contains("give `action`"));
+        assert!(refused(None, Some(Vec::new())).contains("1 to 20"));
+        let full = vec![PlayAction::Shuffle; MAX_BATCH_ACTIONS];
+        assert!(requested_moves(None, Some(full.clone())).is_ok());
+        let mut over = full;
+        over.push(PlayAction::Shuffle);
+        assert!(refused(None, Some(over)).contains("1 to 20"));
+        // A peek may end a batch, never sit inside one.
+        assert!(requested_moves(None, Some(vec![draw(), PlayAction::LookTop { n: 2 }])).is_ok());
+        for peek in [PlayAction::LookTop { n: 2 }, PlayAction::SearchLibrary] {
+            let message = refused(None, Some(vec![peek, draw()]));
+            assert!(message.contains("only be the last move"), "{message}");
+            assert!(message.contains("nothing was changed"), "{message}");
+        }
+    }
+
+    #[test]
+    fn the_schema_offers_one_move_or_a_capped_batch() {
+        let schema = serde_json::Value::Object((*input_schema::<PlayActionInput>()).clone());
+        let properties = schema["properties"].as_object().unwrap();
+        assert!(properties.contains_key("action") && properties.contains_key("actions"));
+        let required: Vec<&str> = schema["required"]
+            .as_array()
+            .map(|r| r.iter().filter_map(|v| v.as_str()).collect())
+            .unwrap_or_default();
+        assert_eq!(required, ["room_code"], "neither form is required alone");
+        assert_eq!(properties["actions"]["maxItems"], MAX_BATCH_ACTIONS);
+        assert_eq!(properties["actions"]["minItems"], 1);
+        // The batch's items are the very same mirror as the single move.
+        let actions = properties["actions"]["items"].to_string();
+        let action = properties["action"].to_string();
+        assert!(actions.contains("PlayAction"), "{actions}");
+        assert!(action.contains("PlayAction"), "{action}");
     }
 }

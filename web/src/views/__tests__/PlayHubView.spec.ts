@@ -182,6 +182,8 @@ describe('PlayHubView signed in', () => {
       deck_name: null,
       deck_card_count: null,
       commanders: [],
+      sideboard_count: 0,
+      companions: [],
     }
     state.rooms = [
       room({ id: 1, code: 'MINE11', label: 'Mine', seats: [host], viewer_seat: 5 }),

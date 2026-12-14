@@ -1,22 +1,25 @@
 //! The compact shapes the play tools answer with, built **only** from what `view.rs` already
 //! decided the assistant seat may see — a [`Snapshot`] with that seat as the viewer, a [`Peek`]
 //! answered to that seat, or the lobby's [`RoomSummary`]. Nothing here reads a `RoomState`, so
-//! nothing here can widen what the seat sees: a library is a count, another seat's hand is a
-//! count plus what it revealed, and a face-down card someone else controls — or one in exile
-//! this seat is not the `visible_to` seat of — has no name.
+//! nothing here can widen what the seat sees: a library is a count (plus the top cards its seat
+//! shows the whole table, `library_top`), another seat's hand is a count plus what it revealed,
+//! another seat's sideboard is only a count, and a face-down card someone else controls — or
+//! one in exile this seat is not the `visible_to` seat of — has no name.
 //!
 //! What a viewer may see is the view's call; how much of it fits is this file's: the table is
-//! answered within [`MAX_TABLE_BYTES`] — a hard cap, whatever the board — shedding detail in a
-//! fixed order (rules text first, then the older log, then the graveyard and exile lists, which
-//! become counts, then every card's cost, type line and stats, and as a last resort whole cards
-//! from the longest lists, each cut counted) and naming every cut in `omitted`. A peek has its
+//! answered within [`MAX_TABLE_BYTES`] — a hard cap, whatever the board — with a card's rules text
+//! once per distinct face (never a basic land's), shedding detail in a fixed order (rules text
+//! first, then the older log, then the graveyard and exile lists, which become counts, then every
+//! card's cost, type line and stats, and as a last resort whole cards from the longest lists — your
+//! own sideboard among them — each cut counted) and naming every cut in `omitted`. A peek has its
 //! own cap ([`MAX_PEEK_BYTES`]), and a `play_action` answer fits table and peek together within
 //! [`MAX_TABLE_BYTES`]. Pure: no I/O, unit-tested below.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::Serialize;
 
+use crate::handlers::decks::is_basic_land_type_line;
 use crate::play::types::{
     CardId, CardView, LogEntry, Peek, PeekKind, RoomStatus, RoomSummary, SeatId, SeatSnapshot,
     SeatView, Snapshot, Zone,
@@ -73,6 +76,9 @@ pub struct PlayCard {
     pub token: bool,
     #[serde(skip_serializing_if = "is_false")]
     pub commander: bool,
+    /// A companion: it starts in the command zone (public), and is not a commander.
+    #[serde(skip_serializing_if = "is_false")]
+    pub companion: bool,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub counters: BTreeMap<String, i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -95,6 +101,32 @@ fn is_zero(value: &u8) -> bool {
     *value == 0
 }
 
+fn is_zero_u32(value: &u32) -> bool {
+    *value == 0
+}
+
+/// Which copies of a card one answer has already given the rules text of: the catalog id and
+/// the face that is up, or — for a card with no catalog id (a typed-in token) — its name.
+#[derive(Default)]
+pub struct TextOnce(HashSet<(Option<String>, u8, Option<String>)>);
+
+impl TextOnce {
+    /// Drop `card`'s rules text when an earlier card of this answer already carried the same
+    /// face's: the reader has it a few lines up.
+    pub fn apply(&mut self, card: &mut PlayCard) {
+        if card.text.is_none() {
+            return;
+        }
+        let key = match &card.card_id {
+            Some(id) => (Some(id.clone()), card.face, None),
+            None => (None, card.face, Some(card.name.clone())),
+        };
+        if !self.0.insert(key) {
+            card.text = None;
+        }
+    }
+}
+
 impl PlayCard {
     /// Down to the id, name, catalog id and the card's state at the table.
     fn compact(&mut self) {
@@ -106,7 +138,8 @@ impl PlayCard {
 
     /// `view` as the seat was shown it. A view with no `def` is a card this seat may not
     /// identify (a face-down permanent someone else controls, a face-down card in exile it may
-    /// not look at): an id and its public state only.
+    /// not look at): an id and its public state only. `with_text` asks for the face's rules
+    /// text — never for a basic land, whose only text is the reminder of the mana it makes.
     pub fn from_view(view: &CardView, with_text: bool) -> Self {
         let mut card = PlayCard {
             id: view.id,
@@ -122,6 +155,7 @@ impl PlayCard {
             revealed: view.revealed && view.zone == Zone::Hand,
             token: false,
             commander: false,
+            companion: false,
             counters: view.counters.clone(),
             attached_to: view.attached_to,
             controller: (view.controller != view.owner).then_some(view.controller),
@@ -138,6 +172,7 @@ impl PlayCard {
         card.card_id = def.card_id.clone();
         card.token = def.is_token;
         card.commander = def.is_commander;
+        card.companion = def.is_companion;
         if let Some(face) = face {
             card.mana_cost = face.mana_cost.clone().filter(|c| !c.is_empty());
             card.type_line = face.type_line.clone();
@@ -146,7 +181,8 @@ impl PlayCard {
                 (_, _, Some(loyalty)) => Some(format!("loyalty {loyalty}")),
                 _ => None,
             };
-            if with_text {
+            // A basic land's text is its reminder ("({T}: Add {G}.)"): its name says it all.
+            if with_text && !is_basic_land_type_line(face.type_line.as_deref()) {
                 card.text = face
                     .oracle_text
                     .as_deref()
@@ -188,8 +224,18 @@ pub struct PlaySeat {
     /// Conceded or out of the game.
     #[serde(skip_serializing_if = "is_false")]
     pub out: bool,
-    /// The number of cards in the library — its order and contents are hidden from everyone.
+    /// The number of cards in the library — its order and contents are hidden from everyone,
+    /// except the top cards this seat shows the table (`library_top`).
     pub library_count: u32,
+    /// The top cards of this seat's library that it shows the whole table (a reveal_top, or the
+    /// top card while it plays with it revealed), top first — everyone sees the same. Absent
+    /// when none are.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub library_top: Vec<PlayCard>,
+    /// This seat plays with the top card of its library revealed (a standing rule: whichever
+    /// card is on top is in `library_top`). Absent when it does not.
+    #[serde(skip_serializing_if = "is_false")]
+    pub keeps_top_revealed: bool,
     pub hand_count: u32,
     /// Your whole hand, in order; for another seat only the cards it has revealed.
     pub hand: Vec<PlayCard>,
@@ -203,6 +249,13 @@ pub struct PlaySeat {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exile: Option<Vec<PlayCard>>,
     pub exile_count: u32,
+    /// How many cards are in this seat's sideboard (outside the game) — public; absent at 0.
+    #[serde(skip_serializing_if = "is_zero_u32")]
+    pub sideboard_count: u32,
+    /// Your own sideboard, with the ids move_card takes (to bring one into the game); another
+    /// seat's is never listed — only its count.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sideboard: Vec<PlayCard>,
 }
 
 /// One log line.
@@ -344,26 +397,53 @@ pub fn turn_of(snapshot: &Snapshot, viewer: SeatId) -> PlayTurn {
 }
 
 /// The table for `snapshot`'s viewer (the assistant seat), within [`MAX_TABLE_BYTES`], with
-/// the log lines `log` selects.
-pub fn table(snapshot: &Snapshot, log: LogWindow) -> PlayTable {
-    table_within(snapshot, log, MAX_TABLE_BYTES)
+/// the log lines `log` selects — with rules text unless `card_text` is false (an assistant
+/// that already knows the cards re-reads the board without it).
+pub fn table(snapshot: &Snapshot, log: LogWindow, card_text: bool) -> PlayTable {
+    table_within(snapshot, log, MAX_TABLE_BYTES, card_text)
 }
 
 /// [`table`] within `budget` bytes (what is left of [`MAX_TABLE_BYTES`] beside a peek).
-pub fn table_within(snapshot: &Snapshot, log: LogWindow, budget: usize) -> PlayTable {
+///
+/// Rules text is given **once per distinct card face** per table ([`TextOnce`], in the
+/// answer's reading order — seat by seat, revealed library top, hand, battlefield, command
+/// zone): the second Forest or the fourth copy of a creature carries none, its first copy a
+/// few lines up already did.
+/// `card_text: false` is no text at all — the caller's choice, not a cut, so no `omitted` note.
+pub fn table_within(
+    snapshot: &Snapshot,
+    log: LogWindow,
+    budget: usize,
+    card_text: bool,
+) -> PlayTable {
     let viewer = snapshot.viewer_seat.unwrap_or_default();
-    let mut table = build(snapshot, viewer, log, true);
-    fit(&mut table, snapshot, viewer, log, budget);
+    let mut table = build(snapshot, viewer, log, card_text);
+    fit(&mut table, snapshot, viewer, log, budget, card_text);
     table
 }
 
 fn build(snapshot: &Snapshot, viewer: SeatId, log: LogWindow, with_text: bool) -> PlayTable {
     let cards: HashMap<CardId, &CardView> = snapshot.cards.iter().map(|c| (c.id, c)).collect();
-    let seats = snapshot
+    let mut seats: Vec<PlaySeat> = snapshot
         .seats
         .iter()
         .map(|seat| play_seat(seat, viewer, &cards, with_text))
         .collect();
+    if with_text {
+        // In the order the answer reads (graveyard and exile never carry text).
+        let mut once = TextOnce::default();
+        for seat in &mut seats {
+            for card in seat
+                .library_top
+                .iter_mut()
+                .chain(seat.hand.iter_mut())
+                .chain(seat.battlefield.iter_mut())
+                .chain(seat.command.iter_mut())
+            {
+                once.apply(card);
+            }
+        }
+    }
     let (log, missed) = log_lines(snapshot, log);
     PlayTable {
         version: snapshot.version,
@@ -407,6 +487,8 @@ fn play_seat(
         commander_damage: seat.commander_damage.clone(),
         out: seat.out,
         library_count: seat.library_count,
+        library_top: cards_of(&seat.library_top, cards, with_text),
+        keeps_top_revealed: seat.keeps_top_revealed,
         hand_count: seat.hand_count,
         hand: cards_of(hand_ids, cards, with_text),
         battlefield: cards_of(&seat.battlefield, cards, with_text),
@@ -415,6 +497,9 @@ fn play_seat(
         graveyard_count: u32::try_from(seat.graveyard.len()).unwrap_or(u32::MAX),
         exile: Some(cards_of(&seat.exile, cards, false)),
         exile_count: u32::try_from(seat.exile.len()).unwrap_or(u32::MAX),
+        sideboard_count: seat.sideboard_count,
+        // The view sends ids only for the viewer's own seat; no rules text (get_card reads it).
+        sideboard: cards_of(&seat.sideboard, cards, false),
     }
 }
 
@@ -431,18 +516,22 @@ fn fit(
     viewer: SeatId,
     window: LogWindow,
     budget: usize,
+    with_text: bool,
 ) {
     if size_of(table) <= budget {
         return;
     }
-    // 1. Rules text: every card keeps its card_id, so get_card reads it back.
     let log = table.log.len();
-    *table = build(snapshot, viewer, window, false);
-    table
-        .omitted
-        .push("rules text (read a card's with get_card and its card_id)".to_string());
-    if size_of(table) <= budget {
-        return;
+    // 1. Rules text: every card keeps its card_id, so get_card reads it back. (A table asked
+    //    for without text has none to shed, and says nothing about it.)
+    if with_text {
+        *table = build(snapshot, viewer, window, false);
+        table
+            .omitted
+            .push("rules text (read a card's with get_card and its card_id)".to_string());
+        if size_of(table) <= budget {
+            return;
+        }
     }
     // 2. The older log.
     let keep = log.min(ACTION_LOG_ENTRIES);
@@ -475,6 +564,8 @@ fn fit(
             .iter_mut()
             .chain(seat.hand.iter_mut())
             .chain(seat.command.iter_mut())
+            .chain(seat.library_top.iter_mut())
+            .chain(seat.sideboard.iter_mut())
         {
             card.compact();
         }
@@ -494,12 +585,16 @@ fn fit(
 }
 
 /// The lists step 5 may cut, in the order it cuts them: the other seats' battlefields, then
-/// yours, then the command zones and the other seats' revealed cards, then your own hand.
+/// yours, then the command zones, the revealed library tops, the other seats' revealed cards and
+/// your own sideboard, then your own hand. A library top is cut from its bottom, so its top card
+/// stays.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum CutZone {
     Battlefield,
     Command,
+    LibraryTop,
     Hand,
+    Sideboard,
 }
 
 impl CutZone {
@@ -507,7 +602,9 @@ impl CutZone {
         match self {
             CutZone::Battlefield => "battlefield",
             CutZone::Command => "command zone",
+            CutZone::LibraryTop => "revealed library top",
             CutZone::Hand => "hand",
+            CutZone::Sideboard => "sideboard",
         }
     }
 
@@ -515,7 +612,9 @@ impl CutZone {
         match self {
             CutZone::Battlefield => seat.battlefield.len(),
             CutZone::Command => seat.command.len(),
+            CutZone::LibraryTop => seat.library_top.len(),
             CutZone::Hand => seat.hand.len(),
+            CutZone::Sideboard => seat.sideboard.len(),
         }
     }
 
@@ -523,7 +622,9 @@ impl CutZone {
         match self {
             CutZone::Battlefield => &mut seat.battlefield,
             CutZone::Command => &mut seat.command,
+            CutZone::LibraryTop => &mut seat.library_top,
             CutZone::Hand => &mut seat.hand,
+            CutZone::Sideboard => &mut seat.sideboard,
         }
     }
 }
@@ -541,7 +642,10 @@ fn cut_cards(table: &mut PlayTable, viewer: SeatId, budget: usize) {
         &[
             (false, CutZone::Command),
             (true, CutZone::Command),
+            (false, CutZone::LibraryTop),
+            (true, CutZone::LibraryTop),
             (false, CutZone::Hand),
+            (true, CutZone::Sideboard),
         ],
         &[(true, CutZone::Hand)],
     ];
@@ -690,6 +794,12 @@ pub struct LobbySeat {
     pub deck_card_count: Option<u32>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub commanders: Vec<String>,
+    /// Cards the loaded list brings in its sideboard (not in deck_card_count; absent at 0).
+    #[serde(skip_serializing_if = "is_zero_u32")]
+    pub sideboard_count: u32,
+    /// The loaded list's companions (they start in the command zone; not in deck_card_count).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub companions: Vec<String>,
 }
 
 impl LobbySeat {
@@ -704,6 +814,8 @@ impl LobbySeat {
             deck_name: seat.deck_name.clone(),
             deck_card_count: seat.deck_card_count,
             commanders: seat.commanders.clone(),
+            sideboard_count: seat.sideboard_count,
+            companions: seat.companions.clone(),
         }
     }
 }
@@ -769,6 +881,8 @@ mod tests {
             cmc: Some(2.0),
             is_commander: false,
             is_token: false,
+            is_companion: false,
+            is_sideboard: false,
         }
     }
 
@@ -806,12 +920,16 @@ mod tests {
             out: false,
             connected: true,
             library_count: 50,
+            library_top: Vec::new(),
+            keeps_top_revealed: false,
             hand_count: 3,
             hand,
             battlefield,
             graveyard: Vec::new(),
             exile: Vec::new(),
             command: Vec::new(),
+            sideboard_count: 0,
+            sideboard: Vec::new(),
         }
     }
 
@@ -868,6 +986,7 @@ mod tests {
         let table = table(
             &snapshot(cards, seats, 3),
             LogWindow::newest(DEFAULT_LOG_ENTRIES),
+            true,
         );
         let json = serde_json::to_string(&table).unwrap();
         assert_eq!(table.your_seat_id, 2);
@@ -918,6 +1037,7 @@ mod tests {
         let table = table(
             &snapshot(cards, seats, 50),
             LogWindow::newest(MAX_LOG_ENTRIES),
+            true,
         );
         assert!(size_of(&table) <= MAX_TABLE_BYTES, "{}", size_of(&table));
         assert!(table.omitted.iter().any(|o| o.starts_with("rules text")));
@@ -936,7 +1056,7 @@ mod tests {
             entries,
             after: Some(after),
         };
-        let cut = table_within(&snap, after(30, 50), MAX_TABLE_BYTES);
+        let cut = table_within(&snap, after(30, 50), MAX_TABLE_BYTES, true);
         assert_eq!(cut.log.len(), ACTION_LOG_ENTRIES);
         let notes: Vec<&String> = cut
             .omitted
@@ -947,7 +1067,7 @@ mod tests {
         assert!(notes[0].contains("5 of 19 shown"), "{}", notes[0]);
         // …and a note the selection wrote (20 of the 39 after id 10) is recounted, never kept
         // stale beside the new one.
-        let cut = table_within(&snap, after(10, 20), MAX_TABLE_BYTES);
+        let cut = table_within(&snap, after(10, 20), MAX_TABLE_BYTES, true);
         let notes: Vec<&String> = cut
             .omitted
             .iter()
@@ -988,7 +1108,7 @@ mod tests {
             seats.push(seat(seat_id, Some(hand), battlefield));
         }
         let snapshot = snapshot(cards, seats, 50);
-        let table = table(&snapshot, LogWindow::newest(MAX_LOG_ENTRIES));
+        let table = table(&snapshot, LogWindow::newest(MAX_LOG_ENTRIES), true);
         let size = size_of(&table);
         assert!(size <= MAX_TABLE_BYTES, "{size}");
         // Every shedding step ran, and the last one named its counts.
@@ -1014,8 +1134,90 @@ mod tests {
         assert!(!cuts.iter().any(|c| c.contains("hand")));
 
         // And a smaller budget (beside a peek) is a hard cap too.
-        let squeezed = table_within(&snapshot, LogWindow::newest(MAX_LOG_ENTRIES), 8 * 1024);
+        let squeezed = table_within(
+            &snapshot,
+            LogWindow::newest(MAX_LOG_ENTRIES),
+            8 * 1024,
+            true,
+        );
         assert!(size_of(&squeezed) <= 8 * 1024, "{}", size_of(&squeezed));
+    }
+
+    /// Six seats, each showing a whole 30-card revealed library top (long names and rules text)
+    /// beside a crowded battlefield, and a log of the longest library-move lines.
+    fn revealed_board(battlefield_per_seat: u32) -> Snapshot {
+        let long = "x".repeat(MAX_CARD_TEXT);
+        let mut cards = Vec::new();
+        let mut seats = Vec::new();
+        for seat_id in 1..=6 {
+            let mut top = Vec::new();
+            for n in 0..30u32 {
+                let id = seat_id as u32 * 10_000 + n;
+                let name = format!("A Revealed Card With A Rather Long Name {n} Of Seat {seat_id}");
+                let mut card = view(id, seat_id, Zone::Library, Some(def(&name, &long)));
+                card.revealed = true;
+                cards.push(card);
+                top.push(id);
+            }
+            let mut battlefield = Vec::new();
+            for n in 0..battlefield_per_seat {
+                let id = seat_id as u32 * 10_000 + 1_000 + n;
+                cards.push(view(
+                    id,
+                    seat_id,
+                    Zone::Battlefield,
+                    Some(def(&format!("Permanent {n}"), &long)),
+                ));
+                battlefield.push(id);
+            }
+            let mut one = seat(seat_id, Some(Vec::new()), battlefield);
+            one.library_top = top;
+            seats.push(one);
+        }
+        let mut snap = snapshot(cards, seats, 50);
+        // The longest line a library move can write: ten long names and a count.
+        let names: Vec<String> = (0..10).map(|n| format!("{n}{}", "N".repeat(140))).collect();
+        for line in &mut snap.log {
+            line.text = format!(
+                "Seat 1 put the top 30 cards of their library into their graveyard: {} and 20 more",
+                names.join(", ")
+            );
+        }
+        snap
+    }
+
+    #[test]
+    fn revealed_library_tops_are_listed_and_held_to_the_cap() {
+        // A small board: every revealed card is there, top first, by name.
+        let snap = revealed_board(2);
+        let table = table(&snap, LogWindow::newest(DEFAULT_LOG_ENTRIES), true);
+        assert!(size_of(&table) <= MAX_TABLE_BYTES, "{}", size_of(&table));
+        let first = &table.seats[0];
+        assert!(!first.library_top.is_empty());
+        assert_eq!(first.library_top[0].id, 10_000, "the top card first");
+        assert!(first.library_top[0].name.starts_with("A Revealed Card"));
+        assert_eq!(first.library_count, 50);
+
+        // A crowded one, at full size and squeezed beside a peek: a hard cap either way, every
+        // cut counted, and a cut library top keeps its top card.
+        let snap = revealed_board(300);
+        for budget in [MAX_TABLE_BYTES, MAX_TABLE_BYTES - MAX_PEEK_BYTES, 8 * 1024] {
+            let table = table_within(&snap, LogWindow::newest(MAX_LOG_ENTRIES), budget, true);
+            assert!(size_of(&table) <= budget, "{budget}: {}", size_of(&table));
+            for seat in &table.seats {
+                if let Some(top) = seat.library_top.first() {
+                    assert_eq!(top.id, seat.seat_id as u32 * 10_000);
+                }
+                if seat.library_top.len() < 30 {
+                    let note = format!("seat {}'s revealed library top: ", seat.seat_id);
+                    assert!(
+                        table.omitted.iter().any(|o| o.starts_with(&note)),
+                        "{budget}: {:?}",
+                        table.omitted
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -1103,12 +1305,13 @@ mod tests {
                 x: None,
                 y: None,
                 face_down: Some(true),
+                face: None,
             },
         );
         let id = state.seats[0].exile[0];
         assert_ne!(id, old);
         let snapshot = play_view::snapshot_for(&state, Some(ASSISTANT));
-        let table = super::table(&snapshot, LogWindow::newest(5));
+        let table = super::table(&snapshot, LogWindow::newest(5), true);
         let user = &table.seats[0];
         let exiled = &user.exile.as_ref().expect("exile listed")[0];
         assert_eq!(exiled.id, id);
@@ -1126,7 +1329,7 @@ mod tests {
         let patch = play_view::patch_for(&state, &out.changes, Some(ASSISTANT));
         let brief = super::super::summary::move_summary(
             &snapshot,
-            &patch,
+            std::slice::from_ref(&patch),
             LogWindow::newest(5),
             MAX_TABLE_BYTES,
         );
@@ -1146,7 +1349,7 @@ mod tests {
             },
         );
         let snapshot = play_view::snapshot_for(&state, Some(ASSISTANT));
-        let table = super::table(&snapshot, LogWindow::newest(5));
+        let table = super::table(&snapshot, LogWindow::newest(5), true);
         let exiled = &table.seats[0].exile.as_ref().expect("exile listed")[0];
         assert_eq!(exiled.name, name);
         assert_eq!(
@@ -1157,7 +1360,7 @@ mod tests {
         let patch = play_view::patch_for(&state, &out.changes, Some(ASSISTANT));
         let brief = super::super::summary::move_summary(
             &snapshot,
-            &patch,
+            std::slice::from_ref(&patch),
             LogWindow::newest(5),
             MAX_TABLE_BYTES,
         );
@@ -1179,11 +1382,272 @@ mod tests {
             },
         );
         let snapshot = play_view::snapshot_for(&state, Some(ASSISTANT));
-        let table = super::table(&snapshot, LogWindow::newest(5));
+        let table = super::table(&snapshot, LogWindow::newest(5), true);
         let exiled = &table.seats[0].exile.as_ref().expect("exile listed")[0];
         assert_eq!(exiled.name, HIDDEN_CARD);
         assert_eq!(exiled.visible_to, None);
         let json = serde_json::to_string(&table).expect("json");
         assert!(!json.contains(&name), "{json}");
+    }
+
+    #[test]
+    fn your_sideboard_is_listed_another_seats_is_a_count_and_a_companion_is_flagged() {
+        // What the view sends seat 2: its own sideboard's ids and cards; seat 1's sideboard as
+        // a count only (no ids, no cards); seat 1's companion in the command zone.
+        let mut companion = def("Lurrus", "companion text");
+        companion.is_companion = true;
+        let cards = vec![
+            view(50, 2, Zone::Sideboard, Some(def("Wish Target", "w"))),
+            view(51, 2, Zone::Sideboard, Some(def("Lesson", "l"))),
+            view(60, 1, Zone::Command, Some(companion)),
+        ];
+        let mut theirs = seat(1, Some(vec![]), vec![]);
+        theirs.command = vec![60];
+        theirs.sideboard_count = 15;
+        let mut mine = seat(2, Some(vec![]), vec![]);
+        mine.sideboard = vec![50, 51];
+        mine.sideboard_count = 2;
+        let table = table(
+            &snapshot(cards, vec![theirs, mine], 0),
+            LogWindow::newest(DEFAULT_LOG_ENTRIES),
+            true,
+        );
+        let json = serde_json::to_value(&table).unwrap();
+        let (theirs, mine) = (&json["seats"][0], &json["seats"][1]);
+        assert_eq!(theirs["sideboard_count"], 15);
+        assert!(theirs.get("sideboard").is_none(), "{theirs}");
+        assert_eq!(theirs["command"][0]["name"], "Lurrus");
+        assert_eq!(theirs["command"][0]["companion"], true);
+        assert!(theirs["command"][0].get("commander").is_none());
+        assert_eq!(mine["sideboard_count"], 2);
+        let listed: Vec<u64> = mine["sideboard"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["id"].as_u64().unwrap())
+            .collect();
+        assert_eq!(listed, [50, 51]);
+        assert_eq!(mine["sideboard"][0]["name"], "Wish Target");
+        assert!(mine["sideboard"][0].get("text").is_none(), "no rules text");
+
+        // A seat with no sideboard says nothing about one.
+        let bare = table_within(
+            &snapshot(Vec::new(), vec![seat(1, Some(vec![]), vec![])], 0),
+            LogWindow::newest(0),
+            MAX_TABLE_BYTES,
+            true,
+        );
+        let json = serde_json::to_value(&bare).unwrap();
+        assert!(json["seats"][0].get("sideboard_count").is_none());
+    }
+
+    /// A table that is all your own hand and sideboard (long names, no text or stats, so
+    /// steps 1–4 shed nothing from them) beside two short opponent permanents.
+    fn hand_and_sideboard_table() -> Snapshot {
+        let bare = |name: &str| {
+            let mut card = def(name, "");
+            card.faces[0] = CardFace {
+                name: name.to_string(),
+                mana_cost: None,
+                type_line: None,
+                oracle_text: None,
+                power: None,
+                toughness: None,
+                loyalty: None,
+            };
+            card
+        };
+        let mut cards = vec![
+            view(1, 1, Zone::Battlefield, Some(bare("B0"))),
+            view(2, 1, Zone::Battlefield, Some(bare("B1"))),
+        ];
+        let theirs = seat(1, Some(Vec::new()), vec![1, 2]);
+        let mut mine = seat(2, Some(Vec::new()), Vec::new());
+        for n in 0..20u32 {
+            let id = 90_000 + n;
+            let name = format!("A Hand Card With A Rather Long Name To Weigh It Down {n}");
+            cards.push(view(id, 2, Zone::Hand, Some(bare(&name))));
+            mine.hand.as_mut().unwrap().push(id);
+        }
+        mine.hand_count = 20;
+        for n in 0..30u32 {
+            let id = 95_000 + n;
+            let name = format!("A Sideboard Card With A Rather Long Name To Weigh It {n}");
+            cards.push(view(id, 2, Zone::Sideboard, Some(bare(&name))));
+            mine.sideboard.push(id);
+        }
+        mine.sideboard_count = 30;
+        snapshot(cards, vec![theirs, mine], 0)
+    }
+
+    #[test]
+    fn a_huge_board_cuts_your_sideboard_before_your_hand_and_counts_it() {
+        let snapshot = hand_and_sideboard_table();
+        let window = LogWindow::newest(0);
+        let whole = table_within(&snapshot, window, usize::MAX, true);
+        let you = whole.seats.iter().find(|s| s.is_you).unwrap();
+        assert_eq!((you.hand.len(), you.sideboard.len()), (20, 30));
+        assert!(whole.omitted.is_empty());
+        let (full, sideboard, hand) =
+            (size_of(&whole), size_of(&you.sideboard), size_of(&you.hand));
+
+        // A budget a third of the sideboard under the table: the sideboard is cut (and named,
+        // with its count), the hand is whole.
+        let budget = full - sideboard / 3;
+        let squeezed = table_within(&snapshot, window, budget, true);
+        assert!(size_of(&squeezed) <= budget, "{}", size_of(&squeezed));
+        let you = squeezed.seats.iter().find(|s| s.is_you).unwrap();
+        let shown = you.sideboard.len();
+        assert!(0 < shown && shown < 30, "{shown}");
+        assert!(
+            squeezed
+                .omitted
+                .contains(&format!("seat 2's sideboard: {shown} of 30 cards shown")),
+            "{:?}",
+            squeezed.omitted
+        );
+        assert_eq!(you.sideboard_count, 30, "the count survives every cut");
+        assert_eq!(
+            you.hand.len(),
+            20,
+            "the hand is whole while the sideboard lasts"
+        );
+        assert!(!squeezed.omitted.iter().any(|o| o.contains("hand")));
+        assert!(squeezed.seats[0].battlefield.is_empty(), "cut before yours");
+
+        // Tighter — past the whole sideboard and into half the hand: the hand is cut only once
+        // the sideboard list is empty.
+        let budget = full - sideboard - hand / 2;
+        let tighter = table_within(&snapshot, window, budget, true);
+        assert!(size_of(&tighter) <= budget, "{}", size_of(&tighter));
+        let you = tighter.seats.iter().find(|s| s.is_you).unwrap();
+        assert!(you.sideboard.is_empty());
+        assert_eq!(you.sideboard_count, 30);
+        let held = you.hand.len();
+        assert!(0 < held && held < 20, "{held}");
+        for note in [
+            "seat 2's sideboard: 0 of 30 cards shown".to_string(),
+            format!("seat 2's hand: {held} of 20 cards shown"),
+        ] {
+            assert!(tighter.omitted.contains(&note), "{:?}", tighter.omitted);
+        }
+
+        // A 48 KiB answer keeps both whole.
+        let roomy = table(&snapshot, LogWindow::newest(MAX_LOG_ENTRIES), true);
+        let you = roomy.seats.iter().find(|s| s.is_you).unwrap();
+        assert_eq!((you.hand.len(), you.sideboard.len()), (20, 30));
+    }
+
+    fn basic(name: &str) -> CardDef {
+        let mut land = def(name, &format!("({{T}}: Add {{{}}}.)", &name[..1]));
+        land.faces[0].type_line = Some(format!("Basic Land — {name}"));
+        land.faces[0].mana_cost = None;
+        land.faces[0].power = None;
+        land.faces[0].toughness = None;
+        land
+    }
+
+    #[test]
+    fn a_basic_land_never_carries_text() {
+        let forest = view(1, 2, Zone::Battlefield, Some(basic("Forest")));
+        assert!(PlayCard::from_view(&forest, true).text.is_none());
+        // A snow basic too; a nonbasic land keeps its text.
+        let mut snow = basic("Island");
+        snow.faces[0].type_line = Some("Basic Snow Land — Island".to_string());
+        assert!(
+            PlayCard::from_view(&view(2, 2, Zone::Hand, Some(snow)), true)
+                .text
+                .is_none()
+        );
+        let mut dual = def("Grove", "({T}: Add {G} or {W}.)");
+        dual.faces[0].type_line = Some("Land — Forest Plains".to_string());
+        assert!(
+            PlayCard::from_view(&view(3, 2, Zone::Hand, Some(dual)), true)
+                .text
+                .is_some()
+        );
+        // And a look at the top of the library follows the same rule.
+        let look = PlayPeek::from(&Peek {
+            cards: vec![view(4, 2, Zone::Library, Some(basic("Forest")))],
+            kind: PeekKind::LookTop,
+        });
+        assert!(look.cards[0].text.is_none());
+    }
+
+    #[test]
+    fn rules_text_is_given_once_per_distinct_card_face() {
+        // The assistant's hand: two Bears; its battlefield: a third Bear and an Elf; the
+        // user's battlefield: a fourth Bear (another seat, same card) and a flipped Bear.
+        let mut flipped = view(6, 1, Zone::Battlefield, Some(def("Bear", "bear text")));
+        flipped.def.as_mut().unwrap().faces.push(CardFace {
+            name: "Bear, Flipped".to_string(),
+            mana_cost: None,
+            type_line: Some("Creature — Bear".to_string()),
+            oracle_text: Some("back text".to_string()),
+            power: None,
+            toughness: None,
+            loyalty: None,
+        });
+        flipped.face_index = 1;
+        let cards = vec![
+            view(1, 2, Zone::Hand, Some(def("Bear", "bear text"))),
+            view(2, 2, Zone::Hand, Some(def("Bear", "bear text"))),
+            view(3, 2, Zone::Battlefield, Some(def("Bear", "bear text"))),
+            view(4, 2, Zone::Battlefield, Some(def("Elf", "elf text"))),
+            view(5, 1, Zone::Battlefield, Some(def("Bear", "bear text"))),
+            flipped,
+        ];
+        let seats = vec![
+            seat(1, Some(vec![]), vec![5, 6]),
+            seat(2, Some(vec![1, 2]), vec![3, 4]),
+        ];
+        let snap = snapshot(cards, seats, 0);
+        let table = table(&snap, LogWindow::newest(0), true);
+        let texts: Vec<(CardId, Option<&str>)> = table
+            .seats
+            .iter()
+            .flat_map(|s| s.hand.iter().chain(s.battlefield.iter()))
+            .map(|c| (c.id, c.text.as_deref()))
+            .collect();
+        // Reading order: seat 1 (battlefield 5, 6), then seat 2 (hand 1, 2, battlefield 3, 4).
+        assert_eq!(
+            texts,
+            [
+                (5, Some("bear text")),
+                (6, Some("back text")),
+                (1, None),
+                (2, None),
+                (3, None),
+                (4, Some("elf text")),
+            ]
+        );
+        assert!(table.omitted.is_empty());
+
+        // card_text false: no text at all, every other detail kept, and no note about it.
+        let bare = table_within(&snap, LogWindow::newest(0), MAX_TABLE_BYTES, false);
+        let all: Vec<&PlayCard> = bare
+            .seats
+            .iter()
+            .flat_map(|s| s.hand.iter().chain(s.battlefield.iter()))
+            .collect();
+        assert_eq!(all.len(), 6);
+        assert!(all.iter().all(|c| c.text.is_none()));
+        assert!(all.iter().all(|c| c.type_line.is_some()));
+        assert!(
+            all.iter()
+                .filter(|c| c.id != 6)
+                .all(|c| c.mana_cost.is_some())
+        );
+        assert!(bare.omitted.is_empty(), "{:?}", bare.omitted);
+    }
+
+    #[test]
+    fn a_table_without_text_still_sheds_to_its_cap_and_never_claims_a_text_cut() {
+        let (cards, seats) = oversized_board();
+        let snap = snapshot(cards, seats, 50);
+        let bare = table_within(&snap, LogWindow::newest(MAX_LOG_ENTRIES), 8 * 1024, false);
+        assert!(size_of(&bare) <= 8 * 1024, "{}", size_of(&bare));
+        assert!(!bare.omitted.iter().any(|o| o.starts_with("rules text")));
+        assert!(bare.omitted.iter().any(|o| o.starts_with("graveyard")));
     }
 }

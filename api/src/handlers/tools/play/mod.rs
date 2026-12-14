@@ -51,6 +51,7 @@ use crate::play::types::{CardDef, RoomStatus, RoomSummary, SeatView};
 use crate::state::AppState;
 
 pub(crate) mod assistant;
+pub(crate) mod bucket;
 pub(crate) mod decks;
 #[cfg(test)]
 pub(crate) mod join_races;
@@ -252,13 +253,25 @@ pub(crate) fn seat_view(
         connected,
         deck_source: seat.deck_source.clone(),
         deck_name: seat.deck_name.clone(),
-        deck_card_count: seat
-            .deck_json
-            .as_ref()
-            .map(|_| u32::try_from(deck.len()).unwrap_or(u32::MAX)),
+        // The deck proper (library + command zone): a companion and a sideboard sit beside
+        // it, counted / named in their own fields.
+        deck_card_count: seat.deck_json.as_ref().map(|_| {
+            let proper = deck
+                .iter()
+                .filter(|card| !card.is_sideboard && !card.is_companion)
+                .count();
+            u32::try_from(proper).unwrap_or(u32::MAX)
+        }),
         commanders: deck
             .iter()
             .filter(|card| card.is_commander)
+            .map(|card| card.name.clone())
+            .collect(),
+        sideboard_count: u32::try_from(deck.iter().filter(|card| card.is_sideboard).count())
+            .unwrap_or(u32::MAX),
+        companions: deck
+            .iter()
+            .filter(|card| card.is_companion)
             .map(|card| card.name.clone())
             .collect(),
     }

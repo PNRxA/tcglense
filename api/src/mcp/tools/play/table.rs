@@ -12,7 +12,10 @@
 //! held while waiting (the seat is resolved before, the room re-read after) and the table lock
 //! is never held across it. One wait per assistant seat: a newer one supersedes (ends) an
 //! older one still in flight, and a wait ends early when the room is closed or evicted, or (in
-//! the lobby) the seat is removed — the re-read then answers what is true.
+//! the lobby) the seat is removed — the re-read then answers what is true. `settle_seconds`
+//! (≤ [`MAX_SETTLE_SECONDS`]) makes a wait whose end has come keep going until the table has
+//! been quiet that long — inside the same bounded wait, never past it — so a burst of the
+//! user's small changes is one answer.
 
 use std::time::Duration;
 
@@ -33,6 +36,9 @@ pub const NAME: &str = "get_play_table";
 /// (the MCP TypeScript SDK's default, nginx's `proxy_read_timeout`, an AWS ALB's idle
 /// timeout) with room to spare: the transport is JSON-only and sends nothing while it waits.
 pub const MAX_WAIT_SECONDS: u32 = 45;
+/// The longest quiet a wait may settle for (`settle_seconds`) — always inside the wait itself,
+/// never past `wait_seconds`, so [`MAX_WAIT_SECONDS`] stays the bound on one call.
+pub const MAX_SETTLE_SECONDS: u32 = 15;
 
 /// What ends a wait.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -65,6 +71,17 @@ pub struct GetPlayTableInput {
     #[schemars(range(min = 0, max = 45))]
     #[schemars(with = "u32")]
     pub wait_seconds: Option<u32>,
+    /// Inside a wait: once it would answer, keep waiting until the table has not changed for
+    /// this many seconds (0–15, default 0), each change restarting the count — never past
+    /// wait_seconds. On your own turn, waiting for the user to respond (blocks, a life total
+    /// changed in several taps), pass 3–5 with wait_until "change" and since_version (the
+    /// version you last saw): a burst of small changes is then one answer. It answers at once
+    /// as usual when the game ends or your seat is out, and never settles a wait begun in the
+    /// lobby (the start answers at once) or a your_turn wait on a table you haven't read.
+    #[serde(default)]
+    #[schemars(range(min = 0, max = 15))]
+    #[schemars(with = "u32")]
+    pub settle_seconds: Option<u32>,
     /// What ends the wait: "change" (default — the table moving past since_version) or
     /// "your_turn" (your turn, the game over, you out, another player chatting, or a lobby
     /// change; at once if that already holds, or on a table when neither after_log_id nor
@@ -77,6 +94,12 @@ pub struct GetPlayTableInput {
     #[serde(default)]
     #[schemars(with = "PlayDetail")]
     pub detail: Option<PlayDetail>,
+    /// false: the full table without any rules text (names, costs, type lines, stats and
+    /// state stay) — for a re-read once you know the cards. Default true. Each card face's text
+    /// is given once per table anyway (later copies carry none), a basic land's never.
+    #[serde(default)]
+    #[schemars(with = "bool")]
+    pub card_text: Option<bool>,
     /// Only log lines after this id (the newest log id you have seen); with wait_until
     /// "your_turn", also the baseline for "another player chatted".
     #[serde(default)]
@@ -106,10 +129,13 @@ pub fn tool() -> Tool {
     Tool::new(
         NAME,
         "Read a play table you have joined, as your own assistant seat sees it: every seat's \
-         life, counters, library and hand counts, battlefield, command zone, graveyard and \
-         exile; your own hand; whose turn and which phase; and the newest log lines. Other \
-         players' hands and every library stay hidden — a library is only a count, even yours \
-         — and a face-down card you don't control has no name, nor does a face-down card in \
+         life, counters, library, hand and sideboard counts, battlefield, command zone (with \
+         any companion, flagged), graveyard and exile; your own hand and sideboard (cards \
+         outside the game, with the ids move_card takes); whose turn and which phase; and the \
+         newest log lines. Other players' hands and sideboards and every library stay hidden \
+         — a library is only a count, even yours, except the top cards a seat reveals to the \
+         whole table (its library_top, yours included), which are public and may be used — \
+         and a face-down card you don't control has no name, nor does a face-down card in \
          exile unless its visible_to is your seat. While you sit at a table that \
          has not finished, the decks loaded at the other seats are sealed too: the deck tools \
          refuse them as in play against you (list_decks shows only their header) until the \
@@ -117,6 +143,8 @@ pub fn tool() -> Tool {
          readable; a precon an opponent plays is public, so don't look it up unless the user \
          asks. Card ids here are the table's \
          own (what play_action takes); a card's card_id reads its full text with get_card. \
+         Rules text comes once per distinct card face per table (later copies, and basic \
+         lands, carry none); card_text false leaves it all out — for a re-read once you know the cards. \
          Before the host starts the game this answers the lobby instead. detail \"summary\" \
          answers only whose turn it is, each seat's life and card counts and the log lines — \
          read the full table when you need the board (at the start of your turn). To wait for \
@@ -129,7 +157,9 @@ pub fn tool() -> Tool {
          seat is out — the wait then answers at once; use wait_until \"change\" if the user \
          wants you to keep watching. wait_until \"change\" with since_version instead answers \
          on any change — use it on your own turn when you wait for the user to respond, where \
-         \"your_turn\" would answer at once. Only one wait per seat is held at a time — a new \
+         \"your_turn\" would answer at once, with since_version (the version you last saw) and \
+         settle_seconds 3–5 so a burst of small \
+         changes (blocks, a life total tapped down) is one answer instead of one each. Only one wait per seat is held at a time — a new \
          one ends the older one at once. A table that doesn't fit the size budget names what it left out in `omitted`, \
          and so does a log cut short after after_log_id.",
         input_schema::<GetPlayTableInput>(),
@@ -147,6 +177,12 @@ pub async fn run(
     if wait > MAX_WAIT_SECONDS {
         return Err(ToolFailure::new(format!(
             "wait_seconds must be between 0 and {MAX_WAIT_SECONDS}"
+        )));
+    }
+    let settle = input.settle_seconds.unwrap_or(0);
+    if settle > MAX_SETTLE_SECONDS {
+        return Err(ToolFailure::new(format!(
+            "settle_seconds must be between 0 and {MAX_SETTLE_SECONDS}"
         )));
     }
     let log_entries = input
@@ -176,7 +212,13 @@ pub async fn run(
         let live = ctx.state.play.room_for(&room);
         ctx.state
             .play
-            .wait_for_change(&live, seat.id, until, Duration::from_secs(u64::from(wait)))
+            .wait_for_change(
+                &live,
+                seat.id,
+                until,
+                Duration::from_secs(u64::from(wait)),
+                Duration::from_secs(u64::from(settle)),
+            )
             .await;
     }
     read(
@@ -185,6 +227,7 @@ pub async fn run(
         &input.room_code,
         log,
         input.detail.unwrap_or_default(),
+        input.card_text.unwrap_or(true),
     )
     .await
 }
@@ -197,6 +240,7 @@ async fn read(
     code: &str,
     log: LogWindow,
     detail: PlayDetail,
+    card_text: bool,
 ) -> Result<GetPlayTableOutput, ToolFailure> {
     let (room, seat) = assistant_seat(ctx, game, code).await?;
     let live = ctx.state.play.room_for(&room);
@@ -213,7 +257,7 @@ async fn read(
     match read {
         Some(snapshot) => Ok(match detail {
             PlayDetail::Full => GetPlayTableOutput::Table {
-                table: view::table(&snapshot, log),
+                table: view::table(&snapshot, log, card_text),
             },
             PlayDetail::Summary => GetPlayTableOutput::Summary {
                 summary: summary::summary(&snapshot, log),

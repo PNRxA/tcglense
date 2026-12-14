@@ -11,7 +11,6 @@
 //! log line ever names it while it is hidden.
 
 use super::*;
-use std::collections::BTreeSet;
 
 use crate::play::types::{CardView, Patch};
 
@@ -25,6 +24,7 @@ fn exile_face_down(card: CardId) -> Action {
         x: None,
         y: None,
         face_down: Some(true),
+        face: None,
     }
 }
 
@@ -300,7 +300,7 @@ fn a_foretold_card_put_on_the_library_and_drawn_is_not_its_scrubbed_id() {
     let (mut state, mut rng) = started(3);
     let (id, name) = foretell(&mut state, &mut rng, ALICE);
     let out = step(&mut state, &mut rng, ALICE, mv(id, Zone::Library));
-    assert_eq!(last_log(&state), "Alice moved a card to the library");
+    assert_eq!(last_log(&state), "Alice put a card on top of their library");
     let fresh = back_into_hiding(&state, &out, id, ALICE, Zone::Library);
     assert_eq!(seat_of(&state, ALICE).library[0], fresh, "on top");
     // Nobody may address it there without a peek.
@@ -341,6 +341,7 @@ fn a_face_down_permanent_bounced_to_hand_is_not_its_scrubbed_id() {
             x: None,
             y: None,
             face_down: Some(true),
+            face: None,
         },
     );
     let morph = landed(&out, old);
@@ -627,13 +628,34 @@ fn only_the_owner_and_the_looker_may_act_and_every_refusal_changes_nothing() {
         },
         let_look(id, Some(CARA)),
         Action::ToggleFace { card: id },
+        Action::GiveControl { card: id, to: CARA },
     ] {
         assert_eq!(
             refused(&mut state, &mut rng, CARA, action),
             ActionError::NotYourCard
         );
     }
-    // The owner and the looker: never a face to flip, and nothing battlefield-only.
+    // Nor may the third seat copy it: it can't read it (`sees_def`), the same answer as an id
+    // that never existed — and taking control is the battlefield's alone.
+    assert_eq!(
+        refused(&mut state, &mut rng, CARA, Action::CloneCard { card: id }),
+        ActionError::NoSuchCard
+    );
+    assert_eq!(
+        refused(
+            &mut state,
+            &mut rng,
+            CARA,
+            Action::TakeControl {
+                card: id,
+                x: None,
+                y: None
+            }
+        ),
+        ActionError::WrongZone
+    );
+    // The owner and the looker: never a face to flip, and nothing battlefield-only — giving
+    // or taking control included (a face-down exiled card never changes controller).
     for actor in [ALICE, BOB] {
         for action in [
             Action::ToggleFace { card: id },
@@ -647,7 +669,12 @@ fn only_the_owner_and_the_looker_may_act_and_every_refusal_changes_nothing() {
                 delta: 1,
             },
             Action::Attach { card: id, to: None },
-            Action::CloneCard { card: id },
+            Action::GiveControl { card: id, to: CARA },
+            Action::TakeControl {
+                card: id,
+                x: None,
+                y: None,
+            },
             Action::SetPosition {
                 card: id,
                 x: 0.1,
@@ -813,6 +840,7 @@ fn a_reorder_within_exile_keeps_it_face_down_and_keeps_the_look() {
             x: None,
             y: None,
             face_down: None,
+            face: None,
         },
     );
     assert!(out.changes.reminted.is_empty() && out.changes.removed.is_empty());
@@ -850,6 +878,7 @@ fn a_reorder_within_exile_keeps_it_face_down_and_keeps_the_look() {
             x: None,
             y: None,
             face_down: Some(false),
+            face: None,
         },
     );
     assert_public(&state, &out, second, &second_name);
@@ -877,6 +906,7 @@ fn face_down_into_the_graveyard_is_ignored() {
             x: None,
             y: None,
             face_down: Some(true),
+            face: None,
         },
     );
     assert!(
@@ -931,6 +961,7 @@ fn only_a_hidden_source_is_reminted() {
             x: None,
             y: None,
             face_down: Some(true),
+            face: None,
         },
     );
     let fresh = landed(&out, hidden);
@@ -1033,6 +1064,11 @@ fn the_rest_of_a_look_stays_addressable_after_a_hideaway() {
         let id = landed(&out, hidden);
         assert_ne!(id, hidden);
         let rest = vec![shown[3], shown[0], shown[2]];
+        let mut rest_names: Vec<String> = rest
+            .iter()
+            .map(|id| state.cards[id].def.name.clone())
+            .collect();
+        rest_names.sort();
         let action = if bottom {
             Action::BottomRandom {
                 cards: rest.clone(),
@@ -1045,8 +1081,14 @@ fn the_rest_of_a_look_stays_addressable_after_a_hideaway() {
         step(&mut state, &mut rng, ALICE, action);
         let library = &seat_of(&state, ALICE).library;
         if bottom {
-            let tail: BTreeSet<CardId> = library[library.len() - 3..].iter().copied().collect();
-            assert_eq!(tail, rest.iter().copied().collect::<BTreeSet<_>>());
+            // `bottom_random` re-mints what it moves (the one re-mint mechanism): the same
+            // cards, by name, under fresh ids.
+            let mut tail: Vec<String> = library[library.len() - 3..]
+                .iter()
+                .map(|id| state.cards[id].def.name.clone())
+                .collect();
+            tail.sort();
+            assert_eq!(tail, rest_names);
         } else {
             assert_eq!(library[0..3], rest[..]);
         }
@@ -1079,6 +1121,7 @@ fn a_face_down_exiled_card_goes_onto_the_battlefield_face_down() {
                 x: None,
                 y: None,
                 face_down: Some(true),
+                face: None,
             },
         );
         assert!(
@@ -1179,4 +1222,326 @@ fn a_table_saved_before_visible_to_existed_still_loads() {
     let back: RoomState = serde_json::from_value(json).expect("an old table loads");
     assert_eq!(state, back);
     assert!(back.cards.values().all(|c| c.visible_to.is_none()));
+}
+
+// ---------- (h) reconciled with the library, copy, control and sideboard actions ----------
+
+/// `sees_def` is the one readability rule, and `clone_card` asks it: a face-down exiled card
+/// is copyable by its `visible_to` seat alone. Anyone else — its owner too, when the owner may
+/// not look — gets `NoSuchCard`, the answer a made-up id gets, and the table is untouched.
+#[test]
+fn only_the_seat_that_may_look_copies_a_face_down_exiled_card() {
+    let (mut state, mut rng) = started(3);
+    let (id, name) = foretell(&mut state, &mut rng, ALICE);
+    step(&mut state, &mut rng, ALICE, let_look(id, Some(BOB)));
+    let shown = view::shown_library_cards(&state);
+    let card = card_of(&state, id).clone();
+    assert!(view::sees_def(&card, Some(BOB), &shown));
+    for viewer in [Some(ALICE), Some(CARA), None] {
+        assert!(!view::sees_def(&card, viewer, &shown), "{viewer:?}");
+    }
+    // The owner who may not look, and a third seat: no oracle.
+    for actor in [ALICE, CARA] {
+        assert_eq!(
+            refused(&mut state, &mut rng, actor, Action::CloneCard { card: id }),
+            ActionError::NoSuchCard,
+            "{actor}"
+        );
+    }
+    // The looker may: the copy is a public, face-up token on its own battlefield, and the
+    // line names it — the copy shows the table the card, a reveal the looker chose.
+    let out = step(&mut state, &mut rng, BOB, Action::CloneCard { card: id });
+    let copy_id = *out
+        .changes
+        .cards
+        .iter()
+        .find(|c| **c != id)
+        .expect("the copy");
+    let copy = card_of(&state, copy_id);
+    assert!(copy.def.is_token && !copy.face_down);
+    assert_eq!(
+        (copy.zone, copy.owner, copy.controller, copy.visible_to),
+        (Zone::Battlefield, BOB, BOB, None)
+    );
+    assert_eq!(
+        last_log(&state),
+        format!("Bob copied {name} from Alice's exile")
+    );
+    assert_public(&state, &out, copy_id, &name);
+    // The original stays face down, the look untouched.
+    let original = card_of(&state, id);
+    assert!(original.face_down && original.visible_to == Some(BOB));
+    for viewer in [Some(ALICE), Some(CARA), None] {
+        assert_scrubbed(
+            &in_snapshot(&state, viewer, id).expect("listed"),
+            ALICE,
+            Some(BOB),
+        );
+    }
+}
+
+/// The owner, while it is the one that may look, copies its own face-down exiled card.
+#[test]
+fn the_owner_that_may_look_copies_its_own_face_down_exiled_card() {
+    let (mut state, mut rng) = started(2);
+    let (id, name) = foretell(&mut state, &mut rng, ALICE);
+    step(&mut state, &mut rng, ALICE, Action::CloneCard { card: id });
+    assert_eq!(
+        last_log(&state),
+        format!("Alice copied {name} from their exile")
+    );
+}
+
+/// `move_from_library` face down into exile: the honest "exile the top card face down without
+/// looking". Nobody may look — the actor included — every viewer's snapshot and patch get the
+/// scrubbed id, the card has a fresh id nobody is told the old one of (no peek held it), and
+/// the log says only how many. Then `let_look` decides who may.
+#[test]
+fn exiling_the_top_card_face_down_without_looking_lets_nobody_look() {
+    let (mut state, mut rng) = started(3);
+    let top = seat_of(&state, ALICE).library[0];
+    let name = name_of(&state, top);
+    let from = state.log.len();
+    let out = step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::MoveFromLibrary {
+            n: 1,
+            zone: Zone::Exile,
+            from: None,
+            face_down: Some(true),
+        },
+    );
+    let id = landed(&out, top);
+    assert_ne!(id, top, "re-minted on the way down");
+    assert!(!state.cards.contains_key(&top));
+    assert_eq!(
+        last_log(&state),
+        "Alice exiled the top card of their library face down"
+    );
+    assert_log_silent(&state, from, &name);
+    assert!(out.peek.is_none());
+    // Nobody may look — not even Alice, who owns it and moved it.
+    assert_face_down_in_exile(&state, &out, id, ALICE, None, &name);
+    for (viewer, patch) in patches(&state, &out) {
+        assert!(!mentions(&patch, top), "{viewer:?}: no viewer held {top}");
+        assert!(!serde_json::to_string(&patch).unwrap().contains(&name));
+    }
+    // Alice lets herself look: now she alone sees it.
+    let out = step(&mut state, &mut rng, ALICE, let_look(id, Some(ALICE)));
+    assert_face_down_in_exile(&state, &out, id, ALICE, Some(ALICE), &name);
+    assert_eq!(
+        last_log(&state),
+        "Alice may now look at a face-down card in exile"
+    );
+    // Several at once, from the bottom: each its own fresh id, nobody looks, a count only.
+    let bottom: Vec<CardId> = {
+        let lib = &seat_of(&state, ALICE).library;
+        lib[lib.len() - 2..].to_vec()
+    };
+    let out = step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::MoveFromLibrary {
+            n: 2,
+            zone: Zone::Exile,
+            from: Some(crate::play::types::LibraryEnd::Bottom),
+            face_down: Some(true),
+        },
+    );
+    assert_eq!(
+        last_log(&state),
+        "Alice exiled the bottom 2 cards of their library face down"
+    );
+    for old in bottom {
+        let fresh = landed(&out, old);
+        assert_ne!(fresh, old);
+        let card = card_of(&state, fresh);
+        assert!(card.face_down && card.zone == Zone::Exile && card.visible_to.is_none());
+    }
+}
+
+/// A card the table was shown on top of the library (`reveal_top` / `keep_top_revealed`) is
+/// public: exiled face down — with no look, or from the revealed top through
+/// `move_library_card` — it keeps its id (the table watched it go), like a revealed hand
+/// card, and only the next card, which nobody saw, is re-minted.
+#[test]
+fn a_revealed_top_card_exiled_face_down_keeps_its_id() {
+    let (mut state, mut rng) = started(3);
+    step(&mut state, &mut rng, ALICE, Action::RevealTop { n: 1 });
+    let [top, second] = [0, 1].map(|i| seat_of(&state, ALICE).library[i]);
+    let out = step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::MoveFromLibrary {
+            n: 2,
+            zone: Zone::Exile,
+            from: None,
+            face_down: Some(true),
+        },
+    );
+    assert_eq!(landed(&out, top), top, "shown: kept");
+    assert_ne!(landed(&out, second), second, "unseen: re-minted");
+    assert!(card_of(&state, top).face_down && card_of(&state, top).visible_to.is_none());
+
+    // The standing reveal, then a move of the shown card through the peek door.
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::KeepTopRevealed { on: true },
+    );
+    let shown_top = seat_of(&state, ALICE).library[0];
+    let name = name_of(&state, shown_top);
+    let out = step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::MoveLibraryCard {
+            card: shown_top,
+            zone: Zone::Exile,
+            placement: None,
+            x: None,
+            y: None,
+            face_down: Some(true),
+        },
+    );
+    assert!(out.changes.reminted.iter().all(|r| r.old != shown_top));
+    assert_face_down_in_exile(&state, &out, shown_top, ALICE, Some(ALICE), &name);
+}
+
+/// The face-down exile direction of the sideboard: the hidden sideboard is a hidden zone like
+/// a hand or a library in both re-mint directions, and every move between the two is "a card".
+#[test]
+fn the_sideboard_and_a_face_down_exile_trade_cards_under_fresh_ids() {
+    let (mut state, mut rng) = started(3);
+    let card = seat_of(&state, ALICE).hand[0];
+    let name = name_of(&state, card);
+    let from = state.log.len();
+    step(&mut state, &mut rng, ALICE, mv(card, Zone::Sideboard));
+    // Sideboard → exile face down: a hidden source, so a fresh id; the old one its owner's
+    // alone (nobody else's view ever held a sideboard id).
+    let out = step(&mut state, &mut rng, ALICE, exile_face_down(card));
+    let id = landed(&out, card);
+    assert_ne!(id, card);
+    for viewer in VIEWERS {
+        let (_, removed) = in_patch(&state, &out, viewer, card);
+        assert_eq!(removed, viewer == Some(ALICE), "{viewer:?}");
+    }
+    assert_face_down_in_exile(&state, &out, id, ALICE, Some(ALICE), &name);
+    assert_eq!(
+        last_log(&state),
+        "Alice moved a card to the exile face down"
+    );
+
+    // A looker that does not own it can't put it in a sideboard (only its owner's cards go
+    // there) — the refusal is about ownership, which is public, never about the card.
+    step(&mut state, &mut rng, ALICE, let_look(id, Some(BOB)));
+    assert!(matches!(
+        refused(&mut state, &mut rng, BOB, mv(id, Zone::Sideboard)),
+        ActionError::NotSideboardable(_)
+    ));
+    // The owner, though it may not look, may: back into hiding, a fresh id again, the
+    // scrubbed one every viewer held in everyone's `removed`, the new one its owner's alone.
+    let out = step(&mut state, &mut rng, ALICE, mv(id, Zone::Sideboard));
+    assert_eq!(last_log(&state), "Alice moved a card to the sideboard");
+    let back = landed(&out, id);
+    assert_ne!(back, id);
+    for (viewer, patch) in patches(&state, &out) {
+        assert!(patch.removed.contains(&id), "{viewer:?}");
+        assert!(!patch.removed.contains(&back), "{viewer:?}");
+        assert_eq!(
+            patch.cards.iter().any(|c| c.id == back),
+            viewer == Some(ALICE),
+            "{viewer:?}"
+        );
+    }
+    let card = card_of(&state, back);
+    assert!(!card.face_down && card.visible_to.is_none() && card.zone == Zone::Sideboard);
+    assert_log_silent(&state, from, &name);
+}
+
+/// `face` on a move of a face-down exiled card the actor may not look at is ignored — never
+/// refused — so accept-or-refuse can't say whether the card has a back face. The seat that may
+/// look gets the ordinary check.
+#[test]
+fn a_face_on_a_card_you_may_not_look_at_tells_nothing() {
+    for double_faced in [false, true] {
+        let (mut state, mut rng) = started(3);
+        if double_faced {
+            put_mdfc_in_hand(&mut state, ALICE);
+        }
+        let (id, name) = foretell(&mut state, &mut rng, ALICE);
+        step(&mut state, &mut rng, ALICE, let_look(id, Some(BOB)));
+        // Alice owns it but may not look: `face: 1` is ignored either way, the card lands
+        // face up on its front, and is named as it becomes public.
+        let mut owners_try = state.clone();
+        let mut owners_rng = PlayRng::seeded(11);
+        step(
+            &mut owners_try,
+            &mut owners_rng,
+            ALICE,
+            play_as(id, Some(1)),
+        );
+        let landed_card = card_of(&owners_try, id);
+        assert_eq!((landed_card.face_index, landed_card.face_down), (0, false));
+        assert_eq!(
+            last_log(&owners_try),
+            format!("Alice moved {name} to the battlefield")
+        );
+        // Bob may look: a face the card lacks is refused for him, as for any card he reads.
+        if double_faced {
+            step(&mut state, &mut rng, BOB, play_as(id, Some(1)));
+            assert_eq!(card_of(&state, id).face_index, 1);
+        } else {
+            assert!(matches!(
+                refused(&mut state, &mut rng, BOB, play_as(id, Some(1))),
+                ActionError::Invalid(_)
+            ));
+        }
+    }
+}
+
+/// The unified re-mint: a shuffle re-mints the whole library through the same [`Remint`]
+/// record a face-down move uses. The shown top's old id is every viewer's (`removed` for
+/// all), every other old id nobody's (sent to nobody), and no new id is ever in `removed`.
+#[test]
+fn a_shuffle_rides_the_one_remint_record() {
+    let (mut state, mut rng) = started(3);
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::KeepTopRevealed { on: true },
+    );
+    let library = seat_of(&state, ALICE).library.clone();
+    let shown = library[0];
+    let out = step(&mut state, &mut rng, ALICE, Action::Shuffle);
+    assert!(
+        out.changes.removed.is_empty(),
+        "a re-mint is never in removed"
+    );
+    assert_eq!(out.changes.reminted.len(), library.len());
+    for remint in &out.changes.reminted {
+        assert!(library.contains(&remint.old));
+        assert!(!state.cards.contains_key(&remint.old));
+        let expected = if remint.old == shown {
+            engine::HeldBy::Everyone
+        } else {
+            engine::HeldBy::Nobody
+        };
+        assert_eq!(remint.held_by, expected);
+    }
+    let fresh: Vec<CardId> = out.changes.reminted.iter().map(|r| r.new).collect();
+    for (viewer, patch) in patches(&state, &out) {
+        assert_eq!(patch.removed, vec![shown], "{viewer:?}");
+        assert!(!fresh.iter().any(|id| patch.removed.contains(id)));
+        // The new top is shown to everyone under its fresh id.
+        let top = seat_of(&state, ALICE).library[0];
+        assert!(fresh.contains(&top));
+        assert!(patch.cards.iter().any(|c| c.id == top), "{viewer:?}");
+    }
 }

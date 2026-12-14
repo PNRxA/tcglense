@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import type {
   PlayCardView,
@@ -8,7 +8,7 @@ import type {
   PlaySnapshot,
 } from '@/lib/api/play'
 import type { SocketLike } from '@/lib/playSocket'
-import { usePlayRoomStore } from '@/stores/playRoom'
+import { PLAY_ERROR_TTL_MS, usePlayRoomStore } from '@/stores/playRoom'
 
 // The store is where "what the server said" becomes "what's on screen", and the failure modes
 // are all silent ones: a dropped frame leaving the table one action behind forever, a token
@@ -50,12 +50,16 @@ function seat(id: number, index: number, over: Partial<PlaySeatSnapshot> = {}): 
     out: false,
     connected: true,
     library_count: 92,
+    library_top: [],
+    keeps_top_revealed: false,
     hand_count: 7,
     hand: null,
     battlefield: [],
     graveyard: [],
     exile: [],
     command: [],
+    sideboard_count: 0,
+    sideboard: [],
     ...over,
   }
 }
@@ -175,6 +179,8 @@ describe('lobby frames', () => {
             deck_name: null,
             deck_card_count: null,
             commanders: [],
+            sideboard_count: 0,
+            companions: [],
           },
         ],
       },
@@ -311,6 +317,53 @@ describe('reading the table', () => {
     expect(store.cardsIn(1, 'library')).toEqual([])
   })
 
+  it('keeps my sideboard in step with patched seats, and drops a card gone into theirs', () => {
+    const store = connectedStore()
+    store.handleMessage({
+      type: 'snapshot',
+      snapshot: snapshot({
+        seats: [
+          seat(1, 0, { graveyard: [12], sideboard_count: 4 }),
+          seat(2, 1, { hand: [], sideboard: [20, 21], sideboard_count: 2 }),
+          seat(3, 2),
+        ],
+        cards: [
+          card(12, { zone: 'graveyard' }),
+          card(20, { owner: 2, controller: 2, zone: 'sideboard' }),
+          card(21, { owner: 2, controller: 2, zone: 'sideboard' }),
+        ],
+      }),
+    })
+    expect(store.cardsIn(2, 'sideboard').map((c) => c.id)).toEqual([20, 21])
+    // Another seat's sideboard has no ids to list, whatever its count says.
+    expect(store.cardsIn(1, 'sideboard')).toEqual([])
+
+    // 20 to my hand: my seat comes back with the shorter sideboard, the card in its new zone.
+    store.handleMessage({
+      type: 'patch',
+      patch: patch({
+        seats: [seat(2, 1, { hand: [20], sideboard: [21], sideboard_count: 1 })],
+        cards: [card(20, { owner: 2, controller: 2, zone: 'hand' })],
+      }),
+    })
+    expect(store.cardsIn(2, 'sideboard').map((c) => c.id)).toEqual([21])
+    expect(store.cardsIn(2, 'hand').map((c) => c.id)).toEqual([20])
+    expect(store.mySeat?.sideboard_count).toBe(1)
+
+    // Seat 1 puts its graveyard card into its sideboard: I am told it is `removed`.
+    store.handleMessage({
+      type: 'patch',
+      patch: patch({
+        version: 7,
+        seats: [seat(1, 0, { graveyard: [], sideboard_count: 5 })],
+        removed: [12],
+      }),
+    })
+    expect(store.card(12)).toBeUndefined()
+    expect(store.seatById(1)?.sideboard_count).toBe(5)
+    expect(store.cardsIn(1, 'graveyard')).toEqual([])
+  })
+
   it('orders opponents clockwise from my seat', () => {
     const store = connectedStore()
     store.handleMessage({ type: 'snapshot', snapshot: snapshot({ viewer_seat: 2 }) })
@@ -331,10 +384,15 @@ describe('reading the table', () => {
 })
 
 describe('errors, peeks and teardown', () => {
-  it('keeps the last error and the last peek until the UI clears them', () => {
+  it('keeps the last error until it is cleared, and the last peek until the UI clears it', () => {
     const store = connectedStore()
     store.handleMessage({ type: 'error', id: 4, code: 'not_your_card', message: 'Not yours' })
-    expect(store.lastError).toEqual({ id: 4, code: 'not_your_card', message: 'Not yours' })
+    expect(store.lastError).toEqual({
+      id: 4,
+      code: 'not_your_card',
+      message: 'Not yours',
+      seq: 1,
+    })
     store.clearError()
     expect(store.lastError).toBeNull()
 
@@ -411,6 +469,8 @@ describe('a face-down card in exile, through a whole sequence', () => {
     cmc: 1,
     is_commander: false,
     is_token: false,
+    is_companion: false,
+    is_sideboard: false,
   }
   type Viewer = 1 | 2 | 3 | null
 
@@ -577,5 +637,57 @@ describe('a face-down card in exile, through a whole sequence', () => {
       expect(store.cardsIn(1, 'exile')).toEqual([])
       expect(store.version).toBe(9)
     }
+  })
+})
+
+describe("a refusal clears itself on the store's own clock", () => {
+  // The timer used to live in `PlayLog`, which on a phone sits in a closed sheet: a refusal
+  // made there never cleared, and turned up — stale — whenever the log was next opened.
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('clears after the TTL with nothing mounted to clear it', () => {
+    const store = connectedStore()
+    store.handleMessage({ type: 'error', id: 1, code: 'seat_out', message: 'You are out' })
+    expect(store.lastError?.message).toBe('You are out')
+
+    vi.advanceTimersByTime(PLAY_ERROR_TTL_MS - 1)
+    expect(store.lastError).not.toBeNull()
+    vi.advanceTimersByTime(1)
+    expect(store.lastError).toBeNull()
+  })
+
+  it('restarts the clock for each refusal, and tells two identical ones apart', () => {
+    const store = connectedStore()
+    const frame = { type: 'error', id: 7, code: 'invalid', message: 'No' } as const
+    store.handleMessage(frame)
+    const first = store.lastError?.seq
+    vi.advanceTimersByTime(PLAY_ERROR_TTL_MS - 100)
+
+    // The same words again are a second thing that went wrong, not the first one lingering:
+    // a new `seq` (which the banner keys on) and a full TTL from now.
+    store.handleMessage(frame)
+    expect(store.lastError?.seq).toBe((first ?? 0) + 1)
+    vi.advanceTimersByTime(PLAY_ERROR_TTL_MS - 1)
+    expect(store.lastError).not.toBeNull()
+    vi.advanceTimersByTime(1)
+    expect(store.lastError).toBeNull()
+  })
+
+  it('drops a refusal, and its timer, when the connection goes', () => {
+    const store = connectedStore()
+    store.handleMessage({ type: 'error', id: 2, code: 'invalid', message: 'No' })
+    store.disconnect()
+    expect(store.lastError).toBeNull()
+
+    // A later refusal gets its own full TTL; the old timer can't cut it short.
+    store.handleMessage({ type: 'error', id: 3, code: 'invalid', message: 'Again' })
+    vi.advanceTimersByTime(PLAY_ERROR_TTL_MS - 1)
+    expect(store.lastError?.message).toBe('Again')
   })
 })

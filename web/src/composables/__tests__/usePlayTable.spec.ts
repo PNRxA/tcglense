@@ -27,12 +27,16 @@ function seat(overrides: Partial<PlaySeatSnapshot> & { id: number }): PlaySeatSn
     out: false,
     connected: true,
     library_count: 90,
+    library_top: [],
+    keeps_top_revealed: false,
     hand_count: 1,
     hand: [101],
     battlefield: [111],
     graveyard: [],
     exile: [],
     command: [],
+    sideboard_count: 0,
+    sideboard: [],
     ...overrides,
   }
 }
@@ -61,6 +65,8 @@ function card(id: number, zone: PlayCardView['zone'], owner = 1): PlayCardView {
       cmc: null,
       is_commander: false,
       is_token: false,
+      is_companion: false,
+      is_sideboard: false,
     },
     owner,
     controller: owner,
@@ -391,5 +397,148 @@ describe('usePlayTable', () => {
       expect(api.mayActOn(store.card(777)!)).toBe(false)
       expect(api.menuFor(store.card(777)!, 'exile')).toEqual([])
     })
+
+    it('leaves a looker whose seat is out of the game only the closer look', () => {
+      const { api, store, send } = makeTable(
+        snapshot({
+          seats: [
+            { ...TWO_SEATS[0]!, out: true },
+            { ...TWO_SEATS[1]!, exile: [777] },
+          ],
+          cards: [exiled(777, 2, 1)],
+        }),
+      )
+      const loot = store.card(777)!
+      // The engine refuses an out seat everything but chat: `canAct`'s rule, composed here.
+      expect(api.mayActOn(loot)).toBe(false)
+      expect(api.menuFor(loot, 'exile').map((a) => a.id)).toEqual(['view'])
+      api.runMenuAction('let_look', loot, 2)
+      api.runMenuAction('face_up', loot)
+      expect(send).not.toHaveBeenCalled()
+    })
+
+    it("keeps a peek's preview, but closes one on a revealed top card the store drops", async () => {
+      const top = { ...card(301, 'library'), revealed: true }
+      const { api, store } = makeTable(
+        snapshot({
+          seats: [{ ...TWO_SEATS[0]!, library_top: [301] }, TWO_SEATS[1]!],
+          cards: [card(101, 'hand'), top],
+        }),
+      )
+      // A peek's photograph was never in the store: its absence there is no reason to close.
+      api.pinPreview(card(999, 'library'), null)
+      await nextTick()
+      expect(api.preview.value?.card.id).toBe(999)
+
+      // A revealed top card is the store's; once the store drops it (a draw, a shuffle, "stop
+      // revealing"), a preview of it would be a picture of a card nobody can find.
+      api.pinPreview(store.card(301)!, null)
+      await nextTick()
+      expect(api.preview.value?.card.id).toBe(301)
+      store.handleMessage({
+        type: 'patch',
+        patch: patchOf(2, {
+          seats: [{ ...TWO_SEATS[0]!, library_top: [] }],
+          removed: [301],
+        }),
+      })
+      await nextTick()
+      expect(api.preview.value).toBeNull()
+    })
+  })
+
+  /** Every verb a seat can reach, through the engine's own functions and its raw `send`. */
+  function everyVerb(api: PlayTableApi) {
+    const mine = api.store.card(111) ?? card(111, 'battlefield')
+    api.draw(1)
+    api.shuffle()
+    api.untapAll()
+    api.passTurn()
+    api.searchLibrary()
+    api.roll(20)
+    api.flipCoin()
+    api.tapCard(mine)
+    api.moveCard(mine, 'graveyard')
+    api.moveLibraryCard(5, 'hand')
+    api.runMenuAction('take_control', { ...mine, controller: 2, owner: 2 })
+    api.send({ type: 'life', delta: -1 })
+    api.send({ type: 'concede' })
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'd' }))
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 's' }))
+  }
+
+  it('offers a spectator nothing to send — not even chat, which the socket refuses too', () => {
+    const { api, send } = makeTable(
+      snapshot({ viewer_seat: null, cards: [card(111, 'battlefield')] }),
+    )
+    expect(api.canAct.value).toBe(false)
+    expect(api.canChat.value).toBe(false)
+    everyVerb(api)
+    api.chat('hello')
+    api.send({ type: 'set_active', seat: 1 })
+    expect(send).not.toHaveBeenCalled()
+    expect(api.menuFor({ ...api.store.card(111)!, controller: 2 }, 'battlefield')).toEqual([
+      expect.objectContaining({ id: 'view' }),
+    ])
+  })
+
+  it('stands a conceded seat down from every verb but chat', () => {
+    // `seat_out` is the engine's answer to all of these; chat is the one it still takes.
+    const { api, send } = makeTable(
+      snapshot({ seats: [seat({ id: 1, is_host: false, out: true })] }),
+    )
+    expect(api.canAct.value).toBe(false)
+    everyVerb(api)
+    api.send({ type: 'end_game', winner: null })
+    expect(send).not.toHaveBeenCalled()
+    api.chat('gg, I scoop')
+    expect(send).toHaveBeenCalledWith({ type: 'chat', text: 'gg, I scoop' })
+  })
+
+  it('still lets a host who conceded run the table', () => {
+    // Someone has to hand the turn on or end the game, and the engine lets the host do both
+    // from out of it. Nothing else of the host's is live.
+    const { api, send } = makeTable(
+      snapshot({
+        seats: [seat({ id: 1, is_host: true, out: true }), seat({ id: 2, seat_index: 1 })],
+        turn: { number: 3, active_seat: 2, phase: 'main1' },
+      }),
+    )
+    expect(api.canAct.value).toBe(false)
+    expect(api.canHost.value).toBe(true)
+    everyVerb(api)
+    expect(send).not.toHaveBeenCalled()
+    api.send({ type: 'set_active', seat: 2 })
+    api.send({ type: 'end_game', winner: 2 })
+    expect(send).toHaveBeenCalledWith({ type: 'set_active', seat: 2 })
+    expect(send).toHaveBeenCalledWith({ type: 'end_game', winner: 2 })
+  })
+
+  it('stands down the moment a concede lands, mid-game', () => {
+    // The whole sequence, not just a fixture: I can act, I concede, the patch marks me out
+    // (and the engine moves the turn on), and from then on nothing but chat leaves.
+    const { api, store, send } = makeTable(
+      snapshot({ seats: [seat({ id: 1, is_host: false }), seat({ id: 2, seat_index: 1 })] }),
+    )
+    api.draw(1)
+    expect(send).toHaveBeenLastCalledWith({ type: 'draw', n: 1 })
+    api.send({ type: 'concede' })
+    expect(send).toHaveBeenLastCalledWith({ type: 'concede' })
+    store.handleMessage({
+      type: 'patch',
+      patch: {
+        version: 2,
+        status: 'playing',
+        seats: [seat({ id: 1, is_host: false, out: true })],
+        cards: [],
+        removed: [],
+        turn: { number: 2, active_seat: 2, phase: 'untap' },
+        log: [],
+        winner: null,
+      },
+    })
+    send.mockClear()
+    everyVerb(api)
+    expect(send).not.toHaveBeenCalled()
   })
 })

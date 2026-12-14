@@ -22,6 +22,9 @@
 //!   a change, on its timeout, at once when the room closes or leaves memory, and one per seat;
 //!   a `your_turn` wait answers at once on the assistant's turn and on the user's chat (its
 //!   conditions in full: `handlers::tools::play::registry`'s wait tests).
+//! - **A revealed library top is public.** A `reveal_top` / `keep_top_revealed` reaches every
+//!   other socket (a spectator's too) and the assistant's reads as whole cards in `library_top`;
+//!   a no-look `move_from_library` works through `play_action` and answers no peek.
 //! - **Nothing is lost to eviction.** Assistant activity keeps a room in memory, a stale handle
 //!   lands its move on the live table, and a reloaded table keeps the assistant seat.
 
@@ -429,6 +432,7 @@ async fn the_assistant_acts_only_for_its_own_seat_and_never_as_host() {
                 x: None,
                 y: None,
                 face_down: None,
+                face: None,
             },
         )
         .await
@@ -1638,4 +1642,682 @@ async fn a_your_turn_wait_answers_at_once_on_your_turn_and_on_the_users_chat() {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["error"]["code"], -32602, "{body:?}");
     }
+}
+
+// ---------- Batches, the settle, and lighter rules text ----------
+
+/// The assistant's hand, in the table in the clear.
+async fn hand_in_the_clear(app: &TestApp, code: &str, seat: i64) -> Vec<u32> {
+    let row = room_row(app, code).await;
+    let state = app
+        .state
+        .play
+        .room_for(&row)
+        .state_in_the_clear()
+        .await
+        .unwrap();
+    state
+        .seats
+        .iter()
+        .find(|s| i64::from(s.id) == seat)
+        .unwrap()
+        .hand
+        .clone()
+}
+
+async fn version_in_the_clear(app: &TestApp, code: &str) -> u32 {
+    let row = room_row(app, code).await;
+    app.state
+        .play
+        .room_for(&row)
+        .state_in_the_clear()
+        .await
+        .unwrap()
+        .version
+}
+
+#[tokio::test]
+async fn a_batch_makes_its_moves_in_order_and_answers_their_net_changes_once() {
+    let app = mcp_app().await;
+    let (code, _, human, assistant, _, key) =
+        started_duel(&app, "mcp-play-batch@example.com").await;
+    make_it_the_turn_of(&app, &code, assistant, human).await;
+    // The first read marks the assistant present, so the batch's versions are its own.
+    let read = table_of(&call(&app, &key, "get_play_table", json!({ "room_code": code })).await);
+    let before = read["version"].as_u64().unwrap();
+    let seen = read["log"].as_array().unwrap().last().unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let hand = hand_in_the_clear(&app, &code, assistant).await;
+    let row = room_row(&app, &code).await;
+    let live = app.state.play.room_for(&row);
+    let (_, _conn, mut rx) = app.state.play.register(&live, Some(human as i32));
+
+    // A turn's start and a cast, in one call: untap, draw, main phase, play a card, tap it,
+    // and one chat for what the log can't say.
+    let answer = structured(
+        &call(
+            &app,
+            &key,
+            "play_action",
+            json!({ "room_code": code, "detail": "summary", "after_log_id": seen, "actions": [
+                { "type": "untap_all" },
+                { "type": "draw", "n": 1 },
+                { "type": "set_phase", "phase": "main1" },
+                { "type": "move_card", "card": hand[0], "zone": "battlefield" },
+                { "type": "tap", "card": hand[0], "tapped": true },
+                { "type": "chat", "text": "Targeting nothing." },
+            ] }),
+        )
+        .await,
+    );
+    assert_eq!(answer["applied"], 6, "{answer}");
+    assert!(answer.get("refused").is_none(), "{answer}");
+    let summary = &answer["summary"];
+    assert_eq!(summary["version"].as_u64().unwrap(), before + 6);
+    assert_eq!(
+        u64::from(version_in_the_clear(&app, &code).await),
+        before + 6
+    );
+
+    // Net changes: the drawn card in hand, the played card once — on the battlefield, tapped.
+    let drawn = *hand_in_the_clear(&app, &code, assistant)
+        .await
+        .last()
+        .unwrap();
+    let changed = summary["changed_cards"].as_array().unwrap();
+    let played: Vec<&Value> = changed.iter().filter(|c| c["id"] == hand[0]).collect();
+    assert_eq!(played.len(), 1, "{changed:?}");
+    assert_eq!(played[0]["zone"], "battlefield");
+    assert_eq!(played[0]["tapped"], true);
+    let drew = changed
+        .iter()
+        .find(|c| c["id"] == drawn)
+        .expect("the drawn card");
+    assert_eq!(drew["zone"], "hand");
+    assert_eq!(summary["removed_card_ids"], json!([]));
+    // Room in the log for the batch's own lines, all after the one it last saw.
+    let log = summary["log"].as_array().unwrap();
+    assert!(log.len() >= 6, "{log:?}");
+    assert!(log.iter().all(|l| l["id"].as_u64().unwrap() > seen));
+    assert!(
+        log.iter()
+            .any(|l| l["text"].as_str().unwrap().contains(" tapped "))
+    );
+    assert!(
+        log.iter()
+            .any(|l| l["kind"] == "chat" && l["text"] == "Targeting nothing.")
+    );
+    assert_hides_the_hidden(&app, &code, human, summary).await;
+
+    // The user's socket got every move as its own patch, one version each, in order.
+    let mut versions = Vec::new();
+    while let Ok(frame) = rx.try_recv() {
+        if let Outbound::Frame(ServerMessage::Patch { patch }) = frame {
+            versions.push(u64::from(patch.version));
+        }
+    }
+    assert_eq!(versions, (before + 1..=before + 6).collect::<Vec<_>>());
+
+    // A single move's answer stays as it was: no `applied`.
+    let single = structured(
+        &call(
+            &app,
+            &key,
+            "play_action",
+            json!({ "room_code": code, "detail": "summary", "action": { "type": "life", "delta": -1 } }),
+        )
+        .await,
+    );
+    assert!(single.get("applied").is_none() && single.get("refused").is_none());
+}
+
+#[tokio::test]
+async fn a_batch_stops_at_the_first_refused_move_and_refuses_nothing_applied_as_an_error() {
+    let app = mcp_app().await;
+    let (code, _, human, _, _, key) = started_duel(&app, "mcp-play-batch-stop@example.com").await;
+    // Presence first, so the versions below are the moves'.
+    call(&app, &key, "get_play_table", json!({ "room_code": code })).await;
+    let their_card = hand_in_the_clear(&app, &code, human).await[0];
+    let before = version_in_the_clear(&app, &code).await;
+
+    // Stopped at index 1: the first move stays made, the third never runs — not an error.
+    let result = call(
+        &app,
+        &key,
+        "play_action",
+        json!({ "room_code": code, "actions": [
+            { "type": "chat", "text": "first" },
+            { "type": "move_card", "card": their_card, "zone": "battlefield" },
+            { "type": "chat", "text": "never" },
+        ] }),
+    )
+    .await;
+    assert_ne!(result["isError"], true, "{result}");
+    let answer = structured(&result);
+    assert_eq!(answer["applied"], 1, "{answer}");
+    assert_eq!(answer["refused"]["index"], 1, "{answer}");
+    let error = answer["refused"]["error"].as_str().unwrap();
+    assert!(
+        error.contains("(no_such_card)") || error.contains("(not_your_card)"),
+        "{error}"
+    );
+    assert_eq!(
+        answer["table"]["version"].as_u64().unwrap(),
+        u64::from(before) + 1
+    );
+    let row = room_row(&app, &code).await;
+    let state = app
+        .state
+        .play
+        .room_for(&row)
+        .state_in_the_clear()
+        .await
+        .unwrap();
+    assert_eq!(state.version, before + 1);
+    assert!(state.log.iter().any(|l| l.text == "first"));
+    assert!(!state.log.iter().any(|l| l.text == "never"));
+
+    // Refused at its first move: an error, as for a single move, and nothing changed.
+    let message = tool_error(
+        &call(
+            &app,
+            &key,
+            "play_action",
+            json!({ "room_code": code, "actions": [
+                { "type": "move_card", "card": their_card, "zone": "battlefield" },
+                { "type": "chat", "text": "never either" },
+            ] }),
+        )
+        .await,
+    );
+    assert!(
+        message.starts_with("the first move of `actions` was refused — nothing was changed: "),
+        "{message}"
+    );
+    assert!(
+        message.ends_with("(no_such_card)") || message.ends_with("(not_your_card)"),
+        "{message}"
+    );
+    assert_eq!(version_in_the_clear(&app, &code).await, before + 1);
+    // The single form's refusal is the engine's message alone, as it always was.
+    let single = tool_error(
+        &call(
+            &app,
+            &key,
+            "play_action",
+            json!({ "room_code": code, "action":
+                { "type": "move_card", "card": their_card, "zone": "battlefield" } }),
+        )
+        .await,
+    );
+    assert!(
+        single == "no such card (no_such_card)" || single.ends_with("(not_your_card)"),
+        "{single}"
+    );
+
+    // Malformed calls are refused before anything is applied: both forms, neither, an empty
+    // or oversized batch, a peek before the end.
+    let chat = json!({ "type": "chat", "text": "x" });
+    for (arguments, says) in [
+        (
+            json!({ "room_code": code, "action": chat, "actions": [chat] }),
+            "not both",
+        ),
+        (json!({ "room_code": code }), "give `action`"),
+        (json!({ "room_code": code, "actions": [] }), "1 to 20"),
+        (
+            json!({ "room_code": code, "actions": vec![chat.clone(); 21] }),
+            "1 to 20",
+        ),
+        (
+            json!({ "room_code": code, "actions": [{ "type": "look_top", "n": 1 }, chat] }),
+            "only be the last move",
+        ),
+    ] {
+        let message = tool_error(&call(&app, &key, "play_action", arguments).await);
+        assert!(message.contains(says), "{says}: {message}");
+        assert!(message.contains("nothing was changed"), "{message}");
+    }
+    assert_eq!(version_in_the_clear(&app, &code).await, before + 1);
+
+    // A peek may end a batch: it rides the answer, after the moves before it.
+    let peeked = structured(
+        &call(
+            &app,
+            &key,
+            "play_action",
+            json!({ "room_code": code, "detail": "summary", "actions": [
+                { "type": "chat", "text": "scry 1" },
+                { "type": "look_top", "n": 1 },
+            ] }),
+        )
+        .await,
+    );
+    assert_eq!(peeked["applied"], 2);
+    assert_eq!(peeked["peek"]["cards"].as_array().unwrap().len(), 1);
+}
+
+/// A batch that exiles a card face down and hands the look on (`let_look`): the hand card is
+/// re-minted on the way down, so a later move in the same batch naming its old id is refused
+/// as an unknown card (the moves before it stay made); the old id rides the assistant's own
+/// `removed_card_ids` (its hand held it) and never the user's patch, and the user's patch of
+/// the `let_look` shows them the card under its new id.
+#[tokio::test]
+async fn a_batch_exiles_face_down_lets_the_user_look_and_stops_on_the_old_id() {
+    let app = mcp_app().await;
+    let (code, _, human, assistant, _, key) =
+        started_duel(&app, "mcp-play-batch-let-look@example.com").await;
+    make_it_the_turn_of(&app, &code, assistant, human).await;
+    call(&app, &key, "get_play_table", json!({ "room_code": code })).await;
+    let hand = hand_in_the_clear(&app, &code, assistant).await;
+    let old = hand[0];
+    let row = room_row(&app, &code).await;
+    let live = app.state.play.room_for(&row);
+    let (_, _conn, mut rx) = app.state.play.register(&live, Some(human as i32));
+
+    let answer = structured(
+        &call(
+            &app,
+            &key,
+            "play_action",
+            json!({ "room_code": code, "detail": "summary", "actions": [
+                { "type": "move_card", "card": old, "zone": "exile", "face_down": true },
+                { "type": "let_look", "card": old, "seat": human },
+            ] }),
+        )
+        .await,
+    );
+    // The new id is not known before the call: a `let_look` naming the old one is refused as
+    // an unknown card, after the exile was made.
+    assert_eq!(answer["applied"], 1, "{answer}");
+    assert_eq!(answer["refused"]["index"], 1, "{answer}");
+    assert!(
+        answer["refused"]["error"]
+            .as_str()
+            .unwrap()
+            .ends_with("(no_such_card)"),
+        "{answer}"
+    );
+    let state = live.state_in_the_clear().await.unwrap();
+    let seat = state
+        .seats
+        .iter()
+        .find(|s| i64::from(s.id) == assistant)
+        .unwrap();
+    let new = seat.exile[0];
+    assert_ne!(new, old, "re-minted on the way down");
+    let summary = &answer["summary"];
+    assert!(
+        summary["removed_card_ids"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(old)),
+        "{summary}"
+    );
+    assert!(
+        summary["changed_cards"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["id"] == new && c["visible_to"] == assistant),
+        "{summary}"
+    );
+
+    // With the new id from the answer: the look handed to the user, in a batch.
+    let answer = structured(
+        &call(
+            &app,
+            &key,
+            "play_action",
+            json!({ "room_code": code, "detail": "summary", "actions": [
+                { "type": "let_look", "card": new, "seat": human },
+                { "type": "chat", "text": "Yours to see." },
+            ] }),
+        )
+        .await,
+    );
+    assert_eq!(answer["applied"], 2, "{answer}");
+    assert!(answer.get("refused").is_none(), "{answer}");
+    // The assistant no longer sees what it is; who may look rides along.
+    let changed = answer["summary"]["changed_cards"].as_array().unwrap();
+    let card = changed.iter().find(|c| c["id"] == new).expect("changed");
+    assert_eq!(card["visible_to"], human, "{card}");
+    assert!(card.get("card_id").is_none(), "{card}");
+    let log = answer["summary"]["log"].as_array().unwrap();
+    assert!(
+        log.iter().any(|l| l["text"]
+            .as_str()
+            .unwrap()
+            .ends_with(" look at a face-down card in exile")),
+        "{log:?}"
+    );
+
+    // The user's socket: the exile's patch never names the old id; the let_look's patch
+    // shows them the card whole.
+    let mut saw_whole = false;
+    while let Ok(frame) = rx.try_recv() {
+        if let Outbound::Frame(ServerMessage::Patch { patch }) = frame {
+            assert!(!patch.removed.contains(&old), "{patch:?}");
+            assert!(!patch.cards.iter().any(|c| c.id == old), "{patch:?}");
+            if let Some(card) = patch.cards.iter().find(|c| c.id == new)
+                && card.def.is_some()
+            {
+                saw_whole = true;
+            }
+        }
+    }
+    assert!(saw_whole, "the user is shown the card it may look at");
+}
+
+#[tokio::test]
+async fn a_read_only_credential_is_refused_a_batch_too() {
+    let app = mcp_app().await;
+    let (code, _, _, _, session, _) = started_duel(&app, "mcp-play-ro-batch@example.com").await;
+    let (_, token) = token_for(&app, &session, "read", MCP_RESOURCE).await;
+    let before = version_in_the_clear(&app, &code).await;
+    let message = tool_error(
+        &call(
+            &app,
+            &token,
+            "play_action",
+            json!({ "room_code": code, "actions": [
+                { "type": "untap_all" }, { "type": "draw", "n": 1 }
+            ] }),
+        )
+        .await,
+    );
+    assert!(message.contains("read-only"), "{message}");
+    assert_eq!(version_in_the_clear(&app, &code).await, before);
+}
+
+#[tokio::test]
+async fn the_full_table_gives_rules_text_once_per_card_never_a_basic_lands_and_none_on_request() {
+    let app = mcp_app().await;
+    let (code, _, human, assistant, _, key) = started_duel(&app, "mcp-play-text@example.com").await;
+    // Make one card in the assistant's hand a basic land (the seeded catalog has none).
+    let hand = hand_in_the_clear(&app, &code, assistant).await;
+    let land = hand[0];
+    let row = room_row(&app, &code).await;
+    app.state
+        .play
+        .room_for(&row)
+        .edit_in_the_clear(|state| {
+            if let Some(card) = state.cards.get_mut(&land) {
+                card.def.card_id = Some("basic-island".to_string());
+                card.def.name = "Island".to_string();
+                let face = &mut card.def.faces[0];
+                face.name = "Island".to_string();
+                face.type_line = Some("Basic Land — Island".to_string());
+                face.oracle_text = Some("({T}: Add {U}.)".to_string());
+                face.mana_cost = None;
+            }
+        })
+        .await;
+
+    let table = table_of(&call(&app, &key, "get_play_table", json!({ "room_code": code })).await);
+    let mine = seat_in(&table, assistant)["hand"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(mine.len(), 7);
+    let island = mine.iter().find(|c| c["id"] == land).unwrap();
+    assert_eq!(island["name"], "Island");
+    assert!(island.get("text").is_none(), "{island}");
+    // Every other card: the first copy of each catalog card carries its text, later copies
+    // none — and seven cards from a four-card deck repeat.
+    let mut texted = std::collections::HashSet::new();
+    let mut repeats = 0;
+    for card in mine.iter().filter(|c| c["id"] != land) {
+        let id = card["card_id"].as_str().unwrap().to_string();
+        if texted.insert(id) {
+            assert!(card["text"].is_string(), "first copy has text: {card}");
+        } else {
+            repeats += 1;
+            assert!(card.get("text").is_none(), "a later copy has none: {card}");
+        }
+    }
+    assert!(repeats > 0, "{mine:?}");
+    assert!(table.get("omitted").is_none(), "{table}");
+
+    // card_text false: no rules text anywhere, the rest of each card kept, and no cut noted.
+    let bare = table_of(
+        &call(
+            &app,
+            &key,
+            "get_play_table",
+            json!({ "room_code": code, "card_text": false }),
+        )
+        .await,
+    );
+    assert!(!bare.to_string().contains("\"text\":\"("), "{bare}");
+    let mine = seat_in(&bare, assistant)["hand"].as_array().unwrap();
+    assert!(mine.iter().all(|c| c.get("text").is_none()), "{bare}");
+    assert!(mine.iter().all(|c| c["type_line"].is_string()), "{bare}");
+    assert!(bare.get("omitted").is_none(), "{bare}");
+    assert_hides_the_hidden(&app, &code, human, &bare).await;
+}
+
+#[tokio::test]
+async fn a_settling_wait_answers_after_the_quiet_and_its_bound_is_checked() {
+    let app = mcp_app().await;
+    let (code, _, human, _, _, key) = started_duel(&app, "mcp-play-settle@example.com").await;
+    let first = table_of(&call(&app, &key, "get_play_table", json!({ "room_code": code })).await);
+    let version = first["version"].as_u64().unwrap();
+
+    // Out of range is refused, not clamped.
+    let refused = tool_error(
+        &call(
+            &app,
+            &key,
+            "get_play_table",
+            json!({ "room_code": code, "wait_seconds": 10, "settle_seconds": 16 }),
+        )
+        .await,
+    );
+    assert!(refused.contains("between 0 and 15"), "{refused}");
+
+    // The user makes two quick changes: one answer, a quiet second after the last of them.
+    let row = room_row(&app, &code).await;
+    let live = app.state.play.room_for(&row);
+    let play = app.state.play.clone();
+    let mover = live.clone();
+    tokio::spawn(async move {
+        for _ in 0..2 {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            play.apply_action(&mover, 0, human as i32, Action::Life { delta: -1 })
+                .await
+                .expect("the user's life change");
+        }
+    });
+    let started = Instant::now();
+    let settled = structured(
+        &call(
+            &app,
+            &key,
+            "get_play_table",
+            json!({ "room_code": code, "since_version": version, "wait_seconds": 20,
+                    "settle_seconds": 1, "detail": "summary" }),
+        )
+        .await,
+    );
+    let took = started.elapsed();
+    assert!(took >= Duration::from_millis(1300), "{took:?}");
+    assert!(took < Duration::from_secs(10), "{took:?}");
+    assert_eq!(settled["summary"]["version"].as_u64().unwrap(), version + 2);
+    assert_eq!(seat_in(&settled["summary"], human)["life"], 18);
+}
+
+#[tokio::test]
+async fn a_revealed_library_top_reaches_every_other_seat_and_the_assistant_alike() {
+    let app = mcp_app().await;
+    let (code, _, human, assistant, _, key) =
+        started_duel(&app, "mcp-play-reveal@example.com").await;
+    let row = room_row(&app, &code).await;
+    let live = app.state.play.room_for(&row);
+    // A spectator's socket and the user's own: the assistant's reveal reaches both as a card.
+    let (_, _spectator, mut watcher) = app.state.play.register(&live, None);
+    let (_, conn, mut rx) = app.state.play.register(&live, Some(human as i32));
+    let _ = table_of(&call(&app, &key, "get_play_table", json!({ "room_code": code })).await);
+    while rx.try_recv().is_ok() {}
+    while watcher.try_recv().is_ok() {}
+
+    let state = live.state_in_the_clear().await.unwrap();
+    let seat_state = |id: i64| state.seats.iter().find(|s| i64::from(s.id) == id).unwrap();
+    let mine = seat_state(assistant).library[0];
+    let theirs = seat_state(human).library[0];
+    let my_name = state.cards[&mine].def.name.clone();
+    let their_name = state.cards[&theirs].def.name.clone();
+
+    let revealed = structured(
+        &call(
+            &app,
+            &key,
+            "play_action",
+            json!({ "room_code": code, "action": { "type": "reveal_top", "n": 1 } }),
+        )
+        .await,
+    );
+    let table = &revealed["table"];
+    assert_eq!(seat_in(table, assistant)["library_top"][0]["id"], mine);
+    assert_eq!(seat_in(table, assistant)["library_top"][0]["name"], my_name);
+    assert!(revealed.get("peek").is_none());
+    for socket in [&mut rx, &mut watcher] {
+        let mut shown = false;
+        while let Ok(frame) = socket.try_recv() {
+            if let Outbound::Frame(ServerMessage::Patch { patch }) = frame {
+                let seat = patch
+                    .seats
+                    .iter()
+                    .find(|s| i64::from(s.id) == assistant)
+                    .unwrap();
+                assert_eq!(seat.library_top, vec![mine]);
+                let card = patch.cards.iter().find(|c| c.id == mine).expect("sent");
+                assert!(card.revealed && card.def.is_some());
+                shown = true;
+            }
+        }
+        assert!(shown, "the reveal reached the socket");
+    }
+    let snapshot = live.snapshot_for(Some(human as i32)).await.unwrap();
+    assert!(
+        snapshot
+            .cards
+            .iter()
+            .any(|c| c.id == mine && c.def.is_some())
+    );
+
+    // The user's standing reveal reaches the assistant's table, its summary and nothing more.
+    app.state
+        .play
+        .apply_action(
+            &live,
+            conn,
+            human as i32,
+            Action::KeepTopRevealed { on: true },
+        )
+        .await
+        .expect("the user's keep_top_revealed");
+    let table = table_of(&call(&app, &key, "get_play_table", json!({ "room_code": code })).await);
+    let top = &seat_in(&table, human)["library_top"];
+    assert_eq!(top.as_array().unwrap().len(), 1);
+    assert_eq!(top[0]["id"], theirs);
+    assert_eq!(top[0]["name"], their_name);
+    let brief = structured(
+        &call(
+            &app,
+            &key,
+            "get_play_table",
+            json!({ "room_code": code, "detail": "summary" }),
+        )
+        .await,
+    );
+    assert_eq!(
+        seat_in(&brief["summary"], human)["library_top"],
+        json!([theirs])
+    );
+    // Its hand is still a count to the assistant.
+    assert_eq!(seat_in(&table, human)["hand"], json!([]));
+}
+
+#[tokio::test]
+async fn move_from_library_mills_through_play_action_with_no_peek() {
+    let app = mcp_app().await;
+    let (code, _, human, assistant, _, key) = started_duel(&app, "mcp-play-mill@example.com").await;
+    let row = room_row(&app, &code).await;
+    let live = app.state.play.room_for(&row);
+    let state = live.state_in_the_clear().await.unwrap();
+    let assistant_seat = state
+        .seats
+        .iter()
+        .find(|s| i64::from(s.id) == assistant)
+        .unwrap();
+    let top = assistant_seat.library[0];
+    let name = state.cards[&top].def.name.clone();
+    let version = state.version;
+
+    // A refused shape changes nothing.
+    let refused = call(
+        &app,
+        &key,
+        "play_action",
+        json!({ "room_code": code, "action": {
+            "type": "move_from_library", "n": 1, "zone": "graveyard", "face_down": true
+        } }),
+    )
+    .await;
+    assert!(tool_error(&refused).contains("invalid"), "{refused:?}");
+    let unchanged = live.state_in_the_clear().await.unwrap();
+    assert_eq!(unchanged.cards, state.cards);
+
+    let milled = structured(
+        &call(
+            &app,
+            &key,
+            "play_action",
+            json!({ "room_code": code, "detail": "summary", "action": {
+                "type": "move_from_library", "n": 3, "zone": "graveyard", "from": "top"
+            } }),
+        )
+        .await,
+    );
+    assert!(milled.get("peek").is_none(), "{milled}");
+    let summary = &milled["summary"];
+    let changed = summary["changed_cards"].as_array().unwrap();
+    let card = changed
+        .iter()
+        .find(|c| c["id"] == top)
+        .expect("the milled card");
+    assert_eq!(card["zone"], "graveyard");
+    assert_eq!(card["name"], name);
+    // A one-card library: clamped to the one card there. (The first accepted move also marks
+    // the seat present, which logs a line of its own after it.)
+    let me = seat_in(summary, assistant)["name"].as_str().unwrap();
+    let line = format!("{me} put the top card of their library into their graveyard: {name}");
+    assert!(
+        summary["log"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l["text"] == line.as_str()),
+        "{summary}"
+    );
+    let after = live.state_in_the_clear().await.unwrap();
+    let seat = after
+        .seats
+        .iter()
+        .find(|s| i64::from(s.id) == assistant)
+        .unwrap();
+    assert!(seat.library.is_empty());
+    assert_eq!(seat.graveyard[0], top);
+    assert!(seat.peeked.is_empty());
+    assert!(after.version > version);
+    // The user sees it in the assistant's graveyard.
+    let snapshot = live.snapshot_for(Some(human as i32)).await.unwrap();
+    assert!(
+        snapshot
+            .cards
+            .iter()
+            .any(|c| c.id == top && c.zone == crate::play::types::Zone::Graveyard)
+    );
 }
