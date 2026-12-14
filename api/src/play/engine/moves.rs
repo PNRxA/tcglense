@@ -15,12 +15,18 @@
 //! The peek lasts while the order it showed holds: a shuffle, a mulligan, a draw or a card
 //! entering the library from another zone clears it; a peeked card that leaves the library,
 //! is moved within it or is bottomed at random drops out of it alone.
+//!
+//! Every randomisation re-mints the ids it randomises (`library::remint`): `shuffle` and
+//! `mulligan` the whole library, `bottom_random` the cards it moves — so no id the table
+//! knew (a shown top, a hand, a public card put into the library) survives into the new
+//! order.
 
 use std::collections::BTreeSet;
 
 use chrono::{DateTime, Utc};
 
 use crate::play::engine::layout::{Row, auto_slot, row_for};
+use crate::play::engine::library::remint;
 use crate::play::engine::log::{
     cards_phrase, library_position_phrase, move_label, push_log, zone_label,
 };
@@ -83,6 +89,9 @@ pub(super) fn shuffle(
 ) -> Result<(), ActionError> {
     let who = seat_name(state, actor);
     let pos = require_seat(state, actor)?;
+    // Fresh ids first, so no id the table knew survives the shuffle (`library::remint`).
+    let ids = state.seats[pos].library.clone();
+    remint(state, pos, &ids, rng, changes);
     let mut library = std::mem::take(&mut state.seats[pos].library);
     rng.shuffle(&mut library);
     state.seats[pos].library = library;
@@ -121,8 +130,13 @@ pub(super) fn mulligan(
         }
         changes.cards.insert(*id);
     }
+    state.seats[pos].library.extend_from_slice(&old);
+    // The whole merged library gets fresh ids before the redraw, so neither the new hand nor
+    // what stays behind can be followed by an id the table knew — the old hand's ids go to
+    // every viewer as `removed` (`library::remint`).
+    let ids = state.seats[pos].library.clone();
+    remint(state, pos, &ids, rng, changes);
     let mut library = std::mem::take(&mut state.seats[pos].library);
-    library.extend_from_slice(&old);
     rng.shuffle(&mut library);
     let take = (hand_size as usize).min(library.len());
     let hand: Vec<CardId> = library.drain(0..take).collect();
@@ -191,13 +205,19 @@ pub(super) fn move_library_card(
 ) -> Result<(), ActionError> {
     check_placement(placement)?;
     let instance = state.cards.get(&card).ok_or(ActionError::NoSuchCard)?;
+    // A card the actor does not own is `NoSuchCard` before anything looks at its zone:
+    // answering `NotYourCard`, or `WrongZone` for one that is not in a library, would let a
+    // guessed or remembered id probe where another seat's cards are.
+    if instance.owner != actor {
+        return Err(ActionError::NoSuchCard);
+    }
+    // The actor's own card outside the library is public to them: say so.
     if instance.zone != Zone::Library {
         return Err(ActionError::WrongZone);
     }
-    // Someone else's library is as unreadable as an id that never existed — answering
-    // `NotYourCard` here would make a guessed id an existence oracle over a hidden zone —
-    // and so is a card of the actor's own that no peek has shown them.
-    if instance.owner != actor || !was_peeked(state, actor, card) {
+    // And a card of the actor's own library that no peek has shown them is as unreadable as
+    // an id that never existed.
+    if !was_peeked(state, actor, card) {
         return Err(ActionError::NoSuchCard);
     }
     move_card_core(
@@ -297,15 +317,16 @@ pub(super) fn bottom_random(
     {
         return Err(ActionError::NoSuchCard);
     }
-    let mut moved = cards;
+    // Fresh ids for the moved cards (`library::remint`): a shown one is known to the whole
+    // table, and the random order is only random if nobody can follow it by id. Re-minting
+    // also drops them from the peek and the one-shot reveal — nor does the table get to see
+    // a random order (a fully revealed short library would otherwise show where each went).
+    let mut moved = remint(state, pos, &cards, rng, changes);
     rng.shuffle(&mut moved);
+    let fresh: BTreeSet<CardId> = moved.iter().copied().collect();
     let seat = &mut state.seats[pos];
-    seat.library.retain(|id| !unique.contains(id));
+    seat.library.retain(|id| !fresh.contains(id));
     seat.library.extend_from_slice(&moved);
-    seat.peeked.retain(|id| !unique.contains(id));
-    // Nor does the table get to see a random order: a fully revealed short library would
-    // otherwise show where each card went.
-    seat.revealed_top.retain(|id| !unique.contains(id));
     changes.seats.insert(actor);
     let n = moved.len();
     let text = if n == 1 {

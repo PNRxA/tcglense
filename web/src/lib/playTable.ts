@@ -532,6 +532,24 @@ export function parseFromTop(raw: string | null): number | null {
   return value
 }
 
+/**
+ * A "how many cards" answer for a **public, irreversible** library move (mill, exile from the
+ * top, reveal) — an integer in 1..={@link PLAY_LIBRARY_COUNT_MAX}, or null for anything else
+ * (a cancel, text, zero, a negative, past the bound).
+ *
+ * Strict where {@link parseCount} clamps: clamping is harmless for the private `look_top`
+ * (the worst case is seeing one card more or fewer), but here a clamped "0" would mill a card
+ * and a clamped "50" thirty, cards the player never asked to move, in front of the table.
+ */
+export function parseLibraryCount(raw: string | null): number | null {
+  if (raw === null) return null
+  const match = /^\s*(\d+)\s*$/.exec(raw)
+  if (!match?.[1]) return null
+  const value = Number.parseInt(match[1], 10)
+  if (value < 1 || value > PLAY_LIBRARY_COUNT_MAX) return null
+  return value
+}
+
 /** What a library pile says when its top is showing: "top card revealed: Ponder". */
 export function revealedTopLabel(cards: PlayCardView[]): string {
   if (cards.length === 0) return ''

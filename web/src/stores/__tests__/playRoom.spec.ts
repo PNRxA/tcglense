@@ -51,6 +51,7 @@ function seat(id: number, index: number, over: Partial<PlaySeatSnapshot> = {}): 
     connected: true,
     library_count: 92,
     library_top: [],
+    keeps_top_revealed: false,
     hand_count: 7,
     hand: null,
     battlefield: [],

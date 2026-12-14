@@ -185,10 +185,30 @@ function pull(
   pulled.value = new Set(pulled.value).add(card.id)
 }
 
-/** Put a card back N-th from the top — the same prompt as every other "N-th from the top…". */
+/**
+ * Put a card back N-th from the top — the same prompt as every other "N-th from the top…".
+ *
+ * In a look at the top, a position inside the listed cards is just a reorder: those cards
+ * *are* the top of the library, so sending the move would leave the card among them while
+ * the list dropped it, and the closing `reorder_top` / `bottom_random` (which must name exactly
+ * the current top cards) would be refused. So it moves locally, like the arrows, and "put back
+ * in this order" carries it. Deeper than the list, it really leaves the looked-at range: send
+ * it, and the cards still listed remain exactly the top ones.
+ *
+ * The search and the revealed-top viewer have no put-back to keep consistent (the search's
+ * one follow-up is a shuffle, which any position survives), so they always send the move.
+ */
 function pullNth(card: PlayCardView) {
   const placement = table.askFromTop()
-  if (placement) pull(card, 'library', placement)
+  if (placement === null || typeof placement !== 'object') return
+  const position = placement.from_top
+  if (isLookTop.value && position <= ordered.value.length) {
+    const rest = ordered.value.filter((entry) => entry.id !== card.id)
+    rest.splice(position - 1, 0, card)
+    ordered.value = rest
+    return
+  }
+  pull(card, 'library', placement)
 }
 
 function onOpenChange(value: boolean) {

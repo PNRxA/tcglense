@@ -28,6 +28,7 @@ function seat(overrides: Partial<PlaySeatSnapshot> & { id: number }): PlaySeatSn
     connected: true,
     library_count: 90,
     library_top: [],
+    keeps_top_revealed: false,
     hand_count: 1,
     hand: [101],
     battlefield: [111],
@@ -206,25 +207,56 @@ describe('usePlayLibrary, moving cards without looking', () => {
     })
   })
 
-  it('caps every count prompt at the engine bound of 30, and sends nothing on a cancel', () => {
+  it('clamps only the private look into 1..30, and sends nothing on a cancel', () => {
     const { api, send } = makeTable()
-    answer('99')
-    api.mill()
-    expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ n: 30 }))
     answer('45')
     api.lookTop()
     expect(send).toHaveBeenLastCalledWith({ type: 'look_top', n: 30 })
-    answer('31')
-    api.revealTop()
-    expect(send).toHaveBeenLastCalledWith({ type: 'reveal_top', n: 30 })
+    answer('0')
+    api.lookTop()
+    expect(send).toHaveBeenLastCalledWith({ type: 'look_top', n: 1 })
     send.mockClear()
     answer(null)
-    api.mill()
-    answer('lots')
-    api.exileTop()
-    answer(null)
-    api.revealTop()
+    api.lookTop()
     expect(send).not.toHaveBeenCalled()
+  })
+
+  it('accepts the full 1..30 range for mill, exile and reveal', () => {
+    const { api, send } = makeTable()
+    answer('30')
+    api.mill()
+    expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ zone: 'graveyard', n: 30 }))
+    answer(' 1 ')
+    api.exileTop()
+    expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ zone: 'exile', n: 1 }))
+    answer('30')
+    api.revealTop()
+    expect(send).toHaveBeenLastCalledWith({ type: 'reveal_top', n: 30 })
+  })
+
+  // Public, irreversible moves: a clamped answer would move cards the player never asked for.
+  it.each([['0'], ['-2'], ['31'], ['50'], ['lots'], ['2.5'], ['']])(
+    'moves nothing for a mill / exile / reveal answer of %j, and says why',
+    (raw) => {
+      const { api, store, send } = makeTable()
+      for (const verb of [api.mill, api.exileTop, api.revealTop]) {
+        store.clearError()
+        answer(raw)
+        verb()
+        expect(send).not.toHaveBeenCalled()
+        expect(store.lastError?.message).toBe('Enter a number from 1 to 30')
+      }
+    },
+  )
+
+  it('moves nothing and says nothing when the count prompt is cancelled', () => {
+    const { api, store, send } = makeTable()
+    for (const verb of [api.mill, api.exileTop, api.revealTop]) {
+      answer(null)
+      verb()
+    }
+    expect(send).not.toHaveBeenCalled()
+    expect(store.lastError).toBeNull()
   })
 
   it('reveals the top in place, stops, and sets the standing reveal both ways', () => {
@@ -238,6 +270,44 @@ describe('usePlayLibrary, moving cards without looking', () => {
     expect(send).toHaveBeenLastCalledWith({ type: 'keep_top_revealed', on: true })
     api.keepTopRevealed(false)
     expect(send).toHaveBeenLastCalledWith({ type: 'keep_top_revealed', on: false })
+  })
+
+  it('offers "stop revealing" only while a one-shot reveal can be showing', () => {
+    const { api, store } = makeTable()
+    const mine = (over: Partial<PlaySeatSnapshot>) => seat({ id: ME, ...over })
+    expect(api.canStopRevealing.value).toBe(false)
+
+    // A one-shot reveal of two: stoppable.
+    store.handleMessage({
+      type: 'patch',
+      patch: patch(2, {
+        seats: [mine({ library_top: [801, 802] })],
+        cards: [card(801, 'library'), card(802, 'library')],
+      }),
+    })
+    expect(api.canStopRevealing.value).toBe(true)
+
+    // The one-shot ends and the standing rule goes on: one card shows, but it is the rule's
+    // — `reveal_top { n: 0 }` would only be refused.
+    store.handleMessage({
+      type: 'patch',
+      patch: patch(3, {
+        seats: [mine({ library_top: [801], keeps_top_revealed: true })],
+        removed: [802],
+      }),
+    })
+    expect(api.myKeepsTopRevealed.value).toBe(true)
+    expect(api.canStopRevealing.value).toBe(false)
+
+    // A one-shot of three on top of the standing rule: stoppable again.
+    store.handleMessage({
+      type: 'patch',
+      patch: patch(4, {
+        seats: [mine({ library_top: [801, 803, 804], keeps_top_revealed: true })],
+        cards: [card(803, 'library'), card(804, 'library')],
+      }),
+    })
+    expect(api.canStopRevealing.value).toBe(true)
   })
 
   it('stands every library verb down once the game is finished', () => {

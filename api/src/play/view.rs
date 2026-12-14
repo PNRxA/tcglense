@@ -144,6 +144,7 @@ pub fn seat_snapshot(state: &RoomState, seat: &SeatState, viewer: Option<SeatId>
         connected: seat.connections > 0,
         library_count: seat.library.len() as u32,
         library_top: shown_top(seat),
+        keeps_top_revealed: seat.keeps_top_revealed,
         hand_count: seat.hand.len() as u32,
         hand: Some(hand),
         battlefield: seat.battlefield.clone(),

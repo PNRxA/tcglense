@@ -189,6 +189,10 @@ pub struct PlaySeat {
     /// when none are.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub library_top: Vec<PlayCard>,
+    /// This seat plays with the top card of its library revealed (a standing rule: whichever
+    /// card is on top is in `library_top`). Absent when it does not.
+    #[serde(skip_serializing_if = "is_false")]
+    pub keeps_top_revealed: bool,
     pub hand_count: u32,
     /// Your whole hand, in order; for another seat only the cards it has revealed.
     pub hand: Vec<PlayCard>,
@@ -407,6 +411,7 @@ fn play_seat(
         out: seat.out,
         library_count: seat.library_count,
         library_top: cards_of(&seat.library_top, cards, with_text),
+        keeps_top_revealed: seat.keeps_top_revealed,
         hand_count: seat.hand_count,
         hand: cards_of(hand_ids, cards, with_text),
         battlefield: cards_of(&seat.battlefield, cards, with_text),
@@ -814,6 +819,7 @@ mod tests {
             connected: true,
             library_count: 50,
             library_top: Vec::new(),
+            keeps_top_revealed: false,
             hand_count: 3,
             hand,
             battlefield,

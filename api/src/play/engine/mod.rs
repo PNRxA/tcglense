@@ -50,6 +50,12 @@
 //! of a library is derived by `view::shown_top`, and `apply` normalises the one-shot reveal
 //! and patches every card that came into or out of view after every action.
 //!
+//! `CardId`s never change, with one exception: **every action that randomises a library's
+//! order re-mints the ids it randomises** (`library::remint` — `Shuffle` / `Mulligan` the
+//! whole library, `BottomRandom` the cards it moves), so an id the table knew (a revealed
+//! top, a hand card, a public card put into the library) cannot be followed through the
+//! randomisation. Viewers get the old ids they may hold as `removed`.
+//!
 //! Pure: no I/O, no clocks (`now` is passed in), randomness through [`PlayRng`].
 //!
 //! The reducer is split by what an action touches: [`moves`] (zones, the library and the

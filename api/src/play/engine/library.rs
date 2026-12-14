@@ -18,6 +18,13 @@
 //!   prefix it still forms (a safety net for an action that forgot), and [`note_shown`]
 //!   puts every card that entered or left a seat's shown top into `Changes`, so each
 //!   viewer's patch shows it or takes it away.
+//!
+//! **Ids are re-minted whenever the engine randomises a library's order** ([`remint`]:
+//! `shuffle` and `mulligan` over the whole library, `bottom_random` over the cards it
+//! moves). A shown top gives every viewer a card's id and def, and a public card put into
+//! the library keeps the id the table knows it by — a randomisation that kept ids would let
+//! the table follow that card through it. Only randomisation re-mints: a known card put on
+//! top (or into the library anywhere the actor chose) is legitimately known to be there.
 
 use std::collections::BTreeSet;
 
@@ -27,6 +34,7 @@ use crate::play::engine::log::{library_move_text, move_label, push_log, reveal_t
 use crate::play::engine::moves::{going_face_down, relocate};
 use crate::play::engine::table::{require_seat, seat_name};
 use crate::play::engine::{ActionError, Changes};
+use crate::play::rng::PlayRng;
 use crate::play::types::{
     CardId, CardInstance, LibraryEnd, LogKind, MAX_DRAW, RoomState, SeatId, Zone,
 };
@@ -168,6 +176,65 @@ pub(super) fn keep_top_revealed(
     push_log(state, now, LogKind::Action, Some(actor), text);
 
     Ok(())
+}
+
+// ---------- Fresh ids when the order is randomised ----------
+
+/// Give every card in `ids` (each must sit in seat `pos`'s library; any other id is skipped)
+/// a **fresh** `CardId` — called by every action that randomises a library's order
+/// (`shuffle` and `mulligan` over the whole library, `bottom_random` over the cards it
+/// moves), so nobody can follow a card through the randomisation by its id.
+///
+/// Ids never change otherwise, and a library card's id is not always secret: a shown top
+/// (`reveal_top`, `keep_top_revealed`) gave every viewer its id and def, a hand card's id
+/// was in its owner's (and, revealed, everyone's) map, a graveyard card's id is public. Kept
+/// through a shuffle, that id would still say which card it is: a later draw puts it in
+/// every non-owner's `removed` ("X was drawn"), a face-down permanent keeps it, and so on.
+/// A fresh id is a card nobody has seen.
+///
+/// Answers the fresh ids, in the order of `ids` (skipped ones left out).
+///
+/// The `state.cards` entry is re-keyed and its `id` field set; the old id is replaced in the
+/// library in place (so the caller's order is kept) and dropped from `peeked` /
+/// `revealed_top`. Which old ids reach `changes.removed`: only those a client may hold — the
+/// seat's shown top before the call (every viewer has it) and any id this action already put
+/// in `changes.cards` (a mulligan's old hand, moved into the library first) — which leaves
+/// that set in turn. No client holds any other library card (a card entering the library from
+/// another zone was already sent to everyone as `removed` by that action's patch), so
+/// listing them all would only grow every patch by the library's size and tell nothing.
+/// (`apply`'s `note_shown` also lists the shown ones, as a card that left the shown top and
+/// is no longer in `state.cards`; recording them here keeps the rule in one place.) Nothing
+/// else holds a library id across an action: a library card carries no attachment, no other
+/// card points at it, and no layer caches ids between calls.
+pub(super) fn remint(
+    state: &mut RoomState,
+    pos: usize,
+    ids: &[CardId],
+    rng: &mut PlayRng,
+    changes: &mut Changes,
+) -> Vec<CardId> {
+    let mut minted = Vec::with_capacity(ids.len());
+    let shown: BTreeSet<CardId> = shown_top(&state.seats[pos]).into_iter().collect();
+    for old in ids {
+        let Some(at) = state.seats[pos].library.iter().position(|c| c == old) else {
+            continue;
+        };
+        let Some(mut card) = state.cards.remove(old) else {
+            continue;
+        };
+        let fresh = rng.card_id(&state.cards);
+        card.id = fresh;
+        state.cards.insert(fresh, card);
+        let seat = &mut state.seats[pos];
+        seat.library[at] = fresh;
+        seat.peeked.retain(|c| c != old);
+        seat.revealed_top.retain(|c| c != old);
+        if changes.cards.remove(old) || shown.contains(old) {
+            changes.removed.insert(*old);
+        }
+        minted.push(fresh);
+    }
+    minted
 }
 
 // ---------- Around every action (`engine::apply`) ----------

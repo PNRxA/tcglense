@@ -374,6 +374,10 @@ pub struct SeatSnapshot {
     /// viewer, the owner and spectators included. Each is in `cards` with `zone: library`
     /// and `revealed: true`; every other library card stays a count.
     pub library_top: Vec<CardId>,
+    /// The seat plays with the top card of its library revealed (`SeatState::
+    /// keeps_top_revealed`, a standing rule the log announces) — public, the same for every
+    /// viewer.
+    pub keeps_top_revealed: bool,
     pub hand_count: u32,
     /// `Some` only for the viewer's own seat (the full hand, in order); for other seats it
     /// lists just the cards they've revealed.

@@ -80,6 +80,7 @@ function seat(): PlaySeatSnapshot {
     connected: true,
     library_count: 92,
     library_top: [],
+    keeps_top_revealed: false,
     hand_count: 0,
     hand: [],
     battlefield: [],
@@ -413,21 +414,106 @@ describe('PlayZoneViewer, the per-card "more" moves on a look', () => {
     })
   })
 
-  it('puts a card N-th from the top, then puts the rest back without it', async () => {
+  /** The server's answer to one of my moves: a version bump and a log line, nothing shown. */
+  function answered(version: number, text: string): PlayPatch {
+    return patch(version, {
+      seats: [seat()],
+      log: [{ id: version, at: '2026-12-14T00:00:00Z', kind: 'action', seat: MINE, text }],
+    })
+  }
+
+  it('reorders locally for an N-th inside the look, and puts back all three in that order', async () => {
+    const { store, send } = await mountViewer()
+    vi.spyOn(window, 'prompt').mockReturnValueOnce('2')
+    await pickFromMenu(byLabel('More for Ponder'), 'N-th from the top…')
+
+    // Second from the top of a look of three is still among the looked-at cards: nothing to
+    // send (the move would leave it on top while the list dropped it, and the put-back would
+    // then be refused for not naming every top card). It just takes its place in the list.
+    expect(send).not.toHaveBeenCalled()
+    expect(buttons('Hand')).toHaveLength(3)
+    const names = [...document.body.querySelectorAll('[aria-label^="More for "]')].map((el) =>
+      el.getAttribute('aria-label'),
+    )
+    expect(names).toEqual(['More for Brainstorm', 'More for Ponder', 'More for Preordain'])
+
+    // Something unrelated happens on the table meanwhile: the look is untouched.
+    store.handleMessage({ type: 'patch', patch: answered(2, 'Bo untaps.') })
+    await nextTick()
+
+    click(buttons('Put back in this order')[0])
+    expect(send).toHaveBeenLastCalledWith({ type: 'reorder_top', cards: [2, 1, 3] })
+    expect(send).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps an N-th at the last listed place local too, so bottom-random names all three', async () => {
     const { send } = await mountViewer()
-    vi.spyOn(window, 'prompt').mockReturnValueOnce('5')
+    vi.spyOn(window, 'prompt').mockReturnValueOnce('3')
+    await pickFromMenu(byLabel('More for Preordain'), 'N-th from the top…')
+    // Third of three: the last listed place — a local move that changes nothing visible.
+    expect(send).not.toHaveBeenCalled()
+    click(buttons('Bottom in random order')[0])
+    expect(send).toHaveBeenLastCalledWith({ type: 'bottom_random', cards: [1, 2, 3] })
+  })
+
+  it('sends an N-th deeper than the look, and puts back the two still on top', async () => {
+    const { store, send } = await mountViewer()
+    vi.spyOn(window, 'prompt').mockReturnValueOnce('7')
     await pickFromMenu(byLabel('More for Ponder'), 'N-th from the top…')
     expect(send).toHaveBeenLastCalledWith({
       type: 'move_library_card',
       card: 1,
       zone: 'library',
-      placement: { from_top: 5 },
+      placement: { from_top: 7 },
       x: null,
       y: null,
       face_down: null,
     })
+    // It is below the looked-at cards now, so it leaves the list.
+    expect(buttons('Hand')).toHaveLength(2)
+
+    // The server accepts it: the library is the same size, the card is out of sight.
+    store.handleMessage({
+      type: 'patch',
+      patch: answered(2, 'Ana puts a card from their library 7th from the top.'),
+    })
+    await nextTick()
+    expect(buttons('Hand')).toHaveLength(2)
+
     click(buttons('Put back in this order')[0])
     expect(send).toHaveBeenLastCalledWith({ type: 'reorder_top', cards: [2, 3] })
+  })
+
+  it('after a card was pulled, an N-th inside what is left reorders against what is left', async () => {
+    const { send } = await mountViewer()
+    click(buttons('Hand')[0])
+    await nextTick()
+    // Two listed now (Brainstorm, Preordain), and they are the top two: "2" stays local,
+    // "3" is past them and goes to the server.
+    vi.spyOn(window, 'prompt').mockReturnValueOnce('2').mockReturnValueOnce('3')
+    await pickFromMenu(byLabel('More for Brainstorm'), 'N-th from the top…')
+    expect(send).toHaveBeenCalledTimes(1)
+    await pickFromMenu(byLabel('More for Preordain'), 'N-th from the top…')
+    expect(send).toHaveBeenLastCalledWith(
+      expect.objectContaining({ card: 3, zone: 'library', placement: { from_top: 3 } }),
+    )
+    click(buttons('Put back in this order')[0])
+    expect(send).toHaveBeenLastCalledWith({ type: 'reorder_top', cards: [2] })
+  })
+
+  it('sends an N-th from a library search straight away, whatever the number', async () => {
+    const { store, send } = await mountViewer()
+    store.handleMessage({ type: 'peek', peek: { kind: 'search_library', cards: PEEK } })
+    await nextTick()
+    await nextTick()
+    vi.spyOn(window, 'prompt').mockReturnValueOnce('2')
+    await pickFromMenu(byLabel('More for Ponder'), 'N-th from the top…')
+    // No put-back here — the search ends in a shuffle, which any position survives.
+    expect(send).toHaveBeenLastCalledWith(
+      expect.objectContaining({ card: 1, zone: 'library', placement: { from_top: 2 } }),
+    )
+    expect(buttons('Hand')).toHaveLength(2)
+    expect(buttons('Put back in this order')).toHaveLength(0)
   })
 
   it.each([['0'], ['top'], [null]])(
@@ -494,6 +580,29 @@ describe('PlayZoneViewer, a revealed library top', () => {
     expect(table.viewer.value).toBeNull()
     expect(document.body.textContent).not.toContain('Lotus Petal')
     expect(send).not.toHaveBeenCalled()
+  })
+
+  it('sends an N-th from my own revealed top straight away (it has no put-back)', async () => {
+    const { store, send, table } = await mountViewer()
+    table.closeViewer()
+    const mine = (id: number, name: string): PlayCardView => ({ ...card(id, name), revealed: true })
+    store.handleMessage({
+      type: 'patch',
+      patch: patch(2, {
+        seats: [{ ...seat(), library_top: [801, 802] }],
+        cards: [mine(801, 'Forest'), mine(802, 'Island')],
+      }),
+    })
+    table.openRevealedTop(MINE)
+    await nextTick()
+    await nextTick()
+    vi.spyOn(window, 'prompt').mockReturnValueOnce('2')
+    await pickFromMenu(byLabel('More for Forest'), 'N-th from the top…')
+    expect(send).toHaveBeenLastCalledWith(
+      expect.objectContaining({ card: 801, zone: 'library', placement: { from_top: 2 } }),
+    )
+    expect(buttons('Put back in this order')).toHaveLength(0)
+    expect(buttons('Bottom in random order')).toHaveLength(0)
   })
 
   it('moves my own revealed card without a peek, and the list follows the patches', async () => {

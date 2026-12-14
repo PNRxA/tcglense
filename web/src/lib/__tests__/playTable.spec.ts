@@ -14,6 +14,7 @@ import {
   menuActionsFor,
   parseCount,
   parseFromTop,
+  parseLibraryCount,
   pointToFraction,
   revealedTopLabel,
   zoneLabel,
@@ -365,6 +366,22 @@ describe('library bounds and positions', () => {
     expect(parseFromTop('seven')).toBeNull()
     expect(parseFromTop('')).toBeNull()
     expect(parseFromTop(null)).toBeNull()
+  })
+
+  it('reads a public library count strictly: 1 to 30, never clamped', () => {
+    expect(parseLibraryCount('1')).toBe(1)
+    expect(parseLibraryCount(' 3 ')).toBe(3)
+    expect(parseLibraryCount('30')).toBe(PLAY_LIBRARY_COUNT_MAX)
+    // Mill / exile / reveal move cards in front of the table: a bad answer moves nothing.
+    expect(parseLibraryCount('0')).toBeNull()
+    expect(parseLibraryCount('-2')).toBeNull()
+    expect(parseLibraryCount('31')).toBeNull()
+    expect(parseLibraryCount('50')).toBeNull()
+    expect(parseLibraryCount('2.5')).toBeNull()
+    expect(parseLibraryCount('3rd')).toBeNull()
+    expect(parseLibraryCount('lots')).toBeNull()
+    expect(parseLibraryCount('')).toBeNull()
+    expect(parseLibraryCount(null)).toBeNull()
   })
 
   it('names what a library is showing on top', () => {

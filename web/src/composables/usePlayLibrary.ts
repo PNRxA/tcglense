@@ -1,6 +1,11 @@
 import { computed, watch, type ComputedRef, type Ref } from 'vue'
 import type { usePlayRoomStore } from '@/stores/playRoom'
-import { PLAY_LIBRARY_COUNT_MAX, parseCount, parseFromTop } from '@/lib/playTable'
+import {
+  PLAY_LIBRARY_COUNT_MAX,
+  parseCount,
+  parseFromTop,
+  parseLibraryCount,
+} from '@/lib/playTable'
 import type { PlayViewerState } from '@/composables/usePlayTable'
 import type { PlayAction, PlayCardView, PlayPlacement } from '@/lib/api/play'
 
@@ -21,6 +26,13 @@ type LibraryEnd = NonNullable<Extract<PlayAction, { type: 'move_from_library' }>
 export interface PlayLibraryApi {
   /** My library's revealed top (`library_top`), top first — what every viewer can see. */
   myLibraryTop: ComputedRef<PlayCardView[]>
+  /** Whether my seat plays with the top card of its library revealed (the server's flag). */
+  myKeepsTopRevealed: ComputedRef<boolean>
+  /**
+   * Whether a one-shot `reveal_top` can be showing on my library — the only time "stop
+   * revealing" (`reveal_top { n: 0 }`) is anything but refused.
+   */
+  canStopRevealing: ComputedRef<boolean>
   lookTop: () => void
   searchLibrary: () => void
   /** Mill N: the top N, unseen, into my graveyard. */
@@ -56,15 +68,46 @@ export interface PlayLibraryDeps {
   viewer: Ref<PlayViewerState | null>
 }
 
-/** How many cards? — the count prompt shared by look, mill, exile and reveal. */
-function askCount(question: string): number | null {
+/**
+ * How many cards to look at? Clamped: a look is private and changes nothing, so "0" sensibly
+ * means one and "50" the most the engine allows.
+ */
+function askLookCount(question: string): number | null {
   return parseCount(window.prompt(question, '1'), 1, PLAY_LIBRARY_COUNT_MAX)
 }
+
+/** What the table says when a mill / exile / reveal count isn't one it will send. */
+export const PLAY_LIBRARY_COUNT_HINT = `Enter a number from 1 to ${PLAY_LIBRARY_COUNT_MAX}`
 
 export function usePlayLibrary({ store, canAct, send, viewer }: PlayLibraryDeps): PlayLibraryApi {
   const myLibraryTop = computed(() =>
     store.mySeatId === null ? [] : store.cardsIn(store.mySeatId, 'library'),
   )
+  const myKeepsTopRevealed = computed(() => store.mySeat?.keeps_top_revealed === true)
+  // `library_top` is the union of a one-shot reveal and the standing rule's one card. With the
+  // standing rule on, a single shown card is the rule's own (or a one-shot of exactly one card,
+  // which looks identical and which ending would change nothing anyone sees) — so offering
+  // "stop revealing" there would only ever be refused ("nothing is revealed") or do nothing
+  // visible. More than one card on top means a one-shot reveal is certainly showing.
+  const canStopRevealing = computed(() => {
+    const shown = myLibraryTop.value.length
+    return shown > 0 && (!myKeepsTopRevealed.value || shown > 1)
+  })
+
+  /**
+   * How many cards for a public, irreversible move (mill, exile, reveal)? Strict: anything
+   * but 1..=30 sends nothing, and an answer that isn't a cancel says why through the table's
+   * ordinary error line, rather than moving a clamped number of cards nobody asked for.
+   */
+  function askMoveCount(question: string): number | null {
+    const raw = window.prompt(question, '1')
+    if (raw === null) return null
+    const n = parseLibraryCount(raw)
+    if (n === null) {
+      store.lastError = { id: null, code: 'invalid_count', message: PLAY_LIBRARY_COUNT_HINT }
+    }
+    return n
+  }
 
   function moveFromLibrary(
     n: number,
@@ -78,7 +121,7 @@ export function usePlayLibrary({ store, canAct, send, viewer }: PlayLibraryDeps)
 
   function lookTop() {
     if (!canAct.value) return
-    const n = askCount('Look at how many cards?')
+    const n = askLookCount('Look at how many cards?')
     if (n === null) return
     send({ type: 'look_top', n })
   }
@@ -90,13 +133,13 @@ export function usePlayLibrary({ store, canAct, send, viewer }: PlayLibraryDeps)
 
   function mill() {
     if (!canAct.value) return
-    const n = askCount('Mill how many cards?')
+    const n = askMoveCount('Mill how many cards?')
     if (n !== null) moveFromLibrary(n, 'graveyard', 'top')
   }
 
   function exileTop() {
     if (!canAct.value) return
-    const n = askCount('Exile how many cards from the top?')
+    const n = askMoveCount('Exile how many cards from the top?')
     if (n !== null) moveFromLibrary(n, 'exile', 'top')
   }
 
@@ -114,7 +157,7 @@ export function usePlayLibrary({ store, canAct, send, viewer }: PlayLibraryDeps)
 
   function revealTop() {
     if (!canAct.value) return
-    const n = askCount('Reveal how many cards from the top?')
+    const n = askMoveCount('Reveal how many cards from the top?')
     if (n === null) return
     send({ type: 'reveal_top', n })
   }
@@ -156,6 +199,8 @@ export function usePlayLibrary({ store, canAct, send, viewer }: PlayLibraryDeps)
 
   return {
     myLibraryTop,
+    myKeepsTopRevealed,
+    canStopRevealing,
     lookTop,
     searchLibrary,
     mill,

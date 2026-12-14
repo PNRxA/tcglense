@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
@@ -18,11 +19,13 @@ import { usePlayTableContext } from '@/composables/usePlayTable'
 // anyone looking at it** — mill, exile from the top, manifest/cloak, the bottom card — and
 // revealing the top in place. None of them peeks; the server moves the cards unseen.
 //
-// The standing reveal (Future Sight, Courser of Kruphix) is two plain entries rather than one
-// checkbox: the server never tells a seat whether its flag is on (`library_top` looks the same
-// for a one-shot reveal), and a checkmark guessed from what this tab last sent would be wrong
-// after a reload or a second tab. Asking for the state it's already in is refused, and the
-// refusal surfaces through the table's ordinary error path.
+// The standing reveal (Future Sight, Courser of Kruphix) is one checkable entry whose check is
+// the server's flag (`keeps_top_revealed` on my seat), never what this tab last sent — so it is
+// right after a reload or from a second tab — and picking it asks for the opposite.
+//
+// "Stop revealing" ends a one-shot `reveal_top`, so it is offered only while one can be
+// showing (`canStopRevealing`): not for the standing rule's lone card, which only the checkbox
+// turns off.
 withDefaults(defineProps<{ side?: 'top' | 'bottom' }>(), { side: 'bottom' })
 
 const table = usePlayTableContext()
@@ -55,15 +58,15 @@ const table = usePlayTableContext()
       View revealed cards
     </DropdownMenuItem>
     <DropdownMenuItem @select="table.revealTop()">Reveal the top…</DropdownMenuItem>
-    <DropdownMenuItem v-if="table.myLibraryTop.value.length > 0" @select="table.stopRevealing()">
+    <DropdownMenuItem v-if="table.canStopRevealing.value" @select="table.stopRevealing()">
       Stop revealing
     </DropdownMenuItem>
-    <DropdownMenuItem @select="table.keepTopRevealed(true)">
+    <DropdownMenuCheckboxItem
+      :model-value="table.myKeepsTopRevealed.value"
+      @select="table.keepTopRevealed(!table.myKeepsTopRevealed.value)"
+    >
       Play with the top card revealed
-    </DropdownMenuItem>
-    <DropdownMenuItem @select="table.keepTopRevealed(false)">
-      Stop playing with the top card revealed
-    </DropdownMenuItem>
+    </DropdownMenuCheckboxItem>
     <DropdownMenuSeparator />
     <DropdownMenuItem @select="table.shuffle()">Shuffle</DropdownMenuItem>
     <DropdownMenuItem @select="table.mulligan()">Mulligan…</DropdownMenuItem>

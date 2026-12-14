@@ -15,7 +15,13 @@ is_assistant: boolean, deck_name: string | null, life: number, counters: { [key 
  * viewer, the owner and spectators included. Each is in `cards` with `zone: library`
  * and `revealed: true`; every other library card stays a count.
  */
-library_top: Array<number>, hand_count: number, 
+library_top: Array<number>, 
+/**
+ * The seat plays with the top card of its library revealed (`SeatState::
+ * keeps_top_revealed`, a standing rule the log announces) — public, the same for every
+ * viewer.
+ */
+keeps_top_revealed: boolean, hand_count: number, 
 /**
  * `Some` only for the viewer's own seat (the full hand, in order); for other seats it
  * lists just the cards they've revealed.
