@@ -74,6 +74,7 @@ function card(id: number, zone: PlayCardView['zone'], owner = 1): PlayCardView {
     y: 0.5,
     attached_to: null,
     power_toughness: null,
+    shown_to: [],
   }
 }
 

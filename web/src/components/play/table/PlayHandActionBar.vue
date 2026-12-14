@@ -90,7 +90,7 @@ function run(id: 'play' | 'play_face_down' | 'to_graveyard') {
           :variant="action.destructive ? 'destructive' : 'default'"
           @select="
             () => {
-              table.runMenuAction(action.id, card!)
+              table.runMenuAction(action.id, card!, action.seat)
               table.clearSelection()
             }
           "

@@ -76,6 +76,7 @@ function card(id: number, over: Partial<PlayCardView> = {}): PlayCardView {
     y: 0,
     attached_to: null,
     power_toughness: null,
+    shown_to: [],
     ...over,
   }
 }

@@ -60,6 +60,7 @@ function card(overrides: Partial<PlayCardView> = {}): PlayCardView {
     y: 0.5,
     attached_to: null,
     power_toughness: null,
+    shown_to: [],
     ...overrides,
   }
 }
@@ -230,8 +231,31 @@ describe('menuActionsFor', () => {
     // Their permanent: take control of it, or look at it. Nothing else would be accepted.
     expect(ids('battlefield', false)).toEqual(['take_control', 'view'])
     expect(ids('graveyard', false)).toEqual(['view'])
-    // Their hand isn't even visible, so there is nothing to offer at all.
-    expect(ids('hand', false)).toEqual([])
+    // A hand card of theirs reaches me only once revealed or shown to me: a look, nothing more.
+    expect(ids('hand', false)).toEqual(['view'])
+    expect(ids('hand', false, 'commander', { def: null })).toEqual([])
+  })
+
+  it('offers a hand card "Show to" each other seat, and "Stop showing" where it is shown', () => {
+    const targets = [
+      { id: 2, name: 'Bo' },
+      { id: 3, name: 'Cy' },
+    ]
+    const actions = menuActionsFor(card({ shown_to: [3] }), 'hand', true, 'commander', targets)
+    const share = actions.filter((action) => action.group === 'share')
+    expect(share).toEqual([
+      { id: 'show_to', label: 'Show to Bo', group: 'share', seat: 2 },
+      { id: 'unshow_to', label: 'Stop showing to Cy', group: 'share', seat: 3 },
+    ])
+    // Only a hand card can be shown, and never someone else's.
+    expect(
+      menuActionsFor(card(), 'battlefield', true, 'commander', targets).some(
+        (action) => action.group === 'share',
+      ),
+    ).toBe(false)
+    expect(
+      menuActionsFor(card(), 'hand', false, 'commander', targets).map((action) => action.id),
+    ).toEqual(['view'])
   })
 
   it('hides the command zone outside Commander', () => {

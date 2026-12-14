@@ -1,5 +1,6 @@
 import type { PlayCardView, PlayLogEntry, PlaySeatSnapshot, PlayZone } from '@/lib/api/play'
 import { seatColor as chartSeatColor } from '@/lib/lifeSeries'
+import type { PlayShareTarget } from '@/lib/playTableHand'
 
 /**
  * The play table's pure maths and vocabulary — everything the table needs to decide that has
@@ -242,6 +243,8 @@ export type PlayMenuActionId =
   | 'counter_custom'
   | 'reveal'
   | 'unreveal'
+  | 'show_to'
+  | 'unshow_to'
   | 'attach'
   | 'detach'
   | 'clone'
@@ -261,9 +264,11 @@ export interface PlayMenuAction {
   id: PlayMenuActionId
   label: string
   /** Entries are rendered in group order with a separator between groups. */
-  group: 'state' | 'counters' | 'move' | 'view'
+  group: 'state' | 'share' | 'counters' | 'move' | 'view'
   /** A move that can't be undone by moving back (a token ceasing to exist). */
   destructive?: boolean
+  /** The seat a `show_to` / `unshow_to` entry is about. */
+  seat?: number
 }
 
 /** Whether this card's current face has a loyalty number worth stepping. */
@@ -289,12 +294,16 @@ function hasLoyalty(card: PlayCardView): boolean {
  *
  * A token is called out where it matters: moving one off the battlefield destroys it, so those
  * entries are marked destructive rather than silently eating the card.
+ *
+ * A card in my hand can also be **shown to one player** (`targets`: every other seat): one
+ * "Show to <name>" per seat it isn't shown to yet, one "Stop showing to <name>" per seat it is.
  */
 export function menuActionsFor(
   card: PlayCardView,
   zone: PlayZone,
   isMine: boolean,
   format: string,
+  targets: PlayShareTarget[] = [],
 ): PlayMenuAction[] {
   const out: PlayMenuAction[] = []
   const commander = format === 'commander'
@@ -307,6 +316,10 @@ export function menuActionsFor(
       out.push({ id: 'take_control', label: 'Take control', group: 'state' })
       out.push({ id: 'view', label: 'View larger', group: 'view' })
     } else if (zone === 'graveyard' || zone === 'exile' || zone === 'command') {
+      out.push({ id: 'view', label: 'View larger', group: 'view' })
+    } else if (zone === 'hand' && card.def) {
+      // A hand card of theirs only reaches this viewer when it was revealed or shown to them —
+      // a look is all it offers (a long press on a phone has no hover preview to fall back on).
       out.push({ id: 'view', label: 'View larger', group: 'view' })
     }
     return out
@@ -332,6 +345,18 @@ export function menuActionsFor(
         ? { id: 'unreveal', label: 'Stop revealing', group: 'state' }
         : { id: 'reveal', label: 'Reveal', group: 'state' },
     )
+    for (const target of targets) {
+      out.push(
+        card.shown_to.includes(target.id)
+          ? {
+              id: 'unshow_to',
+              label: `Stop showing to ${target.name}`,
+              group: 'share',
+              seat: target.id,
+            }
+          : { id: 'show_to', label: `Show to ${target.name}`, group: 'share', seat: target.id },
+      )
+    }
   }
   if (zone === 'graveyard' || zone === 'exile' || zone === 'command') {
     out.push({ id: 'play', label: zone === 'command' ? 'Cast' : 'Play', group: 'state' })
@@ -392,7 +417,7 @@ export function menuActionsFor(
 }
 
 /** The menu's groups, in the order they render. */
-export const PLAY_MENU_GROUPS = ['state', 'counters', 'move', 'view'] as const
+export const PLAY_MENU_GROUPS = ['state', 'share', 'counters', 'move', 'view'] as const
 
 /** The counters a card carries, as chips, in a stable order. */
 export function counterChips(card: PlayCardView): { name: string; value: number }[] {

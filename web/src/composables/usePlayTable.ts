@@ -24,6 +24,12 @@ import {
   type PlayMenuActionId,
   type PlayPoint,
 } from '@/lib/playTable'
+import {
+  handMenuAction,
+  shareTargets as shareTargetsOf,
+  type PlayHandMenuItem,
+  type PlayShareTarget,
+} from '@/lib/playTableHand'
 import type { PlayAction, PlayCardView, PlayPlacement, PlayZone } from '@/lib/api/play'
 
 /**
@@ -153,8 +159,13 @@ export interface PlayTableApi {
   playCard: (card: PlayCardView, at?: PlayPoint | null, faceDown?: boolean) => void
   moveCard: (card: PlayCardView, zone: PlayZone, opts?: MoveOptions) => void
   moveLibraryCard: (cardId: number, zone: PlayZone, opts?: MoveOptions) => void
-  runMenuAction: (id: PlayMenuActionId, card: PlayCardView) => void
+  /** Run one card-menu entry; `seat` is the target of a `show_to` / `unshow_to`. */
+  runMenuAction: (id: PlayMenuActionId, card: PlayCardView, seat?: number) => void
   menuFor: (card: PlayCardView, zone: PlayZone) => ReturnType<typeof menuActionsFor>
+  /** Every other seat at the table — whom my hand (or one card of it) can be shown to. */
+  shareTargets: ComputedRef<PlayShareTarget[]>
+  /** Send the one action a hand-level menu entry stands for (reveal/hide, show/stop showing). */
+  runHandMenuItem: (item: PlayHandMenuItem) => void
   draw: (n: number) => void
   untapAll: () => void
   shuffle: () => void
@@ -658,8 +669,15 @@ export function usePlayTable(): PlayTableApi {
 
   // ---- the menu ----------------------------------------------------------------------
 
+  const shareTargets = computed(() => shareTargetsOf(store.seats, store.mySeatId))
+
+  function runHandMenuItem(item: PlayHandMenuItem) {
+    if (!canAct.value) return
+    send(handMenuAction(item))
+  }
+
   function menuFor(card: PlayCardView, zone: PlayZone) {
-    const actions = menuActionsFor(card, zone, isMine(card), store.format)
+    const actions = menuActionsFor(card, zone, isMine(card), store.format, shareTargets.value)
     // Once the game is over the only thing left to do with a card is look at it.
     return canAct.value ? actions : actions.filter((action) => action.id === 'view')
   }
@@ -675,7 +693,7 @@ export function usePlayTable(): PlayTableApi {
    * second source of truth for "where is this" is exactly the kind of thing that drifts one
    * refactor later into a move from a zone the card already left.
    */
-  function runMenuAction(id: PlayMenuActionId, card: PlayCardView) {
+  function runMenuAction(id: PlayMenuActionId, card: PlayCardView, seat?: number) {
     // "View larger" is not a game action, so it survives the end of the game.
     if (!canAct.value && id !== 'view') return
     switch (id) {
@@ -716,6 +734,12 @@ export function usePlayTable(): PlayTableApi {
       case 'reveal':
       case 'unreveal':
         send({ type: 'reveal', card: card.id, revealed: id === 'reveal' })
+        return
+      case 'show_to':
+      case 'unshow_to':
+        // Only this card, to only that seat — and only while it stays in my hand.
+        if (seat === undefined) return
+        send({ type: 'show_hand', seat, cards: [card.id], shown: id === 'show_to' })
         return
       case 'attach':
         attachFor.value = card.id
@@ -917,6 +941,8 @@ export function usePlayTable(): PlayTableApi {
     moveLibraryCard,
     runMenuAction,
     menuFor,
+    shareTargets,
+    runHandMenuItem,
     draw,
     untapAll,
     shuffle,

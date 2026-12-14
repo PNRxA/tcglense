@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Bot, EyeOff, Hand, Layers, WifiOff } from '@lucide/vue'
+import { Bot, Eye, EyeOff, Hand, Layers, WifiOff } from '@lucide/vue'
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
 import PlayCard from '@/components/play/table/PlayCard.vue'
 import PlayOpponentBoard from '@/components/play/table/PlayOpponentBoard.vue'
 import { usePlayTableContext } from '@/composables/usePlayTable'
 import { seatColor } from '@/lib/playTable'
+import { visibleHandCards } from '@/lib/playTableHand'
 import type { PlayCardView, PlaySeatSnapshot } from '@/lib/api/play'
 
 // The other players, on a phone.
@@ -16,6 +17,9 @@ import type { PlayCardView, PlaySeatSnapshot } from '@/lib/api/play'
 // life, and the counts that decide whether you can act (hand, library, and how many face-down
 // permanents they have, because "two morphs" is a threat and a `def: null` card is exactly how
 // the server tells us one exists without telling us what it is).
+//
+// A hand card they revealed (or showed to me alone) adds an eye chip with the count; the cards
+// themselves are on their board in the sheet.
 //
 // Tapping a chip opens that opponent's real board in a sheet — the same `PlayOpponentBoard` the
 // desktop shows, so their battlefield, graveyard and exile all work from there. The strip
@@ -32,6 +36,14 @@ function faceDownCount(seat: PlaySeatSnapshot): number {
   return (store.cardsIn(seat.id, 'battlefield') as PlayCardView[]).filter(
     (card) => card.def === null || card.face_down,
   ).length
+}
+
+/**
+ * How many of their hand cards this viewer can see (revealed, or shown to me alone). The cards
+ * themselves are on their board in the sheet; the chip only says there is something to look at.
+ */
+function visibleHandCount(seat: PlaySeatSnapshot): number {
+  return visibleHandCards(seat, (id) => store.card(id) as PlayCardView | undefined).length
 }
 
 const openSeat = computed(() =>
@@ -104,6 +116,14 @@ const openSeat = computed(() =>
             <Layers class="ml-0.5 size-2.5" aria-hidden="true" />{{ seat.library_count }}
           </span>
         </span>
+      </span>
+      <span
+        v-if="visibleHandCount(seat) > 0"
+        class="bg-info/15 text-info flex shrink-0 items-center gap-0.5 rounded px-1 text-[0.6rem] tabular-nums"
+        :aria-label="`${visibleHandCount(seat)} of their hand cards visible to you`"
+        data-play-visible-hand
+      >
+        <Eye class="size-3" aria-hidden="true" />{{ visibleHandCount(seat) }}
       </span>
       <span
         v-if="faceDownCount(seat) > 0"
