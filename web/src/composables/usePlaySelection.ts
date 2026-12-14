@@ -81,7 +81,7 @@ export interface PlaySelection {
   /** Run one of the selection's menu entries, then clear it. */
   run: (id: PlayBatchActionId) => void
   /** Move the whole selection (a drop on a zone). */
-  moveTo: (zone: PlayZone, placement?: PlayPlacement | null) => void
+  moveTo: (zone: PlayZone, placement?: PlayPlacement | null, faceDown?: boolean) => void
   /** Tap or untap the whole battlefield selection (any untapped → tap all). */
   tapAll: () => void
   /** Run a whole-zone verb ("Discard hand", "Exile graveyard" …). */
@@ -232,18 +232,24 @@ export function usePlaySelection(
       const move = lastMove
       if (!error || error.id === null || !move || !move.actions.includes(error.id)) return
       lastMove = null
-      if (rawIds.value.length === 0) set(move.zone, move.ids)
+      // Only the ids still alive and still in that zone: a card re-minted since (the server
+      // hands out a fresh id — the old one arrives as `removed`) is gone, never held dead.
+      const alive = move.ids.filter((id) => {
+        const card = store.card(id)
+        return card !== undefined && zoneOf(card) === move.zone
+      })
+      if (rawIds.value.length === 0 && alive.length > 0) set(move.zone, alive)
     },
     { flush: 'sync' },
   )
 
-  function moveTo(zoneTo: PlayZone, placement: PlayPlacement | null = null) {
+  function moveTo(zoneTo: PlayZone, placement: PlayPlacement | null = null, faceDown = false) {
     if (!canAct.value) return
     const ids = cards.value.map((card) => card.id)
     if (ids.length === 0) return
     const from = zone.value
     // No positions: battlefield arrivals are laid out by the server, one after another.
-    const actions = sendAll(moveCardsFrames(ids, zoneTo, placement))
+    const actions = sendAll(moveCardsFrames(ids, zoneTo, placement, faceDown ? true : null))
     clear()
     lastMove = from ? { zone: from, ids, actions } : null
   }
@@ -282,7 +288,7 @@ export function usePlaySelection(
       }
     }
     const target = batchMoveTarget(id)
-    if (target) moveTo(target.zone, target.placement)
+    if (target) moveTo(target.zone, target.placement, target.faceDown === true)
   }
 
   function zoneVerbContext() {

@@ -14,6 +14,7 @@ import {
 import { Button } from '@/components/ui/button'
 import PlayDiceMenu from '@/components/play/table/PlayDiceMenu.vue'
 import PlayPhaseChips from '@/components/play/table/PlayPhaseChips.vue'
+import PlayTableIndicators from '@/components/play/table/PlayTableIndicators.vue'
 import PlayTableMenu from '@/components/play/table/PlayTableMenu.vue'
 import { usePlayTableContext } from '@/composables/usePlayTable'
 import { seatColor } from '@/lib/playTable'
@@ -115,6 +116,9 @@ function bumpLife(delta: number) {
           </template>
         </p>
       </div>
+
+      <!-- Day/night and who holds the monarch / the initiative: table-wide, so always shown. -->
+      <PlayTableIndicators />
 
       <!-- On a phone the phases sit on the second short row with the piles; on a laptop they
         run inline here, where there is width to spare. -->

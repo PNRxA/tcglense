@@ -24,7 +24,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::handlers::tools::play::registry::{CallerBatch, CallerError};
 use crate::play::engine::ActionError;
-use crate::play::types::{Action, CardId, LibraryEnd, Phase, Placement, SeatId, Zone};
+use crate::play::types::{
+    Action, CardId, DayNight, Designation, LibraryEnd, PLAYER_COUNTERS, Phase, Placement, SeatFlag,
+    SeatId, Zone,
+};
 
 use super::super::{ToolContext, ToolFailure, input_schema, resolve_game, write};
 use super::summary::{self, PlayDetail, PlayTableSummary};
@@ -128,6 +131,61 @@ impl From<PlayPhase> for Phase {
     }
 }
 
+/// A table-wide designation one seat holds at a time (the engine's `Designation`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(rename_all = "snake_case")]
+pub enum PlayDesignation {
+    /// The monarch (draws a card at the end of their turn — do that yourself).
+    Monarch,
+    /// The initiative (venture into the Undercity — track the room yourself).
+    Initiative,
+}
+
+impl From<PlayDesignation> for Designation {
+    fn from(designation: PlayDesignation) -> Self {
+        match designation {
+            PlayDesignation::Monarch => Designation::Monarch,
+            PlayDesignation::Initiative => Designation::Initiative,
+        }
+    }
+}
+
+/// Day or night (the engine's `DayNight`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(rename_all = "snake_case")]
+pub enum PlayDayNight {
+    Day,
+    Night,
+}
+
+impl From<PlayDayNight> for DayNight {
+    fn from(value: PlayDayNight) -> Self {
+        match value {
+            PlayDayNight::Day => DayNight::Day,
+            PlayDayNight::Night => DayNight::Night,
+        }
+    }
+}
+
+/// An on/off designation of your own seat (the engine's `SeatFlag`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(rename_all = "snake_case")]
+pub enum PlaySeatFlag {
+    /// The city's blessing (Ascend) — once you have it, you keep it for the game.
+    CitysBlessing,
+}
+
+impl From<PlaySeatFlag> for SeatFlag {
+    fn from(flag: PlaySeatFlag) -> Self {
+        match flag {
+            PlaySeatFlag::CitysBlessing => SeatFlag::CitysBlessing,
+        }
+    }
+}
+
 /// One move at your seat. `card` is always a card id from get_play_table (the table's own id,
 /// never a catalog id); a seat id comes from its seats.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -148,7 +206,14 @@ pub enum PlayAction {
     /// Move a card you control to one of your zones: cast or play it (battlefield), discard
     /// (graveyard), exile, bounce (hand), put it into your library (placement "top", "bottom" or
     /// {"from_top": n} — n-th from the top, 1 = the top).
-    /// face_down puts it onto the battlefield face down. Omit x and y: the table files the
+    /// face_down puts it onto the battlefield face down, or with zone exile into its owner's
+    /// exile face down (foretell, hideaway): only you may then look at it, until you hand the
+    /// look on with let_look (moving a card already face down within exile keeps whoever had the
+    /// look, or nobody). A face-down exiled card whose visible_to is you is yours to move
+    /// even if another seat owns it (onto your battlefield; any other zone is its owner's).
+    /// Going face down from your library, an unrevealed hand card or your sideboard gives the
+    /// card a new id, and so does a face-down card returning to a hand, library or sideboard:
+    /// read the new id from the answer (the old id is in removed_card_ids). Omit x and y: the table files the
     /// card into the row for its type (creatures, other permanents, artifacts, lands) beside
     /// what is already there. Give x/y (0–1, the card's centre on your battlefield) only to
     /// put a card somewhere particular — both or neither: one alone puts the other at the
@@ -179,7 +244,9 @@ pub enum PlayAction {
     },
     /// Move a library card you were just shown by look_top / search_library, or one on top of
     /// your library that you show the table (library_top) — a tutor, a scry to the bottom,
-    /// playing the revealed top card. Onto the battlefield, omit x and y as for move_card.
+    /// playing the revealed top card. Onto the battlefield, omit x and y as for move_card;
+    /// face_down with zone exile exiles it face down (hideaway) as for move_card (a card the
+    /// table was not shown gets a new id).
     MoveLibraryCard {
         card: CardId,
         zone: PlayZone,
@@ -210,8 +277,11 @@ pub enum PlayAction {
     },
     /// Move n cards (1–30) straight off the top (from omitted or "top") or the bottom of your
     /// library without looking at them first: mill (graveyard), "exile the top card" (exile),
-    /// put it onto the battlefield (face_down true to manifest or cloak — battlefield only), or
-    /// into your hand. Battlefield cards are placed for you. Nothing is shown to you privately.
+    /// put it onto the battlefield (face_down true to manifest or cloak), or into your hand.
+    /// With zone exile, face_down true exiles them face down without anyone looking — nobody,
+    /// you included, may look at them (their visible_to is absent) until let_look names a seat;
+    /// each gets a new id. Battlefield cards are placed for you. Nothing is shown to you
+    /// privately.
     MoveFromLibrary {
         n: u32,
         zone: PlayZone,
@@ -244,16 +314,40 @@ pub enum PlayAction {
     ToggleFace {
         card: CardId,
     },
-    /// Turn one of your permanents face down or face up.
+    /// Turn one of your permanents face down or face up — or a card in exile: face down (your
+    /// own, then only you may look at it) or face up (a face-down one you own or may look at;
+    /// it becomes public).
     SetFaceDown {
         card: CardId,
         face_down: bool,
     },
-    /// Add delta (negative removes) to a named counter on a permanent you control
-    /// ("+1/+1", "loyalty", "charge", …).
+    /// Let one seat look at a face-down card in exile (seat; yourself included), or nobody
+    /// (seat omitted). Only its owner or the seat that may look at it now (its visible_to)
+    /// can; that seat may then look at, move and turn up the card. The log never names it.
+    /// Refused for a seat out of the game, or for the seat that may already look.
+    LetLook {
+        card: CardId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "SeatId")]
+        seat: Option<SeatId>,
+    },
+    /// Add delta (negative removes) to a named counter ("+1/+1", "loyalty", "charge", "time",
+    /// …) on a card you control on the battlefield, or one of your own in your graveyard,
+    /// exile or command zone (a suspended card's time counters go on after it is exiled) —
+    /// never in a hand, library or sideboard, nor on a face-down card in exile. Counters fall
+    /// off whenever a card changes zones (and when one is turned face down in exile). A change
+    /// that leaves the count where it was (removing one at zero) is refused.
     Counter {
         card: CardId,
         name: String,
+        delta: i32,
+    },
+    /// Record that you cast your own commander from the command zone (delta 1; -1 corrects a
+    /// mistake): its count shows as commander_casts, and the commander tax is twice it. It is
+    /// not a counter — it stays with the card through every zone. Record it when you cast the
+    /// commander, and pay the tax yourself.
+    CommanderCast {
+        card: CardId,
         delta: i32,
     },
     /// Reveal (or stop revealing) a card in your hand to the table.
@@ -324,7 +418,10 @@ pub enum PlayAction {
     Life {
         delta: i32,
     },
-    /// Change your own poison, energy or experience by delta.
+    /// Change one of your own player counters by delta. Any name (1–24 characters and at
+    /// most 48 bytes, stored lowercase) — e.g. poison, energy, experience, rad, ticket, speed, storm, or
+    /// ring (the Ring's temptation level); at most 12 different ones at once. A change that
+    /// leaves the count where it was (removing one at zero) is refused.
     PlayerCounter {
         name: String,
         delta: i32,
@@ -334,6 +431,24 @@ pub enum PlayAction {
     CommanderDamage {
         from_seat: SeatId,
         delta: i32,
+    },
+    /// Become the monarch or take the initiative (held true — from whoever has it), or give
+    /// it up (held false — only if you hold it). Only the designation is recorded: do its
+    /// draw or venture yourself.
+    SetDesignation {
+        designation: PlayDesignation,
+        held: bool,
+    },
+    /// Turn one of your own seat's flags on or off (the city's blessing).
+    SetSeatFlag {
+        flag: PlaySeatFlag,
+        on: bool,
+    },
+    /// Make it day or night; omit value to clear it.
+    SetDayNight {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "PlayDayNight")]
+        value: Option<PlayDayNight>,
     },
     /// End your turn: the next seat still in the game becomes active.
     PassTurn,
@@ -462,7 +577,9 @@ impl From<PlayAction> for Action {
             PlayAction::UntapAll => Action::UntapAll,
             PlayAction::ToggleFace { card } => Action::ToggleFace { card },
             PlayAction::SetFaceDown { card, face_down } => Action::SetFaceDown { card, face_down },
+            PlayAction::LetLook { card, seat } => Action::LetLook { card, seat },
             PlayAction::Counter { card, name, delta } => Action::Counter { card, name, delta },
+            PlayAction::CommanderCast { card, delta } => Action::CommanderCast { card, delta },
             PlayAction::Reveal { card, revealed } => Action::Reveal { card, revealed },
             PlayAction::Attach { card, to } => Action::Attach { card, to },
             PlayAction::TakeControl { card, x, y } => Action::TakeControl { card, x, y },
@@ -492,6 +609,17 @@ impl From<PlayAction> for Action {
             PlayAction::CommanderDamage { from_seat, delta } => {
                 Action::CommanderDamage { from_seat, delta }
             }
+            PlayAction::SetDesignation { designation, held } => Action::SetDesignation {
+                designation: designation.into(),
+                held,
+            },
+            PlayAction::SetSeatFlag { flag, on } => Action::SetSeatFlag {
+                flag: flag.into(),
+                on,
+            },
+            PlayAction::SetDayNight { value } => Action::SetDayNight {
+                value: value.map(Into::into),
+            },
             PlayAction::PassTurn => Action::PassTurn,
             PlayAction::SetPhase { phase } => Action::SetPhase {
                 phase: phase.into(),
@@ -541,7 +669,9 @@ pub fn offered(action: &Action) -> bool {
         | Action::UntapAll
         | Action::ToggleFace { .. }
         | Action::SetFaceDown { .. }
+        | Action::LetLook { .. }
         | Action::Counter { .. }
+        | Action::CommanderCast { .. }
         | Action::Reveal { .. }
         | Action::Attach { .. }
         | Action::TakeControl { .. }
@@ -551,6 +681,9 @@ pub fn offered(action: &Action) -> bool {
         | Action::Life { .. }
         | Action::PlayerCounter { .. }
         | Action::CommanderDamage { .. }
+        | Action::SetDesignation { .. }
+        | Action::SetSeatFlag { .. }
+        | Action::SetDayNight { .. }
         | Action::PassTurn
         | Action::SetPhase { .. }
         | Action::Roll { .. }
@@ -660,7 +793,8 @@ pub fn tool() -> Tool {
         format!(
             "Make moves at your own assistant seat in a play table's game (after the host has \
              started it): draw, play or move a card (or many at once), tap, add counters, change your life, make \
-             tokens, pass the turn, chat, look at or reveal the top of your library, mill, \
+             tokens, record a commander cast, take the monarch or the initiative, set day or \
+             night, pass the turn, chat, look at or reveal the top of your library, mill, \
              concede, … — \
              `action` is one move, chosen by its `type`; card ids come from get_play_table. \
              `actions` makes several moves (up to {MAX_BATCH_ACTIONS}) in one call, in order, \
@@ -671,18 +805,25 @@ pub fn tool() -> Tool {
              the lands that pay for it and move_card it, in one call. Each move writes its own \
              log line the whole table sees (\"Assistant tapped Mountain\"), so a chat — in the \
              same call — is for what the log can't say (targets, choices, reasons), not a \
-             restatement. You can only act for your own seat: cards you control, your own life \
-             and counters. The table enforces ownership, not the rules of Magic — play by the \
-             rules honestly yourself. Answers the table as your seat now sees it, and for \
+             restatement. You can only act for your own seat: cards you control (and a \
+             face-down card in exile whose visible_to is you), your own life and counters (a \
+             player counter takes any name — the usual ones are {suggested}). The table \
+             enforces ownership, not the rules of Magic — play by the rules honestly \
+             yourself. Answers the table as your seat now sees it, and for \
              look_top / search_library a `peek` shown only to you. With detail \"summary\" it \
              answers the table in brief instead — whose turn, each seat's life and card counts, \
              the newest log lines — plus `changed_cards` (each card your moves changed that \
              you may see, as it is now, with its table id, name, zone and seat: after a draw, \
              the cards you drew) and `removed_card_ids` (cards they put where you can't see \
-             them or off the table): use it for your moves, and read the full table with \
+             them or off the table, and the old id of a card given a new one: a shuffle, going \
+             face down from a library, an unrevealed hand or your sideboard, or a face-down \
+             card returning to a hand or library — read the new id from the answer; a later \
+             move in the same batch naming the old id is refused as an unknown card, so end \
+             the batch there): use it for your moves, and read the full table with \
              get_play_table when you need the whole board. Pass after_log_id (the newest log \
              id you have seen) on your moves too: the log is then only the lines since, and \
-             `omitted` counts any it had to leave out. {PLAY_CARVE_OUT}"
+             `omitted` counts any it had to leave out. {PLAY_CARVE_OUT}",
+            suggested = PLAYER_COUNTERS.join(", ")
         ),
         input_schema::<PlayActionInput>(),
     )
@@ -873,11 +1014,16 @@ mod tests {
                 card: 1,
                 face_down: true,
             },
+            PlayAction::LetLook {
+                card: 1,
+                seat: Some(7),
+            },
             PlayAction::Counter {
                 card: 1,
                 name: "+1/+1".to_string(),
                 delta: 2,
             },
+            PlayAction::CommanderCast { card: 1, delta: 1 },
             PlayAction::Reveal {
                 card: 1,
                 revealed: true,
@@ -911,6 +1057,17 @@ mod tests {
             PlayAction::CommanderDamage {
                 from_seat: 7,
                 delta: 5,
+            },
+            PlayAction::SetDesignation {
+                designation: PlayDesignation::Initiative,
+                held: true,
+            },
+            PlayAction::SetSeatFlag {
+                flag: PlaySeatFlag::CitysBlessing,
+                on: true,
+            },
+            PlayAction::SetDayNight {
+                value: Some(PlayDayNight::Night),
             },
             PlayAction::PassTurn,
             PlayAction::SetPhase {
@@ -979,10 +1136,10 @@ mod tests {
                 "{tag} missing from the schema"
             );
         }
-        // …the samples cover every mirror variant (36, the four many-card actions
+        // …the samples cover every mirror variant (41, the four many-card actions
         // `move_cards` / `tap_cards` / `counter_cards` / `redraw_hand` included), and the three
         // left out are not offered.
-        assert_eq!(offered_tags.len(), 36);
+        assert_eq!(offered_tags.len(), 41);
         // The placement's `from_top` form is in the schema too.
         assert!(text.contains("from_top"), "{text}");
         for withheld in ["set_active", "end_game", "set_position"] {
@@ -1043,6 +1200,54 @@ mod tests {
                 y: Some(0.75)
             }
         );
+    }
+
+    #[test]
+    fn the_designation_moves_read_as_the_engine_reads_them() {
+        // Every designation and flag value the mirror offers is the engine's own on the wire.
+        for (mirrored, engine) in [
+            (PlayDesignation::Monarch, Designation::Monarch),
+            (PlayDesignation::Initiative, Designation::Initiative),
+        ] {
+            assert_eq!(
+                serde_json::to_value(mirrored).unwrap(),
+                serde_json::to_value(engine).unwrap()
+            );
+        }
+        assert_eq!(
+            serde_json::to_value(PlaySeatFlag::CitysBlessing).unwrap(),
+            serde_json::json!("citys_blessing")
+        );
+        // Omitting day/night's value clears it — in the mirror and in the engine alike.
+        let cleared = serde_json::json!({ "type": "set_day_night" });
+        let parsed: PlayAction = serde_json::from_value(cleared.clone()).unwrap();
+        assert_eq!(Action::from(parsed), Action::SetDayNight { value: None });
+        let engine: Action = serde_json::from_value(cleared).unwrap();
+        assert_eq!(engine, Action::SetDayNight { value: None });
+        let parsed: PlayAction =
+            serde_json::from_value(serde_json::json!({ "type": "set_day_night", "value": "day" }))
+                .unwrap();
+        assert_eq!(
+            Action::from(parsed),
+            Action::SetDayNight {
+                value: Some(DayNight::Day)
+            }
+        );
+    }
+
+    #[test]
+    fn the_schema_describes_free_text_player_counters_and_public_zone_counters() {
+        let text =
+            serde_json::Value::Object((*input_schema::<PlayActionInput>()).clone()).to_string();
+        for needle in [
+            "ring",
+            "at most 12",
+            "exile",
+            "commander tax",
+            "citys_blessing",
+        ] {
+            assert!(text.contains(needle), "{needle}: {text}");
+        }
     }
 
     #[test]

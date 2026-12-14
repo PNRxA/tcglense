@@ -92,6 +92,8 @@ fn in_hand(state: &mut RoomState, seat: SeatId, name: &str, type_line: Option<&s
             y: 0.5,
             attached_to: None,
             power_toughness: None,
+            visible_to: None,
+            commander_casts: 0,
         },
     );
     let pos = state.seats.iter().position(|s| s.id == seat).unwrap();
@@ -126,6 +128,16 @@ fn play(
     let id = in_hand(state, seat, name, Some(type_line));
     act(state, rng, seat, to_battlefield(id, None));
     id
+}
+
+/// The id a moved card ended under: a card that went face down out of a hand or a library is
+/// re-minted (recorded in `reminted`, the new id the only changed card).
+fn landed(out: &Outcome, old: CardId) -> CardId {
+    out.changes
+        .reminted
+        .iter()
+        .find(|r| r.old == old)
+        .map_or(old, |r| r.new)
 }
 
 fn at(state: &RoomState, id: CardId) -> (f32, f32) {
@@ -498,7 +510,8 @@ fn face_down_takes_the_creature_row_whatever_the_card_is() {
         ("Morph", "Creature — Beast"),
     ] {
         let id = in_hand(&mut state, ALICE, name, Some(type_line));
-        act(&mut state, &mut rng, ALICE, to_battlefield(id, Some(true)));
+        let out = act(&mut state, &mut rng, ALICE, to_battlefield(id, Some(true)));
+        let id = landed(&out, id);
         assert!(state.cards[&id].face_down);
         assert!(
             close(at(&state, id).1, ROW_Y[0]),
@@ -536,7 +549,7 @@ fn face_down_from_the_library_takes_the_creature_row_too() {
         },
     );
     act(&mut state, &mut rng, ALICE, Action::LookTop { n: 1 });
-    act(
+    let out = act(
         &mut state,
         &mut rng,
         ALICE,
@@ -549,6 +562,7 @@ fn face_down_from_the_library_takes_the_creature_row_too() {
             face_down: Some(true),
         },
     );
+    let id = landed(&out, id);
     assert_eq!(at(&state, id), (FIRST_X, ROW_Y[0]));
 }
 
@@ -669,12 +683,13 @@ fn take_control_without_a_position_joins_its_row() {
 fn take_control_of_a_face_down_card_takes_the_creature_row() {
     let (mut state, mut rng) = started();
     let hidden = in_hand(&mut state, BOB, "Forest", Some("Land"));
-    act(
+    let out = act(
         &mut state,
         &mut rng,
         BOB,
         to_battlefield(hidden, Some(true)),
     );
+    let hidden = landed(&out, hidden);
     act(
         &mut state,
         &mut rng,

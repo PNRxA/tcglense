@@ -6,6 +6,7 @@ import type {
   PlayZone,
 } from '@/lib/api/play'
 import type { PlaySelectZone } from '@/lib/playSelection'
+import { isFaceDownExile } from '@/lib/playTable'
 
 /**
  * Moving many cards at once, as socket frames — pure, so every flow can be asserted as the exact
@@ -71,9 +72,29 @@ export function batchTapTarget(cards: PlayCardView[]): boolean {
 }
 
 /**
- * Put (or take) `delta` counters called `name` on the set. Taking names only the cards that
- * carry one — a counter never goes below zero, so the rest would be a no-op the engine may
- * refuse, and one refused id refuses the whole frame. Nothing to take is no frame at all.
+ * The zones a batch `counter_cards` takes — where the single-card menu offers counters too
+ * (every public zone: a suspended card's time counters in exile, a graveyard card's).
+ */
+export const BATCH_COUNTER_ZONES: readonly PlaySelectZone[] = [
+  'battlefield',
+  'graveyard',
+  'exile',
+  'command',
+]
+
+/**
+ * Whether a counter can ride this card at all: in a public zone, and never face down in exile
+ * (the engine refuses a counter there for every seat — and one refused id refuses the batch).
+ */
+export function takesCounters(card: PlayCardView): boolean {
+  return (BATCH_COUNTER_ZONES as readonly PlayZone[]).includes(card.zone) && !isFaceDownExile(card)
+}
+
+/**
+ * Put (or take) `delta` counters called `name` on the set. Only cards that take counters at all
+ * ({@link takesCounters}) are named, and taking names only the cards that carry one — a counter
+ * never goes below zero, so the rest would be a no-op. Nothing that would change is no frame at
+ * all, never an empty or all-no-op frame the engine refuses.
  */
 export function counterCardsFrames(
   cards: PlayCardView[],
@@ -81,6 +102,7 @@ export function counterCardsFrames(
   delta: number,
 ): PlayAction[] {
   const ids = cards
+    .filter(takesCounters)
     .filter((card) => delta > 0 || (card.counters[name] ?? 0) > 0)
     .map((card) => card.id)
   if (delta === 0) return []
@@ -290,6 +312,7 @@ export type PlayBatchActionId =
   | 'to_library_bottom'
   | 'to_graveyard'
   | 'to_exile'
+  | 'to_exile_face_down'
   | 'to_command'
 
 export interface PlayBatchAction {
@@ -320,10 +343,16 @@ export function batchActionsFor(
     )
     out.push({ id: 'plus_one', label: 'Add +1/+1', group: 'counters' })
     out.push({ id: 'minus_one', label: 'Add −1/−1', group: 'counters' })
-    out.push({ id: 'counter_add', label: 'Add a counter…', group: 'counters' })
-    out.push({ id: 'counter_remove', label: 'Remove a counter…', group: 'counters' })
   } else {
     out.push({ id: 'play', label: zone === 'command' ? 'Cast' : 'Play', group: 'state' })
+  }
+  // The free-named counters, wherever the single-card menu offers them — and only while some
+  // selected card can carry one (a selection of face-down exiled cards can't).
+  if (cards.some(takesCounters)) {
+    out.push({ id: 'counter_add', label: 'Add a counter…', group: 'counters' })
+    if (cards.some((card) => takesCounters(card) && counterChipsAny(card))) {
+      out.push({ id: 'counter_remove', label: 'Remove a counter…', group: 'counters' })
+    }
   }
   const moves: { id: PlayBatchActionId; label: string; from: PlaySelectZone[] }[] = [
     { id: 'to_hand', label: 'To hand', from: ['battlefield', 'graveyard', 'exile', 'command'] },
@@ -343,6 +372,13 @@ export function batchActionsFor(
       from: ['battlefield', 'hand', 'exile', 'command'],
     },
     { id: 'to_exile', label: 'To exile', from: ['battlefield', 'hand', 'graveyard', 'command'] },
+    // `move_cards`' `face_down` into exile: each card face down, only me allowed to look — the
+    // single menu's "Exile face down", from the same three zones.
+    {
+      id: 'to_exile_face_down',
+      label: 'Exile face down',
+      from: ['battlefield', 'hand', 'graveyard'],
+    },
     {
       id: 'to_command',
       label: 'To command zone',
@@ -362,10 +398,15 @@ export function batchActionsFor(
   return out
 }
 
+/** Whether a card carries any counter at all (so "Remove a counter…" can change something). */
+function counterChipsAny(card: PlayCardView): boolean {
+  return Object.values(card.counters).some((value) => value > 0)
+}
+
 /** Where a batch move goes: the destination zone and, for an ordered one, which end. */
 export function batchMoveTarget(
   id: PlayBatchActionId,
-): { zone: PlayZone; placement: PlayPlacement | null } | null {
+): { zone: PlayZone; placement: PlayPlacement | null; faceDown?: true } | null {
   switch (id) {
     case 'play':
       return { zone: 'battlefield', placement: null }
@@ -379,6 +420,8 @@ export function batchMoveTarget(
       return { zone: 'graveyard', placement: 'top' }
     case 'to_exile':
       return { zone: 'exile', placement: 'top' }
+    case 'to_exile_face_down':
+      return { zone: 'exile', placement: 'top', faceDown: true }
     case 'to_command':
       return { zone: 'command', placement: null }
     default:

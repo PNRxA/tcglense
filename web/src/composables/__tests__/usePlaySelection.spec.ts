@@ -27,6 +27,7 @@ function seat(overrides: Partial<PlaySeatSnapshot> & { id: number }): PlaySeatSn
     counters: {},
     commander_damage: {},
     out: false,
+    flags: [],
     connected: true,
     library_count: 90,
     library_top: [],
@@ -77,6 +78,8 @@ function card(
     y: 0.5,
     attached_to: null,
     power_toughness: null,
+    commander_casts: 0,
+    visible_to: null,
     ...overrides,
   }
 }
@@ -109,6 +112,7 @@ function snapshot(overrides: Partial<PlaySnapshot> = {}): PlaySnapshot {
       card(211, 'battlefield', THEM),
     ],
     turn: { number: 1, active_seat: ME, phase: 'main1' },
+    table: { monarch: null, initiative: null, day_night: null },
     log: [],
     winner: null,
     ...overrides,
@@ -144,6 +148,7 @@ function patch(store: ReturnType<typeof usePlayRoomStore>, over: Partial<PlayPat
     cards: [],
     removed: [],
     turn: { number: 1, active_seat: ME, phase: 'main1' },
+    table: { monarch: null, initiative: null, day_night: null },
     log: [],
     winner: null,
     ...over,
@@ -610,5 +615,106 @@ describe('selection after the merge with main', () => {
     store.handleMessage({ type: 'error', id: 7, code: 'not_your_card', message: 'not yours' })
     expect(ids(selection.cards.value)).toEqual([111, 113])
     expect(store.lastError?.id).toBe(7)
+  })
+})
+
+describe('selection after the second merge with main', () => {
+  beforeEach(() => setActivePinia(createPinia()))
+  afterEach(() => {
+    while (mounted.length) mounted.pop()?.unmount()
+  })
+
+  it('drops a re-minted card (old id removed, fresh id arrives) and never picks up either id', () => {
+    const { api, store, selection, send } = makeTable()
+    for (const id of [101, 102]) selection.toggle(api.store.card(id)!)
+    // The server re-mints 101: its old id comes as `removed`, the card under a fresh one.
+    patch(store, { removed: [101], cards: [card(901, 'hand')] })
+    expect(ids(selection.cards.value)).toEqual([102])
+    // Even if a later card happened to reuse the dead id, it is not selected.
+    patch(store, { cards: [card(101, 'hand')] })
+    expect(ids(selection.cards.value)).toEqual([102])
+    selection.startSelecting()
+    selection.run('to_graveyard')
+    expect(send.mock.calls).toEqual([
+      [{ type: 'move_cards', cards: [102], zone: 'graveyard', placement: 'top', face_down: null }],
+    ])
+  })
+
+  it('never restores a dead id when a batch is refused', () => {
+    const { api, store, selection, send } = makeTable()
+    send.mockReturnValue(9)
+    for (const id of [101, 102]) selection.toggle(api.store.card(id)!)
+    selection.run('to_exile')
+    patch(store, { removed: [101], cards: [card(901, 'hand')] })
+    store.handleMessage({ type: 'error', id: 9, code: 'invalid', message: 'no' })
+    expect(ids(selection.cards.value)).toEqual([102])
+  })
+
+  it('selects my own face-down exiled cards for moves, but offers and sends them no counters', () => {
+    const base = snapshot()
+    const { api, selection, send } = makeTable({
+      ...base,
+      seats: base.seats.map((s) => (s.id === ME ? { ...s, exile: [151, 152, 153] } : s)),
+      cards: [
+        ...base.cards,
+        card(151, 'exile', ME, { face_down: true }),
+        card(152, 'exile', ME, { face_down: true, visible_to: ME }),
+        card(153, 'exile', ME, { counters: { time: 2 } }),
+      ],
+    })
+    for (const id of [151, 152]) selection.toggle(api.store.card(id)!)
+    expect(ids(selection.cards.value)).toEqual([151, 152])
+    const actionIds = selection.actions.value.map((a) => a.id)
+    expect(actionIds).toContain('to_hand')
+    expect(actionIds).not.toContain('counter_add')
+    expect(actionIds).not.toContain('counter_remove')
+
+    // Mixed with a face-up exiled card: counters are offered, and go to that card alone.
+    selection.toggle(api.store.card(153)!)
+    vi.spyOn(window, 'prompt').mockReturnValue('time')
+    selection.run('counter_remove')
+    expect(send.mock.calls).toEqual([
+      [{ type: 'counter_cards', cards: [153], name: 'time', delta: -1 }],
+    ])
+    vi.restoreAllMocks()
+  })
+
+  it("never selects someone else's face-down exiled card, even one I may look at", () => {
+    const base = snapshot()
+    const { api, selection } = makeTable({
+      ...base,
+      cards: [...base.cards, card(251, 'exile', THEM, { face_down: true, visible_to: ME })],
+    })
+    selection.toggle(api.store.card(251)!)
+    expect(selection.cards.value).toEqual([])
+  })
+
+  it('counts a graveyard selection with one counter_cards, as the single menu now allows', () => {
+    const { api, selection, send } = makeTable()
+    for (const id of [121, 122]) selection.toggle(api.store.card(id)!)
+    expect(selection.actions.value.map((a) => a.id)).toContain('counter_add')
+    vi.spyOn(window, 'prompt').mockReturnValue('time')
+    selection.run('counter_add')
+    expect(send.mock.calls).toEqual([
+      [{ type: 'counter_cards', cards: [121, 122], name: 'time', delta: 1 }],
+    ])
+    vi.restoreAllMocks()
+  })
+
+  it('offers no counters for a hand selection', () => {
+    const { api, selection } = makeTable()
+    for (const id of [101, 102]) selection.toggle(api.store.card(id)!)
+    const actionIds = selection.actions.value.map((a) => a.id)
+    expect(actionIds).not.toContain('counter_add')
+    expect(actionIds).not.toContain('plus_one')
+  })
+
+  it('exiles a hand selection face down with one move_cards, as the single menu offers', () => {
+    const { api, selection, send } = makeTable()
+    for (const id of [101, 102]) selection.toggle(api.store.card(id)!)
+    selection.run('to_exile_face_down')
+    expect(send.mock.calls).toEqual([
+      [{ type: 'move_cards', cards: [101, 102], zone: 'exile', placement: 'top', face_down: true }],
+    ])
   })
 })

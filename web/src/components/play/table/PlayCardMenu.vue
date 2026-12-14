@@ -9,7 +9,7 @@ import {
   ContextMenuTrigger,
 } from '@/components/ui/context-menu'
 import { usePlayTableContext } from '@/composables/usePlayTable'
-import { PLAY_MENU_GROUPS, cardName, type PlayMenuAction } from '@/lib/playTable'
+import { PLAY_MENU_GROUPS, cardName, menuActionKey, type PlayMenuAction } from '@/lib/playTable'
 import type { PlayBatchAction } from '@/lib/playBatch'
 import type { PlayCardView, PlayZone } from '@/lib/api/play'
 
@@ -36,19 +36,41 @@ const actions = computed(() => table.menuFor(props.card, props.zone))
 /** True while this card's menu speaks for the whole selection. */
 const batch = computed(() => selection.active.value && selection.has(props.card.id))
 
+/** One rendered entry, single-card or the selection's: its key, words and what it does. */
+interface MenuEntry {
+  key: string
+  label: string
+  destructive?: boolean
+  run: () => void
+}
+
 /** The entries, bucketed into the runs a separator goes between. */
-const groups = computed(() => {
+const groups = computed<{ group: string; items: MenuEntry[] }[]>(() => {
   if (batch.value) {
     return (['state', 'counters', 'move'] as const)
       .map((group) => ({
         group,
-        items: selection.actions.value.filter((action: PlayBatchAction) => action.group === group),
+        items: selection.actions.value
+          .filter((action: PlayBatchAction) => action.group === group)
+          .map((action) => ({
+            key: action.id,
+            label: action.label,
+            destructive: action.destructive,
+            run: () => selection.run(action.id),
+          })),
       }))
       .filter((bucket) => bucket.items.length > 0)
   }
   return PLAY_MENU_GROUPS.map((group) => ({
     group,
-    items: actions.value.filter((action: PlayMenuAction) => action.group === group),
+    items: actions.value
+      .filter((action: PlayMenuAction) => action.group === group)
+      .map((action) => ({
+        key: menuActionKey(action),
+        label: action.label,
+        destructive: action.destructive,
+        run: () => table.runMenuAction(action.id, props.card, action),
+      })),
   })).filter((bucket) => bucket.items.length > 0)
 })
 
@@ -62,11 +84,6 @@ const disabled = computed(() => actions.value.length === 0 && !batch.value)
 const heading = computed(() =>
   batch.value ? `${selection.cards.value.length} cards selected` : cardName(props.card),
 )
-
-function choose(id: string) {
-  if (batch.value) selection.run(id as PlayBatchAction['id'])
-  else table.runMenuAction(id as PlayMenuAction['id'], props.card)
-}
 </script>
 
 <template>
@@ -80,9 +97,9 @@ function choose(id: string) {
         <ContextMenuSeparator v-if="index > 0" />
         <ContextMenuItem
           v-for="action in bucket.items"
-          :key="action.id"
+          :key="action.key"
           :variant="action.destructive ? 'destructive' : 'default'"
-          @select="choose(action.id)"
+          @select="action.run()"
         >
           {{ action.label }}
         </ContextMenuItem>

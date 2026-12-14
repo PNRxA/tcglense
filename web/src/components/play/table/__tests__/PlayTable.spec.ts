@@ -75,6 +75,8 @@ function view(
     y: 0.5,
     attached_to: null,
     power_toughness: null,
+    commander_casts: 0,
+    visible_to: null,
     ...overrides,
   }
 }
@@ -90,6 +92,7 @@ function seat(overrides: Partial<PlaySeatSnapshot> & { id: number }): PlaySeatSn
     counters: {},
     commander_damage: {},
     out: false,
+    flags: [],
     connected: true,
     library_count: 92,
     library_top: [],
@@ -156,6 +159,7 @@ function snapshot(overrides: Partial<PlaySnapshot> = {}): PlaySnapshot {
       { id: 1, at: '2026-01-01T00:00:00Z', kind: 'action', seat: THEIRS, text: 'Bo drew a card' },
       { id: 2, at: '2026-01-01T00:00:01Z', kind: 'chat', seat: MINE, text: 'nice' },
     ],
+    table: { monarch: null, initiative: null, day_night: null },
     winner: null,
     ...overrides,
   }
@@ -288,6 +292,28 @@ describe('PlayTable', () => {
     expect(board.text()).toContain('3 poison')
     // Their hand cards have no ids in the snapshot at all, so there is nothing to render.
     expect(board.findAll('[data-play-card]')).toHaveLength(2)
+  })
+
+  it("shows every one of an opponent's counters and designations, and the table state", () => {
+    const base = snapshot()
+    const { wrapper } = mountTable(
+      snapshot({
+        seats: base.seats.map((s) =>
+          s.id === THEIRS
+            ? { ...s, counters: { poison: 3, rad: 4 }, flags: ['citys_blessing' as const] }
+            : s,
+        ),
+        table: { monarch: THEIRS, initiative: null, day_night: 'day' },
+      }),
+    )
+    const board = wrapper.find('[aria-label="Bo, 37 life"]')
+    const chips = board.findAll('[role="listitem"]').map((chip) => chip.attributes('aria-label'))
+    expect(chips).toEqual(['Poison: 3', 'Monarch', "City's blessing", 'Rad: 4'])
+    // Table-wide, on the turn bar, for everyone.
+    expect(wrapper.find('[data-play-indicator="monarch"]').attributes('aria-label')).toBe(
+      'Monarch: Bo',
+    )
+    expect(wrapper.find('[data-play-indicator="day_night"]').exists()).toBe(true)
   })
 
   it("renders an opponent's face-down permanent as a back with no name", () => {
@@ -532,6 +558,22 @@ describe('PlayTable on a phone', () => {
     expect(chip.findAll('[data-play-card]').length).toBeLessThanOrEqual(1)
     // Their full board is not on screen until the chip is tapped.
     expect(wrapper.find('[aria-label="Bo, 37 life"]').exists()).toBe(false)
+  })
+
+  it("carries an opponent's counters on their strip chip, folded past three", () => {
+    const base = snapshot()
+    const { wrapper } = mountTable(
+      snapshot({
+        seats: base.seats.map((s) =>
+          s.id === THEIRS ? { ...s, counters: { poison: 3, rad: 4, energy: 1, storm: 2 } } : s,
+        ),
+      }),
+    )
+    const chip = wrapper.find('[aria-label="Bo, 37 life — open their board"]')
+    expect(chip.findAll('[role="listitem"]')).toHaveLength(3)
+    expect(chip.find('[data-play-markers-more]').text()).toBe('+2')
+    // A button's contents aren't read past its name, so every marker describes it.
+    expect(chip.attributes('aria-description')).toBe('Poison: 3, Energy: 1, Rad: 4, Storm: 2')
   })
 
   it('opens the log as a bottom sheet that the log panel fills', async () => {
@@ -855,6 +897,7 @@ describe('PlayTable across patches: a copy and a change of control, in sequence'
         cards,
         removed: [],
         turn: store.turn!,
+        table: { monarch: null, initiative: null, day_night: null },
         log: [],
         winner: null,
       },
@@ -930,6 +973,7 @@ function patch(version: number, over: Partial<PlayPatch> = {}): PlayPatch {
     removed: [],
     turn: { number: 3, active_seat: THEIRS, phase: 'main1' },
     log: [],
+    table: { monarch: null, initiative: null, day_night: null },
     winner: null,
     ...over,
   }
@@ -1211,11 +1255,12 @@ describe('PlayTable life and counters', () => {
 
   it('disables a "−" on a total at zero, and enables it once there is something to take', async () => {
     const { wrapper, store, send } = mountTable()
-    const less = wrapper.get('[aria-label="Less poison"]')
+    // A player counter at zero has no row at all (the rows are what the seat holds), so its
+    // "−" can't be pressed; commander damage keeps a row per opponent, its "−" disabled.
+    expect(wrapper.find('[aria-label="Less poison"]').exists()).toBe(false)
     const lessDamage = wrapper.get('[aria-label="Less commander damage from Bo"]')
-    expect(less.attributes('disabled')).toBeDefined()
     expect(lessDamage.attributes('disabled')).toBeDefined()
-    await less.trigger('click')
+    await lessDamage.trigger('click')
     expect(send).not.toHaveBeenCalled()
 
     store.handleMessage({
@@ -1349,6 +1394,7 @@ describe('PlayTable, the library without looking', () => {
       cards: [],
       removed: [],
       turn: { number: 3, active_seat: THEIRS, phase: 'main1' },
+      table: { monarch: null, initiative: null, day_night: null },
       log: [],
       winner: null,
       ...over,
@@ -1415,6 +1461,18 @@ describe('PlayTable, the library without looking', () => {
       zone: 'exile',
       from: 'top',
       face_down: false,
+    })
+
+    // The top card into exile face down, unseen: no count prompt, and nobody may look at it.
+    prompt.mockClear()
+    await pickLibrary(wrapper, 'Exile top card face down')
+    expect(prompt).not.toHaveBeenCalled()
+    expect(send).toHaveBeenLastCalledWith({
+      type: 'move_from_library',
+      n: 1,
+      zone: 'exile',
+      from: 'top',
+      face_down: true,
     })
 
     await pickLibrary(wrapper, 'Play top card face down')

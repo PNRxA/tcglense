@@ -44,6 +44,12 @@ const props = withDefaults(
     /** A library's revealed top (`library_top`), top first — shown face up for everyone. */
     revealed?: PlayCardView[]
     /**
+     * How many cards in the pile carry counters or a commander's recorded casts. The thumb is
+     * too small to draw them on, and the card carrying them is often not the top one (a
+     * suspended card under a newer exile), so the tile says "something in here is marked".
+     */
+    marked?: number
+    /**
      * Show the thumb column. Off only where the tiles are too narrow for a thumb *and* the
      * zone's name — the phone's row once it holds five piles (a sideboard beside a command
      * zone), where the name is what identifies the tile.
@@ -57,6 +63,7 @@ const props = withDefaults(
     label: null,
     dense: false,
     revealed: () => [],
+    marked: 0,
     thumb: true,
   },
 )
@@ -65,8 +72,10 @@ const props = withDefaults(
 const shown = computed(() => props.revealed[0] ?? props.top)
 
 const ariaLabel = computed(() => {
-  const base = `${zoneLabel(props.zone)}, ${props.count} ${props.count === 1 ? 'card' : 'cards'}`
-  return props.revealed.length > 0 ? `${base}, ${revealedTopLabel(props.revealed)}` : base
+  let label = `${zoneLabel(props.zone)}, ${props.count} ${props.count === 1 ? 'card' : 'cards'}`
+  if (props.revealed.length > 0) label = `${label}, ${revealedTopLabel(props.revealed)}`
+  if (props.marked > 0) label = `${label}, ${props.marked} with counters`
+  return label
 })
 </script>
 
@@ -80,7 +89,14 @@ const ariaLabel = computed(() => {
   >
     <!-- Fixed-width thumb column, so three tiles line their text up whatever they show. -->
     <span v-if="thumb" class="shrink-0" :class="dense ? 'w-5' : 'w-7'">
-      <PlayCard v-if="shown" :card="shown" :game="game" size="small" :interactive="false" />
+      <PlayCard
+        v-if="shown"
+        :card="shown"
+        :game="game"
+        size="small"
+        :interactive="false"
+        :marks="false"
+      />
       <span
         v-else-if="count > 0"
         class="bg-muted border-border/60 block aspect-[61/85] w-full rounded-sm border"
@@ -106,6 +122,14 @@ const ariaLabel = computed(() => {
         >
           <Eye class="size-2.5" />{{ revealed.length }}
         </span>
+        <span
+          v-if="marked > 0"
+          class="bg-info/15 text-info rounded px-1 text-[0.55rem] leading-3.5 font-semibold tabular-nums"
+          :title="`${marked} ${marked === 1 ? 'card has' : 'cards have'} counters`"
+          aria-hidden="true"
+          data-play-pile-marked
+          >●{{ marked }}</span
+        >
       </span>
     </span>
     <ChevronDown v-if="menu" class="text-muted-foreground/70 size-3 shrink-0" aria-hidden="true" />

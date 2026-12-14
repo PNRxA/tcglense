@@ -29,7 +29,8 @@ use std::collections::BTreeSet;
 use chrono::{DateTime, Utc};
 
 use crate::play::engine::cards::{
-    counter_step, counter_text, counter_total, on_own_battlefield, set_counter, unchanged_counter,
+    countable, counter_step, counter_text, counter_total, on_own_battlefield, set_counter,
+    unchanged_counter,
 };
 use crate::play::engine::log::{
     LibraryLanding, batch_move_text, batch_targets, card_hidden, hidden_label,
@@ -40,7 +41,9 @@ use crate::play::engine::moves::{
 };
 use crate::play::engine::table::{seat_name, seat_pos};
 use crate::play::engine::{ActionError, Changes};
+use crate::play::rng::PlayRng;
 use crate::play::types::{CardId, LogKind, MAX_BATCH_CARDS, Placement, RoomState, SeatId, Zone};
+use crate::play::view::shown_library_cards;
 
 /// The list's own shape, before any card is looked at: not empty, at most
 /// [`MAX_BATCH_CARDS`], no id twice.
@@ -59,16 +62,21 @@ fn check_list(cards: &[CardId]) -> Result<(), ActionError> {
 }
 
 /// One card of a batch as it was before anything moved: what the log may call it, where it
-/// came from and whose it is.
+/// came from, whose it is and whether the move turns it face down.
 struct Before {
     label: Option<String>,
     from: Zone,
     owner: SeatId,
+    down: bool,
 }
 
 /// Move many cards the actor controls to `zone`, as `move_card` moves one. No position and no
 /// `face`: battlefield arrivals enter on their front face and take the auto-layout one at a
 /// time, each placed card already on the board when the next is slotted, so none share a slot.
+/// `face_down` follows the single move's one rule (`moves::going_face_down`): onto the
+/// battlefield, or into exile — where each card lands face down with the actor as the one seat
+/// that may look, exactly as `move_card` puts one there.
+///
 /// For an ordered zone (library, graveyard, exile, command) the list is the moved block's
 /// final top-to-bottom order: `Top` (the default) leaves the first listed on top, `Bottom` the
 /// last listed at the very bottom, and `FromTop(n)` puts the block in at that depth, the first
@@ -77,6 +85,13 @@ struct Before {
 /// order. A card already in `zone` is moved as `move_card` moves it (taken out and put back at
 /// the placement — or, on the battlefield, re-slotted and reset); a `FromTop` depth counts in
 /// the zone as it stands when that card goes in.
+///
+/// A card may be **re-minted** by its own move (`relocate`: a hidden card going face down, a
+/// face-down card going back into hiding). That re-keys that card alone — no other card of the
+/// batch, which is why every card can still be checked against the pre-state — and rides
+/// `Changes::reminted` exactly as for a single move, so every viewer's patch follows it; the
+/// batch's own bookkeeping (the library landing) follows the new id too, and the log line
+/// names no id at all.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn move_cards(
     state: &mut RoomState,
@@ -85,6 +100,7 @@ pub(super) fn move_cards(
     zone: Zone,
     placement: Option<Placement>,
     face_down: Option<bool>,
+    rng: &mut PlayRng,
     now: DateTime<Utc>,
     changes: &mut Changes,
 ) -> Result<(), ActionError> {
@@ -96,106 +112,106 @@ pub(super) fn move_cards(
     if let [id] = cards.as_slice() {
         // One card is exactly `move_card` (no position, no face): same body, same line.
         move_card_core(
-            state, actor, *id, zone, placement, None, None, face_down, None, now, changes,
+            state, actor, *id, zone, placement, None, None, face_down, None, rng, now, changes,
         );
         return Ok(());
     }
 
     let who = seat_name(state, actor);
-    let face_down_now = going_face_down(zone, face_down);
     let before: Vec<Before> = cards
         .iter()
         .filter_map(|id| state.cards.get(id))
-        .map(|card| Before {
-            label: (!move_hides(card.zone, zone, card.face_down, face_down_now))
-                .then(|| card.def.name.clone()),
-            from: card.zone,
-            owner: card.owner,
+        .map(|card| {
+            let down = going_face_down(card.zone, card.face_down, zone, face_down);
+            Before {
+                label: (!move_hides(card.zone, zone, card.face_down, down))
+                    .then(|| card.def.name.clone()),
+                from: card.zone,
+                owner: card.owner,
+                down,
+            }
         })
         .collect();
+    // As `move_card_core` does: the shown library tops as the action began (no card of a batch
+    // is a library card, so no move of it changes them), and every card was shown to the
+    // actor, so a face-down exile arrival makes it the seat that may look.
+    let shown = shown_library_cards(state);
 
     let ordered = matches!(
         zone,
         Zone::Library | Zone::Graveyard | Zone::Exile | Zone::Command
     );
     let placement = placement.unwrap_or(Placement::Top);
-    match placement {
+    // (index in the list, the placement that card goes in with), in the order they move.
+    let steps: Vec<(usize, Placement)> = match placement {
         // Each insert at the top pushes the previous one down: walk the list backwards to
         // leave the first listed on top.
-        Placement::Top if ordered => {
-            for id in cards.iter().rev() {
-                relocate(
-                    state,
-                    actor,
-                    *id,
-                    zone,
-                    Some(Placement::Top),
-                    None,
-                    None,
-                    face_down,
-                    None,
-                    changes,
-                );
-            }
-        }
+        Placement::Top if ordered => (0..cards.len())
+            .rev()
+            .map(|i| (i, Placement::Top))
+            .collect(),
         // The i-th card one deeper than the one before it; a clamped depth lands each at the
         // bottom in turn, so the block keeps list order either way.
-        Placement::FromTop(n) if ordered => {
-            for (i, id) in cards.iter().enumerate() {
+        Placement::FromTop(n) if ordered => (0..cards.len())
+            .map(|i| {
                 let depth = n.saturating_add(u32::try_from(i).unwrap_or(u32::MAX));
-                relocate(
-                    state,
-                    actor,
-                    *id,
-                    zone,
-                    Some(Placement::FromTop(depth)),
-                    None,
-                    None,
-                    face_down,
-                    None,
-                    changes,
-                );
-            }
-        }
+                (i, Placement::FromTop(depth))
+            })
+            .collect(),
         // The bottom, and the unordered zones, append in list order.
-        _ => {
-            for id in &cards {
-                relocate(
-                    state,
-                    actor,
-                    *id,
-                    zone,
-                    Some(placement),
-                    None,
-                    None,
-                    face_down,
-                    None,
-                    changes,
-                );
-            }
-        }
+        _ => (0..cards.len()).map(|i| (i, placement)).collect(),
+    };
+    // Where each listed card is now: its id after the move (a fresh one if its move re-minted
+    // it), `None` for a token that ceased to exist.
+    let mut landed: Vec<Option<CardId>> = vec![None; cards.len()];
+    for (i, at) in steps {
+        let id = cards[i];
+        relocate(
+            state,
+            actor,
+            id,
+            zone,
+            Some(at),
+            None,
+            None,
+            face_down,
+            None,
+            true,
+            &shown,
+            rng,
+            changes,
+        );
+        let now_id = changes
+            .reminted
+            .iter()
+            .rev()
+            .find(|r| r.old == id)
+            .map_or(id, |r| r.new);
+        landed[i] = state.cards.contains_key(&now_id).then_some(now_id);
     }
 
     let from = before.first().map(|b| b.from);
     let from = from.filter(|from| before.iter().all(|b| b.from == *from));
+    let all_down = before.iter().all(|b| b.down);
     let library = (zone == Zone::Library)
-        .then(|| library_landing(state, actor, &cards, &before, placement))
+        .then(|| library_landing(state, actor, &landed, &before, placement))
         .flatten();
     let labels: Vec<Option<String>> = before.into_iter().map(|b| b.label).collect();
-    let text = batch_move_text(&who, &labels, from, zone, library);
+    let text = batch_move_text(&who, &labels, from, zone, all_down, library);
     push_log(state, now, LogKind::Action, Some(actor), text);
 
     Ok(())
 }
 
 /// Where a batch into a library put its block, for the log: `Top` and `Bottom` by name, a
-/// `FromTop` by where the first listed card actually is now (the single move's own phrase);
-/// and whose library — the owners', which are not always the actor's (a borrowed permanent
-/// goes home). `None` when nothing of the block is left to point at (every card a token).
+/// `FromTop` by where the first listed card still on the table actually is now (the single
+/// move's own phrase, under its id after the move); and whose library — the owners', which are
+/// not always the actor's (a borrowed permanent goes home). `None` when nothing of the block is
+/// left to point at (every card a token).
 fn library_landing(
     state: &RoomState,
     actor: SeatId,
-    cards: &[CardId],
+    landed: &[Option<CardId>],
     before: &[Before],
     placement: Placement,
 ) -> Option<LibraryLanding> {
@@ -209,7 +225,7 @@ fn library_landing(
         Placement::Top => "on top of".to_string(),
         Placement::Bottom => "on the bottom of".to_string(),
         Placement::FromTop(_) => {
-            let first = cards.iter().find_map(|id| state.cards.get(id))?;
+            let first = landed.iter().flatten().find_map(|id| state.cards.get(id))?;
             let pos = seat_pos(state, first.owner)?;
             let library = &state.seats[pos].library;
             let index = library.iter().position(|id| *id == first.id)?;
@@ -264,7 +280,8 @@ pub(super) fn tap_cards(
     Ok(())
 }
 
-/// Add `delta` to a named counter on many of the actor's permanents, each checked as `counter`
+/// Add `delta` to a named counter on many of the actor's cards in public zones (#794: the
+/// battlefield, a graveyard, exile face up, the command zone), each checked as `counter`
 /// checks one (the name and step first, then every card). A card the step would not change
 /// (none of that counter to remove, already at the ceiling) is skipped; the batch is refused —
 /// with the single `counter`'s own message — only when it would change **no** card, so a
@@ -282,10 +299,12 @@ pub(super) fn counter_cards(
 ) -> Result<(), ActionError> {
     check_list(&cards)?;
     let trimmed = counter_step(&name, delta)?;
-    // (id, label, hidden label, new total) of every card the step changes.
+    // Each card by `counter`'s own check (`cards::countable`: the view's readability rule,
+    // then the controller / owner) — and, of those, every card the step changes: (id, label,
+    // hidden label, total before, total after).
     let mut changing = Vec::with_capacity(cards.len());
     for id in &cards {
-        let card = on_own_battlefield(state, *id, actor)?;
+        let card = countable(state, *id, actor)?;
         let before = card.counters.get(&trimmed).copied().unwrap_or(0);
         let total = counter_total(before, delta);
         if total != before {
@@ -293,6 +312,7 @@ pub(super) fn counter_cards(
                 *id,
                 (!card_hidden(card)).then(|| card.def.name.clone()),
                 hidden_label(card),
+                before,
                 total,
             ));
         }
@@ -302,22 +322,34 @@ pub(super) fn counter_cards(
     }
 
     let who = seat_name(state, actor);
-    for (id, _, _, total) in &changing {
+    for (id, _, _, _, total) in &changing {
         if let Some(instance) = state.cards.get_mut(id) {
             set_counter(instance, &trimmed, *total);
         }
         changes.cards.insert(*id);
     }
     let text = match changing.as_slice() {
-        [(_, _, label, total)] => {
-            format!("{} ({total})", counter_text(&who, delta, &trimmed, label))
-        }
-        _ => {
-            let labels: Vec<Option<String>> =
-                changing.into_iter().map(|(_, label, _, _)| label).collect();
+        // One card changed: exactly `counter`'s line (the step it really took, the total).
+        [(_, _, label, before, total)] => format!(
+            "{} ({total})",
             counter_text(
                 &who,
-                delta,
+                total > before,
+                total.abs_diff(*before),
+                &trimmed,
+                label
+            )
+        ),
+        // Several: the step asked for (a clamped card took less), no totals.
+        _ => {
+            let labels: Vec<Option<String>> = changing
+                .into_iter()
+                .map(|(_, label, _, _, _)| label)
+                .collect();
+            counter_text(
+                &who,
+                delta > 0,
+                delta.unsigned_abs(),
                 &trimmed,
                 &format!("each of {}", batch_targets(&labels)),
             )

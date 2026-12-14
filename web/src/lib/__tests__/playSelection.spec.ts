@@ -24,6 +24,8 @@ function card(
     y: 0.5,
     attached_to: null,
     power_toughness: null,
+    commander_casts: 0,
+    visible_to: null,
     ...overrides,
   }
 }

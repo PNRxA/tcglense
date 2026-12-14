@@ -44,6 +44,8 @@ function card(id: number, overrides: Partial<PlayCardView> = {}): PlayCardView {
     y: 0.5,
     attached_to: null,
     power_toughness: null,
+    commander_casts: 0,
+    visible_to: null,
     ...overrides,
   }
 }
@@ -274,12 +276,12 @@ describe('the selection menu', () => {
       'plus_one',
       'minus_one',
       'counter_add',
-      'counter_remove',
       'to_hand',
       'to_library_top',
       'to_library_bottom',
       'to_graveyard',
       'to_exile',
+      'to_exile_face_down',
       'to_command',
     ])
   })

@@ -88,6 +88,16 @@ fn seat(state: &RoomState, id: SeatId) -> &SeatState {
     state.seats.iter().find(|s| s.id == id).expect("seat")
 }
 
+/// The id a moved card ended under: going face down out of the hidden sideboard, and face
+/// down back into it, re-mints the card (`Changes::reminted`); anything else keeps its id.
+fn landed(changes: &Changes, old: CardId) -> CardId {
+    changes
+        .reminted
+        .iter()
+        .find(|r| r.old == old)
+        .map_or(old, |r| r.new)
+}
+
 fn mv(card: CardId, zone: Zone) -> Action {
     Action::MoveCard {
         card,
@@ -163,9 +173,15 @@ fn assert_views(state: &RoomState, changes: &Changes) {
                 assert_eq!(card.zone, Zone::Sideboard);
             }
         }
-        // A changed card now in someone else's sideboard reaches this viewer only as removed.
+        // A changed card now in someone else's sideboard reaches this viewer only as removed —
+        // unless it is a re-minted card's new id (a face-down card gone back into the
+        // sideboard), which a viewer that may not see it is never told at all.
+        let fresh: Vec<CardId> = changes.reminted.iter().map(|r| r.new).collect();
         for id in &changes.cards {
-            if hidden.contains(id) {
+            if hidden.contains(id) && fresh.contains(id) {
+                assert!(!patch.removed.contains(id), "{viewer:?}: new id {id} told");
+                assert!(!patch.cards.iter().any(|c| c.id == *id), "{viewer:?}: {id}");
+            } else if hidden.contains(id) {
                 assert!(patch.removed.contains(id), "{viewer:?}: {id} not removed");
             }
         }
@@ -395,7 +411,7 @@ fn the_companion_is_played_from_the_command_zone_in_public() {
 fn face_down_from_the_sideboard_stays_a_card() {
     let (mut state, mut rng) = started();
     let side = seat(&state, ALICE).sideboard[0];
-    step(
+    let changes = step(
         &mut state,
         &mut rng,
         ALICE,
@@ -410,13 +426,37 @@ fn face_down_from_the_sideboard_stays_a_card() {
         },
     );
     assert_eq!(last_log(&state), "Alice moved a card to the battlefield");
+    // Face down out of the hidden sideboard: a new id, the old one told to its owner alone.
+    let old = side;
+    let side = landed(&changes, side);
+    assert_ne!(side, old);
+    assert!(
+        view::patch_for(&state, &changes, Some(ALICE))
+            .removed
+            .contains(&old)
+    );
+    for viewer in [Some(BOB), None] {
+        assert!(
+            !view::patch_for(&state, &changes, viewer)
+                .removed
+                .contains(&old)
+        );
+    }
     let theirs = view::snapshot_for(&state, Some(BOB));
     let shown = theirs.cards.iter().find(|c| c.id == side).unwrap();
     assert!(shown.def.is_none() && shown.face_down);
-    // Back into the sideboard from face down: still never named.
-    step(&mut state, &mut rng, ALICE, mv(side, Zone::Sideboard));
+    // Back into the sideboard from face down: still never named, and re-minted again (every
+    // viewer held the face-down id; nobody but its owner learns the new one).
+    let changes = step(&mut state, &mut rng, ALICE, mv(side, Zone::Sideboard));
     assert_eq!(last_log(&state), "Alice moved a card to the sideboard");
-    assert!(!state.cards[&side].face_down);
+    let back = landed(&changes, side);
+    assert_ne!(back, side);
+    for viewer in [Some(ALICE), Some(BOB), None] {
+        let patch = view::patch_for(&state, &changes, viewer);
+        assert!(patch.removed.contains(&side), "{viewer:?}");
+        assert!(!patch.removed.contains(&back), "{viewer:?}");
+    }
+    assert!(!state.cards[&back].face_down);
 }
 
 #[test]
@@ -502,6 +542,7 @@ fn another_seats_sideboard_id_answers_exactly_like_a_made_up_one() {
                 name: "+1/+1".into(),
                 delta: 1,
             },
+            Action::CommanderCast { card, delta: 1 },
             Action::Reveal {
                 card,
                 revealed: true,
@@ -564,6 +605,13 @@ fn nothing_but_a_move_applies_to_your_own_sideboard_card() {
             Action::Counter {
                 card: mine,
                 name: "+1/+1".into(),
+                delta: 1,
+            },
+            ActionError::WrongZone,
+        ),
+        (
+            Action::CommanderCast {
+                card: mine,
                 delta: 1,
             },
             ActionError::WrongZone,
@@ -908,16 +956,18 @@ fn a_sideboard_card_plays_its_back_face_like_a_hand_card() {
     assert_eq!(state.cards[&side].face_index, 0);
 
     // Face down with a `face`: the face is ignored, and nobody is told what it was.
-    step(
+    let changes = step(
         &mut state,
         &mut rng,
         ALICE,
         mv_face(side, Zone::Battlefield, Some(true), Some(1)),
     );
+    let side = landed(&changes, side);
     assert_eq!(last_log(&state), "Alice moved a card to the battlefield");
     let card = &state.cards[&side];
     assert!(card.face_down && card.face_index == 0);
-    step(&mut state, &mut rng, ALICE, mv(side, Zone::Sideboard));
+    let changes = step(&mut state, &mut rng, ALICE, mv(side, Zone::Sideboard));
+    let side = landed(&changes, side);
 
     // Turned over in hand, then sideboarded: it doesn't wait stuck on its back (nothing can
     // turn it over in there), and the hand → sideboard trip is still "a card".

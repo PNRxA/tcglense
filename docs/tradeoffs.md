@@ -3625,6 +3625,35 @@ worth knowing before changing anything:
   record (it is the only thing that remembers the die came up 17), the client refuses to
   *offer* actions the server would reject (`menuActionsFor`), and the server validates
   ownership and shape and nothing else.
+- **Counters, trackers and designations: recorded, never automated — and four calls in
+  particular.** (a) **Player counters are bounded free text, not a vocabulary.** A fixed list
+  (it was poison / energy / experience) means a deploy for every mechanic Wizards prints —
+  rad, tickets, speed, the Ring's temptation level — and a player who can't track a homebrew
+  counter at all. Free text costs a normaliser (one counter whatever the spelling, no control
+  characters) and a bound (12 names a seat, 1–24 characters and at most 48 bytes each, so
+  the MCP answers' byte caps still have a worst case to pin); `PLAYER_COUNTERS` survives as the SPA's and the assistant's
+  suggestions. (b) **A concede leaves the monarch / the initiative unclaimed instead of
+  handing it on (CR 724.4 / 725.4).** The rule passes it to the active player — or, when the
+  leaving player is the active one, to the next player in turn order. Encoding that is a slice of the rules engine the table refuses to be,
+  and it would be wrong whenever the players' turn pointer is (the turn is a shared pointer,
+  not a gate). Clearing it, in the concede's own log line, is honest: anyone still in takes it
+  with one click. (c) **Commander tax is a per-card field, not a counter.** Every zone change
+  clears counters (CR 400.7 — which is what makes suspend work), but the number of casts from
+  the command zone belongs to the commander for the whole game; as a counter it would vanish
+  the first time the commander died. A field the owner moves is also why it has its own action
+  rather than a reserved counter name. It survives a library re-mint (`library::remint` moves
+  the whole instance under its fresh id — shuffling a commander into the library must not reset
+  its tax), which pairs nothing for anyone: the count is shown only to a viewer who may read
+  the card (`view::sees_def`), and such a viewer reads its name anyway. (d) **A no-op is refused, not logged.** "−" at zero used
+  to bump the version and write "Alice's poison is now 0" — noise in the one record the table
+  keeps, and a patch for nothing. Each refusal says why in its own arm, in the wording the
+  life / counter / commander-damage refusals already used ("life is already at its maximum",
+  "that counter is already at zero", "it is already day", "you already have the city's
+  blessing") — one rule, not one shared string. The SPA disables the buttons that would make
+  one, so the refusal only surfaces in a race (two clicks landing on the same total) and shows
+  like any other refused action. Not built, by design: the Ring-bearer (a card counter plus the `ring` player counter
+  do it) and dungeon progress (a player counter, or a helper card) — both are bookkeeping the
+  generic tools already cover.
 - **A revealed library top is derived, not a stored visibility flag — and a draw ends a
   one-shot reveal.** `reveal_top` stores only the ids the seat showed (`revealed_top`), and
   `keep_top_revealed` only a boolean; what the table sees is `view::shown_top` — the prefix of
@@ -3645,7 +3674,7 @@ worth knowing before changing anything:
   so the absolute positions the peek showed no longer hold. And `move_from_library` exists so a
   mill or "exile the top card" never needs a look first: before it, the only door into a
   library card was a peek, so milling meant privately seeing cards the table had not.
-- **Card ids are re-minted on randomisation — and only there.** A `CardId` is stable for the
+- **Card ids are re-minted on randomisation and across a face-down boundary — and only there.** A `CardId` is stable for the
   life of a room, and that is what lets a patch be small and a client keep a map; but an id
   the table has seen names a card, and the library is not the only place one comes from — a
   revealed top goes to everyone whole, a hand card's id is in its owner's map, a graveyard card
@@ -3661,6 +3690,26 @@ worth knowing before changing anything:
   id swap for no gain. Only the old ids a client may actually hold go into `removed` (the
   seat's shown top, the action's own changed cards) — listing a whole library of ids nobody
   holds would grow every shuffle's patch by the library's size and say nothing.
+  The one other place is a **face-down boundary** (`moves::relocate`, through the same
+  `engine::Remint` record, one per-viewer rule in `view::patch_for`): a card going face down
+  (battlefield or exile) out of a hidden zone, and a face-down card going back into one. There
+  the table is *not* entitled to follow the card — a foretold card is one of several in a hand,
+  and a face-down exiled card is "a face-down card" to everyone but its looker — so an id kept
+  across either crossing would be the leak. A shown top card or a revealed hand card going
+  face down keeps its id: the table watched it go. The old id goes only to the viewers who held
+  it (`HeldBy`), and a new id is never in `removed` — telling a viewer who can't see the card
+  its new id would link the two as surely as keeping the old one.
+- **A face-down exiled card takes no counters and no casts — refused by who asks, never by
+  what it is.** Counters and a commander's cast count are public trackers on public cards;
+  a face-down exiled card is public only as an id. Letting its looker count on it would make
+  the looker's view differ from the scrub by them (so turning one face down sheds them, and
+  they don't come back face up), and every answer `counter` / `commander_cast` could give
+  after reading the card — "that card isn't a commander", "already at zero" — is an oracle
+  to the seats that may not look (its owner included). So `table::tracked_card` refuses it
+  first, `wrong_zone` to the seats it answers to and `not_your_card` to the rest — a function
+  of public facts (`owner`, `visible_to`) alone. A foretold commander's tax is still the
+  owner's to record: turn it face up (or move it) first. Its `commander_casts` stay on the
+  instance throughout — the scrub zeroes them, re-mints carry them.
 - **A per-connection token bucket, not the shared limiter — and it meters frames, not
   actions.** The per-IP and per-user middlewares are request middlewares; after the upgrade
   the socket is outside both of them, and one tab could otherwise drive the room's mutex at
@@ -3707,6 +3756,12 @@ worth knowing before changing anything:
   happen), so `counter_cards` skips those cards — "remove a +1/+1 counter from each of these"
   must not fail because one of them has none — and is refused with `counter`'s own message only
   when no card would change, which is also what keeps a batch of one identical to its twin.
+  **A re-mint mid-batch changes nothing about the rule.** A card going face down out of a
+  hidden zone (or back into one) is re-keyed by its own `relocate`, so a batch's ids can change
+  while it runs; validating every card against the pre-state is still sound because a re-mint
+  touches only the card being moved, and the batch tracks each card's id after its move rather
+  than re-reading the list — so face-down exile in a batch is `move_card`'s one rule, not a
+  second one.
   **Two batches, deliberately different.** The MCP `play_action`'s `actions` is up to 20
   *actions* in a row (each its own version and log line, stopping at the first refusal: a turn
   as a sequence of moves the table watches happen); `move_cards` & co. are one action over many

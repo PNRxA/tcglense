@@ -3,14 +3,17 @@
 //!
 //! The log is public — every seat and every spectator reads the same lines — so the two
 //! naming helpers here are the seam that keeps hidden information hidden. A card the table
-//! was never shown is "a card"; a face-down permanent is "a face-down card".
+//! was never shown is "a card"; a face-down permanent, and a face-down card in exile, is
+//! "a face-down card".
 //!
 //! **One hidden-label helper.** Every log line that names a card goes through
 //! [`hidden_label`] (the card as it stands) or [`move_label`] (the card as it crosses
 //! zones, which decides on the source and destination instead). No arm may format
-//! `card.def.name` into a log line itself: the exceptions are `cards::reveal` and
-//! [`reveal_top_text`] (`reveal_top`), where naming the card *is* the action, and only in
-//! the direction that makes it public. A new action that can name a card is a new caller of these two, never a new
+//! `card.def.name` into a log line itself: the exceptions are `cards::reveal`,
+//! [`reveal_top_text`] (`reveal_top`), `cards::set_face_down` turning a card face up, and
+//! `cards::clone_card` copying a face-down exiled card its looker may read (the copy is a
+//! public token) — where naming the card *is* the action, and only in the direction that
+//! makes it public. A new action that can name a card is a new caller of these two, never a new
 //! rule — the view (`view::card_view`) hides exactly what they hide, and the two must stay
 //! in step.
 
@@ -27,11 +30,12 @@ pub(super) const MAX_NAMED_IN_LINE: usize = 10;
 /// How the log names a card *where it sits*: anything the table has not been shown is
 /// unnamed. A face-down permanent is "a face-down card" (everyone can see something is
 /// there); a card in a hand that its seat has not `revealed`, any library card and any
-/// sideboard card are "a card". Everything else — the battlefield face up, a graveyard, exile, the command
-/// zone — is public, and named.
+/// sideboard card are "a card". A face-down card in exile is "a face-down card" too — even
+/// the seat that may look at it is not the table. Everything else — the battlefield face up,
+/// a graveyard, exile face up, the command zone — is public, and named.
 pub(super) fn hidden_label(card: &CardInstance) -> String {
     match card.zone {
-        Zone::Battlefield if card.face_down => "a face-down card".to_string(),
+        Zone::Battlefield | Zone::Exile if card.face_down => "a face-down card".to_string(),
         _ if card_hidden(card) => "a card".to_string(),
         _ => card.def.name.clone(),
     }
@@ -40,10 +44,10 @@ pub(super) fn hidden_label(card: &CardInstance) -> String {
 /// Whether [`hidden_label`] withholds this card's name — the one predicate a batch line asks.
 pub(super) fn card_hidden(card: &CardInstance) -> bool {
     match card.zone {
-        Zone::Battlefield => card.face_down,
+        Zone::Battlefield | Zone::Exile => card.face_down,
         Zone::Hand => !card.revealed,
         Zone::Library | Zone::Sideboard => true,
-        Zone::Graveyard | Zone::Exile | Zone::Command => false,
+        Zone::Graveyard | Zone::Command => false,
     }
 }
 
@@ -94,9 +98,12 @@ pub(super) fn settle_log(state: &mut RoomState, len_before: usize) -> usize {
 
 /// How the log names a card that moved, without leaking what nobody was shown — the
 /// crossing-zones half of [`hidden_label`]: a card whose source *and* destination are both
-/// hidden — a library, a hand, a sideboard — (or that is going face down) was never shown to
-/// the table and stays "a card",
-/// while one landing somewhere public is named, because everyone is about to see it.
+/// hidden — a library, a hand, a sideboard — (or that is going face down: onto the
+/// battlefield or into exile) was never shown to the table and stays "a card", while one
+/// landing somewhere public is named, because everyone is about to see it. `was_face_down`
+/// covers both face-down zones: a face-down exiled card is a hidden source, so it is "a card"
+/// into a hand, a library or a sideboard and named into a graveyard, the command zone, or
+/// face up onto the battlefield or into exile.
 pub(super) fn move_label(
     name: &str,
     from: Zone,
@@ -174,7 +181,7 @@ fn end_phrase(end: LibraryEnd, n: usize) -> String {
 /// The one line of a no-look `move_from_library`. `labels` are the moved cards in the order
 /// they left, each already through [`move_label`] (library → `to`): a public destination
 /// (graveyard, exile, the battlefield face up) names them — at most [`MAX_NAMED_IN_LINE`] —
-/// a hidden one (the hand, the battlefield face down) gives only the count. `asked` is the
+/// a hidden one (the hand, the battlefield or exile face down) gives only the count. `asked` is the
 /// request's `n`, for the empty-library line.
 pub(super) fn library_move_text(
     who: &str,
@@ -199,6 +206,7 @@ pub(super) fn library_move_text(
     }
     let what = format!("{} of their library", end_phrase(end, labels.len()));
     let line = match to {
+        Zone::Exile if face_down => format!("{who} exiled {what} face down"),
         Zone::Exile => format!("{who} exiled {what}"),
         Zone::Battlefield if face_down => {
             format!("{who} put {what} onto the battlefield face down")
@@ -281,6 +289,7 @@ pub(super) fn batch_move_text(
     labels: &[Option<String>],
     from: Option<Zone>,
     to: Zone,
+    all_face_down: bool,
     library: Option<LibraryLanding>,
 ) -> String {
     let what = match (batch_names(labels), from) {
@@ -295,6 +304,10 @@ pub(super) fn batch_move_text(
     match library {
         Some(LibraryLanding { position, whose }) if to == Zone::Library => {
             format!("{who} put {what} {position} {whose} library")
+        }
+        // As a single move says it: exile face down shows it went down (`what` is a count).
+        _ if all_face_down && to == Zone::Exile => {
+            format!("{who} moved {what} to the {} face down", zone_label(to))
         }
         _ => format!("{who} moved {what} to the {}", zone_label(to)),
     }

@@ -363,13 +363,14 @@ fn a_small_public_batch_names_its_cards_in_list_order() {
 fn one_face_down_card_makes_the_whole_line_a_count() {
     let (mut state, mut rng) = started(2);
     let shown = board(&mut state, &mut rng, 2);
-    let hidden = seat_of(&state, ALICE).hand[0];
+    let from_hand = seat_of(&state, ALICE).hand[0];
+    let hidden_name = card_of(&state, from_hand).def.name.clone();
     act(
         &mut state,
         &mut rng,
         ALICE,
         Action::MoveCard {
-            card: hidden,
+            card: from_hand,
             zone: Zone::Battlefield,
             placement: None,
             x: None,
@@ -378,7 +379,12 @@ fn one_face_down_card_makes_the_whole_line_a_count() {
             face: None,
         },
     );
-    let hidden_name = card_of(&state, hidden).def.name.clone();
+    // Out of a hidden hand face down: re-minted, so the id on the board is a fresh one.
+    let hidden = *seat_of(&state, ALICE)
+        .battlefield
+        .last()
+        .expect("on the board");
+    assert_ne!(hidden, from_hand);
     // Face down → a hand is "a card" to `move_label` (hidden source and destination), so the
     // other two — public on the way out — may not be named beside it either.
     act(
@@ -396,10 +402,18 @@ fn one_face_down_card_makes_the_whole_line_a_count() {
 }
 
 #[test]
-fn going_face_down_in_a_batch_hides_every_card_and_takes_the_creature_row() {
+fn going_face_down_in_a_batch_re_mints_each_card_and_every_patch_follows() {
+    // Each card going face down out of a hidden hand is re-minted by its own move, partway
+    // through the batch: the old ids are gone, the new ones land in list order in the creature
+    // row, the actor's patch drops the old ids and shows the new cards, and Bob's patch never
+    // sees an old id at all — only backs under the new ones.
     let (mut state, mut rng) = started(2);
     let hand: Vec<CardId> = seat_of(&state, ALICE).hand[..3].to_vec();
-    act(
+    let names: Vec<String> = hand
+        .iter()
+        .map(|id| card_of(&state, *id).def.name.clone())
+        .collect();
+    let out = act(
         &mut state,
         &mut rng,
         ALICE,
@@ -414,15 +428,115 @@ fn going_face_down_in_a_batch_hides_every_card_and_takes_the_creature_row() {
         last_log(&state),
         "Alice moved 3 cards from their hand to the battlefield"
     );
-    for id in &hand {
-        let card = card_of(&state, *id);
+    let olds: Vec<CardId> = out.changes.reminted.iter().map(|r| r.old).collect();
+    assert_eq!(olds, hand, "each card re-minted once, in list order");
+    let fresh: Vec<CardId> = out.changes.reminted.iter().map(|r| r.new).collect();
+    assert_eq!(seat_of(&state, ALICE).battlefield, fresh);
+    for (old, new) in hand.iter().zip(&fresh) {
+        assert!(!state.cards.contains_key(old), "{old} survived");
+        let card = card_of(&state, *new);
         assert!(card.face_down);
         assert!((card.y - 0.15).abs() < 1e-6, "the creature row");
+        assert!(out.changes.cards.contains(new));
+        assert!(!out.changes.cards.contains(old));
     }
-    let bobs_view = view::snapshot_for(&state, Some(BOB));
-    for id in &hand {
-        let seen = bobs_view.cards.iter().find(|c| c.id == *id).expect("seen");
-        assert!(seen.def.is_none());
+    // The new ids are distinct slots.
+    let mut spots: Vec<(u32, u32)> = fresh
+        .iter()
+        .map(|id| {
+            (
+                card_of(&state, *id).x.to_bits(),
+                card_of(&state, *id).y.to_bits(),
+            )
+        })
+        .collect();
+    spots.sort();
+    spots.dedup();
+    assert_eq!(spots.len(), 3);
+
+    let mine = view::patch_for(&state, &out.changes, Some(ALICE));
+    for (old, new) in hand.iter().zip(&fresh) {
+        assert!(mine.removed.contains(old));
+        let seen = mine.cards.iter().find(|c| c.id == *new).expect("my card");
+        assert!(seen.def.is_some(), "the controller sees its face-down card");
+    }
+    for viewer in [Some(BOB), None] {
+        let theirs = view::patch_for(&state, &out.changes, viewer);
+        for (old, new) in hand.iter().zip(&fresh) {
+            assert!(!theirs.removed.contains(old), "{viewer:?} learns of {old}");
+            assert!(theirs.cards.iter().all(|c| c.id != *old));
+            let seen = theirs.cards.iter().find(|c| c.id == *new).expect("a back");
+            assert!(seen.def.is_none());
+        }
+        for line in &theirs.log {
+            for name in &names {
+                assert!(!line.text.contains(name.as_str()));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_batch_into_exile_face_down_follows_the_single_move_rule() {
+    // `move_card`'s one rule (`going_face_down`): into exile face down, the actor the seat that
+    // may look; out of a hidden hand, each card re-minted. The line says "face down".
+    let (mut state, mut rng) = started(2);
+    let two: Vec<CardId> = seat_of(&state, ALICE).hand[..2].to_vec();
+    let out = act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::MoveCards {
+            cards: two.clone(),
+            zone: Zone::Exile,
+            placement: None,
+            face_down: Some(true),
+        },
+    );
+    assert_eq!(
+        last_log(&state),
+        "Alice moved 2 cards from their hand to the exile face down"
+    );
+    // Followed by old id: the top placement moves the list backwards, the ids still land in
+    // list order.
+    let new_of = |old: CardId| {
+        out.changes
+            .reminted
+            .iter()
+            .find(|r| r.old == old)
+            .expect("re-minted")
+            .new
+    };
+    let fresh: Vec<CardId> = two.iter().map(|id| new_of(*id)).collect();
+    assert_eq!(out.changes.reminted.len(), 2);
+    assert_eq!(seat_of(&state, ALICE).exile, fresh, "first listed on top");
+    for id in &fresh {
+        let card = card_of(&state, *id);
+        assert!(card.face_down);
+        assert_eq!(card.visible_to, Some(ALICE));
+    }
+    // Bob can't move or count them; Alice moves them back to her hand in one batch.
+    assert_eq!(
+        fails(
+            &mut state,
+            &mut rng,
+            BOB,
+            batch(fresh.clone(), Zone::Graveyard)
+        ),
+        ActionError::NotYourCard
+    );
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        batch(fresh.clone(), Zone::Hand),
+    );
+    assert_eq!(seat_of(&state, ALICE).hand.len(), 7);
+    for id in &fresh {
+        assert!(
+            !state.cards.contains_key(id),
+            "re-minted going back into hiding"
+        );
     }
 }
 
@@ -1214,4 +1328,70 @@ fn tap_cards_like_tap_does_not_refuse_a_card_already_tapped() {
         },
     );
     assert_eq!(last_log(&state), single);
+}
+
+#[test]
+fn counter_cards_answers_each_card_exactly_as_counter_does() {
+    // #794's tracker rule, per card: public zones off the battlefield count; a hand card is
+    // `wrong_zone`, another seat's unrevealed hand card `no_such_card`, a face-down exiled card
+    // `wrong_zone` to its owner and `not_your_card` to anyone else — the batch answers the very
+    // error the single `counter` answers for that card, and changes nothing.
+    let (mut state, mut rng) = started(2);
+    let hand = seat_of(&state, ALICE).hand.clone();
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        batch(vec![hand[0], hand[1]], Zone::Graveyard),
+    );
+    let graveyard = seat_of(&state, ALICE).graveyard.clone();
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::MoveCard {
+            card: hand[2],
+            zone: Zone::Exile,
+            placement: None,
+            x: None,
+            y: None,
+            face_down: Some(true),
+            face: None,
+        },
+    );
+    let exiled = seat_of(&state, ALICE).exile[0];
+    let bobs_hand = seat_of(&state, BOB).hand[0];
+    let counter = |card: CardId| Action::Counter {
+        card,
+        name: "time".to_string(),
+        delta: 1,
+    };
+    let counters = |cards: Vec<CardId>| Action::CounterCards {
+        cards,
+        name: "time".to_string(),
+        delta: 1,
+    };
+    for (actor, odd) in [
+        (ALICE, hand[3]),
+        (ALICE, bobs_hand),
+        (ALICE, exiled),
+        (BOB, exiled),
+    ] {
+        let single = fails(&mut state.clone(), &mut rng, actor, counter(odd));
+        let before = state.clone();
+        let mut cards = if actor == ALICE {
+            graveyard.clone()
+        } else {
+            vec![]
+        };
+        cards.push(odd);
+        assert_eq!(fails(&mut state, &mut rng, actor, counters(cards)), single);
+        assert_eq!(state, before);
+    }
+    // Two graveyard cards (a public zone off the battlefield) take a time counter each.
+    act(&mut state, &mut rng, ALICE, counters(graveyard.clone()));
+    for id in &graveyard {
+        assert_eq!(card_of(&state, *id).counters.get("time"), Some(&1));
+    }
+    assert!(last_log(&state).starts_with("Alice added 1 time counter on each of "));
 }

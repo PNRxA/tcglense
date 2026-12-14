@@ -14,9 +14,10 @@ import PlayCard from '@/components/play/table/PlayCard.vue'
 import PlayCardMenu from '@/components/play/table/PlayCardMenu.vue'
 import PlaySelectionBar from '@/components/play/table/PlaySelectionBar.vue'
 import PlayZoneVerbs from '@/components/play/table/PlayZoneVerbs.vue'
+import PlayCardCounterControls from '@/components/play/table/PlayCardCounterControls.vue'
 import { usePlayTableContext } from '@/composables/usePlayTable'
 import { usePlayPeek } from '@/composables/usePlayPeek'
-import { cardName, zoneLabel } from '@/lib/playTable'
+import { cardName, faceDownLookLabel, isFaceDownExile, zoneLabel } from '@/lib/playTable'
 import type { PlayCardView, PlayPlacement, PlayZone } from '@/lib/api/play'
 
 // Looking through a pile — four jobs that are the same dialog.
@@ -31,9 +32,10 @@ import type { PlayCardView, PlayPlacement, PlayZone } from '@/lib/api/play'
 //    "bottom in random order" (`bottom_random`: the server draws the order, so the player
 //    neither picks nor learns it). Cards can also be pulled straight out to hand / battlefield
 //    / graveyard / bottom one at a time; the rest of the look stays usable after each.
-//    The four commonest moves are buttons; the rest (exile, face down, N-th from the top) sit
-//    behind a per-card "more" menu, so a card's row stays two short lines on a phone instead
-//    of seven buttons wrapping into a column taller than the card.
+//    The four commonest moves are buttons; the rest (exile face up or face down, play face
+//    down, N-th from the top) sit behind a per-card "more" menu, so a card's row stays two
+//    short lines on a phone instead of eight buttons wrapping into a column taller than the
+//    card. "Exile face down" leaves the card in my exile with only me allowed to look.
 // 3. **Searching my library** (`search_library`). The whole library by name with a filter, each
 //    card movable. It ends with a shuffle reminder rather than an automatic shuffle: the
 //    engine enforces nothing, and silently reordering someone's library would be worse than
@@ -156,6 +158,30 @@ function take(card: PlayCardView, zone: PlayZone) {
   if (zone === 'battlefield') table.playCard(card)
   else table.moveCard(card, zone)
   table.closeViewer()
+}
+
+/**
+ * Whether a card gets the owner's two buttons (Play / Hand): anything in my own pile, plus a
+ * face-down card in someone else's exile that I am the one allowed to look at (Gonti, Hostage
+ * Taker's like) — the engine lets that seat move it, turn it up or hand the look on.
+ */
+function buttons(card: PlayCardView): boolean {
+  if (ownPublicZone.value) return true
+  return cardMenu.value && isFaceDownExile(card) && table.mayActOn(card)
+}
+
+/** "Only Ana may look" under a face-down exiled card: who may look is public, what it is isn't. */
+function lookLabel(card: PlayCardView): string {
+  return faceDownLookLabel(card, table.store.mySeatId, table.store.seats)
+}
+
+/** A card I don't own goes back to its owner's hand, whoever moves it. */
+function handLabel(card: PlayCardView): string {
+  return card.owner === table.store.mySeatId ? 'Hand' : "Owner's hand"
+}
+
+function turnFaceUp(card: PlayCardView) {
+  table.runMenuAction('face_up', card)
 }
 
 /** Whether a card in someone else's pile offers a token copy (the menu's own rule). */
@@ -314,9 +340,24 @@ function onOpenChange(value: boolean) {
               />
             </PlayCardMenu>
             <PlayCard v-else :card="card" :game="table.store.game" size="small" />
+            <p
+              v-if="isFaceDownExile(card)"
+              class="text-muted-foreground text-center text-[0.65rem] leading-tight"
+            >
+              {{ lookLabel(card) }}
+            </p>
 
-            <!-- My own pile: the two moves worth a button, so touch never needs the menu. -->
-            <div v-if="ownPublicZone" class="flex justify-center gap-1">
+            <!-- My own public pile: its counters and a commander's casts, as steppers — never
+                 on a face-down exiled card, which takes neither (the engine refuses both for
+                 every seat, its looker included). -->
+            <PlayCardCounterControls
+              v-if="ownZone && !isPeek && viewerZone !== 'hand' && !isFaceDownExile(card)"
+              :card="card"
+            />
+
+            <!-- My own pile (or a face-down exiled card I may act on): the two moves worth a
+                 button, so touch never needs the menu. -->
+            <div v-if="buttons(card)" class="flex flex-wrap justify-center gap-1">
               <Button
                 variant="ghost"
                 size="sm"
@@ -333,7 +374,17 @@ function onOpenChange(value: boolean) {
                 :disabled="!table.canAct.value"
                 @click="take(card, 'hand')"
               >
-                Hand
+                {{ handLabel(card) }}
+              </Button>
+              <Button
+                v-if="isFaceDownExile(card)"
+                variant="ghost"
+                size="sm"
+                class="px-1.5"
+                :disabled="!table.canAct.value"
+                @click="turnFaceUp(card)"
+              >
+                Face up
               </Button>
             </div>
 
@@ -389,6 +440,10 @@ function onOpenChange(value: boolean) {
                   <DropdownMenuContent align="end">
                     <DropdownMenuItem @select="session.pull(card, 'exile', 'top')">
                       Exile
+                    </DropdownMenuItem>
+                    <!-- Only I may look at it once it is there (the server sets `visible_to`). -->
+                    <DropdownMenuItem @select="session.pull(card, 'exile', 'top', true)">
+                      Exile face down
                     </DropdownMenuItem>
                     <DropdownMenuItem @select="session.pull(card, 'battlefield', null, true)">
                       Play face down

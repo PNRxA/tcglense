@@ -59,6 +59,8 @@ function view(
     y: 0.5,
     attached_to: null,
     power_toughness: null,
+    commander_casts: 0,
+    visible_to: null,
     ...overrides,
   }
 }
@@ -74,6 +76,7 @@ function seat(overrides: Partial<PlaySeatSnapshot> & { id: number }): PlaySeatSn
     counters: {},
     commander_damage: {},
     out: false,
+    flags: [],
     connected: true,
     library_count: 80,
     library_top: [],
@@ -119,6 +122,7 @@ function snapshot(): PlaySnapshot {
       view(211, 'battlefield', THEM, { x: 0.2, y: 0.2 }),
     ],
     turn: { number: 2, active_seat: ME, phase: 'main1' },
+    table: { monarch: null, initiative: null, day_night: null },
     log: [],
     winner: null,
   }
@@ -160,8 +164,7 @@ function menuOf(wrapper: ReturnType<typeof mount>, id: number) {
     .find((m) => (m.props('card') as PlayCardView).id === id)!
   return menu.vm as unknown as {
     batch: boolean
-    groups: { items: { id: string }[] }[]
-    choose: (id: string) => void
+    groups: { items: { key: string; run: () => void }[] }[]
   }
 }
 
@@ -188,11 +191,12 @@ describe('PlayTable multi-select', () => {
     await nextTick()
     const menu = menuOf(wrapper, 112)
     expect(menu.batch).toBe(true)
-    expect(menu.groups.flatMap((g) => g.items.map((i) => i.id))).toContain('to_graveyard')
+    const entries = menu.groups.flatMap((g) => g.items)
+    expect(entries.map((i) => i.key)).toContain('to_graveyard')
     // A card outside the selection keeps its own single-card menu.
     expect(menuOf(wrapper, 101).batch).toBe(false)
 
-    menu.choose('to_graveyard')
+    entries.find((i) => i.key === 'to_graveyard')!.run()
     expect(send.mock.calls).toEqual([
       [
         {

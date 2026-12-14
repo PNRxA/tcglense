@@ -167,7 +167,7 @@ since_version (the version you last saw) and settle_seconds 3–5. Stop waiting 
 answers at once (use wait_until \"change\" if the user wants you to keep watching). Tell the \
 user a chat message at the table gets your attention during their turn. The table enforces who may touch what, not the rules of Magic: play by the rules \
 honestly, never claim to see what your seat cannot — another player's hand or sideboard, a \
-library card nobody revealed, a face-down card you don't control — and as the log says each move, \
+library card nobody revealed, a face-down card you don't control or may not look at in exile — and as the log says each move, \
 chat (in the same call) only what it can't. The table hides the user's hand and sideboard (you \
 see only its count) and every library from you — except the top cards a seat reveals to the \
 whole table (its library_top, your own seat's included), which are public and yours to use — \
