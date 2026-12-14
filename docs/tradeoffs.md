@@ -1804,8 +1804,8 @@ page of its own). Two choices to keep:
   bucket is deliberately not offered). **The bracket estimate does not read it.** Wizards'
   current definitions make a two-card infinite a bracket-4 signal, and reading the combo table
   would move the estimate from a *floor* toward a *verdict* — a change to `bracket.rs`'s stated
-  contract (it never asserts a rung the cards don't rule out, and a false positive costs a
-  player two brackets) that the issue left as its own decision; the bracket's caveat now points
+  contract (it never asserts a rung the cards don't rule out, and a false positive can cost a
+  player several brackets) that the issue left as its own decision; the bracket's caveat now points
   at the combos read instead of claiming combos can't be seen. **Licensing and attribution:**
   Commander Spellbook's API documentation asks for sparse traffic and for credit with a link
   back; the backend that publishes the export is MIT-licensed. So the mirror origin is the only
@@ -1827,6 +1827,30 @@ page of its own). Two choices to keep:
   built byte-level splitter (`spellbook::stream`) rather than `serde_json` — parsing 650 MB
   whole was never an option, and a general streaming JSON parser would be a dependency for a
   problem that needs only string boundaries and brace depth.
+- **The bracket estimate reaches bracket 5, models no fast mana, and keeps Tutor as
+  information (the December 2026 ladder).** Wizards' 2026-12-14 revision merged the old
+  Optimized and cEDH rungs into bracket 5, *Unlimited* — "no restrictions at all" — and left
+  mass land denial forbidden through bracket 4. Under the old ladder 5 was a statement about
+  the metagame a deck is built for, so asserting it from a list would have been inventing a
+  fact; now it is simply the rung where everything brackets 1–4 forbid is allowed, so a list
+  holding mass land denial or more than six Game Changers *is* bracket 5 on its cards, and the
+  floor says so. Bracket 1 stays out of reach: it shares bracket 2's card restrictions and
+  differs only in intent, which no list shows. **Fast mana is a caveat, not a name list.**
+  The new rules cap the *fast-mana* Game Changers (none at bracket 3, three at bracket 4), but
+  Scryfall's `game_changer` is a plain boolean; telling Mana Crypt from Rhystic Study would
+  mean a hard-coded list of names, which reproduces Wizards' curation instead of reading it
+  (the stance in `analysis/signals/bracket.rs`) and goes stale silently on the next list
+  change. Unseen fast mana can only push a deck *up*, so ignoring it keeps the estimate a
+  valid floor, and a caveat at brackets 3 and 4 names what wasn't checked. **Tutor stays a
+  category** even though no bracket limits tutors any more: the "every category always
+  reported" contract (and the panel's fixed four chips, the MCP projection) would change
+  shape for no gain, and a tutor count is still useful context — the description says it
+  decides nothing, and a tutor on the Game Changers list already counts there. Extra turns
+  stay guidance for the same reason as before: the rule is *intent* to take more than one,
+  so more than one extra-turn card earns a caveat, never a higher number. The definitions'
+  revision rides every estimate (`rules_as_of`, `rules_source`), because Wizards has said the
+  brackets will keep changing (scheduled check-ins through 2027) and a number is only
+  meaningful against the rules it was computed under.
 - **`cards.token_parts` is nullable, and the NULL is load-bearing.** An empty array means "the
   catalog checked this printing and it makes nothing"; NULL means "this row hasn't been
   rewritten since the column arrived". They are different answers, and collapsing them would

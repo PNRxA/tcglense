@@ -350,6 +350,32 @@ page links a new dated `.txt`, usually around a set release):
    in `catalog/rules/mtg.rs`, and any test naming a renumbered rule), then open a PR. The new
    text ships with the next release.
 
+### Updating the Commander bracket rules
+
+The estimated Commander bracket (`api/src/handlers/decks/analysis/bracket.rs`) encodes one
+revision of Wizards' bracket definitions, hand-translated — there is no file to vendor and
+no sync. Wizards has scheduled check-ins on 2027-03-08, 2027-06-21, 2027-10-04 and 2027-12-13
+(plus any unscheduled change); after each, read the announcement and, if the brackets moved:
+
+1. Edit `bracket.rs`: the `LADDER` labels/descriptions, the `SIGNALS` descriptions, the
+   thresholds (`BRACKET_THREE_GAME_CHANGERS`, `BRACKET_FOUR_GAME_CHANGERS`) and verdict in
+   `estimate_bracket`, the reason sentences, `caveats`, `exhibition_possible`, the module doc
+   and the unit tests. Keep the four categories and the floor contract unless the change is
+   deliberate (`docs/invariants.md` § Decks, `docs/tradeoffs.md`).
+2. If a category's *definition* changed (what counts as mass land denial, an extra turn, a
+   tutor), update its grammar in `analysis/signals/bracket.rs` and its tests. Game Changers
+   themselves need nothing: the `game_changer` flag refreshes with the daily card sync.
+3. Bump `BRACKET_RULES_AS_OF` (ISO date of the announcement) **and** `BRACKET_RULES_SOURCE`
+   (its URL) in `bracket.rs` — they ride every estimate as `rules_as_of`/`rules_source`.
+4. Update the copy that restates the ladder: MCP's `BRACKET_NOTE` and bracket field docs
+   (`mcp/tools/deck_analysis/project.rs`), the `get_deck_analysis` description
+   (`mcp/tools/deck_analysis.rs`), `web/src/lib/bracket.ts` (`ESTIMATABLE_BRACKETS`), the
+   home page demo chip (`web/src/components/home/DeckOverviewDemo.vue`), the web specs'
+   fixtures, and the docs (`docs/invariants.md`, `docs/api-contracts.md`,
+   `docs/tradeoffs.md`, the Decks one-liner in `AGENTS.md`).
+5. `cd api && cargo test` (regenerates `web/src/lib/api/generated/` only if a DTO changed),
+   then the web checks, then open a PR.
+
 ## deploy/ inventory
 
 | File | What it is |

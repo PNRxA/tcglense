@@ -349,6 +349,8 @@ async fn every_kind_on_a_commander_deck_matches_the_rest_read() {
         "reasons",
         "caveats",
         "exhibition_possible",
+        "rules_as_of",
+        "rules_source",
     ] {
         assert_eq!(bracket[field], rest_bracket[field], "bracket.{field}");
     }
@@ -358,7 +360,7 @@ async fn every_kind_on_a_commander_deck_matches_the_rest_read() {
             .unwrap()
             .contains("a floor, not a verdict")
     );
-    assert!([2, 3, 4].contains(&bracket["bracket"].as_i64().unwrap()));
+    assert!([2, 3, 4, 5].contains(&bracket["bracket"].as_i64().unwrap()));
     for (ours, theirs) in bracket["categories"]
         .as_array()
         .unwrap()
@@ -984,6 +986,8 @@ fn assert_kind_matches(kind: &str, ours: &Value, theirs: &Value) {
                     "reasons",
                     "caveats",
                     "exhibition_possible",
+                    "rules_as_of",
+                    "rules_source",
                 ],
                 "bracket",
             );

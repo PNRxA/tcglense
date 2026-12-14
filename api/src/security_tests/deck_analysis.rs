@@ -610,7 +610,8 @@ async fn the_bracket_is_estimated_only_for_commander() {
     // sits on its floor — and says so, with the whole ladder and the caveats that make a
     // floor honest.
     assert_eq!(estimate["bracket"], 2);
-    assert_eq!(estimate["label"], "Core");
+    assert_eq!(estimate["label"], "Battlecruiser");
+    assert_eq!(estimate["rules_as_of"], "2026-12-14");
     assert_eq!(estimate["ladder"].as_array().expect("ladder").len(), 5);
     assert_eq!(
         estimate["categories"].as_array().expect("categories").len(),

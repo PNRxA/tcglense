@@ -44,8 +44,9 @@ pub const MAX_LISTED_PRICE_LINES: usize = 50;
 
 /// The bracket's standing caveat, on every bracket result.
 pub const BRACKET_NOTE: &str = "An estimate and a floor, not a verdict: the lowest bracket \
-     (2, 3 or 4) the deck's cards do not rule out. Brackets 1 and 5 are about intent, which a \
-     list cannot show; read `reasons` and `caveats`.";
+     (2, 3, 4 or 5) the deck's cards do not rule out. Bracket 1 differs from 2 only in intent, \
+     which a list cannot show, and fast mana, combos and extra-turn plans are not checked; read \
+     `reasons` and `caveats`.";
 
 /// The first `max` of `items`, and whether any were left out.
 pub(super) fn capped<T>(items: Vec<T>, max: usize) -> (Vec<T>, bool) {
@@ -423,7 +424,7 @@ pub struct BracketOut {
     pub note: &'static str,
     /// The format it was estimated for (always Commander).
     pub format: String,
-    /// 2, 3 or 4 — the floor.
+    /// 2, 3, 4 or 5 — the floor.
     pub bracket: i32,
     pub label: String,
     pub description: String,
@@ -433,8 +434,13 @@ pub struct BracketOut {
     pub caveats: Vec<String>,
     /// Every category, whether or not the deck holds any.
     pub categories: Vec<BracketCategoryOut>,
-    /// Whether the deck also clears bracket 1's extra bar — still the builder's call.
+    /// Whether nothing in the list rules out bracket 1 (true exactly at bracket 2) — still
+    /// the builder's call.
     pub exhibition_possible: bool,
+    /// The date (`YYYY-MM-DD`) of the bracket definitions the estimate applies.
+    pub rules_as_of: String,
+    /// The Wizards article those definitions were published in.
+    pub rules_source: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -478,6 +484,8 @@ pub fn bracket(estimate: DeckBracketEstimate) -> BracketOut {
             .map(bracket_category)
             .collect(),
         exhibition_possible: estimate.exhibition_possible,
+        rules_as_of: estimate.rules_as_of,
+        rules_source: estimate.rules_source,
     }
 }
 

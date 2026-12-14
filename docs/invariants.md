@@ -840,7 +840,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `{ deck_id?, handle?, precon?, kind, <kind>: … }`, a compact projection (`tools/deck_analysis/`) of the REST
   DTO that drops presentation-only fields and full card payloads (cards become `CardLine`s)
   but never a caveat: a `null` stays `null` (unknown, never zero or `[]`), the bracket stays
-  a floor (2, 3 or 4) with a static note and is `null` off Commander, `odds` keeps `is_floor`
+  a floor (2, 3, 4 or 5) with a static note, carries `rules_as_of`/`rules_source`, and is `null` off Commander, `odds` keeps `is_floor`
   (per condition and overall) and its `caveats` (the role floor, the command zone), combos keep
   `available: false` ≠ "no combos", mana keeps its `caveats` and `unchecked_count`, pricing's
   `total_usd` is the deck's value, the goldfish echoes its seed, and every capped list keeps
@@ -1857,18 +1857,27 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   partition of the deck — and it holds **every** row, maybeboards included, because the list a
   page narrows by it shows them (the counts don't). Three route mirrors, like every analysis read.
   **The bracket estimate is a floor, not a verdict** (`analysis::bracket`): it reports the
-  lowest of Wizards' rungs the deck's cards don't rule out and is **only ever 2, 3 or 4** —
-  1 (Exhibition) and 5 (cEDH) are claims about *intent*, so asserting either from a list would
-  be inventing a fact. It answers `null` for every format but `commander`, the one the ladder
-  is defined for. Only two categories decide the number (any mass land denial, or more than
-  three Game Changers, is bracket 4; one to three Game Changers is 3); extra turns and tutors
-  are **reported and never decisive**, because what brackets 2 and 3 actually forbid —
-  *chaining* extra turns — isn't in the list, and a caveat saying so ships with every response.
+  lowest of Wizards' rungs the deck's cards don't rule out and is **only ever 2, 3, 4 or 5,
+  never 1** — bracket 1 (Exhibition) shares bracket 2's card restrictions and differs only in
+  *intent*, so asserting it from a list would be inventing a fact, while bracket 5 (Unlimited)
+  is "no restrictions" and a list *can* establish it. It answers `null` for every format but
+  `commander`, the one the ladder is defined for. Only two categories decide the number: any
+  mass land denial or more than six Game Changers is bracket 5, four to six Game Changers is
+  4, one to three is 3, none of either is 2 (`exhibition_possible` is exactly `bracket == 2`).
+  Extra turns and tutors are **reported and never decisive** — the extra-turn rule is about
+  *intent* to take more than one (a caveat flags more than one such card), and no bracket
+  limits tutors. **Fast mana is not modelled**: brackets 3 and 4 cap fast-mana Game Changers,
+  but `game_changer` is a plain boolean and a hard-coded name list would reproduce Wizards'
+  curation, so a caveat says so instead — unseen fast mana can only push a deck higher, so the
+  floor holds. The rules version is on the wire: `BRACKET_RULES_AS_OF` + `BRACKET_RULES_SOURCE`
+  ride every estimate as `rules_as_of`/`rules_source` and **must be bumped together with any
+  change to the ladder, the verdict, the descriptions or the caveats**
+  (`docs/operations.md` § Updating the Commander bracket rules).
   Game Changers are read off the catalog's `game_changer` column (Wizards' curated list,
   published on the card); the other three are a **grammar over oracle text**
   (`analysis/signals/bracket.rs`) built on `rules`'s `ability_lines`/`has_word` rather than a second
-  copy of them — same stance as the construction rules, since a false positive costs a player
-  two brackets: every predicate declines when unsure, and every counted card rides the
+  copy of them — same stance as the construction rules, since a false positive can cost a player
+  three brackets (one mass land denial card is 2 → 5): every predicate declines when unsure, and every counted card rides the
   response so the number can be audited. The ladder's labels **ship in the payload** instead
   of being mirrored client-side like the format table above: the panel that draws them doesn't
   exist until the response lands, so a mirror would buy nothing and could drift.

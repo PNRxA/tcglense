@@ -1124,8 +1124,8 @@ cards become `CardLine`s, and every capped list keeps its exact count beside it 
   card_count, unclassified_count }` — every role, held or not; not a partition of the deck.
 - `bracket`: `null` unless the deck's format is Commander, else `{ note, format, bracket,
   label, description, reasons, caveats, categories: [{ signal, label, description, count,
-  decisive, cards (≤ 25), truncated }], exhibition_possible }` — `bracket` is 2, 3 or 4, a
-  floor; `note` (static, `BRACKET_NOTE`) says so.
+  decisive, cards (≤ 25), truncated }], exhibition_possible, rules_as_of, rules_source }` —
+  `bracket` is 2, 3, 4 or 5, a floor; `note` (static, `BRACKET_NOTE`) says so.
 - `tokens`: `{ tokens: [{ key, name, type_line, card: CardLine | null, sources (≤ 10),
   source_count, sources_truncated }] (≤ 50), total, truncated, unchecked_count }` — which
   tokens, never how many.
@@ -2687,11 +2687,14 @@ breach" is worse than a miss. A `severity` of `warning` means "not finished bein
 and leaves `legal` true; only an `error` clears it.
 
 `DeckBracketEstimate = { format_key, format_label, bracket, label, description, ladder,
-reasons, caveats, categories, exhibition_possible }` — the **estimated Commander bracket**.
-`bracket` is the *lowest* rung the deck's cards don't rule out and is only ever **2, 3 or 4**:
-brackets 1 (Exhibition) and 5 (cEDH) are claims about intent, which no decklist settles, so
-the estimate never asserts them (`exhibition_possible` says whether the deck at least clears
-bracket 1's extra bar). The whole `ladder` (`DeckBracketLevel[] = { bracket, label,
+reasons, caveats, categories, exhibition_possible, rules_as_of, rules_source }` — the
+**estimated Commander bracket**, against Wizards' ladder of Exhibition, Battlecruiser, Clash,
+High-Power and Unlimited. `bracket` is the *lowest* rung the deck's cards don't rule out and
+is only ever **2, 3, 4 or 5**: bracket 1 (Exhibition) shares bracket 2's card restrictions and
+differs only in intent, which no decklist settles, so the estimate never asserts it
+(`exhibition_possible` is true exactly when `bracket` is 2 — nothing in the list rules
+bracket 1 out). `rules_as_of` (`YYYY-MM-DD`) and `rules_source` (the Wizards article URL) name
+the revision of the bracket definitions the estimate applies. The whole `ladder` (`DeckBracketLevel[] = { bracket, label,
 description }`, all five rungs) ships **with every response** rather than being mirrored
 client-side — unlike the format table, the panel that draws it doesn't exist until the
 response lands. `categories` is always all four `DeckBracketCategory = { signal, label,
@@ -2699,12 +2702,13 @@ description, count, decisive, cards }` in a fixed order (`game_changer`, `mass_l
 `extra_turn`, `tutor`), where `count` is distinct card **names** and `cards`
 (`{ card_id, name, quantity }`) is that list capped at 50 — so a count can always be audited
 against the cards it was made of. Only the first two decide the number: **any** mass land
-denial or **more than three** Game Changers is bracket 4, one to three Game Changers is
-bracket 3, none of either is bracket 2. Extra turns and tutors are reported and never decide,
-because brackets 2 and 3 both allow them and what they forbid — *chaining* extra turns,
-tutoring "too much" — isn't in the list. `reasons` and `caveats` are ready-to-render
-sentences; `caveats` is never empty, since a floor is only honest alongside what it couldn't
-see (two-card infinite combos are not detected).
+denial or **more than six** Game Changers is bracket 5, four to six Game Changers is bracket 4,
+one to three is bracket 3, none of either is bracket 2. Extra turns and tutors are reported and
+never decide: the extra-turn rule is about *intent* to take more than one, and no bracket
+limits tutors. Fast mana among the Game Changers is not modelled (a caveat says so). `reasons`
+and `caveats` are ready-to-render sentences; `caveats` is never empty, since a floor is only
+honest alongside what it couldn't see (fast mana, two-card combos, an extra-turn plan,
+intent) — at bracket 5 it is the one sentence saying nothing above it remains to rule out.
 `GoldfishHand = { seed, mulligans, opening, draws, to_bottom, hand, bottomed, library_size,
 library_total, section_ids }`, where `hand`/`bottomed` are full `Card` payloads and `hand` is
 in draw order (opening first, then each draw-step card).

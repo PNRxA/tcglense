@@ -27,8 +27,8 @@ use super::{
 /// Whether the card denies everyone their lands: destroying, bouncing, or sacrificing them
 /// as a group, or stopping them untapping at all.
 ///
-/// Brackets 1–3 allow none of it, so this is the one category that can move a deck straight
-/// to bracket 4 — which is why it declines on every shape that merely *mentions* lands.
+/// Brackets 1–4 allow none of it, so this is the one category that can move a deck straight
+/// to bracket 5 — which is why it declines on every shape that merely *mentions* lands.
 /// Cards that put lands **onto the battlefield** or return them **from a graveyard** are
 /// ramp, and are excluded by name rather than by hoping the verb list misses them
 /// (Splendid Reclamation is "Return all land cards from your graveyard …", which is the
@@ -43,7 +43,7 @@ pub(crate) fn is_mass_land_denial(card: &CardFacts) -> bool {
         // Locking lands down is denial without removing anything (Winter Orb, Back to
         // Basics). Both lock branches demand the WHOLE TABLE, not merely a plural: a
         // restriction you place on yourself is a cost, and one you place on a single target
-        // is tempo — neither is the thing brackets 1 to 3 forbid.
+        // is tempo — neither is the thing brackets 1 to 4 forbid.
         if denies_the_table(sentence)
             && (sentence.contains("don't untap")
                 || sentence.contains("doesn't untap")

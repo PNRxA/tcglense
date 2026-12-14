@@ -11,6 +11,7 @@ import {
 import { useDetailModalLink } from '@/composables/useDetailModalLink'
 import { bracketBar, bracketTone, ESTIMATABLE_BRACKETS } from '@/lib/bracket'
 import { normalizeFormatKey } from '@/lib/legality'
+import { formatEffectiveDate } from '@/lib/rules'
 
 // The deck page's **estimated Commander bracket**: where the deck sits on Wizards' 1–5
 // ladder, so two players can compare decks before a game instead of finding out on turn
@@ -20,9 +21,10 @@ import { normalizeFormatKey } from '@/lib/legality'
 //
 // The estimate is a **floor**, and the panel is built to say so rather than hide it: the
 // reasons say what moved it, every counted card is listed so the number can be audited, and
-// the caveats name what a decklist simply cannot show (combos, whether extra turns get
-// chained, what the deck was built for). A power rating nobody can check is a power rating
-// nobody believes.
+// the caveats name what a decklist simply cannot show (combos, which Game Changers are fast
+// mana, an extra-turn plan, what the deck was built for). A power rating nobody can check is
+// a power rating nobody believes. The bracket definitions it applies are Wizards', revised
+// from time to time, so the details also say which revision (`rules_as_of`) and link it.
 //
 // That honesty is a lot of text for something most visits only glance at, so the resting
 // state is **two rows**: the rung, and one chip per category — including the zeroes, which
@@ -80,6 +82,11 @@ const pending = computed(() => canBeEstimated.value && bracketQuery.isPending.va
 const updating = computed(() => bracketQuery.isFetching.value && !pending.value)
 
 const tone = computed(() => bracketTone(estimate.value?.bracket ?? 0))
+
+/** The bracket definitions' date, worded like the Comprehensive Rules' effective date. */
+const rulesAsOf = computed(() =>
+  estimate.value ? formatEffectiveDate(estimate.value.rules_as_of) : '',
+)
 
 const expanded = ref(false)
 const detailsId = useId()
@@ -165,8 +172,8 @@ const { hrefFor, onActivate, warm } = useDetailModalLink()
           The lowest bracket this {{ estimate.format_label }} deck's cards don't rule out.
         </p>
 
-        <!-- The whole ladder, so the estimate is read in context. Brackets 1 and 5 are
-          greyed: they weren't ruled out, they're just not something a list can establish. -->
+        <!-- The whole ladder, so the estimate is read in context. Bracket 1 is greyed: it
+          wasn't ruled out, it's just not something a list can establish. -->
         <ol class="grid grid-cols-5 gap-1.5">
           <li v-for="rung in estimate.ladder" :key="rung.bracket" :title="rung.description">
             <div
@@ -244,6 +251,16 @@ const { hrefFor, onActivate, warm } = useDetailModalLink()
           <ul class="text-muted-foreground mt-1.5 space-y-1 text-xs">
             <li v-for="(caveat, index) in estimate.caveats" :key="index">{{ caveat }}</li>
           </ul>
+          <p class="text-muted-foreground mt-3 text-xs" data-testid="bracket-rules-as-of">
+            <a
+              :href="estimate.rules_source"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="underline-offset-2 hover:underline"
+              >Bracket rules as of <time :datetime="estimate.rules_as_of">{{ rulesAsOf }}</time
+              ><span class="sr-only"> (opens in a new tab)</span></a
+            >
+          </p>
         </section>
       </div>
     </CardContent>
