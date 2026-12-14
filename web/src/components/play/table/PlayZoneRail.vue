@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import PlayCard from '@/components/play/table/PlayCard.vue'
 import PlayCardMenu from '@/components/play/table/PlayCardMenu.vue'
+import PlayHandRandomItems from '@/components/play/table/PlayHandRandomItems.vue'
 import PlayZonePile from '@/components/play/table/PlayZonePile.vue'
 import {
   DropdownMenu,
@@ -128,6 +129,7 @@ function hover(event: PointerEvent | FocusEvent, card: PlayCardView | null) {
         <DropdownMenuSeparator />
         <DropdownMenuItem @select="table.shuffle()">Shuffle</DropdownMenuItem>
         <DropdownMenuItem @select="table.mulligan()">Mulligan…</DropdownMenuItem>
+        <PlayHandRandomItems />
       </DropdownMenuContent>
     </DropdownMenu>
     <PlayZonePile
@@ -217,6 +219,7 @@ function hover(event: PointerEvent | FocusEvent, card: PlayCardView | null) {
         <DropdownMenuSeparator />
         <DropdownMenuItem @select="table.shuffle()">Shuffle</DropdownMenuItem>
         <DropdownMenuItem @select="table.mulligan()">Mulligan…</DropdownMenuItem>
+        <PlayHandRandomItems />
       </DropdownMenuContent>
     </DropdownMenu>
 

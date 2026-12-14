@@ -15,6 +15,7 @@ export type {
   PlayPeekKind,
   PlayPhase,
   PlayPlacement,
+  PlayRandomHandOutcome,
   PlayRoomStatus,
   PlayRoomSummary,
   PlaySeatSnapshot,

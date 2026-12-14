@@ -1,0 +1,463 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { defineComponent, h, nextTick } from 'vue'
+import { mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
+import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
+import PlayAnnouncements from '../PlayAnnouncements.vue'
+import PlayDiceMenu from '../PlayDiceMenu.vue'
+import PlayRollDialog from '../PlayRollDialog.vue'
+import PlayZoneRail from '../PlayZoneRail.vue'
+import PlayZoneViewer from '../PlayZoneViewer.vue'
+import { usePlayTable } from '@/composables/usePlayTable'
+import { PLAY_ANNOUNCEMENT_MS } from '@/composables/usePlayAnnouncements'
+import { usePlayRoomStore } from '@/stores/playRoom'
+import type {
+  PlayCardView,
+  PlayLogEntry,
+  PlayPatch,
+  PlaySeatSnapshot,
+  PlaySnapshot,
+  PlayZone,
+} from '@/lib/api/play'
+
+// The at-random controls only ever *ask*: each test pins the exact action a control sends (the
+// server draws the result), and the banner pins the one UX rule that matters — a live outcome
+// is shown to everyone, a snapshot's backlog to no one.
+
+const MINE = 1
+const THEIRS = 2
+
+function view(id: number, zone: PlayZone, seat: number, typeLine: string | null): PlayCardView {
+  return {
+    id,
+    def:
+      typeLine === null
+        ? null
+        : {
+            card_id: `c${id}`,
+            game: 'mtg',
+            name: `Card ${id}`,
+            faces: [
+              {
+                name: `Card ${id}`,
+                mana_cost: null,
+                type_line: typeLine,
+                oracle_text: null,
+                power: null,
+                toughness: null,
+                loyalty: null,
+              },
+            ],
+            back_image: false,
+            has_image: false,
+            colors: [],
+            cmc: 1,
+            is_commander: false,
+            is_token: false,
+          },
+    owner: seat,
+    controller: seat,
+    zone,
+    tapped: false,
+    face_down: false,
+    face_index: 0,
+    revealed: false,
+    counters: {},
+    x: 0.5,
+    y: 0.5,
+    attached_to: null,
+    power_toughness: null,
+  }
+}
+
+function seat(over: Partial<PlaySeatSnapshot> & { id: number }): PlaySeatSnapshot {
+  return {
+    seat_index: 0,
+    name: 'Ana',
+    is_host: false,
+    is_assistant: false,
+    deck_name: null,
+    life: 40,
+    counters: {},
+    commander_damage: {},
+    out: false,
+    connected: true,
+    library_count: 80,
+    hand_count: 0,
+    hand: null,
+    battlefield: [],
+    graveyard: [],
+    exile: [],
+    command: [],
+    ...over,
+  }
+}
+
+function logEntry(id: number, kind: PlayLogEntry['kind'], text: string): PlayLogEntry {
+  return { id, at: '2026-01-01T00:00:00Z', kind, seat: MINE, text }
+}
+
+function snapshot(over: Partial<PlaySnapshot> = {}): PlaySnapshot {
+  return {
+    version: 1,
+    status: 'playing',
+    format: 'commander',
+    starting_life: 40,
+    viewer_seat: MINE,
+    seats: [
+      seat({ id: MINE, name: 'Ana', hand_count: 2, hand: [101, 102], graveyard: [121, 122, 123] }),
+      seat({ id: THEIRS, seat_index: 1, name: 'Bo', graveyard: [221], exile: [] }),
+    ],
+    cards: [
+      view(101, 'hand', MINE, 'Instant'),
+      view(102, 'hand', MINE, 'Creature'),
+      view(121, 'graveyard', MINE, 'Artifact Creature — Golem'),
+      view(122, 'graveyard', MINE, 'Sorcery'),
+      view(123, 'graveyard', MINE, 'Legendary Creature — Elf'),
+      view(221, 'graveyard', THEIRS, 'Creature — Bear'),
+    ],
+    turn: { number: 2, active_seat: MINE, phase: 'main1' },
+    log: [logEntry(7, 'random', 'Ana rolled a d20: 3')],
+    winner: null,
+    ...over,
+  }
+}
+
+function patch(version: number, log: PlayLogEntry[]): PlayPatch {
+  return {
+    version,
+    status: 'playing',
+    seats: [],
+    cards: [],
+    removed: [],
+    turn: { number: 2, active_seat: MINE, phase: 'main1' },
+    log,
+    winner: null,
+  }
+}
+
+const mounted: { unmount: () => void }[] = []
+
+function mountTable(state: PlaySnapshot = snapshot()) {
+  const store = usePlayRoomStore()
+  store.game = 'mtg'
+  store.handleMessage({ type: 'snapshot', snapshot: state })
+  const send = vi.spyOn(store, 'send').mockReturnValue(1)
+  let table: ReturnType<typeof usePlayTable> | undefined
+  const Host = defineComponent({
+    setup() {
+      table = usePlayTable()
+      return () =>
+        h('div', [
+          h(PlayDiceMenu),
+          h(PlayZoneRail),
+          h('div', { class: 'relative' }, [h(PlayAnnouncements)]),
+          h(PlayRollDialog),
+          h(PlayZoneViewer),
+        ])
+    },
+  })
+  const wrapper = mount(Host, {
+    attachTo: document.body,
+    global: { plugins: [[VueQueryPlugin, { queryClient: new QueryClient() }]] },
+  })
+  mounted.push(wrapper)
+  return { wrapper, store, send, table: table! }
+}
+
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+function menuItem(label: string): HTMLElement | undefined {
+  return [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((node) =>
+    node.textContent?.trim().startsWith(label),
+  )
+}
+
+/** Open a dropdown by its trigger, then pick the entry whose label starts with `label`. */
+async function pick(trigger: HTMLElement | null | undefined, label: string) {
+  if (!trigger) throw new Error('no trigger')
+  trigger.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
+  trigger.click()
+  await tick()
+  await nextTick()
+  const item = menuItem(label)
+  if (!item) throw new Error(`no menu item "${label}"`)
+  item.click()
+  await tick()
+  await nextTick()
+}
+
+function byLabel(label: string): HTMLElement | null {
+  return document.body.querySelector(`[aria-label="${label}"]`)
+}
+
+function button(label: string): HTMLButtonElement | undefined {
+  return [...document.body.querySelectorAll('button')].find((b) => b.textContent?.trim() === label)
+}
+
+async function openMenu(trigger: HTMLElement | null | undefined) {
+  trigger?.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
+  trigger?.click()
+  await tick()
+  await nextTick()
+}
+
+/** The library tile's menu (the rail is the laptop arrangement in jsdom). */
+function libraryTrigger(): HTMLElement | null {
+  return (
+    document.body.querySelector('[aria-haspopup="menu"][data-play-drop="library"]') ??
+    [...document.body.querySelectorAll<HTMLElement>('[aria-haspopup="menu"]')].find((el) =>
+      el.textContent?.includes('Library'),
+    ) ??
+    null
+  )
+}
+
+beforeEach(() => {
+  setActivePinia(createPinia())
+})
+
+afterEach(() => {
+  while (mounted.length) mounted.pop()?.unmount()
+  document.body.innerHTML = ''
+  vi.restoreAllMocks()
+  vi.useRealTimers()
+})
+
+describe('the dice menu', () => {
+  it('still rolls a d20 in one click, with nothing else in the action', async () => {
+    const { send } = mountTable()
+    await pick(byLabel('Roll or pick at random'), 'd20')
+    expect(send).toHaveBeenCalledWith({ type: 'roll', sides: 20 })
+  })
+
+  it('rolls 3d6 from the custom dialog', async () => {
+    const { send, table } = mountTable()
+    await pick(byLabel('Roll or pick at random'), 'Custom roll')
+    expect(table.rollOpen.value).toBe(true)
+    const count = byLabel('Number of dice') as HTMLInputElement
+    const sides = byLabel('Sides per die') as HTMLInputElement
+    count.value = '3'
+    count.dispatchEvent(new Event('input'))
+    sides.value = '6'
+    sides.dispatchEvent(new Event('input'))
+    await nextTick()
+    button('Roll 3d6')?.click()
+    await nextTick()
+    expect(send).toHaveBeenCalledWith({ type: 'roll', sides: 6, count: 3 })
+    expect(table.rollOpen.value).toBe(false)
+  })
+
+  it('clamps an out-of-range custom roll, and omits count for one die', async () => {
+    const { send, table } = mountTable()
+    table.rollOpen.value = true
+    await nextTick()
+    await nextTick()
+    const count = byLabel('Number of dice') as HTMLInputElement
+    const sides = byLabel('Sides per die') as HTMLInputElement
+    count.value = '50'
+    count.dispatchEvent(new Event('input'))
+    sides.value = '5000'
+    sides.dispatchEvent(new Event('input'))
+    await nextTick()
+    button('Roll 20d1000')?.click()
+    expect(send).toHaveBeenLastCalledWith({ type: 'roll', sides: 1000, count: 20 })
+
+    await tick()
+    table.rollOpen.value = true
+    await tick()
+    await nextTick()
+    const sides2 = byLabel('Sides per die') as HTMLInputElement
+    sides2.value = '1'
+    sides2.dispatchEvent(new Event('input'))
+    await nextTick()
+    button('Roll d2')?.click()
+    expect(send).toHaveBeenLastCalledWith({ type: 'roll', sides: 2 })
+  })
+
+  it('rolls a preset in one tap', async () => {
+    const { send, table } = mountTable()
+    table.rollOpen.value = true
+    await nextTick()
+    await nextTick()
+    button('2d6')?.click()
+    expect(send).toHaveBeenCalledWith({ type: 'roll', sides: 6, count: 2 })
+  })
+
+  it('picks a random player and a random opponent', async () => {
+    const { send } = mountTable()
+    await pick(byLabel('Roll or pick at random'), 'Random player')
+    expect(send).toHaveBeenLastCalledWith({ type: 'random_player', opponent: false })
+    await pick(byLabel('Roll or pick at random'), 'Random opponent')
+    expect(send).toHaveBeenLastCalledWith({ type: 'random_player', opponent: true })
+  })
+
+  it('offers no random opponent when nobody else is still in the game', async () => {
+    const base = snapshot()
+    const { send, table } = mountTable(
+      snapshot({ seats: base.seats.map((s) => (s.id === THEIRS ? { ...s, out: true } : s)) }),
+    )
+    expect(table.canPickOpponent.value).toBe(false)
+    await openMenu(byLabel('Roll or pick at random'))
+    expect(menuItem('Random opponent')?.hasAttribute('data-disabled')).toBe(true)
+    table.randomPlayer(true)
+    expect(send).not.toHaveBeenCalled()
+  })
+})
+
+describe('random from hand', () => {
+  it('sends the outcome and a count clamped to the hand', async () => {
+    const { send } = mountTable()
+    const prompt = vi.spyOn(window, 'prompt').mockReturnValue('5')
+    await pick(libraryTrigger(), 'Discard at random')
+    expect(prompt).toHaveBeenCalled()
+    expect(send).toHaveBeenLastCalledWith({
+      type: 'random_from_hand',
+      count: 2,
+      outcome: 'discard',
+    })
+
+    prompt.mockReturnValue('1')
+    await pick(libraryTrigger(), 'Reveal at random')
+    expect(send).toHaveBeenLastCalledWith({ type: 'random_from_hand', count: 1, outcome: 'reveal' })
+  })
+
+  it('is unavailable with an empty hand', async () => {
+    const base = snapshot()
+    const { send, table } = mountTable(
+      snapshot({
+        seats: base.seats.map((s) => (s.id === MINE ? { ...s, hand: [], hand_count: 0 } : s)),
+      }),
+    )
+    const prompt = vi.spyOn(window, 'prompt').mockReturnValue('1')
+    await openMenu(libraryTrigger())
+    expect(menuItem('Exile at random')?.hasAttribute('data-disabled')).toBe(true)
+    table.randomFromHand('exile')
+    expect(prompt).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
+  })
+})
+
+describe('picking a card at random from a pile', () => {
+  async function openPile(table: ReturnType<typeof usePlayTable>, seatId: number) {
+    table.openViewer({ kind: 'zone', seatId, zone: 'graveyard' })
+    await nextTick()
+    await nextTick()
+    return [...document.body.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+      b.textContent?.includes('Pick at random'),
+    )
+  }
+
+  it('announces any card without proposing candidates, and keeps the viewer open', async () => {
+    const { send, table } = mountTable()
+    await pick(await openPile(table, MINE), 'Any card')
+    expect(send).toHaveBeenCalledWith({ type: 'random_card', seat: MINE, zone: 'graveyard' })
+    expect(table.viewer.value).not.toBeNull()
+    expect(document.body.textContent).toContain('nothing moves')
+  })
+
+  it('proposes the ids of one card type', async () => {
+    const { send, table } = mountTable()
+    await pick(await openPile(table, MINE), 'Creature')
+    expect(send).toHaveBeenCalledWith({
+      type: 'random_card',
+      seat: MINE,
+      zone: 'graveyard',
+      cards: [121, 123],
+    })
+  })
+
+  it("works on an opponent's graveyard", async () => {
+    const { send, table } = mountTable()
+    await pick(await openPile(table, THEIRS), 'Any card')
+    expect(send).toHaveBeenCalledWith({ type: 'random_card', seat: THEIRS, zone: 'graveyard' })
+  })
+
+  it('is disabled on an empty pile and for a spectator', async () => {
+    const base = snapshot()
+    const empty = mountTable(
+      snapshot({ seats: base.seats.map((s) => (s.id === MINE ? { ...s, graveyard: [] } : s)) }),
+    )
+    expect((await openPile(empty.table, MINE))?.disabled).toBe(true)
+    while (mounted.length) mounted.pop()?.unmount()
+    document.body.innerHTML = ''
+    setActivePinia(createPinia())
+
+    const watcher = mountTable(snapshot({ viewer_seat: null }))
+    expect((await openPile(watcher.table, MINE))?.disabled).toBe(true)
+  })
+})
+
+describe('the announcement banner', () => {
+  function shown(): string[] {
+    const region = document.body.querySelector('[data-play-announcements]')
+    return [...(region?.querySelectorAll('p') ?? [])].map((p) => p.textContent?.trim() ?? '')
+  }
+
+  it('is a polite live region that never replays the snapshot backlog', () => {
+    mountTable()
+    const region = document.body.querySelector('[data-play-announcements]')
+    expect(region?.getAttribute('aria-live')).toBe('polite')
+    expect(shown()).toEqual([])
+  })
+
+  it('shows a live outcome to a spectator, then dismisses it', async () => {
+    vi.useFakeTimers()
+    const { store } = mountTable(snapshot({ viewer_seat: null }))
+    store.handleMessage({
+      type: 'patch',
+      patch: patch(2, [
+        logEntry(8, 'action', 'Ana drew a card'),
+        logEntry(9, 'random', 'Ana rolled 3d6: 4, 2, 6 (total 12)'),
+      ]),
+    })
+    await nextTick()
+    expect(shown()).toEqual(['Ana rolled 3d6: 4, 2, 6 (total 12)'])
+
+    vi.advanceTimersByTime(PLAY_ANNOUNCEMENT_MS)
+    await nextTick()
+    expect(shown()).toEqual([])
+  })
+
+  it('shows the actor their own outcome, keeps the newest three, and stays quiet on resync', async () => {
+    const { store } = mountTable()
+    store.handleMessage({
+      type: 'patch',
+      patch: patch(2, [
+        logEntry(8, 'random', 'Ana flipped a coin: heads'),
+        logEntry(9, 'random', 'Ana picked a player at random: Bo'),
+        logEntry(10, 'random', 'Ana rolled a d6: 4'),
+        logEntry(11, 'random', 'Ana rolled a d8: 8'),
+      ]),
+    })
+    await nextTick()
+    expect(shown()).toEqual([
+      'Ana picked a player at random: Bo',
+      'Ana rolled a d6: 4',
+      'Ana rolled a d8: 8',
+    ])
+
+    // A reconnect's snapshot carries a roll this client never saw live: it goes to the log only.
+    store.dismissAnnouncement(9)
+    store.dismissAnnouncement(10)
+    store.dismissAnnouncement(11)
+    store.handleMessage({
+      type: 'snapshot',
+      snapshot: snapshot({
+        version: 5,
+        log: [logEntry(12, 'random', 'Bo rolled a d20: 20')],
+      }),
+    })
+    await nextTick()
+    expect(shown()).toEqual([])
+    expect(store.log.map((e) => e.id)).toEqual([12])
+
+    // …and the next live line after it is news again.
+    store.handleMessage({
+      type: 'patch',
+      patch: patch(6, [logEntry(13, 'random', 'Ana rolled a d4: 1')]),
+    })
+    await nextTick()
+    expect(shown()).toEqual(['Ana rolled a d4: 1'])
+  })
+})

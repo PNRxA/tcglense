@@ -1,4 +1,11 @@
-import type { PlayCardView, PlayLogEntry, PlaySeatSnapshot, PlayZone } from '@/lib/api/play'
+import type {
+  PlayAction,
+  PlayCardView,
+  PlayLogEntry,
+  PlayRandomHandOutcome,
+  PlaySeatSnapshot,
+  PlayZone,
+} from '@/lib/api/play'
 import { seatColor as chartSeatColor } from '@/lib/lifeSeries'
 
 /**
@@ -493,4 +500,151 @@ export function parseCount(raw: string | null, min: number, max: number): number
   const value = Number.parseInt(raw.trim(), 10)
   if (!Number.isFinite(value)) return null
   return Math.min(max, Math.max(min, value))
+}
+
+// ---- server-drawn randomness ---------------------------------------------------------------
+//
+// The table never draws a result itself: every roll, flip and at-random pick is the server's,
+// announced in one public `random` log line. What lives here is only what the client needs to
+// *ask* — bounds mirrored from the engine so no control can request something it refuses, the
+// descriptors the menus render, and the "which of these log lines are news" fold the
+// announcement banner runs on.
+
+/** The engine's `MAX_DICE`: dice in one `roll`. */
+export const PLAY_DICE_MAX = 20
+/** The engine's die bounds: `2..=1000` sides. */
+export const PLAY_DIE_SIDES_MIN = 2
+export const PLAY_DIE_SIDES_MAX = 1000
+
+/** The custom-roll dialog's one-tap presets — the odd dice a card asks for, and 2d6/3d6. */
+export const PLAY_DICE_PRESETS = [
+  { count: 1, sides: 3 },
+  { count: 1, sides: 7 },
+  { count: 1, sides: 100 },
+  { count: 2, sides: 6 },
+  { count: 3, sides: 6 },
+] as const
+
+function clampInt(value: unknown, min: number, max: number, fallback: number): number {
+  const n = typeof value === 'number' ? value : Number.parseInt(String(value ?? '').trim(), 10)
+  if (!Number.isFinite(n)) return fallback
+  return Math.min(max, Math.max(min, Math.round(n)))
+}
+
+/**
+ * Clamp a custom roll into what the engine accepts: `1..=20` dice of `2..=1000` sides. Anything
+ * that isn't a number at all falls back to one d6 — the die people mean when they don't say.
+ */
+export function clampRoll(count: unknown, sides: unknown): { count: number; sides: number } {
+  return {
+    count: clampInt(count, 1, PLAY_DICE_MAX, 1),
+    sides: clampInt(sides, PLAY_DIE_SIDES_MIN, PLAY_DIE_SIDES_MAX, 6),
+  }
+}
+
+/** "d6" for one die, "3d6" for several — the same notation the server's log line uses. */
+export function diceLabel(count: number, sides: number): string {
+  return count === 1 ? `d${sides}` : `${count}d${sides}`
+}
+
+/**
+ * The `roll` action for a clamped request. `count` is omitted for a single die, so the
+ * one-click d4…d20 entries send exactly what they always sent.
+ */
+export function rollAction(sides: number, count = 1): PlayAction {
+  const clamped = clampRoll(count, sides)
+  return clamped.count === 1
+    ? { type: 'roll', sides: clamped.sides }
+    : { type: 'roll', sides: clamped.sides, count: clamped.count }
+}
+
+/** The engine's `MAX_RANDOM_CARDS`: cards one `random_from_hand` may pick. */
+export const PLAY_RANDOM_PICK_MAX = 20
+/** The engine's `MAX_RANDOM_CANDIDATES`: ids one `random_card` may propose. */
+export const PLAY_RANDOM_CANDIDATES_MAX = 100
+
+/** The hand-wide at-random verbs, in menu order. */
+export const PLAY_HAND_RANDOM = [
+  { outcome: 'discard', label: 'Discard at random…', prompt: 'Discard how many cards at random?' },
+  { outcome: 'exile', label: 'Exile at random…', prompt: 'Exile how many cards at random?' },
+  { outcome: 'reveal', label: 'Reveal at random…', prompt: 'Reveal how many cards at random?' },
+] as const satisfies readonly { outcome: PlayRandomHandOutcome; label: string; prompt: string }[]
+
+/**
+ * The most a hand-random prompt may ask for: the engine's cap, and never more than the hand
+ * holds (it would clamp anyway, but a prompt offering 20 from a hand of 3 misleads). `0` means
+ * there is nothing to pick from, and the entries are disabled.
+ */
+export function handRandomMax(handSize: number): number {
+  return Math.max(0, Math.min(PLAY_RANDOM_PICK_MAX, Math.floor(handSize)))
+}
+
+/** The card types a "pick a … at random" may narrow to, in the order they are offered. */
+export const PLAY_CARD_TYPES = [
+  'Creature',
+  'Instant',
+  'Sorcery',
+  'Land',
+  'Artifact',
+  'Enchantment',
+  'Planeswalker',
+  'Battle',
+] as const
+export type PlayCardType = (typeof PLAY_CARD_TYPES)[number]
+
+/** One "a … card at random" entry: the type, and the ids it proposes as candidates. */
+export interface PlayTypeBucket {
+  type: PlayCardType
+  ids: number[]
+}
+
+/**
+ * Group a pile's cards by card type, for "pick a creature card at random".
+ *
+ * Read off the **front face** (a modal DFC in a graveyard is its front), only the part of the
+ * type line before the dash (so a "— Elemental Creature" subtype can't count), and a card in
+ * several types counts in each ("Artifact Creature" is both). A card the table can't see — no
+ * definition, or face down — is skipped: the engine only draws among shown cards and refuses a
+ * candidate list naming one that isn't. A bucket over the engine's candidate cap is left out
+ * rather than truncated, because a truncated list would be a different, unfair pick.
+ */
+export function cardTypeBuckets(cards: PlayCardView[]): PlayTypeBucket[] {
+  const byType = new Map<PlayCardType, number[]>()
+  for (const card of cards) {
+    if (!card.def || card.face_down) continue
+    const typeLine = card.def.faces[0]?.type_line ?? ''
+    const words = new Set((typeLine.split('—')[0] ?? '').split(/\s+/).filter(Boolean))
+    for (const type of PLAY_CARD_TYPES) {
+      if (!words.has(type)) continue
+      const ids = byType.get(type) ?? []
+      ids.push(card.id)
+      byType.set(type, ids)
+    }
+  }
+  return PLAY_CARD_TYPES.flatMap((type) => {
+    const ids = byType.get(type)
+    return ids && ids.length <= PLAY_RANDOM_CANDIDATES_MAX ? [{ type, ids }] : []
+  })
+}
+
+/** The highest log id in a list (0 for none) — log ids are room-monotonic. */
+export function maxLogId(entries: PlayLogEntry[]): number {
+  return entries.reduce((max, entry) => Math.max(max, entry.id), 0)
+}
+
+/**
+ * The `random` lines in `entries` that are news: newer than `watermark`, the highest id this
+ * client has already accounted for. Returns them and the watermark to carry forward.
+ *
+ * The store moves the watermark to the end of every snapshot's log **without** announcing
+ * anything — a snapshot is a backlog (the first hello, a reconnect, a resync), and replaying
+ * its rolls would announce a die that landed minutes ago as though it just did. Only a patch,
+ * which is something that happened *now*, runs through here.
+ */
+export function liveRandomEntries(
+  watermark: number,
+  entries: PlayLogEntry[],
+): { fresh: PlayLogEntry[]; watermark: number } {
+  const fresh = entries.filter((entry) => entry.kind === 'random' && entry.id > watermark)
+  return { fresh, watermark: Math.max(watermark, maxLogId(entries)) }
 }

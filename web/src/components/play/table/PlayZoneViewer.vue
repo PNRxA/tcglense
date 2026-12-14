@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import PlayCard from '@/components/play/table/PlayCard.vue'
 import PlayCardMenu from '@/components/play/table/PlayCardMenu.vue'
+import PlayZoneRandomPick from '@/components/play/table/PlayZoneRandomPick.vue'
 import { usePlayTableContext } from '@/composables/usePlayTable'
 import { cardName, zoneLabel } from '@/lib/playTable'
 import type { PlayCardView, PlayZone } from '@/lib/api/play'
@@ -153,6 +154,14 @@ function pull(card: PlayCardView, zone: PlayZone, placement: 'top' | 'bottom' | 
   pulled.value = new Set(pulled.value).add(card.id)
 }
 
+/** A graveyard or exile on view — anyone's: where "pick a card at random" is offered. */
+const randomPile = computed(() => {
+  const current = state.value
+  if (current?.kind !== 'zone') return null
+  if (current.zone !== 'graveyard' && current.zone !== 'exile') return null
+  return { seatId: current.seatId, zone: current.zone }
+})
+
 function onOpenChange(value: boolean) {
   if (!value) table.closeViewer()
 }
@@ -272,6 +281,13 @@ function onOpenChange(value: boolean) {
       </div>
 
       <div class="mt-4 flex flex-wrap items-center justify-end gap-2">
+        <PlayZoneRandomPick
+          v-if="randomPile"
+          class="mr-auto"
+          :seat-id="randomPile.seatId"
+          :zone="randomPile.zone"
+          :cards="cards"
+        />
         <p v-if="isPeek && !isLookTop" class="text-warning mr-auto text-xs">
           Remember to shuffle when you're done.
         </p>
