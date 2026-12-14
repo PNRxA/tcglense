@@ -17,13 +17,20 @@
 //! `hand::show_hand`) is still hidden from the table, so the log still says "a card". A new
 //! action that can name a card is a new caller of these two, never a new
 //! rule — the view (`view::card_view`) hides exactly what they hide, and the two must stay
-//! in step.
+//! in step. The at-random actions (`engine::random`) are such callers: `random_from_hand`
+//! names its picks through [`move_label`] (discard / exile — they land somewhere public) or
+//! [`hidden_label`] after revealing them, and `random_card` draws only among graveyard / exile
+//! cards the public may read (`view::sees_def` with no viewer — the same rule) and names the
+//! pick through [`hidden_label`].
+
+use std::collections::BTreeSet;
 
 use chrono::{DateTime, Utc};
 
 use crate::play::types::{
     CardInstance, LibraryEnd, LogEntry, LogKind, MAX_LOG, RoomState, SeatId, Zone,
 };
+use crate::play::view::sees_def;
 
 /// How many cards one log line names before it says "and N more" — a 30-card mill or
 /// reveal stays one bounded line (the MCP answers carry log lines under byte caps).
@@ -36,12 +43,18 @@ pub(super) const MAX_NAMED_IN_LINE: usize = 10;
 /// "a card". A face-down card in exile is "a face-down card" too — even the seat that may
 /// look at it is not the table. Everything else — the battlefield face up, a graveyard,
 /// exile face up, the command zone — is public, and named.
+///
+/// Decided by [`sees_def`] — the view's one readability rule — for the public (a spectator,
+/// `viewer: None`, so a `shown_to` grant never counts) with no library top shown (the log
+/// never names a library card through this helper; `reveal_top_text` is the deliberate
+/// exception), so the log and the view cannot drift apart.
 pub(super) fn hidden_label(card: &CardInstance) -> String {
-    match card.zone {
-        Zone::Battlefield | Zone::Exile if card.face_down => "a face-down card".to_string(),
-        Zone::Hand if !card.revealed => "a card".to_string(),
-        Zone::Library | Zone::Sideboard => "a card".to_string(),
-        _ => card.def.name.clone(),
+    if sees_def(card, None, &BTreeSet::new()) {
+        card.def.name.clone()
+    } else if card.face_down && matches!(card.zone, Zone::Battlefield | Zone::Exile) {
+        "a face-down card".to_string()
+    } else {
+        "a card".to_string()
     }
 }
 

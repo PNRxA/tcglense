@@ -13,7 +13,7 @@ use crate::play::engine::table::{
     conceal, require_host, require_seat, seat_name, seat_pos, turn_order,
 };
 use crate::play::engine::{ActionError, Changes, MAX_LIFE, MAX_TOTAL, MIN_LIFE, valid_delta};
-use crate::play::engine::{MAX_DIE_SIDES, MIN_DIE_SIDES};
+use crate::play::engine::{MAX_DICE, MAX_DIE_SIDES, MIN_DIE_SIDES};
 use crate::play::rng::PlayRng;
 use crate::play::types::{
     DayNight, Designation, LogKind, MAX_CHAT, MAX_COUNTER_NAME, MAX_PLAYER_COUNTER_NAME_BYTES,
@@ -364,10 +364,13 @@ pub(super) fn set_active(
     Ok(())
 }
 
+/// Roll `count` dice (missing = 1) — every result drawn here, all of them in one
+/// [`LogKind::Random`] line; one die keeps its original wording.
 pub(super) fn roll(
     state: &mut RoomState,
     actor: SeatId,
     sides: u32,
+    count: Option<u32>,
     rng: &mut PlayRng,
     now: DateTime<Utc>,
 ) -> Result<(), ActionError> {
@@ -375,14 +378,22 @@ pub(super) fn roll(
     if !(MIN_DIE_SIDES..=MAX_DIE_SIDES).contains(&sides) {
         return Err(ActionError::Invalid("a die has between 2 and 1000 sides"));
     }
-    let value = rng.below(sides) + 1;
-    push_log(
-        state,
-        now,
-        LogKind::Action,
-        Some(actor),
-        format!("{who} rolled a d{sides}: {value}"),
-    );
+    let count = count.unwrap_or(1);
+    if count == 0 || count > MAX_DICE {
+        return Err(ActionError::Invalid("roll between 1 and 20 dice"));
+    }
+    let values: Vec<u32> = (0..count).map(|_| rng.below(sides) + 1).collect();
+    let text = if let [value] = values[..] {
+        format!("{who} rolled a d{sides}: {value}")
+    } else {
+        let total: u32 = values.iter().sum();
+        let each: Vec<String> = values.iter().map(u32::to_string).collect();
+        format!(
+            "{who} rolled {count}d{sides}: {} (total {total})",
+            each.join(", ")
+        )
+    };
+    push_log(state, now, LogKind::Random, Some(actor), text);
 
     Ok(())
 }
@@ -399,7 +410,7 @@ pub(super) fn flip_coin(
     push_log(
         state,
         now,
-        LogKind::Action,
+        LogKind::Random,
         Some(actor),
         format!("{who} flipped a coin: {face}"),
     );

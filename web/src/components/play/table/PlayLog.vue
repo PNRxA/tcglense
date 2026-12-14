@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { PanelRightClose, PanelRightOpen, Send } from '@lucide/vue'
+import { Dices, PanelRightClose, PanelRightOpen, Send } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { usePlayTableContext } from '@/composables/usePlayTable'
@@ -91,7 +91,7 @@ function submit() {
           v-for="entry in entries"
           :key="entry.id"
           :class="
-            entry.kind === 'chat'
+            entry.kind === 'chat' || entry.kind === 'random'
               ? 'text-foreground'
               : entry.kind === 'system'
                 ? 'text-muted-foreground italic'
@@ -104,7 +104,17 @@ function submit() {
             :style="{ backgroundColor: colorFor(entry) }"
             aria-hidden="true"
           />
-          <span :class="entry.kind === 'chat' ? 'font-medium' : ''">
+          <!-- A server-drawn outcome (a roll, an at-random pick): marked so it can be found
+            again scrolling back, since it is the one line the table can't re-derive. -->
+          <Dices
+            v-if="entry.kind === 'random'"
+            class="text-primary mr-1 inline-block size-3 align-[-0.125em]"
+            aria-hidden="true"
+          />
+          <span
+            :class="entry.kind === 'chat' || entry.kind === 'random' ? 'font-medium' : ''"
+            :data-play-log-kind="entry.kind"
+          >
             {{ logLine(entry, table.store.seats) }}
           </span>
         </li>

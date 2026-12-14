@@ -46,7 +46,9 @@
 //!   tops. `hand` appends at the end.
 //! - Bounds: `Draw.n` / `LookTop.n` / `MoveFromLibrary.n` 1..=`MAX_DRAW` (clamped to what is
 //!   there), `RevealTop.n` 0..=`MAX_DRAW` (0 stops it), `Mulligan.hand_size`
-//!   ≤ `MAX_HAND_SIZE`, `Roll.sides` in 2..=1000, `Chat.text` 1..=`MAX_CHAT` chars after
+//!   ≤ `MAX_HAND_SIZE`, `Roll.sides` in 2..=1000 and `Roll.count` 1..=[`MAX_DICE`],
+//!   `RandomFromHand.count` 1..=[`MAX_RANDOM_CARDS`], `RandomCard.cards` ≤
+//!   [`MAX_RANDOM_CANDIDATES`], `Chat.text` 1..=`MAX_CHAT` chars after
 //!   trim, `Counter.name` 1..=`MAX_COUNTER_NAME`, `CreateToken.count` 1..=20 (its text
 //!   fields and colour letters bounded in `cards::create_token`), `x`/`y` clamped into
 //!   0.0..=1.0. **Every `delta`** — `Life`, `PlayerCounter`, `CommanderDamage`, `Counter`,
@@ -106,15 +108,19 @@
 //! The old id reaches only the viewers who could hold it ([`Remint::held_by`]); the new id
 //! never rides `removed`. Both face-down directions are decided in the one move body,
 //! `moves::relocate`.
-
-//! Pure: no I/O, no clocks (`now` is passed in), randomness through [`PlayRng`].
+//!
+//! Pure: no I/O, no clocks (`now` is passed in), randomness through [`PlayRng`]. Every random
+//! *outcome* — a roll, a coin, the at-random picks — is drawn here and logged as one
+//! [`LogKind::Random`] line the whole table reads; nothing about a draw comes from, or goes
+//! back privately to, a client.
 //!
 //! The reducer is split by what an action touches: [`moves`] (zones, the library and the
 //! two private peeks), [`library`] (the no-look library moves and the revealed top),
 //! [`cards`] (a permanent's tap / counters / faces / attachments /
 //! control, and minting tokens), [`hand`] (revealing a hand to the table, showing hand cards
-//! to one seat), [`players`] (life, counters, the turn, dice, chat and the
-//! two endings), with [`table`] holding the shared lookups and [`log`] the phrasing. This
+//! to one seat), [`players`] (life, counters, the turn, dice, chat and the two endings),
+//! [`random`] (the at-random picks: cards from the actor's hand, a card from a public zone, a
+//! player), with [`table`] holding the shared lookups and [`log`] the phrasing. This
 //! file keeps the vocabulary ([`Changes`], [`ActionError`], [`Outcome`]), the lifecycle
 //! (`new_room_state` / `new_seat_state` / `start_game` / `set_connected`) and the dispatch.
 
@@ -127,6 +133,7 @@ mod library;
 mod log;
 mod moves;
 mod players;
+mod random;
 mod table;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -157,6 +164,12 @@ pub const MAX_TOTAL: i32 = MAX_LIFE;
 /// Bounds on a `roll`.
 pub const MIN_DIE_SIDES: u32 = 2;
 pub const MAX_DIE_SIDES: u32 = 1000;
+/// How many dice one `roll` may throw.
+pub const MAX_DICE: u32 = 20;
+/// How many cards one `random_from_hand` may pick (then clamped to the hand).
+pub const MAX_RANDOM_CARDS: u32 = 20;
+/// How many candidate ids one `random_card` may propose.
+pub const MAX_RANDOM_CANDIDATES: usize = 100;
 
 /// Is this a `delta` a client may send? Every step — life, player counters, commander
 /// damage, counters on a card — is checked with this **before any arithmetic**: `i32::MIN`
@@ -724,8 +737,19 @@ fn dispatch(
         Action::PassTurn => players::pass_turn(state, actor, now).map(|()| None),
         Action::SetPhase { phase } => players::set_phase(state, actor, phase, now).map(|()| None),
         Action::SetActive { seat } => players::set_active(state, actor, seat, now).map(|()| None),
-        Action::Roll { sides } => players::roll(state, actor, sides, rng, now).map(|()| None),
+        Action::Roll { sides, count } => {
+            players::roll(state, actor, sides, count, rng, now).map(|()| None)
+        }
         Action::FlipCoin => players::flip_coin(state, actor, rng, now).map(|()| None),
+        Action::RandomFromHand { count, outcome } => {
+            random::random_from_hand(state, actor, count, outcome, rng, now, changes).map(|()| None)
+        }
+        Action::RandomCard { seat, zone, cards } => {
+            random::random_card(state, actor, seat, zone, cards, rng, now).map(|()| None)
+        }
+        Action::RandomPlayer { opponent } => {
+            random::random_player(state, actor, opponent, rng, now).map(|()| None)
+        }
         Action::Chat { text } => players::chat(state, actor, text, now).map(|()| None),
         Action::Concede => players::concede(state, actor, now, changes).map(|()| None),
         Action::EndGame { winner } => players::end_game(state, actor, winner, now).map(|()| None),

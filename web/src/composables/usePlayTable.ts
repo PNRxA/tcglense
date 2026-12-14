@@ -17,15 +17,18 @@ import {
   PLAY_COUNTER_NAME_MAX,
   PLAY_DEFAULT_DROP,
   PLAY_LONG_PRESS_MS,
+  PLAY_HAND_RANDOM,
   boardHost,
   canSideboard,
   controlReceivers,
   exceedsDragThreshold,
+  handRandomMax,
   isFaceDownExile,
   mayActOn as mayActOnCard,
   menuActionsFor,
   parseCount,
   pointToFraction,
+  rollAction,
   type PlayMenuAction,
   type PlayMenuActionId,
   type PlayPoint,
@@ -42,6 +45,7 @@ import type {
   PlayDayNight,
   PlayDesignation,
   PlayPlacement,
+  PlayRandomHandOutcome,
   PlaySeatFlag,
   PlayZone,
 } from '@/lib/api/play'
@@ -138,6 +142,8 @@ export interface PlayTableApi extends PlayLibraryApi {
   preview: Ref<PlayPreviewState | null>
   viewer: Ref<PlayViewerState | null>
   tokenOpen: Ref<boolean>
+  /** The custom-roll dialog ("3d6", "a d100"). */
+  rollOpen: Ref<boolean>
   /**
    * Whether I may change the game: it is `playing`, I hold a seat, and that seat is not out.
    * False for a spectator, a seat that conceded and a finished game: every verb stands down.
@@ -205,8 +211,19 @@ export interface PlayTableApi extends PlayLibraryApi {
   shuffle: () => void
   mulligan: () => void
   passTurn: () => void
-  roll: (sides: number) => void
+  /** Roll `count` (default 1) dice of `sides` — the server draws and logs the result. */
+  roll: (sides: number, count?: number) => void
   flipCoin: () => void
+  /** Whether another seat is still in the game, so "random opponent" has someone to pick. */
+  canPickOpponent: ComputedRef<boolean>
+  /** Ask the server to pick a player (or an opponent) at random. Announces only. */
+  randomPlayer: (opponent: boolean) => void
+  /** How many cards a hand-random pick may ask for right now (0 = an empty hand). */
+  handRandomLimit: ComputedRef<number>
+  /** Discard / exile / reveal cards picked at random from my hand, after asking how many. */
+  randomFromHand: (outcome: PlayRandomHandOutcome) => void
+  /** Announce a card picked at random from a pile (optionally among `cards`). Moves nothing. */
+  randomCard: (seatId: number, zone: 'graveyard' | 'exile', cards?: number[]) => void
   chat: (text: string) => void
   /** Step a named counter on a card (`counter`; result ≤ 0 removes it). */
   cardCounter: (card: PlayCardView, name: string, delta: number) => void
@@ -325,6 +342,7 @@ export function usePlayTable(): PlayTableApi {
   const preview = shallowRef<PlayPreviewState | null>(null)
   const viewer = ref<PlayViewerState | null>(null)
   const tokenOpen = ref(false)
+  const rollOpen = ref(false)
   const attachFor = ref<number | null>(null)
   const giveControlFor = ref<number | null>(null)
   const logOpen = ref(true)
@@ -773,9 +791,47 @@ export function usePlayTable(): PlayTableApi {
     send({ type: 'pass_turn' })
   }
 
-  function roll(sides: number) {
+  function roll(sides: number, count = 1) {
     if (!canAct.value) return
-    send({ type: 'roll', sides })
+    send(rollAction(sides, count))
+  }
+
+  // ---- at random ---------------------------------------------------------------------
+  //
+  // The client never draws: each of these only asks, and the result is the server's `random`
+  // log line, which every seat and spectator sees (and the banner announces).
+
+  const canPickOpponent = computed(() =>
+    store.seats.some((seat) => seat.id !== store.mySeatId && !seat.out),
+  )
+
+  function randomPlayer(opponent: boolean) {
+    if (!canAct.value || store.mySeatId === null) return
+    if (opponent && !canPickOpponent.value) return
+    send({ type: 'random_player', opponent })
+  }
+
+  const handRandomLimit = computed(() => {
+    const id = store.mySeatId
+    return id === null ? 0 : handRandomMax(store.cardsIn(id, 'hand').length)
+  })
+
+  function randomFromHand(outcome: PlayRandomHandOutcome) {
+    const max = handRandomLimit.value
+    if (!canAct.value || max === 0) return
+    const entry = PLAY_HAND_RANDOM.find((item) => item.outcome === outcome)
+    const count = parseCount(window.prompt(entry?.prompt ?? 'How many cards?', '1'), 1, max)
+    if (count === null) return
+    send({ type: 'random_from_hand', count, outcome })
+  }
+
+  function randomCard(seatId: number, zone: 'graveyard' | 'exile', cards?: number[]) {
+    if (!canAct.value || store.mySeatId === null) return
+    send(
+      cards && cards.length > 0
+        ? { type: 'random_card', seat: seatId, zone, cards: [...cards] }
+        : { type: 'random_card', seat: seatId, zone },
+    )
   }
 
   function flipCoin() {
@@ -1133,6 +1189,7 @@ export function usePlayTable(): PlayTableApi {
     preview,
     viewer,
     tokenOpen,
+    rollOpen,
     canAct,
     canHost,
     canChat,
@@ -1173,6 +1230,11 @@ export function usePlayTable(): PlayTableApi {
     passTurn,
     roll,
     flipCoin,
+    canPickOpponent,
+    randomPlayer,
+    handRandomLimit,
+    randomFromHand,
+    randomCard,
     chat,
     cardCounter,
     commanderCast,

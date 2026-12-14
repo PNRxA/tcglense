@@ -22,15 +22,15 @@
 //! its owner (`Remint::held_by`) and the seats it was shown to (`private_to` under the old id)
 //! — nobody else; `assert_no_leak` checks every re-mint per chair.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
 
 use super::engine::{self, ActionError, Changes};
 use super::rng::PlayRng;
 use super::types::{
-    Action, CardDef, CardFace, CardId, CardInstance, Designation, RoomState, SeatId, SeatState,
-    Snapshot, Zone,
+    Action, CardDef, CardFace, CardId, CardInstance, Designation, RandomHandOutcome, RoomState,
+    SeatId, SeatState, Snapshot, Zone,
 };
 use super::view;
 
@@ -1712,4 +1712,252 @@ fn revealing_an_already_revealed_hand_is_a_refused_no_op_but_an_empty_hand_is_no
         );
         assert_eq!(last_log(&state), "Alice revealed their hand (no cards)");
     }
+}
+
+// ---------- the at-random hand picks (`random_from_hand`) against reveals and shows ----------
+
+fn at_random(count: u32, outcome: RandomHandOutcome) -> Action {
+    Action::RandomFromHand { count, outcome }
+}
+
+/// Put every card of `seat`'s hand but the first `keep` on top of its library.
+fn trim_hand(state: &mut RoomState, rng: &mut PlayRng, seat: SeatId, keep: usize) {
+    for id in hand(state, seat).into_iter().skip(keep) {
+        step(state, rng, seat, mv(id, Zone::Library));
+    }
+}
+
+#[test]
+fn a_random_reveal_is_the_same_reveal_and_ends_by_the_same_paths() {
+    let (mut state, mut rng) = started();
+    let h = hand(&state, ALICE);
+    // h[0] shown to Bob only, before the reveal.
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        show(BOB, Some(vec![h[0]]), true),
+    );
+    // Reveal the whole hand at random: every card is `revealed`, exactly as `reveal_hand`
+    // would leave it, every chair sees all seven, and h[0] keeps its show to Bob.
+    let changes = step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        at_random(7, RandomHandOutcome::Reveal),
+    );
+    assert_eq!(changes.cards, set(&h), "every card flipped");
+    assert!(changes.private_to.is_empty(), "a reveal is public");
+    assert!(h.iter().all(|id| card_of(&state, *id).revealed));
+    assert_eq!(card_of(&state, h[0]).shown_to, vec![BOB]);
+    for viewer in VIEWERS {
+        assert_eq!(hand_list(&state, viewer, ALICE), h, "{viewer:?}");
+    }
+    assert_eq!(
+        state.log.last().unwrap().kind,
+        super::types::LogKind::Random
+    );
+
+    // A fully revealed hand: a random reveal is the same refused no-op as `reveal_hand`'s.
+    for action in [
+        at_random(1, RandomHandOutcome::Reveal),
+        Action::RevealHand { revealed: true },
+    ] {
+        assert_eq!(
+            refused(&mut state, &mut rng, ALICE, action),
+            ActionError::Invalid("your hand is already revealed")
+        );
+    }
+    // `reveal_hand { revealed: false }` ends a random reveal; the private show outlives it.
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::RevealHand { revealed: false },
+    );
+    assert!(h.iter().all(|id| !card_of(&state, *id).revealed));
+    assert_eq!(hand_list(&state, Some(BOB), ALICE), vec![h[0]]);
+    assert!(hand_list(&state, Some(CARA), ALICE).is_empty());
+
+    // Reveal at random again, then: leaving the hand ends it (`relocate`'s conceal)…
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        at_random(7, RandomHandOutcome::Reveal),
+    );
+    step(&mut state, &mut rng, ALICE, mv(h[1], Zone::Library));
+    assert!(!card_of(&state, h[1]).revealed);
+    // …and so does a concede, in the concede's own line.
+    let changes = step(&mut state, &mut rng, ALICE, Action::Concede);
+    assert!(last_log(&state).starts_with("Alice conceded"));
+    assert!(
+        hand(&state, ALICE)
+            .iter()
+            .all(|id| !card_of(&state, *id).revealed && card_of(&state, *id).shown_to.is_empty())
+    );
+    assert_eq!(changes.private_to, BTreeMap::new());
+    for viewer in [Some(BOB), Some(CARA), None] {
+        assert!(hand_list(&state, viewer, ALICE).is_empty(), "{viewer:?}");
+    }
+}
+
+#[test]
+fn a_random_reveal_over_a_partly_revealed_hand_draws_over_the_whole_hand() {
+    // Not a no-op: something could become public. A pick already revealed stays revealed and
+    // is not re-sent as a change; the line names every pick (all public now).
+    let mut picked_a_revealed_one = false;
+    let mut picked_a_hidden_one = false;
+    for seed in 0..40 {
+        let (mut state, _) = started();
+        let mut rng = PlayRng::seeded(seed);
+        let h = hand(&state, ALICE);
+        for id in &h[..6] {
+            step(
+                &mut state,
+                &mut rng,
+                ALICE,
+                Action::Reveal {
+                    card: *id,
+                    revealed: true,
+                },
+            );
+        }
+        let changes = step(
+            &mut state,
+            &mut rng,
+            ALICE,
+            at_random(1, RandomHandOutcome::Reveal),
+        );
+        let line = last_log(&state);
+        let named: Vec<CardId> = h
+            .iter()
+            .copied()
+            .filter(|id| line.ends_with(&format!(": {}", card_of(&state, *id).def.name)))
+            .collect();
+        assert_eq!(named.len(), 1, "{line}");
+        if named[0] == h[6] {
+            picked_a_hidden_one = true;
+            assert_eq!(changes.cards, set(&[h[6]]));
+        } else {
+            picked_a_revealed_one = true;
+            assert!(changes.cards.is_empty(), "nothing new flipped");
+            assert!(!card_of(&state, h[6]).revealed);
+        }
+    }
+    assert!(picked_a_revealed_one && picked_a_hidden_one);
+}
+
+#[test]
+fn a_shown_card_discarded_or_exiled_at_random_loses_the_show_like_any_move() {
+    // Alice holds x (shown to Bob) and y (hidden). One card at random leaves: whichever it
+    // is lands public, concealed (`relocate`), and the other stays exactly as it was; Cara
+    // learns only what landed, and the line names only that card.
+    let mut hit = BTreeSet::new();
+    for seed in 0..24 {
+        for outcome in [RandomHandOutcome::Discard, RandomHandOutcome::Exile] {
+            let (mut state, mut rng) = started();
+            trim_hand(&mut state, &mut rng, ALICE, 2);
+            let h = hand(&state, ALICE);
+            let (x, y) = (h[0], h[1]);
+            step(&mut state, &mut rng, ALICE, show(BOB, Some(vec![x]), true));
+            let mut rng = PlayRng::seeded(seed);
+            let changes = step(&mut state, &mut rng, ALICE, at_random(1, outcome));
+            let to = if outcome == RandomHandOutcome::Discard {
+                Zone::Graveyard
+            } else {
+                Zone::Exile
+            };
+            let (gone, kept) = if card_of(&state, x).zone == to {
+                (x, y)
+            } else {
+                (y, x)
+            };
+            hit.insert((outcome == RandomHandOutcome::Discard, gone == x));
+            let moved = card_of(&state, gone);
+            assert_eq!(moved.zone, to);
+            assert!(!moved.face_down && !moved.revealed && moved.shown_to.is_empty());
+            assert!(
+                changes.private_to.is_empty(),
+                "a face-up move re-mints nothing"
+            );
+            assert!(changes.reminted.is_empty());
+            assert_eq!(hand(&state, ALICE), vec![kept]);
+            // Every chair sees the card that landed; the one left is as before.
+            for viewer in VIEWERS {
+                assert!(patch_ids(&state, &changes, viewer).0.contains(&gone));
+            }
+            let bob_sees_kept = kept == x;
+            assert_eq!(
+                hand_list(&state, Some(BOB), ALICE).contains(&kept),
+                bob_sees_kept
+            );
+            for viewer in [Some(CARA), None] {
+                assert!(hand_list(&state, viewer, ALICE).is_empty(), "{viewer:?}");
+                let (cards, removed) = patch_ids(&state, &changes, viewer);
+                assert!(
+                    !cards.contains(&kept) && !removed.contains(&kept),
+                    "{viewer:?}"
+                );
+            }
+            let line = last_log(&state);
+            assert!(line.contains(&card_of(&state, gone).def.name), "{line}");
+            assert!(!line.contains(&card_of(&state, kept).def.name), "{line}");
+        }
+    }
+    assert_eq!(hit.len(), 4, "both outcomes, both cards: {hit:?}");
+}
+
+#[test]
+fn a_random_pick_is_uniform_over_a_mixed_hand_and_names_no_slot() {
+    // h[0], h[1] revealed to the table; h[2], h[3] shown to Bob; h[4..7] hidden. One card
+    // discarded at random 7000 times: every card ~1000 (±15%), whatever its visibility, and
+    // the line is the picked card's name alone — no position in it.
+    let (mut base, mut rng) = started();
+    let h = hand(&base, ALICE);
+    for id in &h[..2] {
+        step(
+            &mut base,
+            &mut rng,
+            ALICE,
+            Action::Reveal {
+                card: *id,
+                revealed: true,
+            },
+        );
+    }
+    step(
+        &mut base,
+        &mut rng,
+        ALICE,
+        show(BOB, Some(vec![h[2], h[3]]), true),
+    );
+    let mut counts: BTreeMap<CardId, u32> = BTreeMap::new();
+    for seed in 0..7000 {
+        let mut state = base.clone();
+        let mut rng = PlayRng::seeded(seed);
+        engine::apply(
+            &mut state,
+            ALICE,
+            at_random(1, RandomHandOutcome::Discard),
+            &mut rng,
+            now(),
+        )
+        .expect("accepted");
+        let gone = *seat_of(&state, ALICE)
+            .graveyard
+            .last()
+            .expect("one discarded");
+        let name = &card_of(&state, gone).def.name;
+        assert_eq!(
+            last_log(&state),
+            format!("Alice discarded a card at random: {name}")
+        );
+        *counts.entry(gone).or_default() += 1;
+    }
+    assert_eq!(counts.len(), 7, "{counts:?}");
+    assert!(
+        counts.values().all(|c| (850..=1150).contains(c)),
+        "{counts:?}"
+    );
 }

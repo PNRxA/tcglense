@@ -23,8 +23,8 @@ use serde::{Deserialize, Serialize};
 use crate::handlers::tools::play::registry::{CallerBatch, CallerError};
 use crate::play::engine::ActionError;
 use crate::play::types::{
-    Action, CardId, DayNight, Designation, LibraryEnd, PLAYER_COUNTERS, Phase, Placement, SeatFlag,
-    SeatId, Zone,
+    Action, CardId, DayNight, Designation, LibraryEnd, PLAYER_COUNTERS, Phase, Placement,
+    RandomHandOutcome, SeatFlag, SeatId, Zone,
 };
 
 use super::super::{ToolContext, ToolFailure, input_schema, resolve_game, write};
@@ -97,6 +97,49 @@ impl From<PlayLibraryEnd> for LibraryEnd {
         match end {
             PlayLibraryEnd::Top => LibraryEnd::Top,
             PlayLibraryEnd::Bottom => LibraryEnd::Bottom,
+        }
+    }
+}
+
+/// A public pile a card can be picked from at random (the engine's `Zone`, narrowed to the
+/// two `random_card` accepts).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(rename_all = "snake_case")]
+pub enum PlayPileZone {
+    Graveyard,
+    Exile,
+}
+
+impl From<PlayPileZone> for Zone {
+    fn from(zone: PlayPileZone) -> Self {
+        match zone {
+            PlayPileZone::Graveyard => Zone::Graveyard,
+            PlayPileZone::Exile => Zone::Exile,
+        }
+    }
+}
+
+/// What happens to the cards picked at random from your hand (the engine's
+/// `RandomHandOutcome`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(rename_all = "snake_case")]
+pub enum PlayRandomHandOutcome {
+    /// Into your graveyard.
+    Discard,
+    /// Into your exile.
+    Exile,
+    /// They stay in your hand, revealed to the table.
+    Reveal,
+}
+
+impl From<PlayRandomHandOutcome> for RandomHandOutcome {
+    fn from(outcome: PlayRandomHandOutcome) -> Self {
+        match outcome {
+            PlayRandomHandOutcome::Discard => RandomHandOutcome::Discard,
+            PlayRandomHandOutcome::Exile => RandomHandOutcome::Exile,
+            PlayRandomHandOutcome::Reveal => RandomHandOutcome::Reveal,
         }
     }
 }
@@ -473,11 +516,47 @@ pub enum PlayAction {
     SetPhase {
         phase: PlayPhase,
     },
-    /// Roll a die with this many sides.
+    /// Roll count dice (1–20, default 1) with this many sides (2–1000). The table draws every
+    /// result and logs them (and their total) for everyone.
     Roll {
         sides: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "u32")]
+        count: Option<u32>,
     },
     FlipCoin,
+    /// "Discard / exile / reveal N cards at random": the table picks count cards (1–20; more
+    /// than your hand holds takes the whole hand) at random from YOUR hand — you never choose
+    /// which, and every card counts the same, revealed, shown or not — and discards them
+    /// (graveyard), exiles them, or reveals them (they stay in your hand, revealed exactly as
+    /// by reveal / reveal_hand). A card that leaves your hand stops being revealed or shown.
+    /// A reveal is refused when every card in your hand is already revealed. The log names the
+    /// cards picked.
+    RandomFromHand {
+        count: u32,
+        outcome: PlayRandomHandOutcome,
+    },
+    /// "A card at random from a graveyard / exile": the table picks one card at random from
+    /// any seat's graveyard or exile (seat — yours or another's) and names it in the log.
+    /// Only cards everyone can read are picked: never a face-down exiled card, not even one
+    /// you may look at (naming one in cards is refused). cards (card ids in that zone, at most
+    /// 100) limits the pick to those — e.g. only the creature cards — and the log says how
+    /// many of how many face-up cards. Nothing moves: to act on the pick, its owner moves it
+    /// with move_card.
+    RandomCard {
+        seat: SeatId,
+        zone: PlayPileZone,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "Vec<CardId>")]
+        cards: Option<Vec<CardId>>,
+    },
+    /// "A player / opponent at random": the table picks one seat still in the game (with
+    /// opponent true, never yours) and names it in the log. Nothing else changes — it does
+    /// not pass the turn.
+    RandomPlayer {
+        #[serde(default)]
+        opponent: bool,
+    },
     /// Say something to the table (shown in the log) — what the log of your moves can't say:
     /// targets, choices, reasons.
     Chat {
@@ -603,8 +682,18 @@ impl From<PlayAction> for Action {
             PlayAction::SetPhase { phase } => Action::SetPhase {
                 phase: phase.into(),
             },
-            PlayAction::Roll { sides } => Action::Roll { sides },
+            PlayAction::Roll { sides, count } => Action::Roll { sides, count },
             PlayAction::FlipCoin => Action::FlipCoin,
+            PlayAction::RandomFromHand { count, outcome } => Action::RandomFromHand {
+                count,
+                outcome: outcome.into(),
+            },
+            PlayAction::RandomCard { seat, zone, cards } => Action::RandomCard {
+                seat,
+                zone: zone.into(),
+                cards,
+            },
+            PlayAction::RandomPlayer { opponent } => Action::RandomPlayer { opponent },
             PlayAction::Chat { text } => Action::Chat { text },
             PlayAction::LookTop { n } => Action::LookTop { n },
             PlayAction::SearchLibrary => Action::SearchLibrary,
@@ -653,6 +742,9 @@ pub fn offered(action: &Action) -> bool {
         | Action::SetPhase { .. }
         | Action::Roll { .. }
         | Action::FlipCoin
+        | Action::RandomFromHand { .. }
+        | Action::RandomCard { .. }
+        | Action::RandomPlayer { .. }
         | Action::Chat { .. }
         | Action::LookTop { .. }
         | Action::SearchLibrary
@@ -756,7 +848,10 @@ pub fn tool() -> Tool {
              started it): draw, play or move a card, tap, add counters, change your life, make \
              tokens, reveal your hand or show it to one seat, record a commander cast, take \
              the monarch or the initiative, set day or night, pass the turn, chat, look at or \
-             reveal the top of your library, mill, concede, … — \
+             reveal the top of your library, mill, roll dice, pick cards or a player at random \
+             (the table draws every random result and logs it for everyone — never decide one \
+             yourself; you learn it from the answer, so a move that depends on it goes in your \
+             next call, not the same batch), concede, … — \
              `action` is one move, chosen by its `type`; card ids come from get_play_table. \
              `actions` makes several moves (up to {MAX_BATCH_ACTIONS}) in one call, in order, \
              stopping at the first one the table refuses (the ones before it stay made: the \
@@ -1040,8 +1135,21 @@ mod tests {
             PlayAction::SetPhase {
                 phase: PlayPhase::Combat,
             },
-            PlayAction::Roll { sides: 20 },
+            PlayAction::Roll {
+                sides: 20,
+                count: Some(3),
+            },
             PlayAction::FlipCoin,
+            PlayAction::RandomFromHand {
+                count: 2,
+                outcome: PlayRandomHandOutcome::Discard,
+            },
+            PlayAction::RandomCard {
+                seat: 7,
+                zone: PlayPileZone::Graveyard,
+                cards: Some(vec![1, 2]),
+            },
+            PlayAction::RandomPlayer { opponent: true },
             PlayAction::Chat {
                 text: "hi".to_string(),
             },
@@ -1087,8 +1195,8 @@ mod tests {
                 "{tag} missing from the schema"
             );
         }
-        // …the samples cover every mirror variant (39), and the three left out are not offered.
-        assert_eq!(offered_tags.len(), 39);
+        // …the samples cover every mirror variant (42), and the three left out are not offered.
+        assert_eq!(offered_tags.len(), 42);
         // The placement's `from_top` form is in the schema too.
         assert!(text.contains("from_top"), "{text}");
         for withheld in ["set_active", "end_game", "set_position"] {
@@ -1211,6 +1319,54 @@ mod tests {
     }
 
     #[test]
+    fn the_random_moves_read_their_omitted_fields_as_the_engine_does() {
+        // A roll without count is one die; a random_card without cards is the whole zone; a
+        // random_player without opponent may pick anyone — the same defaults as the socket's.
+        let parsed: PlayAction =
+            serde_json::from_value(serde_json::json!({ "type": "roll", "sides": 6 })).unwrap();
+        assert_eq!(
+            Action::from(parsed),
+            Action::Roll {
+                sides: 6,
+                count: None
+            }
+        );
+        let parsed: PlayAction = serde_json::from_value(
+            serde_json::json!({ "type": "random_card", "seat": 3, "zone": "exile" }),
+        )
+        .unwrap();
+        assert_eq!(
+            Action::from(parsed),
+            Action::RandomCard {
+                seat: 3,
+                zone: Zone::Exile,
+                cards: None
+            }
+        );
+        let parsed: PlayAction =
+            serde_json::from_value(serde_json::json!({ "type": "random_player" })).unwrap();
+        assert_eq!(
+            Action::from(parsed),
+            Action::RandomPlayer { opponent: false }
+        );
+        // Only the two public piles are offered for a random card.
+        for zone in ["library", "hand", "battlefield", "command", "sideboard"] {
+            let refused = serde_json::from_value::<PlayAction>(
+                serde_json::json!({ "type": "random_card", "seat": 3, "zone": zone }),
+            );
+            assert!(refused.is_err(), "{zone}");
+        }
+        for outcome in ["discard", "exile", "reveal"] {
+            let parsed: PlayAction = serde_json::from_value(
+                serde_json::json!({ "type": "random_from_hand", "count": 1, "outcome": outcome }),
+            )
+            .unwrap();
+            let engine = serde_json::to_value(Action::from(parsed)).unwrap();
+            assert_eq!(engine["outcome"], outcome);
+        }
+    }
+
+    #[test]
     fn the_designation_moves_read_as_the_engine_reads_them() {
         // Every designation and flag value the mirror offers is the engine's own on the wire.
         for (mirrored, engine) in [
@@ -1248,6 +1404,7 @@ mod tests {
         let text =
             serde_json::Value::Object((*input_schema::<PlayActionInput>()).clone()).to_string();
         for needle in [
+            "never a face-down exiled card",
             "ring",
             "at most 12",
             "exile",

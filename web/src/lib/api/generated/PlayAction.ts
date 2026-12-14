@@ -4,6 +4,7 @@ import type { PlayDesignation } from "./PlayDesignation";
 import type { PlayLibraryEnd } from "./PlayLibraryEnd";
 import type { PlayPhase } from "./PlayPhase";
 import type { PlayPlacement } from "./PlayPlacement";
+import type { PlayRandomHandOutcome } from "./PlayRandomHandOutcome";
 import type { PlaySeatFlag } from "./PlaySeatFlag";
 import type { PlayZone } from "./PlayZone";
 
@@ -30,4 +31,4 @@ x: number | null, y: number | null,
 /**
  * How many identical tokens (1..=20).
  */
-count: number, } | { "type": "clone_card", card: number, } | { "type": "life", delta: number, } | { "type": "player_counter", name: string, delta: number, } | { "type": "commander_damage", from_seat: number, delta: number, } | { "type": "set_designation", designation: PlayDesignation, held: boolean, } | { "type": "set_seat_flag", flag: PlaySeatFlag, on: boolean, } | { "type": "set_day_night", value: PlayDayNight | null, } | { "type": "pass_turn" } | { "type": "set_phase", phase: PlayPhase, } | { "type": "set_active", seat: number, } | { "type": "roll", sides: number, } | { "type": "flip_coin" } | { "type": "chat", text: string, } | { "type": "look_top", n: number, } | { "type": "search_library" } | { "type": "concede" } | { "type": "end_game", winner: number | null, };
+count: number, } | { "type": "clone_card", card: number, } | { "type": "life", delta: number, } | { "type": "player_counter", name: string, delta: number, } | { "type": "commander_damage", from_seat: number, delta: number, } | { "type": "set_designation", designation: PlayDesignation, held: boolean, } | { "type": "set_seat_flag", flag: PlaySeatFlag, on: boolean, } | { "type": "set_day_night", value: PlayDayNight | null, } | { "type": "pass_turn" } | { "type": "set_phase", phase: PlayPhase, } | { "type": "set_active", seat: number, } | { "type": "roll", sides: number, count?: number, } | { "type": "flip_coin" } | { "type": "random_from_hand", count: number, outcome: PlayRandomHandOutcome, } | { "type": "random_card", seat: number, zone: PlayZone, cards?: Array<number>, } | { "type": "random_player", opponent: boolean, } | { "type": "chat", text: string, } | { "type": "look_top", n: number, } | { "type": "search_library" } | { "type": "concede" } | { "type": "end_game", winner: number | null, };

@@ -23,7 +23,8 @@ import type { PlayCardView } from '@/lib/api/play'
 //
 // A card I revealed to the table carries `PlayCard`'s own "Revealed" chip; a card I'm showing to
 // particular players carries an eye marker naming them. The hand-level verbs (reveal the whole
-// hand, show it to one player) are `PlayHandMenu`, at the row's left edge.
+// hand, show it to one player, discard / exile / reveal at random) are `PlayHandMenu`, at the
+// row's left edge.
 //
 // The fan is measured off the hand's **own box**, with a `ResizeObserver` rather than a window
 // `resize` listener: most of what changes this row's width never resizes the window. Opening

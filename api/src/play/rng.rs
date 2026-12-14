@@ -1,4 +1,6 @@
-//! The table's randomness: shuffles, dice, coins and card-instance ids.
+//! The table's randomness: shuffles, dice, coins, the at-random picks (cards from a hand or a
+//! public zone, a player) and card-instance ids. Every random outcome at the table is drawn
+//! here, by the engine — never supplied or seeded by a client.
 //!
 //! Nothing here is seeded on the wire (unlike the goldfish / booster opener, whose
 //! `shared/rng.rs` SplitMix64 stream *is* a contract), so `rand` from OS entropy is fine —
@@ -54,6 +56,20 @@ impl PlayRng {
         }
     }
 
+    /// `k` distinct indices drawn uniformly without replacement from `0..n`, in the order
+    /// drawn (`k` is clamped to `n`) — a partial Fisher–Yates: the first `k` steps of a
+    /// shuffle of `0..n`, so every `k`-subset (and every order of it) is equally likely.
+    pub fn sample(&mut self, n: usize, k: usize) -> Vec<usize> {
+        let k = k.min(n);
+        let mut pool: Vec<usize> = (0..n).collect();
+        for i in 0..k {
+            let j = i + self.below_usize(n - i);
+            pool.swap(i, j);
+        }
+        pool.truncate(k);
+        pool
+    }
+
     /// A fresh random card-instance id not already in `taken` (never 0).
     pub fn card_id(&mut self, taken: &BTreeMap<CardId, CardInstance>) -> CardId {
         loop {
@@ -87,5 +103,36 @@ impl Default for PlayRng {
 impl std::fmt::Debug for PlayRng {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("PlayRng")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PlayRng;
+
+    #[test]
+    fn sample_draws_distinct_indices_clamped_to_the_pool() {
+        let mut rng = PlayRng::seeded(1);
+        for (n, k, expected) in [(0, 3, 0), (5, 0, 0), (5, 3, 3), (5, 5, 5), (5, 9, 5)] {
+            let picked = rng.sample(n, k);
+            assert_eq!(picked.len(), expected, "n {n} k {k}");
+            let mut unique = picked.clone();
+            unique.sort_unstable();
+            unique.dedup();
+            assert_eq!(unique.len(), picked.len(), "repeated: {picked:?}");
+            assert!(picked.iter().all(|i| *i < n.max(1)), "{picked:?}");
+        }
+    }
+
+    #[test]
+    fn sample_favours_no_index() {
+        // 700 seeded draws of one index out of seven: every index turns up, each within a
+        // loose ±50% of the expected 100 — a bias toward the front would blow that bound.
+        let mut counts = [0u32; 7];
+        for seed in 0..700 {
+            let mut rng = PlayRng::seeded(seed);
+            counts[rng.sample(7, 1)[0]] += 1;
+        }
+        assert!(counts.iter().all(|c| (50..=150).contains(c)), "{counts:?}");
     }
 }

@@ -11,16 +11,19 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { usePlayTableContext } from '@/composables/usePlayTable'
+import { handRandomItems } from '@/lib/playTable'
 import { PLAY_SHOW_HAND_HINT, handMenuItems, type PlayHandMenuItem } from '@/lib/playTableHand'
 import type { PlayCardView } from '@/lib/api/play'
 
 // What to do with my whole hand at once: reveal it to the table (or hide it again), show it to
-// one player only, or stop showing it to someone.
+// one player only, stop showing it to someone — or discard, exile or reveal cards from it at
+// random (the server picks which, over the whole hand; the player says only how many).
 //
 // Hand-level, so it sits on the hand itself — the one row that is on screen on every layout,
 // phone included — rather than in the library menu with mulligan (which is about the library)
 // or the table menu (which is about ending the game). Each entry is one action; the list is
-// `handMenuItems`, so what is offered is asserted there rather than read off `v-if`s.
+// `handMenuItems`, so what is offered is asserted there rather than read off `v-if`s; the
+// at-random run is `handRandomItems`, the same way.
 //
 // The small print is load-bearing: showing a hand covers the cards in it *now*. A card drawn
 // afterwards is not shown to anyone, and the label says so before the player relies on it.
@@ -39,12 +42,14 @@ const toggle = computed(() =>
 const perSeat = computed(() =>
   items.value.filter((item) => item.kind === 'show_hand' || item.kind === 'unshow_hand'),
 )
+/** Discard / exile / reveal at random — each asks how many (`randomFromHand`). */
+const atRandom = computed(() => handRandomItems(hand.value))
 
 function select(item: PlayHandMenuItem) {
   table.runHandMenuItem(item)
 }
 
-defineExpose({ items, select })
+defineExpose({ items, atRandom, select })
 </script>
 
 <template>
@@ -53,9 +58,9 @@ defineExpose({ items, select })
       <Button
         variant="ghost"
         size="icon-sm"
-        aria-label="Reveal or show your hand"
-        title="Reveal or show your hand"
-        :disabled="!table.canAct.value || items.length === 0"
+        aria-label="Reveal, show or pick from your hand"
+        title="Reveal, show or pick from your hand"
+        :disabled="!table.canAct.value || (items.length === 0 && atRandom.length === 0)"
         data-play-hand-menu
       >
         <Eye class="size-4" />
@@ -82,6 +87,20 @@ defineExpose({ items, select })
       >
         {{ item.label }}
       </DropdownMenuItem>
+      <template v-if="atRandom.length > 0">
+        <DropdownMenuSeparator />
+        <DropdownMenuLabel class="text-muted-foreground text-xs font-normal">
+          At random
+        </DropdownMenuLabel>
+        <DropdownMenuItem
+          v-for="item in atRandom"
+          :key="item.outcome"
+          :data-play-hand-random="item.outcome"
+          @select="table.randomFromHand(item.outcome)"
+        >
+          {{ item.label }}
+        </DropdownMenuItem>
+      </template>
     </DropdownMenuContent>
   </DropdownMenu>
 </template>

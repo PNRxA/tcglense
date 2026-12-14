@@ -6,9 +6,10 @@ import { usePlayTableContext } from '@/composables/usePlayTable'
 //
 // A refusal ("that card is no longer in your library") is about the button just pressed, and
 // that button can be anywhere: inside the zone viewer, on a phone whose log is a closed sheet,
-// beside a collapsed log column. So it is not drawn inside any of them — it is teleported to
-// the body and stacked above the dialogs (`z-[60]`, as the card preview is; reka's dialogs sit
-// at `z-50`), at the top of the screen.
+// beside a collapsed log column. So it is not drawn inside any of them — `PlayTableBanners`
+// teleports it to the body, stacked above the dialogs (`z-[60]`, as the card preview is;
+// reka's dialogs sit at `z-50`), at the top of the screen, with the live random-outcome
+// announcements in the same column under it, so the two never cover each other.
 //
 // It is **not interactive** on purpose. A modal dialog treats a press anywhere outside itself
 // as "dismiss me", so a close button here would close the zone viewer under it — consuming the
@@ -25,23 +26,21 @@ const table = usePlayTableContext()
 </script>
 
 <template>
-  <Teleport to="body">
-    <div
-      class="pointer-events-none fixed inset-x-0 top-2 z-[60] flex justify-center px-4"
-      role="status"
-      aria-live="polite"
-      aria-atomic="true"
-      data-play-error-region
+  <div
+    class="flex w-full justify-center"
+    role="status"
+    aria-live="polite"
+    aria-atomic="true"
+    data-play-error-region
+  >
+    <p
+      v-if="table.store.lastError"
+      :key="table.store.lastError.seq"
+      class="bg-background text-destructive border-destructive/40 flex max-w-md items-start gap-2 rounded-md border px-3 py-2 text-sm shadow-lg"
+      data-play-error
     >
-      <p
-        v-if="table.store.lastError"
-        :key="table.store.lastError.seq"
-        class="bg-background text-destructive border-destructive/40 flex max-w-md items-start gap-2 rounded-md border px-3 py-2 text-sm shadow-lg"
-        data-play-error
-      >
-        <AlertTriangle class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-        <span class="min-w-0">{{ table.store.lastError.message }}</span>
-      </p>
-    </div>
-  </Teleport>
+      <AlertTriangle class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+      <span class="min-w-0">{{ table.store.lastError.message }}</span>
+    </p>
+  </div>
 </template>
