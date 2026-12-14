@@ -1783,6 +1783,13 @@ fn life_moves_and_clamps() {
         fails(&mut state, &mut rng, ALICE, Action::Life { delta: -1000 }),
         engine::nothing_to_change()
     );
+    // At the floor, a step the clamp swallows whole is refused rather than logged.
+    let version = state.version;
+    assert_eq!(
+        fails(&mut state, &mut rng, ALICE, Action::Life { delta: -1 }),
+        engine::nothing_to_change()
+    );
+    assert_eq!(state.version, version);
     for _ in 0..11 {
         act(&mut state, &mut rng, ALICE, Action::Life { delta: 1000 });
     }
@@ -1791,6 +1798,7 @@ fn life_moves_and_clamps() {
         fails(&mut state, &mut rng, ALICE, Action::Life { delta: 1 }),
         engine::nothing_to_change()
     );
+    assert_eq!(seat_of(&state, ALICE).life, 9999);
     assert!(matches!(
         fails(&mut state, &mut rng, ALICE, Action::Life { delta: 0 }),
         ActionError::Invalid(_)
@@ -1858,12 +1866,13 @@ fn running_totals_clamp_instead_of_overflowing() {
             },
         ]
     };
+    // Ten steps of 1000 reach the ceiling (the tenth clamped short); one more changes
+    // nothing, so it is refused.
     for _ in 0..10 {
         for action in steps(1000) {
             act(&mut state, &mut rng, ALICE, action);
         }
     }
-    // At the cap, a further step changes nothing and is refused.
     for action in steps(1000) {
         assert_eq!(
             fails(&mut state, &mut rng, ALICE, action),
@@ -1887,6 +1896,12 @@ fn running_totals_clamp_instead_of_overflowing() {
         for action in steps(-1000) {
             act(&mut state, &mut rng, ALICE, action);
         }
+    }
+    for action in steps(-1000) {
+        assert!(matches!(
+            fails(&mut state, &mut rng, ALICE, action),
+            ActionError::Invalid(_)
+        ));
     }
     assert!(seat_of(&state, ALICE).counters.is_empty());
     assert!(seat_of(&state, ALICE).commander_damage.is_empty());
@@ -1958,6 +1973,83 @@ fn commander_damage_needs_a_real_source_and_floors_at_zero() {
         },
     );
     assert!(seat_of(&state, ALICE).commander_damage.is_empty());
+}
+
+#[test]
+fn a_step_that_changes_nothing_is_refused_and_leaves_the_table_alone() {
+    let (mut state, mut rng) = started(2);
+    let id = play_from_hand(&mut state, &mut rng, ALICE, 0);
+    let steps = |delta: i32| {
+        [
+            Action::PlayerCounter {
+                name: "poison".to_string(),
+                delta,
+            },
+            Action::CommanderDamage {
+                from_seat: BOB,
+                delta,
+            },
+            Action::Counter {
+                card: id,
+                name: "+1/+1".to_string(),
+                delta,
+            },
+        ]
+    };
+
+    // "−" at zero: refused, and nothing moves — no version, no log line, no key.
+    for action in steps(-1) {
+        let version = state.version;
+        let log = state.log.clone();
+        assert!(matches!(
+            fails(&mut state, &mut rng, ALICE, action),
+            ActionError::Invalid(_)
+        ));
+        assert_eq!(state.version, version);
+        assert_eq!(state.log, log);
+    }
+    assert!(seat_of(&state, ALICE).counters.is_empty());
+    assert!(seat_of(&state, ALICE).commander_damage.is_empty());
+    assert!(card_of(&state, id).counters.is_empty());
+
+    // 1 → 0 still works, and is logged as it always was.
+    for action in steps(1) {
+        act(&mut state, &mut rng, ALICE, action);
+    }
+    for action in steps(-1) {
+        let version = state.version;
+        act(&mut state, &mut rng, ALICE, action);
+        assert_eq!(state.version, version + 1);
+    }
+    assert_eq!(
+        last_log(&state),
+        format!(
+            "Alice removed 1 +1/+1 counter on {} (0)",
+            card_of(&state, id).def.name
+        )
+    );
+    assert!(seat_of(&state, ALICE).counters.is_empty());
+    assert!(seat_of(&state, ALICE).commander_damage.is_empty());
+    assert!(card_of(&state, id).counters.is_empty());
+
+    // A step bigger than the total that still changes it (2 → 0 with −5) works, and a card's
+    // log line names the step that really happened (2), not the one asked for.
+    for action in steps(2) {
+        act(&mut state, &mut rng, ALICE, action);
+    }
+    for action in steps(-5) {
+        act(&mut state, &mut rng, ALICE, action);
+    }
+    assert_eq!(
+        last_log(&state),
+        format!(
+            "Alice removed 2 +1/+1 counters on {} (0)",
+            card_of(&state, id).def.name
+        )
+    );
+    assert!(seat_of(&state, ALICE).counters.is_empty());
+    assert!(seat_of(&state, ALICE).commander_damage.is_empty());
+    assert!(card_of(&state, id).counters.is_empty());
 }
 
 // ---------- Turns, host powers and the end ----------
@@ -2046,6 +2138,175 @@ fn an_out_seat_can_still_chat_but_nothing_else() {
     assert_eq!(entry.kind, LogKind::Chat);
     assert_eq!(entry.text, "gg");
     assert_eq!(entry.seat, Some(BOB));
+}
+
+#[test]
+fn the_active_seat_conceding_hands_the_turn_on() {
+    let (mut state, mut rng) = started(3);
+    act(&mut state, &mut rng, ALICE, Action::SetActive { seat: BOB });
+    let number = state.turn.number;
+    act(
+        &mut state,
+        &mut rng,
+        BOB,
+        Action::SetPhase {
+            phase: Phase::Combat,
+        },
+    );
+    let version = state.version;
+    let log_len = state.log.len();
+
+    let outcome = act(&mut state, &mut rng, BOB, Action::Concede);
+    assert_eq!(state.status, RoomStatus::Playing);
+    assert!(seat_of(&state, BOB).out);
+    assert_eq!(state.turn.active_seat, Some(CARA), "the next seat still in");
+    assert_eq!(state.turn.number, number + 1, "counted like a pass");
+    assert_eq!(state.turn.phase, Phase::Untap);
+    assert_eq!(state.version, version + 1, "one version bump");
+    assert_eq!(state.log.len(), log_len + 1, "one log line");
+    assert_eq!(last_log(&state), "Bob conceded — Cara's turn (turn 2)");
+    assert_eq!(outcome.changes.log_from, log_len);
+    assert!(outcome.changes.seats.contains(&BOB));
+    // The turn rides every patch, so the viewers see the new active seat.
+    assert_eq!(
+        view::patch_for(&state, &outcome.changes, Some(ALICE)).turn,
+        state.turn
+    );
+
+    // Cara can play her turn and pass it; the walk skips Bob on the way round.
+    act(&mut state, &mut rng, CARA, Action::Draw { n: 1 });
+    act(&mut state, &mut rng, CARA, Action::PassTurn);
+    assert_eq!(state.turn.active_seat, Some(ALICE));
+    act(&mut state, &mut rng, ALICE, Action::PassTurn);
+    assert_eq!(state.turn.active_seat, Some(CARA), "Bob is skipped");
+    assert_eq!(state.turn.number, number + 3);
+}
+
+#[test]
+fn the_last_seat_in_table_order_conceding_wraps_the_turn() {
+    let (mut state, mut rng) = started(3);
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::SetActive { seat: CARA },
+    );
+    act(&mut state, &mut rng, CARA, Action::Concede);
+    assert_eq!(state.turn.active_seat, Some(ALICE));
+    assert_eq!(last_log(&state), "Cara conceded — Alice's turn (turn 2)");
+}
+
+#[test]
+fn an_out_host_keeps_set_active_and_end_game_and_nothing_else() {
+    let (mut state, mut rng) = started(3);
+    // Alice hosts and holds the turn.
+    assert_eq!(state.turn.active_seat, Some(ALICE));
+    act(&mut state, &mut rng, ALICE, Action::Concede);
+    assert!(seat_of(&state, ALICE).out);
+    assert_eq!(state.status, RoomStatus::Playing);
+    assert_eq!(state.turn.active_seat, Some(BOB));
+    assert_eq!(last_log(&state), "Alice conceded — Bob's turn (turn 2)");
+
+    // Everything else is still refused.
+    for action in [
+        Action::Draw { n: 1 },
+        Action::PassTurn,
+        Action::Life { delta: -1 },
+        Action::Concede,
+    ] {
+        assert_eq!(
+            fails(&mut state, &mut rng, ALICE, action),
+            ActionError::SeatOut
+        );
+    }
+    // The turn can't be handed to a seat that is out (the host's own)…
+    let version = state.version;
+    assert!(matches!(
+        fails(
+            &mut state,
+            &mut rng,
+            ALICE,
+            Action::SetActive { seat: ALICE }
+        ),
+        ActionError::Invalid(_)
+    ));
+    assert_eq!(state.version, version);
+    assert_eq!(state.turn.active_seat, Some(BOB));
+    // …but to one still in, it can.
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::SetActive { seat: CARA },
+    );
+    assert_eq!(state.turn.active_seat, Some(CARA));
+    assert_eq!(last_log(&state), "Alice made it Cara's turn");
+
+    // Cara passes; the walk skips the out host on the way round.
+    act(&mut state, &mut rng, CARA, Action::PassTurn);
+    assert_eq!(state.turn.active_seat, Some(BOB));
+
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::EndGame { winner: Some(CARA) },
+    );
+    assert_eq!(state.status, RoomStatus::Finished);
+    assert_eq!(state.winner, Some(CARA));
+    assert_eq!(
+        fails(&mut state, &mut rng, ALICE, Action::SetActive { seat: BOB }),
+        ActionError::NotPlaying,
+        "still Playing only"
+    );
+
+    // An out seat that isn't the host gets no host powers.
+    let (mut state, mut rng) = started(3);
+    act(&mut state, &mut rng, BOB, Action::Concede);
+    for action in [
+        Action::SetActive { seat: CARA },
+        Action::EndGame { winner: None },
+    ] {
+        assert_eq!(
+            fails(&mut state, &mut rng, BOB, action),
+            ActionError::SeatOut
+        );
+    }
+    // And a host still in can't give the turn to Bob now.
+    assert!(matches!(
+        fails(&mut state, &mut rng, ALICE, Action::SetActive { seat: BOB }),
+        ActionError::Invalid(_)
+    ));
+}
+
+#[test]
+fn a_seat_conceding_out_of_turn_leaves_the_turn_alone() {
+    let (mut state, mut rng) = started(3);
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::SetPhase {
+            phase: Phase::Main1,
+        },
+    );
+    let turn = state.turn;
+    let version = state.version;
+    act(&mut state, &mut rng, CARA, Action::Concede);
+    assert_eq!(state.turn, turn);
+    assert_eq!(state.version, version + 1);
+    assert_eq!(last_log(&state), "Cara conceded");
+}
+
+#[test]
+fn the_active_seat_conceding_down_to_one_finishes_without_a_pass() {
+    let (mut state, mut rng) = started(2);
+    let turn = state.turn;
+    act(&mut state, &mut rng, ALICE, Action::Concede);
+    assert_eq!(state.status, RoomStatus::Finished);
+    assert_eq!(state.winner, Some(BOB));
+    assert_eq!(state.turn, turn, "a finished game doesn't move the turn");
+    assert_eq!(last_log(&state), "Alice conceded — Bob wins");
 }
 
 #[test]

@@ -166,6 +166,26 @@ const ATTACH_OFFSET_Y = 0.03
 const MAX_ATTACH_DEPTH = 6
 
 /**
+ * The permanent a card is drawn under, if it is drawn under one at all.
+ *
+ * Each seat's board is laid out on its own (a seat's battlefield is what that seat controls),
+ * so an attached card sits at its host's position only when the host is on the battlefield
+ * under the **same** controller — my aura on your creature, or one whose host changed hands
+ * or left, is drawn at its own `x`/`y`. {@link battlefieldLayout} follows its chain through
+ * this, and the drag machine asks it whether a `set_position` would show anywhere, so the two
+ * can't disagree about which cards are pinned to a host.
+ */
+export function boardHost(
+  card: PlayCardView,
+  lookup: (id: number) => PlayCardView | undefined,
+): PlayCardView | undefined {
+  if (card.zone !== 'battlefield' || card.attached_to === null) return undefined
+  const host = lookup(card.attached_to)
+  if (!host || host.zone !== 'battlefield' || host.controller !== card.controller) return undefined
+  return host
+}
+
+/**
  * Resolve a battlefield's cards into positions and a paint order.
  *
  * An attached card (an aura, an equipment, a "goes under this" token) takes its **host's**
@@ -177,18 +197,19 @@ const MAX_ATTACH_DEPTH = 6
  */
 export function battlefieldLayout(cards: PlayCardView[]): PlayBattlefieldItem[] {
   const byId = new Map(cards.map((card) => [card.id, card]))
+  const onBoard = (id: number) => byId.get(id)
   const items = cards.map((card) => {
     let x = card.x
     let y = card.y
     let depth = 0
-    let host = card.attached_to === null ? undefined : byId.get(card.attached_to)
+    let host = boardHost(card, onBoard)
     const seen = new Set<number>([card.id])
     while (host && depth < MAX_ATTACH_DEPTH && !seen.has(host.id)) {
       seen.add(host.id)
       depth += 1
       x = host.x + ATTACH_OFFSET_X * depth
       y = host.y + ATTACH_OFFSET_Y * depth
-      host = host.attached_to === null ? undefined : byId.get(host.attached_to)
+      host = boardHost(host, onBoard)
     }
     const z = MAX_ATTACH_DEPTH + 1 - depth
     const fy = clampFraction(y)
@@ -356,7 +377,8 @@ export function menuActionsFor(
     out.push({ id: 'minus_one', label: 'Add −1/−1', group: 'counters' })
     if (hasLoyalty(card)) {
       out.push({ id: 'loyalty_up', label: 'Loyalty +1', group: 'counters' })
-      // Never a "−" for a counter that isn't there: the engine refuses a no-op.
+      // A counter floors at zero, so a step down from none changes nothing — and the engine
+      // refuses an action that changes nothing rather than logging it.
       if ((card.counters.loyalty ?? 0) > 0) {
         out.push({ id: 'loyalty_down', label: 'Loyalty −1', group: 'counters' })
       }
@@ -557,6 +579,49 @@ export const PLAY_TOKEN_COUNT_MAX = 20
  * typed.
  */
 export const PLAY_COUNTER_NAME_MAX = 24
+
+/**
+ * The engine's life bounds (`MAX_LIFE_DELTA`, `MIN_LIFE`, `MAX_LIFE` in
+ * `api/src/play/engine/mod.rs`): one `life` action moves the total by at most 1000, and the
+ * total itself is clamped into −999..9999.
+ */
+export const PLAY_MAX_LIFE_DELTA = 1000
+export const PLAY_MIN_LIFE = -999
+export const PLAY_MAX_LIFE = 9999
+
+/** What the life panel's "Set" box would send: the delta, or why it can't be sent. */
+export type PlayLifeSet = { delta: number } | { error: string } | null
+
+/**
+ * Turn a typed life total into the one `life` delta that reaches it.
+ *
+ * The wire has no "set life", only a bounded step, so a jump the engine would refuse is caught
+ * here with words the player can act on — the alternative is an `invalid` from the server and
+ * a box still showing a number that never happened. `null` means "nothing to send" (an empty
+ * box, or the total it already is).
+ */
+export function lifeSetDelta(raw: string, current: number): PlayLifeSet {
+  const text = raw.trim()
+  if (text === '') return null
+  if (!/^[-−]?\d+$/.test(text)) return { error: 'Enter a whole number.' }
+  const next = Number.parseInt(text.replace('−', '-'), 10)
+  if (next < PLAY_MIN_LIFE || next > PLAY_MAX_LIFE) {
+    return { error: `Life stays between ${PLAY_MIN_LIFE} and ${PLAY_MAX_LIFE}.` }
+  }
+  const delta = next - current
+  if (delta === 0) return null
+  if (Math.abs(delta) > PLAY_MAX_LIFE_DELTA) {
+    return { error: `Change life by at most ${PLAY_MAX_LIFE_DELTA} at a time.` }
+  }
+  return { delta }
+}
+
+/**
+ * Refusals that mean "the peek you are acting on is out of date": the server cleared it (a
+ * shuffle, a draw, a mulligan, a card put into the library) or the card already left. Either
+ * way nothing else in that peek can be trusted to be where it was shown.
+ */
+export const PLAY_PEEK_STALE_CODES: ReadonlySet<string> = new Set(['no_such_card', 'wrong_zone'])
 
 /**
  * How long a touch/pen press has to sit still before it is a long press rather than a tap.

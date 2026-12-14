@@ -6,7 +6,13 @@ import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import PlayZoneViewer from '../PlayZoneViewer.vue'
 import { usePlayTable } from '@/composables/usePlayTable'
 import { usePlayRoomStore } from '@/stores/playRoom'
-import type { PlayCardDef, PlayCardView, PlaySeatSnapshot, PlaySnapshot } from '@/lib/api/play'
+import type {
+  PlayCardDef,
+  PlayCardView,
+  PlayPatch,
+  PlaySeatSnapshot,
+  PlaySnapshot,
+} from '@/lib/api/play'
 
 // Looking at the top of your library is the one place on the table where the client holds a
 // list the server does not: a peek is a photograph, and "put them back in this order" names
@@ -60,7 +66,7 @@ function card(id: number, name: string): PlayCardView {
   }
 }
 
-function seat(): PlaySeatSnapshot {
+function seat(overrides: Partial<PlaySeatSnapshot> = {}): PlaySeatSnapshot {
   return {
     id: MINE,
     seat_index: 0,
@@ -81,6 +87,7 @@ function seat(): PlaySeatSnapshot {
     graveyard: [],
     exile: [],
     command: [],
+    ...overrides,
   }
 }
 
@@ -102,13 +109,36 @@ function snapshot(): PlaySnapshot {
 
 const PEEK = [card(1, 'Ponder'), card(2, 'Brainstorm'), card(3, 'Preordain')]
 
+/** The patch the server sends when my seat changes — here, only my library count matters. */
+function libraryPatch(version: number, libraryCount: number): PlayPatch {
+  return {
+    version,
+    status: 'playing',
+    seats: [seat({ library_count: libraryCount })],
+    cards: [],
+    removed: [],
+    turn: { number: 1, active_seat: MINE, phase: 'main1' },
+    log: [],
+    table: { monarch: null, initiative: null, day_night: null },
+    winner: null,
+  }
+}
+
+/** The action id the store stamped on the last frame sent. */
+function lastId(send: ReturnType<typeof vi.spyOn>): number {
+  const results = send.mock.results
+  return results[results.length - 1]?.value as number
+}
+
 const mounted: Array<{ unmount: () => void }> = []
 
 /** The viewer, inside a host that owns the table engine it injects. */
 async function mountViewer() {
   const store = usePlayRoomStore()
   store.handleMessage({ type: 'snapshot', snapshot: snapshot() })
-  const send = vi.spyOn(store, 'send').mockReturnValue(1)
+  // A fresh action id per send, as the real store stamps them — a refusal names one of them.
+  let nextId = 0
+  const send = vi.spyOn(store, 'send').mockImplementation(() => (nextId += 1))
   let table: ReturnType<typeof usePlayTable> | undefined
   const Host = defineComponent({
     setup() {
@@ -320,7 +350,7 @@ describe('PlayZoneViewer, looking at the top of the library', () => {
     // A search shows the whole library: it ends in a shuffle, not a bottoming.
     store.handleMessage({ type: 'peek', peek: { kind: 'search_library', cards: PEEK } })
     await nextTick()
-    expect(buttons('Shuffle')).toHaveLength(1)
+    expect(buttons('Shuffle & close')).toHaveLength(1)
     expect(buttons('Bottom in random order')).toHaveLength(0)
 
     // Nor does looking through a plain pile.
@@ -452,6 +482,213 @@ describe('PlayZoneViewer, counters and commander tax off the battlefield', () =>
     ).toContain('4 time counters')
     expect(document.body.textContent).toContain('time +4')
     expect(byLabel('Remove a time counter')).toBeNull()
+    expect(send).not.toHaveBeenCalled()
+  })
+})
+
+describe('PlayZoneViewer, when the server forgets the peek', () => {
+  // The engine clears a seat's peek on a shuffle, a draw, a mulligan or a card entering the
+  // library; after that every move out of the dialog is refused `no_such_card`. The client
+  // spec used to mock `send` and stop there, which is how a dialog that hid a card the server
+  // never moved — and offered moves that could only fail — shipped. These play the whole
+  // sequence: the press, the frame, and what the server answers.
+
+  it('shuffles and closes from a search, rather than leaving a dead list open', async () => {
+    const { store, send, table } = await mountViewer()
+    store.handleMessage({ type: 'peek', peek: { kind: 'search_library', cards: PEEK } })
+    await nextTick()
+
+    click(buttons('Shuffle & close')[0])
+    await nextTick()
+
+    expect(send).toHaveBeenLastCalledWith({ type: 'shuffle' })
+    // The shuffle cleared the server's peek, so nothing in the list is addressable any more.
+    expect(table.viewer.value).toBeNull()
+    expect(store.peek).toBeNull()
+  })
+
+  it('puts a refused pull back and says the library changed, with a way to look again', async () => {
+    const { store, send } = await mountViewer()
+
+    click(buttons('Hand')[1])
+    await nextTick()
+    expect(buttons('Hand')).toHaveLength(2)
+    const pulledId = lastId(send)
+
+    // The server had cleared the peek (another tab drew, say): the card never moved.
+    store.handleMessage({
+      type: 'error',
+      id: pulledId,
+      code: 'no_such_card',
+      message: 'That card is not where you think it is',
+    })
+    await nextTick()
+
+    // Back in the list, in its place — the dialog no longer claims it left the library...
+    expect(buttons('Hand')).toHaveLength(3)
+    expect(byLabel('Move Brainstorm up')).not.toBeNull()
+    // ...and nothing that can only be refused is on offer any more.
+    expect(document.body.querySelector('[data-play-peek-stale]')).not.toBeNull()
+    expect(buttons('Hand').every((b) => (b as HTMLButtonElement).disabled)).toBe(true)
+    expect(buttons('Put back in this order')[0]).toHaveProperty('disabled', true)
+    expect(buttons('Bottom in random order')[0]).toHaveProperty('disabled', true)
+    send.mockClear()
+    click(buttons('Hand')[0])
+    click(buttons('Put back in this order')[0])
+    expect(send).not.toHaveBeenCalled()
+
+    // Looking again is the player's press (it logs another "looked at"), for the same number.
+    click(buttons('Look again')[0])
+    expect(send).toHaveBeenLastCalledWith({ type: 'look_top', n: 3 })
+
+    // The fresh answer is a fresh photograph: live again.
+    store.handleMessage({ type: 'peek', peek: { kind: 'look_top', cards: PEEK.slice(1) } })
+    await nextTick()
+    expect(document.body.querySelector('[data-play-peek-stale]')).toBeNull()
+    expect(buttons('Hand')).toHaveLength(2)
+    expect(buttons('Hand').every((b) => !(b as HTMLButtonElement).disabled)).toBe(true)
+  })
+
+  it('searches again from a stale search', async () => {
+    const { store, send } = await mountViewer()
+    store.handleMessage({ type: 'peek', peek: { kind: 'search_library', cards: PEEK } })
+    await nextTick()
+    click(buttons('Hand')[0])
+    await nextTick()
+    store.handleMessage({ type: 'error', id: lastId(send), code: 'wrong_zone', message: 'Gone' })
+    await nextTick()
+
+    expect(buttons('Hand')).toHaveLength(3)
+    click(buttons('Search again')[0])
+    expect(send).toHaveBeenLastCalledWith({ type: 'search_library' })
+  })
+
+  it('puts back a pull refused for some other reason, without calling the peek stale', async () => {
+    const { store, send } = await mountViewer()
+    click(buttons('Bin')[0])
+    await nextTick()
+    store.handleMessage({ type: 'error', id: lastId(send), code: 'too_fast', message: 'Slow down' })
+    await nextTick()
+
+    // The card never moved, so it is listed — and the rest of the peek is still good.
+    expect(buttons('Hand')).toHaveLength(3)
+    expect(document.body.querySelector('[data-play-peek-stale]')).toBeNull()
+    click(buttons('Put back in this order')[0])
+    expect(send).toHaveBeenLastCalledWith({ type: 'reorder_top', cards: [1, 2, 3] })
+  })
+
+  it.each([
+    ['first pull refused first', [0, 1]],
+    ['second pull refused first', [1, 0]],
+  ])('restores two refused pulls to the order the player had (%s)', async (_, order) => {
+    // Pull Ponder, then Brainstorm; both refused for a reason that leaves the peek good. In
+    // either order the list must read Ponder, Brainstorm, Preordain again — not the swap an
+    // absolute index restores once the other pull has also left the list.
+    const { store, send } = await mountViewer()
+    click(buttons('Hand')[0])
+    await nextTick()
+    const ids = [lastId(send)]
+    click(buttons('Hand')[0])
+    await nextTick()
+    ids.push(lastId(send))
+    expect(buttons('Hand')).toHaveLength(1)
+
+    for (const which of order) {
+      store.handleMessage({ type: 'error', id: ids[which]!, code: 'too_fast', message: 'Slow' })
+      await nextTick()
+    }
+
+    expect(buttons('Hand')).toHaveLength(3)
+    click(buttons('Put back in this order')[0])
+    expect(send).toHaveBeenLastCalledWith({ type: 'reorder_top', cards: [1, 2, 3] })
+  })
+
+  it('calls the peek stale when the connection drops with a pull unanswered', async () => {
+    // The refusal would only ever come back on the socket that carried the pull, so once that
+    // socket is gone the pull may have landed or been lost — nothing can say which.
+    const { store, send } = await mountViewer()
+    store.connection = 'open'
+    click(buttons('Hand')[0])
+    await nextTick()
+    const pulledId = lastId(send)
+
+    store.connection = 'reconnecting'
+    await nextTick()
+    expect(document.body.querySelector('[data-play-peek-stale]')).not.toBeNull()
+    expect(buttons('Hand').every((b) => (b as HTMLButtonElement).disabled)).toBe(true)
+
+    // A late echo of that id changes nothing: its bookkeeping went with the connection.
+    store.connection = 'open'
+    store.handleMessage({ type: 'error', id: pulledId, code: 'too_fast', message: 'Slow' })
+    await nextTick()
+    expect(buttons('Hand')).toHaveLength(2)
+    click(buttons('Look again')[0])
+    expect(send).toHaveBeenLastCalledWith({ type: 'look_top', n: 3 })
+  })
+
+  it('keeps a peek with nothing in flight live across a reconnect', async () => {
+    const { store } = await mountViewer()
+    store.connection = 'open'
+    await nextTick()
+    store.connection = 'reconnecting'
+    await nextTick()
+    store.connection = 'open'
+    await nextTick()
+    expect(document.body.querySelector('[data-play-peek-stale]')).toBeNull()
+  })
+
+  it("ignores a refusal of something that wasn't one of this peek's pulls", async () => {
+    const { store } = await mountViewer()
+    click(buttons('Hand')[0])
+    await nextTick()
+    store.handleMessage({ type: 'error', id: 999, code: 'no_such_card', message: 'Nope' })
+    await nextTick()
+    expect(buttons('Hand')).toHaveLength(2)
+    expect(document.body.querySelector('[data-play-peek-stale]')).toBeNull()
+  })
+
+  it('takes my own pulls landing in stride', async () => {
+    const { store } = await mountViewer()
+    click(buttons('Hand')[0])
+    await nextTick()
+    click(buttons('Bottom')[0])
+    await nextTick()
+    // One card left the library (92 → 91); the bottoming stayed in it.
+    store.handleMessage({ type: 'patch', patch: libraryPatch(2, 91) })
+    store.handleMessage({ type: 'patch', patch: libraryPatch(3, 91) })
+    await nextTick()
+    expect(document.body.querySelector('[data-play-peek-stale]')).toBeNull()
+    expect(buttons('Put back in this order')[0]).toHaveProperty('disabled', false)
+  })
+
+  it('notices a card entering the library behind the dialog', async () => {
+    // A card put into my library clears my peek on the server. The count says so before the
+    // next press would be refused.
+    const { store } = await mountViewer()
+    store.handleMessage({ type: 'patch', patch: libraryPatch(2, 93) })
+    await nextTick()
+    expect(document.body.querySelector('[data-play-peek-stale]')).not.toBeNull()
+  })
+
+  it('notices cards leaving the library that none of its pulls account for', async () => {
+    // A draw from my other tab: the count falls by more than this dialog took.
+    const { store } = await mountViewer()
+    click(buttons('Hand')[0])
+    await nextTick()
+    store.handleMessage({ type: 'patch', patch: libraryPatch(2, 90) })
+    await nextTick()
+    expect(document.body.querySelector('[data-play-peek-stale]')).not.toBeNull()
+  })
+
+  it('offers no move out of a peek once my seat is out', async () => {
+    const { store, send } = await mountViewer()
+    store.handleMessage({
+      type: 'patch',
+      patch: { ...libraryPatch(2, 92), seats: [seat({ out: true })] },
+    })
+    await nextTick()
+    expect(buttons('Hand').every((b) => (b as HTMLButtonElement).disabled)).toBe(true)
+    click(buttons('Hand')[0])
     expect(send).not.toHaveBeenCalled()
   })
 })

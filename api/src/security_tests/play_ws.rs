@@ -660,7 +660,7 @@ async fn a_flood_of_pings_is_metered_like_an_action_and_then_closed() {
     // writing into a socket nobody reads — otherwise the close (and its code) is lost to a
     // reset rather than delivered.
     let bound = crate::handlers::tools::play::ws::MAX_CONSECUTIVE_REJECTS as usize
-        + crate::handlers::tools::play::ws::FRAME_BURST as usize;
+        + crate::handlers::tools::play::bucket::FRAME_BURST as usize;
     let (mut writes, mut frames) = client.split_reading();
     for _ in 0..bound * 2 {
         if writes

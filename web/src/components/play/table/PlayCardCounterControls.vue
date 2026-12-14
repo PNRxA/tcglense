@@ -39,7 +39,7 @@ const casts = computed(() => props.card.commander_casts ?? 0)
         variant="ghost"
         size="icon-sm"
         class="size-6"
-        :disabled="!table.canTrack.value"
+        :disabled="!table.canAct.value"
         :aria-label="`Remove a ${chip.name} counter`"
         @click="table.cardCounter(card, chip.name, -1)"
       >
@@ -52,7 +52,7 @@ const casts = computed(() => props.card.commander_casts ?? 0)
         variant="ghost"
         size="icon-sm"
         class="size-6"
-        :disabled="!table.canTrack.value"
+        :disabled="!table.canAct.value"
         :aria-label="`Add a ${chip.name} counter`"
         @click="table.cardCounter(card, chip.name, 1)"
       >
@@ -64,7 +64,7 @@ const casts = computed(() => props.card.commander_casts ?? 0)
         variant="ghost"
         size="icon-sm"
         class="size-6"
-        :disabled="!table.canTrack.value || casts <= 0"
+        :disabled="!table.canAct.value || casts <= 0"
         aria-label="Undo a cast from the command zone"
         @click="table.commanderCast(card, -1)"
       >
@@ -77,7 +77,7 @@ const casts = computed(() => props.card.commander_casts ?? 0)
         variant="ghost"
         size="icon-sm"
         class="size-6"
-        :disabled="!table.canTrack.value"
+        :disabled="!table.canAct.value"
         aria-label="Record a cast from the command zone"
         @click="table.commanderCast(card, 1)"
       >

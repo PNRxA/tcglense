@@ -51,6 +51,7 @@ use crate::play::types::{CardDef, RoomStatus, RoomSummary, SeatView};
 use crate::state::AppState;
 
 pub(crate) mod assistant;
+pub(crate) mod bucket;
 pub(crate) mod decks;
 #[cfg(test)]
 pub(crate) mod join_races;

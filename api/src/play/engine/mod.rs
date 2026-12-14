@@ -10,8 +10,13 @@
 //!   The table-wide designations (the monarch, the initiative) are *taken* by the actor and
 //!   given up only by their holder; day/night any seat in the game may set. A seat that
 //!   concedes leaves the designations it held unclaimed (nothing passes automatically).
-//! - `start`, `set_active`, `end_game` are host-only; `concede` with one seat left finishes
-//!   the game with that seat as winner.
+//! - `start`, `set_active`, `end_game` are host-only, and the last two stay open to a host
+//!   who is out; `set_active` never hands the turn to an out seat. `concede` with one seat
+//!   left finishes the game with that seat as winner; otherwise, from the active seat, it
+//!   passes the turn on to the next seat still in (the same walk as `pass_turn`).
+//! - A change that changes nothing (a `delta` the clamp swallows whole — a decrement at zero
+//!   or the floor, an increment at the ceiling — or a set to the value already held) is
+//!   refused with [`NOTHING_TO_CHANGE`] rather than logged as a change that didn't happen.
 //! - Every successful call bumps `state.version` by exactly one and (except
 //!   `set_position`) appends one log line, so the socket's patch stream is a total order.
 //! - A token (`def.is_token`) leaving the battlefield is deleted (`Changes::removed`).
@@ -353,7 +358,9 @@ pub fn start_game(
 }
 
 /// Apply one action by `actor`. Refuses everything but `Chat` unless `status == Playing`
-/// (`NotPlaying`); refuses everything but `Chat` from a seat that is `out` (`SeatOut`).
+/// (`NotPlaying`); refuses everything but `Chat` from a seat that is `out` (`SeatOut`) —
+/// except that an out **host** keeps exactly its two table powers, `SetActive` and
+/// `EndGame` (still `Playing` only), so a host's concession never strands the table.
 /// On `Ok` the version has been bumped and the log appended; on `Err` the state is
 /// untouched.
 pub fn apply(
@@ -368,7 +375,11 @@ pub fn apply(
         if !is_playing(state) {
             return Err(ActionError::NotPlaying);
         }
-        if state.seats[pos].out {
+        // The host's two table powers outlive the host's own game: an out host can still
+        // hand the turn on or end the game, or a table whose host conceded is stranded.
+        let host_power = state.seats[pos].is_host
+            && matches!(action, Action::SetActive { .. } | Action::EndGame { .. });
+        if state.seats[pos].out && !host_power {
             return Err(ActionError::SeatOut);
         }
     }

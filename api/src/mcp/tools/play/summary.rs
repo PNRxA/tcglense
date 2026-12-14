@@ -4,8 +4,8 @@
 //!
 //! Like [`super::view`], it is built **only** from what the view already decided the assistant
 //! seat may see: the [`Snapshot`] with that seat as the viewer, and — for a move — that seat's
-//! own [`Patch`] of the move (`view::patch_for` with the actor as viewer, the filter its socket
-//! would have got). Nothing here reads a `RoomState`, so nothing here can widen what the seat
+//! own [`Patch`] of each move (`view::patch_for` with the actor as viewer, the filter its socket
+//! would have got) — a batch's patches folded into their net effect ([`fold_patches`]). Nothing here reads a `RoomState`, so nothing here can widen what the seat
 //! sees: a changed card it may not see is a removed id, never a card.
 //!
 //! It has hard caps of its own, well under the full table's: [`MAX_SUMMARY_BYTES`] for the
@@ -13,6 +13,8 @@
 //! `omitted`), and [`MAX_MOVE_SUMMARY_BYTES`] for a move's summary with its changed cards (rules
 //! text first, then costs/types/stats, then whole cards from the end, counted — with a note
 //! to read the whole table instead). Pure: no I/O, unit-tested below.
+
+use std::collections::HashMap;
 
 use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -22,8 +24,8 @@ use std::collections::BTreeMap;
 use crate::play::types::{CardId, CardView, Patch, RoomStatus, SeatFlag, SeatId, Snapshot, Zone};
 
 use super::view::{
-    LogWindow, PlayCard, PlayDesignations, PlayLogLine, PlayTurn, designations_of, log_lines,
-    recount_missed, size_of, turn_of,
+    LogWindow, PlayCard, PlayDesignations, PlayLogLine, PlayTurn, TextOnce, designations_of,
+    log_lines, recount_missed, size_of, turn_of,
 };
 
 /// The most bytes a summary's JSON may take (a two-seat game's is a few hundred bytes before
@@ -119,11 +121,12 @@ pub struct PlayTableSummary {
     pub seats: Vec<PlaySeatHeader>,
     /// The log lines asked for (after `after_log_id`, the newest `log_entries`), oldest first.
     pub log: Vec<PlayLogLine>,
-    /// After a move: every card it changed that your seat may see, as it is now.
+    /// After a move (or a batch of moves, net): every card it changed that your seat may see,
+    /// as it is now.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub changed_cards: Option<Vec<PlayChangedCard>>,
-    /// After a move: the ids of cards it changed that your seat can no longer see (into a
-    /// library or another seat's hand) or that left the table (a token).
+    /// After a move (or a batch, net): the ids of cards it changed that your seat can no
+    /// longer see (into a library or another seat's hand) or that left the table (a token).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub removed_card_ids: Option<Vec<CardId>>,
     /// What was cut (absent when nothing was).
@@ -199,28 +202,67 @@ fn shed_log(out: &mut PlayTableSummary, budget: usize, snapshot: &Snapshot, afte
     }
 }
 
-/// The summary after a move: [`summary`] (the log lines `log` selects) plus the cards the
-/// move changed as `patch` — the actor's own patch of it — shows them, within `budget` bytes
-/// (at most [`MAX_MOVE_SUMMARY_BYTES`]; less when a peek shares the answer).
+/// The summary after a move — or a batch of moves: [`summary`] (the log lines `log` selects)
+/// plus the cards the moves changed as `patches` — the actor's own patch of each applied move,
+/// in order — show them, folded into their **net** effect ([`fold_patches`]), within `budget`
+/// bytes (at most [`MAX_MOVE_SUMMARY_BYTES`]; less when a peek shares the answer).
 pub fn move_summary(
     snapshot: &Snapshot,
-    patch: &Patch,
+    patches: &[Patch],
     log: LogWindow,
     budget: usize,
 ) -> PlayTableSummary {
     let budget = budget.min(MAX_MOVE_SUMMARY_BYTES);
     let viewer = snapshot.viewer_seat.unwrap_or_default();
     let mut out = summary(snapshot, log);
+    let (changed, removed) = fold_patches(patches);
+    let mut once = TextOnce::default();
     out.changed_cards = Some(
-        patch
-            .cards
-            .iter()
-            .map(|view| PlayChangedCard::from_view(view, viewer))
+        changed
+            .into_iter()
+            .map(|view| {
+                let mut card = PlayChangedCard::from_view(view, viewer);
+                once.apply(&mut card.card);
+                card
+            })
             .collect(),
     );
-    out.removed_card_ids = Some(patch.removed.clone());
+    out.removed_card_ids = Some(removed);
     fit_changes(&mut out, budget, snapshot, log.after);
     out
+}
+
+/// What a run of moves changed, net, as the seat sees it after the last one: the patches
+/// folded in order — a card in a later patch's `cards` replaces its earlier view (and is no
+/// longer removed), an id in a later patch's `removed` leaves the changed cards (and is
+/// removed). So five taps and a cast are six changed cards; a draw put back on top of the
+/// library is one removed id; a token made and destroyed is a removed id. A changed card is
+/// listed where the run first touched it, each as its **last** patch showed it — its state
+/// after the last move that changed it, which is its state now. Built from the patches alone,
+/// never a `RoomState`.
+pub fn fold_patches(patches: &[Patch]) -> (Vec<&CardView>, Vec<CardId>) {
+    let mut order: Vec<CardId> = Vec::new();
+    let mut changed: HashMap<CardId, &CardView> = HashMap::new();
+    let mut removed: Vec<CardId> = Vec::new();
+    for patch in patches {
+        for view in &patch.cards {
+            removed.retain(|id| *id != view.id);
+            if changed.insert(view.id, view).is_none() && !order.contains(&view.id) {
+                order.push(view.id);
+            }
+        }
+        for id in &patch.removed {
+            changed.remove(id);
+            if !removed.contains(id) {
+                removed.push(*id);
+            }
+        }
+    }
+    let cards = order
+        .iter()
+        .filter_map(|id| changed.get(id).copied())
+        .collect();
+    (cards, removed)
 }
 
 /// Shed the changed cards' detail, then whole cards from the end, until the move's summary
@@ -559,7 +601,7 @@ mod tests {
         let cards = (0..300).map(|id| view(id, 2, Zone::Battlefield)).collect();
         let moved = move_summary(
             &snap,
-            &patch(cards, Vec::new()),
+            &[patch(cards, Vec::new())],
             LogWindow::newest(5),
             4 * 1024,
         );
@@ -615,7 +657,7 @@ mod tests {
         let cards = (0..300).map(|id| view(id, 2, Zone::Battlefield)).collect();
         let moved = move_summary(
             &snap,
-            &patch(cards, Vec::new()),
+            &[patch(cards, Vec::new())],
             LogWindow::newest(5),
             super::super::view::MAX_TABLE_BYTES - super::super::view::MAX_PEEK_BYTES,
         );
@@ -636,7 +678,7 @@ mod tests {
         taken.controller = 2;
         let out = move_summary(
             &duel(Vec::new()),
-            &patch(vec![drawn, taken], vec![9]),
+            &[patch(vec![drawn, taken], vec![9])],
             LogWindow::newest(5),
             1 << 20,
         );
@@ -663,7 +705,7 @@ mod tests {
         let cards = (0..400).map(|id| view(id, 2, Zone::Battlefield)).collect();
         let out = move_summary(
             &duel(Vec::new()),
-            &patch(cards, Vec::new()),
+            &[patch(cards, Vec::new())],
             LogWindow::newest(5),
             1 << 20,
         );
@@ -674,5 +716,90 @@ mod tests {
         let note = out.omitted.last().unwrap();
         assert!(note.contains(&format!("{shown} of 400 shown")), "{note}");
         assert!(note.contains("get_play_table"), "{note}");
+    }
+
+    fn ids(views: &[&CardView]) -> Vec<CardId> {
+        views.iter().map(|v| v.id).collect()
+    }
+
+    #[test]
+    fn a_batch_folds_to_its_net_changes() {
+        // Tap five lands, then cast a spell from hand: six changed cards, in the order the
+        // batch touched them, the spell as it is now (on the battlefield).
+        let mut patches: Vec<Patch> = (1..=5)
+            .map(|id| {
+                let mut land = view(id, 2, Zone::Battlefield);
+                land.tapped = true;
+                patch(vec![land], Vec::new())
+            })
+            .collect();
+        patches.push(patch(vec![view(6, 2, Zone::Battlefield)], Vec::new()));
+        let (changed, removed) = fold_patches(&patches);
+        assert_eq!(ids(&changed), [1, 2, 3, 4, 5, 6]);
+        assert!(changed[..5].iter().all(|c| c.tapped));
+        assert!(removed.is_empty());
+
+        // A card touched twice is reported once, as its last patch showed it.
+        let first = view(7, 2, Zone::Hand);
+        let mut then = view(7, 2, Zone::Battlefield);
+        then.tapped = true;
+        let twice = [
+            patch(vec![first], Vec::new()),
+            patch(vec![view(8, 2, Zone::Battlefield)], Vec::new()),
+            patch(vec![then], Vec::new()),
+        ];
+        let (changed, _) = fold_patches(&twice);
+        assert_eq!(ids(&changed), [7, 8]);
+        assert_eq!(changed[0].zone, Zone::Battlefield);
+        assert!(changed[0].tapped);
+
+        // Draw a card, then put it back on top of the library: it ends removed.
+        let put_back = [
+            patch(vec![view(9, 2, Zone::Hand)], Vec::new()),
+            patch(Vec::new(), vec![9]),
+        ];
+        let (changed, removed) = fold_patches(&put_back);
+        assert!(changed.is_empty());
+        assert_eq!(removed, [9]);
+
+        // A token made, then destroyed (it ceases to exist): removed, never a card.
+        let token = [
+            patch(vec![view(10, 2, Zone::Battlefield)], Vec::new()),
+            patch(Vec::new(), vec![10]),
+        ];
+        let (changed, removed) = fold_patches(&token);
+        assert!(changed.is_empty());
+        assert_eq!(removed, [10]);
+
+        // Gone, then back where the seat can see it (a library card tutored to hand): changed,
+        // and no longer removed.
+        let tutored = [
+            patch(Vec::new(), vec![11]),
+            patch(vec![view(11, 2, Zone::Hand)], Vec::new()),
+        ];
+        let (changed, removed) = fold_patches(&tutored);
+        assert_eq!(ids(&changed), [11]);
+        assert!(removed.is_empty());
+    }
+
+    #[test]
+    fn a_batch_summary_reports_the_net_changes_with_text_once() {
+        // Draw two copies of one card into hand (two moves): both are changed cards, the
+        // first carries the rules text and the second doesn't.
+        let mut a = view(20, 2, Zone::Hand);
+        let mut b = view(21, 2, Zone::Hand);
+        a.def = Some(def("Twin"));
+        b.def = Some(def("Twin"));
+        let out = move_summary(
+            &duel(Vec::new()),
+            &[patch(vec![a], Vec::new()), patch(vec![b], Vec::new())],
+            LogWindow::newest(5),
+            1 << 20,
+        );
+        let cards = out.changed_cards.as_ref().unwrap();
+        assert_eq!(cards.len(), 2);
+        assert!(cards[0].card.text.is_some());
+        assert!(cards[1].card.text.is_none());
+        assert_eq!(out.removed_card_ids.as_deref(), Some(&[][..]));
     }
 }

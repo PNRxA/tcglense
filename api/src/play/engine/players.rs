@@ -120,7 +120,8 @@ pub(super) fn player_counter(
 }
 
 /// Commander damage the actor **took** from `from_seat`'s commander; the total floors at
-/// zero (which removes the entry) and clamps at [`MAX_TOTAL`].
+/// zero (which removes the entry) and clamps at [`MAX_TOTAL`]. A step that changes nothing
+/// is refused, like [`player_counter`]'s.
 pub(super) fn commander_damage(
     state: &mut RoomState,
     actor: SeatId,
@@ -257,32 +258,12 @@ pub(super) fn pass_turn(
     now: DateTime<Utc>,
 ) -> Result<(), ActionError> {
     let who = seat_name(state, actor);
-    let order = turn_order(state);
-    if order.is_empty() {
+    if state.seats.is_empty() {
         return Err(ActionError::NoSuchSeat);
     }
-    let current = state
-        .turn
-        .active_seat
-        .and_then(|id| order.iter().position(|i| state.seats[*i].id == id));
-    let start = current.map(|p| p + 1).unwrap_or(0);
-    let mut next = None;
-    for step in 0..order.len() {
-        let index = order[(start + step) % order.len()];
-        if !state.seats[index].out {
-            next = Some(index);
-            break;
-        }
-    }
-    let Some(index) = next else {
+    let Some((next_name, number)) = advance_turn(state) else {
         return Err(ActionError::Invalid("no seat is left to take a turn"));
     };
-    let next_id = state.seats[index].id;
-    let next_name = state.seats[index].name.clone();
-    state.turn.active_seat = Some(next_id);
-    state.turn.phase = Phase::Untap;
-    state.turn.number = state.turn.number.saturating_add(1);
-    let number = state.turn.number;
     push_log(
         state,
         now,
@@ -292,6 +273,28 @@ pub(super) fn pass_turn(
     );
 
     Ok(())
+}
+
+/// The turn walk [`pass_turn`] and [`concede`] share: from the seat after the active one in
+/// table order (the first seat when none is active), wrapping, the first seat not `out`
+/// becomes active — the active seat itself comes last, so it keeps the turn only when it is
+/// the one seat still in. The phase goes back to `Untap` and the turn count goes up by one.
+/// Answers the new active seat's name and the turn number, or `None` (nothing written)
+/// when every seat is out.
+fn advance_turn(state: &mut RoomState) -> Option<(String, u32)> {
+    let order = turn_order(state);
+    let current = state
+        .turn
+        .active_seat
+        .and_then(|id| order.iter().position(|i| state.seats[*i].id == id));
+    let start = current.map(|p| p + 1).unwrap_or(0);
+    let index = (0..order.len())
+        .map(|step| order[(start + step) % order.len()])
+        .find(|index| !state.seats[*index].out)?;
+    state.turn.active_seat = Some(state.seats[index].id);
+    state.turn.phase = Phase::Untap;
+    state.turn.number = state.turn.number.saturating_add(1);
+    Some((state.seats[index].name.clone(), state.turn.number))
 }
 
 pub(super) fn set_phase(
@@ -313,7 +316,9 @@ pub(super) fn set_phase(
     Ok(())
 }
 
-/// Host only: point the turn at a seat without advancing the count.
+/// Host only: point the turn at a seat without advancing the count. A seat that is out of
+/// the game can't be given the turn — it could do nothing with it. The host may do this even
+/// after conceding (see `apply`), so a table whose host is out is never stranded.
 pub(super) fn set_active(
     state: &mut RoomState,
     actor: SeatId,
@@ -323,6 +328,9 @@ pub(super) fn set_active(
     let who = seat_name(state, actor);
     require_host(state, actor)?;
     let pos = seat_pos(state, seat).ok_or(ActionError::NoSuchSeat)?;
+    if state.seats[pos].out {
+        return Err(ActionError::Invalid("that seat is out of the game"));
+    }
     let name = state.seats[pos].name.clone();
     state.turn.active_seat = Some(seat);
     push_log(
@@ -397,8 +405,12 @@ pub(super) fn chat(
 }
 
 /// The actor drops out; the last seat standing wins. A designation the seat held (the
-/// monarch, the initiative) is left **unclaimed** — any seat still in may take it — and the
-/// same single log line says so; its seat flags stay (it is greyed out).
+/// monarch, the initiative) is left **unclaimed** — any seat still in may take it — and its
+/// seat flags stay (it is greyed out). When the game goes on and the actor held the turn,
+/// the turn moves on exactly as a pass would ([`advance_turn`]: the next seat still in,
+/// `Untap`, the count +1) — an out seat can't act, so leaving the turn on it would strand
+/// the table. Still one log line: "… conceded — the monarch is unclaimed — Cara's turn
+/// (turn 4)".
 pub(super) fn concede(
     state: &mut RoomState,
     actor: SeatId,
@@ -434,6 +446,11 @@ pub(super) fn concede(
         state.winner = Some(winner);
         changes.seats.insert(winner);
         text.push_str(&format!(" — {winner_name} wins"));
+    } else if !alive.is_empty()
+        && state.turn.active_seat == Some(actor)
+        && let Some((next_name, number)) = advance_turn(state)
+    {
+        text.push_str(&format!(" — {next_name}'s turn (turn {number})"));
     }
     push_log(state, now, LogKind::Action, Some(actor), text);
 

@@ -73,15 +73,20 @@ fn the_monarch_moves_is_given_up_and_is_left_unclaimed_by_a_concede() {
         ActionError::Invalid("you don't hold that")
     );
 
-    // Alice takes it and concedes: one log line, and nobody is the monarch.
+    // Alice — the active seat — takes it and concedes: one version, one log line, nobody is
+    // the monarch, and the turn passes on to the next seat still in.
     step(&mut state, &mut rng, ALICE, take(Monarch));
+    assert_eq!(state.turn.active_seat, Some(ALICE));
     let log_before = state.log.len();
+    let version = state.version;
     step(&mut state, &mut rng, ALICE, Action::Concede);
+    assert_eq!(state.version, version + 1);
     assert_eq!(state.log.len(), log_before + 1, "exactly one line");
     assert_eq!(
         last_log(&state),
-        "Alice conceded — the monarch is unclaimed"
+        "Alice conceded — the monarch is unclaimed — Bob's turn (turn 2)"
     );
+    assert_eq!(state.turn.active_seat, Some(BOB));
     assert_eq!(state.table.monarch, None);
     assert_eq!(state.status, RoomStatus::Playing, "two seats are still in");
 

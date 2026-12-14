@@ -16,7 +16,7 @@ import type { PlayDayNight, PlayDesignation } from '@/lib/api/play'
 const table = usePlayTableContext()
 
 const seat = computed(() => table.store.mySeat)
-const enabled = computed(() => table.canTrack.value)
+const enabled = computed(() => table.canAct.value)
 
 const designations = computed(() =>
   (['monarch', 'initiative'] as PlayDesignation[]).map((designation) => {
