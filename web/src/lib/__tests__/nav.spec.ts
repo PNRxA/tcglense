@@ -203,6 +203,7 @@ describe('the menu roots', () => {
       'cards',
       'sealed',
       'precons',
+      'trends',
       'releases',
       'keywords',
       'rules',
