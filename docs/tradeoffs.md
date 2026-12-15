@@ -205,9 +205,9 @@ for two protected resources: the MCP endpoint and the REST API.
 tell an assistant "add these cards to my collection" — or "start a deck from this precon and
 swap in these cards", "import my Archidekt collection", "what does my deck still need, and
 give me a TCGplayer link", "tell me when this drops under $5" — and have it search, confirm
-with them, and write, or keep a game's life totals by voice through the life counter — or sit
-down at the online table and play a game against it. Its
-eighty-eight tools cover nearly everything the REST API does for the user's own library; what
+with them, and write, or keep a game's life totals by voice through the life counter, run a
+pod or league night over it — or sit down at the online table and play a game against it. Its
+one hundred tools cover nearly everything the REST API does for the user's own library; what
 it deliberately leaves out is listed at the end of this section.
 
 - **In-process in the API binary, not a separate service.** Every tool is a thin wrapper
@@ -613,7 +613,7 @@ page of its own). Two choices to keep:
 - **The stricter classes are charged in the tool, not by classifying `/api/mcp`.** On REST
   the per-user class is picked from the path (`UserRoute::from_path`): the analysis reads
   are Analytics (30/min) and an add-to-collection is Import (10/min), because each does far
-  more work than a page read. `/api/mcp` is one path for eighty-eight tools, so classifying it
+  more work than a page read. `/api/mcp` is one path for one hundred tools, so classifying it
   would put every search under the analysis or import quota, and peeking into the JSON-RPC
   body from the limiter would couple the middleware to the protocol. Instead the tools
   that do that work (`get_deck_analysis`, `get_holdings_analysis`' analytics kinds,
@@ -3641,10 +3641,21 @@ interesting decisions are the ones *not* taken:
 - **A finished league is frozen, not immutable.** Finishing stops roster/round/match writes
   (409) so a closed league doesn't drift, but `PATCH status: "active"` reopens it — unlike a life
   game, a league's "result" is derived, so reopening rewrites nothing.
-- **No MCP tools yet.** The leagues routes are REST-only for now (an API key or API-audience
-  grant can drive them, so the API consent wording names leagues). MCP tools would need their own
-  confirmation wording and the consent text for MCP grants; the `*_for` cores are `pub(crate)` so
-  adding them is a thin layer, as it was for the life counter.
+- **MCP tools are a thin layer over the same cores, grouped by what they change.** Twelve
+  tools (`mcp/tools/leagues/`), not one per REST route: the hand-paired table and the attached
+  game are one `add_league_match` (exactly one of `player_ids` / `game_id`) because to the
+  assistant both are "add a table to this round", and finishing / reopening is `update_league`'s
+  `status`, as on REST. A player is addressed by its roster id (as the life tools address a
+  seat), never by name — names can be renamed mid-conversation and the id is what every answer
+  carries. `start_league_match` answers the new game in the life tools' own shape, so the life
+  tools take over without a second read; the life answers carry the `league` link back. No
+  preview: the cores open their own transaction on the pool (`begin_league_write`), and a
+  rolled-back twin of each would be the second copy the preview seam exists to avoid — and every
+  league write is cheap to undo by hand (reopen, re-add, delete a table) except deleting a
+  league, which says it cannot be undone. The answers are bounded (the latest three rounds or
+  one asked for, 100 tables, 100 deck records), because a league can hold 1000 tables of up to
+  12 seats. The twelve tools cost ~11.5 KB of the tool list, so `TOOL_LIST_BUDGET_BYTES` went
+  from 157 to 169 KiB deliberately, after trimming their confirmation sentences.
 
 ## The online table (play)
 

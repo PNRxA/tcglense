@@ -74,7 +74,8 @@ lists included), export them, and read other players' public profiles — and, a
 confirm, add or remove cards and sealed products, import a collection or deck, add a deck or
 precon to your collection, create, copy, edit and delete your decks, their sections and deck
 folders, share your lists and decks publicly, and manage your price alerts; it can also keep
-a game's life totals on the life counter as you call them out, or sit down at one of your
+a game's life totals on the life counter as you call them out, run your pods and leagues
+(rosters, pairings, standings) after you confirm, or sit down at one of your
 online play tables and play a game of Magic against you from a seat of its own (the table
 shows it only what that seat may see, and while that game is on — leaving the lobby doesn't
 count, and a table idle for 12 hours is released — it can't read the decks the other seats

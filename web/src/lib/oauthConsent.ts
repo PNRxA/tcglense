@@ -95,8 +95,8 @@ export type OAuthAccessDescriptions = {
  * informed consent, so it must cover everything the grant can do** (docs/invariants.md §
  * OAuth authorization server):
  *
- * - `mcp`: the MCP server's eighty-eight tools (`api/src/mcp/server.rs` `tool_list()`), of
- *   which `is_write_tool` flags forty-five. Read, by item:
+ * - `mcp`: the MCP server's one hundred tools (`api/src/mcp/server.rs` `tool_list()`), of
+ *   which `is_write_tool` flags fifty-five. Read, by item:
  *   1. collection and wish list — `get_holdings` / `list_holdings` (counts, and paging the
  *      cards on either list), `get_holdings_analysis` (summary, per-set completion,
  *      breakdown; the collection's value history, value change and movers),
@@ -112,7 +112,9 @@ export type OAuthAccessDescriptions = {
  *      `list_deck_snapshots`, `get_needed_cards`, `get_buy_list` (from the needed cards, a
  *      precon's missing cards or the wish list, with a TCGplayer link), `find_decks_with_card`,
  *      `get_shared_cards` (owned cards several decks run in more copies than are held);
- *   4. life counter and play table — `list_life_games` / `get_life_game`, `get_deck_records`,
+ *   4. life counter, leagues and play table — `list_life_games` / `get_life_game`,
+ *      `get_deck_records`, `list_leagues` / `get_league` (roster, standings, rounds and tables,
+ *      per-deck records),
  *      `get_play_table` (a table the user seated their assistant at, as the assistant's own
  *      seat sees it — that seat's own hand and sideboard, and its own library only when it
  *      looks (`look_top` / `search_library`, answered to it alone); of the other seats' hidden
@@ -154,7 +156,12 @@ export type OAuthAccessDescriptions = {
  *   5. `start_life_game` / `change_life` / `undo_life_change` / `finish_life_game` (the
  *      result feeds the deck records), `update_life_game` / `delete_life_game` (deleting
  *      also drops a finished game from those records), `add_` / `update_` / `remove_` /
- *      `reorder_life_players`; and the play table — `join_play_room` (an assistant seat of
+ *      `reorder_life_players`; leagues — `create_` / `update_` (incl. finishing and reopening) /
+ *      `delete_league` (its games are kept), `add_` / `update_` / `remove_league_player` (a
+ *      default deck or commander, dropping), `pair_league_round` (the server draws it),
+ *      `add_league_match` (by hand, or attaching a tracked game — which links its seats to the
+ *      roster, a finished game's too), `delete_league_match` and `start_league_match` (records a
+ *      new life-counter game); and the play table — `join_play_room` (an assistant seat of
  *      its own at a table the user hosts or sits at, never the user's seat) / `load_play_deck`
  *      (one of the user's decks or a precon) / `play_action` (moves at that seat only) /
  *      `leave_play_room`;
@@ -191,8 +198,9 @@ export const OAUTH_ACCESS_DESCRIPTIONS = {
         'Your decks and deck folders, with their analysis, comparisons, saved versions, the ' +
           'cards they still need or share between them, and buy lists',
         'Exports of your collection, wish list and decks, and the progress of your imports',
-        'Your life-counter games and your decks’ win/loss records, and the online play tables ' +
-          'you seat it at — at the table only what its own seat may see, and, while that game ' +
+        'Your life-counter games, leagues and standings, and your decks’ win/loss records, and ' +
+          'the online play tables you seat it at — at the table only what its own seat may ' +
+          'see, and, while that game ' +
           'is on, none of your decks loaded at the other seats (a precon is public, and a ' +
           'table idle for 12 hours releases them)',
         'Your username and display currency, what you share publicly, and your price alerts',
@@ -213,8 +221,9 @@ export const OAUTH_ACCESS_DESCRIPTIONS = {
           'deck’s cards',
         'Make your collection, wish list or decks public — visible to anyone on the internet ' +
           '— or private again',
-        'Record, edit and delete life-counter games and their players, and take a seat of its ' +
-          'own at your online play tables to play against you',
+        'Record, edit and delete life-counter games and their players, create, run and delete ' +
+          'leagues — their players, pairings and tables, starting a table’s game — and take a ' +
+          'seat of its own at your online play tables to play against you',
         'Create, change and delete price alerts',
       ],
     },

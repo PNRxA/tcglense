@@ -1,6 +1,6 @@
 //! The MCP dispatch seam's argument guard (`server.rs` `refuse_undeclared_arguments`): a
 //! write tool's call carrying an argument its input schema does not declare — `preview: true`
-//! on one of the thirty-one write tools that have no preview (the four play-table writes
+//! on one of the forty-one write tools that have no preview (the four play-table writes
 //! among them), a misspelled flag on one of
 //! the fourteen that have — or a `preview` that is not a boolean (`null`), is refused whole
 //! as a readable tool error, and **nothing is written**. Without it serde would drop the key
@@ -20,8 +20,8 @@ use super::mcp_decks::{deck_user, new_deck, rest_deck};
 use super::mcp_play::{ASSISTANT_DECK, human_loads, open_table, start};
 use crate::entities::prelude::{
     CollectionItem, CollectionVisibility, Deck, DeckCard, DeckFolder, DeckSection, DeckSnapshot,
-    LifeEvent, LifeSession, LifeSessionPlayer, PlayAssistantTombstone, PlayRoom, PlaySeat,
-    PriceAlert, WishlistItem,
+    League, LeagueMatch, LeagueMatchPlayer, LeaguePlayer, LifeEvent, LifeSession,
+    LifeSessionPlayer, PlayAssistantTombstone, PlayRoom, PlaySeat, PriceAlert, WishlistItem,
 };
 
 /// The play-table write tools, covered by
@@ -39,7 +39,7 @@ const PLAY_WRITES: [&str; 4] = [
 async fn tables(app: &TestApp) -> String {
     let db = &app.state.db;
     format!(
-        "{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}",
+        "{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}",
         Deck::find().all(db).await.unwrap(),
         DeckSection::find().all(db).await.unwrap(),
         DeckCard::find().all(db).await.unwrap(),
@@ -52,6 +52,10 @@ async fn tables(app: &TestApp) -> String {
         CollectionVisibility::find().all(db).await.unwrap(),
         CollectionItem::find().all(db).await.unwrap(),
         WishlistItem::find().all(db).await.unwrap(),
+        League::find().all(db).await.unwrap(),
+        LeaguePlayer::find().all(db).await.unwrap(),
+        LeagueMatch::find().all(db).await.unwrap(),
+        LeagueMatchPlayer::find().all(db).await.unwrap(),
     )
 }
 
@@ -147,6 +151,30 @@ async fn preview_on_a_write_tool_without_one_is_refused_and_nothing_changes() {
     )["alert"]["alert_id"]
         .as_i64()
         .expect("alert_id");
+    let league = structured(
+        &call(
+            &app,
+            &key,
+            "create_league",
+            json!({ "name": "Tuesday pod", "players": ["Ann", "Bo", "Cy"] }),
+        )
+        .await,
+    );
+    let league_id = league["id"].as_i64().expect("league id");
+    let member = |i: usize| league["players"][i]["id"].as_i64().expect("player id");
+    let (lp_ann, lp_bo, lp_cy) = (member(0), member(1), member(2));
+    let paired = structured(
+        &call(
+            &app,
+            &key,
+            "add_league_match",
+            json!({ "league_id": league_id, "player_ids": [lp_ann, lp_bo] }),
+        )
+        .await,
+    );
+    let match_id = paired["rounds"][0]["matches"][0]["id"]
+        .as_i64()
+        .expect("match id");
 
     // Each call is one the tool would carry out — but for the `preview: true` it cannot do.
     let calls: Vec<(&str, Value)> = vec![
@@ -234,6 +262,37 @@ async fn preview_on_a_write_tool_without_one_is_refused_and_nothing_changes() {
             json!({ "alert_id": alert_id, "threshold_usd": 3 }),
         ),
         ("delete_price_alert", json!({ "alert_id": alert_id })),
+        ("create_league", json!({ "name": "Never made" })),
+        (
+            "update_league",
+            json!({ "league_id": league_id, "status": "finished" }),
+        ),
+        ("delete_league", json!({ "league_id": league_id })),
+        (
+            "add_league_player",
+            json!({ "league_id": league_id, "name": "Di" }),
+        ),
+        (
+            "update_league_player",
+            json!({ "league_id": league_id, "player_id": lp_ann, "dropped": true }),
+        ),
+        (
+            "remove_league_player",
+            json!({ "league_id": league_id, "player_id": lp_cy }),
+        ),
+        ("pair_league_round", json!({ "league_id": league_id })),
+        (
+            "add_league_match",
+            json!({ "league_id": league_id, "game_id": game_id }),
+        ),
+        (
+            "delete_league_match",
+            json!({ "league_id": league_id, "match_id": match_id }),
+        ),
+        (
+            "start_league_match",
+            json!({ "league_id": league_id, "match_id": match_id }),
+        ),
     ];
     // The table plus the play-table writes (their own test below, against a live table) is
     // every write tool without a preview — none can be missed.
@@ -244,7 +303,7 @@ async fn preview_on_a_write_tool_without_one_is_refused_and_nothing_changes() {
         .collect();
     covered.sort();
     assert_eq!(covered, tools_without_preview());
-    assert_eq!(covered.len(), 31);
+    assert_eq!(covered.len(), 41);
 
     let before = tables(&app).await;
     for (tool, arguments) in &calls {

@@ -338,6 +338,13 @@ fn reach(tool: &str, ids: Ids, code: &str) -> Reach {
         "update_life_player" => {
             Reach::Named("deck_id", deck(json!({ "game_id": 1, "player_id": 1 })))
         }
+        // A league player's default deck, by the key the seal reads.
+        "add_league_player" => {
+            Reach::Named("deck_id", deck(json!({ "league_id": 1, "name": "Seat" })))
+        }
+        "update_league_player" => {
+            Reach::Named("deck_id", deck(json!({ "league_id": 1, "player_id": 1 })))
+        }
         // A mirror match: the assistant can't load the deck in play against it either.
         "load_play_deck" => Reach::Named("deck_id", deck(json!({ "room_code": code }))),
         // The destructive ones, run last by the lifted walk.
@@ -362,6 +369,18 @@ fn reach(tool: &str, ids: Ids, code: &str) -> Reach {
         | "delete_life_game"
         | "remove_life_player"
         | "reorder_life_players" => Reach::Not("life-counter games: a deck by id and name only"),
+        "list_leagues"
+        | "get_league"
+        | "create_league"
+        | "update_league"
+        | "delete_league"
+        | "remove_league_player"
+        | "pair_league_round"
+        | "add_league_match"
+        | "delete_league_match"
+        | "start_league_match" => {
+            Reach::Not("leagues: a deck by id and name, and its league record, only")
+        }
         "join_play_room" | "get_play_table" | "play_action" | "leave_play_room" => {
             Reach::Not("the table itself: view.rs shows the assistant only its own seat's view")
         }

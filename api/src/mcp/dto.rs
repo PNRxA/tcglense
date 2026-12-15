@@ -278,6 +278,12 @@ impl Links {
         format!("{}/tools/{}/life/{id}", self.base, encode_segment(game))
     }
 
+    /// The SPA's page for one league: `/tools/{game}/leagues/{id}` (`web/src/router/index.ts`,
+    /// route `league`).
+    pub fn league_page(&self, game: &str, id: i32) -> String {
+        format!("{}/tools/{}/leagues/{id}", self.base, encode_segment(game))
+    }
+
     /// The SPA's page for one online play table: `/tools/{game}/play/{code}`
     /// (`web/src/router/index.ts`, route `play-room`).
     pub fn play_room(&self, game: &str, code: &str) -> String {
