@@ -1608,9 +1608,19 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
     pairs (`|r − g| ≤ max($1.00, 5%)`) first, then the larger `min(r, g)`, then the smaller
     gap; unbalanced, the smaller gap then the larger `min`; ties to the smaller `r`. At most
     100 candidate copies a side (`capped` on the wire) and a 2²⁰-unit bitset (`resolution_cents`
-    past $10,485.76; reported totals always exact). A brute-force equivalence test pins the
+    past $10,485.76 of the larger side's candidates; reported totals always exact). A brute-force equivalence test pins the
     optimum; a change to the objective changes it, its doc and `api-contracts.md` together.
     `null` when either side has nothing priced.
+  * **A card matching both ways is never suggested** (`matching::suggestion_eligibility`, pure
+    and unit-tested; applied in `mod.rs`'s shaping, `fair.rs` stays oblivious): a key on
+    **both** `receive` and `give` — we both want it and both hold it — would be a net-zero
+    swap inflating the value traded, so its lines never enter either side's candidates. The
+    key is the mode's own "same card": `card` = `identity_key` (any printing, either finish,
+    both ways is a no-op by that mode's definition); `printing` = `(card id, finish)` (the
+    regular for the foil of one printing *is* a real trade). The match lists keep those lines
+    (they are true matches); `both_ways_left_out` counts the distinct keys left out, so the
+    SPA can explain a smaller or `null` suggestion instead of blaming prices. Pinned by the
+    unit tests and `security_tests::wishlist_trade`.
   * **A per-caller read**: `AuthUser` (a read-only key may call it), the private `no-store`
     group, `UserRoute::from_path`'s **Analytics** class (the wish-list `trade/` tail, pinned in
     its classification test); match lists capped at 500 lines with exact totals; no MCP tool

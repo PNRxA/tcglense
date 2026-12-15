@@ -6,6 +6,7 @@ import DeckIdentity from '@/components/decks/DeckIdentity.vue'
 import FindTradesLink from '@/components/trade/FindTradesLink.vue'
 import { usePublicProfileQuery } from '@/composables/usePublicCollection'
 import { usePublicDecksQuery } from '@/composables/useDecks'
+import { useCanFindTrades } from '@/composables/useCanFindTrades'
 import { useCurrency } from '@/composables/useCurrency'
 import { usePageMeta } from '@/lib/seo'
 
@@ -15,6 +16,8 @@ import { usePageMeta } from '@/lib/seo'
 const props = defineProps<{ handle: string }>()
 const handle = toRef(props, 'handle')
 const money = useCurrency()
+// The links' own predicate gates their wrapper too, so a hidden row leaves no stray gap.
+const canFindTrades = useCanFindTrades(handle)
 
 const profileQuery = usePublicProfileQuery(handle)
 const profile = computed(() => profileQuery.data.value)
@@ -73,7 +76,7 @@ usePageMeta({
       <!-- "Find trades" per public collection: that game's collection against your wish list,
         both ways (hidden on your own profile). A trade needs their collection public, so it
         follows `games`, never `wishlists`. -->
-      <div v-if="profile.games.length" class="-mt-4 mb-8 flex flex-wrap gap-2">
+      <div v-if="canFindTrades && profile.games.length" class="-mt-4 mb-8 flex flex-wrap gap-2">
         <FindTradesLink
           v-for="entry in profile.games"
           :key="entry.game"

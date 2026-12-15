@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import { EyeOff } from '@lucide/vue'
 import TradeLineRow from '@/components/trade/TradeLineRow.vue'
 import { useCurrency } from '@/composables/useCurrency'
-import type { TradeSide } from '@/lib/api'
+import type { TradeMode, TradeSide } from '@/lib/api'
 import {
   tradeLineContext,
   tradeSideLine,
@@ -21,6 +21,7 @@ const props = defineProps<{
   direction: TradeDirection
   title: string
   friend: string
+  mode: TradeMode
 }>()
 const money = useCurrency()
 
@@ -68,7 +69,7 @@ const emptyText = computed(() =>
           <TradeLineRow
             :game="game"
             :line="line"
-            :context="tradeLineContext(line, direction, friend)"
+            :context="tradeLineContext(line, direction, friend, mode)"
           />
         </li>
       </ul>

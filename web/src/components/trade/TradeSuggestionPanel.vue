@@ -4,7 +4,13 @@ import { ArrowLeftRight, Info } from '@lucide/vue'
 import TradeLineRow from '@/components/trade/TradeLineRow.vue'
 import { useCurrency } from '@/composables/useCurrency'
 import type { TradeMatches, TradePick } from '@/lib/api'
-import { noSuggestionMessage, noSuggestionReason, tradeCappedNote, tradeVerdict } from '@/lib/trade'
+import {
+  noSuggestionMessage,
+  noSuggestionReason,
+  tradeBothWaysNote,
+  tradeCappedNote,
+  tradeVerdict,
+} from '@/lib/trade'
 
 // The suggested trade (top of the trade page): what you'd receive beside what you'd give, the
 // two totals, the difference and whom it favours. With no suggestion, why not — every
@@ -20,6 +26,7 @@ const emptyMessage = computed(() =>
   noSuggestionMessage(noSuggestionReason(props.matches), props.friend),
 )
 const cappedNote = computed(() => (suggestion.value ? tradeCappedNote(suggestion.value) : null))
+const bothWaysNote = computed(() => tradeBothWaysNote(props.matches))
 const roundedTo = computed(() => {
   const cents = suggestion.value?.resolution_cents ?? 1
   return cents > 1 ? money.formatUsd((cents / 100).toFixed(2)) : null
@@ -87,6 +94,13 @@ function pickTotal(pick: TradePick): string {
         {{ verdict.detail }}
       </p>
       <p v-if="cappedNote" class="text-muted-foreground mt-1 text-xs">{{ cappedNote }}</p>
+      <p
+        v-if="bothWaysNote"
+        class="text-muted-foreground mt-1 text-xs"
+        data-testid="trade-both-ways"
+      >
+        {{ bothWaysNote }}
+      </p>
       <p v-if="roundedTo" class="text-muted-foreground mt-1 text-xs">
         Prices were weighed to the nearest {{ roundedTo }} to find this; the totals above are exact.
       </p>

@@ -29,8 +29,9 @@ balanced: boolean,
  */
 tolerance_usd: string, 
 /**
- * The price unit the search ran at, in cents: `1` (exact to the cent) unless a side's
- * priced copies total over $10,485.76, when prices are rounded to this unit for the
- * search only (the totals above are still exact).
+ * The price unit the search ran at, in cents: `1` (exact to the cent) unless the larger
+ * side's candidate copies (its up-to-100 most valuable priced copies) total over
+ * $10,485.76, when prices are rounded to this unit for the search only (the totals above
+ * are still exact).
  */
 resolution_cents: number, };

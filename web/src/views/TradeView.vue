@@ -94,7 +94,7 @@ usePageMeta({
           v-if="draftError"
           id="trade-handle-error"
           class="text-destructive mt-1.5 text-sm"
-          aria-live="polite"
+          role="alert"
         >
           {{ draftError }}
         </p>
@@ -164,6 +164,7 @@ usePageMeta({
           direction="receive"
           title="They have what you want"
           :friend="friend"
+          :mode="matches.mode"
         />
         <TradeMatchList
           :game="game"
@@ -171,6 +172,7 @@ usePageMeta({
           direction="give"
           title="You have what they want"
           :friend="friend"
+          :mode="matches.mode"
         />
       </div>
     </template>

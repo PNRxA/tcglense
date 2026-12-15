@@ -17,7 +17,7 @@
 //! - **`printing`**: the exact printing and finish — a wished-for foil is met only by a foil
 //!   of that very printing (a foil-★ variant is its own printing here).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -213,6 +213,69 @@ fn card_lines(
     out
 }
 
+/// What makes a `receive` line and a `give` line the same thing changing hands, per mode: the
+/// mode's own notion of "the same card". Under `card`, any printing and finish of one gameplay
+/// identity is one card, so swapping two printings (or a regular for a foil) of it is a no-op
+/// by that mode's definition. Under `printing`, the exact printing **and finish** — a regular
+/// for the foil of the same printing is a real trade; the same printing in the same finish
+/// both ways is not.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum SwapKey {
+    Card(String),
+    Printing(i32, TradeFinish),
+}
+
+fn swap_key(line: &Line, haves: &[Holding], mode: TradeMode) -> SwapKey {
+    let holding = &haves[line.have];
+    match mode {
+        TradeMode::Card => SwapKey::Card(holding.identity()),
+        TradeMode::Printing => SwapKey::Printing(holding.card_id, line.finish),
+    }
+}
+
+/// Which lines may enter the suggestion: a line whose [`SwapKey`] appears on **both** sides
+/// (we both want it and both hold it) never does — picking it both ways is a net-zero swap
+/// that only inflates the value traded. The match lists still show those lines; only the
+/// suggestion's candidates leave them out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SuggestionEligibility {
+    /// Per `receive` line, whether it may be suggested.
+    pub receive: Vec<bool>,
+    /// Per `give` line, whether it may be suggested.
+    pub give: Vec<bool>,
+    /// Distinct keys found on both sides (the cards left out).
+    pub both_ways: usize,
+}
+
+/// [`SuggestionEligibility`] for one trade: `receive` lines index `their_haves`, `give` lines
+/// index `my_haves`.
+pub(crate) fn suggestion_eligibility(
+    receive: &[Line],
+    their_haves: &[Holding],
+    give: &[Line],
+    my_haves: &[Holding],
+    mode: TradeMode,
+) -> SuggestionEligibility {
+    let receive_keys: Vec<SwapKey> = receive
+        .iter()
+        .map(|line| swap_key(line, their_haves, mode))
+        .collect();
+    let give_keys: Vec<SwapKey> = give
+        .iter()
+        .map(|line| swap_key(line, my_haves, mode))
+        .collect();
+    let on_receive: HashSet<&SwapKey> = receive_keys.iter().collect();
+    let both: HashSet<&SwapKey> = give_keys
+        .iter()
+        .filter(|key| on_receive.contains(key))
+        .collect();
+    SuggestionEligibility {
+        receive: receive_keys.iter().map(|k| !both.contains(k)).collect(),
+        give: give_keys.iter().map(|k| !both.contains(k)).collect(),
+        both_ways: both.len(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -329,5 +392,79 @@ mod tests {
         );
         assert!(match_lines(&[], &haves, TradeMode::Card).is_empty());
         assert!(match_lines(&wants, &[], TradeMode::Printing).is_empty());
+    }
+
+    #[test]
+    fn a_card_matching_both_ways_is_never_suggestion_eligible_in_card_mode() {
+        // Both of us want and hold `a` (different printings and finishes — still one card in
+        // this mode); only I want `b` (they hold it), only they want `c` (I hold it).
+        let my_wants = [holding(1, Some("a"), 1, 0), holding(2, Some("b"), 1, 0)];
+        let their_haves = [holding(3, Some("a"), 0, 2), holding(2, Some("b"), 1, 0)];
+        let their_wants = [holding(1, Some("a"), 1, 0), holding(4, Some("c"), 1, 0)];
+        let my_haves = [holding(1, Some("a"), 1, 0), holding(4, Some("c"), 1, 0)];
+        let receive = match_lines(&my_wants, &their_haves, TradeMode::Card);
+        let give = match_lines(&their_wants, &my_haves, TradeMode::Card);
+        let e = suggestion_eligibility(&receive, &their_haves, &give, &my_haves, TradeMode::Card);
+        let eligible = |lines: &[Line], haves: &[Holding], mask: &[bool]| -> Vec<i32> {
+            lines
+                .iter()
+                .zip(mask)
+                .filter(|(_, ok)| **ok)
+                .map(|(l, _)| haves[l.have].card_id)
+                .collect()
+        };
+        assert_eq!(e.both_ways, 1);
+        assert_eq!(eligible(&receive, &their_haves, &e.receive), [2]);
+        assert_eq!(eligible(&give, &my_haves, &e.give), [4]);
+        // The match lists themselves keep `a` both ways.
+        assert_eq!(receive.len(), 2);
+        assert_eq!(give.len(), 2);
+    }
+
+    #[test]
+    fn printing_mode_excludes_only_the_same_printing_and_finish_both_ways() {
+        // Printing 1: I want its regular, they hold it; they want its regular, I hold it — a
+        // no-op swap. Printing 2: I want its foil, they want its regular — a real trade.
+        let my_wants = [holding(1, Some("a"), 1, 0), holding(2, Some("b"), 0, 1)];
+        let their_haves = [holding(1, Some("a"), 1, 0), holding(2, Some("b"), 0, 1)];
+        let their_wants = [holding(1, Some("a"), 1, 0), holding(2, Some("b"), 1, 0)];
+        let my_haves = [holding(1, Some("a"), 1, 0), holding(2, Some("b"), 1, 0)];
+        let receive = match_lines(&my_wants, &their_haves, TradeMode::Printing);
+        let give = match_lines(&their_wants, &my_haves, TradeMode::Printing);
+        let e = suggestion_eligibility(
+            &receive,
+            &their_haves,
+            &give,
+            &my_haves,
+            TradeMode::Printing,
+        );
+        assert_eq!(e.both_ways, 1);
+        let keyed = |lines: &[Line], haves: &[Holding], mask: &[bool]| {
+            lines
+                .iter()
+                .zip(mask)
+                .map(|(l, ok)| (haves[l.have].card_id, l.finish, *ok))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            keyed(&receive, &their_haves, &e.receive),
+            [
+                (1, TradeFinish::Regular, false),
+                (2, TradeFinish::Foil, true)
+            ]
+        );
+        assert_eq!(
+            keyed(&give, &my_haves, &e.give),
+            [
+                (1, TradeFinish::Regular, false),
+                (2, TradeFinish::Regular, true)
+            ]
+        );
+        // Nothing both ways: everything eligible.
+        let e = suggestion_eligibility(&receive, &their_haves, &[], &my_haves, TradeMode::Card);
+        assert_eq!(
+            (e.both_ways, e.receive, e.give),
+            (0, vec![true, true], vec![])
+        );
     }
 }

@@ -138,10 +138,14 @@ export function tradeVerdict(
       detail: `${difference} apart in ${side} — within ${tolerance}.`,
     }
   }
+  // With a side cut to its most valuable copies, or prices rounded for the search, only what
+  // was weighed is known not to balance more closely — not everything on offer.
+  const partial =
+    suggestion.receive.capped || suggestion.give.capped || suggestion.resolution_cents > 1
   return {
     tone: 'warning',
     title: 'Closest we could find',
-    detail: `${difference} apart in ${side} — nothing on offer balances it more closely.`,
+    detail: `${difference} apart in ${side} — nothing ${partial ? 'we weighed' : 'on offer'} balances it more closely.`,
   }
 }
 
@@ -151,6 +155,7 @@ export type NoSuggestionReason =
   | 'no_matches'
   | 'nothing_to_receive'
   | 'nothing_to_give'
+  | 'both_ways'
   | 'unpriced'
 
 export function noSuggestionReason(matches: TradeMatches): NoSuggestionReason {
@@ -160,6 +165,8 @@ export function noSuggestionReason(matches: TradeMatches): NoSuggestionReason {
   if (receive === 0 && give === 0) return 'no_matches'
   if (receive === 0) return 'nothing_to_receive'
   if (give === 0) return 'nothing_to_give'
+  // Cards matching both ways never enter the suggestion, so they can leave a side empty.
+  if (matches.both_ways_left_out > 0) return 'both_ways'
   return 'unpriced'
 }
 
@@ -174,9 +181,21 @@ export function noSuggestionMessage(reason: NoSuggestionReason, friend: string):
       return `${friend} holds nothing on your wish list, so there’s nothing to balance a trade against.`
     case 'nothing_to_give':
       return `You hold nothing on ${friend}’s wish list, so there’s nothing to offer in return.`
+    case 'both_ways':
+      return `Set aside what you and ${friend} both want and both hold — swapping it back and forth trades nothing — and one side has nothing priced left to balance.`
     case 'unpriced':
       return 'One side has no priced copies, so we can’t balance a trade on price.'
   }
+}
+
+/** The note under a suggestion that left out cards matching both ways, or `null` when none
+ * did. A "card" is the mode's own unit: any printing of it by card, one printing in one finish
+ * by exact printing. */
+export function tradeBothWaysNote(matches: TradeMatches): string | null {
+  const n = matches.both_ways_left_out
+  if (n <= 0) return null
+  const unit = plural(n, matches.mode === 'printing' ? 'printing' : 'card')
+  return `${unit} you both want and both hold ${n === 1 ? 'was' : 'were'} left out — swapping ${n === 1 ? 'it' : 'them'} back and forth trades nothing.`
 }
 
 /** The note under a pick whose side had more priced copies than the search weighs. */
@@ -192,15 +211,19 @@ export function tradeCappedNote(suggestion: TradeSuggestion): string | null {
  * want. */
 export type TradeDirection = 'receive' | 'give'
 
-/** A full-list row's context line: who holds how many, and how many are wanted. */
+/** A full-list row's context line: who holds how many, and how many are wanted. By card, the
+ * want is the whole card's — the same figure on each of its printing rows — so it says so
+ * instead of reading as this printing's (or as summable across rows). */
 export function tradeLineContext(
   line: Pick<TradeLine, 'held' | 'wanted'>,
   direction: TradeDirection,
   friend: string,
+  mode: TradeMode,
 ): string {
+  const wanted = mode === 'card' ? `${line.wanted} of any printing` : `${line.wanted}`
   return direction === 'receive'
-    ? `${friend} holds ${line.held} · you want ${line.wanted}`
-    : `You hold ${line.held} · ${friend} wants ${line.wanted}`
+    ? `${friend} holds ${line.held} · you want ${wanted}`
+    : `You hold ${line.held} · ${friend} wants ${wanted}`
 }
 
 /** A row's money: the line total and the per-copy price beside it (only when more than one

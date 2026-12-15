@@ -22,6 +22,14 @@ receive: TradeSide,
  */
 give: TradeSide, 
 /**
- * `null` when either side has no line priced above $0 (or `give` is unavailable).
+ * `null` when either side has no line priced above $0 that may be suggested (or `give`
+ * is unavailable).
  */
-suggestion: TradeSuggestion | null, };
+suggestion: TradeSuggestion | null, 
+/**
+ * Cards matching **both** ways — you both want and both hold them — left out of
+ * `suggestion`, since swapping one back and forth trades nothing: under `mode=card` a
+ * card (any printing, either finish), under `mode=printing` a printing in one finish.
+ * Their lines stay in both lists. `0` when `give` is unavailable.
+ */
+both_ways_left_out: number, };

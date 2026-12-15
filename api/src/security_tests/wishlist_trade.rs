@@ -1,6 +1,6 @@
 //! The trade matcher (`GET /api/wishlist/{game}/trade/{handle}`), driven through the real
 //! router over the seeded dummy catalog: both match lists, the suggestion, the finish rule of
-//! the two modes, and the privacy rules — a private friend collection is the unknown handle's
+//! the two modes, a card matching both ways never entering the suggestion, and the privacy rules — a private friend collection is the unknown handle's
 //! one 404, a private friend wish list makes its side `available: false` (and is never read),
 //! trading with yourself is a 422, a credential is required and a read-only key may read.
 
@@ -317,6 +317,77 @@ async fn printing_mode_needs_the_exact_printing_and_finish() {
 
     let (status, _, _) = trade(&app, &alice, &format!("{uri}?mode=oracle")).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn a_card_on_both_wish_lists_and_in_both_collections_is_never_suggested() {
+    let app = test_app_with_catalog().await;
+    let (alice, _) = register(&app, "trade-both-a@example.com", PW).await;
+    let (bob, _) = register(&app, "trade-both-b@example.com", PW).await;
+    let bob_handle = set_username(&app, &bob, "bobboth").await;
+    let cards = distinct_cards(&app, 3).await;
+    let (shared, mine, theirs) = (&cards[0], &cards[1], &cards[2]);
+    for card in [shared, mine, theirs] {
+        set_prices(&app, card, Some("5.00"), Some("5.00")).await;
+    }
+    // We both want `shared` and both hold it; Alice also wants `mine` (Bob holds it) and Bob
+    // `theirs` (Alice holds it). Picking `shared` both ways would "trade" $10 for $10.
+    for (who, card) in [(&alice, mine), (&bob, theirs)] {
+        put_holding(&app, who, "wishlist", card, 1, 0).await;
+    }
+    for (who, card) in [(&bob, mine), (&alice, theirs)] {
+        put_holding(&app, who, "collection", card, 1, 0).await;
+    }
+    for who in [&alice, &bob] {
+        put_holding(&app, who, "wishlist", shared, 1, 0).await;
+        put_holding(&app, who, "collection", shared, 1, 0).await;
+    }
+    set_public(&app, &bob, "collection", true).await;
+    set_public(&app, &bob, "wishlist", true).await;
+    let uri = format!("/api/wishlist/mtg/trade/{bob_handle}");
+
+    let picked = |s: &Value, side: &str| -> Vec<String> {
+        lines(&s[side]["data"]).into_iter().map(|l| l.0).collect()
+    };
+    for mode in ["card", "printing"] {
+        let (status, _, body) = trade(&app, &alice, &format!("{uri}?mode={mode}")).await;
+        assert_eq!(status, StatusCode::OK, "{mode}: {body:?}");
+        // The match lists still carry `shared` both ways — they are true matches.
+        assert_eq!(
+            sorted(lines(&body["receive"]["data"])),
+            sorted(vec![line(shared, "regular", 1), line(mine, "regular", 1)]),
+            "{mode}"
+        );
+        assert_eq!(
+            sorted(lines(&body["give"]["data"])),
+            sorted(vec![line(shared, "regular", 1), line(theirs, "regular", 1)]),
+            "{mode}"
+        );
+        // The suggestion never swaps it: one-for-one on the other two.
+        let s = &body["suggestion"];
+        assert_eq!(picked(s, "receive"), [mine.clone()], "{mode}");
+        assert_eq!(picked(s, "give"), [theirs.clone()], "{mode}");
+        assert_eq!(s["receive"]["total_usd"], "5.00");
+        assert_eq!(body["both_ways_left_out"], 1, "{mode}");
+    }
+
+    // Printing mode: the regular for the foil of the same printing is a real trade, so it
+    // may be suggested; card mode still calls it the same card both ways.
+    put_holding(&app, &alice, "wishlist", shared, 0, 1).await;
+    put_holding(&app, &bob, "collection", shared, 0, 1).await;
+    put_holding(&app, &alice, "wishlist", mine, 0, 0).await;
+    put_holding(&app, &bob, "wishlist", theirs, 0, 0).await;
+    let (_, _, body) = trade(&app, &alice, &format!("{uri}?mode=printing")).await;
+    assert_eq!(body["both_ways_left_out"], 0, "{body:?}");
+    let s = &body["suggestion"];
+    assert_eq!(lines(&s["receive"]["data"]), [line(shared, "foil", 1)]);
+    assert_eq!(lines(&s["give"]["data"]), [line(shared, "regular", 1)]);
+    // Card mode: only the no-op is left on either side, so there is no suggestion at all.
+    let (_, _, body) = trade(&app, &alice, &uri).await;
+    assert_eq!(body["receive"]["totals"]["lines"], 1, "{body:?}");
+    assert_eq!(body["give"]["totals"]["lines"], 1);
+    assert!(body["suggestion"].is_null(), "{body:?}");
+    assert_eq!(body["both_ways_left_out"], 1);
 }
 
 #[tokio::test]

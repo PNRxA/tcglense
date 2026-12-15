@@ -127,9 +127,10 @@ pub struct TradeSuggestion {
     pub balanced: bool,
     /// `max($1.00, 5% of the larger total)`.
     pub tolerance_usd: String,
-    /// The price unit the search ran at, in cents: `1` (exact to the cent) unless a side's
-    /// priced copies total over $10,485.76, when prices are rounded to this unit for the
-    /// search only (the totals above are still exact).
+    /// The price unit the search ran at, in cents: `1` (exact to the cent) unless the larger
+    /// side's candidate copies (its up-to-100 most valuable priced copies) total over
+    /// $10,485.76, when prices are rounded to this unit for the search only (the totals above
+    /// are still exact).
     pub resolution_cents: i64,
 }
 
@@ -146,6 +147,12 @@ pub struct TradeMatches {
     pub receive: TradeSide,
     /// You have, they want: the friend's public wish list met by the caller's collection.
     pub give: TradeSide,
-    /// `null` when either side has no line priced above $0 (or `give` is unavailable).
+    /// `null` when either side has no line priced above $0 that may be suggested (or `give`
+    /// is unavailable).
     pub suggestion: Option<TradeSuggestion>,
+    /// Cards matching **both** ways — you both want and both hold them — left out of
+    /// `suggestion`, since swapping one back and forth trades nothing: under `mode=card` a
+    /// card (any printing, either finish), under `mode=printing` a printing in one finish.
+    /// Their lines stay in both lists. `0` when `give` is unavailable.
+    pub both_ways_left_out: i64,
 }

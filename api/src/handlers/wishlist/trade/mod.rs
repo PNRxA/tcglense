@@ -12,7 +12,11 @@
 //!   public), and the friend's private wish list is never read.
 //! - **`suggestion`** — a sub-multiset of each side's priced copies whose totals are as close
 //!   as possible while as much value as possible changes hands ([`fair`] states the
-//!   objective); `null` when either side has nothing priced.
+//!   objective); `null` when either side has nothing priced. A card matching **both** ways
+//!   (we both want it and both hold it — per gameplay identity under `mode=card`, per printing
+//!   and finish under `mode=printing`) is a no-op swap: its lines stay in both lists but never
+//!   enter the suggestion ([`matching::suggestion_eligibility`]), counted in
+//!   `both_ways_left_out`.
 //!
 //! The matching ([`matching`]) is the needed list's: `mode=card` (default) by gameplay
 //! identity, any printing and finish; `mode=printing` the exact printing and finish. Copies
@@ -52,7 +56,7 @@ use dto::{
 use matching::TradeMode;
 
 use fair::{Item, Pick, suggest};
-use matching::{Holding, Line, match_lines};
+use matching::{Holding, Line, match_lines, suggestion_eligibility};
 use reads::{cards_by_id, collection_holdings, wishlist_holdings};
 
 /// The most lines one side's match list carries; `totals` stay exact past it.
@@ -66,7 +70,8 @@ pub(crate) const MAX_TRADE_LINES: usize = 500;
 /// list isn't public), and a suggested trade whose two USD totals are as close as possible
 /// while as much value as possible changes hands. `mode=card` (default) matches any printing
 /// and finish of a card; `mode=printing` the exact printing and finish. Unpriced lines are
-/// listed and counted, never valued or suggested.
+/// listed and counted, never valued or suggested; a card both of you want and both hold is
+/// listed both ways but never suggested (`both_ways_left_out` counts them).
 #[utoipa::path(
     get,
     path = "/api/wishlist/{game}/trade/{handle}",
@@ -78,7 +83,7 @@ pub(crate) const MAX_TRADE_LINES: usize = 500;
         ("mode" = Option<String>, Query, description = "`card` (default): any printing and either finish of a card meets a want (gameplay identity — oracle id, else name). `printing`: only the exact printing in the exact finish."),
     ),
     responses(
-        (status = 200, description = "Both match lists (at most 500 lines a side, exact totals) and the suggested trade (`null` when a side has nothing priced).", body = TradeMatches),
+        (status = 200, description = "Both match lists (at most 500 lines a side, exact totals) and the suggested trade (`null` when a side has nothing priced that may be suggested — a card matching both ways never is).", body = TradeMatches),
         (status = 400, description = "An unknown `mode`."),
         (status = 401, description = "Missing or invalid API key."),
         (status = 404, description = "Unknown game, or a handle that is unknown or whose collection for the game isn't public (one body: `collection not found`)."),
@@ -143,7 +148,13 @@ pub(crate) async fn trade_matches_for(
         (Vec::new(), Vec::new())
     };
 
-    let suggestion = suggest(&items(&receive), &items(&give));
+    // A card on both sides (we both want it and both hold it) is a no-op swap: it stays in
+    // both lists but never enters the suggestion.
+    let eligible = suggestion_eligibility(&receive, &their_haves, &give, &my_haves, mode);
+    let suggestion = suggest(
+        &items(&receive, &eligible.receive),
+        &items(&give, &eligible.give),
+    );
 
     // One catalog read for every printing that reaches the wire.
     let mut ids: Vec<i32> = Vec::new();
@@ -188,15 +199,18 @@ pub(crate) async fn trade_matches_for(
         receive: side(true, &receive, &their_haves, &cards),
         give: side(visibility.wishlist_is_public, &give, &my_haves, &cards),
         suggestion,
+        both_ways_left_out: eligible.both_ways as i64,
     })
 }
 
-/// A side's priced lines as the suggestion's items.
-fn items(lines: &[Line]) -> Vec<Item> {
+/// A side's priced, eligible lines as the suggestion's items.
+fn items(lines: &[Line], eligible: &[bool]) -> Vec<Item> {
     lines
         .iter()
         .enumerate()
-        .filter_map(|(line, l)| {
+        .zip(eligible)
+        .filter(|(_, ok)| **ok)
+        .filter_map(|((line, l), _)| {
             l.unit_cents.map(|cents| Item {
                 line,
                 cents,

@@ -6,6 +6,7 @@ import {
   noSuggestionReason,
   parseTradeHandle,
   parseTradeMode,
+  tradeBothWaysNote,
   tradeCappedNote,
   tradeErrorKind,
   tradeLineContext,
@@ -56,6 +57,7 @@ function matches(over: Partial<TradeMatches> = {}): TradeMatches {
     receive: side(),
     give: side(),
     suggestion: null,
+    both_ways_left_out: 0,
     ...over,
   }
 }
@@ -138,8 +140,20 @@ describe('tradeSideLine', () => {
 describe('rows', () => {
   it('says who holds and who wants, per direction', () => {
     const line = { held: 3, wanted: 2 }
-    expect(tradeLineContext(line, 'receive', 'alice')).toBe('alice holds 3 · you want 2')
-    expect(tradeLineContext(line, 'give', 'alice')).toBe('You hold 3 · alice wants 2')
+    expect(tradeLineContext(line, 'receive', 'alice', 'printing')).toBe(
+      'alice holds 3 · you want 2',
+    )
+    expect(tradeLineContext(line, 'give', 'alice', 'printing')).toBe('You hold 3 · alice wants 2')
+  })
+
+  it('words a card-mode want as spanning every printing, not this row’s', () => {
+    const line = { held: 1, wanted: 4 }
+    expect(tradeLineContext(line, 'receive', 'alice', 'card')).toBe(
+      'alice holds 1 · you want 4 of any printing',
+    )
+    expect(tradeLineContext(line, 'give', 'alice', 'card')).toBe(
+      'You hold 1 · alice wants 4 of any printing',
+    )
   })
 
   it('prices a row, with the unit price only for several copies', () => {
@@ -187,7 +201,19 @@ describe('tradeVerdict', () => {
     )
     expect(v.tone).toBe('warning')
     expect(v.title).toBe('Closest we could find')
-    expect(v.detail).toContain('$14.00 apart in alice’s favour')
+    expect(v.detail).toBe(
+      '$14.00 apart in alice’s favour — nothing on offer balances it more closely.',
+    )
+  })
+
+  it('claims only what was weighed when a side was capped or prices were rounded', () => {
+    const unbalanced = { balanced: false, difference_usd: '14.00', favours: 'them' as const }
+    const weighed = 'nothing we weighed balances it more closely.'
+    const capped = suggestion(unbalanced)
+    capped.receive = { ...capped.receive, capped: true }
+    expect(tradeVerdict(capped, usd, 'alice').detail).toContain(weighed)
+    const rounded = suggestion({ ...unbalanced, resolution_cents: 4 })
+    expect(tradeVerdict(rounded, usd, 'alice').detail).toContain(weighed)
   })
 
   it('notes a capped side', () => {
@@ -219,5 +245,27 @@ describe('noSuggestionReason', () => {
   it('falls back to prices when both sides matched', () => {
     expect(noSuggestionReason(matches())).toBe('unpriced')
     expect(noSuggestionMessage('unpriced', 'alice')).toContain('no priced copies')
+  })
+
+  it('blames cards matching both ways when some were set aside', () => {
+    expect(noSuggestionReason(matches({ both_ways_left_out: 2 }))).toBe('both_ways')
+    expect(noSuggestionMessage('both_ways', 'alice')).toContain('both want and both hold')
+    // A side with no match at all is still the more specific reason.
+    const none = { lines: 0, copies: 0, value_usd: null }
+    expect(noSuggestionReason(matches({ give: side({}, none), both_ways_left_out: 0 }))).toBe(
+      'nothing_to_give',
+    )
+  })
+})
+
+describe('tradeBothWaysNote', () => {
+  it('counts the cards left out in the mode’s own unit', () => {
+    expect(tradeBothWaysNote(matches())).toBeNull()
+    expect(tradeBothWaysNote(matches({ both_ways_left_out: 1 }))).toBe(
+      '1 card you both want and both hold was left out — swapping it back and forth trades nothing.',
+    )
+    expect(tradeBothWaysNote(matches({ mode: 'printing', both_ways_left_out: 3 }))).toBe(
+      '3 printings you both want and both hold were left out — swapping them back and forth trades nothing.',
+    )
   })
 })

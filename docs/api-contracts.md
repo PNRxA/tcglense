@@ -2512,7 +2512,7 @@ suggested that is fair on price. A read on `AuthUser` (a read-only key may call 
   `unpriced_lines`/`unpriced_copies` — never valued at `$0`, never suggested.
 
 `TradeMatches = { handle, mode, receive: TradeSide, give: TradeSide, suggestion:
-TradeSuggestion | null }`:
+TradeSuggestion | null, both_ways_left_out }`:
 
 - `TradeSide = { available, data: TradeLine[], totals: TradeSideTotals }` — `data` sorted by
   card name, then external id, then finish, at most **500** lines; `totals = { lines, copies,
@@ -2524,8 +2524,15 @@ TradeSuggestion | null }`:
 - `TradeSuggestion = { receive: TradePick, give: TradePick, difference_usd, favours: 'you' |
   'them' | 'even', balanced, tolerance_usd, resolution_cents }`, `TradePick = { data:
   TradePickRow[], copies, total_usd, capped }`, `TradePickRow = { card, finish, quantity,
-  unit_usd, total_usd }`. `null` when either side has no line priced above `$0` (or `give` is
-  unavailable).
+  unit_usd, total_usd }`. `null` when either side has no line priced above `$0` that may be
+  suggested (or `give` is unavailable).
+- **A card matching both ways is never suggested.** A key on both sides — you both want it and
+  both hold it — is a net-zero swap, so its lines stay in both match lists but enter neither
+  side of the suggestion. The key is the mode's own "same card": under `card` the gameplay
+  identity (any printing, either finish), under `printing` the printing **and** finish (the
+  regular for the foil of one printing is a real trade and may be suggested).
+  `both_ways_left_out` counts the distinct keys set aside (`0` when `give` is unavailable) —
+  the SPA's reason for a smaller or `null` suggestion when both sides matched.
 - **The objective** (`trade/fair.rs`, pure, brute-force-pinned): over every pair of non-empty
   priced selections, a **balanced** pair (`|r − g| ≤ max($1.00, 5% of the larger total)`)
   beats any unbalanced one; among balanced pairs the larger `min(r, g)` wins, then the smaller

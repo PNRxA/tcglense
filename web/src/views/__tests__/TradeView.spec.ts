@@ -132,6 +132,7 @@ function response(over: Partial<TradeMatches> = {}): TradeMatches {
       tolerance_usd: '1.00',
       resolution_cents: 1,
     },
+    both_ways_left_out: 0,
     ...over,
   }
 }
@@ -180,15 +181,32 @@ describe('TradeView', () => {
     const receive = wrapper.get('[data-testid="trade-list-receive"]').text()
     expect(receive).toContain('They have what you want')
     expect(receive).toContain('2 copies · at least $2.00 · 1 copy unpriced')
-    expect(receive).toContain('alice holds 2 · you want 1')
+    expect(receive).toContain('alice holds 2 · you want 1 of any printing')
     expect(receive).toContain('Unpriced')
     expect(receive).not.toContain('$0.00')
 
     const give = wrapper.get('[data-testid="trade-list-give"]')
-    expect(give.text()).toContain('You hold 2 · alice wants 1')
+    expect(give.text()).toContain('You hold 2 · alice wants 1 of any printing')
     expect(give.find('.bg-foil\\/15').text()).toBe('Foil')
     // A suggestion, never a promise.
     expect(wrapper.text()).toContain('not a trade binder')
+    expect(wrapper.find('[data-testid="trade-both-ways"]').exists()).toBe(false)
+  })
+
+  it('notes cards left out of the suggestion because they match both ways', async () => {
+    state.response = response({ both_ways_left_out: 2 })
+    const { wrapper } = await mountAt('/wishlist/mtg/trade/alice-0001', 'alice-0001')
+    expect(wrapper.get('[data-testid="trade-both-ways"]').text()).toContain(
+      '2 cards you both want and both hold were left out',
+    )
+  })
+
+  it('words an exact-printing want as that printing’s', async () => {
+    state.response = response({ mode: 'printing' })
+    const { wrapper } = await mountAt('/wishlist/mtg/trade/alice-0001?mode=printing', 'alice-0001')
+    const receive = wrapper.get('[data-testid="trade-list-receive"]').text()
+    expect(receive).toContain('alice holds 2 · you want 1')
+    expect(receive).not.toContain('of any printing')
   })
 
   it('says when their wish list is private instead of an empty list', async () => {
