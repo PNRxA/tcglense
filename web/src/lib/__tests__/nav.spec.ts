@@ -149,13 +149,28 @@ describe('publicNavItems', () => {
   })
 })
 
-describe('the consolidation', () => {
-  it('puts the catalog and library groups under one Browse root', () => {
-    const browse = NAV.find((root) => root.kind === 'menu' && root.id === 'browse')
-    if (!browse || browse.kind !== 'menu') throw new Error('no `browse` menu root')
+describe('the menu roots', () => {
+  const menu = (id: string) => {
+    const root = NAV.find((entry) => entry.kind === 'menu' && entry.id === id)
+    if (!root || root.kind !== 'menu') throw new Error(`no \`${id}\` menu root`)
+    return root
+  }
+
+  it('orders the roots Browse, Your library, Tools, then the bare API link', () => {
+    expect(NAV.map((root) => (root.kind === 'menu' ? root.id : root.item.id))).toEqual([
+      'browse',
+      'library',
+      'tools',
+      'docs',
+    ])
+  })
+
+  it('keeps Browse to the published catalog', () => {
+    const browse = menu('browse')
     expect(browse.label).toBe('Browse')
-    expect(browse.groups.map((group) => group.id)).toEqual(['catalog', 'library'])
-    expect(browse.groups.map((group) => group.label)).toEqual(['Catalog', 'Your library'])
+    expect(browse.groups.map((group) => [group.id, group.label])).toEqual([
+      ['catalog', 'Catalog'],
+    ])
     expect(browse.groups[0]?.items.map((item) => item.id)).toEqual([
       'cards',
       'sealed',
@@ -164,7 +179,16 @@ describe('the consolidation', () => {
       'keywords',
       'rules',
     ])
-    expect(browse.groups[1]?.items.map((item) => item.id)).toEqual([
+  })
+
+  it('gives the per-user surfaces their own Your library root', () => {
+    const library = menu('library')
+    expect(library.label).toBe('Your library')
+    // The group keeps its own id and label: the drawer's zone heading reads it.
+    expect(library.groups.map((group) => [group.id, group.label])).toEqual([
+      ['library', 'Your library'],
+    ])
+    expect(library.groups[0]?.items.map((item) => item.id)).toEqual([
       'collection',
       'decks',
       'wishlist',
@@ -172,11 +196,20 @@ describe('the consolidation', () => {
     ])
   })
 
-  it('keeps Tools its own root and API a bare link', () => {
-    expect(NAV.map((root) => (root.kind === 'menu' ? root.id : root.item.id))).toEqual([
-      'browse',
+  it('keeps the drawer zones and the footer in the same order as before the split', () => {
+    const zones = NAV.flatMap((root) => (root.kind === 'menu' ? root.groups : []))
+    expect(zones.map((group) => group.label)).toEqual(['Catalog', 'Your library', 'Tools'])
+    expect(publicNavItems().map((item) => item.id)).toEqual([
+      'cards',
+      'sealed',
+      'precons',
+      'releases',
+      'keywords',
+      'rules',
+      'collection',
+      'decks',
+      'wishlist',
       'tools',
-      'docs',
     ])
   })
 })
