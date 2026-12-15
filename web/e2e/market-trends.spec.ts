@@ -1,7 +1,7 @@
 /*
  * The market trends page, end to end against the seeded catalog: the singles view with its
- * movers, breakdowns and sets; the window, ranking and Singles/Sealed toggles moving the URL;
- * and the empty state for a window the seeded history (365 days) can't reach.
+ * movers (five a side until "Show more"), breakdowns and sets; the window, ranking and
+ * Singles/Sealed toggles moving the URL; and the empty state for a window the seeded history (365 days) can't reach.
  *
  * Needs the API running with the offline dummy catalog (SEED_DUMMY_DATA) — see
  * security.spec.ts for why readiness, not liveness, is the gate. Without an API the
@@ -51,6 +51,33 @@ test.describe('market trends', () => {
     await expect(page).toHaveURL(/kind=sealed/)
     await expect(page.getByText('Products priced on both dates')).toBeVisible()
     await expect(page.getByRole('heading', { name: 'By rarity' })).toHaveCount(0)
+  })
+
+  test('shows five movers a side until "Show more" expands them', async ({ page }) => {
+    await page.goto('/trends/mtg')
+    const movers = page.locator('section').filter({
+      has: page.getByRole('heading', { name: 'Biggest movers' }),
+    })
+    const gainers = movers
+      .locator('section')
+      .filter({ has: page.getByRole('heading', { name: 'Gainers' }) })
+      .getByRole('listitem')
+    // The seed moves far more than five printings a week, so a side rests at five rows.
+    await expect(gainers).toHaveCount(5)
+    const more = movers.getByRole('button', { name: 'Show more' })
+    await expect(more).toHaveAttribute('aria-expanded', 'false')
+    await more.click()
+    await expect(movers.getByRole('button', { name: 'Show less' })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    )
+    await expect.poll(() => gainers.count()).toBeGreaterThan(5)
+    // Expansion is not URL state, and a window change collapses it again.
+    await expect(page).toHaveURL(/\/trends\/mtg$/)
+    await page.getByRole('group', { name: 'Trend window' }).getByRole('button', { name: '30D' }).click()
+    await expect(page).toHaveURL(/window=month/)
+    await expect(movers.getByRole('button', { name: 'Show more' })).toBeVisible()
+    await expect(gainers).toHaveCount(5)
   })
 
   test('says when the history does not reach the window', async ({ page }) => {

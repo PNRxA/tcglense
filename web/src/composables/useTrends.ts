@@ -1,16 +1,24 @@
-import { computed, type Ref, type WritableComputedRef } from 'vue'
+import { computed, ref, watch, type Ref, type WritableComputedRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { keepPreviousData, useQuery } from '@tanstack/vue-query'
+import { useQuery } from '@tanstack/vue-query'
 import { getMarketTrends, type TrendMinPrice, type TrendWindow } from '@/lib/api'
 import { PRICED_CATALOG_STALE_MS } from '@/lib/queryClient'
-import { comparisonLine, parseTrendsQuery, trendsQuery, type TrendsParams } from '@/lib/trends'
+import {
+  asTrendWindow,
+  comparisonLine,
+  parseTrendsQuery,
+  trendsQuery,
+  type TrendsParams,
+} from '@/lib/trends'
 
 /**
  * The market-trends read. A PUBLIC catalog endpoint — the same for every visitor — so plain
  * `useQuery`, with the game, window and floor inside the key as refs so a change refetches.
  * Priced stale time: the figures move with each price capture. The previous answer is held
- * while a new window loads (`keepPreviousData`), so switching windows doesn't collapse the
- * page into skeletons; the view dims it via `isPlaceholderData`.
+ * while a new window or floor loads, so switching doesn't collapse the page into skeletons; the
+ * view dims it via `isPlaceholderData` and labels it with the window it actually answered. The
+ * hold is same-game only: another game's figures are never shown under this game's title, so a
+ * game change goes back to the skeleton.
  */
 export function useMarketTrendsQuery(
   game: Ref<string>,
@@ -21,7 +29,9 @@ export function useMarketTrendsQuery(
     queryKey: ['trends', game, window, minPrice],
     queryFn: ({ signal }) => getMarketTrends(game.value, window.value, minPrice.value, signal),
     staleTime: PRICED_CATALOG_STALE_MS,
-    placeholderData: keepPreviousData,
+    // The key reaches here unwrapped (`['trends', game, window, minPrice]` as plain values).
+    placeholderData: (previous, previousQuery) =>
+      previousQuery?.queryKey[1] === game.value ? previous : undefined,
   })
 }
 
@@ -61,7 +71,11 @@ export function useTrendsParams(): TrendsParamRefs {
  * The trends page's engine: the URL state, the read it drives, and the series the reader is
  * looking at (singles or sealed — both ride every response, so that switch never refetches).
  * `empty` is the API's own "the history doesn't reach back this far" signal (`baseline: null`),
- * judged per series — sealed has its own capture cadence.
+ * judged per series — sealed has its own capture cadence. `answeredWindow` is the window the
+ * figures on screen answered (the response's own, so a held placeholder keeps its label while
+ * the URL has already moved on). `moversExpanded` is the movers' "Show more" state: per-view and
+ * deliberately not in the URL, collapsing again whenever the lists change (game, window, kind,
+ * ranking or floor).
  */
 export function useMarketTrends(game: Ref<string>) {
   const params = useTrendsParams()
@@ -73,5 +87,21 @@ export function useMarketTrends(game: Ref<string>) {
   )
   const empty = computed(() => series.value != null && series.value.baseline == null)
   const dateLine = computed(() => (series.value ? comparisonLine(series.value) : null))
-  return { params, query, data, singles, series, empty, dateLine }
+  const answeredWindow = computed(() => asTrendWindow(data.value?.window) ?? params.window.value)
+  const moversExpanded = ref(false)
+  watch(
+    [game, params.window, params.kind, params.rank, params.minPrice],
+    () => (moversExpanded.value = false),
+  )
+  return {
+    params,
+    query,
+    data,
+    singles,
+    series,
+    empty,
+    dateLine,
+    answeredWindow,
+    moversExpanded,
+  }
 }

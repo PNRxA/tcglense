@@ -92,6 +92,24 @@ function trends(window: string): MarketTrends {
   }
 }
 
+// A long list per side — more than the collapsed five — for the "Show more" control.
+const many = (prefix: string, n: number, sign: '' | '-') =>
+  Array.from({ length: n }, (_, i) => mover(`${prefix}${i}`, `${prefix} ${i + 1}`, `${sign}1.00`))
+function longTrends(window: string): MarketTrends {
+  const data = trends(window)
+  data.singles.gainers = many('Gainer', 8, '')
+  data.singles.losers = many('Loser', 3, '-')
+  data.singles.pct_gainers = many('PctGainer', 7, '')
+  return data
+}
+
+/** A response the test settles by hand, to look at the page while a read is in flight. */
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((r) => (resolve = r))
+  return { promise, resolve }
+}
+
 const MoverRowStub = {
   name: 'MoverRow',
   props: ['mover'],
@@ -119,6 +137,19 @@ async function mountAt(url: string) {
   })
   await flushPromises()
   return { router, wrapper }
+}
+
+const moverNames = (wrapper: Awaited<ReturnType<typeof mountAt>>['wrapper'], prefix: string) =>
+  wrapper
+    .findAll('li p')
+    .map((p) => p.text())
+    .filter((name) => name.startsWith(`${prefix} `))
+const toggle = (wrapper: Awaited<ReturnType<typeof mountAt>>['wrapper']) =>
+  wrapper.find('button[aria-expanded]')
+async function pickWindow(wrapper: Awaited<ReturnType<typeof mountAt>>['wrapper'], label: string) {
+  const btn = wrapper.findAll('[aria-label="Trend window"] button').find((b) => b.text() === label)
+  await btn!.trigger('click')
+  await flushPromises()
 }
 
 beforeEach(() => {
@@ -203,5 +234,90 @@ describe('TrendsView', () => {
     }
     const { wrapper } = await mountAt('/trends/mtg')
     expect(wrapper.text()).toContain("Couldn't load market trends")
+  })
+
+  it('labels held figures with the window they answered, not the one loading', async () => {
+    const { wrapper } = await mountAt('/trends/mtg')
+    expect(wrapper.find('.stat-change').text()).toContain('7D')
+    const pending = deferred<MarketTrends>()
+    h.respond = () => pending.promise
+    await pickWindow(wrapper, '30D')
+    // The week's figures are still on screen (dimmed), so they keep the week's label.
+    expect(wrapper.find('[aria-busy="true"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('Dollar Gainer')
+    const line = wrapper.find('.stat-change').text()
+    expect(line).toContain('7D')
+    expect(line).not.toContain('30D')
+    pending.resolve(trends('month'))
+    await flushPromises()
+    expect(wrapper.find('[aria-busy="true"]').exists()).toBe(false)
+    expect(wrapper.find('.stat-change').text()).toContain('30D')
+  })
+
+  it("never shows another game's figures while a new game loads", async () => {
+    const { wrapper } = await mountAt('/trends/mtg')
+    expect(wrapper.text()).toContain('Dollar Gainer')
+    const pending = deferred<MarketTrends>()
+    h.respond = () => pending.promise
+    await wrapper.setProps({ game: 'other' })
+    await flushPromises()
+    expect(h.calls[h.calls.length - 1]).toEqual({ game: 'other', window: 'week', minPrice: 1 })
+    expect(wrapper.text()).not.toContain('Dollar Gainer')
+    expect(wrapper.text()).not.toContain('Biggest movers')
+    pending.resolve(trends('week'))
+    await flushPromises()
+    expect(wrapper.text()).toContain('Dollar Gainer')
+  })
+
+  it('shows five movers a side until "Show more" expands both, and collapses back', async () => {
+    h.respond = longTrends
+    const { router, wrapper } = await mountAt('/trends/mtg')
+    expect(moverNames(wrapper, 'Gainer')).toHaveLength(5)
+    expect(moverNames(wrapper, 'Loser')).toHaveLength(3)
+    expect(toggle(wrapper).text()).toBe('Show more')
+    expect(toggle(wrapper).attributes('aria-expanded')).toBe('false')
+    await toggle(wrapper).trigger('click')
+    expect(moverNames(wrapper, 'Gainer')).toHaveLength(8)
+    expect(moverNames(wrapper, 'Loser')).toHaveLength(3)
+    expect(toggle(wrapper).text()).toBe('Show less')
+    expect(toggle(wrapper).attributes('aria-expanded')).toBe('true')
+    // Not URL state.
+    expect(router.currentRoute.value.query).toEqual({})
+    await toggle(wrapper).trigger('click')
+    expect(moverNames(wrapper, 'Gainer')).toHaveLength(5)
+    expect(toggle(wrapper).attributes('aria-expanded')).toBe('false')
+  })
+
+  it('hides "Show more" when neither side has more than five', async () => {
+    const { wrapper } = await mountAt('/trends/mtg')
+    expect(wrapper.text()).toContain('Dollar Gainer')
+    expect(toggle(wrapper).exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('Show more')
+  })
+
+  it('collapses the movers again when the window or the ranking changes', async () => {
+    h.respond = longTrends
+    const { wrapper } = await mountAt('/trends/mtg')
+    await toggle(wrapper).trigger('click')
+    expect(moverNames(wrapper, 'Gainer')).toHaveLength(8)
+    await pickWindow(wrapper, '30D')
+    expect(moverNames(wrapper, 'Gainer')).toHaveLength(5)
+    expect(toggle(wrapper).attributes('aria-expanded')).toBe('false')
+
+    await toggle(wrapper).trigger('click')
+    await wrapper
+      .findAll('button')
+      .find((b) => b.text() === '% change')!
+      .trigger('click')
+    await flushPromises()
+    expect(moverNames(wrapper, 'PctGainer')).toHaveLength(5)
+    expect(toggle(wrapper).text()).toBe('Show more')
+  })
+
+  it('words the caption without a count, true collapsed or expanded', async () => {
+    h.respond = longTrends
+    const { wrapper } = await mountAt('/trends/mtg')
+    expect(wrapper.text()).toContain('The biggest moves in dollars')
+    expect(wrapper.text()).not.toContain('ten biggest')
   })
 })

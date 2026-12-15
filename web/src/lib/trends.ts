@@ -62,12 +62,17 @@ function first(value: LocationQuery[string] | undefined): string | null {
   return typeof raw === 'string' ? raw : null
 }
 
+/** A raw window string (a URL param, or the window a response says it answered) as a trends
+ * window, or `null` when it isn't one. */
+export function asTrendWindow(value: string | null | undefined): TrendWindow | null {
+  return TREND_WINDOW_OPTIONS.find((opt) => opt.value === value)?.value ?? null
+}
+
 /** Read the page's state off the route query. */
 export function parseTrendsQuery(query: LocationQuery): TrendsParams {
-  const window = first(query.window)
   const min = Number(first(query.min))
   return {
-    window: TREND_WINDOW_OPTIONS.find((opt) => opt.value === window)?.value ?? DEFAULT_TREND_WINDOW,
+    window: asTrendWindow(first(query.window)) ?? DEFAULT_TREND_WINDOW,
     kind: first(query.kind) === 'sealed' ? 'sealed' : 'singles',
     rank: first(query.rank) === 'pct' ? 'pct' : 'usd',
     minPrice:
@@ -90,6 +95,10 @@ export function trendsQuery(params: TrendsParams, current: LocationQuery = {}): 
   if (params.minPrice !== DEFAULT_TREND_MIN_PRICE) query.min = String(params.minPrice)
   return query
 }
+
+/** How many movers each side shows before the "Show more" control expands the pair to the
+ * whole list the API sent. */
+export const TREND_MOVERS_COLLAPSED = 5
 
 /** The five price tiers' wording, keyed as the API sends them (on the baseline price). */
 const PRICE_TIER_LABELS: Record<string, string> = {

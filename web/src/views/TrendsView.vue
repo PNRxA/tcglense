@@ -32,7 +32,8 @@ import {
 const props = defineProps<{ game: string }>()
 const game = toRef(props, 'game')
 const gameName = useGameName(game)
-const { params, query, singles, series, empty, dateLine } = useMarketTrends(game)
+const { params, query, singles, series, empty, dateLine, answeredWindow, moversExpanded } =
+  useMarketTrends(game)
 
 const showSealed = computed({
   get: () => params.kind.value === 'sealed',
@@ -105,13 +106,14 @@ usePageMeta({
     >
       <TrendSummary
         :stats="series.market"
-        :window="params.window.value"
+        :window="answeredWindow"
         :as-of="series.as_of"
         :noun="params.kind.value === 'sealed' ? 'Products' : 'Printings'"
       />
       <TrendMovers
         v-model:rank="params.rank.value"
         v-model:min-price="params.minPrice.value"
+        v-model:expanded="moversExpanded"
         :game="game"
         :series="series"
         :min-price-usd="query.data.value?.min_price_usd ?? '1.00'"

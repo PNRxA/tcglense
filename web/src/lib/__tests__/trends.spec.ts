@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { TrendStats } from '@/lib/api'
 import {
   TREND_WINDOW_OPTIONS,
+  asTrendWindow,
   breadthShares,
   bucketRows,
   comparisonLine,
@@ -48,6 +49,16 @@ describe('trends paths', () => {
       '2Y',
       '3Y',
     ])
+  })
+})
+
+describe('asTrendWindow', () => {
+  it('accepts the six trend windows and nothing else', () => {
+    for (const opt of TREND_WINDOW_OPTIONS) expect(asTrendWindow(opt.value)).toBe(opt.value)
+    expect(asTrendWindow('all_time')).toBeNull()
+    expect(asTrendWindow('fortnight')).toBeNull()
+    expect(asTrendWindow(null)).toBeNull()
+    expect(asTrendWindow(undefined)).toBeNull()
   })
 })
 
