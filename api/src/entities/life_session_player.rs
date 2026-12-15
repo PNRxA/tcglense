@@ -44,6 +44,11 @@ pub struct Model {
     pub rotation: i32,
     /// `"none"` while the game is active, then `"win"` / `"loss"` / `"draw"`.
     pub result: String,
+    /// The `league_players.id` (a league roster member) sitting in this seat, or null. Written
+    /// **only** by the leagues module (starting a league match, attaching a game to one) —
+    /// the life-seat routes never set it and a rematch never copies it. FK-less and
+    /// orphan-tolerant like `deck_id`: it is what the league standings fold reads.
+    pub league_player_id: Option<i32>,
     pub created_at: DateTimeUtc,
     pub updated_at: DateTimeUtc,
 }

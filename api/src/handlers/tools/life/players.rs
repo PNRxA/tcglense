@@ -101,6 +101,9 @@ pub(crate) async fn add_player_for(
         life: Set(seat.starting_life),
         rotation: Set(seat.rotation),
         result: Set(RESULT_NONE.to_string()),
+        // A seat added mid-game is a guest as far as a league is concerned — only the leagues
+        // module ever links a seat to a roster member.
+        league_player_id: Set(None),
         created_at: Set(now),
         updated_at: Set(now),
         ..Default::default()

@@ -264,10 +264,13 @@ fn history_window(total: usize, page: u32) -> (usize, usize) {
 /// [`detail`] with history page `page` (1 = the newest [`MAX_HISTORY`] changes, 2 the ones
 /// before those, …) — `get_life_game`'s shape.
 pub fn detail_page(links: &Links, detail: LifeSessionDetail, page: u32) -> LifeGameDetail {
+    // `league` (the detail read's link back to a league match) is a SPA affordance; the tool's
+    // own shape doesn't carry it.
     let LifeSessionDetail {
         session,
         events,
         counters,
+        league: _,
     } = detail;
     let names: HashMap<i32, String> = session
         .players
@@ -366,6 +369,7 @@ mod tests {
                 session: session(&[], vec![seat(1, "Ann"), seat(2, "Bo")]),
                 events,
                 counters: Vec::new(),
+                league: None,
             },
         );
         assert!(out.history_truncated);
@@ -381,6 +385,7 @@ mod tests {
                 session: session(&[], vec![seat(1, "Ann")]),
                 events: vec![event(1, 1)],
                 counters: Vec::new(),
+                league: None,
             },
         );
         assert!(!short.history_truncated);
@@ -396,6 +401,7 @@ mod tests {
                 session: session(&[], vec![seat(1, "Ann")]),
                 events: (1..=events).map(|id| event(id, 1)).collect(),
                 counters: Vec::new(),
+                league: None,
             },
             page,
         )
@@ -475,6 +481,7 @@ mod tests {
                 ),
                 events: Vec::new(),
                 counters: folded,
+                league: None,
             },
         );
         let ann = out.game.players[0].counters.as_ref().unwrap();

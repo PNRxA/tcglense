@@ -41,6 +41,7 @@ mod headers;
 mod holdings_adjust;
 mod holdings_card_export;
 mod keywords;
+mod leagues;
 mod life_counter;
 mod login;
 mod mcp;

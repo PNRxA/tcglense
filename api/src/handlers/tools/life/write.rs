@@ -3,8 +3,10 @@
 
 use axum::{Json, extract::State, http::StatusCode};
 use chrono::Utc;
+use sea_orm::prelude::DateTimeUtc;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, Set, TransactionTrait,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, PaginatorTrait, QueryFilter, Set,
+    TransactionTrait,
 };
 
 use crate::auth::extractor::WritableUser;
@@ -30,12 +32,25 @@ use super::{
 const DEFAULT_STARTING_LIFE: i32 = 20;
 
 /// A seat resolved from a request row (or copied from an earlier session), ready to insert.
-pub(super) struct ResolvedSeat {
+pub(crate) struct ResolvedSeat {
     pub name: String,
     pub deck_id: Option<i32>,
     pub commander_card_id: Option<i32>,
     pub starting_life: i32,
     pub rotation: i32,
+    /// The league roster member sitting here. Never set from a request — the public seat
+    /// input has no such field, so only the leagues module (which builds its seats directly)
+    /// can write it, and a rematch, which goes through the input shape, never copies it.
+    pub league_player_id: Option<i32>,
+}
+
+/// A validated session header, ready to insert.
+pub(crate) struct NewSession {
+    pub name: Option<String>,
+    pub format: Option<String>,
+    pub starting_life: i32,
+    pub layout: String,
+    pub counters: Vec<String>,
 }
 
 /// What a seat falls back to when the request leaves a field out: the arrangement it's being
@@ -184,16 +199,7 @@ pub(crate) async fn create_session_for(
         },
     };
 
-    let count = LifeSession::find()
-        .filter(life_session::Column::UserId.eq(user_id))
-        .filter(life_session::Column::Game.eq(game))
-        .count(&state.db)
-        .await?;
-    if count >= MAX_SESSIONS_PER_GAME {
-        return Err(AppError::Validation(format!(
-            "you can track at most {MAX_SESSIONS_PER_GAME} games per game"
-        )));
-    }
+    require_session_capacity(&state.db, user_id, game).await?;
 
     let defaults = SeatDefaults {
         layout: &layout,
@@ -209,14 +215,58 @@ pub(crate) async fn create_session_for(
     // would have to be cleaned up by hand, so they commit or fail together.
     let now = Utc::now();
     let txn = state.db.begin().await?;
+    let header = NewSession {
+        name,
+        format,
+        starting_life,
+        layout,
+        counters,
+    };
+    let session = insert_session_on(&txn, user_id, game, header, seats, now).await?;
+    txn.commit().await?;
+
+    session_detail(state, user_id, &session).await
+}
+
+/// Refuse a new game past the per-`(user, game)` session cap (`422`). Shared by every path that
+/// opens a game — the create route and a league match's start.
+pub(crate) async fn require_session_capacity<C: ConnectionTrait>(
+    db: &C,
+    user_id: i32,
+    game: &str,
+) -> Result<(), AppError> {
+    let count = LifeSession::find()
+        .filter(life_session::Column::UserId.eq(user_id))
+        .filter(life_session::Column::Game.eq(game))
+        .count(db)
+        .await?;
+    if count >= MAX_SESSIONS_PER_GAME {
+        return Err(AppError::Validation(format!(
+            "you can track at most {MAX_SESSIONS_PER_GAME} games per game"
+        )));
+    }
+    Ok(())
+}
+
+/// Insert a validated session and its seats on `db` — the caller's transaction, so a league
+/// match's start can commit the game and the match's link to it as one unit. Every seat starts
+/// on its own full total with an empty history.
+pub(crate) async fn insert_session_on<C: ConnectionTrait>(
+    db: &C,
+    user_id: i32,
+    game: &str,
+    header: NewSession,
+    seats: Vec<ResolvedSeat>,
+    now: DateTimeUtc,
+) -> Result<life_session::Model, AppError> {
     let session = life_session::ActiveModel {
         user_id: Set(user_id),
         game: Set(game.to_string()),
-        name: Set(name),
-        format: Set(format),
-        starting_life: Set(starting_life),
-        layout: Set(layout),
-        counters: Set(join_counters(&counters)),
+        name: Set(header.name),
+        format: Set(header.format),
+        starting_life: Set(header.starting_life),
+        layout: Set(header.layout),
+        counters: Set(join_counters(&header.counters)),
         status: Set(STATUS_ACTIVE.to_string()),
         started_at: Set(now),
         finished_at: Set(None),
@@ -224,7 +274,7 @@ pub(crate) async fn create_session_for(
         updated_at: Set(now),
         ..Default::default()
     }
-    .insert(&txn)
+    .insert(db)
     .await?;
 
     let rows: Vec<life_session_player::ActiveModel> = seats
@@ -241,15 +291,16 @@ pub(crate) async fn create_session_for(
             life: Set(seat.starting_life),
             rotation: Set(seat.rotation),
             result: Set(RESULT_NONE.to_string()),
+            league_player_id: Set(seat.league_player_id),
             created_at: Set(now),
             updated_at: Set(now),
             ..Default::default()
         })
         .collect();
-    LifeSessionPlayer::insert_many(rows).exec(&txn).await?;
-    txn.commit().await?;
-
-    session_detail(state, user_id, &session).await
+    if !rows.is_empty() {
+        LifeSessionPlayer::insert_many(rows).exec(db).await?;
+    }
+    Ok(session)
 }
 
 /// Validate one requested seat, defaulting its name, starting life and rotation.
@@ -287,6 +338,7 @@ pub(super) async fn resolve_seat(
         commander_card_id,
         starting_life,
         rotation,
+        league_player_id: None,
     })
 }
 
