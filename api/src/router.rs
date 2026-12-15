@@ -1291,7 +1291,9 @@ pub fn build_router(state: AppState) -> Router {
     //   SPA route as built (`200`), and a path the SPA has no route for, or a catalog URL
     //   naming nothing, as a real `404` (shell + `noindex`). A missing file-like path
     //   (`/assets/gone.js`) is a plain `404`. `append_index_html_on_directories(false)` so `/`
-    //   (a directory) reaches the handler instead of being served `index.html` raw.
+    //   (a directory) reaches the handler instead of being served `index.html` raw;
+    //   `call_fallback_on_method_not_allowed(true)` so any other method gets the handler's
+    //   `405` (with `Allow: GET, HEAD` and the document marker), not `ServeDir`'s bare one.
     // * `WEB_SHELL_URL` (split deploys): no bundle on disk — the handler fetches the shell
     //   from the web server, and Caddy forwards exactly the document requests here (see
     //   `deploy/web.Caddyfile`).
@@ -1309,6 +1311,10 @@ pub fn build_router(state: AppState) -> Router {
             Some(web_root) => Router::new().fallback_service(
                 ServeDir::new(&web_root)
                     .append_index_html_on_directories(false)
+                    // A non-GET/HEAD request (file or not) reaches the document handler too, so
+                    // its `405` carries `Allow` and the document marker like every other
+                    // answer; GET/HEAD file serving is unchanged.
+                    .call_fallback_on_method_not_allowed(true)
                     .fallback(documents),
             ),
             None => Router::new().fallback_service(documents),

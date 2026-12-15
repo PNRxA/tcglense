@@ -4,8 +4,9 @@
 //! sides must produce; JSON-LD is compared as parsed JSON.
 //!
 //! The server only renders pages that exist, so the client-only cases — a page whose data is
-//! absent (a 404, which the API answers with its not-found shell instead) or a rules game with
-//! no rulebook — are skipped here; every rendered page kind is covered.
+//! absent or whose game is unknown (a 404, which the API answers with its not-found shell
+//! instead) or a rules game with no rulebook — are skipped here; every rendered page kind is
+//! covered.
 
 use serde_json::Value;
 
@@ -80,7 +81,12 @@ fn build(page: &str, args: &Value, origin: &str, name: &str) -> Option<PageMeta>
             let entry: MetaKeyword = parse(arg(args, "entry"), name);
             pages::keyword(origin, s(args, "game"), s(args, "gameName"), &entry)
         }
-        "keywordIndex" => pages::keyword_index(origin, s(args, "game"), s(args, "gameName")),
+        "keywordIndex" => {
+            if args["notFound"] == Value::Bool(true) {
+                return None;
+            }
+            pages::keyword_index(origin, s(args, "game"), s(args, "gameName"))
+        }
         "keywordHub" => pages::keyword_hub(),
         "rules" => {
             if args["missing"] == Value::Bool(true) || !s(args, "search").is_empty() {
@@ -96,7 +102,12 @@ fn build(page: &str, args: &Value, origin: &str, name: &str) -> Option<PageMeta>
             pages::rule(origin, s(args, "game"), &lookup)
         }
         "rulesHub" => pages::rules_hub(),
-        "releases" => pages::releases(s(args, "game"), s(args, "gameName")),
+        "releases" => {
+            if args["notFound"] == Value::Bool(true) {
+                return None;
+            }
+            pages::releases(s(args, "game"), s(args, "gameName"))
+        }
         "releasesHub" => pages::releases_hub(),
         other => panic!("{name}: unknown golden page kind {other:?}"),
     })

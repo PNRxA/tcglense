@@ -26,10 +26,18 @@
 //! The stamp is truthful because both catalog upserts (`scryfall::ingest::flush_cards`,
 //! `tcgcsv::ingest::upsert_products`) skip a byte-identical row through
 //! `db::upsert_changed_guard` and keep `updated_at` out of that compare, so it is bumped
-//! only when a provider datum (a price included) moved — never wholesale by the sync tick;
-//! the foil-★ price copy (`scryfall::foil_variants`) bumps it the same change-only way.
+//! only when a provider datum (a price included) moved — never wholesale by the sync tick.
 //! It's the cursor the price-alert evaluator narrows on, so the same rule keeps both
 //! honest. See [`change_lastmod`].
+//!
+//! **One known exception (a follow-up, not yet fixed):** a nonfoil base card with a foil-★
+//! sibling. Its `price_usd_foil` is copied from the star by
+//! `scryfall::foil_variants::enrich_foil_variant_prices`, but Scryfall sends the base with no
+//! foil price, so every re-import's guarded upsert sees `NULL` against the stored copy as a
+//! change and rewrites the row (stamping `updated_at`, and briefly nulling the price), and the
+//! copy then writes the price back (stamping it again). Those base rows' `<lastmod>` therefore
+//! reads the latest card sync ("today") even when nothing about them moved — an over-report of
+//! freshness on that small set of URLs, never a missed change.
 //!
 //! Sets and precons have no such stamp — `card_sets` is upserted unguarded (its
 //! `updated_at` is "last sync touch", i.e. every row says today) and precons are rebuilt

@@ -9,6 +9,8 @@
 //! the handler turns into the plain shell (fail open). Nothing here reads the request beyond
 //! its path and, for the rules contents, `?q=`.
 
+use std::collections::HashMap;
+
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QuerySelect};
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -19,11 +21,11 @@ use super::summary::{Item, Summary};
 use super::text::{clip_text, js_trim, strip_mana_braces};
 use super::wire::{MetaCard, MetaComponent, MetaKeyword, MetaPrecon, MetaProduct, MetaRuleLookup};
 use crate::catalog::{self, GAMES, Game};
-use crate::entities::{card_set, product};
+use crate::entities::product;
 use crate::error::AppError;
 use crate::handlers::catalog::{card_detail, product_components, set_detail};
 use crate::handlers::precons::precon_detail;
-use crate::handlers::shared::{load_card, load_product, load_set, product_response, set_name_map};
+use crate::handlers::shared::{load_card, load_product, load_set, product_response, set_name};
 use crate::state::AppState;
 
 /// What a covered URL resolves to.
@@ -200,7 +202,13 @@ pub(crate) async fn resolve(
                 None => Outcome::NotFound,
                 Some(row) => {
                     let components = product_components(state, g.id, &row).await?;
-                    let names = set_name_map(state, g.id).await?;
+                    // `product_response` reads one entry of the game's set-name map — the
+                    // product's own set — so fetch just that one by its key, not the table.
+                    let names: HashMap<String, String> = set_name(state, g.id, &row.set_code)
+                        .await?
+                        .map(|name| (row.set_code.clone(), name))
+                        .into_iter()
+                        .collect();
                     let product: MetaProduct = view(&product_response(row, &names))?;
                     let meta_components: Vec<MetaComponent> = view(&components)?;
                     let meta = pages::sealed_product(origin, g.id, &product, &meta_components);
@@ -339,30 +347,26 @@ fn keyword(origin: &str, game: &Game, slug: &str) -> Result<Outcome, AppError> {
 
 /// The set-scoped sealed browse: a real page when the game holds a product in that set (the
 /// client's facet list is exactly the set codes products carry), named by the catalog set of
-/// that code when there is one, else the upper-cased code — as the client resolves it.
+/// that code when there is one, else the upper-cased code — as the client resolves it. The
+/// code is matched case-insensitively (lowercased, as stored — like `load_set` and the
+/// products listing's `?set=`), and the canonical and links use the lowercased code.
 async fn sealed_set(state: &AppState, game: &Game, code: &str) -> Result<Outcome, AppError> {
+    let code = code.to_lowercase();
     let held: Option<i32> = product::Entity::find()
         .select_only()
         .column(product::Column::Id)
         .filter(product::Column::Game.eq(game.id))
-        .filter(product::Column::SetCode.eq(code))
+        .filter(product::Column::SetCode.eq(code.as_str()))
         .into_tuple()
         .one(&state.db)
         .await?;
     if held.is_none() {
         return Ok(Outcome::NotFound);
     }
-    let set_name: Option<String> = card_set::Entity::find()
-        .select_only()
-        .column(card_set::Column::Name)
-        .filter(card_set::Column::Game.eq(game.id))
-        .filter(card_set::Column::Code.eq(code))
-        .into_tuple()
-        .one(&state.db)
-        .await?;
+    let set_name = set_name(state, game.id, &code).await?;
     let has_card_set = set_name.is_some();
     let name = set_name.unwrap_or_else(|| code.to_uppercase());
-    let meta = pages::sealed_set(game.id, game.name, code, &name);
+    let meta = pages::sealed_set(game.id, game.name, &code, &name);
     let mut summary = Summary::new(format!("{name} sealed products"))
         .para(meta.description.clone().unwrap_or_default());
     if has_card_set {

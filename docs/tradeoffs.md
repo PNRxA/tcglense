@@ -1214,10 +1214,16 @@ page of its own). Two choices to keep:
   exactly what a crawler must not get (it costs crawl budget and can drop URLs), and in a
   split deploy every document reaches the API through the web container's proxy hop, so a
   per-IP bucket would key the whole site's traffic to one address and throttle everyone
-  together. The DB is protected another way: 16 concurrent renders, each under a 3 s
-  timeout, over bounded indexed lookups by the URL's own key; past the cap a request gets
-  the plain shell at once without touching the DB. A crawl burst therefore degrades pages
-  to today's shell rather than queueing on the pool.
+  together. The DB is protected another way: concurrent renders capped at half the DB pool
+  (at least 1, at most 16 — 5 on the default Postgres pool of 10, 1 on SQLite), over bounded
+  indexed lookups by the URL's own key; past the cap a render waits its turn, and one 3 s
+  timeout covers the wait plus the reads, so a request still queued at the deadline gets the
+  plain shell without touching the DB. It waits rather than giving up at once because on a
+  small pool (SQLite: one permit) two crawler requests arriving together would otherwise
+  leave one with the generic shell — the very page this exists to replace. Half, not all, because a fixed 16 over a
+  10-connection pool would have let renders take every connection the API's own requests
+  need. A sustained crawl burst therefore
+  degrades pages to today's shell rather than queueing on the pool.
 - **Fail open everywhere.** The document is the only way into the app, so a `5xx` there is
   an outage for humans to buy SEO for robots. A DB error, a timeout, a saturated cap, a shell
   the template can't parse — all serve the plain shell with a `200`, i.e. exactly the old
@@ -1235,12 +1241,17 @@ page of its own). Two choices to keep:
   whose title the client derives from the query and whose canonical collapses onto the
   contents page), authed pages, tools and `/u/…` share pages get the shell as built
   (`Page::ShellOnly`): their content is per-query, per-user or visibility-gated, and none
-  is a stable, canonical catalog page. The paged listings are reached by links instead:
+  is a stable, canonical catalog page. Their later pages are reachable by links instead:
   `CardPagination` and the release calendar's stepper render real `?page=` / `?month=`
-  anchors, because a crawler follows `href`s, not click handlers.
+  anchors, because a crawler follows `href`s, not click handlers. That is for **link
+  discovery** — reaching the cards, products and releases listed past the first page — not
+  for indexing the paged URLs themselves: a listing's canonical deliberately omits `?page=` /
+  `?month=` (`seo.ts`: paginated variants collapse onto one canonical), so every paged
+  variant points at the unpaged page.
 - **Split deploys fetch the shell; they don't bake it in.** With `WEB_SHELL_URL` the API
   reads `index.html` from the web container (cached 5 s, revalidated with a conditional
-  GET) instead of shipping the bundle in the API image, so the two images keep versioning
+  GET by one request while the rest are served the cached copy — a slow web container delays
+  that one request, never the burst behind it) instead of shipping the bundle in the API image, so the two images keep versioning
   independently. The marker makes the edge tolerant of version skew: an older API, one
   without `WEB_SHELL_URL`, the startup gate's `503`, or an API that is down all fall back to
   Caddy's own `index.html` with a `200` — a customised Caddyfile that never forwards
@@ -1249,7 +1260,11 @@ page of its own). Two choices to keep:
   crawlers a page whose price changes daily hadn't changed in years. `cards`/`products.
   updated_at` became an honest change stamp once both catalog upserts skipped byte-identical
   rows (`db::upsert_changed_guard`, `updated_at` out of the compare), so it is the card and
-  product `<lastmod>` now. Sets and precons keep their release date because nothing honest
+  product `<lastmod>` now. One known gap, left for a follow-up rather than fixed in the
+  sitemap: a nonfoil base with a foil-★ sibling is re-stamped every re-import (Scryfall's
+  `NULL` foil price against our copied one reads as a change, and the foil-★ copy writes it
+  back), so those URLs read "today" — over-reporting freshness on a small set, never hiding a
+  change. Sets and precons keep their release date because nothing honest
   is cheaper: `card_sets.updated_at` is a sync touch (every row says today), `precon_decks`
   is rebuilt wholesale, and a per-set `MAX(cards.updated_at)` would be an unindexed pass
   over the whole `cards` heap. Indexing `updated_at` to make that cheap was rejected: an

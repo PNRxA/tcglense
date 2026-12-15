@@ -18,8 +18,10 @@
 //! answer but the `503` carries [`DOCUMENT_MARKER`], which is how a split deploy's Caddy tells a
 //! document from an API that doesn't serve them (it then falls back to its local shell).
 //!
-//! The catalog reads are bounded twice: a semaphore caps concurrent renders (past it the plain
-//! shell is served without touching the DB) and a timeout caps each one. Both, and any read
+//! The catalog reads are bounded twice: a semaphore caps concurrent renders at half the DB
+//! pool (at least 1, at most 16 — [`render_permits`]; past it a render waits its turn) and one
+//! timeout caps the wait plus the reads (a request still queued at the deadline never touches
+//! the DB). Both, and any read
 //! error, fail open to the plain shell — a degraded page, never an error page.
 
 use std::sync::Arc;
@@ -44,9 +46,18 @@ use crate::state::AppState;
 /// sends it; Caddy's `header` response matcher is case-insensitive.
 pub(crate) const DOCUMENT_MARKER: &str = "x-tcglense-document";
 
-/// Concurrent page renders (catalog reads) per process. Past it a request gets the plain
-/// shell at once — a crawl burst can't queue up on the DB pool behind page metadata.
+/// The most concurrent page renders (catalog reads) per process, however large the pool.
+/// Past the cap a request gets the plain shell at once — a crawl burst can't queue up on the
+/// DB pool behind page metadata.
 const MAX_CONCURRENT_RENDERS: usize = 16;
+
+/// The render cap for a pool of `max_connections`: half the pool, at least 1, at most
+/// [`MAX_CONCURRENT_RENDERS`] — so renders can never hold more than half the connections and
+/// the API's own requests always have the rest. SQLite's single-connection pool → 1; the
+/// default Postgres pool of 10 → 5.
+pub(crate) fn render_permits(max_connections: u32) -> usize {
+    (max_connections as usize / 2).clamp(1, MAX_CONCURRENT_RENDERS)
+}
 /// Upper bound on one page's catalog reads before the plain shell is served instead.
 const RENDER_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -62,8 +73,12 @@ pub struct SpaDocuments {
 
 impl SpaDocuments {
     /// From the config: `WEB_ROOT`'s `index.html` when set, else `WEB_SHELL_URL`, else `None`
-    /// (the API serves no documents).
-    pub(crate) fn from_config(config: &crate::config::Config) -> Option<Arc<Self>> {
+    /// (the API serves no documents). `max_connections` is the DB pool's size, which bounds
+    /// the concurrent renders ([`render_permits`]).
+    pub(crate) fn from_config(
+        config: &crate::config::Config,
+        max_connections: u32,
+    ) -> Option<Arc<Self>> {
         let origin = match (&config.web_root, &config.web_shell_url) {
             (Some(root), _) => ShellOrigin::Disk(root.join("index.html")),
             (None, Some(url)) => ShellOrigin::Remote(url.clone()),
@@ -71,7 +86,7 @@ impl SpaDocuments {
         };
         Some(Arc::new(Self {
             shell: ShellSource::new(origin),
-            permits: Semaphore::new(MAX_CONCURRENT_RENDERS),
+            permits: Semaphore::new(render_permits(max_connections)),
         }))
     }
 }
@@ -223,14 +238,17 @@ pub async fn serve_document(State(state): State<AppState>, request: Request) -> 
     }
 
     // A covered page: bounded catalog reads, failing open to the plain shell.
-    let Ok(_permit) = spa.permits.try_acquire() else {
-        return document(StatusCode::OK, shell.raw().to_string(), inm);
-    };
+    // The wait for a permit is inside the timeout: a small pool (SQLite's single connection
+    // gives one permit) must queue a concurrent crawler for the few milliseconds a render
+    // takes, not hand it the generic shell — while a real backlog still fails open at the
+    // deadline without ever touching the DB.
     let origin = state.config.public_site_url.as_str();
-    let outcome = tokio::time::timeout(
-        RENDER_TIMEOUT,
-        load::resolve(&state, origin, &route, query.as_deref()),
-    )
+    let outcome = tokio::time::timeout(RENDER_TIMEOUT, async {
+        let _permit = spa.permits.acquire().await.map_err(|_| {
+            crate::error::AppError::Internal("the render permits were closed".to_string())
+        })?;
+        load::resolve(&state, origin, &route, query.as_deref()).await
+    })
     .await;
     match outcome {
         Ok(Ok(Outcome::Page(meta, summary))) => {
@@ -263,7 +281,16 @@ fn render(
 
 #[cfg(test)]
 mod tests {
-    use super::looks_like_file;
+    use super::{MAX_CONCURRENT_RENDERS, looks_like_file, render_permits};
+
+    #[test]
+    fn renders_never_take_more_than_half_the_pool() {
+        assert_eq!(render_permits(0), 1);
+        assert_eq!(render_permits(1), 1); // SQLite's single connection
+        assert_eq!(render_permits(10), 5); // the default Postgres pool
+        assert_eq!(render_permits(33), MAX_CONCURRENT_RENDERS);
+        assert_eq!(render_permits(u32::MAX), MAX_CONCURRENT_RENDERS);
+    }
 
     #[test]
     fn file_like_paths() {

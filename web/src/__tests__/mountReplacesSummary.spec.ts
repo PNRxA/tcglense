@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createApp, defineComponent, h } from 'vue'
 
@@ -30,5 +32,13 @@ describe('mounting over a server-emitted #app summary', () => {
     // Unmounting leaves an empty container — nothing of the summary comes back.
     app.unmount()
     expect(root.textContent).toBe('')
+  })
+
+  it('is how main.ts mounts: a plain client app, never SSR hydration', () => {
+    // Relative to the vitest root (`web/`): under jsdom `import.meta.url` is not a file URL.
+    const main = readFileSync(resolve(process.cwd(), 'src/main.ts'), 'utf8')
+    expect(main).toContain('createApp(')
+    expect(main).toMatch(/\.mount\(\s*['"]#app['"]\s*\)/)
+    expect(main).not.toMatch(/createSSRApp|hydrate/)
   })
 })

@@ -182,6 +182,7 @@ impl AppState {
         let rate_limiters = Arc::new(AuthRateLimiter::new(redis.clone()));
         let user_rate_limiters = Arc::new(UserRateLimiter::new(redis.clone()));
         let analytics_cache = Arc::new(AnalyticsCache::new(redis));
+        let spa = SpaDocuments::from_config(&config, crate::db::pool_max_connections(&db));
         let config_ref = Arc::new(config);
         Ok(Self {
             db,
@@ -204,7 +205,7 @@ impl AppState {
             // Gate open by default (harnesses build over a migrated DB); `main.rs`
             // closes it while the boot migrations run.
             migrations_complete: Arc::new(AtomicBool::new(true)),
-            spa: SpaDocuments::from_config(&config_ref),
+            spa,
         })
     }
 

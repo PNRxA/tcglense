@@ -3552,7 +3552,9 @@ Rationale: [`tradeoffs.md` § Comprehensive Rules](./tradeoffs.md#comprehensive-
   the `unmatched` group's `no-store` 404 stands (`spa_html::without_spa_serving_unmatched_paths_stay_the_routers_404`); the `/api/{*rest}` and
   `/.well-known/…` catch-alls stay ahead of it (§ OAuth authorization server). It is a
   fallback service, never a `.route`, so it has no OpenAPI entry. `GET`/`HEAD` only — anything
-  else is `405` (`Allow: GET, HEAD`). The answers, decided in `handler.rs`:
+  else is the handler's `405` (`Allow: GET, HEAD`, with the marker), real files included: the
+  `ServeDir` is built with `call_fallback_on_method_not_allowed(true)`, or it would answer its
+  own bare `405` (pinned by `spa_html`'s `assert_method_not_allowed`, both modes). The answers, decided in `handler.rs`:
   - a covered catalog URL that resolves → `200`, the shell with the page's head + summary;
   - any other SPA route (`Page::ShellOnly`), and the rules contents with a non-blank `?q=` →
     `200`, the shell exactly as built;
@@ -3576,13 +3578,21 @@ Rationale: [`tradeoffs.md` § Comprehensive Rules](./tradeoffs.md#comprehensive-
   Never add anything per-viewer to a document (a signed-in flag, a currency, a price in the
   browser's locale).
 - **Fail open, bounded — never a `5xx` for a renderable page.** A covered render first takes
-  one of `MAX_CONCURRENT_RENDERS` (16) permits by `try_acquire` (saturated → the plain shell at
-  once, no DB touched), then runs under `RENDER_TIMEOUT` (3 s); a timeout or any `Err` is the
-  plain shell with a `200` and a `warn`. Only a **definite** not-found is a `404`:
+  one of the render permits, waiting its turn **inside** the timeout (a small pool must queue a
+  concurrent crawler for the milliseconds a render takes, not hand it the generic shell; a
+  request still queued at the deadline never touches the DB) — `handler::render_permits`: half the live DB pool (`db::pool_max_connections`, read
+  when `SpaDocuments` is built), at least 1, at most `MAX_CONCURRENT_RENDERS` (16); so 5 on the
+  default Postgres pool of 10 (`DB_MAX_CONNECTIONS`), 1 on SQLite's single connection, so a
+  render burst never holds more than half the pool — the wait and the reads share one `RENDER_TIMEOUT` (3 s); a
+  timeout or any `Err` is the plain shell with a `200` and a `warn`. Only a **definite** not-found is a `404`:
   `AppError::NotFound` from the core (`load::found`), an unknown game (`catalog::find`), or a
   miss in an in-memory table (glossary slug after `keywords::slugify`, rulebook, rule). The
   reads are the REST/MCP cores — `load_card` + `card_detail`, `load_set` + `set_detail`,
-  `load_product` + `product_components` + `product_response`, `precon_detail` — and the
+  `load_product` + `product_components` + `product_response` (dressed from the one
+  `shared::set_name` `(game, code)` lookup, not a second whole-table `set_name_map`),
+  `precon_detail`, and for a sealed set one product probe + `set_name`, the URL's code
+  lowercased first (as `load_set` and the listing's `?set=`; the client's facet match and
+  canonical lowercase it too) — and the
   in-memory keyword/rules tables, each a bounded lookup by the URL's own key; a new covered
   page keeps to that (no listing, search or per-user read in a document). Documents are **not**
   per-IP rate limited (no `ratelimit::rate_limit` on the fallback); the render cap and the
@@ -3592,7 +3602,8 @@ Rationale: [`tradeoffs.md` § Comprehensive Rules](./tradeoffs.md#comprehensive-
   `Page::ShellOnly` — and `the_route_table_mirrors_the_spa_router` parses the router file and
   fails on any difference (a new SPA route would otherwise be a server `404`, a removed one a
   `200` for a dead URL); it also refuses a router that starts using `children:`, `alias:` or
-  `redirect:` until the parser and `ROUTES` learn them. Matching is vue-router's defaults
+  `redirect:`, or any `path:` whose value isn't a plain string literal (a template literal, a
+  constant), until the parser and `ROUTES` learn them. Matching is vue-router's defaults
   (`:param` = one non-empty segment, percent-decoded; static segments case-insensitive; one
   optional trailing slash; the earliest static segment wins — `/sealed/:game/products` over
   `/sealed/:game/:id`).
@@ -3612,8 +3623,9 @@ Rationale: [`tradeoffs.md` § Comprehensive Rules](./tradeoffs.md#comprehensive-
   mirrors `lib/productType.ts` (`product_type_labels_mirror_the_spa`). A covered view builds
   its head only through `usePageMeta(pageMetaOptions(() => xPageMeta(…)))`, never inline
   options, and passes `noindex` when its entity fetch 404s (`isNotFound`: an `ApiError` 404
-  only — a `5xx`/offline says nothing about the URL), so the client agrees with the server's
-  `404`. SEO price copy is en-US (`structuredData.ts` `seoUsd`), never the browser-locale
+  only — a `5xx`/offline says nothing about the URL) — or, for the glossary index and release
+  calendar, when the loaded games registry lacks the game (`useUnknownGame`) — so the client
+  agrees with the server's `404`; every such soft-404 head drops the canonical (and JSON-LD). SEO price copy is en-US (`structuredData.ts` `seoUsd`), never the browser-locale
   `formatUsd`. A new public, indexable view adds its wording to `pageMeta.ts`, a `Page` kind +
   loader in `load.rs`, and fixture cases; until then it is `ShellOnly`.
 - **The head is replaced, never duplicated; the client adopts it.** `template.rs` cuts the
@@ -3635,7 +3647,11 @@ Rationale: [`tradeoffs.md` § Comprehensive Rules](./tradeoffs.md#comprehensive-
   Server-only: no client twin.
 - **The shell source** (`shell.rs`, `ShellSource`): `<WEB_ROOT>/index.html` on disk, else
   `WEB_SHELL_URL` over HTTP; kept 5 s (`SHELL_TTL`) then revalidated (mtime, or a conditional
-  GET), single-flight, stale-on-error (a failed refresh keeps the last good copy), 2 s
+  GET), single-flight and stale-while-revalidate (once the TTL is up, the one request that
+  wins the refresh lock by `try_lock` revalidates while every other request gets the cached
+  copy at once; only with nothing cached do requests wait on the load — pinned by
+  `a_stale_shell_is_served_at_once_while_another_request_revalidates`), stale-on-error (a
+  failed refresh keeps the last good copy), 2 s
   backoff after a failure with nothing cached, a 3 s per-request timeout on the shared
   `state.http` (the client has no overall timeout, by design), a 1 MiB cap, and fetched
   **before** any catalog read, so it never holds a DB connection. `WEB_SHELL_URL` is
@@ -3660,12 +3676,20 @@ Rationale: [`tradeoffs.md` § Comprehensive Rules](./tradeoffs.md#comprehensive-
   `:linked="false"`, or the link lies. `ReleaseWindowStepper`'s enabled steps are `?month=`
   anchors (the query `useReleaseCalendarNav().goTo` writes), a disabled end a disabled
   `<button>`. `lib/plainClick.ts` `isPlainLeftClick` is the one "take this click over" rule
-  (also `MoverRow`, `useDetailModalLink`) — modified/middle clicks follow the `href`.
+  (also `MoverRow`, `useDetailModalLink`) — modified/middle clicks follow the `href`. The links
+  exist for **discovery** (a crawler reaching what later pages list), not to get the paged
+  URLs indexed: the listing's canonical still omits `?page=` / `?month=` (`seo.ts`'s
+  `canonicalPath` rule — paginated variants collapse onto one canonical); never add the page
+  to a canonical to "index" it.
 - **Sitemap `<lastmod>` is honest or absent** (`handlers/sitemap.rs`). A card or sealed
   product carries the date its row last actually changed — `cards`/`products.updated_at`,
   bumped only by a real datum change (a price move included) and never wholesale
   (§ Price alerts) — through `change_lastmod` (a future stamp clamped to today; a pre-2000
-  stamp, i.e. zeroed, falls back to the release date). A card set, sealed-catalog set,
+  stamp, i.e. zeroed, falls back to the release date). **Known exception (open follow-up):**
+  a nonfoil base card with a foil-★ sibling is re-stamped on every card re-import — Scryfall
+  sends it with a `NULL` `price_usd_foil`, the guarded upsert sees that against the copied
+  price as a change, and `enrich_foil_variant_prices` then writes the copy back — so those
+  URLs' `<lastmod>` reads the latest sync even when nothing moved. A card set, sealed-catalog set,
   precon-set page or precon carries its **release date** (`release_lastmod`; no honest change
   stamp exists — `card_sets.updated_at` is a sync touch, `precon_decks` is rebuilt wholesale),
   omitted when future, unparseable or before 1990. The index's entries carry the latest

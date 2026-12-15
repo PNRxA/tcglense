@@ -291,6 +291,27 @@ async fn set_and_product_pages_carry_their_own_heads() {
         html.contains("sealed products — Magic: The Gathering · TCGLense</title>"),
         "{html}"
     );
+    let lower_html = html;
+
+    // The code is matched case-insensitively, like `load_set` and the listing's `?set=`: the
+    // upper-cased URL is the same page, named the same, with the lowercase code's canonical.
+    let upper = seeded.product_set.to_uppercase();
+    assert_ne!(
+        upper, seeded.product_set,
+        "the seeded set code is lowercase"
+    );
+    let (status, _headers, html) = send_text(&app, get(&format!("/sealed/mtg/sets/{upper}"))).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    let title = |h: &str| {
+        h[h.find("<title>").expect("title")..h.find("</title>").expect("/title")].to_string()
+    };
+    assert_eq!(title(&html), title(&lower_html));
+    assert!(
+        html.contains(&format!(
+            r#"<link rel="canonical" href="https://sitemap.test{path}" data-managed="seo">"#
+        )),
+        "{html}"
+    );
 }
 
 #[tokio::test]
@@ -439,14 +460,37 @@ async fn spa_only_routes_stay_200_and_files_stay_files() {
     let (status, _headers, body) = send(&app, get("/api/not-a-route")).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(body.get("error").is_some());
-    // A document is read-only.
+    // A document is read-only — and so is a real file: any other method reaches the document
+    // handler (not `ServeDir`'s bare 405), so it carries `Allow` and the marker.
+    for path in [
+        "/login",
+        "/cards/mtg/cards",
+        "/assets/index-abc.js",
+        "/nope",
+    ] {
+        assert_method_not_allowed(&app, path).await;
+    }
+}
+
+/// A `POST` to `path` is the document handler's `405`: `Allow: GET, HEAD` and the marker.
+async fn assert_method_not_allowed(app: &Router, path: &str) {
     let request = Request::builder()
         .method("POST")
-        .uri("/login")
+        .uri(path)
         .body(Body::empty())
         .unwrap();
-    let (status, _headers, _body) = send_text(&app, request).await;
-    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    let (status, headers, _body) = send_text(app, request).await;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED, "{path}");
+    assert_eq!(
+        headers.get("allow").and_then(|v| v.to_str().ok()),
+        Some("GET, HEAD"),
+        "{path}"
+    );
+    assert_eq!(
+        headers.get(DOCUMENT_MARKER).and_then(|v| v.to_str().ok()),
+        Some("1"),
+        "{path}"
+    );
 }
 
 #[tokio::test]
@@ -522,6 +566,9 @@ async fn split_deploys_serve_documents_from_a_fetched_shell() {
     let (status, _headers, html) = send_text(&app, get("/nope")).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(html.contains("noindex, nofollow"));
+    for path in ["/login", "/cards/mtg/cards", "/nope"] {
+        assert_method_not_allowed(&app, path).await;
+    }
     // The API still answers its own routes, and an unknown API path stays JSON.
     let (status, _headers, _body) = send(&app, get("/api/health")).await;
     assert_eq!(status, StatusCode::OK);

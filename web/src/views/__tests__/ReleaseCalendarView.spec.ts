@@ -32,6 +32,7 @@ vi.mock('@/composables/useCatalog', async () => {
   return {
     useGamesQuery: () => ({ data: vueRef({ data: [{ id: 'mtg', name: 'Magic' }] }) }),
     useGameName: () => vueRef('Magic'),
+    useUnknownGame: () => vueRef(false),
     // Pending until a test hands it sets (or settles it itself).
     useSetsQuery: () => {
       state.setsQuery = {

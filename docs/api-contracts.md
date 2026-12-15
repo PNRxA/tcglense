@@ -1663,7 +1663,7 @@ SPA's own routes (e.g. `/cards/mtg/sets/blb`, `/sealed/mtg/sets/blb`,
 
 | Entry | `<lastmod>` |
 |---|---|
-| card, sealed product | the date its row last actually changed — `cards`/`products.updated_at`, bumped only by a real datum change (a price move included), never wholesale by the sync; a stamp past today is clamped to today, a zeroed (pre-2000) one falls back to the release date |
+| card, sealed product | the date its row last actually changed — `cards`/`products.updated_at`, bumped only by a real datum change (a price move included), never wholesale by the sync; a stamp past today is clamped to today, a zeroed (pre-2000) one falls back to the release date. Known exception: a nonfoil base card with a foil-★ sibling is re-stamped on every card re-import, so it reads the latest sync date |
 | card set, sealed-catalog set, precon set, precon | the release date (the matching card set's for a sealed-catalog or precon set page, when one resolves) — none of them has an honest change stamp |
 | any release date that is in the future, unparseable or before 1990 | omitted |
 | the index's child entries | the latest card-data sync |
@@ -1716,7 +1716,10 @@ rule: `BreadcrumbList`); robots, canonical, `og:url` and the JSON-LD carry `data
 values are exactly `web/src/lib/pageMeta.ts`'s for the same data (pinned by the shared golden
 fixture), with prices in en-US. The response depends on the URL alone — no cookie,
 `Authorization` or `Host` is read; absolute URLs use `PUBLIC_SITE_URL` — and degrades to the
-plain shell (`200`) on any read error, a 3 s render timeout, or past 16 concurrent renders.
+plain shell (`200`) on any read error, a 3 s render timeout, or past the concurrent-render
+cap (half the DB pool, 1–16: 5 on the default Postgres pool, 1 on SQLite). A sealed set's code
+is matched case-insensitively (its canonical is the lowercase code). Any method but `GET`/`HEAD`
+is a `405` with `Allow: GET, HEAD` and the marker.
 Documents are not per-IP rate limited. During startup migrations the gate's maintenance
 `503` (JSON, no marker) answers instead.
 

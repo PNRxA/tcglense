@@ -9,7 +9,7 @@ import ReleaseMonthNav from '@/components/releases/ReleaseMonthNav.vue'
 import ReleaseTypeFilter from '@/components/releases/ReleaseTypeFilter.vue'
 import ReleaseWindowStepper from '@/components/releases/ReleaseWindowStepper.vue'
 import { Button, buttonVariants } from '@/components/ui/button'
-import { useGameName } from '@/composables/useCatalog'
+import { useGameName, useUnknownGame } from '@/composables/useCatalog'
 import {
   useReleaseCalendarNav,
   useReleaseCalendarQuery,
@@ -122,8 +122,10 @@ async function navigate(month: string | null) {
   if (lost) monthNav.value?.focusRange()
 }
 
-// lib/pageMeta.ts, which the API mirrors when it serves this URL's HTML.
-usePageMeta(pageMetaOptions(() => releasesPageMeta(game.value, gameName.value)))
+// lib/pageMeta.ts, which the API mirrors when it serves this URL's HTML. A game the registry
+// doesn't have is a soft 404 (`noindex`, no canonical), matching the API's real 404.
+const unknownGame = useUnknownGame(game)
+usePageMeta(pageMetaOptions(() => releasesPageMeta(game.value, gameName.value, unknownGame.value)))
 </script>
 
 <template>

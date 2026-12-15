@@ -11,7 +11,9 @@
 //! bundle (whose asset hashes changed) is picked up within seconds, and a check that changes
 //! nothing costs a `stat` or a bodyless `304`. A failed refresh keeps serving the last good
 //! copy (stale beats none); with no copy at all the caller answers `503` and the edge serves its
-//! own `index.html`. The fetch is single-flight, bounded by [`FETCH_TIMEOUT`] (a per-request
+//! own `index.html`. The fetch is single-flight and stale-while-revalidate (while one request
+//! revalidates, the others get the cached copy at once; only a cold cache makes them wait),
+//! bounded by [`FETCH_TIMEOUT`] (a per-request
 //! timeout on the shared client — the client itself has none, by design) and capped at
 //! [`MAX_SHELL_BYTES`], and never runs while a DB connection is held.
 
@@ -86,13 +88,30 @@ impl ShellSource {
             .map(|l| l.template.clone())
     }
 
+    /// The last loaded shell, however old.
+    fn cached(&self) -> Option<Arc<ShellTemplate>> {
+        let cache = self.cache.read().unwrap_or_else(|e| e.into_inner());
+        cache.loaded.as_ref().map(|l| l.template.clone())
+    }
+
     /// The current shell, revalidating it when its TTL has run out; `None` only when no copy
     /// has ever loaded and the latest attempt failed.
+    ///
+    /// Stale-while-revalidate: once the TTL is up, the one request that takes the refresh lock
+    /// revalidates (up to [`FETCH_TIMEOUT`]) while every other request is served the cached
+    /// copy at once. Only with nothing cached at all do concurrent requests wait on the load.
     pub(crate) async fn get(&self, http: &reqwest::Client) -> Option<Arc<ShellTemplate>> {
         if let Some(template) = self.fresh() {
             return Some(template);
         }
-        let _single_flight = self.refresh.lock().await;
+        let _single_flight = match self.refresh.try_lock() {
+            Ok(guard) => guard,
+            Err(_) => match self.cached() {
+                // A refresh is in flight and a good copy exists: don't wait for it.
+                Some(stale) => return Some(stale),
+                None => self.refresh.lock().await,
+            },
+        };
         if let Some(template) = self.fresh() {
             return Some(template);
         }
@@ -264,6 +283,60 @@ mod tests {
             .checked_at = Instant::now() - SHELL_TTL;
         let stale = source.get(&http).await.expect("stale copy");
         assert!(Arc::ptr_eq(&first, &stale));
+    }
+
+    #[tokio::test]
+    async fn a_stale_shell_is_served_at_once_while_another_request_revalidates() {
+        let dir = std::env::temp_dir().join("tcglense-spa-shell-swr");
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("index.html");
+        std::fs::write(
+            &file,
+            "<html><head><title>S</title></head><body></body></html>",
+        )
+        .expect("write shell");
+        let source = ShellSource::new(ShellOrigin::Disk(file));
+        let http = reqwest::Client::new();
+        let first = source.get(&http).await.expect("loads");
+        source
+            .cache
+            .write()
+            .expect("lock")
+            .loaded
+            .as_mut()
+            .expect("loaded")
+            .checked_at = Instant::now() - SHELL_TTL;
+
+        // Another request holds the refresh (a slow revalidation in flight): this one gets the
+        // cached copy immediately instead of queueing behind it.
+        let refreshing = source.refresh.lock().await;
+        let stale = tokio::time::timeout(Duration::from_millis(200), source.get(&http))
+            .await
+            .expect("served without waiting on the refresh")
+            .expect("the stale copy");
+        assert!(Arc::ptr_eq(&first, &stale));
+        drop(refreshing);
+        // With the lock free, the next request revalidates (unchanged mtime → same copy).
+        let again = source.get(&http).await.expect("revalidated");
+        assert!(Arc::ptr_eq(&first, &again));
+        assert!(source.fresh().is_some());
+    }
+
+    #[tokio::test]
+    async fn with_nothing_cached_a_request_waits_for_the_load_in_flight() {
+        let source = ShellSource::new(ShellOrigin::Disk(
+            std::env::temp_dir().join("tcglense-spa-shell-cold/missing/index.html"),
+        ));
+        let http = reqwest::Client::new();
+        let refreshing = source.refresh.lock().await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), source.get(&http))
+                .await
+                .is_err(),
+            "a cold cache has nothing to serve, so the request waits for the load"
+        );
+        drop(refreshing);
+        assert!(source.get(&http).await.is_none());
     }
 
     #[tokio::test]

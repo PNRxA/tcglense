@@ -70,7 +70,7 @@ function build(c: GoldenCase): PageMeta {
     case 'keyword':
       return keywordPageMeta(a.game, a.gameName, a.entry ?? undefined, a.notFound)
     case 'keywordIndex':
-      return keywordIndexPageMeta(a.game, a.gameName)
+      return keywordIndexPageMeta(a.game, a.gameName, a.notFound)
     case 'keywordHub':
       return KEYWORD_HUB_META
     case 'rules':
@@ -80,7 +80,7 @@ function build(c: GoldenCase): PageMeta {
     case 'rulesHub':
       return RULES_HUB_META
     case 'releases':
-      return releasesPageMeta(a.game, a.gameName)
+      return releasesPageMeta(a.game, a.gameName, a.notFound)
     case 'releasesHub':
       return RELEASES_HUB_META
     default:

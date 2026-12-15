@@ -206,10 +206,16 @@ mod tests {
 
     /// Every route `path:` inside the `routes: [ … ]` array of `web/src/router/index.ts`,
     /// minus the catch-all. Refuses shapes this reader doesn't model (nested `children`,
-    /// `alias`, `redirect`) rather than silently missing their paths.
+    /// `alias`, `redirect`, a `path:` whose value isn't a plain string literal) rather than
+    /// silently missing their paths.
     fn spa_router_paths() -> BTreeSet<String> {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../web/src/router/index.ts");
         let source = std::fs::read_to_string(path).expect("read web/src/router/index.ts");
+        router_paths(&source)
+    }
+
+    /// [`spa_router_paths`] over a router module's source text.
+    fn router_paths(source: &str) -> BTreeSet<String> {
         let start = source
             .find("routes: [")
             .expect("`routes: [` in the SPA router")
@@ -263,11 +269,50 @@ mod tests {
                  about it before relying on the route-table test"
             );
         }
-        let re = regex::Regex::new(r#"path:\s*['"]([^'"]+)['"]"#).expect("path regex");
-        re.captures_iter(block)
-            .map(|c| c[1].to_string())
-            .filter(|p| !p.contains("pathMatch"))
-            .collect()
+        // Every `path:` key must hold a plain string literal: a template literal, a constant or
+        // any other expression is a path this reader can't see, so it fails here instead of
+        // silently dropping out of the comparison.
+        let key = regex::Regex::new(r"(?:^|[^A-Za-z0-9_$.])path\s*:").expect("path key regex");
+        let literal = regex::Regex::new(r#"^\s*(?:'([^'\\\n]*)'|"([^"\\\n]*)")"#)
+            .expect("path literal regex");
+        let mut paths = BTreeSet::new();
+        let mut opaque = Vec::new();
+        for key_match in key.find_iter(block) {
+            let rest = &block[key_match.end()..];
+            match literal.captures(rest) {
+                Some(c) => {
+                    let value = c.get(1).or_else(|| c.get(2)).map_or("", |m| m.as_str());
+                    paths.insert(value.to_string());
+                }
+                None => opaque.push(rest.lines().next().unwrap_or_default().trim().to_string()),
+            }
+        }
+        assert!(
+            opaque.is_empty(),
+            "the SPA router has `path:` values that aren't plain string literals — this test \
+             can't compare them with ROUTES: {opaque:?}"
+        );
+        paths.retain(|p| !p.contains("pathMatch"));
+        paths
+    }
+
+    #[test]
+    fn the_router_reader_takes_only_plain_string_paths() {
+        let plain = "const routes = [];\nexport default createRouter({ routes: [\n  { path: '/a', \
+                     name: 'a' },\n  { path: \"/b/:id\" },\n  { path: '/:pathMatch(.*)*' },\n] })";
+        assert_eq!(
+            router_paths(plain),
+            BTreeSet::from(["/a".to_string(), "/b/:id".to_string()])
+        );
+        for opaque in [
+            "{ path: `/cards/${GAME}` }",
+            "{ path: CARDS_PATH }",
+            "{ path:\n  base }",
+        ] {
+            let source = format!("x({{ routes: [ {{ path: '/ok' }}, {opaque} ] }})");
+            let outcome = std::panic::catch_unwind(|| router_paths(&source));
+            assert!(outcome.is_err(), "{opaque} must fail the reader");
+        }
     }
 
     #[test]

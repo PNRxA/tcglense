@@ -8,7 +8,7 @@ import PageBreadcrumbs from '@/components/PageBreadcrumbs.vue'
 import KeywordIndexEntry from '@/components/keywords/KeywordIndexEntry.vue'
 import KeywordKindTabs from '@/components/keywords/KeywordKindTabs.vue'
 import KeywordLetterNav from '@/components/keywords/KeywordLetterNav.vue'
-import { useGamesQuery } from '@/composables/useCatalog'
+import { useGamesQuery, useUnknownGame } from '@/composables/useCatalog'
 import { useKeywordIndex } from '@/composables/useKeywords'
 import { keywordIndexPageMeta, pageMetaOptions } from '@/lib/pageMeta'
 import { usePageMeta } from '@/lib/seo'
@@ -39,8 +39,12 @@ const crumbs = computed(() => [
   { label: gameName.value },
 ])
 
-// lib/pageMeta.ts, which the API mirrors when it serves this URL's HTML.
-usePageMeta(pageMetaOptions(() => keywordIndexPageMeta(game.value, gameName.value)))
+// lib/pageMeta.ts, which the API mirrors when it serves this URL's HTML. A game the registry
+// doesn't have is a soft 404 (`noindex`, no canonical), matching the API's real 404.
+const unknownGame = useUnknownGame(game)
+usePageMeta(
+  pageMetaOptions(() => keywordIndexPageMeta(game.value, gameName.value, unknownGame.value)),
+)
 
 // A deep link like /keywords/mtg#d should still land on that letter. The jump strip
 // itself uses buttons (see KeywordLetterNav), so this only runs for an incoming hash,

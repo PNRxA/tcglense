@@ -109,7 +109,8 @@ export function cardPageMeta(game: string, card: Card | undefined, notFound = fa
 }
 
 /** A card set's page. The canonical is the URL's own code (as typed), the title the set's
- * name once loaded, else the code. */
+ * name once loaded, else the code. An unknown code (`notFound`) is `noindex` with no canonical
+ * — the soft-404 signal. */
 export function setPageMeta(
   game: string,
   code: string,
@@ -121,7 +122,7 @@ export function setPageMeta(
     description: set
       ? `Browse cards from ${set.name} on TCGLense, with singles prices tracked over time.`
       : undefined,
-    canonicalPath: `/cards/${game}/sets/${code}`,
+    canonicalPath: notFound ? undefined : `/cards/${game}/sets/${code}`,
     noindex: notFound,
   }
 }
@@ -156,8 +157,10 @@ export function sealedProductPageMeta(
   }
 }
 
-/** The sealed browse: every product of a game, or (`code` given) one set's. `setName` is the
- * scoped set's resolved display name (the facet list's, else the upper-cased code). */
+/** The sealed browse: every product of a game, or (`code` given — lowercase, as stored) one
+ * set's. `setName` is the scoped set's resolved display name (the facet list's, else the
+ * upper-cased code). A scoped code no product carries (`notFound`) is `noindex` with no
+ * canonical. */
 export function sealedBrowsePageMeta(
   game: string,
   gameName: string,
@@ -180,7 +183,7 @@ export function sealedBrowsePageMeta(
     description:
       `Browse sealed ${gameName} products from ${setName} — booster boxes, ` +
       `bundles and decks — with current prices and price history on TCGLense.`,
-    canonicalPath: `/sealed/${game}/sets/${code}`,
+    canonicalPath: notFound ? undefined : `/sealed/${game}/sets/${code}`,
     noindex: notFound,
   }
 }
@@ -234,7 +237,10 @@ export const KEYWORD_HUB_META: PageMeta = {
   noindex: false,
 }
 
-export function keywordIndexPageMeta(game: string, gameName: string): PageMeta {
+/** A game's glossary index. `notFound` = the game isn't in the loaded games registry (the API
+ * answers that URL a real 404): `noindex`, with no canonical or JSON-LD. */
+export function keywordIndexPageMeta(game: string, gameName: string, notFound = false): PageMeta {
+  if (notFound) return { title: `${gameName} keyword glossary`, noindex: true }
   return {
     title: `${gameName} keyword glossary`,
     description:
@@ -328,7 +334,10 @@ export const RELEASES_HUB_META: PageMeta = {
   noindex: false,
 }
 
-export function releasesPageMeta(game: string, gameName: string): PageMeta {
+/** A game's release calendar. `notFound` = the game isn't in the loaded games registry (the
+ * API answers that URL a real 404): `noindex`, with no canonical. */
+export function releasesPageMeta(game: string, gameName: string, notFound = false): PageMeta {
+  if (notFound) return { title: `${gameName} release calendar`, noindex: true }
   return {
     title: `${gameName} release calendar`,
     description:

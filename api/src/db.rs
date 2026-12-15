@@ -62,6 +62,24 @@ pub fn connect_options(database_url: impl Into<String>) -> ConnectOptions {
     options
 }
 
+/// The live pool's `max_connections` — 1 on SQLite (sea-orm pins that pool to one
+/// connection), `DB_MAX_CONNECTIONS` (default 10) on Postgres. Read off the pool itself so a
+/// consumer sizing work to it can never disagree with what was configured.
+pub fn pool_max_connections(db: &sea_orm::DatabaseConnection) -> u32 {
+    use sea_orm::DatabaseConnection as Db;
+    match db {
+        Db::SqlxPostgresPoolConnection(_) => db
+            .get_postgres_connection_pool()
+            .options()
+            .get_max_connections(),
+        Db::SqlxSqlitePoolConnection(_) => db
+            .get_sqlite_connection_pool()
+            .options()
+            .get_max_connections(),
+        _ => 1,
+    }
+}
+
 /// Whether `url` selects the Postgres backend (matches sea-orm's own prefixing).
 fn is_postgres_url(url: &str) -> bool {
     url.starts_with("postgres://") || url.starts_with("postgresql://")

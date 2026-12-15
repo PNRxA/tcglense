@@ -554,6 +554,152 @@
       }
     },
     {
+      "name": "card: 3-dp prices (Intl rounds the shortest decimal, toFixed the exact double)",
+      "page": "card",
+      "args": {
+        "game": "mtg",
+        "notFound": false,
+        "card": {
+          "id": "aaaa0000-0000-4000-8000-000000000005",
+          "name": "Teferi, Hero of Dominaria",
+          "set_code": "dom",
+          "set_name": "Dominaria",
+          "collector_number": "207",
+          "rarity": "mythic",
+          "lang": "en",
+          "released_at": "2024-01-05",
+          "mana_cost": "{3}{W}{U}",
+          "cmc": 5,
+          "type_line": "Legendary Planeswalker — Teferi",
+          "oracle_text": "+1: Draw a card. At the beginning of the next end step, untap up to two lands.",
+          "power": null,
+          "toughness": null,
+          "loyalty": "4",
+          "color_identity": ["W", "U"],
+          "colors": [],
+          "layout": "normal",
+          "prices": {
+            "usd": "1.005",
+            "usd_foil": "2.675",
+            "usd_etched": null,
+            "eur": null,
+            "tix": null
+          },
+          "has_image": false,
+          "drop_name": null,
+          "drop_slug": null,
+          "drop_noun": null,
+          "secret_lair_bonus": false,
+          "secret_lair_spend_incentive": false,
+          "faces": [],
+          "legalities": null
+        }
+      },
+      "expected": {
+        "title": "Teferi, Hero of Dominaria · Dominaria",
+        "description": "Teferi, Hero of Dominaria — Mythic Legendary Planeswalker — Teferi · Dominaria · #207. Latest price $1.01. Track its price history on TCGLense.",
+        "canonicalPath": "/cards/mtg/cards/aaaa0000-0000-4000-8000-000000000005",
+        "type": "product",
+        "noindex": false,
+        "jsonLd": {
+          "@context": "https://schema.org",
+          "@graph": [
+            {
+              "@type": "Product",
+              "name": "Teferi, Hero of Dominaria",
+              "brand": {
+                "@type": "Brand",
+                "name": "Dominaria"
+              },
+              "description": "Teferi, Hero of Dominaria — Mythic Legendary Planeswalker — Teferi from Dominaria. +1: Draw a card. At the beginning of the next end step, untap up to two lands.",
+              "sku": "DOM-207",
+              "offers": {
+                "@type": "AggregateOffer",
+                "lowPrice": "1.00",
+                "highPrice": "2.67",
+                "offerCount": 2,
+                "priceCurrency": "USD",
+                "url": "https://example.test/cards/mtg/cards/aaaa0000-0000-4000-8000-000000000005"
+              },
+              "additionalProperty": [
+                {
+                  "@type": "PropertyValue",
+                  "name": "Set",
+                  "value": "Dominaria"
+                },
+                {
+                  "@type": "PropertyValue",
+                  "name": "Set code",
+                  "value": "DOM"
+                },
+                {
+                  "@type": "PropertyValue",
+                  "name": "Collector number",
+                  "value": "207"
+                },
+                {
+                  "@type": "PropertyValue",
+                  "name": "Rarity",
+                  "value": "Mythic"
+                },
+                {
+                  "@type": "PropertyValue",
+                  "name": "Mana cost",
+                  "value": "3WU"
+                },
+                {
+                  "@type": "PropertyValue",
+                  "name": "Mana value",
+                  "value": 5
+                },
+                {
+                  "@type": "PropertyValue",
+                  "name": "Color identity",
+                  "value": "White/Blue"
+                },
+                {
+                  "@type": "PropertyValue",
+                  "name": "Loyalty",
+                  "value": "4"
+                }
+              ],
+              "category": "Legendary Planeswalker — Teferi",
+              "releaseDate": "2024-01-05"
+            },
+            {
+              "@type": "BreadcrumbList",
+              "itemListElement": [
+                {
+                  "@type": "ListItem",
+                  "position": 1,
+                  "name": "Home",
+                  "item": "https://example.test/"
+                },
+                {
+                  "@type": "ListItem",
+                  "position": 2,
+                  "name": "Cards",
+                  "item": "https://example.test/cards/mtg/cards"
+                },
+                {
+                  "@type": "ListItem",
+                  "position": 3,
+                  "name": "Dominaria",
+                  "item": "https://example.test/cards/mtg/sets/dom"
+                },
+                {
+                  "@type": "ListItem",
+                  "position": 4,
+                  "name": "Teferi, Hero of Dominaria"
+                }
+              ]
+            }
+          ]
+        },
+        "documentTitle": "Teferi, Hero of Dominaria · Dominaria · TCGLense"
+      }
+    },
+    {
       "name": "card: unknown id (404)",
       "page": "card",
       "args": {
@@ -597,7 +743,6 @@
       },
       "expected": {
         "title": "ZZZ9",
-        "canonicalPath": "/cards/mtg/sets/zzz9",
         "noindex": true,
         "documentTitle": "ZZZ9 · TCGLense"
       }
@@ -993,7 +1138,6 @@
       "expected": {
         "title": "QQQ sealed products — Magic: The Gathering",
         "description": "Browse sealed Magic: The Gathering products from QQQ — booster boxes, bundles and decks — with current prices and price history on TCGLense.",
-        "canonicalPath": "/sealed/mtg/sets/QQQ",
         "noindex": true,
         "documentTitle": "QQQ sealed products — Magic: The Gathering · TCGLense"
       }
@@ -1427,6 +1571,20 @@
       }
     },
     {
+      "name": "keyword index: unknown game (404)",
+      "page": "keywordIndex",
+      "args": {
+        "game": "nosuchgame",
+        "gameName": "NOSUCHGAME",
+        "notFound": true
+      },
+      "expected": {
+        "title": "NOSUCHGAME keyword glossary",
+        "noindex": true,
+        "documentTitle": "NOSUCHGAME keyword glossary · TCGLense"
+      }
+    },
+    {
       "name": "keyword hub",
       "page": "keywordHub",
       "args": {},
@@ -1769,6 +1927,20 @@
         "canonicalPath": "/releases/mtg",
         "noindex": false,
         "documentTitle": "Magic: The Gathering release calendar · TCGLense"
+      }
+    },
+    {
+      "name": "releases: unknown game (404)",
+      "page": "releases",
+      "args": {
+        "game": "nosuchgame",
+        "gameName": "NOSUCHGAME",
+        "notFound": true
+      },
+      "expected": {
+        "title": "NOSUCHGAME release calendar",
+        "noindex": true,
+        "documentTitle": "NOSUCHGAME release calendar · TCGLense"
       }
     },
     {

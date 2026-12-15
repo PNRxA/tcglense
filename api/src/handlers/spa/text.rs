@@ -161,17 +161,14 @@ pub(crate) fn js_number(raw: &str) -> Option<f64> {
     trimmed.parse::<f64>().ok()
 }
 
-/// The exact decimal value of `n` rounded half away from zero to 2 places, as `(sign,
-/// integer digits, two fraction digits)`. Works on the double's exact expansion (Rust prints
-/// every digit of an `f64` for a large enough precision), so ties are judged on the true value
-/// exactly as `toFixed` and `Intl.NumberFormat` judge them.
-fn round_2dp(n: f64) -> (bool, String, String) {
-    let negative = n < 0.0;
-    let exact = format!("{:.1100}", n.abs());
-    let (int_part, frac_part) = exact.split_once('.').unwrap_or((&exact, ""));
+/// A non-negative decimal string (`int[.frac]`, as Rust prints an `f64` without an exponent)
+/// rounded half up to 2 places — half away from zero once the caller re-applies the sign — as
+/// `(integer digits, two fraction digits)`.
+fn round_decimal_2dp(decimal: &str) -> (String, String) {
+    let (int_part, frac_part) = decimal.split_once('.').unwrap_or((decimal, ""));
     let frac: Vec<u8> = frac_part.bytes().collect();
     let digit = |i: usize| frac.get(i).map_or(0, |b| b - b'0');
-    // Half away from zero: round up when the third decimal is 5 or more.
+    // Round up when the third decimal is 5 or more.
     let round_up = digit(2) >= 5;
     let mut digits: Vec<u8> = int_part.bytes().map(|b| b - b'0').collect();
     digits.push(digit(0));
@@ -203,22 +200,36 @@ fn round_2dp(n: f64) -> (bool, String, String) {
         .collect();
     let int = int.trim_start_matches('0');
     let int = if int.is_empty() { "0" } else { int };
-    let is_zero = int == "0" && frac == "00";
-    (negative && !is_zero, int.to_string(), frac)
+    (int.to_string(), frac)
 }
 
-/// `n.toFixed(2)` for a finite, positive price (`toFixed` picks the larger of two equally
-/// near integers, i.e. rounds a tie up — the same as away from zero for the positive values
-/// it is ever given here).
+/// `|n|` rounded half away from zero to 2 places from the decimal digits `digits_of` gives for
+/// it, as `(integer digits, two fraction digits)`. The sign is the caller's: JavaScript keeps
+/// it even when the result is zero (`(-0.001).toFixed(2)` is `-0.00`).
+fn round_2dp(n: f64, digits_of: impl Fn(f64) -> String) -> (String, String) {
+    round_decimal_2dp(&digits_of(n.abs()))
+}
+
+/// `n.toFixed(2)` for a finite, positive price. `toFixed` rounds the double's **exact** binary
+/// expansion (Rust prints every digit of an `f64` for a large enough precision), picking the
+/// larger of two equally near results on a true tie — so `1.005` (exactly
+/// 1.00499999999999989…) is `1.00` and `2.675` is `2.67`.
 pub(crate) fn to_fixed_2(n: f64) -> String {
-    let (negative, int, frac) = round_2dp(n);
-    format!("{}{int}.{frac}", if negative { "-" } else { "" })
+    let (int, frac) = round_2dp(n, |x| format!("{x:.1100}"));
+    // `toFixed`: a sign for `n < 0` (so never for `-0`).
+    format!("{}{int}.{frac}", if n < 0.0 { "-" } else { "" })
 }
 
 /// `` `$${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` ``
-/// — a thousands-grouped, 2-dp, half-away-from-zero en-US amount.
+/// — a thousands-grouped, 2-dp en-US amount. Unlike `toFixed`, `Intl.NumberFormat` (ICU in
+/// V8) rounds the **shortest round-trip decimal** of the double (what `String(n)` prints), half
+/// away from zero (`halfExpand`): `1.005` → `$1.01`, `2.675` → `$2.68`, `0.285` → `$0.29`. Rust's
+/// `Display` for `f64` prints exactly that shortest decimal, never in exponent form, so it is
+/// the digit source here.
 pub(crate) fn en_us_dollars(n: f64) -> String {
-    let (negative, int, frac) = round_2dp(n);
+    let (int, frac) = round_2dp(n, |x| format!("{x}"));
+    // ICU: a sign for any negative input, `-0` and values rounding to zero included.
+    let negative = n.is_sign_negative();
     let mut grouped = String::with_capacity(int.len() + int.len() / 3);
     for (i, c) in int.chars().enumerate() {
         if i > 0 && (int.len() - i) % 3 == 0 {
@@ -318,15 +329,49 @@ mod tests {
 
     #[test]
     fn prices_format_like_the_browser() {
+        // Every expectation below is Node 22's (V8 + ICU) own output for the same double.
         assert_eq!(en_us_dollars(1234.5), "$1,234.50");
         assert_eq!(en_us_dollars(0.1), "$0.10");
         assert_eq!(en_us_dollars(1_234_567.891), "$1,234,567.89");
-        assert_eq!(en_us_dollars(999.995), "$1,000.00"); // 999.99500000000000455… exactly
+        assert_eq!(en_us_dollars(999.995), "$1,000.00");
         assert_eq!(en_us_dollars(0.125), "$0.13"); // an exact tie rounds away from zero
         assert_eq!(en_us_dollars(999.999), "$1,000.00");
+        assert_eq!(en_us_dollars(12_345.675), "$12,345.68");
+        assert_eq!(en_us_dollars(0.0025), "$0.00");
+        assert_eq!(en_us_dollars(1e-7), "$0.00");
+        assert_eq!(en_us_dollars(1e21), "$1,000,000,000,000,000,000,000.00");
+        assert_eq!(
+            en_us_dollars(123_456_789_012_345_680.0),
+            "$123,456,789,012,345,680.00"
+        );
+    }
+
+    #[test]
+    fn intl_rounds_the_shortest_decimal_while_to_fixed_rounds_the_exact_double() {
+        // `toLocaleString` judges the tie on the decimal `String(n)` prints; `toFixed` on the
+        // binary value, which for these sits just below the tie.
+        for (n, intl, fixed) in [
+            (1.005, "$1.01", "1.00"),
+            (2.675, "$2.68", "2.67"),
+            (0.285, "$0.29", "0.28"),
+            (1.015, "$1.02", "1.01"),
+            (1.025, "$1.03", "1.02"),
+            (0.995, "$1.00", "0.99"),
+            (0.015, "$0.02", "0.01"),
+            (8.345, "$8.35", "8.35"),
+            (0.005, "$0.01", "0.01"),
+            (1.00500000000001, "$1.01", "1.01"),
+        ] {
+            assert_eq!(en_us_dollars(n), intl, "{n}.toLocaleString");
+            assert_eq!(to_fixed_2(n), fixed, "{n}.toFixed(2)");
+        }
         assert_eq!(to_fixed_2(12.0), "12.00");
-        assert_eq!(to_fixed_2(2.675), "2.67"); // 2.67499999… exactly, as in JS
-        assert_eq!(to_fixed_2(1.005), "1.00");
+        assert_eq!(to_fixed_2(999.995), "1000.00"); // 999.99500000000000455… exactly
+        assert_eq!(en_us_dollars(-1.005), "$-1.01");
+        assert_eq!(en_us_dollars(-0.001), "$-0.00");
+        assert_eq!(en_us_dollars(-0.0), "$-0.00");
+        assert_eq!(to_fixed_2(-0.001), "-0.00");
+        assert_eq!(to_fixed_2(-0.0), "0.00");
         assert_eq!(js_number(" 12.5 "), Some(12.5));
         assert_eq!(js_number("abc"), None);
     }

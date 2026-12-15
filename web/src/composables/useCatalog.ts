@@ -65,6 +65,17 @@ export function useGameName(game: Ref<string>): ComputedRef<string> {
   )
 }
 
+/** Whether `game` is definitely not a game the catalog has: true only once the registry has
+ * loaded without it (never while it loads or after a failed fetch). The API answers such a
+ * URL a real 404, so a page reads this as its soft-404 flag (`noindex`, no canonical). */
+export function useUnknownGame(game: Ref<string>): ComputedRef<boolean> {
+  const gamesQuery = useGamesQuery()
+  return computed(() => {
+    const games = gamesQuery.data.value?.data
+    return !!games && !games.some((g) => g.id === game.value)
+  })
+}
+
 /** A game's full set list. Keyed on `['sets', game]` so GameView, SetView and the
  * grouping composable all read the same warm entry. */
 export function useSetsQuery(game: Ref<string>) {

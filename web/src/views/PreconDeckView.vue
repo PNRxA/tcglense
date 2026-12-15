@@ -45,7 +45,7 @@ import { deckSectionTargetId } from '@/lib/deckSectionNav'
 import { colorLettersToText } from '@/lib/mana'
 import { formatReleaseLabel } from '@/lib/releaseDate'
 import { PRECON_BOARDS, preconBoards } from '@/lib/precons'
-import { pageMetaOptions, preconPageMeta } from '@/lib/pageMeta'
+import { isNotFound, pageMetaOptions, preconPageMeta } from '@/lib/pageMeta'
 import { usePageMeta } from '@/lib/seo'
 import { useAuthStore } from '@/stores/auth'
 import { useCardSizeStore } from '@/stores/cardSize'
@@ -183,8 +183,9 @@ const boxNote = computed(() => {
   return `Every card the deck ships with${including}.`
 })
 
-// A dead slug: the query resolved to nothing. Distinct from "still loading".
-const notFound = computed(() => preconQuery.isError.value)
+// A dead slug: the API's 404 for it. Distinct from "still loading" — and from a transient
+// failure (a 5xx, offline), which says nothing about the URL and must not `noindex` it.
+const notFound = computed(() => isNotFound(preconQuery.error.value))
 
 // Title (deck — type · set), description, canonical and the breadcrumb + sealed-product
 // JSON-LD — lib/pageMeta.ts, which the API mirrors when it serves this URL's HTML. A slug that
