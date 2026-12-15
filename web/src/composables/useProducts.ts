@@ -68,11 +68,16 @@ export function useProductsQuery(game: Ref<string>, opts: ProductListQueryOption
 }
 
 /** One sealed product by id. Keyed on `['product', game, id]`. */
-export function useProductQuery(game: Ref<string>, id: Ref<string>) {
+export function useProductQuery(
+  game: Ref<string>,
+  id: Ref<string>,
+  enabled?: MaybeRefOrGetter<boolean>,
+) {
   const qc = useQueryClient()
   return useQuery({
     queryKey: ['product', game, id],
     queryFn: () => getProduct(game.value, id.value),
+    enabled: computed(() => toValue(enabled ?? true)),
     // Seed from the (warm) product-list / card-sealed caches so the detail paints
     // instantly; the real fetch still runs (placeholderData, not initialData) and reads
     // the current refs so a product→product navigation re-evaluates.
@@ -190,10 +195,15 @@ export function useProductFacetsQuery(game: Ref<string>) {
  * knows to render nothing. Public read, so a plain `useQuery`; the refs go in the key so a
  * product-to-product navigation refetches. The payload is priced off the same daily card
  * prices every other catalog read carries, so it shares their staleness (#413). */
-export function useProductEvQuery(game: Ref<string>, id: Ref<string>) {
+export function useProductEvQuery(
+  game: Ref<string>,
+  id: Ref<string>,
+  enabled?: MaybeRefOrGetter<boolean>,
+) {
   return useQuery({
     queryKey: ['product-ev', game, id],
     queryFn: ({ signal }) => getProductEv(game.value, id.value, signal),
+    enabled: computed(() => toValue(enabled ?? true)),
     staleTime: PRICED_CATALOG_STALE_MS,
   })
 }

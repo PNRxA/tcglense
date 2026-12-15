@@ -602,6 +602,32 @@ mod coverage_drift {
             "/api/tools/{game}/play/rooms/{code}/ws",
             "WebSocket upgrade, not JSON",
         ),
+        // --- The draft table: session-only (SessionUser) throughout, like the play host's
+        //     routes — an interactive SPA feature, not public API. ---
+        (
+            "/api/tools/{game}/draft/products",
+            "draft table: session-only SPA feature",
+        ),
+        (
+            "/api/tools/{game}/draft/start",
+            "draft table: session-only SPA feature",
+        ),
+        (
+            "/api/tools/{game}/draft/sessions",
+            "draft table: session-only SPA feature",
+        ),
+        (
+            "/api/tools/{game}/draft/sessions/{session_id}",
+            "draft table: session-only SPA feature",
+        ),
+        (
+            "/api/tools/{game}/draft/sessions/{session_id}/pick",
+            "draft table: session-only SPA feature",
+        ),
+        (
+            "/api/tools/{game}/draft/sessions/{session_id}/deck",
+            "draft table: session-only SPA feature",
+        ),
         // --- Binary image proxies: return image/SVG bytes, not JSON. ---
         (
             "/api/games/{game}/sets/{code}/icon",

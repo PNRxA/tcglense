@@ -12,6 +12,7 @@ mod datasets;
 mod db;
 mod db_lock;
 mod deck_import;
+mod draft;
 mod email;
 mod entities;
 mod error;

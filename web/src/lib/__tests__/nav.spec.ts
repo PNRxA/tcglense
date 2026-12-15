@@ -106,6 +106,7 @@ describe('resolveItem', () => {
       '/tools/mtg/life',
       '/tools/mtg/leagues',
       '/tools/mtg/play',
+      '/tools/mtg/draft',
       '/tools/mtg',
     ])
   })
@@ -118,6 +119,7 @@ describe('resolveItem', () => {
       ['Life counter', undefined],
       ['Leagues', undefined],
       ['Play online', undefined],
+      ['Draft with AI bots', undefined],
       ['All Magic: The Gathering tools', 'index'],
     ])
   })
@@ -128,6 +130,7 @@ describe('resolveItem', () => {
       ['Life counter', undefined],
       ['Leagues', undefined],
       ['Play online', 'alpha'],
+      ['Draft with AI bots', 'alpha'],
       ['All Magic: The Gathering tools', undefined],
     ])
   })

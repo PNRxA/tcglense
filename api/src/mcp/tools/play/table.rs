@@ -123,13 +123,14 @@ pub fn tool() -> Tool {
          unless its visible_to is your seat. The table enforces who may touch what, not the rules \
          of Magic: play by the rules honestly, and never claim to see what your seat cannot. From \
          the moment you are seated until the table's game ends (or it is closed, or your own seat \
-         is out — conceded or eliminated), the decks loaded at the other seats are sealed too: the \
-         deck tools refuse them as in play against you, and so does a deck resource read; \
-         list_decks and get_public_profile show only their header, find_decks_with_card leaves \
-         them out, and get_needed_cards, get_buy_list from the decks and get_shared_cards over \
-         every deck or a folder wait for the game to end. The user's other decks and your own stay \
-         readable; a precon an opponent plays is public, so don't look it up unless the user asks. \
-         get_card reads a card's full text by its card_id; rules text comes once per distinct card \
+         is out — conceded or eliminated), the decks loaded at the other seats are sealed too (a \
+         draft the user plays: the deck they saved it as): the deck tools refuse them as in play \
+         against you, and so does a deck resource read; list_decks and get_public_profile show \
+         only their header, find_decks_with_card leaves them out, and get_needed_cards, \
+         get_buy_list from the decks and get_shared_cards over every deck or a folder wait for \
+         the game to end. The user's other decks and your own stay readable; a precon an \
+         opponent plays is public, so don't look it up unless the user asks. get_card reads a \
+         card's full text by its card_id; rules text comes once per distinct card \
          face per table (none for later copies or basic lands), and card_text false leaves it all \
          out — use it once you know the cards. Before the start this answers the lobby; when \
          the game starts, read the full table once and decide any mulligan before waiting for \

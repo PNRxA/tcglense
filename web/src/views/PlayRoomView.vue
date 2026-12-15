@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, ref, toRef } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { Button } from '@/components/ui/button'
 import LoadingRow from '@/components/cards/LoadingRow.vue'
 import PageBreadcrumbs from '@/components/PageBreadcrumbs.vue'
@@ -10,6 +10,7 @@ import PlayLobby from '@/components/play/PlayLobby.vue'
 import { useGameName } from '@/composables/useCatalog'
 import { usePlayRoomSession } from '@/composables/usePlayRoomSession'
 import { useDeletePlayRoom, useLeavePlaySeat } from '@/composables/usePlayRooms'
+import { draftContextFromQuery } from '@/lib/draft'
 import { playPath, playRoomPath, toolsPath } from '@/lib/tools'
 import { usePageMeta } from '@/lib/seo'
 import { useAuthStore } from '@/stores/auth'
@@ -31,7 +32,10 @@ const game = toRef(props, 'game')
 const code = computed(() => props.code.toUpperCase())
 
 const auth = useAuthStore()
+const route = useRoute()
 const router = useRouter()
+/** A room opened from a finished draft carries it (`?draft=&bot=`) for the assistant hint. */
+const draft = computed(() => draftContextFromQuery(route.query))
 const gameName = useGameName(game)
 const store = usePlayRoomStore()
 
@@ -179,6 +183,7 @@ usePageMeta({
         :starting="starting"
         :leaving="leaveSeat.isPending.value"
         :closing="deleteRoom.isPending.value"
+        :draft="draft"
         @start="start"
         @leave="leave"
         @close="closeRoom"

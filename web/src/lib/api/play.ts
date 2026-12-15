@@ -71,11 +71,15 @@ export interface JoinPlayRoomBody {
   seat_token?: string
 }
 
-/** What a seat loads: one of the caller's decks, any precon, or a pasted list. */
+/**
+ * What a seat loads: one of the caller's decks, any precon, a pasted list, or a seat's
+ * auto-built deck from one of the caller's finished drafts (`seat` 0 = their own picks).
+ */
 export type LoadPlayDeckBody =
   | { source: 'deck'; deck_id: number }
   | { source: 'precon'; slug: string }
   | { source: 'text'; text: string }
+  | { source: 'draft'; session_id: number; seat: number }
 
 export interface ListPlayRoomsParams {
   status?: PlayRoomStatus

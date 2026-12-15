@@ -1,14 +1,15 @@
 //! Turning "the deck I want to play" into the cards on the table.
 //!
-//! Three sources, one answer. One of the caller's own decks, any published precon, or a
-//! pasted decklist all resolve to a `Vec<CardDef>` — name, faces, colours, and the flags the
-//! table cares about (`is_commander`, `is_token`, and where a card starts outside the library:
-//! `is_companion`, `is_sideboard`). The resolution happens **once**, here,
-//! when the deck is loaded into a seat; `engine::start_game` then builds the library from
-//! that stored list with no catalog query on the path, which is what keeps starting a
-//! four-player game a pure in-memory operation.
+//! Four sources, one answer. One of the caller's own decks, any published precon, a pasted
+//! decklist, or a seat of one of the caller's finished drafts all resolve to a
+//! `Vec<CardDef>` — name, faces, colours, and the flags the table cares about
+//! (`is_commander`, `is_token`, and where a card starts outside the library: `is_companion`,
+//! `is_sideboard`). The resolution happens **once**, here, when the deck is loaded into a
+//! seat; `engine::start_game` then builds the library from that stored list with no catalog
+//! query on the path, which is what keeps starting a four-player game a pure in-memory
+//! operation.
 //!
-//! The three sources differ only in where each card starts (a [`Slot`]), and each reads it
+//! The four sources differ only in where each card starts (a [`Slot`]), and each reads it
 //! off the structure the rest of the app already uses rather than inventing a rule:
 //!
 //! - a **deck** splits by section name through [`slot_of_section`] — [`deck_zone`] (the same
@@ -21,7 +22,11 @@
 //!   board, so a precon never seats a companion;
 //! - a **text list** splits by the section headers the shared `deck_import` text grammar
 //!   already parses, so the exact list you'd paste into a deck import behaves the same here
-//!   (`Commander`, `Sideboard`, `Companion`; `Maybeboard` dropped by name).
+//!   (`Commander`, `Sideboard`, `Companion`; `Maybeboard` dropped by name);
+//! - a **draft seat** splits by the draft's own auto-build (`draft::auto_build`, resolved by
+//!   `tools::draft::deck::draft_seat_deck_for`): its spells and basics in the library, the
+//!   rest of the seat's picks in the sideboard — a limited pool's sideboard. Never a commander
+//!   or a companion.
 //!
 //! Outside Commander there is no command zone for a *commander*, so that split is simply not
 //! applied — a `constructed` room shuffles the commander section into the library like any
@@ -58,6 +63,7 @@ use crate::handlers::decks::{
 };
 use crate::handlers::precons::load_precon;
 use crate::handlers::shared::dto::stored_faces;
+use crate::handlers::tools::draft::deck::draft_seat_deck_for;
 use crate::play::types::{CardDef, CardFace, FORMAT_COMMANDER, MAX_DECK_CARDS};
 use crate::state::AppState;
 
@@ -68,9 +74,9 @@ const UNRESOLVED_SAMPLE: usize = 10;
 
 /// A resolved decklist, ready to be stored on a seat.
 pub(crate) struct ResolvedDeck {
-    /// `deck` / `precon` / `text` — what `play_seats.deck_source` records.
+    /// `deck` / `precon` / `text` / `draft` — what `play_seats.deck_source` records.
     pub source: &'static str,
-    /// The deck id or precon slug it came from; `None` for a pasted list.
+    /// The deck id, precon slug or `<draft id>:<seat>` it came from; `None` for a pasted list.
     pub deck_ref: Option<String>,
     pub name: String,
     pub cards: Vec<CardDef>,
@@ -99,6 +105,10 @@ pub(crate) async fn resolve_deck(
         LoadDeckRequest::Text { text } => {
             resolve_text(state, game, &text, uses_command_zone).await?
         }
+        LoadDeckRequest::Draft {
+            session_id,
+            seat: draft_seat,
+        } => resolve_draft(state, game, seat, user, session_id, draft_seat).await?,
     };
 
     // The cap itself is enforced inside `materialise`, on the summed quantities, so nothing
@@ -177,6 +187,62 @@ async fn resolve_own_deck(
     Ok(ResolvedDeck {
         source: "deck",
         deck_ref: Some(deck.id.to_string()),
+        name: deck.name,
+        cards,
+    })
+}
+
+/// Seat `draft_seat`'s auto-built deck of one of the caller's finished drafts: its spells and
+/// basics in the library, the rest of its picks in the sideboard (a limited pool's
+/// sideboard). The same seat/account gate as [`resolve_own_deck`] — a draft is the account's
+/// — and the draft core's own answers: a foreign/unknown draft is its one not-found, an
+/// unfinished one a 409. A basic the catalog lacks is left out rather than failing the load.
+async fn resolve_draft(
+    state: &AppState,
+    game: &str,
+    seat: &play_seat::Model,
+    user: Option<&user::Model>,
+    session_id: i32,
+    draft_seat: u32,
+) -> Result<ResolvedDeck, AppError> {
+    let user =
+        user.ok_or_else(|| AppError::Validation("sign in to play one of your drafts".to_string()))?;
+    if seat.user_id != Some(user.id) && seat.assistant_user_id != Some(user.id) {
+        return Err(AppError::NotFound("draft not found".to_string()));
+    }
+    let deck = draft_seat_deck_for(state, user.id, game, session_id, draft_seat).await?;
+
+    let ids: Vec<i32> = deck
+        .main
+        .iter()
+        .chain(deck.sideboard.iter())
+        .map(|row| row.card_id)
+        .collect();
+    let cards_by_id: HashMap<i32, card::Model> = Card::find()
+        .filter(card::Column::Id.is_in(ids))
+        .all(&state.db)
+        .await?
+        .into_iter()
+        .map(|card| (card.id, card))
+        .collect();
+    let mut counted: Vec<CountedRow<'_>> = Vec::new();
+    for (rows, slot) in [(&deck.main, Slot::Main), (&deck.sideboard, Slot::Sideboard)] {
+        for row in rows {
+            let Some(card) = cards_by_id.get(&row.card_id) else {
+                continue;
+            };
+            counted.push(CountedRow {
+                card,
+                slot,
+                copies: copies_of(row.quantity.saturating_add(row.foil_quantity)),
+            });
+        }
+    }
+    let cards = materialise(&counted)?;
+
+    Ok(ResolvedDeck {
+        source: "draft",
+        deck_ref: Some(format!("{session_id}:{draft_seat}")),
         name: deck.name,
         cards,
     })

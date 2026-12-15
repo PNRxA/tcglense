@@ -80,8 +80,11 @@ use crate::handlers::shared::valuation::price_cents;
 use crate::handlers::shared::{CardResponse, DataBody, load_product, require_game};
 use crate::state::AppState;
 
+mod draft;
 mod ev;
 mod open;
+
+pub(crate) use draft::{draftable_product_condition, product_draft_packs};
 
 /// Card ids per `IN (...)` chunk when loading a product's sheet cards — the same bound
 /// [`super::products`] loads a product's cards under, well inside every backend's bind

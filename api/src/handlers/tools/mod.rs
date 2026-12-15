@@ -10,10 +10,14 @@
 //! life totals, the full gain/loss history, and (through the optional per-seat deck link) a
 //! win/loss record per deck. [`play`] is the online manual table: a room of seats playing a
 //! real game over a WebSocket, which is the first surface in the app that is neither a public
-//! catalog read nor a per-user one — a guest with no account can hold a seat. [`leagues`] sits
-//! on top of the life counter: a roster, pairings and standings whose results are read from
-//! the life-counter games its matches are linked to.
+//! catalog read nor a per-user one — a guest with no account can hold a seat. [`draft`] is a
+//! booster draft against server-side bots (session-only), whose finished seats' decks are a
+//! deck source at the [`play`] table — how the user plays their draft against the AI
+//! assistant seat, which can sit down with a bot's deck. [`leagues`] sits on top of the life
+//! counter: a roster, pairings and standings whose results are read from the life-counter
+//! games its matches are linked to.
 
+pub mod draft;
 pub mod leagues;
 pub mod life;
 pub mod play;

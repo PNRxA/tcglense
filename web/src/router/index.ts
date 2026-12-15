@@ -509,6 +509,23 @@ const router = createRouter({
       component: () => import('@/views/PlayRoomView.vue'),
       props: true,
     },
+    // The draft table: a booster draft against server-side bots. Unlike the play table every
+    // draft route is the caller's own (session-only on the server), so both pages bounce a
+    // signed-out visitor to /login rather than prompting in place.
+    {
+      path: '/tools/:game/draft',
+      name: 'draft-hub',
+      component: () => import('@/views/DraftHubView.vue'),
+      props: true,
+      meta: { requiresAuth: true },
+    },
+    {
+      path: '/tools/:game/draft/:id',
+      name: 'draft-session',
+      component: () => import('@/views/DraftSessionView.vue'),
+      props: true,
+      meta: { requiresAuth: true },
+    },
     // Legal pages, linked from the site footer. Public and indexable.
     { path: '/terms', name: 'terms', component: () => import('@/views/TermsView.vue') },
     { path: '/privacy', name: 'privacy', component: () => import('@/views/PrivacyPolicyView.vue') },

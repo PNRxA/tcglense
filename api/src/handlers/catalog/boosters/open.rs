@@ -120,6 +120,22 @@ impl OpeningPlan {
         }
     }
 
+    /// The opening **per pack**, in dealt order: each pack's cards as `(internal card id,
+    /// foil)`, filtered against the second-pass rows like [`Self::into_pool`] — what a draft
+    /// deals one pack per seat from (`super::draft`).
+    pub(super) fn into_packs(self, responses: &CardResponses) -> Vec<Vec<(i32, bool)>> {
+        self.packs
+            .iter()
+            .map(|pack| {
+                pack.cards
+                    .iter()
+                    .filter(|card| responses.contains_key(&card.card_id))
+                    .map(|card| (card.card_id, card.foil))
+                    .collect()
+            })
+            .collect()
+    }
+
     /// Dress the opening with the catalog rows the second pass loaded.
     pub(super) fn render(self, responses: &CardResponses) -> PackOpening {
         PackOpening {

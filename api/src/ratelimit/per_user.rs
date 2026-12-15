@@ -172,6 +172,22 @@ impl UserRoute {
             }
         }
 
+        // The draft table: opening a draft runs the pack opener up to its whole bound
+        // (`start`), and saving one is a bulk deck write (`sessions/{id}/deck`) — the
+        // from-opening save's two halves, so its bucket. Matched structurally: a session id is
+        // a path segment, and only the exact shapes count.
+        if let Some(rest) = path.strip_prefix("/api/tools/")
+            && let Some((_game, tail)) = rest.split_once('/')
+        {
+            let segments: Vec<&str> = tail.split('/').collect();
+            if matches!(
+                segments.as_slice(),
+                ["draft", "start"] | ["draft", "sessions", _, "deck"]
+            ) {
+                return Self::Import;
+            }
+        }
+
         Self::General
     }
 
@@ -585,6 +601,23 @@ mod tests {
         assert_eq!(
             UserRoute::from_path("/api/decks/mtg/from-opening"),
             UserRoute::Import
+        );
+        // Opening a draft and saving one as a deck (the draft table).
+        assert_eq!(
+            UserRoute::from_path("/api/tools/mtg/draft/start"),
+            UserRoute::Import
+        );
+        assert_eq!(
+            UserRoute::from_path("/api/tools/mtg/draft/sessions/7/deck"),
+            UserRoute::Import
+        );
+        assert_eq!(
+            UserRoute::from_path("/api/tools/mtg/draft/sessions"),
+            UserRoute::General
+        );
+        assert_eq!(
+            UserRoute::from_path("/api/tools/mtg/draft/sessions/7/pick"),
+            UserRoute::General
         );
         // Adding a deck or a precon to the collection runs the same reconcile engine the
         // CSV/paste import does, so it shares its bucket.
