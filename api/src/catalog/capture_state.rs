@@ -92,7 +92,10 @@ mod tests {
     #[tokio::test]
     async fn the_stamp_round_trips_and_never_moves_back() {
         let db = crate::test_support::migrated_memory_db().await;
-        assert_eq!(completed_date(&db, "mtg", CARD_CAPTURE).await.unwrap(), None);
+        assert_eq!(
+            completed_date(&db, "mtg", CARD_CAPTURE).await.unwrap(),
+            None
+        );
 
         record_completed(&db, "mtg", CARD_CAPTURE, "2026-03-02", 10).await;
         record_completed(&db, "mtg", CARD_CAPTURE, "2026-03-01", 10).await;

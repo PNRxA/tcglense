@@ -104,7 +104,10 @@ impl MarketTrendsCache {
 
     /// The game's memoised reference at `epoch`, with when it was read.
     fn reference_hit(&self, game: &str, epoch: Option<i64>) -> Option<(Arc<Reference>, Instant)> {
-        let references = self.references.lock().expect("market trends reference mutex");
+        let references = self
+            .references
+            .lock()
+            .expect("market trends reference mutex");
         references
             .get(game)
             .filter(|memo| memo.answers(epoch, Instant::now()))
@@ -244,7 +247,11 @@ mod tests {
             async move { Ok(Reference::dated(Some(date))) }
         };
         let mut seen = Vec::new();
-        for window in [MoverWindowSel::Day, MoverWindowSel::Week, MoverWindowSel::Year] {
+        for window in [
+            MoverWindowSel::Day,
+            MoverWindowSel::Week,
+            MoverWindowSel::Year,
+        ] {
             cache
                 .get_or_compute(
                     "mtg",
@@ -259,7 +266,11 @@ mod tests {
                 .await
                 .unwrap();
         }
-        assert_eq!(loads.load(Ordering::SeqCst), 1, "one reference read per epoch");
+        assert_eq!(
+            loads.load(Ordering::SeqCst),
+            1,
+            "one reference read per epoch"
+        );
         assert!(seen.windows(2).all(|w| w[0] == w[1]), "the same reference");
 
         // A bumped epoch reads a fresh reference (and replaces the old one).
@@ -300,9 +311,13 @@ mod tests {
         assert!(failed_reference.is_err());
         assert!(cache.references.lock().unwrap().is_empty());
         let failed = cache
-            .get_or_compute("mtg", MoverWindowSel::Month, None, no_reference, |_| async {
-                Err(AppError::Internal("boom".into()))
-            })
+            .get_or_compute(
+                "mtg",
+                MoverWindowSel::Month,
+                None,
+                no_reference,
+                |_| async { Err(AppError::Internal("boom".into())) },
+            )
             .await;
         assert!(failed.is_err());
 
@@ -311,13 +326,17 @@ mod tests {
             let (cache, calls) = (cache.clone(), calls.clone());
             handles.push(tokio::spawn(async move {
                 cache
-                    .get_or_compute("mtg", MoverWindowSel::Month, None, no_reference, |_| {
-                        async move {
+                    .get_or_compute(
+                        "mtg",
+                        MoverWindowSel::Month,
+                        None,
+                        no_reference,
+                        |_| async move {
                             calls.fetch_add(1, Ordering::SeqCst);
                             tokio::task::yield_now().await;
                             Ok(bodies(9))
-                        }
-                    })
+                        },
+                    )
                     .await
                     .unwrap()
             }));

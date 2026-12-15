@@ -3524,15 +3524,37 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   id order into compact cent rows (`trends/load.rs`). No correlated per-item `LIMIT 1`, no
   full-history aggregate, no `GROUP BY` over the history table: the ranking and every
   aggregate are a merge-join of the two slices in Rust, in integer cents (`trends/rank.rs`,
-  pure and unit-tested), and only the final top-N rows are hydrated. Memory stays at about two
-  slices of `(id, cents, cents)` plus the listed printings' `(id, set, rarity)`.
+  pure and unit-tested), and only the final top-N rows (25 per mover list, 10 sets each way)
+  are hydrated. Memory stays at about two slices of 20-byte `(id, cents, cents)` rows plus the
+  listed printings' 12-byte `(id, set, rarity)`.
+- **The reference date is the latest *completely captured* day, never the raw newest date.**
+  The daily capture (`catalog::capture_snapshots`) upserts a day in autocommitted 2000-row
+  batches, so while the first capture of a new day runs, `MAX(as_of_date)` is a partial slice.
+  Each table's capture that returns `Ok` stamps its date in `ingest_state`
+  (`catalog/capture_state.rs`: `(game, card_price_capture | product_price_capture)`, the date in
+  `source_updated_at`, monotonic), and the trends' reference date is the newest captured date
+  **at or before that stamp** (`load::reference_date`) — so a request landing mid-capture never
+  reads, memoises or lets the CDN cache a half-written day. No stamp (a fresh or seeded
+  database, a deployment that hasn't captured since the stamp shipped) falls back to the raw
+  `MAX`. A **new writer of a day's history rows** must either write the day atomically (the
+  TCGCSV backfill: one transaction per past day) or stamp it only once whole; pinned by
+  `security_tests::market_trends::a_partially_captured_day_is_never_the_latest`.
 - **Computed once per price epoch, never per request.** One computation per `(game, window)`
   serializes every `min_price` floor's body and is memoised in-process (`trends/cache.rs`,
   `AppState::market_trends`) under the game's analytics **price epoch** + `BODY_TTL` — every
   pass that writes prices or price history bumps that epoch when it finishes, so a new price
-  writer that skips the bump serves stale trends for up to the TTL. A degraded epoch keys on
-  the TTL alone (never a per-request recompute). Misses are single-flight behind a per-game
-  compute gate. The parameter space is closed — six fixed windows (`all_time` has no shared
+  writer that skips the bump serves stale trends for up to the TTL. The windows of one game
+  share one **reference** per epoch (`trends/reference.rs`: both series' reference dates, the
+  latest slices and the card metadata, read once and replaced — never accumulated — when the
+  epoch moves), so each further window reads only its baseline date and slice; a body ages out
+  `BODY_TTL` after its reference was read. The TTL stays as a backstop, not a fallback only for
+  a degraded epoch: the in-process epoch moves only on the instance that ran the pass (a
+  follower of a Redis-less multi-instance deploy never sees a bump), a failed Redis bump is
+  only logged, and the backfill and foil enrichment move prices without a capture stamp. A
+  degraded epoch keys on the TTL alone (never a per-request recompute). Misses are
+  single-flight behind a per-game compute gate, which also serialises the reference's lazy
+  fills (no lock of its own); memory is one body set per `(game, window)` plus one reference
+  per registered game. The parameter space is closed — six fixed windows (`all_time` has no shared
   baseline → `422`) × four `min_price` floors (`1`/`5`/`20`/`100`, else `422`) — because it is
   the memo key and the CDN's.
 - **Grids' fold, primary-finish aggregates.** The singles side is restricted to the listed

@@ -21,8 +21,8 @@
 
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 
-use crate::entities::prelude::{CardPriceHistory, ProductPriceHistory};
 use crate::catalog::capture_state;
+use crate::entities::prelude::{CardPriceHistory, ProductPriceHistory};
 use crate::entities::{card, card_price_history, product_price_history};
 use crate::error::AppError;
 use crate::handlers::catalog::catalog_cards;

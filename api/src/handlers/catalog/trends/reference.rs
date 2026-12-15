@@ -9,8 +9,9 @@
 //! metadata only on first need (a window with no baseline never reads them, and sealed never
 //! reads the metadata). Held by [`super::cache::MarketTrendsCache`], one per game, replaced
 //! when the epoch moves (or the memo ages out) — so memory is bounded to one reference per
-//! game: about 20 bytes per latest-slice row plus 12 per listed printing (~3.5 MB for Magic's
-//! ~110k printings), next to the transient baseline slice a computation reads.
+//! game: about 20 bytes per latest-slice row (cards and products) plus 12 per listed printing
+//! (~3.7 MB for Magic's ~110k printings and ~10k products), next to the transient baseline
+//! slice a computation reads.
 
 use sea_orm::DatabaseConnection;
 use tokio::sync::OnceCell;
@@ -88,9 +89,7 @@ impl Reference {
         db: &DatabaseConnection,
         game: &str,
     ) -> Result<&CardMeta, AppError> {
-        self.meta
-            .get_or_try_init(|| load_card_meta(db, game))
-            .await
+        self.meta.get_or_try_init(|| load_card_meta(db, game)).await
     }
 
     /// A reference with fixed dates and no database behind it (cache tests).

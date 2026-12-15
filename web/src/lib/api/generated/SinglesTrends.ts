@@ -10,7 +10,8 @@ import type { TrendStats } from "./TrendStats";
  */
 export type SinglesTrends = { 
 /**
- * The newest captured card price snapshot (`YYYY-MM-DD`), `null` with no history at all.
+ * The newest completely captured card price snapshot (`YYYY-MM-DD`) — a day still being
+ * captured is not used until its capture finishes; `null` with no history at all.
  */
 latest: string | null, 
 /**
@@ -24,8 +25,8 @@ as_of: string | null,
  */
 baseline: string | null, 
 /**
- * Top gainers by cent change. Each row is the finish (regular or foil) whose price moved
- * the most, priced at both dates.
+ * Top gainers by cent change, at most 25 (as is every mover list). Each row is the finish
+ * (regular or foil) whose price moved the most, priced at both dates.
  */
 gainers: Array<TrendCardMover>, 
 /**

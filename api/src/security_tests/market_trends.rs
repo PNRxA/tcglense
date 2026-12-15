@@ -320,9 +320,16 @@ async fn a_partially_captured_day_is_never_the_latest() {
     let (status, _, body) = send(&app, get("/api/games/mtg/trends?window=week")).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let singles = &body["singles"];
-    assert_eq!(singles["latest"], day(1), "the partial day is not the latest");
+    assert_eq!(
+        singles["latest"],
+        day(1),
+        "the partial day is not the latest"
+    );
     assert_eq!(singles["baseline"], day(8));
-    assert_eq!(singles["market"]["priced"], 2, "the whole slice is compared");
+    assert_eq!(
+        singles["market"]["priced"], 2,
+        "the whole slice is compared"
+    );
     assert_eq!(singles["market"]["total_now"], "16.00");
     let sealed = &body["sealed"];
     assert_eq!(sealed["latest"], day(1));
@@ -338,7 +345,11 @@ async fn a_partially_captured_day_is_never_the_latest() {
     let (_, _, body) = send(&app, get("/api/games/mtg/trends?window=week")).await;
     let singles = &body["singles"];
     assert_eq!(singles["latest"], day(0));
-    assert_eq!(singles["baseline"], day(8), "the newest capture at or before a week back");
+    assert_eq!(
+        singles["baseline"],
+        day(8),
+        "the newest capture at or before a week back"
+    );
     assert_eq!(singles["market"]["priced"], 2);
     assert_eq!(singles["market"]["total_now"], "100.00");
     assert_eq!(body["sealed"]["latest"], day(0));

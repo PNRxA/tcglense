@@ -28,7 +28,8 @@ pub struct MarketTrends {
 #[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct SinglesTrends {
-    /// The newest captured card price snapshot (`YYYY-MM-DD`), `null` with no history at all.
+    /// The newest completely captured card price snapshot (`YYYY-MM-DD`) — a day still being
+    /// captured is not used until its capture finishes; `null` with no history at all.
     pub latest: Option<String>,
     /// The snapshot compared **to** — normally `latest`; for `day`, when the latest capture
     /// moved nothing (an unchanged feed), the previous capture that did move.
@@ -36,8 +37,8 @@ pub struct SinglesTrends {
     /// The snapshot compared **from**: the newest capture at or before `as_of` minus the
     /// window. `null` when the history doesn't reach back that far (every list then empty).
     pub baseline: Option<String>,
-    /// Top gainers by cent change. Each row is the finish (regular or foil) whose price moved
-    /// the most, priced at both dates.
+    /// Top gainers by cent change, at most 25 (as is every mover list). Each row is the finish
+    /// (regular or foil) whose price moved the most, priced at both dates.
     pub gainers: Vec<TrendCardMover>,
     /// Top losers by cent change (most negative first).
     pub losers: Vec<TrendCardMover>,

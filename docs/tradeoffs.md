@@ -3207,24 +3207,76 @@ interesting decisions are the ones *not* taken:
   day the capture skipped it) is not a mover, where the collection's carry-forward would have
   used its last earlier price. For a daily feed that is the right reading of "moved this
   window", and it keeps one baseline date per series to report. `m…050` is not covering
-  (prices stay on the heap), so each slice pays a heap fetch per row on Postgres (~100k) — a
-  day's rows are appended by one capture batch, so they should sit on comparatively few pages,
-  though that is not measured against prod — and the read runs once per epoch per window, not
-  per request. No new index was added for it; if the cold slice read ever shows in the slow log,
-  an `INCLUDE (price_usd, price_usd_foil)` on `m…050` (Postgres) is the measured-first option.
+  (prices stay on the heap), so each slice pays a heap fetch per row on Postgres. Measured on
+  the synthetic Magic-scale database below (`EXPLAIN (ANALYZE, BUFFERS)`, Postgres 16): a
+  20,000-row keyset page is an `Index Scan using idx_card_price_history_game_date_card` with
+  `Index Cond` on all three columns, ~300 buffers and ~7 ms; the date seeks are a backward
+  `Index Only Scan` touching 5 buffers; SQLite's `EXPLAIN QUERY PLAN` shows the same index
+  (`SEARCH … USING INDEX idx_card_price_history_game_date_card (game=? AND as_of_date=? AND
+  card_id>?)`). That buffer count reflects a day appended contiguously in id order, as the
+  capture writes it; on a long-lived table where same-day re-captures rewrite changed rows
+  (new heap tuples elsewhere) a slice touches more pages — not measured against prod. No new
+  index was added for it; if the cold slice read ever shows in the slow log, an
+  `INCLUDE (price_usd, price_usd_foil)` on `m…050` (Postgres) is the measured-first option.
 - **Lazily on first read, not in the sync tick.** The tick (`catalog::refresh_all`) takes only
   a `&DatabaseConnection` — no `AppState`, so no memo to fill — and precomputing six windows
   each tick would pay for windows nobody opens. Instead the first read after an epoch bump
-  computes its window (two slices), behind a per-game gate so a cold burst computes once and at
-  most one window's read runs per game at a time; the public catalog CDN group then shields
-  the origin for the hour. Every `min_price` floor comes out of the same pass (the percent
+  computes its window, behind a per-game gate so a cold burst computes once and at most one
+  window's read runs per game at a time; the public catalog CDN group then shields the origin
+  for the hour. Every `min_price` floor comes out of the same pass (the percent
   lists are cheap bounded top-N accumulators), so the floor is a pick, not a recompute.
-- **Keyed on the price epoch, not the latest date.** The snapshot is batched and re-runs every
-  tick (an intra-day re-capture rewrites today's rows), so the newest date alone can't say the
-  data moved; the analytics price epoch, bumped after every tick, can. A request that lands
-  mid-capture may memoise a partial latest slice until the tick's bump, the same window every
-  per-user analytics body already accepts. The `BODY_TTL` age-out covers a missed bump and the
-  other replicas of a multi-instance deploy (an in-memory epoch moves only on the leader).
+- **The latest date is a completed-capture stamp, not `MAX(as_of_date)`.** The capture upserts
+  a day in autocommitted 2000-row batches, so for the minutes the first capture of a new day
+  runs, the newest date holds only some entities' rows: comparing it would have ranked a
+  half-day as "the market" (every entity not yet captured silently dropped), memoised that
+  until the tick's epoch bump and let the CDN keep it for its max-age. Wrapping the capture in
+  one transaction was the alternative; a stamp was chosen because it needs no change to the
+  writer's batching (a ~100k-row write transaction would hold SQLite's single writer for the
+  whole capture and grow its WAL), it also covers a capture that dies half-way (no stamp, so
+  the previous whole day stays the latest until a later capture finishes), and it lives in the
+  database, so every replica reads the same answer. Bumping the price epoch right after the
+  pre-refresh capture was considered and not done: it doesn't stop a mid-capture read (the
+  partial day exists before any bump) and it would orphan every user's analytics bodies a
+  second time per tick. The stamp is monotonic and written only by the live capture: the
+  TCGCSV backfill writes past days in one transaction each, and the dummy seeder writes none,
+  so a database with no stamp falls back to the raw `MAX` — on an upgraded deployment that is
+  the window until its first capture after the deploy finishes.
+- **Keyed on the price epoch, not the latest date.** The snapshot re-runs every tick (an
+  intra-day re-capture rewrites today's rows), so the stamped date alone can't say the data
+  moved; the analytics price epoch, bumped after every tick, can. A body computed after a new
+  day's capture is stamped but before the tick's bump compares the complete new day; one
+  computed before compares the complete previous day — either is whole, and the bump at the
+  tick's end turns it over.
+- **One reference per game per epoch, and the TTL kept.** Every window of a game compares
+  against the same latest slice, so `trends/reference.rs` reads it (and the `catalog_cards`
+  metadata) once per epoch and every later window reads only its baseline — about 3.7 MB held
+  per game for Magic (20 bytes per slice row, 12 per listed printing), dropped when the epoch
+  moves. The `BODY_TTL` age-out was reconsidered and kept as a backstop rather than only for a
+  degraded epoch: the in-memory analytics backend's epoch moves only on the process that ran
+  the pass (a follower of a Redis-less multi-instance deploy never sees a bump), a failed Redis
+  bump is only logged, and the backfill and foil enrichment move prices without a capture
+  stamp. With the shared reference, the hourly recompute that costs a single instance is one
+  reference read plus a baseline slice per window someone opens (figures below).
+- **Measured at Magic scale** (a throwaway benchmark, not committed: the app's own migrations,
+  then 110,000 cards across 900 sets and 10,000 products, each with a history row on 242 dates
+  — 90 consecutive days plus every 7th day back to 3.15 years, enough for every window — i.e.
+  26.6M `card_price_history` + 2.4M `product_price_history` rows written in `(date, id)` order
+  like the capture, indexes built after the load; release builds on a 4-core VM, OS page cache
+  warm, Postgres 16 with `shared_buffers=1GB`, the request timed with `curl` against a fresh
+  process, peak RSS from `VmHWM` reset after boot; two runs each, both shown). Before is the
+  first version of this endpoint (10 per list, every window reading its own latest slice and
+  metadata, 40-byte slice rows); after is this one (25 per list, the shared reference, 20-byte
+  rows). Cold first window: SQLite 0.76 / 0.90 s → 0.70 / 0.65 s; Postgres 0.35 / 0.27 s →
+  0.33 / 0.32 s (the first window still reads the latest slice and metadata — unchanged, and
+  within run-to-run noise). Each further cold window: SQLite 0.52–0.90 s → 0.20–0.29 s;
+  Postgres 0.24–0.36 s → 0.10–0.15 s. All six windows cold, summed: SQLite 3.80 / 4.99 s →
+  1.93 / 1.74 s; Postgres 2.05 / 1.53 s → 0.89 / 0.98 s. Peak RSS growth over the process's
+  post-boot RSS after the first window: SQLite +33 / +29 MB → +26 / +28 MB, Postgres +30 /
+  +25 MB → +17 / +18 MB; after all six: SQLite +49 / +60 MB → +34 / +35 MB, Postgres +56 /
+  +55 MB → +28 / +31 MB (allocator high-water marks, not live data). A memoised (warm)
+  request answers in 0.4–0.8 ms on either backend, before and after. The uncompressed body
+  grew from ~47 KB to ~107 KB with the longer lists (each row carries a full card/product
+  payload).
 - **Two finish rules on purpose.** Movers take the finish that moved most (so a foil spike
   surfaces, as in the collection movers); aggregates take a fixed primary finish (regular, else
   foil) so the market index and the breadth aren't biased toward whichever finish happened to

@@ -119,11 +119,12 @@ fn parse_floor(value: Option<&str>) -> Result<u32, AppError> {
 /// Market trends
 ///
 /// `GET /api/games/{game}/trends` -> what is moving across the whole catalog over one window:
-/// the top singles and sealed gainers/losers by `$` and by `%` (the `%` lists above a baseline
-/// price floor), breadth and a market index, the singles index by rarity and by price tier,
-/// and the sets on the move. Each series compares two daily snapshots — its newest and the
-/// newest at or before that minus the window — so a too-short history is a well-formed 200
-/// with empty lists and a `null` baseline. The same for every visitor and CDN-cacheable.
+/// the top 25 singles and sealed gainers/losers by `$` and by `%` (the `%` lists above a
+/// baseline price floor), breadth and a market index, the singles index by rarity and by price
+/// tier, and the top 10 sets on the move each way. Each series compares two daily snapshots —
+/// its newest completely captured one and the newest at or before that minus the window — so a
+/// too-short history is a well-formed 200 with empty lists and a `null` baseline. The same for
+/// every visitor and CDN-cacheable.
 #[utoipa::path(
     get,
     path = "/api/games/{game}/trends",
