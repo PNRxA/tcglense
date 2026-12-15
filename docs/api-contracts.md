@@ -2483,6 +2483,60 @@ alongside its `games` (public collections); a user who has shared **only** a wis
 resolves (200), and the profile 404s only when nothing — no public collection, wish list, or
 deck — is shared.
 
+### Trade matcher
+
+`GET /api/wishlist/{game}/trade/{handle}?mode=card|printing` (`handlers/wishlist/trade/`) —
+the caller's wish list against a friend's **public** collection, both ways, with a trade
+suggested that is fair on price. A read on `AuthUser` (a read-only key may call it),
+`no-store`, in the per-user **Analytics** class (`from_path`'s wish-list `trade/` tail).
+
+- **Gate.** The friend resolves through the sharing surface's own resolver: an unknown or
+  unparseable handle **and** a friend whose collection for the game isn't public are the one
+  `404 "collection not found"` (same body, so no oracle); the caller's own handle is a `422`;
+  an unknown game `404`; an unknown `mode` a bad query string (`400`).
+- **`receive`** ("they have, you want"): the caller's wish list met by the friend's
+  collection. **`give`** ("you have, they want"): the friend's wish list met by the caller's
+  collection — read **only** when the friend's wish list for the game is public; otherwise
+  `give.available` is `false`, its `data` empty and its totals zero (nothing was read — never
+  "nothing matches"), and the rest still answers. The flag says no more than the public
+  profile already does (`wishlists` lists a public collection owner's public wish lists).
+- **Matching** (`mode`, the needed list's two modes): `card` (default) by gameplay identity
+  (`decks::identity_key` — oracle id, else name), any printing and **either finish** on both
+  sides (a foil want is met by a regular copy); `printing` the exact printing **and** finish
+  (a foil-★ variant is its own printing). Copies offered = `min(wanted, held)`; under `card`
+  they come from the holder's lines matching the printing and finish the wanter listed first,
+  then the holder's cheapest priced copies, unpriced last (ties: lower card id, regular first).
+- **Prices** are USD per copy at the held finish — `price_usd` for regular, `price_usd_foil`
+  for foil (etched copies are held as foil, so they are foil here; the etched price is never
+  read). An unpriced line is listed with `unit_usd`/`total_usd` `null` and counted in
+  `unpriced_lines`/`unpriced_copies` — never valued at `$0`, never suggested.
+
+`TradeMatches = { handle, mode, receive: TradeSide, give: TradeSide, suggestion:
+TradeSuggestion | null }`:
+
+- `TradeSide = { available, data: TradeLine[], totals: TradeSideTotals }` — `data` sorted by
+  card name, then external id, then finish, at most **500** lines; `totals = { lines, copies,
+  value_usd | null, unpriced_lines, unpriced_copies, truncated }` exact over every line.
+- `TradeLine = { card: Card, finish: 'regular' | 'foil', quantity, held, wanted, unit_usd |
+  null, total_usd | null }` — `card` is the **holder's** printing; `held` what the holder holds
+  of it in that finish; `wanted` what the wish list asks for of the match key (the whole card
+  under `card`, the same figure on each of its lines; that printing + finish under `printing`).
+- `TradeSuggestion = { receive: TradePick, give: TradePick, difference_usd, favours: 'you' |
+  'them' | 'even', balanced, tolerance_usd, resolution_cents }`, `TradePick = { data:
+  TradePickRow[], copies, total_usd, capped }`, `TradePickRow = { card, finish, quantity,
+  unit_usd, total_usd }`. `null` when either side has no line priced above `$0` (or `give` is
+  unavailable).
+- **The objective** (`trade/fair.rs`, pure, brute-force-pinned): over every pair of non-empty
+  priced selections, a **balanced** pair (`|r − g| ≤ max($1.00, 5% of the larger total)`)
+  beats any unbalanced one; among balanced pairs the larger `min(r, g)` wins, then the smaller
+  difference; with no balanced pair, the smallest difference, then the larger `min`; ties to
+  the smaller `r` (the caller's side), then the smaller `g`. **Bounds:** at most 100 candidate
+  copies a side (the most valuable; `capped` says a side was cut) and a subset-sum bitset of at
+  most 2²⁰ units — exact to the cent while the larger side's candidates total ≤ $10,485.76,
+  else searched at `resolution_cents` per unit; the totals reported are always the exact cents
+  of the copies chosen, and `balanced` is judged on them. `favours` is `you` when the caller
+  receives more value.
+
 ## Decks API contract
 
 Per-user **decks** (issue #363) — build and organise decks of cards for a game.

@@ -21,9 +21,10 @@
 //! The handlers are split across submodules by concern — [`read`] (list / summary /
 //! wanted-count reads), [`sets`] (per-set landing + by-drop), [`write`] (the
 //! wanted-count upsert and its additive `adjust` twin), [`products`] (the sealed-product wants), [`breakdown`] (the
-//! collection breakdown's twin, issue #680), [`export`] (the `.txt` search export) and
+//! collection breakdown's twin, issue #680), [`export`] (the `.txt` search export),
 //! [`buy_list`] (the shopping-list rows behind "Buy all", issue #292 — the one read with no
-//! collection twin: you don't buy what you own) — mirroring `handlers::collection` minus its
+//! collection twin: you don't buy what you own) and [`trade`] (the trade matcher: this wish
+//! list against a friend's public collection, and theirs against the caller's collection) — mirroring `handlers::collection` minus its
 //! import/sync (a wish list has nothing to import) and its price-history analytics. The
 //! card wire DTOs and params are the collection's own, reused from
 //! [`crate::handlers::shared::holdings`] so the wish list needs no new generated TS
@@ -46,6 +47,7 @@ mod export;
 mod products;
 mod read;
 mod sets;
+mod trade;
 mod write;
 
 #[cfg(test)]
@@ -61,6 +63,7 @@ pub use products::{
 };
 pub use read::{get_wishlist_entry, list_wishlist, wishlist_counts, wishlist_summary};
 pub use sets::{wishlist_set_drops, wishlist_set_subtypes, wishlist_sets};
+pub use trade::wishlist_trade;
 pub use write::{adjust_wishlist_entry, set_wishlist_entry};
 
 // The `user_id`-parameterised read cores, reused by the public sharing handlers
@@ -95,6 +98,7 @@ pub use read::{
     __path_wishlist_summary,
 };
 pub use sets::{__path_wishlist_set_drops, __path_wishlist_set_subtypes, __path_wishlist_sets};
+pub use trade::__path_wishlist_trade;
 pub use write::{__path_adjust_wishlist_entry, __path_set_wishlist_entry};
 
 /// The user's wish-list row for a card, if any. Shared by the get/set entry handlers.

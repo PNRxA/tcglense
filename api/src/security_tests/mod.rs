@@ -112,3 +112,4 @@ mod universal_search;
 mod web_root;
 mod wishlist;
 mod wishlist_products;
+mod wishlist_trade;

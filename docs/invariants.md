@@ -1585,6 +1585,37 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   breakdown, covers cards only. A new side effect of a product write lands in
   `after_product_write`; a sealed-product read added to the wish-list breakdown (or any other
   wish-list analytics) must make its wish-list arm bump.
+- **The trade matcher reads only what the friend made public** (`GET
+  /api/wishlist/{game}/trade/{handle}`, `handlers/wishlist/trade/`). The friend resolves through
+  the sharing surface's own seams (`sharing::resolve_public_user`, then `visibility_state` for
+  both flags in one read): an unknown handle and a private collection are its one
+  `404 "collection not found"` (`sharing::not_here`, same body); the caller's own handle is a
+  `422`. The friend's **wish list is read only when its own flag is public** — otherwise
+  `give.available` is `false` (never an empty list posing as "nothing matches"), and no query
+  touches that wish list. Never read a friend surface beyond those two, and never let the flag
+  say more than the public profile already does. The rest:
+  * **Matching is the needed list's.** `mode=card` (default) folds by `decks::identity_key`
+    (oracle id, else name — never a second identity rule), any printing and **either finish**;
+    `mode=printing` the exact printing **and** finish. Copies offered = `min(wanted, held)`;
+    under `card` drawn from the wanter's listed printing + finish first, then the holder's
+    cheapest priced copies, unpriced last. A change to the identity rule moves this with the
+    needed list.
+  * **Prices** are per copy at the held finish (`price_usd` / `price_usd_foil`; etched held as
+    foil, the etched price never read; USD only). An unpriced line is listed and counted
+    (`unpriced_lines`/`unpriced_copies`), its money `null` — never `$0`, never in the
+    suggestion.
+  * **The suggestion is pure, bounded and pinned** (`trade/fair.rs`, integer cents): balanced
+    pairs (`|r − g| ≤ max($1.00, 5%)`) first, then the larger `min(r, g)`, then the smaller
+    gap; unbalanced, the smaller gap then the larger `min`; ties to the smaller `r`. At most
+    100 candidate copies a side (`capped` on the wire) and a 2²⁰-unit bitset (`resolution_cents`
+    past $10,485.76; reported totals always exact). A brute-force equivalence test pins the
+    optimum; a change to the objective changes it, its doc and `api-contracts.md` together.
+    `null` when either side has nothing priced.
+  * **A per-caller read**: `AuthUser` (a read-only key may call it), the private `no-store`
+    group, `UserRoute::from_path`'s **Analytics** class (the wish-list `trade/` tail, pinned in
+    its classification test); match lists capped at 500 lines with exact totals; no MCP tool
+    (adding one means the in-tool Analytics charge and revisiting the consent wording). Pinned
+    by `security_tests::wishlist_trade`.
 
 ## Sealed products and booster odds
 

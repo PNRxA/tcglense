@@ -113,6 +113,15 @@ impl UserRoute {
         {
             return Self::Analytics;
         }
+        // The trade matcher (`trade/{handle}`): a wish list against a whole collection, both
+        // ways, and the bounded fair-trade search — the breakdown's whole-holdings shape, so
+        // its bucket.
+        if let Some(rest) = path.strip_prefix("/api/wishlist/")
+            && let Some((_game, tail)) = rest.split_once('/')
+            && tail.starts_with("trade/")
+        {
+            return Self::Analytics;
+        }
 
         if let Some(rest) = path.strip_prefix("/api/decks/")
             && let Some((_game, tail)) = rest.split_once('/')
@@ -615,6 +624,8 @@ mod tests {
             "/api/collection/mtg/cards/export",
             "/api/wishlist/mtg/cards/export",
             "/api/wishlist/mtg/buy-list",
+            // The trade matcher: a wish list against a friend's collection, both ways.
+            "/api/wishlist/mtg/trade/alice-0001",
             "/api/decks/mtg/needed/buy-list",
             "/api/decks/mtg/shared-cards",
             // "What can I build" (issue #762): the precon ranking, a precon's missing cards

@@ -318,7 +318,7 @@ pub(crate) async fn public_wishlist_games(
 /// an unknown user, or a game the user hasn't shared. Deliberately **404, not 403**, so
 /// the surface never confirms that a handle exists or that a private game is merely
 /// hidden (no existence oracle over `/api/u/...`).
-fn not_here() -> AppError {
+pub(crate) fn not_here() -> AppError {
     AppError::NotFound("collection not found".to_string())
 }
 

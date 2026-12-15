@@ -221,6 +221,8 @@ an OAuth access token issued for the resource `{origin}/api/mcp`.",
         crate::handlers::wishlist::export_wishlist_cards,
         crate::handlers::wishlist::wishlist_buy_list,
         crate::handlers::wishlist::wishlist_breakdown,
+        // The trade matcher: the wish list against a friend's public collection, both ways.
+        crate::handlers::wishlist::wishlist_trade,
         // Wish-list public-sharing toggle (issue #493).
         crate::handlers::sharing::get_wishlist_visibility,
         crate::handlers::sharing::set_wishlist_visibility,

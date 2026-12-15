@@ -117,7 +117,7 @@ use crate::{
             list_wishlist_products, set_wishlist_entry, set_wishlist_product_entry,
             wishlist_breakdown, wishlist_buy_list, wishlist_counts, wishlist_product_counts,
             wishlist_product_summary, wishlist_set_drops, wishlist_set_subtypes, wishlist_sets,
-            wishlist_summary,
+            wishlist_summary, wishlist_trade,
         },
     },
     state::AppState,
@@ -407,6 +407,10 @@ pub fn build_router(state: AppState) -> Router {
         // products, unfiltered) as bulk-buy rows with TCGplayer ids. A read, so any
         // `tcgl_` key may call it.
         .route("/api/wishlist/{game}/buy-list", get(wishlist_buy_list))
+        // The trade matcher: the caller's wish list against a friend's public collection and
+        // the friend's public wish list against the caller's collection, with a fair trade
+        // suggested. A read on `AuthUser`, no-store here (per caller), Analytics class.
+        .route("/api/wishlist/{game}/trade/{handle}", get(wishlist_trade))
         // The wanted-card search's whole result set as a `.txt` download — the wish-list
         // twin of the collection's `/cards/export` (static segment, so it never collides
         // with `/cards/{id}`).
