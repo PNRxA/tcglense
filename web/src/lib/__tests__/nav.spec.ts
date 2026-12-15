@@ -168,9 +168,7 @@ describe('the menu roots', () => {
   it('keeps Browse to the published catalog', () => {
     const browse = menu('browse')
     expect(browse.label).toBe('Browse')
-    expect(browse.groups.map((group) => [group.id, group.label])).toEqual([
-      ['catalog', 'Catalog'],
-    ])
+    expect(browse.groups.map((group) => [group.id, group.label])).toEqual([['catalog', 'Catalog']])
     expect(browse.groups[0]?.items.map((item) => item.id)).toEqual([
       'cards',
       'sealed',
