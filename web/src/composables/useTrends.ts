@@ -1,7 +1,7 @@
 import { computed, ref, watch, type Ref, type WritableComputedRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useQuery } from '@tanstack/vue-query'
-import { getMarketTrends, type TrendMinPrice, type TrendWindow } from '@/lib/api'
+import { getMarketTrends, type MarketTrends, type TrendMinPrice, type TrendWindow } from '@/lib/api'
 import { PRICED_CATALOG_STALE_MS } from '@/lib/queryClient'
 import {
   asTrendWindow,
@@ -25,14 +25,25 @@ export function useMarketTrendsQuery(
   window: Ref<TrendWindow>,
   minPrice: Ref<TrendMinPrice>,
 ) {
-  return useQuery({
-    queryKey: ['trends', game, window, minPrice],
-    queryFn: ({ signal }) => getMarketTrends(game.value, window.value, minPrice.value, signal),
-    staleTime: PRICED_CATALOG_STALE_MS,
-    // The key reaches here unwrapped (`['trends', game, window, minPrice]` as plain values).
-    placeholderData: (previous, previousQuery) =>
-      previousQuery?.queryKey[1] === game.value ? previous : undefined,
-  })
+  // The options are a computed so `placeholderData` is a NEW function whenever the game
+  // changes: query-core reuses a placeholder result without re-running a function it has
+  // already seen (same identity), which would carry game A's held figures on to game B when
+  // the game changes while a window switch is still loading.
+  return useQuery(
+    computed(() => {
+      const current = game.value
+      return {
+        queryKey: ['trends', current, window.value, minPrice.value] as const,
+        queryFn: ({ signal }: { signal: AbortSignal }) =>
+          getMarketTrends(current, window.value, minPrice.value, signal),
+        staleTime: PRICED_CATALOG_STALE_MS,
+        placeholderData: (
+          previous: MarketTrends | undefined,
+          previousQuery: { queryKey: readonly unknown[] } | undefined,
+        ) => (previousQuery?.queryKey[1] === current ? previous : undefined),
+      }
+    }),
+  )
 }
 
 type TrendsParamRefs = { [K in keyof TrendsParams]: WritableComputedRef<TrendsParams[K]> }

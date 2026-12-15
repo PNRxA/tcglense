@@ -39,6 +39,7 @@ use super::GAME;
 use super::ingest::{self, IngestError};
 use super::map;
 use super::price_history;
+use crate::catalog::capture_state;
 use crate::entities::prelude::{
     Card, CardRuling, Product, ProductPriceHistory, SealedComponent, SealedContent,
 };
@@ -671,10 +672,30 @@ async fn seed_inner(db: &DatabaseConnection) -> Result<(), IngestError> {
     // Seed a year of price history so the chart shows a real trend offline.
     let history_rows = seed_price_history(db).await?;
     tracing::info!(rows = history_rows, "seeded dummy price history");
+    // The seed writes whole days, so stamp the newest one as completely captured: a database
+    // that once ran a live capture would otherwise keep its old stamp and pin the market
+    // trends to that day (the stamp never moves back, so a newer one is left alone).
+    let seeded_through = price_history::format_date(Utc::now().date_naive());
+    capture_state::record_completed(
+        db,
+        GAME,
+        capture_state::CARD_CAPTURE,
+        &seeded_through,
+        history_rows,
+    )
+    .await;
 
     // Sealed products + their year of price history, so the product routes have data.
     let products_seeded = seed_products(db).await?;
     let product_history_rows = seed_product_price_history(db).await?;
+    capture_state::record_completed(
+        db,
+        GAME,
+        capture_state::PRODUCT_CAPTURE,
+        &seeded_through,
+        product_history_rows,
+    )
+    .await;
     tracing::info!(
         products = products_seeded,
         rows = product_history_rows,
@@ -741,12 +762,11 @@ async fn seed_inner(db: &DatabaseConnection) -> Result<(), IngestError> {
     let oracle_tag_rows = seed_oracle_tags(db).await?;
     tracing::info!(rows = oracle_tag_rows, "seeded dummy oracle tags");
 
-    // Record ONE ingest_state row under the same dataset key the real importer uses,
-    // because `ingest_status` loads it with `.one()` filtered only by game (not
-    // dataset) and so relies on there being exactly one row per game. A synthetic
-    // source version lets a later real sync detect the change and re-import. Do not
-    // give dummy its own dataset key — that would create a second row and make the
-    // status route ambiguous.
+    // Record the status row under the same dataset key the real importer uses — the one
+    // `ingest_status` reads (it pins that dataset; the game's other `ingest_state` rows, like
+    // the price-capture stamps above, are never its answer). A synthetic source version lets
+    // a later real sync detect the change and re-import. Do not give dummy its own dataset
+    // key — the status route would not find it.
     ingest::put_state(
         db,
         ingest::IngestStatus::Complete,
@@ -872,6 +892,7 @@ mod tests {
         // The status row is one-per-game, marked complete, with honest counts.
         let state = IngestState::find()
             .filter(ingest_state::Column::Game.eq(GAME))
+            .filter(ingest_state::Column::Dataset.eq(crate::scryfall::DATASET))
             .one(&db)
             .await
             .unwrap()
@@ -918,6 +939,7 @@ mod tests {
         assert_eq!(sets_again, expected_sets, "reseed must not add sets");
         let state_rows = IngestState::find()
             .filter(ingest_state::Column::Game.eq(GAME))
+            .filter(ingest_state::Column::Dataset.eq(crate::scryfall::DATASET))
             .all(&db)
             .await
             .unwrap();

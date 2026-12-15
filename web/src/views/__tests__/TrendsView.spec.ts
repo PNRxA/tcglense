@@ -269,6 +269,20 @@ describe('TrendsView', () => {
     expect(wrapper.text()).toContain('Dollar Gainer')
   })
 
+  it("never carries a held window's figures on to another game", async () => {
+    const { wrapper } = await mountAt('/trends/mtg')
+    const pending = deferred<MarketTrends>()
+    h.respond = () => pending.promise
+    // The week's figures are now a held placeholder while the month loads…
+    await pickWindow(wrapper, '30D')
+    expect(wrapper.find('[aria-busy="true"]').exists()).toBe(true)
+    // …and the game changes before it answers.
+    await wrapper.setProps({ game: 'other' })
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('Dollar Gainer')
+    expect(wrapper.text()).not.toContain('Biggest movers')
+  })
+
   it('shows five movers a side until "Show more" expands both, and collapses back', async () => {
     h.respond = longTrends
     const { router, wrapper } = await mountAt('/trends/mtg')

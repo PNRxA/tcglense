@@ -17,11 +17,12 @@
 //! never surface there (the same contract as `(all, sync_tick)` and `(mtg, sld_drops)`).
 //!
 //! **Monotonic**: a stamp never moves back to an earlier date (a capture on a replica whose
-//! clock runs behind must not hide a day another already completed). Only the live capture
-//! writes it: the TCGCSV backfill fills *past* days, each in one transaction (never partial),
-//! and the offline dummy seeder writes none — a reader with no stamp falls back to the raw
-//! `MAX(as_of_date)` (a fresh database, the seed, a deployment that hasn't captured since this
-//! stamp shipped).
+//! clock runs behind must not hide a day another already completed). The live capture
+//! writes it, and so does the offline dummy seeder once its whole-day history is in (so a
+//! database that captured live and is later reseeded isn't pinned to the old stamp). The TCGCSV
+//! backfill fills *past* days, each in one transaction (never partial), and writes none. A
+//! reader with no stamp falls back to the raw `MAX(as_of_date)` (a fresh database, a deployment
+//! that hasn't captured since this stamp shipped).
 
 use chrono::Utc;
 use sea_orm::{DatabaseConnection, DbErr};

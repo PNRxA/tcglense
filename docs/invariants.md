@@ -3534,9 +3534,10 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (`catalog/capture_state.rs`: `(game, card_price_capture | product_price_capture)`, the date in
   `source_updated_at`, monotonic), and the trends' reference date is the newest captured date
   **at or before that stamp** (`load::reference_date`) — so a request landing mid-capture never
-  reads, memoises or lets the CDN cache a half-written day. No stamp (a fresh or seeded
-  database, a deployment that hasn't captured since the stamp shipped) falls back to the raw
-  `MAX`. A **new writer of a day's history rows** must either write the day atomically (the
+  reads, memoises or lets the CDN cache a half-written day. No stamp (a fresh database,
+  a deployment that hasn't captured since the stamp shipped) falls back to the raw `MAX`; the
+  dummy seeder stamps the newest day it wrote, so a database that once captured live isn't
+  pinned to its old stamp after a reseed. A **new writer of a day's history rows** must either write the day atomically (the
   TCGCSV backfill: one transaction per past day) or stamp it only once whole; pinned by
   `security_tests::market_trends::a_partially_captured_day_is_never_the_latest`.
 - **Computed once per price epoch, never per request.** One computation per `(game, window)`
