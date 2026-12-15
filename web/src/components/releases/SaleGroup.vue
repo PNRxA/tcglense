@@ -5,7 +5,7 @@ import SaleCountdown from '@/components/releases/SaleCountdown.vue'
 import type { SecretLairSale } from '@/lib/api'
 import type { CalendarEntry } from '@/lib/releases'
 
-// The drops that share one still-ahead Secret Lair sale (a superdrop's Monday), framed together
+// The drops that share one still-ahead Secret Lair sale (a superdrop's sale day), framed together
 // under one countdown instead of each row repeating it. The grouping is `monthItems`'; this is
 // markup. When the countdown reports the start it bubbles `started` up, the view re-judges the
 // month, and the group dissolves back into plain rows.

@@ -81,8 +81,13 @@ describe('ReleaseEntry', () => {
     const ahead = mountEntry(dropEntry(null, '2026-12-11', true))
     expect(ahead.text()).toContain(SALE_TIME_UNKNOWN_NOTE)
     expect(ahead.text()).not.toMatch(/no (sale|queue)/i)
-    // Release day itself: the time is still unknown.
-    expect(mountEntry(dropEntry(null, '2026-12-07', true)).text()).toContain(SALE_TIME_UNKNOWN_NOTE)
+    // Release day itself: the time is still unknown. Judged at local noon on that day — the
+    // note compares local calendar days, so the frozen UTC instant would be the 8th east of
+    // UTC+7.
+    const releaseDay = new Date(2026, 11, 7, 12).getTime()
+    expect(mountEntry(dropEntry(null, '2026-12-07', true), releaseDay).text()).toContain(
+      SALE_TIME_UNKNOWN_NOTE,
+    )
   })
 
   it('adds no note to a past unknown drop, a scheduled drop or a straggler', () => {

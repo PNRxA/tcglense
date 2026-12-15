@@ -642,7 +642,7 @@ questions from `search_rules` (by rule number or words) citing the rule numbers 
 Comprehensive Rules' `effective_date` it returns (a card's own rulings come from `get_card`),
 to answer what is
 releasing soon or recently with `list_releases` (its dates are the catalog's own, a drop's
-sale time only the usual one), preview every card change and show the user the exact cards
+sale time only the usual one, or not known when flagged `sale_time_unknown`), preview every card change and show the user the exact cards
 (name, set, collector number, quantity, foil, image link) with the resulting counts, get
 explicit confirmation before the real call, treat quantities as deltas, and report the
 resulting counts. It then adds the deck guidance:
