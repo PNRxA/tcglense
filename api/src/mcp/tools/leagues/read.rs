@@ -6,7 +6,7 @@ use rmcp::model::Tool;
 use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::handlers::tools::leagues::{MAX_ROUNDS, get_league_for, list_leagues_for};
+use crate::handlers::tools::leagues::{MAX_MATCHES, MAX_ROUNDS, get_league_for, list_leagues_for};
 
 use super::super::{ToolContext, ToolFailure, check_range, input_schema, read_only, resolve_game};
 use super::view::{self, LeagueSummary, LeagueView};
@@ -17,6 +17,8 @@ pub const GET_NAME: &str = "get_league";
 pub const LIST_PAGE_SIZE: usize = 25;
 /// Highest `list_leagues` page (the core's 200 leagues per game, at 25 a page).
 pub const MAX_LIST_PAGE: u32 = 8;
+/// Highest `get_league` `table_page` (the core's 1000 tables, at 100 a page).
+pub const MAX_TABLE_PAGE: u32 = (MAX_MATCHES / view::MAX_MATCHES_SHOWN) as u32;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
@@ -49,6 +51,11 @@ pub struct GetLeagueInput {
     #[schemars(range(min = 1, max = MAX_ROUNDS))]
     #[schemars(with = "i32")]
     pub round: Option<i32>,
+    /// With `round`: 100 of its tables a page, page 1 the newest.
+    #[serde(default)]
+    #[schemars(range(min = 1, max = MAX_TABLE_PAGE))]
+    #[schemars(with = "u32")]
+    pub table_page: Option<u32>,
     /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
@@ -72,8 +79,8 @@ pub fn get_tool() -> Tool {
         "One league: settings, players (`id` = the player_id league tools take), standings \
          (from finished games only; a bye scores a win, not a game played), rounds of tables \
          (`id` = match_id; state bye, pending, active or finished; session_id = the life \
-         game_id) and records per deck. At most 100 tables; rounds_omitted / matches_omitted \
-         count the rest.",
+         game_id) and records per deck. At most 100 tables, newest kept; rounds_omitted / \
+         matches_omitted count the rest.",
         input_schema::<GetLeagueInput>(),
     )
     .with_title("Get a league")
@@ -120,11 +127,21 @@ pub(super) fn round_arg(round: Option<i32>) -> Result<Option<i32>, ToolFailure> 
         .transpose()
 }
 
+/// Validate `table_page` (`1..=MAX_TABLE_PAGE`, only with a `round`); default 1.
+fn table_page_arg(table_page: Option<u32>, round: Option<i32>) -> Result<u32, ToolFailure> {
+    match (table_page, round) {
+        (None, _) => Ok(1),
+        (Some(_), None) => Err(ToolFailure::new("`table_page` applies only with `round`")),
+        (Some(p), Some(_)) => check_range("table_page", p, MAX_TABLE_PAGE),
+    }
+}
+
 pub async fn get(ctx: &ToolContext<'_>, input: GetLeagueInput) -> Result<LeagueView, ToolFailure> {
     let game = resolve_game(input.game.as_deref())?;
     let round = round_arg(input.round)?;
+    let table_page = table_page_arg(input.table_page, round)?;
     let detail = get_league_for(ctx.state, ctx.principal.user.id, &game, input.league_id).await?;
-    Ok(view::league(ctx.links, detail, round))
+    Ok(view::league(ctx.links, detail, round, table_page))
 }
 
 #[cfg(test)]
@@ -140,6 +157,24 @@ mod tests {
             assert_eq!(
                 round_arg(Some(bad)).unwrap_err().0,
                 format!("round must be between 1 and {MAX_ROUNDS}")
+            );
+        }
+    }
+
+    #[test]
+    fn a_table_page_needs_a_round_and_stays_in_range() {
+        assert_eq!(MAX_TABLE_PAGE, 10);
+        assert_eq!(table_page_arg(None, None).unwrap(), 1);
+        assert_eq!(table_page_arg(None, Some(2)).unwrap(), 1);
+        assert_eq!(table_page_arg(Some(10), Some(2)).unwrap(), 10);
+        assert_eq!(
+            table_page_arg(Some(2), None).unwrap_err().0,
+            "`table_page` applies only with `round`"
+        );
+        for bad in [0, MAX_TABLE_PAGE + 1] {
+            assert_eq!(
+                table_page_arg(Some(bad), Some(1)).unwrap_err().0,
+                format!("table_page must be between 1 and {MAX_TABLE_PAGE}")
             );
         }
     }

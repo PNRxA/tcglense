@@ -202,7 +202,7 @@ pub async fn pair(
         request,
     )
     .await?;
-    Ok(view::league(ctx.links, detail, None))
+    Ok(view::league(ctx.links, detail, None, 1))
 }
 
 pub async fn add(
@@ -222,7 +222,7 @@ pub async fn add(
             attach_match_for(ctx.state, user_id, &game, input.league_id, request).await?
         }
     };
-    Ok(view::league(ctx.links, detail, None))
+    Ok(view::league(ctx.links, detail, None, 1))
 }
 
 pub async fn delete(
@@ -238,7 +238,7 @@ pub async fn delete(
         input.match_id,
     )
     .await?;
-    Ok(view::league(ctx.links, detail, None))
+    Ok(view::league(ctx.links, detail, None, 1))
 }
 
 pub async fn start(

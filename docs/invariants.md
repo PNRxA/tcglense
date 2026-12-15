@@ -715,7 +715,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   their own transaction on the pool through `begin_league_write`, so a rolled-back run would be
   a second copy of them). Every league answer (`tools::leagues::view`) is bounded: the roster
   and standings whole (≤ 64), the latest three rounds or the one `round` asked for, at most
-  100 tables (newest round first; `rounds_omitted` / `matches_omitted` count the rest) and 100
+  100 tables (newest round first, a cut round's newest tables kept — a table just added to
+  the latest round is always shown; `rounds_omitted` / `matches_omitted` count the rest, `round` + `table_page`
+  page back through a round's older tables) and 100
   per-deck records (`deck_records_total` exact). A default deck is a `deck_id` from
   `list_decks` — the key the deck seal reads, so a sealed deck is refused like any other;
   `get_league` names a deck by id and name with its league record, as `get_life_game` /

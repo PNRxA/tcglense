@@ -198,7 +198,7 @@ pub async fn add(
         request,
     )
     .await?;
-    Ok(view::league(ctx.links, detail, None))
+    Ok(view::league(ctx.links, detail, None, 1))
 }
 
 pub async fn update(
@@ -217,7 +217,7 @@ pub async fn update(
         request,
     )
     .await?;
-    Ok(view::league(ctx.links, detail, None))
+    Ok(view::league(ctx.links, detail, None, 1))
 }
 
 pub async fn remove(
@@ -233,7 +233,7 @@ pub async fn remove(
         input.player_id,
     )
     .await?;
-    Ok(view::league(ctx.links, detail, None))
+    Ok(view::league(ctx.links, detail, None, 1))
 }
 
 #[cfg(test)]

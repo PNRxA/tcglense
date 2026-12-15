@@ -1194,8 +1194,10 @@ sentence (`tools::leagues::LEAGUE_CONFIRMATION` for create / update, `LEAGUE_DEL
 tools); none takes `preview`; all are the General class. `LeagueView` (what `get_league` and
 every write but `delete_league` and `start_league_match` answer) is the REST `LeagueDetail`
 bounded: the `League` header flattened with `url`, `players`, `standings`, `rounds` (the latest
-three, or the one `round` asked for; at most 100 tables, newest round first), `rounds_omitted` /
-`matches_omitted` (absent when 0), `deck_records` (≤ 100) and `deck_records_total` (exact). A
+three, or the one `round` asked for; at most 100 tables, newest round first and a cut round's
+newest tables kept — so a table just added to the latest round is always in the answer),
+`rounds_omitted` / `matches_omitted` (absent when 0; `round` + `table_page` reach a round's older
+tables), `deck_records` (≤ 100) and `deck_records_total` (exact). A
 foreign or unknown league, player or table is the cores' not-found; a finished league the 409.
 
 | Tool | Annotations | Input | Output |
@@ -1214,7 +1216,7 @@ foreign or unknown league, player or table is the cores' not-found; a finished l
 | `remove_life_player` | not read-only, **destructive**, not idempotent | `game_id`, `player_id` | `LifeGameDetail` after the removal (`remove_player_for`): the seat's own recorded changes cascade away with it, commander damage it dealt stays (`from_player_name: null`), the remaining seats are renumbered. The last seat is refused ("delete the game instead"); a finished game is a conflict |
 | `reorder_life_players` | not read-only, not destructive, not idempotent | `game_id`, `player_ids: int[]` (1–12, checked before any read) | `LifeGameDetail` in the new order (`reorder_players_for`): exactly the game's seats, each once (else the core's `422` — partial, repeated, or another game's seat). Life and history unchanged; a finished game is a conflict |
 | `list_leagues` | read-only | `page?: 1–8` (default 1) | `{ leagues: [League & { url }], page, total, has_more }` — `list_leagues_for`, newest first, 25 a page (at most 200 exist) |
-| `get_league` | read-only | `league_id`, `round?: 1–100` | `LeagueView` (`get_league_for`) |
+| `get_league` | read-only | `league_id`, `round?: 1–100`, `table_page?: 1–10` (only with `round`, else an argument error; default 1 = the round's newest 100 tables, each later page the 100 before) | `LeagueView` (`get_league_for`) |
 | `create_league` | not read-only, not destructive, not idempotent | `name` (1–200), `format?` (≤ 50), `pod_size?: 2–12` (default 4), `starting_life?: 1–9999` (default 40), `win_points?` / `draw_points?` / `loss_points?: 0–100` (default 3 / 1 / 0), `players?: string[]` (≤ 64) | `LeagueView` of the new league (`create_league_for`) |
 | `update_league` | not read-only, **destructive**, not idempotent | `league_id`, at least one of `create_league`'s settings (`format: ""` clears) or `status?: "active" \| "finished"` (finish / reopen) | `LeagueView` (`update_league_for`; works on a finished league) |
 | `delete_league` | not read-only, **destructive**, not idempotent | `league_id` | `{ deleted: true, league_id, name, player_count, round_count, match_count }` — read first, then `delete_league_for` (its life-counter games are kept) |

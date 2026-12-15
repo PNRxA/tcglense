@@ -257,7 +257,7 @@ pub async fn create(
     let game = resolve_game(input.game.as_deref())?;
     let request = create_request(input)?;
     let detail = create_league_for(ctx.state, ctx.principal.user.id, &game, request).await?;
-    Ok(view::league(ctx.links, detail, None))
+    Ok(view::league(ctx.links, detail, None, 1))
 }
 
 pub async fn update(
@@ -269,7 +269,7 @@ pub async fn update(
     let request = update_request(input)?;
     let detail =
         update_league_for(ctx.state, ctx.principal.user.id, &game, league_id, request).await?;
-    Ok(view::league(ctx.links, detail, None))
+    Ok(view::league(ctx.links, detail, None, 1))
 }
 
 pub async fn delete(
