@@ -21,6 +21,7 @@ import {
 import LoadingRow from '@/components/cards/LoadingRow.vue'
 import PageBreadcrumbs from '@/components/PageBreadcrumbs.vue'
 import FinishGameDialog from '@/components/life/FinishGameDialog.vue'
+import LeagueMatchLink from '@/components/leagues/LeagueMatchLink.vue'
 import GameCountersDialog from '@/components/life/GameCountersDialog.vue'
 import LifeHistoryPanel from '@/components/life/LifeHistoryPanel.vue'
 import LifeMat from '@/components/life/LifeMat.vue'
@@ -316,6 +317,11 @@ const finishedDuration = computed(() =>
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
+    </div>
+
+    <!-- A league match links back to its league (the server fills `league` on every detail). -->
+    <div v-if="query.data.value?.league && !focused" class="-mt-1 pb-3">
+      <LeagueMatchLink :league="query.data.value.league" :game="game" />
     </div>
 
     <p v-if="taps.error.value" class="text-destructive pb-2 text-sm" role="alert">

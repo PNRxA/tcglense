@@ -3005,7 +3005,8 @@ which are neither catalog reads nor holdings. Grouped under `tools` so a second 
 segment rather than a new top-level route family — the API mirror of the SPA's `/tools` section
 (placed the way `/keywords` is: a hub, a per-game index, then the tool).
 
-Today there is one tool: the **life counter**. Authenticated (`AuthUser` reads /
+The first tool is the **life counter** (leagues, the second, sit on top of it — see
+[below](#tools-api-contract--leagues)). Authenticated (`AuthUser` reads /
 `WritableUser` writes), game-namespaced, in the router's `private` group (so every response is
 `Cache-Control: no-store` and per-user rate limited), and documented in the OpenAPI doc under the
 `Tools` tag — an API key can drive it.
@@ -3048,7 +3049,7 @@ so the old pod stays re-playable, where an explicit one is still a `404`.
 |---------------|------|---------|
 | `GET /api/tools/{game}/life/sessions` | — | `{ data: LifeSession[] }` — the caller's tracked games, newest-started first, each with its seats inlined but **no** history. `?status=active\|finished` narrows (`422` for anything else); `?limit` is clamped to `1..=200` (default 50). Four queries regardless of page size |
 | `POST /api/tools/{game}/life/sessions` | `{ name?, format?, starting_life?, layout?, counters?, players[], from_session_id? }` | `LifeSessionDetail` — start a game. Each `players[]` entry is `{ name?, deck_id?, commander_card_id?, starting_life?, rotation? }` (`commander_card_id` is an **external** card id, and is mutually exclusive with `deck_id` — both is a `422`, one the catalog doesn't hold is a `404`); an unnamed seat becomes `Player {n}`, a seat with no `starting_life` inherits the session's (default 20), and a seat with no `rotation` takes the layout's own. `from_session_id` **rematches**: the seats, decks, rotations, starting life, layout and format of that earlier game are copied and a fresh game begins on full life; any field stated explicitly still wins, and a non-empty `players` replaces the copied seats. `422` no seats / more than 12 / unknown `layout` / off-vocabulary `rotation` / `starting_life` outside `1..=9999` / over the per-game cap (2000); `404` unknown game, a `from_session_id` that isn't the caller's, or a `deck_id` that isn't one of their decks. `counters` is any of `commander_damage` / `poison` / `energy` / `experience` (naming `life` is a `422` — it is always tracked); absent takes the rematched game's, else the format's default. The session and its seats commit as one transaction |
-| `GET /api/tools/{game}/life/sessions/{session_id}` | — | `LifeSessionDetail` — one game in full: header, seats, **every** recorded change in order (returned whole — a session is capped at 5000 changes), and `counters`: where every non-life counter now stands, folded out of those same events by the same `replay_seat` an undo uses, so a client never re-implements the replay |
+| `GET /api/tools/{game}/life/sessions/{session_id}` | — | `LifeSessionDetail` — one game in full: header, seats, **every** recorded change in order (returned whole — a session is capped at 5000 changes), and `counters`: where every non-life counter now stands, folded out of those same events by the same `replay_seat` an undo uses, so a client never re-implements the replay. `league` is the league match the game is (see [leagues](#tools-api-contract--leagues)), or `null` — carried by every `LifeSessionDetail`, the write echoes included |
 | `PUT /api/tools/{game}/life/sessions/{session_id}` | `{ name?, format?, layout?, counters? }` | `LifeSession` — relabel, re-seat, or change what the game tracks. Each field optional (absent = unchanged, blank clears `name`/`format`, an empty `counters` array turns them all off). Allowed on a finished game too: relabelling history isn't rewriting it — and neither is choosing what to show of it, so a counter switched off keeps its recorded values |
 | `DELETE /api/tools/{game}/life/sessions/{session_id}` | — | `204` — delete the game (seats + history cascade; a finished game's contribution to the deck records goes with it) |
 | `POST /api/tools/{game}/life/sessions/{session_id}/finish` | `{ winner_player_id }` | `LifeSessionDetail` — record the result: the named seat is a `win` and every other a `loss`; `null` records a `draw` for the whole table. Stamps `finished_at`, flips `status`, and from here the game counts towards the per-deck record. `404` a winner that isn't one of the game's seats; `409` already finished |
@@ -3062,7 +3063,8 @@ so the old pod stays re-playable, where an explicit one is still a `404`.
 
 `LifeSession = { id, game, name, format, starting_life, layout, counters, status, players,
 started_at, finished_at, created_at, updated_at }`, `LifeSessionDetail = { session, events,
-counters }` (a wrapper rather than a second copy of the header's fields — the session's `counters`
+counters, league }` (`league` is `LifeLeagueRef = { league_id, league_name, match_id, round,
+table_number }` or `null`; a wrapper rather than a second copy of the header's fields — the session's `counters`
 is *which* are tracked, the detail's is *where they stand*), `LifeSeat = { id, position, name, deck_id,
 deck_name, commander_card_id, commander_name, starting_life, life, rotation, result }` (the
 commander id is **external**, and both resolved names are `null` when the reference no longer looks
@@ -3109,6 +3111,78 @@ pinning them together — a slug added on one side
 only would either be rejected by the API or render as something other than its name. The layout
 only *seeds* a seat's rotation; the stored `rotation` is the truth afterwards, so one player at an
 unexpected side of the table can be turned without changing the layout.
+
+## Tools API contract — leagues
+
+A pod / league tracker on top of the life counter: a **roster**, **rounds** of pairings (one pod
+per match, or a **bye**), and **standings** plus per-deck win rates **derived** from the
+life-counter games the matches are played as. Same posture as the life counter: authenticated
+(`AuthUser` reads / `WritableUser` writes — a read-only key is `403` on every write), in the
+`private` group (`no-store`, per-user General class), under the OpenAPI `Tools` tag. Tables:
+`leagues` (`entities/league.rs`), `league_players` (the roster), `league_matches` (one pod in a
+round; `session_id` the linked `life_sessions.id`, FK-less, unique), `league_match_players`
+(who sits at a match, in seat order), plus the life seat column
+`life_session_players.league_player_id` (which member sits in a seat — written only by this
+module).
+
+**Ownership.** A member and a match have no `user_id`; every route loads the league first, so a
+league that isn't the caller's — or a member / match that isn't in **this** league — is a
+**404** (never 403) on every route. **A finished league** (`status: "finished"`) refuses every
+roster, round and match write with **409**; `PATCH` (header, and `status: "active"` to reopen),
+`DELETE` and the reads still work.
+
+**Results come only from the life counter.** A match is `pending` until it is started (a new
+game) or a game is attached; its state is then the game's (`active` / `finished`), and a
+finished game's seat results are what the standings fold. Nothing is stored: deleting the game
+returns the match to `pending` and its result leaves the standings; deleting a match or a league
+**never deletes a life session** — it only clears the seats' link. A rematch of a league game
+(`from_session_id`) is an ordinary game — the link is never copied.
+
+| Method & path | Body | Returns |
+|---------------|------|---------|
+| `GET /api/tools/{game}/leagues` | — | `{ data: League[] }` — the caller's leagues, newest first, each with its counts. Four queries whatever the count (≤ 200 per game) |
+| `POST /api/tools/{game}/leagues` | `CreateLeagueRequest { name, format?, pod_size?, starting_life?, win_points?, draw_points?, loss_points?, players?: string[] }` | `LeagueDetail`. Defaults: pod size 4, starting life 40, 3 / 1 / 0 points. `422`: blank/oversized name (≤ 200), format > 50, pod size outside `2..=12`, starting life outside `1..=9999`, points outside `0..=100`, a player name blank/over 60 or listed twice (case-insensitively), over 64 players, over 200 leagues for the game |
+| `GET /api/tools/{game}/leagues/{league_id}` | — | `LeagueDetail` — one bounded read (a fixed number of queries whatever the size) |
+| `PATCH /api/tools/{game}/leagues/{league_id}` | `UpdateLeagueRequest { name?, format?, pod_size?, starting_life?, win_points?, draw_points?, loss_points?, status? }` | `LeagueDetail`. Absent = unchanged, a blank `format` clears it; `status` `active` / `finished` (else `422`). Allowed on a finished league. A scoring change re-scores every recorded result |
+| `DELETE /api/tools/{game}/leagues/{league_id}` | — | `204` — the league, roster and matches go; the games stay (their seat links cleared) |
+| `POST /api/tools/{game}/leagues/{league_id}/players` | `AddLeaguePlayerRequest { name, deck_id?, commander_card_id? }` | `LeagueDetail`. The default deck (one of yours — else `404`) **or** commander (external id — else `404`; both = `422`) is what a started match seats the member with. `409` a name already on the roster (case-insensitively); `422` a full roster (64) |
+| `PATCH /api/tools/{game}/leagues/{league_id}/players/{player_id}` | `UpdateLeaguePlayerRequest { name?, deck_id?, commander_card_id?, dropped? }` | `LeagueDetail`. Absent = unchanged; `deck_id` / `commander_card_id` take `null` to unlink, and linking one clears the other unless the request names both (`422`). `dropped: true` keeps the record but skips them when pairing. A rename never touches played games' seat names |
+| `DELETE /api/tools/{game}/leagues/{league_id}/players/{player_id}` | — | `LeagueDetail`. `409` if the member is in **any** match (a bye included) — drop them instead; the roster is renumbered |
+| `POST /api/tools/{game}/leagues/{league_id}/rounds` | `CreateLeagueRoundRequest { method?, pod_size? }` | `LeagueDetail` — draw round `latest + 1` over the active (not dropped) members. `method` `swiss` (default: shuffle, then stable-sort by points — ties random, round 1 fully random) or `random` (a uniform shuffle). `pod_size` overrides the league's for this round. Pod size 2: an odd member out gets a bye (the lowest-ordered without one yet, else the lowest), and pairs avoid rematches whenever a rematch-free round exists. Pod size ≥ 3: no byes; `ceil(n / pod_size)` balanced pods (sizes differ by ≤ 1, larger first), or `floor` pods when `ceil` leaves the smallest more than one short — never a pod above 12 (5 at pod size 4 = one pod of 5; 6 = 3+3; 7 = 4+3; 10 = 4+3+3). `409` the latest round still has a `pending` or `active` match; `422` an unknown method, a bad pod size, fewer than two active members, over 100 rounds or 1000 matches |
+| `POST /api/tools/{game}/leagues/{league_id}/matches` | `CreateLeagueMatchRequest { player_ids, round? }` | `LeagueDetail` — a hand-made pod of 1 (a **bye**) to 12 distinct members in seat order, as the next table of `round` (absent: the latest round, else 1). `422` an empty/oversized/repeating list, an id not on this roster, a round outside `1..=100`, over 1000 matches |
+| `POST /api/tools/{game}/leagues/{league_id}/matches/attach` | `AttachLeagueMatchRequest { session_id, round? }` | `LeagueDetail` — turn one of your life games (active **or finished**) into a match: each seat maps to the member whose name matches it trimmed and case-insensitively; an unmatched seat name adds a member (carrying the seat's deck/commander, if it still resolves, as their default). The seats' `league_player_id` is written (on a finished game too — metadata only, never life or result). `404` a session that isn't yours for this game; `409` the game is already a match (in any league — an attach racing it into another league included); `422` fewer than two seats, two seats answering to one member, a full roster, a bad round, the match cap |
+| `DELETE /api/tools/{game}/leagues/{league_id}/matches/{match_id}` | — | `LeagueDetail` — removes the match (and a bye) only; its game is kept, its seats' links cleared |
+| `POST /api/tools/{game}/leagues/{league_id}/matches/{match_id}/start` | — | `LeagueMatchStarted { session: LifeSessionDetail, league: LeagueDetail }` — open a life game for a **pending** match and link it in one transaction: named `"{league} — Round {r}, Table {t}"`, the league's format and starting life, the default layout/rotations for the table size, the format's default counters, one seat per member in seat order with their default deck/commander if it still resolves. `session.league` is filled. `409` a bye, or a match whose game still exists (a deleted game's match starts afresh); `422` the per-game tracked-game cap (2000) |
+
+`League = { id, game, name, format, pod_size, starting_life, win_points, draw_points,
+loss_points, status, player_count, round_count, match_count, finished_match_count, created_at,
+updated_at }` (`round_count` is the highest round, `0` before the first; `finished_match_count`
+counts matches whose game exists and is finished).
+
+`LeagueDetail = { league: League, players: LeaguePlayer[], standings: LeagueStanding[], rounds:
+LeagueRound[], decks: LeagueDeckRecord[] }`:
+
+- `LeaguePlayer = { id, position, name, deck_id, deck_name, commander_card_id, commander_name,
+  dropped }` — the default link; one that no longer resolves reads as `null` (id and name).
+- `LeagueStanding = { league_player_id, name, rank, played, wins, losses, draws, byes, points,
+  win_rate, dropped }` — every member, dropped ones flagged. `points = wins·win_points +
+  draws·draw_points + losses·loss_points + byes·win_points`; `played` excludes byes; `win_rate`
+  is `wins / played` or **`null`** with no games (never `0`). Ordered by points, wins, win rate
+  (null lowest), roster position; members level on the first three share a `rank` (1, 1, 3).
+- `LeagueRound = { round, matches: LeagueMatch[] }`, `LeagueMatch = { id, round, table_number,
+  state, session_id, players: LeagueMatchSeat[] }` — `state` is `bye` / `pending` / `active` /
+  `finished`, derived; `session_id` is `null` while pending (including a deleted game).
+  `LeagueMatchSeat = { league_player_id, name, result, life }` — `result` (`none` / `win` /
+  `loss` / `draw`) and `life` from the member's seat in the linked game, `null` for a pending
+  match, a bye, or a member whose seat has left the game.
+- `LeagueDeckRecord = { league_player_id, player_name, deck_id, deck_name, commander_card_id,
+  commander_name, played, wins, losses, draws, win_rate }` — per (member, what their seat
+  played): the deck if it still resolves, else the commander (external id), else both `null`
+  (**unknown** — a deleted deck lands here). Most-played first, then win rate, then roster
+  position.
+
+Only finished games with a recorded result count, and only seats linked to this roster: a guest
+seat added mid-game is ignored.
 
 ## Tools API contract — the online table (play)
 

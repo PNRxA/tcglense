@@ -230,7 +230,8 @@ describe('resource-kind wording', () => {
   it('describes an API app by every power an API key has (AuthUser / WritableUser)', () => {
     const api = accessDescriptions('api')
     const read = levelText(api.read)
-    // GET /api/auth/me returns the email; collection, wish list, sealed, decks, life counter.
+    // GET /api/auth/me returns the email; collection, wish list, sealed, decks, life counter,
+    // leagues.
     for (const covered of [
       'email address',
       'username and display settings',
@@ -238,6 +239,7 @@ describe('resource-kind wording', () => {
       'sharing settings',
       'decks and deck folders',
       'life-counter games',
+      'leagues',
       'search the card catalog',
     ]) {
       expect(read).toContain(covered)
@@ -253,6 +255,7 @@ describe('resource-kind wording', () => {
       'Change your username and display settings',
       'Make your collection, wish list or decks public',
       'life-counter games',
+      'create, edit and delete leagues',
     ]) {
       expect(write).toContain(covered)
     }

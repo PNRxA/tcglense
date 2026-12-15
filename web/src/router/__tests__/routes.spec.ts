@@ -43,6 +43,18 @@ describe('router catch-all (404)', () => {
     expect(room.matched[room.matched.length - 1]?.meta.requiresAuth).toBeUndefined()
   })
 
+  it('routes the league list and one league, both behind sign-in', async () => {
+    const router = (await import('@/router')).default
+    const list = router.resolve('/tools/mtg/leagues')
+    const one = router.resolve('/tools/mtg/leagues/7')
+    expect(list.name).toBe('leagues')
+    expect(one.name).toBe('league')
+    expect(one.params.leagueId).toBe('7')
+    for (const resolved of [list, one]) {
+      expect(resolved.matched[resolved.matched.length - 1]?.meta.requiresAuth).toBe(true)
+    }
+  })
+
   it('keeps every SPA path off the `/api` prefix the dev/preview proxy sends to the backend', async () => {
     const router = (await import('@/router')).default
     expect(router.getRoutes().filter((r) => r.path.startsWith('/api'))).toEqual([])

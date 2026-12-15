@@ -3600,6 +3600,52 @@ interesting decisions are the ones *not* taken:
   explicit-paths contract so a refactor can't silently fall back to the CDN. Bonus: the
   scanner now works where jsdelivr is blocked and leaks no usage/IP to a CDN.
 
+## Leagues (pods and league nights over the life counter)
+
+- **Standings are folded from life-counter games, never stored.** A match is played *as* a
+  tracked game (started from the league, or an existing one attached), and the standings are a
+  read-time fold over the league's matches → their finished games → the seats linked to a roster
+  member. The alternative — recording a result on the match — would have been a second place a
+  result lives, free to disagree with the game it came from (a finished game deleted, a result
+  re-entered). Folding means a deleted game just stops counting, a scoring change re-scores
+  history for free, and the life counter keeps its "a finished game is immutable" rule as the
+  only guard on results. The cost: every detail read folds the whole league — bounded (≤ 1000
+  matches × ≤ 12 seats, a fixed number of queries), and a league is read by its one owner.
+- **Results come only from life sessions.** There is no "enter a score" route: a pod that played
+  without the counter attaches a game recorded after the fact (or starts one and finishes it
+  straight away). One source of truth for "who won", one finish flow, one per-deck record — and
+  the league's deck records agree with the life counter's because they read the same seats.
+- **Tables for the roster and pairings, one column on the seat.** Members and matches are rows
+  because they exist before any game does (a pending pairing, a dropped member keeping a record)
+  and need their own identity. Which member sat where is a single nullable
+  `life_session_players.league_player_id` rather than a join table, because a seat holds at most
+  one member and the column rides every seat read the fold already does. It is FK-less like the
+  seat's `deck_id` (deleting a league must not touch the games), written only by the leagues
+  module, and *not* on `LifeSeatResponse` — the life counter doesn't need it, and exposing it
+  would invite a seat route to write it. Attaching a **finished** game writes it on a finished
+  game's seats: the one exception to the life counter's immutability, accepted because it is
+  metadata — never a life total or a result — and turning a past game into a league game is the
+  feature's point.
+- **Byes score a win's points but are not games played.** That keeps `win_rate` an honest
+  record of games (a bye can't inflate it) while matching how leagues award them. A member with
+  no games has a `null` win rate, never `0` — the life counter's convention.
+- **The pairing is a simple, explainable heuristic, not an optimiser.** Swiss is "shuffle, then
+  sort by points"; one-on-one rematch avoidance is a bounded depth-first search for a
+  rematch-free round nearest the walk order (a 20 000-step budget, then the greedy walk accepting
+  a rematch); multiplayer pods ignore rematches entirely — with pods of four, a small playgroup
+  re-meets constantly and avoiding it would mostly cost fairness of the points grouping. Byes go
+  to the lowest-placed member without one. Pod sizing prefers `ceil(n / pod_size)` balanced pods
+  but never a pod two short of the target (5 at a four-player table is one pod of five), and
+  never above the life counter's 12 seats. It is drawn by the server from the online table's
+  `PlayRng` (fair, OS-seeded, not reproducible — nothing needs to replay a pairing).
+- **A finished league is frozen, not immutable.** Finishing stops roster/round/match writes
+  (409) so a closed league doesn't drift, but `PATCH status: "active"` reopens it — unlike a life
+  game, a league's "result" is derived, so reopening rewrites nothing.
+- **No MCP tools yet.** The leagues routes are REST-only for now (an API key or API-audience
+  grant can drive them, so the API consent wording names leagues). MCP tools would need their own
+  confirmation wording and the consent text for MCP grants; the `*_for` cores are `pub(crate)` so
+  adding them is a thin layer, as it was for the life counter.
+
 ## The online table (play)
 
 The second tool beside the life counter: a room of seats playing a **manual** game of Magic

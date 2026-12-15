@@ -1,5 +1,5 @@
 import type { Component } from 'vue'
-import { HeartPulse, PackageOpen, Swords } from '@lucide/vue'
+import { HeartPulse, PackageOpen, Swords, Trophy } from '@lucide/vue'
 
 /**
  * The tools registry — the play aids that sit beside the catalog rather than inside it.
@@ -44,6 +44,14 @@ export const TOOLS: Readonly<Record<string, ToolEntry[]>> = {
       icon: HeartPulse,
     },
     {
+      slug: 'leagues',
+      name: 'Leagues',
+      blurb:
+        'Run a pod or a league: pair rounds, play each table on the life counter, and keep ' +
+        'standings and per-deck win rates.',
+      icon: Trophy,
+    },
+    {
       slug: 'play',
       name: 'Play online',
       blurb:
@@ -82,6 +90,11 @@ export const lifePath = (game: string): string => toolPath(game, 'life')
 export const lifeSessionPath = (game: string, sessionId: number): string =>
   `${lifePath(game)}/${sessionId}`
 export const lifeDeckStatsPath = (game: string): string => `${lifePath(game)}/decks`
+
+/** The league tracker's paths — a list, then one league (its games live on the life counter). */
+export const leaguesPath = (game: string): string => toolPath(game, 'leagues')
+export const leaguePath = (game: string, leagueId: number): string =>
+  `${leaguesPath(game)}/${leagueId}`
 
 /**
  * The play table's paths. The room code is the invite: it is the one thing a player is given

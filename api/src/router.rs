@@ -8,7 +8,7 @@ use axum::{
     http::{HeaderMap, HeaderName, HeaderValue, Method, header},
     middleware::{from_fn, from_fn_with_state, map_response},
     response::{IntoResponse, Response},
-    routing::{any, delete, get, post, put},
+    routing::{any, delete, get, patch, post, put},
 };
 use tower_http::{
     cors::CorsLayer,
@@ -105,6 +105,11 @@ use crate::{
         tools::draft::{
             delete_draft, get_draft, list_draft_products, list_drafts, pick_card, save_draft_deck,
             start_draft,
+        },
+        tools::leagues::{
+            add_league_player, attach_match, create_league, create_match, create_round,
+            delete_league, delete_match, get_league, list_leagues, remove_league_player,
+            start_match, update_league, update_league_player,
         },
         tools::life::{
             add_player, adjust_life, create_session, deck_records, delete_session, finish_session,
@@ -671,6 +676,48 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/tools/{game}/life/sessions/{session_id}/events/{event_id}",
             delete(undo_life_event),
+        )
+        // Leagues (`/api/tools/{game}/leagues/...`): a roster, rounds of pairings and derived
+        // standings on top of the life counter — a match is played as (or attached to) one of
+        // the caller's tracked games. The same container shape: a member and a match have no
+        // `user_id`, so every nested route proves the league is the caller's first (a foreign
+        // id is a 404). AuthUser reads, WritableUser writes, no-store. The static `attach`
+        // segment wins over the dynamic `{match_id}` in axum, so it never parses as an id.
+        .route(
+            "/api/tools/{game}/leagues",
+            get(list_leagues).post(create_league),
+        )
+        .route(
+            "/api/tools/{game}/leagues/{league_id}",
+            get(get_league).patch(update_league).delete(delete_league),
+        )
+        .route(
+            "/api/tools/{game}/leagues/{league_id}/players",
+            post(add_league_player),
+        )
+        .route(
+            "/api/tools/{game}/leagues/{league_id}/players/{player_id}",
+            patch(update_league_player).delete(remove_league_player),
+        )
+        .route(
+            "/api/tools/{game}/leagues/{league_id}/rounds",
+            post(create_round),
+        )
+        .route(
+            "/api/tools/{game}/leagues/{league_id}/matches",
+            post(create_match),
+        )
+        .route(
+            "/api/tools/{game}/leagues/{league_id}/matches/attach",
+            post(attach_match),
+        )
+        .route(
+            "/api/tools/{game}/leagues/{league_id}/matches/{match_id}",
+            delete(delete_match),
+        )
+        .route(
+            "/api/tools/{game}/leagues/{league_id}/matches/{match_id}/start",
+            post(start_match),
         )
         // The **play table** (`/api/tools/{game}/play/...`): an online manual game of Magic.
         // Its routes are split across two groups, which is unusual and deliberate — the tool

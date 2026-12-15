@@ -176,7 +176,8 @@ export type OAuthAccessDescriptions = {
  *   decks, folders and deck analysis (incl. copying precons and public decks, saving a
  *   simulated sealed opening as a deck, adding a deck to the collection, deck visibility,
  *   and deck snapshots — taking, restoring [overwriting a deck's cards], deleting), the
- *   life counter, and catalog search / photo scan.
+ *   life counter and leagues (rosters, rounds, matches — starting a match records a
+ *   life-counter game), and catalog search / photo scan.
  *   A new delegated-credential route means revisiting these lists.
  */
 export const OAUTH_ACCESS_DESCRIPTIONS = {
@@ -230,7 +231,7 @@ export const OAUTH_ACCESS_DESCRIPTIONS = {
         'Your email address, username and display settings',
         'Your collection, wish list and sealed products, with value history and sharing settings',
         'Your decks and deck folders, with their analysis and saved versions',
-        'Your life-counter games',
+        'Your life-counter games and leagues',
       ],
     },
     write: {
@@ -242,7 +243,7 @@ export const OAUTH_ACCESS_DESCRIPTIONS = {
           'saved versions of a deck — restoring one replaces the deck’s cards',
         'Change your username and display settings',
         'Make your collection, wish list or decks public',
-        'Record and delete life-counter games',
+        'Record and delete life-counter games, and create, edit and delete leagues',
       ],
     },
   },

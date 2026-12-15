@@ -15,7 +15,8 @@ in its area:
 **TCGLense** tracks trading-card games: a card catalog (MTG first, via Scryfall),
 singles + sealed-product price history (TCGCSV, MTGJSON), per-user collections and a
 wish list (Archidekt/Moxfield/CSV import), decks with server-side analysis, preconstructed
-decks, price alerts, play-aid tools (a life counter, an online manual table, and a booster draft against bots),
+decks, price alerts, play-aid tools (a life counter, pod/league tracking over it, an online
+manual table, and a booster draft against bots),
 email-first auth (Turnstile + rate limiting), and a public API with scoped `tcgl_` API keys
 (OpenAPI at `/api/openapi.json`, Scalar UI at the SPA's `/docs`) — or, opt-in, `tcgo_` OAuth
 2.1 tokens for apps and remote MCP clients.
@@ -202,7 +203,10 @@ area**; rationale: `docs/tradeoffs.md`; wire shapes: `docs/api-contracts.md`.
 - Release heads-ups are two opt-ins on the same `alert_channels` row, latched in `release_notifications` on delivery; what counts as a release is decided once in `catalog::releases`, shared with the public calendar (a drop's "usual" sale schedule — a Monday or a curated confirmed sale day, else `sale_time_unknown` on its first date — lives beside it, calendar-only).
 
 **[Tools: the life counter](./docs/invariants.md#tools-the-life-counter)**
-- Seats/events hang off `session_id` (`load_session` first, foreign = 404); a finished session is immutable (409); `life` is written in exactly two places (tap + replay fold); `deck_id` xor `commander_card_id` (both = 422); links are FK-less and orphan-tolerant; extra counters ride `life_events.counter`, never new columns; layout + counter vocabularies are mirrored in `lib/lifeLayout.ts` / `lib/lifeCounters.ts`; the MCP life tools ride the same `*_for` cores (a seat's deck is a `deck_id` from `list_decks`; no layout/rotation input).
+- Seats/events hang off `session_id` (`load_session` first, foreign = 404); a finished session is immutable (409) — bar a league attach's `league_player_id` (see leagues); `life` is written in exactly two places (tap + replay fold); `deck_id` xor `commander_card_id` (both = 422); links are FK-less and orphan-tolerant; extra counters ride `life_events.counter`, never new columns; layout + counter vocabularies are mirrored in `lib/lifeLayout.ts` / `lib/lifeCounters.ts`; the MCP life tools ride the same `*_for` cores (a seat's deck is a `deck_id` from `list_decks`; no layout/rotation input).
+
+**[Tools: leagues](./docs/invariants.md#tools-leagues)**
+- `load_league` first (a write: `begin_league_write`; foreign/other-league league, member or match = 404 on every route); standings and deck records are a fold over the league's matches → their **finished** linked life games → seats whose `league_player_id` is on the roster, never stored (`win_rate` null ≠ 0; a bye scores a win, never a game played; a deleted deck = unknown); a match's state (bye/pending/active/finished) is derived, a deleted game = pending; `league_player_id` is written only by the leagues module (start, attach — attach's metadata-only write to a finished game's seats is the one carve-out), never by a seat route or a rematch; a league never deletes a life session (deleting a match/league clears its links); pairing is server-drawn (`PlayRng`), start links its new game in one transaction; every league write locks the league row first (`begin_league_write`), then reads its gates through that transaction; a finished league refuses roster/round/match writes (409).
 
 **[Tools: the online table](./docs/invariants.md#tools-the-online-table-play)**
 - The engine (`api/src/play/`) is pure and the only writer of `RoomState`: every success bumps `version` by exactly one, appends at most one log line (none for a drag, or a `toggle_face` the table can't read — a private read), and reports a `Changes` whose `log_from` is post-trim.

@@ -13,8 +13,11 @@
 //! catalog read nor a per-user one — a guest with no account can hold a seat. [`draft`] is a
 //! booster draft against server-side bots (session-only), whose finished seats' decks are a
 //! deck source at the [`play`] table — how the user plays their draft against the AI
-//! assistant seat, which can sit down with a bot's deck.
+//! assistant seat, which can sit down with a bot's deck. [`leagues`] sits on top of the life
+//! counter: a roster, pairings and standings whose results are read from the life-counter
+//! games its matches are linked to.
 
 pub mod draft;
+pub mod leagues;
 pub mod life;
 pub mod play;
