@@ -130,6 +130,9 @@ pub(crate) enum LoadDeckRequest {
     Precon { slug: String },
     /// A pasted decklist in the shared text grammar.
     Text { text: String },
+    /// Seat `seat`'s auto-built deck of one of the caller's finished drafts
+    /// (`handlers::tools::draft`): 0 = the user's own picks, 1.. = a bot's.
+    Draft { session_id: i32, seat: u32 },
 }
 
 /// `POST .../seats/{seat_id}/ready`.

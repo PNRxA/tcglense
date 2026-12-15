@@ -36,6 +36,7 @@ mod deck_odds;
 mod deck_shared_cards;
 mod deck_snapshots;
 mod decks;
+mod draft;
 mod email_verification;
 mod headers;
 mod holdings_adjust;

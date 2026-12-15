@@ -90,7 +90,9 @@ pub use folders::{create_folder, delete_folder, list_folders, update_folder};
 // Save a simulated sealed opening as a deck (issue #763): the REST route, its DTOs, and the
 // core the MCP `create_deck` tool's `from_opening` shares.
 pub use from_opening::deck_from_opening;
-pub(crate) use from_opening::{DeckOpeningSummary, POOL_SECTION, deck_from_opening_for};
+pub(crate) use from_opening::{
+    BUILD_SECTION, DeckOpeningSummary, POOL_SECTION, deck_from_opening_for,
+};
 pub use import::{MAX_DECK_UPLOAD_BYTES, import_deck};
 // The import and export bodies, split out as the cores the MCP `import_deck` / `export_deck`
 // tools call (`crate::mcp::tools::transfer`).

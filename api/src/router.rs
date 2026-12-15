@@ -102,6 +102,10 @@ use crate::{
             set_collection_visibility, set_wishlist_visibility,
         },
         sitemap::{sitemap_child, sitemap_index},
+        tools::draft::{
+            delete_draft, get_draft, list_draft_products, list_drafts, pick_card, save_draft_deck,
+            start_draft,
+        },
         tools::life::{
             add_player, adjust_life, create_session, deck_records, delete_session, finish_session,
             get_session, list_sessions, remove_player, reorder_players, undo_life_event,
@@ -687,6 +691,30 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/tools/{game}/play/rooms",
             get(list_rooms).post(create_room),
+        )
+        // The **draft table** (`/api/tools/{game}/draft/...`): a booster draft against
+        // server-side bots. Session-only (`SessionUser`) throughout, like the play host's
+        // routes — an interactive SPA feature an API key has no business driving — so here for
+        // the per-user limiter + `no-store`, and out of OpenAPI. Opening a draft (`start`) and
+        // saving one as a deck (`…/deck`) run the pack opener / a bulk deck write, so
+        // `UserRoute::from_path` puts both in the Import class; `start` is its own path
+        // (not a `POST` on `sessions`) because the class is decided by path alone and the
+        // list read must stay General. Static `start`/`products`/`sessions` win over nothing
+        // dynamic at their depth; `{session_id}` routes nest below `sessions`.
+        .route("/api/tools/{game}/draft/products", get(list_draft_products))
+        .route("/api/tools/{game}/draft/start", post(start_draft))
+        .route("/api/tools/{game}/draft/sessions", get(list_drafts))
+        .route(
+            "/api/tools/{game}/draft/sessions/{session_id}",
+            get(get_draft).delete(delete_draft),
+        )
+        .route(
+            "/api/tools/{game}/draft/sessions/{session_id}/pick",
+            post(pick_card),
+        )
+        .route(
+            "/api/tools/{game}/draft/sessions/{session_id}/deck",
+            post(save_draft_deck),
         )
         // Per-user price alerts (issue #525): notify a signed-in user when a card / sealed
         // product crosses a below/above price threshold, over their configured channels
