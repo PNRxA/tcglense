@@ -750,9 +750,6 @@ fn looks_like_production(host: &str, public_site_url: &str) -> bool {
     !site_is_local || !host_is_local
 }
 
-/// Validate and canonicalise the configured public SPA origin. Email links carry
-/// credentials, so accepting an arbitrary string (credentials, query, fragment,
-/// or a non-HTTP scheme) is both an operational footgun and a phishing risk.
 /// `WEB_SHELL_URL` must be an absolute `http(s)` URL with a host and no credentials.
 fn validate_web_shell_url(raw: &str) -> Result<String, String> {
     let url = Url::parse(raw).map_err(|e| format!("WEB_SHELL_URL is not a valid URL: {e}"))?;
@@ -767,6 +764,9 @@ fn validate_web_shell_url(raw: &str) -> Result<String, String> {
     Ok(url.to_string())
 }
 
+/// Validate and canonicalise the configured public SPA origin. Email links carry
+/// credentials, so accepting an arbitrary string (credentials, query, fragment,
+/// or a non-HTTP scheme) is both an operational footgun and a phishing risk.
 fn normalize_public_site_url(raw: &str) -> Result<String, String> {
     let value = raw.trim().trim_end_matches('/');
     let url = Url::parse(value)

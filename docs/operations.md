@@ -209,18 +209,22 @@ volume] stages):
 | Target | Image | What it is |
 |--------|-------|------------|
 | `api` | `tcglense-api` | the Rust API only (serves `/api`) |
-| `web` | `tcglense-web` | the built SPA served by Caddy (`deploy/web.Caddyfile`: SPA + `/api` reverse-proxy to `{$API_UPSTREAM:api:8080}`) |
+| `web` | `tcglense-web` | the built SPA served by Caddy (`deploy/web.Caddyfile`: static files + `/api` reverse-proxy to `{$API_UPSTREAM:api:8080}`, page documents forwarded to the API with a local `index.html` fallback) |
 | `combined` | `tcglense` | the API **and** SPA in one process — the API serves the SPA from `WEB_ROOT=/srv/web` (see the `WEB_ROOT` config field + the `fallback_service` in `router.rs`) |
 
-The **`WEB_ROOT` static-SPA fallback** is the one code seam the combined image needs:
-when set, `build_router` adds a `tower-http` `ServeDir` fallback so any non-`/api`
-request serves the SPA — a real file directly, and an unknown path via
-`ServeDir::fallback(ServeFile(index.html))` (**not** `not_found_service`, which would
-force a 404), so a deep-linked SPA route returns `index.html` with a **200**. A
-lowest-priority `/api/{*rest}` catch-all keeps an *unknown* API path a JSON 404
-(registered routes + their handler 404s still win). Unset leaves the API `/api`-only,
-so the split (Caddy) deployment and existing installs are untouched. Pinned by the
-`security_tests::web_root` suite.
+The **SPA fallback** is the one code seam the combined image needs: with `WEB_ROOT` set,
+`build_router` adds a `tower-http` `ServeDir` (with `append_index_html_on_directories(false)`)
+that serves a real file directly and hands every other non-`/api` request to the page-document
+handler (`handlers::spa::serve_document`): a covered catalog page is the shell with its own
+head tags + a summary (**200**), any other SPA route the shell as built (**200**), a path the
+SPA has no route for — or a catalog URL naming nothing — the shell + `noindex` with a real
+**404**, and a missing file-like path a plain-text 404 (wire contract: `docs/api-contracts.md`
+§ Page documents; rules: `docs/invariants.md` § SPA documents, SEO and sitemaps). With
+`WEB_SHELL_URL` instead (split deploys) the handler is the whole fallback and fetches the
+shell from the web container. A lowest-priority `/api/{*rest}` catch-all keeps an *unknown*
+API path a JSON 404 (registered routes + their handler 404s still win). Neither set leaves the
+API `/api`-only (plus the root sitemaps/discovery documents). Pinned by the
+`security_tests::web_root` and `security_tests::spa_html` suites.
 
 **Release CD** (`.github/workflows/release.yml`): `on: release: published` (+ manual
 `workflow_dispatch` with an optional `ref` input, tagged `:edge`) builds all three
@@ -391,12 +395,12 @@ no sync. Wizards has scheduled check-ins on 2027-03-08, 2027-06-21, 2027-10-04 a
 |------|------------|
 | `deploy/docker-compose.yml` | Local Postgres + Redis for optional-backend development and the gated integration tests (`cargo test -- --ignored` from `api/`). Not used by the default SQLite dev flow |
 | `deploy/docker-compose.homelab.yml` | Homelab stack: the single `combined` image + SQLite in one container (API serves `/api` **and** the SPA via `WEB_ROOT`); DB + cached images persist in the `tcglense_data` volume. `JWT_SECRET` is required and signups default closed; a trusted local-only no-email setup must explicitly set both `SIGNUPS_ENABLED=true` and `ALLOW_INSECURE_DEV_AUTH=true`. Put a reverse proxy in front for HTTPS + set `COOKIE_SECURE=true` + `PUBLIC_SITE_URL`. Pin a release with `IMAGE_TAG=vX.Y.Z` (defaults `:latest`) |
-| `deploy/docker-compose.prod.yml` | Production split stack: edge Caddy terminates TLS and routes API/sitemaps directly to `api`, with all other traffic going to `web` (SPA); the API uses Postgres (`db`) + Redis (`cache`). Compose requires `SITE_ADDRESS`, `JWT_SECRET`, `POSTGRES_PASSWORD`, an email provider (Resend or the Cloudflare Email Service pair) + verified `EMAIL_FROM`, and both Turnstile keys; signups still default closed until the launch checklist passes. Images from GHCR, pin with `IMAGE_TAG` |
+| `deploy/docker-compose.prod.yml` | Production split stack: edge Caddy terminates TLS and routes API/sitemaps directly to `api`, with all other traffic going to `web` (SPA; the API sets `WEB_SHELL_URL: http://web/index.html` so `web` can forward page documents to it); the API uses Postgres (`db`) + Redis (`cache`). Compose requires `SITE_ADDRESS`, `JWT_SECRET`, `POSTGRES_PASSWORD`, an email provider (Resend or the Cloudflare Email Service pair) + verified `EMAIL_FROM`, and both Turnstile keys; signups still default closed until the launch checklist passes. Images from GHCR, pin with `IMAGE_TAG` |
 | `deploy/docker-compose.do.yml` + `deploy/do.Caddyfile` + `deploy/do.env.example` | Managed-cloud stack for the DigitalOcean + Upstash + Cloudflare deploy: one Droplet runs Caddy + the `combined` image, backed by DO Managed Postgres (private VPC, `?sslmode=require`) and Upstash Redis (`rediss://`), fronted by a free Cloudflare CDN. The Caddyfile terminates origin TLS (Cloudflare Origin cert) and rewrites `X-Forwarded-For` from `CF-Connecting-IP`. Full walkthrough: [`deploy-digitalocean.md`](./deploy-digitalocean.md) |
 | `.do/app.yaml` | DigitalOcean **App Platform** (PaaS) spec: one `combined`-image instance + DO Managed Postgres, **no Redis, single instance**. Ephemeral disk ⇒ `CDN_MODE=true` (Cloudflare holds the images), plus an optional Spaces image bucket (`IMAGE_BUCKET_*`, commented out until its keys exist — all-or-nothing). The release workflow's `deploy-app-platform` job auto-redeploys it on a published Release when `DIGITALOCEAN_ACCESS_TOKEN` + `DIGITALOCEAN_APP_ID` secrets are set. Walkthrough (incl. the per-IP rate-limit caveat): [`deploy-app-platform.md`](./deploy-app-platform.md) |
-| `deploy/web.Caddyfile` | Caddy config baked into the `tcglense-web` image: serve the built SPA + reverse-proxy `/api/*` to the API (upstream defaults to compose service `api:8080`, override with `API_UPSTREAM`). Terminate TLS in front of this container |
+| `deploy/web.Caddyfile` | Caddy config baked into the `tcglense-web` image: serve the built SPA's files + reverse-proxy `/api/*` (and the root sitemaps / discovery documents) to the API (upstream defaults to compose service `api:8080`, override with `API_UPSTREAM`); page documents (`/` and every path that isn't a file) go to the API without `Cookie`/`Authorization`, falling back to the local `index.html` with a `200` when the answer lacks `X-Tcglense-Document` or the API is down (needs the API's `WEB_SHELL_URL`). Terminate TLS in front of this container |
 | `deploy/edge.Caddyfile` | Edge reverse proxy for the prod compose stack: terminates TLS for required `SITE_ADDRESS`, sends `/api/*`, `/sitemap.xml`, `/sitemaps/*` and the `/.well-known/oauth-*` + `/.well-known/openid-configuration*` discovery paths directly to the API, and sends the SPA to `web`. It **overwrites** (not appends) `X-Forwarded-For` on API requests so the API can safely key per-IP rate limiting on the real client (`TRUST_PROXY_HEADERS=true`) without spoofing |
-| `deploy/Caddyfile` | Standalone single-origin production reverse proxy (Caddy v2): serves the built SPA **and** forwards `/api/*` to the Rust API on the same origin (keeps the httpOnly refresh cookie first-party). Auto-provisions HTTPS for a real domain. `caddy run --config deploy/Caddyfile` |
+| `deploy/Caddyfile` | Standalone single-origin production reverse proxy (Caddy ≥ 2.7): serves the built SPA's files **and** forwards `/api/*` to the Rust API on the same origin (keeps the httpOnly refresh cookie first-party); page documents go to the API with the same marker / down-API fallback to the local `index.html` as `web.Caddyfile` (set `WEB_ROOT=/srv/tcglense/web` — or `WEB_SHELL_URL` — in `api.env`). Auto-provisions HTTPS for a real domain. `caddy run --config deploy/Caddyfile` |
 | `deploy/tcglense-api.service` | systemd unit for the API: copy to `/etc/systemd/system/`, adjust `User`/paths, `systemctl enable --now`. Production env (`JWT_SECRET`, `COOKIE_SECURE=true`, `HOST=127.0.0.1`, `DATABASE_URL`, …) supplied by the unit |
 
 ### Public API & edge caching (issue #284)
@@ -515,9 +519,21 @@ must route `/api/mcp` to the API like the rest of `/api/*` and also proxy the
   routine no-art `403`/`404` is debug-only),
   `DATA_DIR` (`./data`; holds cached card images under
   `images/`), `WEB_ROOT` (unset; when set, the API also serves the built SPA static
-  files from this dir with an `index.html` fallback for client-side routes — the
-  single-process "combined" Docker image sets `WEB_ROOT=/srv/web`; unset = the API
-  serves only `/api`, so existing deployments are unaffected — see `router.rs`),
+  files from this dir, and every other non-`/api` path as a **page document** from its
+  `index.html` — a covered catalog page with its own title/description/canonical/Open
+  Graph/JSON-LD and a text summary, a real `404` + `noindex` for an unknown path or a
+  catalog URL naming nothing (`handlers::spa`) — the single-process "combined" Docker image
+  sets `WEB_ROOT=/srv/web`; a bare-metal install behind `deploy/Caddyfile` sets it to the
+  same build Caddy serves, e.g. `/srv/tcglense/web`; unset = the API serves only `/api`,
+  see `router.rs`), `WEB_SHELL_URL` (unset; for an API **without** `WEB_ROOT` — the split
+  deployment — the URL of the built `index.html`, e.g. `http://web/index.html`
+  (`docker-compose.prod.yml` sets exactly that): the API fetches it (3 s timeout, 1 MiB
+  cap), keeps it 5 s and revalidates it (conditional GET), and serves page documents
+  exactly as with `WEB_ROOT` for the requests the web container's Caddy forwards; with no
+  shell it answers `503` and Caddy serves its own `index.html`. Must be an absolute
+  `http(s)` URL with no credentials — anything else refuses to boot; ignored, with a
+  warning, when `WEB_ROOT` is set. Documents build their absolute URLs from
+  `PUBLIC_SITE_URL`, so set that to the real origin whenever either is on),
   `CDN_MODE` (`false`; when `true` the image/icon proxy skips the
   on-disk cache and only fetch-and-serves — for origins behind a caching CDN),
   `IMAGE_BUCKET_ENDPOINT` / `IMAGE_BUCKET_NAME` / `IMAGE_BUCKET_REGION` /
@@ -677,7 +693,8 @@ must route `/api/mcp` to the API like the rest of `/api/*` and also proxy the
   `TURNSTILE_SITE_KEY`, fetched by the SPA from `GET /api/config`.)
   `VITE_SITE_URL` (public site origin, default `http://localhost:5173`) — used at
   **build time** for the absolute URLs in the site-root discovery files (`robots.txt`'s
-  `Sitemap:` line and `llms.txt`'s spec/docs/sitemap links); canonical and OG
-  URLs are resolved at runtime from the live origin, and the sitemap itself is
-  API-served (so the API's `PUBLIC_SITE_URL` builds its `<loc>`s). Set it in
+  `Sitemap:` line and `llms.txt`'s spec/docs/sitemap links); in the browser, canonical
+  and OG URLs are resolved at runtime from the live origin, while the server-rendered page
+  documents and the sitemap are API-served (so the API's `PUBLIC_SITE_URL` builds their
+  absolute URLs and `<loc>`s). Set it in
   production CI (alongside the API's matching `PUBLIC_SITE_URL`).

@@ -223,8 +223,8 @@ handlers `api/src/handlers/oauth/`, wire shapes in
   (`Config::oauth_issuer` / `mcp_resource_url` / `api_resource_url`), so that must be the
   real public origin. The split-deploy matchers are `oauth-authorization-server*`,
   `oauth-protected-resource*` and `openid-configuration*`, so every discovery probe (the
-  never-served OIDC and path-suffixed variants too) reaches the API's 404; with `WEB_ROOT`
-  set, `build_router` adds 404 catch-alls for those three families (bare + `/{*rest}`, the
+  never-served OIDC and path-suffixed variants too) reaches the API's 404; whenever the API
+  serves SPA documents (`WEB_ROOT` or `WEB_SHELL_URL`), `build_router` adds 404 catch-alls for those three families (bare + `/{*rest}`, the
   bare one only when no real route serves it) so a probe never gets the SPA's `index.html`
   with a 200 — `security_tests/web_root.rs` pins it.
 - **The consent page only relays; the server decides.** `/oauth/authorize`
@@ -1412,8 +1412,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   the fallback of the router merged **last**, so `build_router` merges an empty
   `unmatched` group (per-IP limited, `no-store`) after every flag-gated group; without it
   turning MCP (route layers only) or the mirror on would change every unknown path's 404
-  (`security_tests::mcp::unmatched_paths_stay_404_with_mcp_on`). Keep it last; `WEB_ROOT`'s
-  SPA fallback replaces it.
+  (`security_tests::mcp::unmatched_paths_stay_404_with_mcp_on`). Keep it last; the SPA document
+  fallback (`WEB_ROOT` or `WEB_SHELL_URL`, § SPA documents, SEO and sitemaps) replaces it.
 
 ## Collection and wish list
 
@@ -3549,8 +3549,7 @@ Rationale: [`tradeoffs.md` § Comprehensive Rules](./tradeoffs.md#comprehensive-
   image: `ServeDir` with `append_index_html_on_directories(false)` answers real files, so `/`
   reaches the handler too, and falls back to it) or `WEB_SHELL_URL` (split deploys: the handler
   is the whole fallback and Caddy forwards only documents to it). Neither set = no fallback, and
-  the `unmatched` group's `no-store` 404 stands (`security_tests::spa_html::
-  without_spa_serving_unmatched_paths_stay_the_routers_404`); the `/api/{*rest}` and
+  the `unmatched` group's `no-store` 404 stands (`spa_html::without_spa_serving_unmatched_paths_stay_the_routers_404`); the `/api/{*rest}` and
   `/.well-known/…` catch-alls stay ahead of it (§ OAuth authorization server). It is a
   fallback service, never a `.route`, so it has no OpenAPI entry. `GET`/`HEAD` only — anything
   else is `405` (`Allow: GET, HEAD`). The answers, decided in `handler.rs`:
@@ -3605,8 +3604,8 @@ Rationale: [`tradeoffs.md` § Comprehensive Rules](./tradeoffs.md#comprehensive-
   `wire.rs` (`Deserialize` views read back from the DTOs' **wire JSON** — a renamed wire field
   fails to deserialise and the page falls back to the plain shell, never a silent `None`).
   `web/src/lib/__tests__/fixtures/page-meta-golden.json` is read by both
-  `pageMeta.golden.spec.ts` and `handlers::spa::golden_tests::
-  page_meta_matches_the_shared_golden_fixture` (the Rust half skips the client-only cases:
+  `pageMeta.golden.spec.ts` and
+  `spa::golden_tests::page_meta_matches_the_shared_golden_fixture` (the Rust half skips the client-only cases:
   absent data / a 404, a rules game with no rulebook). Changing wording: change the TS, run
   `UPDATE_PAGE_META_GOLDEN=1 npx vitest run pageMeta.golden` (in `web/`), review the fixture
   diff, then port to Rust until `cargo test spa::` passes. `pages.rs` `PRODUCT_TYPE_LABELS`

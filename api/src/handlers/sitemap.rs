@@ -97,7 +97,8 @@ const LASTMOD_FORMAT: &str = "%Y-%m-%d";
 // ---------- Handlers ----------
 
 /// `GET /sitemap.xml` (and `/api/sitemap.xml`) -> the sitemap **index**: pointers to
-/// the `pages`, `sets`, per-chunk `cards`, and per-chunk `products` child sitemaps.
+/// the `pages`, `sets`, per-chunk `cards`, per-chunk `products` and per-chunk `precons`
+/// child sitemaps.
 /// Each entry carries a `<lastmod>` of the latest card-data sync so crawlers can
 /// tell when the catalog last changed. Children are always advertised at the root
 /// `/sitemaps/...` path, whichever alias served the index.
