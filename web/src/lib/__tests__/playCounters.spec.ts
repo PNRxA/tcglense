@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
+  MAX_CARD_COUNTERS,
   MAX_PLAYER_COUNTERS,
+  canAddCardCounter,
   canAddPlayerCounter,
   cardHasMarks,
   commanderTax,
+  counterNameFits,
   missingSuggestions,
   normalizeCounterName,
   playerCounterRows,
@@ -36,6 +39,35 @@ describe('normalizeCounterName', () => {
     expect(normalizeCounterName('\u00e9'.repeat(24))).toBe('\u00e9'.repeat(24))
     expect(normalizeCounterName('\u4e00'.repeat(16))).toBe('\u4e00'.repeat(16))
     expect(normalizeCounterName('\u4e00'.repeat(17))).toBeNull()
+  })
+})
+
+describe('card counter names and the per-card cap', () => {
+  // The engine's `counter_name_fits` and `MAX_CARD_COUNTERS` (`api/src/play/types.rs`): a name
+  // new on a card is held to the player counters' bounds, but never normalised.
+  it("checks a new card counter's name by the same bounds, keeping its case", () => {
+    expect(counterNameFits('+1/+1')).toBe(true)
+    expect(counterNameFits('Lore')).toBe(true)
+    expect(counterNameFits('x'.repeat(24))).toBe(true)
+    expect(counterNameFits('x'.repeat(25))).toBe(false)
+    expect(counterNameFits('')).toBe(false)
+    expect(counterNameFits('a\tb')).toBe(false)
+    expect(counterNameFits('a\u0085b')).toBe(false)
+    expect(counterNameFits('\u{1f600}'.repeat(12))).toBe(true)
+    expect(counterNameFits('\u{1f600}'.repeat(13))).toBe(false)
+  })
+
+  it('stops offering a new name at twelve on a card; a name it carries still moves', () => {
+    expect(MAX_CARD_COUNTERS).toBe(12)
+    const eleven = Object.fromEntries(
+      Array.from({ length: MAX_CARD_COUNTERS - 1 }, (_, i) => [`c${i}`, 1]),
+    )
+    expect(canAddCardCounter({ counters: eleven })).toBe(true)
+    expect(canAddCardCounter({ counters: eleven }, '+1/+1')).toBe(true)
+    const full = { counters: { ...eleven, last: 1 } }
+    expect(canAddCardCounter(full)).toBe(false)
+    expect(canAddCardCounter(full, '+1/+1')).toBe(false)
+    expect(canAddCardCounter(full, 'last')).toBe(true)
   })
 })
 

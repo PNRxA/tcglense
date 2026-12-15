@@ -363,7 +363,8 @@ pub enum PlayAction {
     },
     /// Untap everything you control.
     UntapAll {},
-    /// Transform / flip a double-faced card to its other face.
+    /// Transform / flip a double-faced card to its other face. On a card the table can't see
+    /// (one in your hand not revealed, a face-down permanent) it turns silently, with no log line.
     ToggleFace {
         card: CardId,
     },
@@ -389,7 +390,9 @@ pub enum PlayAction {
     /// exile or command zone (a suspended card's time counters go on after it is exiled) —
     /// never in a hand, library or sideboard, nor on a face-down card in exile. Counters fall
     /// off whenever a card changes zones (and when one is turned face down in exile). A change
-    /// that leaves the count where it was (removing one at zero) is refused.
+    /// that leaves the count where it was (removing one at zero) is refused. A card carries at
+    /// most 12 different counters; a name new on the card must be 1–24 characters and at most
+    /// 48 bytes (a name it already carries always moves).
     Counter {
         card: CardId,
         name: String,
@@ -455,7 +458,8 @@ pub enum PlayAction {
     /// Create count (1–20) identical tokens on your battlefield: a name, and optionally a type
     /// line, power/toughness ("2/2") and colours (W U B R G). Omit x and y: each token takes
     /// the next free place in the row for its type line, side by side (give both or neither —
-    /// one alone puts the other at the middle).
+    /// one alone puts the other at the middle). You may have at most 400 tokens on the table
+    /// (copies included): past that it is refused whole, none made.
     CreateToken {
         name: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -482,7 +486,7 @@ pub enum PlayAction {
     /// command zone — any seat's, never a hand, a library or a sideboard. The copy is yours,
     /// on your battlefield (beside the original when that is your own permanent), and as a
     /// token it ceases to exist when it leaves the battlefield. It has no counters: add them
-    /// yourself.
+    /// yourself. It counts toward your 400 tokens on the table: past that it is refused.
     CloneCard {
         card: CardId,
     },
@@ -613,7 +617,8 @@ pub enum PlayAction {
     /// card ids) in one move — any card counter takes: one you control on the battlefield, or
     /// one of your own in your graveyard, exile (face up) or command zone. A card counter
     /// would refuse refuses the whole move; a card the step would not change (removing one it
-    /// does not have) is skipped, and the move is refused only when no card would change.
+    /// does not have) is skipped, and the move is refused only when no card would change. A
+    /// card already at 12 different counters given a new name refuses the whole move.
     CounterCards {
         cards: Vec<CardId>,
         name: String,
@@ -1616,9 +1621,20 @@ mod tests {
             "is skipped",
             "exile face down with only you allowed to look",
             "keeps its id",
+            // The engine's caps: per-card counter names, a seat's live tokens.
+            "12 different counters",
+            "refuses the whole move",
+            "at most 400 tokens",
+            "your 400 tokens",
+            "turns silently",
         ] {
             assert!(text.contains(needle), "{needle}: {text}");
         }
+        // The numbers those descriptions spell out are the engine's.
+        assert_eq!(crate::play::types::MAX_CARD_COUNTERS, 12);
+        assert_eq!(crate::play::types::MAX_COUNTER_NAME, 24);
+        assert_eq!(crate::play::types::MAX_PLAYER_COUNTER_NAME_BYTES, 48);
+        assert_eq!(crate::play::engine::MAX_SEAT_TOKENS, 400);
     }
 
     #[test]

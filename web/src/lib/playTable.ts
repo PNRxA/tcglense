@@ -8,6 +8,7 @@ import type {
 } from '@/lib/api/play'
 import { seatColor as chartSeatColor } from '@/lib/lifeSeries'
 import { shareTargets, shownTo } from '@/lib/playTableHand'
+import { canAddCardCounter } from '@/lib/playCounters'
 
 /**
  * The play table's pure maths and vocabulary — everything the table needs to decide that has
@@ -718,10 +719,18 @@ export function menuActionsFor(
   }
 
   if (zone === 'battlefield') {
-    out.push({ id: 'plus_one', label: 'Add +1/+1', group: 'counters' })
-    out.push({ id: 'minus_one', label: 'Add −1/−1', group: 'counters' })
+    // A card carries at most `MAX_CARD_COUNTERS` names: at the cap only the ones it already
+    // carries are offered (the engine refuses a new one).
+    if (canAddCardCounter(card, '+1/+1')) {
+      out.push({ id: 'plus_one', label: 'Add +1/+1', group: 'counters' })
+    }
+    if (canAddCardCounter(card, '-1/-1')) {
+      out.push({ id: 'minus_one', label: 'Add −1/−1', group: 'counters' })
+    }
     if (hasLoyalty(card)) {
-      out.push({ id: 'loyalty_up', label: 'Loyalty +1', group: 'counters' })
+      if (canAddCardCounter(card, 'loyalty')) {
+        out.push({ id: 'loyalty_up', label: 'Loyalty +1', group: 'counters' })
+      }
       // A counter floors at zero, so a step down from none changes nothing — and the engine
       // refuses an action that changes nothing rather than logging it.
       if ((card.counters.loyalty ?? 0) > 0) {
@@ -733,7 +742,9 @@ export function menuActionsFor(
     // Counters ride a card in every public zone (a suspended card's time counters in exile,
     // a graveyard card's), so each one already on it gets its own quick step.
     out.push(...counterSteps(card, zone))
-    out.push({ id: 'counter_custom', label: 'Add a counter…', group: 'counters' })
+    if (canAddCardCounter(card)) {
+      out.push({ id: 'counter_custom', label: 'Add a counter…', group: 'counters' })
+    }
     out.push(...commanderCastSteps(card))
   }
   if (zone === 'battlefield') {

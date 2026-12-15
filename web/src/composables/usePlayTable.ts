@@ -14,7 +14,7 @@ import { usePlayRoomStore } from '@/stores/playRoom'
 import { useWakeLock, type WakeLock } from '@/composables/useWakeLock'
 import { askStrictCount, usePlayLibrary, type PlayLibraryApi } from '@/composables/usePlayLibrary'
 import {
-  promptCounterName,
+  promptNewCounterName,
   usePlaySelection,
   type PlaySelection,
 } from '@/composables/usePlaySelection'
@@ -934,7 +934,7 @@ export function usePlayTable(): PlayTableApi {
         addCounter(card, 'loyalty', -1)
         return
       case 'counter_custom': {
-        const name = promptCounterName()
+        const name = promptNewCounterName(store)
         if (name) addCounter(card, name, 1)
         return
       }

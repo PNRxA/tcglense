@@ -1212,6 +1212,27 @@ describe('menuActionsFor — counters off the battlefield and commander casts', 
     expect(down).toMatchObject({ label: 'Remove a charge counter', counter: 'charge' })
   })
 
+  it('offers no new counter name on a card carrying twelve; the ones it carries still step', () => {
+    const counters = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`c${i}`, 1]))
+    const full = counterEntries('graveyard', true, { counters })
+    expect(full).not.toContain('counter_custom')
+    expect(full).toContain('counter_up:c0')
+    expect(full).toContain('counter_down:c0')
+    // On the battlefield the fixed steps go too, unless the card already carries that name.
+    const base = card().def!
+    const def = { ...base, faces: [{ ...base.faces[0]!, loyalty: '3' }] }
+    const ids = (on: Record<string, number>) =>
+      entries('battlefield', true, { counters: on, def }).map((a) => a.id)
+    const atCap = ids(counters)
+    for (const id of ['plus_one', 'minus_one', 'loyalty_up']) expect(atCap).not.toContain(id)
+    const nine = Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`c${i}`, 1]))
+    const carrying = ids({ ...nine, '+1/+1': 1, '-1/-1': 1, loyalty: 3 })
+    for (const id of ['plus_one', 'minus_one', 'loyalty_up', 'loyalty_down']) {
+      expect(carrying).toContain(id)
+    }
+    expect(carrying).not.toContain('counter_custom')
+  })
+
   it('never offers a − for a counter that is not there (the engine refuses a no-op)', () => {
     const ids = entries('exile', true, { counters: { time: 0 } }).map((a) => a.id)
     expect(ids).not.toContain('counter_down')
