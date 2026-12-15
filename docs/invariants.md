@@ -129,10 +129,11 @@ handlers `api/src/handlers/oauth/`, wire shapes in
   seats to the roster) and starting a table's life-counter game — **taking an assistant seat of its own at the user's online play
   tables and playing it against them**, and creating, changing and deleting price alerts); for `api`, **every `AuthUser` route** (read — the
   account details including the email address, the collection / wish list / sealed
-  products, decks, the life counter, catalog search) and **every `WritableUser` route**
+  products, decks, binders, the life counter, catalog search) and **every `WritableUser` route**
   (write — including importing into or replacing the collection, creating and deleting
-  decks, restoring and deleting deck snapshots, changing the username and display settings, and making the collection, wish list
-  or decks public). So a new route on `AuthUser`/`WritableUser` (or a new MCP tool) means
+  decks, restoring and deleting deck snapshots, creating, editing and deleting binders —
+  placing a card in a linked binder can add it to the collection — changing the username and
+  display settings, and making the collection, wish list, decks or binders public). So a new route on `AuthUser`/`WritableUser` (or a new MCP tool) means
   revisiting that wording and its unit spec (`lib/__tests__/oauthConsent.spec.ts`); keep it
   a short lead plus a compact list the card shows on a phone. The `mcp` entry also states what
   the grant can **never** do (`notGranted`: the email address, changing account settings
@@ -2184,6 +2185,57 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   read through it); `import_deck_for` is the two in a row. The MCP `import_deck` / `export_deck`
   call the same bodies (the two halves — a preview runs `finish_deck_import` in a transaction it
   rolls back; `deck_export_rows` + `render_deck_export`), the export paged by card rows.
+
+## Binders
+
+- **A binder is a container surface, like a deck — not a holdings twin** (`/api/binders/{game}`,
+  `api/src/handlers/binders/`; tables `binders` / `binder_cards`). A slot has **no `user_id`**,
+  so every route proves the binder is the caller's first — reads `load_binder`, slot writes
+  `begin_binder_write` — and a foreign/unknown/other-game binder is a **404, never 403**, on
+  every route. Reads take `AuthUser`, writes `WritableUser` (a read-only key is 403
+  `read_only_credential`), all in the router's `private` group (no-store, General class).
+- **One row is one physical copy in one slot.** `binder_cards.position` is the 0-based linear
+  slot (`< MAX_BINDER_SLOTS`, 1,080), unique per binder; a page is `position / (rows * cols)`
+  and is **derived client-side** — re-shaping (`rows`/`cols`, each 1–6) never rewrites a slot.
+  `card_id` is the internal `cards.id`, **FK-less and orphan-tolerant** (a slot whose card is
+  gone reads `card: null`, counts as a copy, values nothing and stays removable).
+- **Every slot write is one transaction that locks the binder row by a write first**
+  (`begin_binder_write`: `UPDATE binders SET updated_at` filtered on owner + game, then the
+  load through that transaction — `begin_league_write`'s shape), so the occupancy read, "lowest
+  free slot" assignment and the insert can't interleave with another writer on either backend.
+  A placement is all or nothing (≤ 100 items; a filled slot 409, a repeated/out-of-range slot
+  422, a full binder 422). A swap parks the source at `-1` so the unique `(binder_id, position)`
+  index never sees two rows on one slot.
+- **`linked` is fixed at creation** (the PATCH body is `deny_unknown_fields`, so sending it is a
+  422). A **linked** binder's copies are the collection's, decided once in
+  `binders/allocation.rs`: per `(card, finish)` *allocated* = slots across **all** the owner's
+  linked binders of the game, *owned* = the collection's count for that finish (etched is held
+  as foil). A placement whose new copies aren't covered is a **422 with `code:
+  "not_in_collection"`** (`AppError::CodedValidation` — a wire contract) unless
+  `add_to_collection`, which adds **exactly the uncovered new copies** (`uncovered_new_copies` —
+  a slot already uncovered is never charged again) through the collection's own additive engine
+  (`holdings_adjust::apply_delta_in`) **on the placement's transaction**, then pays the adjust's
+  side effect (`bump_surface_holdings(Collection, …)`) after commit — never a hand-rolled
+  collection write. Before reading owned/allocated, a linked placement write-locks the caller's
+  collection rows for the placed cards (`lock_collection_rows`, a no-op `UPDATE`, ascending
+  card id) so two placements of one card into different linked binders queue. A **standalone**
+  binder takes any card of the game and never reads or writes the collection
+  (`add_to_collection` there is a 422); its copies never count toward the allocation.
+- **Over-allocation is tolerated, never repaired.** Removing a slot or deleting a binder never
+  touches the collection, and a collection that later shrinks deletes and refuses nothing: the
+  owner's detail flags the excess per slot (`missing_from_collection`, `missing_slot_ids` — per
+  `(card, finish)` the first `owned` copies in placement order, `binder_cards.id`, are covered,
+  the rest missing) and counts it (`summary.missing_count`). Standalone: always `false` / `0`.
+- **Public sharing is the deck model** (`handlers/sharing/binders.rs`): an `is_public` column
+  (username-first `409`, on create and PATCH), `/api/u/{handle}/binders{,/{id}}` in the
+  `public_holdings` group, every miss one `"binder not found"` 404. The public read shapes
+  through the owner's `binder_detail` with `BinderViewer::Public`, which **reads no collection
+  data** — `missing_from_collection` and `missing_count` are `null` — and a public binder lets
+  the profile resolve (`user_has_public_binder`), shape unchanged.
+- **The containing lookup** (`…/containing/{id}`) matches the **exact printing** (a slot is a
+  physical copy), not gameplay identity as the deck lookup does.
+- **No MCP tool reads or writes binders yet** — adding one means the MCP rules (§ MCP server:
+  counts, budgets, consent wording) and the allocation seam, never a second write path.
 
 ## Preconstructed decks
 

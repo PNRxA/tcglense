@@ -1,0 +1,242 @@
+//! The binder wire shapes: the list header, the detail (header + every slot + a summary),
+//! the slot, and the request bodies. Collection-derived fields (`missing_from_collection`,
+//! `missing_count`) are `Option`s that are **`null` on every public read** — the public mirror
+//! (`handlers::sharing::binders`) never reads the owner's collection at all.
+
+use sea_orm::prelude::DateTimeUtc;
+use serde::{Deserialize, Serialize};
+
+use crate::handlers::shared::CardResponse;
+
+// ---------- Response DTOs ----------
+
+/// A card in a binder's list tile: one of its first few filled slots (by position).
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct BinderPreviewCard {
+    pub position: i32,
+    pub foil: bool,
+    pub card: CardResponse,
+}
+
+/// A binder header, for the binder list (and the public binder list).
+///
+/// `card_count` counts every filled slot (one slot = one copy), a slot whose catalog card is
+/// gone included; `value_usd` folds the priced slots at their finish (regular at `usd`, foil
+/// at `usd_foil`) and is **`null` when nothing in the binder is priced** — never `"0.00"`.
+/// `preview` is the first few filled slots in position order, for a tile.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export, rename = "Binder"))]
+pub struct BinderResponse {
+    pub id: i32,
+    /// Game slug — carried so the (cross-game) public list can build per-binder links.
+    pub game: String,
+    pub name: String,
+    pub description: Option<String>,
+    /// Cover colour, `#rrggbb` lowercase.
+    pub color: String,
+    /// Slot rows per page (`1..=6`).
+    pub rows: i32,
+    /// Slot columns per page (`1..=6`).
+    pub cols: i32,
+    /// Whether the slots are copies of the owner's collection (fixed at creation).
+    pub linked: bool,
+    pub is_public: bool,
+    pub card_count: i64,
+    pub value_usd: Option<String>,
+    pub preview: Vec<BinderPreviewCard>,
+    #[schema(value_type = String, format = DateTime)]
+    pub created_at: DateTimeUtc,
+    #[schema(value_type = String, format = DateTime)]
+    pub updated_at: DateTimeUtc,
+}
+
+/// One filled slot of a binder: one physical copy at `position` (0-based; its page is
+/// `position / (rows * cols)`).
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct BinderSlot {
+    pub position: i32,
+    pub foil: bool,
+    /// The card, or **`null`** when its catalog row is gone (a re-import) — the slot is still
+    /// listed and removable.
+    pub card: Option<CardResponse>,
+    /// The copy's price at its finish (`usd`, or `usd_foil` for a foil), 2-dp USD; `null`
+    /// when that finish is unpriced or the card is gone.
+    pub price_usd: Option<String>,
+    /// Linked binders only: whether this copy is **not** covered by the owner's collection —
+    /// the owner's linked binders hold more copies of this printing and finish than the
+    /// collection does, and this slot is one of the excess (the most recently placed copies
+    /// are the uncovered ones). Always `false` in a standalone binder; **`null` on a public
+    /// read** (the owner's collection is never exposed).
+    pub missing_from_collection: Option<bool>,
+}
+
+/// A binder's aggregates.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct BinderSummary {
+    /// Filled slots (copies), orphaned slots included.
+    pub card_count: i64,
+    /// Every priced slot at its finish, 2-dp USD; `null` when nothing is priced.
+    pub value_usd: Option<String>,
+    /// Slots with no price at their finish (or no card) — while non-zero `value_usd` is a
+    /// floor.
+    pub unpriced_count: i64,
+    /// Slots flagged `missing_from_collection` (always `0` for a standalone binder); `null` on
+    /// a public read.
+    pub missing_count: Option<i64>,
+}
+
+/// The full single-binder view: header, the owner's handle (null until a username is set),
+/// the summary and every filled slot ordered by position. Bounded by the slot cap, so it is
+/// returned whole.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct BinderDetail {
+    pub id: i32,
+    pub game: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub color: String,
+    pub rows: i32,
+    pub cols: i32,
+    pub linked: bool,
+    pub is_public: bool,
+    /// The owner's public handle (`alice-0001`), or null until they set a username.
+    pub handle: Option<String>,
+    pub summary: BinderSummary,
+    pub slots: Vec<BinderSlot>,
+    #[schema(value_type = String, format = DateTime)]
+    pub created_at: DateTimeUtc,
+    #[schema(value_type = String, format = DateTime)]
+    pub updated_at: DateTimeUtc,
+}
+
+/// The result of placing cards: the slots filled (in request order), how many copies were
+/// added to the collection to cover them (`0` unless `add_to_collection` was set and needed),
+/// and the binder as it now stands.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct PlaceBinderCardsResponse {
+    pub positions: Vec<i32>,
+    pub added_to_collection: i64,
+    pub binder: BinderDetail,
+}
+
+/// One of the caller's binders holding a card (this exact printing), for the card page's
+/// "in your binders" indicator: enough of the binder to name and colour it and derive pages
+/// (`position / (rows * cols)`), plus the copies by finish and their slots.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct CardBinderRef {
+    pub binder_id: i32,
+    pub name: String,
+    pub color: String,
+    pub rows: i32,
+    pub cols: i32,
+    pub linked: bool,
+    pub is_public: bool,
+    /// Regular copies of the printing in the binder.
+    pub quantity: i64,
+    /// Foil copies of the printing in the binder.
+    pub foil_quantity: i64,
+    /// The slots holding it, ascending.
+    pub positions: Vec<i32>,
+}
+
+// ---------- Request DTOs ----------
+
+/// Body of `POST /api/binders/{game}`. `linked` is required and can never be changed later.
+/// `color` defaults to a neutral grey, `rows`/`cols` to 3; making it public needs a username
+/// first (`409`).
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(deny_unknown_fields)]
+pub struct CreateBinderRequest {
+    pub name: String,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub description: Option<String>,
+    /// `#rrggbb` (any case; stored lowercase).
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub color: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub rows: Option<i32>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub cols: Option<i32>,
+    /// `true`: the slots are copies of your collection. `false`: a standalone list (a buy
+    /// list to share) that never touches the collection.
+    pub linked: bool,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub is_public: Option<bool>,
+}
+
+/// Body of `PATCH /api/binders/{game}/{binder_id}`: each field optional (absent = unchanged);
+/// a blank `description` clears it. `linked` is not patchable — sending it is a `422` (unknown
+/// fields are refused).
+#[derive(Debug, Default, Deserialize, utoipa::ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(deny_unknown_fields)]
+pub struct UpdateBinderRequest {
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub name: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub description: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub color: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub rows: Option<i32>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub cols: Option<i32>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub is_public: Option<bool>,
+}
+
+/// One copy to place: a card (external id) of the binder's game, its finish, and optionally
+/// the slot (absent = the lowest free slot).
+#[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(deny_unknown_fields)]
+pub struct PlaceBinderCardItem {
+    pub card_id: String,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub foil: Option<bool>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub position: Option<i32>,
+}
+
+/// Body of `POST /api/binders/{game}/{binder_id}/cards`: 1–100 copies, placed all or nothing.
+/// `add_to_collection` (linked binders only) adds to the collection exactly the copies it
+/// can't already cover, instead of refusing with `not_in_collection`.
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(deny_unknown_fields)]
+pub struct PlaceBinderCardsRequest {
+    pub items: Vec<PlaceBinderCardItem>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub add_to_collection: Option<bool>,
+}
+
+/// Body of `POST /api/binders/{game}/{binder_id}/cards/move`: move the copy at `from` to
+/// `to` — swapping with the copy already there, if any.
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(deny_unknown_fields)]
+pub struct MoveBinderCardRequest {
+    pub from: i32,
+    pub to: i32,
+}

@@ -97,6 +97,7 @@ mod m20240101_000094_add_play_seats_assistant_user_index;
 mod m20240101_000095_create_play_assistant_tombstones;
 mod m20240101_000096_create_league_tables;
 mod m20240101_000097_add_life_seat_league_player;
+mod m20240101_000098_create_binder_tables;
 
 #[cfg(test)]
 pub(crate) use m20240101_000023_consolidate_foil_star_holdings::consolidate_foil_star_holdings;
@@ -204,6 +205,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20240101_000095_create_play_assistant_tombstones::Migration),
             Box::new(m20240101_000096_create_league_tables::Migration),
             Box::new(m20240101_000097_add_life_seat_league_player::Migration),
+            Box::new(m20240101_000098_create_binder_tables::Migration),
         ]
     }
 }

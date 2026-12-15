@@ -243,6 +243,7 @@ describe('resource-kind wording', () => {
       'collection, wish list and sealed products',
       'sharing settings',
       'decks and deck folders',
+      'binders',
       'life-counter games',
       'leagues',
       'search the card catalog',
@@ -258,7 +259,10 @@ describe('resource-kind wording', () => {
       'save, restore and delete saved versions of a deck',
       'restoring one replaces the deck’s cards',
       'Change your username and display settings',
-      'Make your collection, wish list or decks public',
+      'Make your collection, wish list, decks or binders public',
+      // The binder routes: create/edit/delete/fill, and a linked placement's collection add.
+      'create, fill, edit and delete binders',
+      'adding a card to your collection when placing it in a binder',
       'life-counter games',
       'create, edit and delete leagues',
     ]) {

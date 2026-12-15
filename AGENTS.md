@@ -192,6 +192,9 @@ area**; rationale: `docs/tradeoffs.md`; wire shapes: `docs/api-contracts.md`.
 - Import/export is the sibling `deck_import/` pipeline (2000-row cap), never the `collection_items` reconcile engine.
 - The needed list's `demand=sum|max` is a parameter on the one `needed_rows` fold (`fold::shortfall`; `max` scoped = the deck alone, never `sum`'s share; per-copy prices unchanged); `…/shared-cards` (Analytics class) reuses `needed/scan.rs` — held ≥ 1, two or more decks, identity over any printing and finish, maybeboards out, scope proved first (foreign deck/folder 404, both filters 422).
 
+**[Binders](./docs/invariants.md#binders)**
+- A container like decks (`load_binder`/`begin_binder_write` first, foreign = 404; one row = one copy in one slot, page derived client-side; every slot write locks the binder row first); `linked` is fixed at creation — a linked placement the collection can't cover is 422 `not_in_collection` unless `add_to_collection`, which adds only the uncovered new copies through `holdings_adjust::apply_delta_in` on the same transaction (seam `binders/allocation.rs`, collection rows locked first); over-allocation is flagged (`missing_from_collection`), never repaired; a standalone binder never touches the collection; the public read (`BinderViewer::Public`) carries no collection-derived field.
+
 **[Preconstructed decks](./docs/invariants.md#preconstructed-decks)**
 - Catalog side, derived from MTGJSON's `decks[]` in the sealed sync and rebuilt wholesale: `slug` is the identity (a derivation change bumps `DERIVATION_VERSION`); `precon_overlay` fills upstream's dangling references and retires itself.
 - Facets fold at ingest; the tile price is re-folded from live prices each tick (`precon_values`); every route shape reads one `filtered_query` (the collection's "what can I build" ranking too, via `filtered_precons`); the public payload never carries a per-user field — owned counts are separate authed reads.

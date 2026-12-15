@@ -1,6 +1,8 @@
 pub mod alert_channel;
 pub mod api_key;
 pub mod art_tag;
+pub mod binder;
+pub mod binder_card;
 pub mod booster_config;
 pub mod booster_sheet;
 pub mod card;

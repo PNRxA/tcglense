@@ -29,6 +29,10 @@ use crate::{
             resend_verification, reset_password, set_accent, set_currency, set_username,
             username_available, verify_email,
         },
+        binders::{
+            binders_containing_card, create_binder, delete_binder, get_binder, list_binders,
+            move_binder_card, place_binder_cards, remove_binder_card, update_binder,
+        },
         cache::{
             conditional_request_layer, no_store_layer, public_cache_layer,
             public_holdings_cache_layer,
@@ -90,12 +94,12 @@ use crate::{
         },
         search::universal_search,
         sharing::{
-            get_collection_visibility, get_wishlist_visibility, public_deck, public_deck_bracket,
-            public_deck_combos, public_deck_goldfish, public_deck_legality, public_deck_mana,
-            public_deck_odds, public_deck_pricing, public_deck_roles, public_deck_stats,
-            public_deck_tokens, public_decks, public_list, public_owned_counts,
-            public_product_sets, public_product_summary, public_products, public_profile,
-            public_set_drops, public_set_subtypes, public_sets, public_summary,
+            get_collection_visibility, get_wishlist_visibility, public_binder, public_binders,
+            public_deck, public_deck_bracket, public_deck_combos, public_deck_goldfish,
+            public_deck_legality, public_deck_mana, public_deck_odds, public_deck_pricing,
+            public_deck_roles, public_deck_stats, public_deck_tokens, public_decks, public_list,
+            public_owned_counts, public_product_sets, public_product_summary, public_products,
+            public_profile, public_set_drops, public_set_subtypes, public_sets, public_summary,
             public_wishlist_list, public_wishlist_owned_counts, public_wishlist_product_sets,
             public_wishlist_product_summary, public_wishlist_products, public_wishlist_set_drops,
             public_wishlist_set_subtypes, public_wishlist_sets, public_wishlist_summary,
@@ -629,6 +633,33 @@ pub fn build_router(state: AppState) -> Router {
         // segment instead of a new top-level route family — the API mirror of the SPA's
         // `/tools` section.
         //
+        // Per-user binders (`/api/binders/{game}/...`): a container surface like decks — many
+        // binders per game, a slot has no `user_id`, so every nested route proves the binder is
+        // the caller's first (a foreign id is a 404). AuthUser reads, WritableUser writes,
+        // no-store, General class (a linked placement's collection add is one adjust's worth of
+        // work per copy, bounded by the 100-item batch). The static `containing` segment wins
+        // over `{binder_id}`, and `cards/move` over `cards/{position}`, in axum.
+        .route("/api/binders/{game}", get(list_binders).post(create_binder))
+        .route(
+            "/api/binders/{game}/containing/{id}",
+            get(binders_containing_card),
+        )
+        .route(
+            "/api/binders/{game}/{binder_id}",
+            get(get_binder).patch(update_binder).delete(delete_binder),
+        )
+        .route(
+            "/api/binders/{game}/{binder_id}/cards",
+            post(place_binder_cards),
+        )
+        .route(
+            "/api/binders/{game}/{binder_id}/cards/move",
+            post(move_binder_card),
+        )
+        .route(
+            "/api/binders/{game}/{binder_id}/cards/{position}",
+            delete(remove_binder_card),
+        )
         // The life counter is a container surface like decks: many tracked games per user,
         // each with seats (`players`) and a life history (`events`) hanging off it, so its
         // routes nest a `{session_id}` and every seat/event route proves the parent session is
@@ -1064,6 +1095,10 @@ pub fn build_router(state: AppState) -> Router {
         // full detail, addressed by handle. `decks` is a static sibling of `{game}` (static
         // wins in axum), so it never collides with a game slug. Deck ids are globally unique,
         // so no game segment is needed. Same CDN-cache + ETag layers as the reads above.
+        // Per-binder public sharing: the deck model applied to binders (`binders` is a static
+        // sibling of `{game}` too). Never carries collection-derived fields.
+        .route("/api/u/{handle}/binders", get(public_binders))
+        .route("/api/u/{handle}/binders/{binder_id}", get(public_binder))
         .route("/api/u/{handle}/decks", get(public_decks))
         .route("/api/u/{handle}/decks/{deck_id}", get(public_deck))
         // The same analysis reads as the authed deck surface, for a deck whose owner

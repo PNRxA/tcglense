@@ -2924,6 +2924,65 @@ owner handle (no email/PII).
 | `GET /api/u/{handle}/decks/{deck_id}/pricing` | `DeckPricing` — the public mirror of the pricing breakdown, through the same `analyse_pricing` core, so a shared deck and the owner's own copy can never quote different money. A pure function of the deck and the catalog's prices, so it is shared-cacheable like the reads above (no seed, unlike the goldfish). `404` if private/absent |
 | `POST /api/u/{handle}/decks/{deck_id}/collection` | `CollectionAddSummary` — add every card of someone's **public** deck to the **caller's** collection, on top of what they own ("I bought the singles for this list"): the deck proper plus its sideboard, maybeboards skipped — the owner-deck `POST /api/decks/{game}/{deck_id}/collection` addressed by handle, through the same `to_collection` seam, and in the same per-user `Import` bucket. Authenticated (`WritableUser`; read-only key **403**) and `no-store`, so it lives in the `private` group beside the copy, not the CDN-cached public reads. `404` when the handle is unknown or the deck is private/absent (one identical body — no existence oracle, via `load_public_deck`); `422` when the deck has nothing to add. The owner's collection is never touched |
 
+## Binders API contract
+
+A binder is a named, coloured grid of card slots — `rows` × `cols` per page — filled one
+physical copy per slot. Authenticated (`AuthUser` reads / `WritableUser` writes — a read-only
+key is `403 read_only_credential` on every write), in the `private` group (`no-store`, per-user
+General class), OpenAPI tag `Binders`. Tables: `binders` (`entities/binder.rs`) and
+`binder_cards` (`entities/binder_card.rs`, one row per copy: `position`, internal `card_id`
+FK-less, `foil`). A binder that isn't the caller's (or is another game's) is a **404** on every
+route. Rules: [`invariants.md` § Binders](./invariants.md#binders).
+
+**Kinds** (`linked`, required on create, never changeable): a **linked** binder holds copies of
+the collection — a placement the collection can't cover (counting the copies already in **all**
+your linked binders, per printing and finish; etched = foil) is **`422` with `code:
+"not_in_collection"`** (`{"error": "...", "code": "not_in_collection"}`) unless the request sets
+`add_to_collection: true`, which adds exactly the uncovered new copies to the collection in the
+same transaction (the collection adjust's side effects included) and reports them as
+`added_to_collection`. A **standalone** binder takes any card of the game and never touches the
+collection (`add_to_collection: true` there is a plain `422`). Removing a slot or deleting a
+binder never touches the collection; when the collection later holds fewer copies than your
+linked binders, the excess slots (the most recently placed) read `missing_from_collection: true`.
+
+**Bounds:** name 1–200 chars (trimmed), description ≤ 2000 (blank clears), `color` `#rrggbb`
+(any case, stored lowercase; default `#64748b`), `rows`/`cols` 1–6 (default 3), position
+`0..1080`, a placement 1–100 items, 100 binders per game. Making a binder public needs a
+username first (`409`).
+
+| Method & path | Body | Returns |
+|---------------|------|---------|
+| `GET /api/binders/{game}` | — | `{ data: Binder[] }` — newest-updated first |
+| `POST /api/binders/{game}` | `CreateBinderRequest { name, description?, color?, rows?, cols?, linked, is_public? }` | `BinderDetail` (empty). `422` bounds / unknown field / cap; `409` public without a username |
+| `GET /api/binders/{game}/{binder_id}` | — | `BinderDetail` |
+| `PATCH /api/binders/{game}/{binder_id}` | `UpdateBinderRequest { name?, description?, color?, rows?, cols?, is_public? }` | `BinderDetail`. Absent = unchanged; `linked` (or any unknown field) is `422`; `409` public without a username. Re-shaping moves no card |
+| `DELETE /api/binders/{game}/{binder_id}` | — | `204` |
+| `POST /api/binders/{game}/{binder_id}/cards` | `PlaceBinderCardsRequest { items: { card_id, foil?, position? }[], add_to_collection? }` | `PlaceBinderCardsResponse { positions, added_to_collection, binder: BinderDetail }` — all or nothing; `positions` in request order; an item without `position` takes the lowest free slot (after the explicit ones are claimed). `404` unknown card; `409` a filled slot; `422` empty/oversized batch, a position out of range or repeated, the binder full, `add_to_collection` on a standalone binder, `not_in_collection` |
+| `DELETE /api/binders/{game}/{binder_id}/cards/{position}` | — | `BinderDetail`. `404` empty slot |
+| `POST /api/binders/{game}/{binder_id}/cards/move` | `MoveBinderCardRequest { from, to }` | `BinderDetail` — moves the copy; a filled `to` swaps. `404` empty `from`; `422` out of range or `from == to` |
+| `GET /api/binders/{game}/containing/{id}` | — | `{ data: CardBinderRef[] }` — your binders holding this **exact printing** (external id), newest-updated first. `404` unknown card |
+| `GET /api/u/{handle}/binders` | — | `{ data: Binder[] }` — public, across games (`public_holdings` group, CDN-cached). `404` unknown handle or nothing public |
+| `GET /api/u/{handle}/binders/{binder_id}` | — | `BinderDetail` with `missing_from_collection` / `summary.missing_count` **`null`**. `404` unknown handle, private or absent |
+
+`Binder = { id, game, name, description, color, rows, cols, linked, is_public, card_count,
+value_usd, preview: BinderPreviewCard[], created_at, updated_at }` — `card_count` every filled
+slot (orphans included), `value_usd` the priced slots at their finish (`null` when none is
+priced, never `"0.00"`), `preview` the first four filled slots by position
+(`BinderPreviewCard = { position, foil, card: Card }`).
+
+`BinderDetail = { id, game, name, description, color, rows, cols, linked, is_public, handle,
+summary: BinderSummary, slots: BinderSlot[], created_at, updated_at }`;
+`BinderSummary = { card_count, value_usd, unpriced_count, missing_count }` (`missing_count`
+`0` for a standalone binder, `null` publicly); `BinderSlot = { position, foil, card: Card |
+null, price_usd, missing_from_collection }` ordered by position (`card` `null` = the catalog row
+is gone; `price_usd` at the slot's finish).
+
+`CardBinderRef = { binder_id, name, color, rows, cols, linked, is_public, quantity,
+foil_quantity, positions }` — `positions` ascending; page = `position / (rows * cols)`.
+
+The public profile (`GET /api/u/{handle}`) resolves for a user whose only public thing is a
+binder; its shape is unchanged (binders are listed at `/api/u/{handle}/binders`).
+
 ## Preconstructed decks API contract
 
 The decklists a publisher **shipped**: Commander decks, Planeswalker / Challenger / Starter
