@@ -4067,3 +4067,63 @@ worth knowing before changing anything:
     `#[serde(default)]`: a seat's stored list and a persisted table from before load as "all
     deck" and "empty sideboard". `deck_zone` is left as it is (the deck analysis rightly files a
     companion beside the sideboard); the table asks `is_companion_section_name` on top of it.
+
+## The draft table
+
+A booster draft against bots, then the drafted deck at the online table against the user's
+AI assistant (`api/src/draft/` pure engine, `api/src/handlers/tools/draft/` routes). Rules in
+`docs/invariants.md` § Tools: the draft table; shapes in `docs/api-contracts.md`.
+
+- **Session-only, not public API.** A draft is an interactive SPA flow — pick, wait, pick —
+  with hidden information and a per-pick write, the same shape as the play table's host
+  routes, which made the same call. Exposing it to `tcgl_` keys would mean OpenAPI docs, a
+  read/write split and scripted drafting for no user need; an API key gets a 403
+  `session_required` and the routes sit in `INTENTIONALLY_UNDOCUMENTED`. If a real API use
+  appears, the cores are already separate from the extractors.
+- **Bots are a deterministic heuristic, not a model of drafting.** A bot scores rarity, a
+  capped EDHREC-rank/price nudge, type and curve, and leans into the two colours its pile
+  already weighs most (more so the deeper it is). That is a decent-feeling table for a
+  practice draft, cheap (a few hundred integer scores per pick, no I/O beyond the card facts
+  the request already loads), explainable and, crucially, **reproducible**: ties break on the
+  shared SplitMix64 stream from `(seed, step, seat)`, so a draft is a function of the seed and
+  the user's picks — debuggable, testable, and no client input can steer a bot. Real pick
+  orders (17lands-style ratings) would need a data feed per set we don't have; the heuristic
+  is one file to replace if that changes. Prices are a *weak* signal on purpose — a $20 rare
+  is often a bad limited card, so price is logarithmic and capped below a rarity step.
+- **The opponent is the MCP assistant seat, not a server-side play bot.** Playing Magic
+  needs rules the table deliberately doesn't enforce (it is a manual table); a server bot would
+  need a rules engine, or would play nonsense. The assistant already plays a seat of its own
+  through the one choke point, sees only that seat, and the user already trusts it at the
+  table — so the draft adds a *deck source* (`LoadDeckRequest::Draft`; MCP
+  `load_play_deck`'s `draft_id` + `draft_seat`), not a player. Bot seats only over MCP: seat 0
+  is the user's own picks, which the assistant must not sit down with (the deck seal's reason).
+  The bots' piles hold none of the user's cards; the residual inference — loading several
+  bots' builds and guessing what the user took — sees only auto-built subsets, never the
+  packs, and was judged not worth sealing drafts for. `draft_id`/`draft_seat` stay out of
+  `DECK_ARGUMENTS` for the same reason: they don't name an account deck.
+- **One JSON column for the table.** Every read and write wants the whole table (seats ×
+  current pack, unopened packs and picks — ≤ 36 packs, so ≤ ~1,200 card entries), nothing
+  queries inside it, and the engine is pure over exactly that value. Child tables would turn
+  each pick into dozens of row moves inside a transaction for no query anyone runs — the same
+  call `deck_snapshots.payload` made. The scalars the list and the CAS need (`round`,
+  `pick_number`, `status`) are real columns. The blob is versioned (`v`) and grows by
+  `#[serde(default)]` fields.
+- **A compare-and-swap pick, not a row lock.** The engine needs the card facts of the whole
+  table (a read of up to a few hundred rows) before it can apply a pick; holding a
+  transaction (and SQLite's single writer) across that read would serialise every user's
+  picks behind it. Instead the write is one `UPDATE … WHERE pick_number = ? AND status =
+  'drafting'`: the loser of a race matches no row and answers 409 having written nothing,
+  which is also exactly what a stale second tab should see.
+- **`start` is its own path.** The per-user rate class is decided by path alone
+  (`UserRoute::from_path`), and opening a draft runs the opener up to its whole bound while
+  listing drafts is a cheap read — a `POST` on `sessions` would have put the list in the
+  Import class too.
+- **Packs per seat follow the opener's bounds, not draft norms.** A draft needs `players ×
+  packs` packs from whole copies of the product; past the opener's 36-pack bound it is a 422
+  naming the arithmetic rather than a second, larger bound — one place decides how much an
+  opening may cost.
+- **The auto-build is deliberately simple** (best pair by value less a cost per unfilled
+  slot, 23 + 17, basics by pips). It exists so a bot has a playable deck and the user has a
+  starting point; the save without `auto_build` leaves everything in `Pool` for the user to
+  build with the ordinary deck tools. A missing basic (the offline catalog has none) is a
+  caveat, never a failure — refusing to save a draft over a land the user can add is worse.
