@@ -44,17 +44,17 @@ pub const NAME: &str = "add_deck_to_collection";
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct AddDeckToCollectionInput {
-    /// One of the user's decks (list_decks), or with `handle` that user's public deck.
+    /// From list_decks (with `handle`: that user's public deck).
     #[schemars(range(min = 1))]
     #[serde(default)]
     #[schemars(with = "i64")]
     pub deck_id: Option<i64>,
-    /// Another user's public handle, e.g. "alice-0001". Only with `deck_id`.
+    /// Another user's handle (e.g. "alice-0001"), for their public deck. Only with `deck_id`.
     #[schemars(length(max = MAX_HANDLE_CHARS))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub handle: Option<String>,
-    /// A precon `slug` from search_precons.
+    /// A precon's `slug` (search_precons).
     #[schemars(length(min = 1, max = MAX_SLUG_CHARS))]
     #[serde(default)]
     #[schemars(with = "String")]
@@ -63,7 +63,7 @@ pub struct AddDeckToCollectionInput {
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
-    /// Dry run: writes nothing, answers as the real call would.
+    /// Dry run: writes nothing, answers what the real call would, marked `preview: true`.
     #[serde(default)]
     #[schemars(with = "bool")]
     pub preview: Option<bool>,

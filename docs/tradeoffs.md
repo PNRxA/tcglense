@@ -278,8 +278,9 @@ it deliberately leaves out is listed at the end of this section.
   through the assistant on every client, and nothing is written.
 - **Short instructions, the detail in the tool descriptions; lean schemas under a byte
   budget.** Every connection pays for `tools/list` and the server instructions before the user
-  says a word — they were ~250 KB of tool JSON plus ~17 KB of instructions — and the two are
-  not read alike:
+  says a word — they were 250,300 bytes of tool JSON plus ~17 KB of instructions, now 157,693
+  bytes (~64 KB of descriptions, ~76 KB of input schemas) plus ~2,700 characters — and the two
+  are not read alike:
   - *The instructions are capped at 3,000 characters* (`INSTRUCTIONS_MAX_CHARS`, test-pinned).
     Clients cut them: Claude Code stops at 4,096 characters, mid-sentence, with
     "… [truncated]", so ~13 KB of the old text — its own copy of the confirmation rule, both
@@ -312,6 +313,24 @@ it deliberately leaves out is listed at the end of this section.
     About 16 KB, with no property, requiredness, type or bound changed — so the argument guard,
     the deck seal's walk and the preview detection, which read the schemas, are untouched.
     Number `format`s (`float`/`double`) and `$defs` descriptions are left for now.
+  - *A tool definition is prompt text, so each fact is said once and the schema isn't
+    restated.* The `///` doc comments on an MCP input type — its fields, the type itself and
+    its enum variants — are what schemars turns into parameter descriptions, served to the
+    model on every connection; a note for maintainers there (a REST twin, a history, which
+    core it calls) is paid for by every user and helps no assistant, so those go in `//`
+    comments. A fact lives in one place: workflow, caveats and when-to-use in the tool
+    description, a parameter-specific fact on the parameter, an enum described once (a
+    parameter's own doc or its variants', not both); what the schema already carries — type,
+    enum values, bounds, `minimum: 1` on a page, required-ness — gets no prose, and a default
+    the schema lacks stays in words. The result is self-describing JSON, so a description
+    names only what the assistant needs to choose the tool or to read a non-obvious field
+    honestly (null ≠ none, a floor, a count that isn't of physical cards), never every field.
+    A parameter several tools share (`game`, `preview`, `handle`, `deck_id`, a printing's
+    `card_id`) is worded the same everywhere, as short as its shortest complete form — the
+    `preview` wording is pinned by test. The wording pass that set this cut the tool list by
+    about a third on top of the schema stripping; the cost is that an assistant reading one
+    parameter in isolation may need the tool description beside it, which every client sends
+    together.
   - *A byte budget, ratcheted.* `the_tool_list_stays_under_its_byte_budget` holds the
     serialized tool list under `TOOL_LIST_BUDGET_BYTES`, so growth is a decision: a new tool or
     a longer description that trips it trims first (`print_tool_sizes` shows where the bytes

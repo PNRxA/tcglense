@@ -78,7 +78,7 @@ impl HoldingSort {
     }
 }
 
-/// A sort direction; absent = the sort key's natural one.
+/// Default: the sort's natural direction.
 #[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars", inline)]
 #[serde(rename_all = "lowercase")]
@@ -164,7 +164,6 @@ pub struct ListHoldingsInput {
     #[serde(default)]
     #[schemars(with = "u8")]
     pub limit: Option<u8>,
-    /// 1-based.
     #[schemars(range(min = 1, max = MAX_PAGE))]
     #[serde(default)]
     #[schemars(with = "u32")]

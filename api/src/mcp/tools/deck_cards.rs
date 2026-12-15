@@ -74,7 +74,7 @@ pub struct DeckCardsInput {
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
-    /// Dry run: writes nothing, answers as the real call would.
+    /// Dry run: writes nothing, answers what the real call would, marked `preview: true`.
     #[serde(default)]
     #[schemars(with = "bool")]
     pub preview: Option<bool>,
@@ -83,7 +83,7 @@ pub struct DeckCardsInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct DeckCardItem {
-    /// The exact printing's `id`.
+    /// The exact printing's `id` (search_cards, list_printings or get_deck).
     #[schemars(length(min = 1, max = 200))]
     pub card_id: String,
     /// Copies to add or remove (a delta, never a total); default 1.
@@ -91,7 +91,7 @@ pub struct DeckCardItem {
     #[serde(default)]
     #[schemars(with = "u32")]
     pub quantity: Option<u32>,
-    /// true = the foil count.
+    /// true: the foil count instead of the regular one.
     #[serde(default)]
     #[schemars(with = "bool")]
     pub foil: Option<bool>,

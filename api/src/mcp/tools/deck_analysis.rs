@@ -104,7 +104,7 @@ impl AnalysisKind {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct GetDeckAnalysisInput {
-    /// The user's deck (from list_decks); with `handle`, that user's public deck.
+    /// From list_decks (with `handle`: that user's public deck).
     #[schemars(range(min = 1))]
     #[serde(default)]
     #[schemars(with = "i64")]
@@ -114,7 +114,7 @@ pub struct GetDeckAnalysisInput {
     #[serde(default)]
     #[schemars(with = "String")]
     pub handle: Option<String>,
-    /// A precon's `slug` (from search_precons).
+    /// A precon's `slug` (search_precons).
     #[schemars(length(min = 1, max = MAX_SLUG_CHARS))]
     #[serde(default)]
     #[schemars(with = "String")]
@@ -167,7 +167,7 @@ pub struct GetDeckAnalysisInput {
     #[serde(default)]
     #[schemars(with = "Vec<String>")]
     pub sections: Option<Vec<String>>,
-    /// "pricing": the page of 50 rows (default 1).
+    /// "pricing" only: 50 rows a page.
     #[schemars(range(min = 1, max = MAX_PRICING_PAGE))]
     #[serde(default)]
     #[schemars(with = "u32")]
@@ -989,7 +989,9 @@ mod tests {
             ("page", "50 rows"),
             ("mulligans", "default 0"),
         ] {
-            let text = properties[input]["description"].as_str().unwrap_or_default();
+            let text = properties[input]["description"]
+                .as_str()
+                .unwrap_or_default();
             assert!(text.contains(phrase), "{input}: {phrase}");
         }
     }

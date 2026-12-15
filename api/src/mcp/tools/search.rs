@@ -123,7 +123,7 @@ pub struct SearchCardsInput {
     #[serde(default)]
     #[schemars(with = "u8")]
     pub limit: Option<u8>,
-    /// 1-based; needs a `filter` and at most one query.
+    /// Needs a `filter` and at most one query.
     #[schemars(range(min = 1, max = MAX_PAGE))]
     #[serde(default)]
     #[schemars(with = "u32")]
@@ -170,9 +170,9 @@ pub fn tool() -> Tool {
             "Find cards in the TCGLense catalog. By name: pass every card the user mentioned in \
          one call; each query returns up to `limit` distinct cards, each as one printing: \
          the newest printing of that name unless the query named a set (put a set code, and \
-         optionally a collector number, in the query). With `filter` (search syntax): query \
-         words must all be in the name, `queries` may be omitted, and each card appears \
-         once, as a matching printing, most popular first; `unique:prints` lists every \
+         optionally a collector number, in the query; list_printings lists every printing). \
+         With `filter` (search syntax): query words must all be in the name, `queries` may \
+         be omitted, and each card appears once, as a matching printing, most popular first; `unique:prints` lists every \
          matching printing, `unique:art` one per artwork; sort with `order:`/`direction:` \
          (`order:usd`, `order:number` for collector order). Without `unique:prints` a set's \
          showcase, borderless and other variants collapse into one row, so list a set with \

@@ -56,7 +56,7 @@ pub struct CreateDeckInput {
     #[serde(default)]
     #[schemars(with = "String")]
     pub description: Option<String>,
-    /// A precon `slug` from search_precons.
+    /// A precon's `slug` (search_precons).
     #[schemars(length(max = 200))]
     #[serde(default)]
     #[schemars(with = "String")]
@@ -164,11 +164,12 @@ pub fn create_tool() -> Tool {
         format!(
             "Create a deck for the user from at most one source. None: `name` it; it gets the \
              usual empty sections (\"Commander\", \"Creatures\", \"Lands\", …, \
-             \"Maybeboard\"). `from_precon`: a copy of that precon's cards, sections, format \
-             and description (change those with update_deck). `from_opening` (a \
-             get_product_analysis kind \"open\" result, replayed exactly): a format-less deck \
-             with every card in a maybeboard section \"{POOL_SECTION}\" beside an empty \
-             \"Mainboard\" to build in (move_deck_cards; analysis skips the pool). The pool is \
+             \"Maybeboard\"). `from_precon`: a copy of that precon's cards (the commander in \
+             \"Commander\", the rest by type, its sideboard in \"Sideboard\"), format and \
+             description (change those with update_deck). `from_opening` (the \
+             product_id, seed and copies of a get_product_analysis kind \"open\" result, \
+             replayed exactly): a format-less deck with every card in a maybeboard section \
+             \"{POOL_SECTION}\" beside an empty \"Mainboard\" to build in (move_deck_cards; analysis skips the pool). The pool is \
              one simulated opening, not the contents of a real copy, and cards the user does \
              not own: nothing is added to the collection, and add_deck_to_collection on it \
              would add the cards moved into the deck as if owned — say so, and show the \

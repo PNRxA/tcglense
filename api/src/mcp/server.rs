@@ -65,10 +65,11 @@ confirmation. That covers only your seat in that room — never another seat, an
 any other tool.
 
 Conventions: quantities are deltas, never absolute counts — report the resulting counts a tool \
-returns. A deck is addressed by its deck_id (list_decks), its sections by name, a folder by its \
-folder_id. Prices are in USD unless a field says otherwise; get_account has the user's display \
-currency. A `handle` (e.g. alice-0001) reads only what that user made public. get_catalog_info \
-lists the exact format and type strings and how fresh the data is.
+returns. A deck is addressed by its deck_id (list_decks), its sections by name (the commander sits \
+in the section named Commander), a folder by its folder_id. Prices are in USD unless a field says \
+otherwise; get_account has the user's display currency. A `handle` (e.g. alice-0001) reads only \
+what that user made public. get_catalog_info lists the exact format and type strings and how \
+fresh the data is.
 
 Where to start: search_cards (one call for all the names the user gave, then pick the best match \
 per name; it takes filters too, with tags from search_art_tags and search_oracle_tags), then \
@@ -1113,8 +1114,8 @@ mod tests {
         for phrase in [
             "quantities are deltas, never absolute counts",
             "report the resulting counts a tool returns",
-            "A deck is addressed by its deck_id (list_decks), its sections by name, a folder by \
-             its folder_id",
+            "A deck is addressed by its deck_id (list_decks), its sections by name (the \
+             commander sits in the section named Commander), a folder by its folder_id",
             "Prices are in USD unless a field says otherwise; get_account has the user's display \
              currency",
             "A `handle` (e.g. alice-0001) reads only what that user made public",
@@ -1350,9 +1351,23 @@ mod tests {
             })
             .map(|tool| tool.name.to_string())
             .collect();
-        // Only a write tool takes one.
+        // Only a write tool takes one, and every one words the parameter alike.
         for name in &previewable {
             assert!(is_write_tool(name), "{name}");
+            let tool = tool_list()
+                .into_iter()
+                .find(|t| t.name == *name)
+                .expect("listed");
+            let said = tool.input_schema["properties"]["preview"]["description"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            for phrase in ["Dry run", "writes nothing", "marked `preview: true`"] {
+                assert!(
+                    said.contains(phrase),
+                    "{name}'s preview must say {phrase}: {said}"
+                );
+            }
         }
         let mut sorted = previewable.clone();
         sorted.sort();
@@ -1926,8 +1941,10 @@ mod tests {
     /// The byte budget for the serialized tool list (`tools/list`'s `tools`): every tool's
     /// name, title, description, annotations and input schema, all sent to the model on every
     /// connection. A new tool or a longer description that trips it should trim first (see
-    /// `print_tool_sizes` for where the bytes are) and raise this number deliberately.
-    const TOOL_LIST_BUDGET_BYTES: usize = 230 * 1024;
+    /// `print_tool_sizes` for where the bytes are) and raise this number deliberately; a
+    /// wording pass that saves bytes lowers it. Set at the tool-definition diet: the list was
+    /// 250,300 bytes before it and 157,693 after, rounded up here to the next whole KiB.
+    const TOOL_LIST_BUDGET_BYTES: usize = 154 * 1024;
 
     #[test]
     fn the_tool_list_stays_under_its_byte_budget() {
@@ -1988,15 +2005,5 @@ mod tests {
             INSTRUCTIONS.chars().count(),
             INSTRUCTIONS.len()
         );
-    }
-
-    #[test]
-    #[ignore]
-    fn zz_tmp_dump() {
-        std::fs::write(
-            "/tmp/claude-0/s/770418994133/scratchpad/final_tools.json",
-            serde_json::to_string_pretty(&tool_list()).unwrap(),
-        )
-        .unwrap();
     }
 }

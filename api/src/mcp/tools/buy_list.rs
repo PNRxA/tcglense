@@ -67,7 +67,7 @@ pub enum BuyListSource {
 #[schemars(crate = "rmcp::schemars")]
 pub struct GetBuyListInput {
     pub source: BuyListSource,
-    /// "precon" (required there): a precon `slug` (from search_precons or
+    /// "precon" (required there): a precon's `slug` (search_precons,
     /// get_buildable_precons).
     #[schemars(length(min = 1, max = 200))]
     #[serde(default)]
@@ -98,7 +98,7 @@ pub struct GetBuyListInput {
     #[serde(default)]
     #[schemars(with = "String")]
     pub set: Option<String>,
-    /// "wishlist", with `set`: also its related sub-sets (promos, tokens, commander decks).
+    /// "wishlist", with `set`: also its sub-sets (promos, tokens, commander decks).
     #[serde(default)]
     #[schemars(with = "bool")]
     pub include_related: Option<bool>,
@@ -125,12 +125,11 @@ pub struct GetBuyListInput {
     #[serde(default)]
     #[schemars(with = "i32")]
     pub max_copies: Option<i32>,
-    /// Card rows per page (default 100).
+    /// Default 100.
     #[schemars(range(min = 1, max = 200))]
     #[serde(default)]
     #[schemars(with = "u16")]
     pub limit: Option<u16>,
-    /// 1-based (default 1).
     #[schemars(range(min = 1, max = 100))]
     #[serde(default)]
     #[schemars(with = "u32")]

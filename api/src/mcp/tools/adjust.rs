@@ -70,7 +70,7 @@ pub struct AdjustCardsInput {
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
-    /// true: answer what the call would return, writing nothing.
+    /// Dry run: writes nothing, answers what the real call would, marked `preview: true`.
     #[serde(default)]
     #[schemars(with = "bool")]
     pub preview: Option<bool>,

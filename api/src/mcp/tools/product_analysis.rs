@@ -87,7 +87,7 @@ impl ProductAnalysisKind {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct GetProductAnalysisInput {
-    /// A product `id` from search_products.
+    /// A product's `id` (search_products).
     #[schemars(length(min = 1, max = 200))]
     pub product_id: String,
     pub kind: ProductAnalysisKind,

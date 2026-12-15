@@ -51,7 +51,7 @@ pub const MAX_PRECONS_PAGE: u32 = 1_000;
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct GetCardInput {
-    /// The printing's `id`.
+    /// A printing's `id` (search_cards, list_printings).
     #[schemars(length(min = 1, max = 200))]
     pub card_id: String,
     /// Extra sections; omit for the card alone.
@@ -189,8 +189,9 @@ pub fn tool() -> Tool {
         NAME,
         format!(
             "Read one printing of a card in full: text, stats, `legalities` (`null` = no \
-             legality data), prices (etched is a price only: the collection tools count an \
-             etched copy as foil), `buy_links` (the exact printing's page where \
+             legality data), prices (USD, but `eur` is euros and `tix` Magic Online tickets, \
+             never converted; etched is a price only: the collection tools count an etched copy \
+             as foil), `buy_links` (the exact printing's page where \
              `exact_printing` is true, else a name search), store ids and more. `include` adds \
              bounded sections: \"rulings\" (official, oldest first); \"price_history\" \
              (`range`, at most {MAX_PRICE_POINTS} points); \"combos\" (Commander Spellbook, \

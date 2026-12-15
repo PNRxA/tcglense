@@ -39,22 +39,21 @@ pub const MAX_DECK_NAMES: usize = 10;
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct GetSharedCardsInput {
-    /// Only these decks (from list_decks). Not with `folder_id`.
+    /// Only these decks (list_decks). Not with `folder_id`.
     #[schemars(length(min = 1, max = MAX_SHARED_DECK_IDS))]
     #[serde(default)]
     #[schemars(with = "Vec<i64>")]
     pub deck_ids: Option<Vec<i64>>,
-    /// Only the decks filed in this folder (from list_deck_folders).
+    /// Only the decks filed in this folder (list_deck_folders).
     #[schemars(range(min = 1))]
     #[serde(default)]
     #[schemars(with = "i64")]
     pub folder_id: Option<i64>,
-    /// Cards per page (default 50).
+    /// Default 50.
     #[schemars(range(min = 1, max = 100))]
     #[serde(default)]
     #[schemars(with = "u8")]
     pub limit: Option<u8>,
-    /// 1-based (default 1).
     #[schemars(range(min = 1, max = 10000))]
     #[serde(default)]
     #[schemars(with = "u32")]

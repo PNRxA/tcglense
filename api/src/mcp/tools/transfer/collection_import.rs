@@ -122,7 +122,8 @@ pub struct ImportCollectionInput {
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
-    /// Pasted content only: true answers the same counts, importing nothing.
+    /// Dry run (pasted content only): writes nothing, answers what the real call would,
+    /// marked `preview: true`.
     #[serde(default)]
     #[schemars(with = "bool")]
     pub preview: Option<bool>,

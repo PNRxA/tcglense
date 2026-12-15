@@ -68,7 +68,7 @@ impl LifeCounter {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct ChangeLifeInput {
-    /// The game's `id` (list_life_games); it must be active.
+    /// The game's `id`; it must be active.
     pub game_id: i32,
     /// Each is recorded, and undoable, on its own.
     #[schemars(length(min = 1, max = 20))]

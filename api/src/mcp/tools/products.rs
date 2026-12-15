@@ -158,7 +158,7 @@ pub struct SearchProductsInput {
     #[serde(default)]
     #[schemars(with = "String")]
     pub query: Option<String>,
-    /// A set code, e.g. "dsk".
+    /// Set code, e.g. "dsk".
     #[schemars(length(max = 20))]
     #[serde(default)]
     #[schemars(with = "String")]
@@ -181,7 +181,6 @@ pub struct SearchProductsInput {
     #[serde(default)]
     #[schemars(with = "u8")]
     pub limit: Option<u8>,
-    /// 1-based (default 1).
     #[schemars(range(min = 1, max = MAX_SEARCH_PAGE))]
     #[serde(default)]
     #[schemars(with = "u32")]
@@ -195,7 +194,7 @@ pub struct SearchProductsInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct GetProductInput {
-    /// A product `id` from search_products.
+    /// A product's `id` (search_products).
     #[schemars(length(min = 1, max = 200))]
     pub product_id: String,
     /// Default "contains" (with `component`: every section of it); the answer's `sections`
@@ -225,7 +224,7 @@ pub struct GetProductInput {
     #[serde(default)]
     #[schemars(with = "SortDirection")]
     pub dir: Option<SortDirection>,
-    /// The page of 100 cards (default 1).
+    /// 100 cards a page.
     #[schemars(range(min = 1, max = 10000))]
     #[serde(default)]
     #[schemars(with = "u32")]
@@ -379,9 +378,10 @@ pub fn get_tool() -> Tool {
         GET_NAME,
         "Read one sealed product: what is in the box (`components`), the preconstructed decks \
          it ships (`precons`), its card sections and one page of cards from one `section` or \
-         `component`. Only `contains` cards are guaranteed in every copy; `exclusive` and \
-         `booster` cards are the pool its boosters can open and `variable` cards may be \
-         included — never describe those as contents. A section lists each distinct card \
+         `component`. Only `contains` cards are guaranteed in every copy; `exclusive` (pulls only \
+         this product's booster family can open) and `booster` (the set's shared pull pool) \
+         cards are what its boosters can open and `variable` cards may be included — never \
+         describe those as contents. A section lists each distinct card \
          once with no quantities, so `distinct_cards` is not how many cards the box holds; \
          for a deck product, get_precon on its `precons` gives exact counts. A card's `id` \
          is the `card_id` other tools take (search_cards or list_printings give its links).",

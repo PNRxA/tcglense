@@ -91,7 +91,7 @@ pub struct StartPlayer {
     #[schemars(length(max = 60))]
     #[schemars(with = "String")]
     pub name: Option<String>,
-    /// The user's deck (list_decks); not with commander_card_id.
+    /// From list_decks; not with commander_card_id.
     #[serde(default)]
     #[schemars(with = "i32")]
     pub deck_id: Option<i32>,

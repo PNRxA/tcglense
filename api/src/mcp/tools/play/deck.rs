@@ -32,7 +32,7 @@ pub struct LoadPlayDeckInput {
     #[serde(default)]
     #[schemars(with = "i64")]
     pub deck_id: Option<i64>,
-    /// A precon's slug from search_precons.
+    /// A precon's `slug` (search_precons).
     #[serde(default)]
     #[schemars(with = "String")]
     pub precon: Option<String>,

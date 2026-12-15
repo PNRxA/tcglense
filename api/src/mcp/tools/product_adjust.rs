@@ -57,7 +57,7 @@ pub struct AdjustProductsInput {
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
-    /// true: answer what the call would return, writing nothing.
+    /// Dry run: writes nothing, answers what the real call would, marked `preview: true`.
     #[serde(default)]
     #[schemars(with = "bool")]
     pub preview: Option<bool>,
@@ -66,7 +66,7 @@ pub struct AdjustProductsInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct AdjustProductItem {
-    /// The product's `id` (search_products, get_product).
+    /// A product's `id` (search_products).
     #[schemars(length(min = 1, max = MAX_ID_CHARS))]
     pub product_id: String,
     /// Sealed copies to add or remove — a delta, not a total. Default 1.

@@ -432,10 +432,10 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
 - **The instructions are short; the tool list has a byte budget.** `server.rs` `INSTRUCTIONS`
   is capped at `INSTRUCTIONS_MAX_CHARS` (3,000 characters, test-pinned: clients truncate server
   instructions — Claude Code at 4,096) and ordered by importance: what TCGLense is, the generic
-  confirmation + preview rule and both carve-outs, a few conventions (deltas, addressing, USD,
-  `handle`, `get_catalog_info`), where to start per area, and the deck-resource / prompts
-  pointer. Everything else lives in the description of the one tool where the assistant needs
-  it — a clause about a tool goes in that tool's description, never back into the instructions.
+  confirmation + preview rule and both carve-outs, a few conventions (deltas, addressing — the
+  commander sits in the section named Commander — USD, `handle`, `get_catalog_info`), where to
+  start per area, and the deck-resource / prompts pointer. Everything else lives in the
+  description of the one tool where the assistant needs it — a clause about a tool goes in that tool's description, never back into the instructions.
   Every input schema passes through `tools::input_schema`, whose `strip_schema_noise` drops the
   root `$schema` (since the 2025-11-25 spec a schema without one is JSON Schema 2020-12, the
   dialect rmcp generates), the type-name `title` at the root and on `$defs` entries,
@@ -446,7 +446,20 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   The serialized tool list stays under `TOOL_LIST_BUDGET_BYTES`
   (`the_tool_list_stays_under_its_byte_budget`); `print_tool_sizes` (`#[ignore]`d: `cargo test
   --bin tcglense-api print_tool_sizes -- --ignored --nocapture`) shows where the bytes are. A new
-  tool or a longer description that trips the budget trims first and raises it deliberately.
+  tool or a longer description that trips the budget trims first and raises it deliberately
+  (250,300 bytes before the diet, 157,693 after; the budget is that rounded up to 154 KiB).
+- **A tool definition is prompt text: model-facing words only, each fact once.** The `///` doc
+  comments on an MCP input type — its fields, the type and its enum variants — become the
+  schema's descriptions, served to the model on every connection: implementer notes (a REST
+  twin, a core's name, history) go in `//` comments, never `///`. Each fact is stated once —
+  workflow, caveats and when-to-use in the tool description, a parameter's own fact on that
+  parameter, an enum in one place (the parameter or its variants) — not in both; the schema's
+  own type, enum values, bounds and required-ness get no prose (a default the code applies
+  does); the result is not narrated field by field, only what the assistant needs to choose
+  the tool or to read a non-obvious field honestly. A parameter shared across tools keeps one
+  wording everywhere (`game`: `Default "mtg", the only game.`; `preview`: "Dry run: writes
+  nothing, answers what the real call would, marked `preview: true`.", pinned by
+  `every_previewable_tool_says_so_and_previews_first`). The *why*: `tradeoffs.md`.
 - **A preview is the real call, rolled back — never a second copy of a core** (issue #774).
   Fourteen write tools take an optional `preview` — `add_cards`, `remove_cards`,
   `change_card_printings`, `add_products`, `remove_products`, `add_deck_to_collection`,

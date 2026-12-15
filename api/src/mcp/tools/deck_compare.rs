@@ -50,7 +50,7 @@ pub struct CompareDecksInput {
     /// The deck to compare it with (may be the same one).
     #[schemars(range(min = 1))]
     pub other_deck_id: i64,
-    /// The base deck as of this snapshot of it (from list_deck_snapshots), not as now.
+    /// The base deck as of this snapshot of it (list_deck_snapshots), not as now.
     #[serde(default)]
     #[schemars(range(min = 1))]
     pub snapshot_id: Option<i64>,

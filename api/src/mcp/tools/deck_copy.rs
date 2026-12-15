@@ -35,10 +35,10 @@ pub const COPY_CONFIRMATION: &str = "Call only after showing the user which deck
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct CopyDeckInput {
-    /// One of the user's decks (list_decks), or with `handle` that user's public deck.
+    /// From list_decks (with `handle`: that user's public deck).
     #[schemars(range(min = 1))]
     pub deck_id: i64,
-    /// Another user's public handle, e.g. "alice-0001".
+    /// Another user's handle (e.g. "alice-0001"), for their public deck.
     #[schemars(length(max = MAX_HANDLE_CHARS))]
     #[serde(default)]
     #[schemars(with = "String")]

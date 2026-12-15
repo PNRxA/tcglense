@@ -52,7 +52,7 @@ pub struct MoveDeckCardsInput {
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
-    /// Dry run: writes nothing, answers as the real call would.
+    /// Dry run: writes nothing, answers what the real call would, marked `preview: true`.
     #[serde(default)]
     #[schemars(with = "bool")]
     pub preview: Option<bool>,

@@ -27,8 +27,7 @@ use crate::handlers::shared::CardResponse;
 
 use super::super::dto::CardLine;
 use super::deck_cards::{
-    DECK_CARDS_CONFIRMATION, DeckRef, MAX_CARD_ID_CHARS, MAX_DECK_ITEMS, deck_ref_on,
-    unknown_card,
+    DECK_CARDS_CONFIRMATION, DeckRef, MAX_CARD_ID_CHARS, MAX_DECK_ITEMS, deck_ref_on, unknown_card,
 };
 use super::deck_sections::{DeckSections, holding_sections, sole_holder};
 use super::deck_snapshots::SnapshotSummary;
@@ -53,7 +52,7 @@ pub struct ChangePrintingsInput {
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
-    /// Dry run: writes nothing, answers as the real call would.
+    /// Dry run: writes nothing, answers what the real call would, marked `preview: true`.
     #[serde(default)]
     #[schemars(with = "bool")]
     pub preview: Option<bool>,

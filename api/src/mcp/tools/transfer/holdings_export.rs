@@ -104,7 +104,6 @@ pub struct ExportHoldingsInput {
     #[serde(default)]
     #[schemars(with = "u16")]
     pub limit: Option<u16>,
-    /// 1-based.
     #[schemars(range(min = 1, max = 10000))]
     #[serde(default)]
     #[schemars(with = "u32")]

@@ -94,8 +94,8 @@ pub struct ImportDeckInput {
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
-    /// Pasted content only: true answers the deck it would create (no `deck_id`),
-    /// creating nothing.
+    /// Dry run (pasted content only): writes nothing, answers what the real call would (no
+    /// `deck_id`), marked `preview: true`.
     #[serde(default)]
     #[schemars(with = "bool")]
     pub preview: Option<bool>,

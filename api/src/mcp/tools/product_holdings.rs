@@ -100,7 +100,6 @@ pub struct ListProductHoldingsInput {
     #[serde(default)]
     #[schemars(with = "u8")]
     pub limit: Option<u8>,
-    /// 1-based.
     #[schemars(range(min = 1, max = 10000))]
     #[serde(default)]
     #[schemars(with = "u32")]

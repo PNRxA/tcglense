@@ -277,7 +277,7 @@ pub struct GetHoldingsAnalysisInput {
     #[serde(default)]
     #[schemars(with = "i64")]
     pub bulk_max_cents: Option<i64>,
-    /// Paged kinds only (sets, product_sets, set_drops, set_subtypes, set_missing); 1-based.
+    /// Paged kinds only (sets, product_sets, set_drops, set_subtypes, set_missing).
     #[schemars(range(min = 1, max = MAX_PAGE))]
     #[serde(default)]
     #[schemars(with = "u32")]
@@ -369,9 +369,11 @@ pub fn tool() -> Tool {
              `window` among held cards and, separately, sealed products — each the price \
              change of ONE copy, never multiplied by the copies held. `handle` works for \
              summary, sets, set_drops, set_subtypes, set_missing and product_sets (an unknown \
-             handle and a list that is not public are the same not-found). breakdown, \
-             value_history, value_change and movers: {}",
-            rate::HOLDINGS_ANALYSIS.sentence()
+             handle and a list that is not public are the same not-found). Only breakdown, \
+             value_history, value_change and movers are rate limited: {} calls a minute, shared \
+             with {}.",
+            rate::HOLDINGS_ANALYSIS.class.per_minute(),
+            rate::HOLDINGS_ANALYSIS.shared_with,
         ),
         input_schema::<GetHoldingsAnalysisInput>(),
     )

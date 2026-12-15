@@ -45,6 +45,7 @@ pub struct JoinPlayRoomInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct LeavePlayRoomInput {
+    /// Invite code of a table you joined.
     pub room_code: String,
     /// Default "mtg", the only game.
     #[serde(default)]

@@ -67,22 +67,21 @@ pub struct ListDecksInput {
     #[serde(default)]
     #[schemars(with = "String")]
     pub query: Option<String>,
-    /// Another player's public handle (e.g. "alice-0001"): list their public decks instead.
+    /// Another user's handle (e.g. "alice-0001"): list their public decks instead.
     #[schemars(length(max = MAX_HANDLE_CHARS))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub handle: Option<String>,
-    /// Only decks filed in this folder (from list_deck_folders). Not with `handle`.
+    /// Only decks filed in this folder (list_deck_folders). Not with `handle`.
     #[schemars(range(min = 1))]
     #[serde(default)]
     #[schemars(with = "i64")]
     pub folder_id: Option<i64>,
-    /// Decks per page (default 100).
+    /// Default 100.
     #[schemars(range(min = 1, max = MAX_DECKS_LISTED))]
     #[serde(default)]
     #[schemars(with = "u8")]
     pub limit: Option<u8>,
-    /// 1-based (default 1).
     #[schemars(range(min = 1, max = MAX_DECK_PAGE))]
     #[serde(default)]
     #[schemars(with = "u32")]
@@ -96,10 +95,10 @@ pub struct ListDecksInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct GetDeckInput {
-    /// From list_decks (with the same `handle`, for a public deck).
+    /// From list_decks (with `handle`: that user's public deck).
     #[schemars(range(min = 1))]
     pub deck_id: i64,
-    /// Another player's public handle (e.g. "alice-0001"): read their public deck instead.
+    /// Another user's handle (e.g. "alice-0001"): read their public deck instead.
     #[schemars(length(max = MAX_HANDLE_CHARS))]
     #[serde(default)]
     #[schemars(with = "String")]

@@ -68,7 +68,7 @@ pub struct GetBuildablePreconsInput {
     #[serde(default)]
     #[schemars(with = "String")]
     pub query: Option<String>,
-    /// A set code, e.g. "cmm".
+    /// Set code, e.g. "cmm".
     #[schemars(length(max = 20))]
     #[serde(default)]
     #[schemars(with = "String")]
@@ -83,12 +83,11 @@ pub struct GetBuildablePreconsInput {
     #[serde(default)]
     #[schemars(with = "RankSort")]
     pub sort: Option<RankSort>,
-    /// Precons per page (default 10).
+    /// Default 10.
     #[schemars(range(min = 1, max = 25))]
     #[serde(default)]
     #[schemars(with = "u8")]
     pub limit: Option<u8>,
-    /// 1-based (default 1).
     #[schemars(range(min = 1, max = MAX_PAGE))]
     #[serde(default)]
     #[schemars(with = "u32")]

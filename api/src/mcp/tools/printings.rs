@@ -28,7 +28,7 @@ pub struct ListPrintingsInput {
     /// The `id` of any printing of the card.
     #[schemars(length(min = 1, max = 200))]
     pub card_id: String,
-    /// 1-based page of 60 printings.
+    /// 60 printings a page.
     #[schemars(range(min = 1, max = MAX_PAGE))]
     #[serde(default)]
     #[schemars(with = "u32")]

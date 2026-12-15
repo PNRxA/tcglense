@@ -36,7 +36,7 @@ pub struct CreatePriceAlertInput {
     #[serde(default)]
     #[schemars(with = "String")]
     pub card_id: Option<String>,
-    /// A sealed product's `id` (search_products).
+    /// A product's `id` (search_products).
     #[schemars(length(min = 1, max = 200))]
     #[serde(default)]
     #[schemars(with = "String")]

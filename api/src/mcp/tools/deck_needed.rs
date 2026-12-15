@@ -109,23 +109,22 @@ pub struct GetNeededCardsInput {
     #[serde(default)]
     #[schemars(with = "DemandMode")]
     pub demand: Option<DemandMode>,
-    /// Only what this deck (from list_decks) still needs; see `demand`.
+    /// Only what this deck (list_decks) still needs; see `demand`.
     #[schemars(range(min = 1))]
     #[serde(default)]
     #[schemars(with = "i64")]
     pub deck_id: Option<i64>,
-    /// A precon `slug` (from search_precons or get_buildable_precons), instead of the
+    /// A precon's `slug` (search_precons, get_buildable_precons), instead of the
     /// decks. Not with `deck_id`, `mode` or `demand`.
     #[schemars(length(min = 1, max = 200))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub precon: Option<String>,
-    /// Cards per page (default 50).
+    /// Default 50.
     #[schemars(range(min = 1, max = 100))]
     #[serde(default)]
     #[schemars(with = "u8")]
     pub limit: Option<u8>,
-    /// 1-based (default 1).
     #[schemars(range(min = 1, max = 10000))]
     #[serde(default)]
     #[schemars(with = "u32")]
