@@ -332,21 +332,32 @@ fn color_rank_expr() -> SimpleExpr {
 
 /// The binder colour band for `sort=wubrg`: W 0, U 1, B 2, R 3, G 4, multicoloured 5,
 /// colourless 6, colourless lands 7. A card's colours are its `colors`; a multi-faced
-/// printing (a ` // ` type line) carries them per face, so an empty top-level `colors` there
-/// falls back to its colour identity (a transforming Delver files under blue, not
-/// colourless) — a single-faced colourless card keeps its empty `colors` (an Eldrazi with
-/// devoid, a Signet with coloured costs) whatever its identity. `colors` is
-/// `scryfall::map`'s comma-joined WUBRG list, so a mono card is exactly one letter. Every
-/// column is cards-only (unambiguous under the holdings join) and the expression is per-row
-/// arithmetic on them, never a subquery; the substring test is `Dialect::strpos`, which is
+/// printing carries them per face, so an empty top-level `colors` there falls back to its
+/// colour identity (a transforming Delver files under blue, not colourless) — a single-faced
+/// colourless card keeps its empty `colors` (an Eldrazi with devoid, a Signet with coloured
+/// costs) whatever its identity. Multi-faced is a ` // ` in the type line **or** the name:
+/// a Scryfall `reversible_card` printing is stored with `type_line` and `colors` both NULL
+/// (`scryfall::map`), so only its `X // X` name says it has faces. Such a printing with an
+/// empty identity as well has nothing to band by and stays colourless (6). The land test
+/// reads the **front** face only (the type line up to its first ` // `), so an
+/// `Artifact // Land` (Treasure Map) is colourless, not a land, while a `Land // …` front
+/// face is. `colors` is `scryfall::map`'s comma-joined WUBRG list, so a mono card is exactly
+/// one letter. The name is qualified (`"cards"."name"`) so it stays unambiguous under the
+/// holdings and set joins; every other column is cards-only. The expression is per-row
+/// arithmetic, never a subquery; the substring tests are `Dialect::strpos`, which is
 /// case-sensitive on both backends (`LIKE` is not on SQLite), so both band a card alike.
 fn wubrg_rank_expr(dialect: Dialect) -> SimpleExpr {
     let type_line = "COALESCE(type_line, '')";
-    let multi_faced = dialect.strpos(type_line, "' // '");
-    let land = dialect.strpos(type_line, "'Land'");
+    let name = "COALESCE(\"cards\".\"name\", '')";
+    let split = dialect.strpos(type_line, "' // '");
+    let multi_faced = format!("({split} > 0 OR {} > 0)", dialect.strpos(name, "' // '"));
+    let front = format!(
+        "CASE WHEN {split} > 0 THEN SUBSTR({type_line}, 1, {split} - 1) ELSE {type_line} END"
+    );
+    let land = dialect.strpos(&front, "'Land'");
     let shown = format!(
         "CASE WHEN colors IS NOT NULL AND colors <> '' THEN colors \
-         WHEN {multi_faced} > 0 THEN color_identity ELSE NULL END"
+         WHEN {multi_faced} THEN color_identity ELSE NULL END"
     );
     Expr::cust(format!(
         "CASE COALESCE({shown}, '') \
@@ -577,6 +588,52 @@ mod tests {
                 "bbb",
                 "2",
             ),
+            // `Artifact // Land` (Treasure Map): only the front face is read for the land
+            // test, so this colourless card files with the colourless cards, not the lands.
+            card(
+                14,
+                "Treasure Map // Treasure Cove",
+                None,
+                None,
+                "Artifact // Land",
+                "aaa",
+                "14",
+            ),
+            // A front-face-land MDFC with a coloured identity bands by that identity.
+            card(
+                15,
+                "Shatterskull Smashing // Shatterskull, the Hammer Pass",
+                None,
+                Some("R"),
+                "Sorcery // Land",
+                "aaa",
+                "15",
+            ),
+            // A colourless front-face land: the lands band.
+            card(
+                16,
+                "Westgate Ruins // Ruined Gate",
+                None,
+                None,
+                "Land // Artifact",
+                "aaa",
+                "16",
+            ),
+            // A Scryfall `reversible_card` printing is stored with `type_line` and `colors`
+            // both NULL — only its `X // X` name says it has faces — so it files under its
+            // identity (red), not colourless.
+            card::Model {
+                type_line: None,
+                ..card(
+                    13,
+                    "Reversible Bolt // Reversible Bolt",
+                    None,
+                    Some("R"),
+                    "",
+                    "aaa",
+                    "13",
+                )
+            },
         ] {
             c.into_active_model()
                 .insert(&db)
@@ -607,17 +664,17 @@ mod tests {
                 5, // W
                 4, 12, 11, 9, // U: Counterspell ×3 (aaa, bbb #2, bbb #10), then Delver
                 7, // B
-                3, // R
-                6, // G
-                8, // multicoloured
-                10, 2, // colourless by name: Eldrazi Devoid, Sol Ring
-                1, // lands last
+                3, 13, 15, // R: Lightning Bolt, the reversible card, the MDFC
+                6,  // G
+                8,  // multicoloured
+                10, 2, 14, // colourless by name: Eldrazi Devoid, Sol Ring, Treasure Map
+                1, 16, // lands last: Forest, the colourless front-face land
             ]
         );
         // A reversed band order keeps each band's own name order.
         assert_eq!(
             ids(SortDir::Desc).await,
-            vec![1, 10, 2, 8, 6, 3, 7, 4, 12, 11, 9, 5]
+            vec![1, 16, 10, 2, 14, 8, 6, 3, 13, 15, 7, 4, 12, 11, 9, 5]
         );
         assert_eq!(SortField::parse("wubrg").unwrap(), SortField::Wubrg);
         assert_eq!(SortField::Wubrg.default_dir(), SortDir::Asc);
