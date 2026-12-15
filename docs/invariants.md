@@ -2477,6 +2477,14 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   trimmed) and a unique `(league_id, name_key)` index — a clash is a **409**, a repeat inside one
   create request a **422**; `attach` maps seats to members by that same key and adds unmatched
   names as members.
+- **The SPA keeps the two caches coupled both ways** (`web/src/composables/useLeagues.ts`,
+  `useLifeCounter.ts`). Standings are derived from life games, so a life write that changes a
+  game's result or existence — finishing a league game, deleting any game — must call
+  `invalidateLeagues` (the `['leagues', game]` family); and a league write that creates, links
+  or unlinks a life game (start, attach, delete a match, delete the league) must refresh the
+  life-session queries, whose `league` ref it changed. A new life write that can change a result
+  (or a new league write that links a game) joins the matching side. League keys start with
+  `league`, which `useAuthCacheReset` treats as per-user.
 - **No MCP tools ride leagues yet.** The `*_for` cores are `pub(crate)` for when they do; adding
   one means the MCP rules (write scope in the dispatch seam, the confirmation sentence, the
   OAuth consent wording) apply then.

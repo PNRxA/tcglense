@@ -60,10 +60,12 @@ export function lifeSessionKey(game: string, sessionId: number) {
 export function useLifeSessionsQuery(
   game: Ref<string>,
   status?: Ref<LifeSessionStatus | undefined>,
+  enabled?: Ref<boolean>,
 ) {
   const options = {
     queryKey: ['life-sessions', game, status],
     queryFn: (token: string) => getLifeSessions(token, game.value, { status: status?.value }),
+    enabled,
   }
   return useAuthedQuery<{ data: LifeSession[] }>(options)
 }
@@ -106,6 +108,17 @@ export function useLifeDeckRecordsQuery(
 }
 
 // ----- Cache maintenance -----
+
+/**
+ * Mark every league read for a game stale. A league's standings and per-deck records are derived
+ * from its matches' life games, so a write that changes a game's result or existence (finish,
+ * delete) must call this — or the league page shows the old table when the user comes back from
+ * the game. The family key is `useLeagues.ts`'s (`['leagues', game, …]`); the helper lives here so
+ * the two composables don't import each other.
+ */
+export function invalidateLeagues(qc: QueryClient, game: string) {
+  qc.invalidateQueries({ queryKey: ['leagues', game] })
+}
 
 /** Adopt a write's authoritative session into the cache, and refresh the derived lists. */
 export function adoptSession(qc: QueryClient, game: string, detail: LifeSessionDetail) {
@@ -247,8 +260,11 @@ export function useFinishLifeSessionMutation() {
   const options = {
     mutationFn: (token: string, vars: FinishSessionVars) =>
       finishLifeSession(token, vars.game, vars.sessionId, vars.winnerPlayerId),
-    onSuccess: (detail: LifeSessionDetail, vars: FinishSessionVars) =>
-      adoptSession(qc, vars.game, detail),
+    onSuccess: (detail: LifeSessionDetail, vars: FinishSessionVars) => {
+      adoptSession(qc, vars.game, detail)
+      // A recorded result moves the standings of the league this game is a match of.
+      if (detail.league) invalidateLeagues(qc, vars.game)
+    },
   }
   return useAuthedMutation<LifeSessionDetail, FinishSessionVars>(options)
 }
@@ -262,6 +278,9 @@ export function useDeleteLifeSessionMutation() {
       qc.removeQueries({ queryKey: lifeSessionKey(vars.game, vars.sessionId) })
       invalidateLifeSessions(qc, vars.game)
       qc.invalidateQueries({ queryKey: ['life-deck-records', vars.game] })
+      // A deleted league game returns its match to pending and takes its result out of the
+      // standings. The detail is gone, so whether it was one is unknown — refresh them all.
+      invalidateLeagues(qc, vars.game)
     },
   }
   return useAuthedMutation<void, SessionVars>(options)
