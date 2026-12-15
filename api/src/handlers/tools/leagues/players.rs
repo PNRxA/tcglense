@@ -1,15 +1,15 @@
 //! Roster management: add a member, edit one (name, default deck or commander, dropped), and
 //! remove one. All take [`WritableUser`] and refuse a finished league (`409`).
 //!
-//! A member has no `user_id`, so every handler loads the league first ([`load_league`]) and
-//! only then the member within it ([`load_member`]) — a member id from someone else's league
-//! is a `404`.
+//! A member has no `user_id`, so every handler opens the league first
+//! ([`begin_league_write`], which locks it and proves it is the caller's) and only then loads
+//! the member within it ([`load_member`]) — a member id from someone else's league is a `404`.
 
 use axum::{Json, extract::State};
 use chrono::Utc;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, PaginatorTrait, QueryFilter,
-    QueryOrder, Set, TransactionTrait,
+    QueryOrder, Set,
 };
 
 use crate::auth::extractor::WritableUser;
@@ -18,13 +18,15 @@ use crate::entities::{league_match_player, league_player};
 use crate::error::AppError;
 use crate::extract::{JsonBody, Path};
 use crate::handlers::shared::{require_game, validate_name};
-use crate::handlers::tools::life::{require_single_link, resolve_commander_ref, resolve_deck_ref};
+use crate::handlers::tools::life::{
+    require_single_link, resolve_commander_ref_on, resolve_deck_ref_on,
+};
 use crate::state::AppState;
 
 use super::load::league_detail;
 use super::{
     AddLeaguePlayerRequest, LeagueDetail, MAX_PLAYER_NAME, MAX_ROSTER, UpdateLeaguePlayerRequest,
-    load_league, load_member, name_key, require_open, touch_league,
+    begin_league_write, load_member, name_key, require_open,
 };
 
 /// Add a league player
@@ -71,29 +73,28 @@ pub(crate) async fn add_league_player_for(
     payload: AddLeaguePlayerRequest,
 ) -> Result<LeagueDetail, AppError> {
     require_game(game)?;
-    let league = load_league(&state.db, user_id, game, league_id).await?;
+    let now = Utc::now();
+    let (txn, league) = begin_league_write(&state.db, user_id, game, league_id, now).await?;
     require_open(&league)?;
 
     let name = validate_name(&payload.name, "player name", MAX_PLAYER_NAME)?;
-    let deck_id = resolve_deck_ref(state, user_id, game, payload.deck_id).await?;
-    let commander_card_id = resolve_commander_ref(state, game, payload.commander_card_id).await?;
+    let deck_id = resolve_deck_ref_on(&txn, user_id, game, payload.deck_id).await?;
+    let commander_card_id = resolve_commander_ref_on(&txn, game, payload.commander_card_id).await?;
     require_single_link(deck_id, commander_card_id)?;
 
     let roster = LeaguePlayer::find()
         .filter(league_player::Column::LeagueId.eq(league.id))
         .order_by_desc(league_player::Column::Position)
-        .all(&state.db)
+        .all(&txn)
         .await?;
     if roster.len() >= MAX_ROSTER {
         return Err(AppError::Validation(format!(
             "a league can have at most {MAX_ROSTER} players"
         )));
     }
-    ensure_unique_name(&state.db, league.id, &name, None).await?;
+    ensure_unique_name(&txn, league.id, &name, None).await?;
     let position = roster.first().map_or(0, |m| m.position + 1);
 
-    let now = Utc::now();
-    let txn = state.db.begin().await?;
     league_player::ActiveModel {
         league_id: Set(league.id),
         position: Set(position),
@@ -108,7 +109,6 @@ pub(crate) async fn add_league_player_for(
     }
     .insert(&txn)
     .await?;
-    touch_league(&txn, league.id, now).await?;
     txn.commit().await?;
 
     league_detail(&state.db, league).await
@@ -163,14 +163,15 @@ pub(crate) async fn update_league_player_for(
     payload: UpdateLeaguePlayerRequest,
 ) -> Result<LeagueDetail, AppError> {
     require_game(game)?;
-    let league = load_league(&state.db, user_id, game, league_id).await?;
+    let now = Utc::now();
+    let (txn, league) = begin_league_write(&state.db, user_id, game, league_id, now).await?;
     require_open(&league)?;
-    let member = load_member(&state.db, league.id, player_id).await?;
+    let member = load_member(&txn, league.id, player_id).await?;
 
     let name = match payload.name {
         Some(name) => {
             let name = validate_name(&name, "player name", MAX_PLAYER_NAME)?;
-            ensure_unique_name(&state.db, league.id, &name, Some(member.id)).await?;
+            ensure_unique_name(&txn, league.id, &name, Some(member.id)).await?;
             Some(name)
         }
         None => None,
@@ -183,11 +184,11 @@ pub(crate) async fn update_league_player_for(
     let deck_named = deck_change.is_some();
     let commander_named = commander_change.is_some();
     let new_deck = match deck_change {
-        Some(deck) => resolve_deck_ref(state, user_id, game, deck).await?,
+        Some(deck) => resolve_deck_ref_on(&txn, user_id, game, deck).await?,
         None => member.deck_id,
     };
     let new_commander = match commander_change {
-        Some(card) => resolve_commander_ref(state, game, card).await?,
+        Some(card) => resolve_commander_ref_on(&txn, game, card).await?,
         None => member.commander_card_id,
     };
     let (deck_id, commander_card_id) = match (deck_named, commander_named) {
@@ -197,7 +198,6 @@ pub(crate) async fn update_league_player_for(
     };
     require_single_link(deck_id, commander_card_id)?;
 
-    let now = Utc::now();
     let mut active: league_player::ActiveModel = member.into();
     if let Some(name) = name {
         active.name_key = Set(name_key(&name));
@@ -209,9 +209,7 @@ pub(crate) async fn update_league_player_for(
         active.dropped = Set(dropped);
     }
     active.updated_at = Set(now);
-    let txn = state.db.begin().await?;
     active.update(&txn).await?;
-    touch_league(&txn, league.id, now).await?;
     txn.commit().await?;
 
     league_detail(&state.db, league).await
@@ -260,13 +258,16 @@ pub(crate) async fn remove_league_player_for(
     player_id: i32,
 ) -> Result<LeagueDetail, AppError> {
     require_game(game)?;
-    let league = load_league(&state.db, user_id, game, league_id).await?;
+    let now = Utc::now();
+    let (txn, league) = begin_league_write(&state.db, user_id, game, league_id, now).await?;
     require_open(&league)?;
-    let member = load_member(&state.db, league.id, player_id).await?;
+    let member = load_member(&txn, league.id, player_id).await?;
 
+    // Read under the league's lock, so a pairing racing this removal either committed first
+    // (and this is the 409) or waits for it (and can no longer seat the member).
     let paired = LeagueMatchPlayer::find()
         .filter(league_match_player::Column::LeaguePlayerId.eq(member.id))
-        .count(&state.db)
+        .count(&txn)
         .await?;
     if paired > 0 {
         return Err(AppError::Conflict(
@@ -274,11 +275,8 @@ pub(crate) async fn remove_league_player_for(
         ));
     }
 
-    let now = Utc::now();
-    let txn = state.db.begin().await?;
     LeaguePlayer::delete_by_id(member.id).exec(&txn).await?;
     renumber(&txn, league.id, now).await?;
-    touch_league(&txn, league.id, now).await?;
     txn.commit().await?;
 
     league_detail(&state.db, league).await

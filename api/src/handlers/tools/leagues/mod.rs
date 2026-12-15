@@ -9,7 +9,7 @@
 //! game's seat results are what the standings fold reads.
 //!
 //! Single-owner like a tracked game: a member and a match have **no `user_id`**, so every route
-//! calls [`load_league`] first and a league that isn't the caller's — or a member / match that
+//! calls [`load_league`] (a write: [`begin_league_write`]) first and a league that isn't the caller's — or a member / match that
 //! isn't in it — is a **404, not a 403**.
 //!
 //! Invariants worth keeping (the full list is `docs/invariants.md` → "Tools: leagues"):
@@ -26,6 +26,8 @@
 //! - **A life session is never deleted from here.** Deleting a match or a league clears the
 //!   seat links it made and leaves the games alone.
 //! - **Pairing is drawn by the server** ([`pairing`]) from the engine's RNG, never supplied.
+//! - **Every write locks the league row first, then decides** ([`begin_league_write`]): every
+//!   gate is read through the transaction that holds the lock, never on `state.db` before it.
 //!
 //! Every route is in the router's `private` group ([`AuthUser`] reads / [`WritableUser`]
 //! writes, `Cache-Control: no-store`, per-user rate limited, the General class).
@@ -37,7 +39,10 @@
 //! [`league_match_player`]: crate::entities::league_match_player
 
 use sea_orm::prelude::DateTimeUtc;
-use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter};
+use sea_orm::{
+    ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction, EntityTrait,
+    QueryFilter, TransactionTrait,
+};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::entities::prelude::{League, LeagueMatch, LeaguePlayer};
@@ -524,19 +529,40 @@ pub(crate) fn validate_round(round: i32) -> Result<i32, AppError> {
     )))
 }
 
-/// Bump a league's `updated_at` so an edit bubbles it up.
-pub(crate) async fn touch_league<C: ConnectionTrait>(
-    db: &C,
+/// Open a league write: begin a transaction and take the league row's **write lock as its
+/// first statement** — the owner-scoped bump of `updated_at` (so an edit bubbles the league up)
+/// — then read the league back through it. Every league write starts here and decides only
+/// from what it reads through the returned transaction, so two writes to one league serialise
+/// and the second sees the first's rows: no duplicate round, no table number drawn twice, no
+/// member removed while a pairing seats them, no cap passed by two at once.
+///
+/// Write-first is what makes this hold on both backends: on Postgres the `UPDATE` takes the
+/// row lock (a concurrent writer waits, then reads the committed rows — read committed); on
+/// SQLite the deferred transaction takes the database write lock before it has read anything,
+/// so it never holds a read snapshot it must later upgrade (`SQLITE_BUSY_SNAPSHOT`). An
+/// unknown, foreign or other-game league updates nothing and is the usual **404**; the returned
+/// model carries the stored `updated_at`, so a write's echo matches a following read.
+pub(crate) async fn begin_league_write(
+    db: &DatabaseConnection,
+    user_id: i32,
+    game: &str,
     league_id: i32,
     now: DateTimeUtc,
-) -> Result<(), AppError> {
+) -> Result<(DatabaseTransaction, league::Model), AppError> {
     use sea_orm::sea_query::Expr;
-    League::update_many()
+    let txn = db.begin().await?;
+    let locked = League::update_many()
         .col_expr(league::Column::UpdatedAt, Expr::value(now))
         .filter(league::Column::Id.eq(league_id))
-        .exec(db)
+        .filter(league::Column::UserId.eq(user_id))
+        .filter(league::Column::Game.eq(game))
+        .exec(&txn)
         .await?;
-    Ok(())
+    if locked.rows_affected == 0 {
+        return Err(AppError::NotFound("league not found".to_string()));
+    }
+    let league = load_league(&txn, user_id, game, league_id).await?;
+    Ok((txn, league))
 }
 
 /// Which league match a tracked game is, for the life detail's link back: one indexed lookup on

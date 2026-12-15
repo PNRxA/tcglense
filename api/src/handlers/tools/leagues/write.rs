@@ -24,7 +24,7 @@ use super::{
     CreateLeagueRequest, DEFAULT_DRAW_POINTS, DEFAULT_LOSS_POINTS, DEFAULT_POD_SIZE,
     DEFAULT_STARTING_LIFE, DEFAULT_WIN_POINTS, LEAGUE_ACTIVE, LEAGUE_FINISHED, LeagueDetail,
     MAX_FORMAT, MAX_LEAGUE_NAME, MAX_LEAGUES_PER_GAME, MAX_PLAYER_NAME, MAX_ROSTER,
-    UpdateLeagueRequest, load_league, name_key, validate_pod_size, validate_points,
+    UpdateLeagueRequest, begin_league_write, name_key, validate_pod_size, validate_points,
 };
 
 /// Create a league
@@ -201,7 +201,8 @@ pub(crate) async fn update_league_for(
     payload: UpdateLeagueRequest,
 ) -> Result<LeagueDetail, AppError> {
     require_game(game)?;
-    let league = load_league(&state.db, user_id, game, league_id).await?;
+    let now = Utc::now();
+    let (txn, league) = begin_league_write(&state.db, user_id, game, league_id, now).await?;
 
     let mut active: league::ActiveModel = league.into();
     if let Some(name) = payload.name {
@@ -234,8 +235,9 @@ pub(crate) async fn update_league_for(
         }
         active.status = Set(status.to_string());
     }
-    active.updated_at = Set(Utc::now());
-    let league = active.update(&state.db).await?;
+    active.updated_at = Set(now);
+    let league = active.update(&txn).await?;
+    txn.commit().await?;
 
     league_detail(&state.db, league).await
 }
@@ -280,16 +282,17 @@ pub(crate) async fn delete_league_for(
     league_id: i32,
 ) -> Result<(), AppError> {
     require_game(game)?;
-    let league = load_league(&state.db, user_id, game, league_id).await?;
+    let (txn, league) = begin_league_write(&state.db, user_id, game, league_id, Utc::now()).await?;
+    // Under the league's lock, so a member added concurrently is either in this list or
+    // never added (its write waits, then finds no league).
     let member_ids: Vec<i32> = LeaguePlayer::find()
         .filter(league_player::Column::LeagueId.eq(league.id))
-        .all(&state.db)
+        .all(&txn)
         .await?
         .into_iter()
         .map(|m| m.id)
         .collect();
 
-    let txn = state.db.begin().await?;
     if !member_ids.is_empty() {
         LifeSessionPlayer::update_many()
             .col_expr(

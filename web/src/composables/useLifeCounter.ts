@@ -61,10 +61,14 @@ export function useLifeSessionsQuery(
   game: Ref<string>,
   status?: Ref<LifeSessionStatus | undefined>,
   enabled?: Ref<boolean>,
+  limit?: number,
 ) {
   const options = {
-    queryKey: ['life-sessions', game, status],
-    queryFn: (token: string) => getLifeSessions(token, game.value, { status: status?.value }),
+    // `limit` (absent = the server's default page) is part of the key, so a longer page never
+    // answers from — or overwrites — the default one's cache entry.
+    queryKey: ['life-sessions', game, status, ...(limit === undefined ? [] : [limit])],
+    queryFn: (token: string) =>
+      getLifeSessions(token, game.value, { status: status?.value, limit }),
     enabled,
   }
   return useAuthedQuery<{ data: LifeSession[] }>(options)

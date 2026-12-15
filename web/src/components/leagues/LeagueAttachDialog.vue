@@ -14,12 +14,15 @@ import LeagueRoundSelect from '@/components/leagues/LeagueRoundSelect.vue'
 import { useLifeSessionsQuery } from '@/composables/useLifeCounter'
 import type { LeagueDetail, LifeSession } from '@/lib/api'
 import type { AttachLeagueMatchBody } from '@/lib/api/leagues'
+import { LIFE_SESSIONS_MAX_LIMIT } from '@/lib/api/life'
 import { attachedSessionIds, defaultRound } from '@/lib/leagues'
 
 // File a game you already tracked on the life counter as a league table — active or finished.
 // The server matches each seat to a roster member by name (case-insensitively) and adds a name it
 // doesn't know as a new member, so the copy says so before the user picks. Games already in this
-// league are left out; one in another league is the server's 409, shown as its message.
+// league are left out; one in another league is the server's 409, shown as its message. The list
+// is the server's largest page of newest games; when it comes back full there may be older ones,
+// so the copy never claims to have shown every game.
 const props = defineProps<{
   detail: LeagueDetail
   game: string
@@ -34,7 +37,11 @@ const { data, isPending, isError } = useLifeSessionsQuery(
   computed(() => props.game),
   undefined,
   open,
+  LIFE_SESSIONS_MAX_LIMIT,
 )
+
+/** A full page: older games may exist beyond it. */
+const truncated = computed(() => (data.value?.data.length ?? 0) >= LIFE_SESSIONS_MAX_LIMIT)
 
 const taken = computed(() => attachedSessionIds(props.detail))
 /** Games that can become a table: not already here, and with a table to speak of. */
@@ -118,12 +125,23 @@ function submit() {
               </span>
             </label>
           </div>
+          <p v-else-if="truncated" class="text-muted-foreground text-sm">
+            No games to add among your {{ LIFE_SESSIONS_MAX_LIMIT }} most recent — each one of two
+            or more players is already in this league.
+          </p>
           <p v-else-if="data?.data.length" class="text-muted-foreground text-sm">
             No games to add — every game of two or more players you've tracked is already in this
             league.
           </p>
           <p v-else class="text-muted-foreground text-sm">
             You haven't tracked any games on the life counter yet.
+          </p>
+          <p
+            v-if="sessions.length && truncated"
+            class="text-muted-foreground mt-2 text-xs"
+            data-testid="league-attach-truncated"
+          >
+            Only your {{ LIFE_SESSIONS_MAX_LIMIT }} most recent games are shown.
           </p>
         </fieldset>
 

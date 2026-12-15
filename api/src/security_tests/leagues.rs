@@ -1184,3 +1184,162 @@ async fn a_member_default_deck_seats_them_and_a_deleted_deck_reads_as_unknown() 
     .await;
     assert_eq!(status, StatusCode::OK);
 }
+
+/// Every write's echo carries the league header as stored — its `updated_at` is the value the
+/// write itself bumped, the same a following read answers, never the one loaded before it.
+#[tokio::test]
+async fn every_write_echo_carries_the_stored_updated_at() {
+    let app = test_app().await;
+    let (access, _) = register(&app, "echo@example.com", PW).await;
+    let detail = duel_league(&app, &access).await;
+    let id = league_id(&detail);
+    let base = format!("/api/tools/mtg/leagues/{id}");
+
+    async fn same_as_get(app: &TestApp, token: &str, id: i64, echo: &Value, what: &str) {
+        let read = get_league(app, token, id).await;
+        assert_eq!(
+            echo["league"]["updated_at"], read["league"]["updated_at"],
+            "{what}: echo {echo:?} vs read {read:?}"
+        );
+    }
+
+    let mut last = detail["league"]["updated_at"].clone();
+    let mut check = async |echo: Value, what: &str| {
+        same_as_get(&app, &access, id, &echo, what).await;
+        assert_ne!(echo["league"]["updated_at"], last, "{what} bumped nothing");
+        last = echo["league"]["updated_at"].clone();
+        echo
+    };
+
+    let (status, echo) = call(
+        &app,
+        "POST",
+        &format!("{base}/players"),
+        &access,
+        json!({ "name": "Eve" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{echo:?}");
+    let echo = check(echo, "add player").await;
+    let eve = member_id(&echo, "Eve");
+
+    let (status, echo) = call(
+        &app,
+        "PATCH",
+        &format!("{base}/players/{eve}"),
+        &access,
+        json!({ "name": "Evie" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{echo:?}");
+    check(echo, "update player").await;
+
+    let (status, echo) = bare(&app, "DELETE", &format!("{base}/players/{eve}"), &access).await;
+    assert_eq!(status, StatusCode::OK, "{echo:?}");
+    check(echo, "remove player").await;
+
+    let (status, echo) = call(&app, "PATCH", &base, &access, json!({ "name": "Wed" })).await;
+    assert_eq!(status, StatusCode::OK, "{echo:?}");
+    check(echo, "update league").await;
+
+    let (status, echo) = call(&app, "POST", &format!("{base}/rounds"), &access, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{echo:?}");
+    check(echo, "draw round").await;
+
+    let ann = member_id(&detail, "Ann");
+    let bo = member_id(&detail, "Bo");
+    let (status, echo) = call(
+        &app,
+        "POST",
+        &format!("{base}/matches"),
+        &access,
+        json!({ "player_ids": [ann, bo] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{echo:?}");
+    let echo = check(echo, "manual match").await;
+    let manual = matches_of(&echo)
+        .into_iter()
+        .map(|m| m["id"].as_i64().expect("match id"))
+        .max()
+        .expect("a match");
+
+    let (status, echo) = bare(&app, "DELETE", &format!("{base}/matches/{manual}"), &access).await;
+    assert_eq!(status, StatusCode::OK, "{echo:?}");
+    check(echo, "delete match").await;
+
+    let game = life_game(&app, &access, &["Ann", "Bo"]).await;
+    let session_id = game["session"]["id"].as_i64().expect("session id");
+    let (status, echo) = call(
+        &app,
+        "POST",
+        &format!("{base}/matches/attach"),
+        &access,
+        json!({ "session_id": session_id, "round": 2 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{echo:?}");
+    check(echo, "attach").await;
+
+    let pending = matches_of(&get_league(&app, &access, id).await)
+        .into_iter()
+        .find(|m| m["state"] == "pending")
+        .and_then(|m| m["id"].as_i64())
+        .expect("a pending match");
+    let (status, started) = bare(
+        &app,
+        "POST",
+        &format!("{base}/matches/{pending}/start"),
+        &access,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{started:?}");
+    check(started["league"].clone(), "start match").await;
+}
+
+/// Concurrent draws of the next round serialise on the league's lock: exactly one draws round
+/// 1 and every other sees it unfinished (409) — never a duplicate round with every member
+/// paired twice. Runs over a file-backed SQLite pool of several connections
+/// ([`concurrent_sqlite_db`]), so the requests' transactions really overlap.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_round_draws_draw_exactly_one_round() {
+    const N: usize = 6;
+    let (db, path) = concurrent_sqlite_db("league-rounds").await;
+    let app = test_app_over(test_state_over(db.clone()));
+    let token = verified_account_token(&app, "league-race@example.com").await;
+    let detail = duel_league(&app, &token).await;
+    let id = league_id(&detail);
+
+    let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(N));
+    let tasks: Vec<_> = (0..N)
+        .map(|_| {
+            let router = app.router.clone();
+            let token = token.clone();
+            let barrier = barrier.clone();
+            let uri = format!("/api/tools/mtg/leagues/{id}/rounds");
+            tokio::spawn(async move {
+                barrier.wait().await;
+                let (status, _, body) =
+                    send(&router, json_with_bearer("POST", &uri, &token, json!({}))).await;
+                (status, body)
+            })
+        })
+        .collect();
+    let mut ok = 0;
+    for task in tasks {
+        let (status, body) = task.await.expect("draw task");
+        match status {
+            StatusCode::OK => ok += 1,
+            StatusCode::CONFLICT => {}
+            other => panic!("unexpected {other}: {body:?}"),
+        }
+    }
+    assert_eq!(ok, 1, "exactly one draw wins");
+
+    let after = get_league(&app, &token, id).await;
+    let matches = matches_of(&after);
+    assert_eq!(matches.len(), 2, "one round of two duels: {after:?}");
+    assert!(matches.iter().all(|m| m["round"] == 1), "{after:?}");
+    db.close().await.expect("close");
+    remove_sqlite_files(&path);
+}

@@ -705,8 +705,8 @@ pub(crate) fn require_active(session: &life_session::Model) -> Result<(), AppErr
 }
 
 /// A session's seats in display order.
-pub(crate) async fn seats_of(
-    db: &sea_orm::DatabaseConnection,
+pub(crate) async fn seats_of<C: sea_orm::ConnectionTrait>(
+    db: &C,
     session_id: i32,
 ) -> Result<Vec<life_session_player::Model>, AppError> {
     Ok(LifeSessionPlayer::find()
@@ -920,13 +920,24 @@ pub(crate) async fn resolve_deck_ref(
     game: &str,
     deck_id: Option<i32>,
 ) -> Result<Option<i32>, AppError> {
+    resolve_deck_ref_on(&state.db, user_id, game, deck_id).await
+}
+
+/// [`resolve_deck_ref`] against an arbitrary connection — a league write resolves a member's
+/// default deck through the transaction that holds its league's lock.
+pub(crate) async fn resolve_deck_ref_on<C: sea_orm::ConnectionTrait>(
+    db: &C,
+    user_id: i32,
+    game: &str,
+    deck_id: Option<i32>,
+) -> Result<Option<i32>, AppError> {
     let Some(id) = deck_id else {
         return Ok(None);
     };
     let exists = Deck::find_by_id(id)
         .filter(deck::Column::UserId.eq(user_id))
         .filter(deck::Column::Game.eq(game))
-        .one(&state.db)
+        .one(db)
         .await?
         .is_some();
     if !exists {
@@ -942,6 +953,15 @@ pub(crate) async fn resolve_commander_ref(
     game: &str,
     external_id: Option<String>,
 ) -> Result<Option<i32>, AppError> {
+    resolve_commander_ref_on(&state.db, game, external_id).await
+}
+
+/// [`resolve_commander_ref`] against an arbitrary connection — see [`resolve_deck_ref_on`].
+pub(crate) async fn resolve_commander_ref_on<C: sea_orm::ConnectionTrait>(
+    db: &C,
+    game: &str,
+    external_id: Option<String>,
+) -> Result<Option<i32>, AppError> {
     let Some(external_id) = external_id.filter(|id| !id.trim().is_empty()) else {
         return Ok(None);
     };
@@ -951,7 +971,7 @@ pub(crate) async fn resolve_commander_ref(
         .filter(card::Column::Game.eq(game))
         .filter(card::Column::ExternalId.eq(external_id.trim()))
         .into_tuple()
-        .one(&state.db)
+        .one(db)
         .await?;
     id.map(Some)
         .ok_or_else(|| AppError::NotFound("card not found".to_string()))

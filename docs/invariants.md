@@ -2416,9 +2416,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
 - **A league is a single-owner container over the life counter** (`/api/tools/{game}/leagues`,
   `api/src/handlers/tools/leagues/`; tables `leagues` / `league_players` / `league_matches` /
   `league_match_players`). A roster member and a match have **no `user_id`**, so every nested
-  route calls `load_league` first (then `load_member` / `load_match` scoped to that league): an
-  unknown, foreign, or other-league league / member / match id is a **404, never 403** — on
-  every route. A member id in a manual match's `player_ids` that isn't on this roster is a
+  route calls `load_league` first — a write `begin_league_write` (below) — then `load_member` /
+  `load_match` scoped to that league: an unknown, foreign, or other-league league / member /
+  match id is a **404, never 403** — on every route. A member id in a manual match's `player_ids` that isn't on this roster is a
   **422** (the league itself was found; the body is wrong). Reads take `AuthUser`, writes
   `WritableUser`, all in the router's `private` group (no-store, the General per-user class).
 - **Standings and per-deck records are match-driven and derived, never stored.** The one fold
@@ -2461,6 +2461,26 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   **one transaction**, the link a compare-and-set on the `session_id` it read (a concurrent
   double start is a 409, never two games); it respects the life session cap; the seats are the
   paired members in order with their default deck/commander only if it still resolves.
+- **Every league write locks the league row first, then decides.** Each write core (roster
+  add / edit / remove, draw a round, pair by hand, attach, start, delete a match, the header
+  `PATCH` incl. finish / reopen, delete the league) opens with `begin_league_write`
+  (`leagues/mod.rs`): the transaction's **first statement** is the owner-scoped bump of
+  `leagues.updated_at` (an unknown / foreign league updates nothing → 404), and only then does
+  it load the league, `LeagueData`, members, matches, deck/commander refs and the life session
+  **through that transaction** and run every gate (finished → 409, the latest round unfinished
+  → 409, `round = latest + 1`, the next table number, the roster / match caps, "member is in a
+  match" → 409, name clashes). Write-first is the codebase's idiom (`touch_deck` first): on
+  Postgres the `UPDATE` takes the row lock and the waiter reads the committed rows; on SQLite
+  the deferred transaction holds the write lock before any read, so it can't
+  `SQLITE_BUSY_SNAPSHOT`. Never read a gate on `state.db` before the transaction (two requests
+  both pass it: a duplicate round, a member removed while a pairing seats them) and never touch
+  `state.db` inside it (the SQLite pool is one connection). The echo is built from the league
+  read inside the transaction, so its `updated_at` is the stored one. The one cross-league race
+  — the same game attached into two leagues at once — is decided by the unique `session_id`
+  index and mapped to the same **409** (`matches.rs` `match_insert_error`). Creating a league
+  has no row to lock: its 200-per-game cap is a read before the insert (a soft bound). Pinned by
+  `security_tests::leagues::concurrent_round_draws_draw_exactly_one_round` (a multi-connection
+  file-backed SQLite pool).
 - **Pairing is drawn by the server** (`pairing.rs`, pure, the RNG injected — production uses
   `play::rng::PlayRng::from_entropy`, the online table's fair shuffle; never client-supplied or
   seeded). `swiss` = shuffle then a stable sort by points; `random` = the shuffle. Pod size 2: a

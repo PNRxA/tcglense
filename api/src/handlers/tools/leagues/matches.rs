@@ -1,6 +1,8 @@
 //! Rounds and matches: draw the next round, pair members by hand, attach an existing
 //! life-counter game, start a match as a new game, and delete a match. All take
-//! [`WritableUser`] and refuse a finished league (`409`).
+//! [`WritableUser`] and refuse a finished league (`409`), and every one opens with
+//! [`begin_league_write`] — the league row locked first, then every gate (the latest round's
+//! state, the next round and table number, the caps) read through that transaction.
 //!
 //! The only writes this module makes outside the league's own tables are to a tracked game's
 //! seats — `life_session_players.league_player_id`, the roster member sitting there — and to
@@ -14,10 +16,10 @@ use chrono::Utc;
 use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder, Set,
-    TransactionTrait,
 };
 
 use crate::auth::extractor::WritableUser;
+use crate::db::is_unique_violation;
 use crate::entities::prelude::{
     LeagueMatch, LeagueMatchPlayer, LeaguePlayer, LifeSession, LifeSessionPlayer,
 };
@@ -30,7 +32,7 @@ use crate::handlers::shared::require_game;
 use crate::handlers::tools::life::counters::default_counters_for;
 use crate::handlers::tools::life::{
     MAX_SESSION_NAME, NewSession, ResolvedSeat, commanders_by_id, deck_names_by_id,
-    default_layout_for, default_rotation_for, insert_session_on, load_session,
+    default_layout_for, default_rotation_for, insert_session_on, load_session_on,
     require_session_capacity, seats_of, session_detail,
 };
 use crate::play::rng::PlayRng;
@@ -42,7 +44,7 @@ use super::standings::{self, Scoring};
 use super::{
     AttachLeagueMatchRequest, CreateLeagueMatchRequest, CreateLeagueRoundRequest, LeagueDetail,
     LeagueMatchStarted, MATCH_ACTIVE, MATCH_PENDING, MAX_MATCHES, MAX_POD_SIZE, MAX_ROSTER,
-    MAX_ROUNDS, load_league, load_match, name_key, require_open, touch_league, validate_pod_size,
+    MAX_ROUNDS, begin_league_write, load_match, name_key, require_open, validate_pod_size,
     validate_round,
 };
 
@@ -97,7 +99,8 @@ pub(crate) async fn create_round_for(
     payload: CreateLeagueRoundRequest,
 ) -> Result<LeagueDetail, AppError> {
     require_game(game)?;
-    let league = load_league(&state.db, user_id, game, league_id).await?;
+    let now = Utc::now();
+    let (txn, league) = begin_league_write(&state.db, user_id, game, league_id, now).await?;
     require_open(&league)?;
     let method = Method::parse(payload.method.as_deref())
         .ok_or_else(|| AppError::Validation("method must be swiss or random".to_string()))?;
@@ -106,7 +109,9 @@ pub(crate) async fn create_round_for(
         None => league.pod_size,
     };
 
-    let data = LeagueData::load(&state.db, league).await?;
+    // Read under the league's lock: a concurrent draw has either committed its round (and this
+    // one sees it unfinished — a 409) or waits for this one to commit.
+    let data = LeagueData::load(&txn, league).await?;
     let latest = data.latest_round();
     let unfinished = data
         .matches
@@ -126,7 +131,7 @@ pub(crate) async fn create_round_for(
 
     // Points as the standings fold scores them right now — the same derivation the detail
     // shows, so swiss pairs exactly the table the organiser is looking at.
-    let refs = data.refs(&state.db).await?;
+    let refs = data.refs(&txn).await?;
     let members = data.fold_members();
     let scoring = Scoring {
         win: i64::from(data.league.win_points),
@@ -167,8 +172,6 @@ pub(crate) async fn create_round_for(
         )));
     }
 
-    let now = Utc::now();
-    let txn = state.db.begin().await?;
     for (index, pod) in pods.iter().enumerate() {
         insert_match(
             &txn,
@@ -181,7 +184,6 @@ pub(crate) async fn create_round_for(
         )
         .await?;
     }
-    touch_league(&txn, data.league.id, now).await?;
     txn.commit().await?;
 
     league_detail(&state.db, data.league).await
@@ -231,7 +233,8 @@ pub(crate) async fn create_match_for(
     payload: CreateLeagueMatchRequest,
 ) -> Result<LeagueDetail, AppError> {
     require_game(game)?;
-    let league = load_league(&state.db, user_id, game, league_id).await?;
+    let now = Utc::now();
+    let (txn, league) = begin_league_write(&state.db, user_id, game, league_id, now).await?;
     require_open(&league)?;
 
     let ids = payload.player_ids;
@@ -247,7 +250,7 @@ pub(crate) async fn create_match_for(
         ));
     }
 
-    let data = LeagueData::load(&state.db, league).await?;
+    let data = LeagueData::load(&txn, league).await?;
     let roster: HashSet<i32> = data.members.iter().map(|m| m.id).collect();
     // A foreign or unknown id is a bad request body, not a missing resource — the league itself
     // was found — so it is a 422 like any other invalid list entry.
@@ -259,8 +262,6 @@ pub(crate) async fn create_match_for(
     let round = target_round(&data, payload.round)?;
     require_match_capacity(&data)?;
 
-    let now = Utc::now();
-    let txn = state.db.begin().await?;
     insert_match(
         &txn,
         data.league.id,
@@ -271,7 +272,6 @@ pub(crate) async fn create_match_for(
         now,
     )
     .await?;
-    touch_league(&txn, data.league.id, now).await?;
     txn.commit().await?;
 
     league_detail(&state.db, data.league).await
@@ -334,22 +334,25 @@ pub(crate) async fn attach_match_for(
     payload: AttachLeagueMatchRequest,
 ) -> Result<LeagueDetail, AppError> {
     require_game(game)?;
-    let league = load_league(&state.db, user_id, game, league_id).await?;
+    let now = Utc::now();
+    let (txn, league) = begin_league_write(&state.db, user_id, game, league_id, now).await?;
     require_open(&league)?;
-    let session = load_session(state, user_id, game, payload.session_id).await?;
-    if session_in_a_match(&state.db, session.id).await? {
-        return Err(AppError::Conflict(
-            "this game is already a league match".to_string(),
-        ));
+    let session = load_session_on(&txn, user_id, game, payload.session_id).await?;
+    // Under this league's lock a second attach of the same game *here* waits and then sees the
+    // first's match. One racing it into a **different** league holds another lock; the unique
+    // `session_id` index decides that race, and `insert_match` answers its loser with this
+    // same 409.
+    if session_in_a_match(&txn, session.id).await? {
+        return Err(already_a_match());
     }
-    let seats = seats_of(&state.db, session.id).await?;
+    let seats = seats_of(&txn, session.id).await?;
     if seats.len() < 2 {
         return Err(AppError::Validation(
             "a league match needs at least two players".to_string(),
         ));
     }
 
-    let data = LeagueData::load(&state.db, league).await?;
+    let data = LeagueData::load(&txn, league).await?;
     let round = target_round(&data, payload.round)?;
     require_match_capacity(&data)?;
 
@@ -387,14 +390,14 @@ pub(crate) async fn attach_match_for(
     // A new member carries the seat's deck or commander as their default — only if it still
     // resolves (scoped to the caller's decks / this game's catalog), never a dangling id.
     let decks = deck_names_by_id(
-        &state.db,
+        &txn,
         user_id,
         game,
         new_members.iter().filter_map(|s| s.deck_id).collect(),
     )
     .await?;
     let commanders = commanders_by_id(
-        &state.db,
+        &txn,
         game,
         new_members
             .iter()
@@ -403,23 +406,14 @@ pub(crate) async fn attach_match_for(
     )
     .await?;
 
-    let now = Utc::now();
-    let mut next_position = data
+    let first_position = data
         .members
         .iter()
         .map(|m| m.position + 1)
         .max()
         .unwrap_or(0);
-    let txn = state.db.begin().await?;
-    // The unique index is the backstop; re-check inside the transaction so an ordinary double
-    // submit is a clean 409 rather than the index violation.
-    if session_in_a_match(&txn, session.id).await? {
-        return Err(AppError::Conflict(
-            "this game is already a league match".to_string(),
-        ));
-    }
     let mut created = Vec::with_capacity(new_members.len());
-    for seat in &new_members {
+    for (next_position, seat) in (first_position..).zip(&new_members) {
         let name = seat.name.trim().to_string();
         let member = league_player::ActiveModel {
             league_id: Set(data.league.id),
@@ -436,8 +430,19 @@ pub(crate) async fn attach_match_for(
             ..Default::default()
         }
         .insert(&txn)
-        .await?;
-        next_position += 1;
+        .await
+        .map_err(|err| {
+            // The roster's unique `(league_id, name_key)`: unreachable under the league's
+            // lock (the names were read through it), but a clash is a 409, never a 500.
+            if is_unique_violation(&err) {
+                AppError::Conflict(format!(
+                    "a player named \"{}\" is already in this league",
+                    seat.name.trim()
+                ))
+            } else {
+                err.into()
+            }
+        })?;
         created.push(member.id);
     }
 
@@ -469,7 +474,6 @@ pub(crate) async fn attach_match_for(
         now,
     )
     .await?;
-    touch_league(&txn, data.league.id, now).await?;
     txn.commit().await?;
 
     league_detail(&state.db, data.league).await
@@ -518,12 +522,10 @@ pub(crate) async fn delete_match_for(
     match_id: i32,
 ) -> Result<LeagueDetail, AppError> {
     require_game(game)?;
-    let league = load_league(&state.db, user_id, game, league_id).await?;
+    let (txn, league) = begin_league_write(&state.db, user_id, game, league_id, Utc::now()).await?;
     require_open(&league)?;
-    let found = load_match(&state.db, league.id, match_id).await?;
+    let found = load_match(&txn, league.id, match_id).await?;
 
-    let now = Utc::now();
-    let txn = state.db.begin().await?;
     if let Some(session_id) = found.session_id {
         // A game is in at most one match, so every link in it is this match's.
         LifeSessionPlayer::update_many()
@@ -536,7 +538,6 @@ pub(crate) async fn delete_match_for(
             .await?;
     }
     LeagueMatch::delete_by_id(found.id).exec(&txn).await?;
-    touch_league(&txn, league.id, now).await?;
     txn.commit().await?;
 
     league_detail(&state.db, league).await
@@ -591,21 +592,22 @@ pub(crate) async fn start_match_for(
     match_id: i32,
 ) -> Result<LeagueMatchStarted, AppError> {
     require_game(game)?;
-    let league = load_league(&state.db, user_id, game, league_id).await?;
+    let now = Utc::now();
+    let (txn, league) = begin_league_write(&state.db, user_id, game, league_id, now).await?;
     require_open(&league)?;
-    let found = load_match(&state.db, league.id, match_id).await?;
+    let found = load_match(&txn, league.id, match_id).await?;
 
     let paired = LeagueMatchPlayer::find()
         .filter(league_match_player::Column::MatchId.eq(found.id))
         .order_by_asc(league_match_player::Column::Position)
         .order_by_asc(league_match_player::Column::Id)
-        .all(&state.db)
+        .all(&txn)
         .await?;
     if paired.len() < 2 {
         return Err(AppError::Conflict("a bye has no game to start".to_string()));
     }
     if let Some(session_id) = found.session_id
-        && session_exists(&state.db, user_id, session_id).await?
+        && session_exists(&txn, user_id, session_id).await?
     {
         return Err(AppError::Conflict(
             "this match already has a game".to_string(),
@@ -616,20 +618,20 @@ pub(crate) async fn start_match_for(
     let members: HashMap<i32, league_player::Model> = LeaguePlayer::find()
         .filter(league_player::Column::Id.is_in(member_ids.clone()))
         .filter(league_player::Column::LeagueId.eq(league.id))
-        .all(&state.db)
+        .all(&txn)
         .await?
         .into_iter()
         .map(|m| (m.id, m))
         .collect();
     let decks = deck_names_by_id(
-        &state.db,
+        &txn,
         user_id,
         game,
         members.values().filter_map(|m| m.deck_id).collect(),
     )
     .await?;
     let commanders = commanders_by_id(
-        &state.db,
+        &txn,
         game,
         members
             .values()
@@ -674,12 +676,11 @@ pub(crate) async fn start_match_for(
         layout,
         counters: default_counters_for(league.format.as_deref()),
     };
-    require_session_capacity(&state.db, user_id, game).await?;
+    require_session_capacity(&txn, user_id, game).await?;
 
-    // The game and the match's link to it are one unit. The link is a compare-and-set on the
-    // `session_id` read above, so two concurrent starts can't both open a game for one match.
-    let now = Utc::now();
-    let txn = state.db.begin().await?;
+    // The game and the match's link to it are one unit, decided under the league's lock (a
+    // second start waits, then finds the first's game). The link stays a compare-and-set on
+    // the `session_id` read above as a belt, so two starts can never both open a game.
     let session = insert_session_on(&txn, user_id, game, header, seats, now).await?;
     let mut link = LeagueMatch::update_many()
         .col_expr(
@@ -696,7 +697,6 @@ pub(crate) async fn start_match_for(
             "this match already has a game".to_string(),
         ));
     }
-    touch_league(&txn, league.id, now).await?;
     txn.commit().await?;
 
     Ok(LeagueMatchStarted {
@@ -724,7 +724,8 @@ async fn insert_match<C: ConnectionTrait>(
         ..Default::default()
     }
     .insert(db)
-    .await?;
+    .await
+    .map_err(match_insert_error)?;
     let rows: Vec<league_match_player::ActiveModel> = member_ids
         .iter()
         .enumerate()
@@ -771,6 +772,23 @@ fn require_match_capacity(data: &LeagueData) -> Result<(), AppError> {
     Ok(())
 }
 
+/// The answer to attaching a game that is already a match (of any league).
+fn already_a_match() -> AppError {
+    AppError::Conflict("this game is already a league match".to_string())
+}
+
+/// Map a failed match insert. The only unique index on `league_matches` is `session_id`, so a
+/// unique violation is a game attached concurrently into another league (the in-transaction
+/// check above can't see an uncommitted match of a league whose lock it doesn't hold) — the
+/// same `409` as the ordinary already-attached case, never a `500`.
+fn match_insert_error(err: sea_orm::DbErr) -> AppError {
+    if is_unique_violation(&err) {
+        already_a_match()
+    } else {
+        err.into()
+    }
+}
+
 /// Whether a tracked game is already linked to a match (of any league).
 async fn session_in_a_match<C: ConnectionTrait>(db: &C, session_id: i32) -> Result<bool, AppError> {
     Ok(LeagueMatch::find()
@@ -791,4 +809,59 @@ async fn session_exists<C: ConnectionTrait>(
         .one(db)
         .await?
         .is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entities::league;
+
+    /// The race the in-transaction check can't see — the same game attached concurrently into
+    /// two different leagues, each under its own league's lock — ends at the unique
+    /// `session_id` index; its loser must be the documented 409, never a 500. Driven
+    /// deterministically by inserting the second match over the first.
+    #[tokio::test]
+    async fn a_session_already_matched_elsewhere_is_a_conflict_not_a_500() {
+        let db = crate::test_support::migrated_memory_db().await;
+        let user_id = crate::test_support::insert_user(&db, "attach-race@example.com").await;
+        let now = Utc::now();
+        let mut leagues = Vec::new();
+        for name in ["One", "Two"] {
+            let row = league::ActiveModel {
+                user_id: Set(user_id),
+                game: Set("mtg".to_string()),
+                name: Set(name.to_string()),
+                format: Set(None),
+                pod_size: Set(2),
+                starting_life: Set(20),
+                win_points: Set(3),
+                draw_points: Set(1),
+                loss_points: Set(0),
+                status: Set(super::super::LEAGUE_ACTIVE.to_string()),
+                created_at: Set(now),
+                updated_at: Set(now),
+                ..Default::default()
+            }
+            .insert(&db)
+            .await
+            .expect("league");
+            leagues.push(row.id);
+        }
+
+        insert_match(&db, leagues[0], 1, 1, Some(42), &[], now)
+            .await
+            .expect("first match");
+        let err = insert_match(&db, leagues[1], 1, 1, Some(42), &[], now)
+            .await
+            .expect_err("a game is in at most one match");
+        assert!(
+            matches!(&err, AppError::Conflict(msg) if msg == "this game is already a league match"),
+            "{err:?}"
+        );
+        // Any other failure is passed through untouched.
+        assert!(!matches!(
+            match_insert_error(sea_orm::DbErr::Custom("boom".to_string())),
+            AppError::Conflict(_)
+        ));
+    }
 }
