@@ -3,7 +3,13 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import type { Card, CollectionMover, CollectionSealedMover, Product } from '@/lib/api'
+import type {
+  Card,
+  CollectionMover,
+  CollectionSealedMover,
+  Product,
+  TrendCardMover,
+} from '@/lib/api'
 import MoverRow from '../MoverRow.vue'
 
 function makeCard(): Card {
@@ -71,7 +77,10 @@ const ProductImageStub = {
   template: '<div class="product-image-stub" />',
 }
 
-async function mountRow(mover: CollectionMover | CollectionSealedMover) {
+async function mountRow(
+  mover: CollectionMover | CollectionSealedMover | TrendCardMover,
+  showPrev = false,
+) {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -84,7 +93,7 @@ async function mountRow(mover: CollectionMover | CollectionSealedMover) {
   await router.isReady()
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const wrapper = mount(MoverRow, {
-    props: { game: 'mtg', mover },
+    props: { game: 'mtg', mover, showPrev },
     global: {
       plugins: [router, createPinia(), [VueQueryPlugin, { queryClient }]],
       stubs: { CardImage: CardImageStub, ProductImage: ProductImageStub },
@@ -201,5 +210,24 @@ describe('MoverRow mixed catalog items', () => {
 
     expect(wrapper.text()).toContain('Foil')
     expect(wrapper.text()).toContain(usd(25))
+  })
+
+  it('renders a market mover with no held counts, and the baseline when asked', async () => {
+    const mover: TrendCardMover = {
+      card: makeCard(),
+      foil: false,
+      price_prev: '4.00',
+      price_now: '5.00',
+      change_usd: '1.00',
+      change_pct: 25,
+    }
+    const plain = (await mountRow(mover)).wrapper
+    expect(plain.find('[aria-label$="owned"]').exists()).toBe(false)
+    expect(plain.text()).not.toContain(usd(4))
+
+    const { wrapper } = await mountRow(mover, true)
+    expect(wrapper.find('[aria-label$="owned"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain(`from ${usd(4)}`)
+    expect(wrapper.text()).toContain(usd(5))
   })
 })

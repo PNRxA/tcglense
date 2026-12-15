@@ -12,6 +12,7 @@ import {
   Package,
   Scale,
   ScanLine,
+  TrendingUp,
   Wrench,
 } from '@lucide/vue'
 import type { Game } from '@/lib/api'
@@ -19,6 +20,7 @@ import { preconsPath } from '@/lib/precons'
 import { releasesPath } from '@/lib/releases'
 import { rulesPath } from '@/lib/rules'
 import { toolPath, toolsFor, toolsPath, type ToolStage } from '@/lib/tools'
+import { trendsPath } from '@/lib/trends'
 
 /**
  * The navigation registry — the one place the app's information architecture is written down.
@@ -129,6 +131,15 @@ export const NAV: readonly NavRoot[] = [
             icon: Boxes,
             landing: '/precons',
             gameLinks: (game) => [{ label: game.name, to: preconsPath(game.id) }],
+          },
+          {
+            id: 'trends',
+            // Catalog: market-wide price movement is published price data, the same for every
+            // visitor — the collection's own movers panel is the per-user twin.
+            label: 'Market trends',
+            icon: TrendingUp,
+            landing: '/trends',
+            gameLinks: (game) => [{ label: game.name, to: trendsPath(game.id) }],
           },
           {
             id: 'releases',

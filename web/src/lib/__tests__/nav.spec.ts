@@ -98,6 +98,7 @@ describe('resolveItem', () => {
     expect(warmTargets('precons')).toEqual(['/precons', '/decks/mtg/precons', '/decks/pkm/precons'])
     // The release calendar is the plain shape — a hub plus a row per game under it.
     expect(warmTargets('releases')).toEqual(['/releases', '/releases/mtg', '/releases/pkm'])
+    expect(warmTargets('trends')).toEqual(['/trends', '/trends/mtg', '/trends/pkm'])
   })
 
   it('drops games with no tools but still warms the hub', () => {
@@ -157,6 +158,7 @@ describe('the consolidation', () => {
       'cards',
       'sealed',
       'precons',
+      'trends',
       'releases',
       'keywords',
       'rules',

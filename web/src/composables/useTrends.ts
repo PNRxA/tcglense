@@ -3,7 +3,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { keepPreviousData, useQuery } from '@tanstack/vue-query'
 import { getMarketTrends, type TrendMinPrice, type TrendWindow } from '@/lib/api'
 import { PRICED_CATALOG_STALE_MS } from '@/lib/queryClient'
-import { parseTrendsQuery, trendsQuery, type TrendsParams } from '@/lib/trends'
+import { comparisonLine, parseTrendsQuery, trendsQuery, type TrendsParams } from '@/lib/trends'
 
 /**
  * The market-trends read. A PUBLIC catalog endpoint — the same for every visitor — so plain
@@ -55,4 +55,23 @@ export function useTrendsParams(): TrendsParamRefs {
     rank: field('rank'),
     minPrice: field('minPrice'),
   }
+}
+
+/**
+ * The trends page's engine: the URL state, the read it drives, and the series the reader is
+ * looking at (singles or sealed — both ride every response, so that switch never refetches).
+ * `empty` is the API's own "the history doesn't reach back this far" signal (`baseline: null`),
+ * judged per series — sealed has its own capture cadence.
+ */
+export function useMarketTrends(game: Ref<string>) {
+  const params = useTrendsParams()
+  const query = useMarketTrendsQuery(game, params.window, params.minPrice)
+  const data = computed(() => query.data.value)
+  const singles = computed(() => data.value?.singles ?? null)
+  const series = computed(() =>
+    data.value ? (params.kind.value === 'sealed' ? data.value.sealed : data.value.singles) : null,
+  )
+  const empty = computed(() => series.value != null && series.value.baseline == null)
+  const dateLine = computed(() => (series.value ? comparisonLine(series.value) : null))
+  return { params, query, data, singles, series, empty, dateLine }
 }

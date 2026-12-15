@@ -191,12 +191,13 @@ const chipClass = computed(() =>
           Foil
         </span>
         <span v-if="priceNow" class="text-muted-foreground text-xs tabular-nums">
-          <template v-if="pricePrev">
+          <!-- The baseline only from `sm` up: on a phone the name needs the width more. -->
+          <span v-if="pricePrev" class="hidden sm:inline">
             <span class="sr-only">from</span>
             {{ pricePrev }}
             <span aria-hidden="true">→</span>
             <span class="sr-only">to</span>
-          </template>
+          </span>
           {{ priceNow }}
         </span>
       </p>

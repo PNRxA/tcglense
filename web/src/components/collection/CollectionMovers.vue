@@ -1,13 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, toRef } from 'vue'
-import { TrendingDown, TrendingUp } from '@lucide/vue'
 import { Skeleton } from '@/components/ui/skeleton'
-import ChangeWindowToggle from '@/components/collection/ChangeWindowToggle.vue'
-import MoverRow from '@/components/collection/MoverRow.vue'
+import ChangeWindowToggle from '@/components/shared/ChangeWindowToggle.vue'
+import MoverLists from '@/components/shared/MoverLists.vue'
 import SetsScopeToggle from '@/components/collection/SetsScopeToggle.vue'
 import CollapsibleSection from '@/components/shared/CollapsibleSection.vue'
 import { useCollectionMoversQuery } from '@/composables/useCollection'
-import type { CollectionMover, CollectionSealedMover, MoverWindow } from '@/lib/api'
+import type { MoverWindow } from '@/lib/api'
 
 // The collection landing's "Biggest movers" panel (issues #360/#392/#435): the largest gain
 // and loss movements across the cards and sealed products the user owns, from one day through
@@ -38,9 +37,6 @@ const activeSeries = computed(() => (showSealed.value ? movers.value?.sealed : m
 const activeList = computed(() => activeSeries.value?.[activeWindow.value])
 const gainers = computed(() => activeList.value?.gainers ?? [])
 const losers = computed(() => activeList.value?.losers ?? [])
-function moverKey(mover: CollectionMover | CollectionSealedMover) {
-  return 'product' in mover ? `product:${mover.product.id}` : `card:${mover.card.id}`
-}
 // A young collection can have day movement before week/month baselines exist, so
 // emptiness is judged per-window (both sides empty → one centered message).
 const windowEmpty = computed(() => !gainers.value.length && !losers.value.length)
@@ -91,39 +87,6 @@ const asOfText = computed(() => {
     <p v-else-if="windowEmpty" class="text-muted-foreground py-10 text-center text-sm">
       Not enough price history yet for this window.
     </p>
-    <div v-else class="grid gap-x-6 gap-y-4 sm:grid-cols-2">
-      <!-- `min-w-0`: these sections are grid items, which default to `min-width: auto` and
-           so refuse to shrink below their rows' min-content. On a narrow (mobile) single
-           column that let each MoverRow overflow the card, clipping the price column off
-           the right edge; allowing the track to shrink lets the row's name truncate instead. -->
-      <section class="min-w-0">
-        <h3
-          class="text-success flex items-center gap-1.5 text-xs font-semibold tracking-wide uppercase"
-        >
-          <TrendingUp class="size-3.5" aria-hidden="true" />
-          Gainers
-        </h3>
-        <ul v-if="gainers.length" class="mt-2 space-y-1">
-          <li v-for="mover in gainers" :key="moverKey(mover)">
-            <MoverRow :game="game" :mover="mover" />
-          </li>
-        </ul>
-        <p v-else class="text-muted-foreground mt-2 text-sm">No gainers.</p>
-      </section>
-      <section class="min-w-0">
-        <h3
-          class="text-destructive flex items-center gap-1.5 text-xs font-semibold tracking-wide uppercase"
-        >
-          <TrendingDown class="size-3.5" aria-hidden="true" />
-          Losers
-        </h3>
-        <ul v-if="losers.length" class="mt-2 space-y-1">
-          <li v-for="mover in losers" :key="moverKey(mover)">
-            <MoverRow :game="game" :mover="mover" />
-          </li>
-        </ul>
-        <p v-else class="text-muted-foreground mt-2 text-sm">No losers.</p>
-      </section>
-    </div>
+    <MoverLists v-else :game="game" :gainers="gainers" :losers="losers" />
   </CollapsibleSection>
 </template>

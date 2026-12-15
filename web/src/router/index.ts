@@ -440,6 +440,22 @@ const router = createRouter({
       component: () => import('@/views/ReleaseCalendarView.vue'),
       props: true,
     },
+    // Market trends: the all-games hub and each game's catalog-wide price movement (gainers,
+    // losers, breadth, rarity / price-tier / set breakdowns). Public catalog data (no
+    // `requiresAuth`) and indexable — advertised in the sitemap (`pages_body` in
+    // api/src/handlers/sitemap.rs). The view state (window, singles/sealed, ranking, floor)
+    // rides the query string, so the canonical URL is the bare path.
+    {
+      path: '/trends',
+      name: 'trend-games',
+      component: () => import('@/views/TrendGamesView.vue'),
+    },
+    {
+      path: '/trends/:game',
+      name: 'game-trends',
+      component: () => import('@/views/TrendsView.vue'),
+      props: true,
+    },
     // Tools: the play aids that sit beside the catalog rather than inside it. Same shape as
     // the keyword glossary — a game hub, each game's index, then the tool — so a second tool
     // (or a second game's tools) needs no new route shape. The two hub pages are public and

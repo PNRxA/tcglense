@@ -1,7 +1,14 @@
 import type { LocationQuery, LocationQueryRaw } from 'vue-router'
 import type { TrendBucket, TrendMinPrice, TrendStats, TrendWindow } from '@/lib/api'
 import { bucketLabel } from '@/lib/holdingBreakdown'
-import { CHANGE_WINDOW_OPTIONS, DEFAULT_CHANGE_WINDOW } from '@/lib/valueChange'
+import {
+  CHANGE_WINDOW_OPTIONS,
+  DEFAULT_CHANGE_WINDOW,
+  changeDirection,
+  formatSignedMoney,
+  formatSignedPct,
+  type StatChange,
+} from '@/lib/valueChange'
 
 // The market-trends page's pure half: where the page lives, the URL state it keeps (window,
 // singles/sealed, the $/% ranking and the percentage floor), and the wording of the API's
@@ -114,7 +121,11 @@ export function bucketRows(
   buckets: readonly TrendBucket[],
   label: (key: string) => string,
 ): TrendBucketRow[] {
-  return buckets.map((bucket) => ({ key: bucket.key, label: label(bucket.key), stats: bucket.stats }))
+  return buckets.map((bucket) => ({
+    key: bucket.key,
+    label: label(bucket.key),
+    stats: bucket.stats,
+  }))
 }
 
 /** The up / unchanged / down shares of a market's priced items, as percentages summing to 100
@@ -139,4 +150,37 @@ export function formatTrendDate(date: string): string {
     day: 'numeric',
     year: 'numeric',
   }).format(parsed)
+}
+
+/** A stats group's movement as the shared `StatChangeLine` renders it — signed money, the
+ * percentage chip and the direction, through the same `lib/valueChange` seam the collection's
+ * value-change lines use, so the two surfaces word a movement identically. */
+export function statsChange(
+  stats: TrendStats,
+  formatUsd: (raw: string | null | undefined) => string | null,
+  window: TrendWindow,
+  asOf: string | null,
+): StatChange | null {
+  const text = formatSignedMoney(stats.change_usd, formatUsd)
+  if (text == null) return null
+  return {
+    text,
+    pctText: formatSignedPct(stats.change_pct),
+    direction: changeDirection(stats.change_usd),
+    window,
+    asOf,
+  }
+}
+
+/** The header's dating sentence for one series: what the figures compare, or `null` when
+ * there's nothing to date (no history at all). A window the history doesn't reach says so
+ * instead of naming a baseline. */
+export function comparisonLine(series: {
+  as_of: string | null
+  baseline: string | null
+}): string | null {
+  if (!series.as_of) return null
+  const asOf = formatTrendDate(series.as_of)
+  if (!series.baseline) return `Prices as of ${asOf}.`
+  return `Prices as of ${asOf}, compared with ${formatTrendDate(series.baseline)}.`
 }
