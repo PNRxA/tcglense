@@ -46,8 +46,8 @@ pct_gainers: Array<TrendCardMover>,
  */
 pct_losers: Array<TrendCardMover>, 
 /**
- * The whole market: every listed printing priced at both dates, each counted once at its
- * primary finish (regular when compared at both dates, else foil).
+ * The whole market: every listed printing compared (priced at both dates and not excluded),
+ * each counted once at its primary finish (regular when priced at both dates, else foil).
  */
 market: TrendStats, 
 /**

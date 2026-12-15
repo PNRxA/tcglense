@@ -7,9 +7,9 @@ import type { TrendStats, TrendWindow } from '@/lib/api'
 import { statsChange } from '@/lib/trends'
 
 // The market summary tiles over one series (singles or sealed): the summed value of every
-// item priced at both dates with its movement (the market "index"), the breadth — how many
-// rose, held and fell, with a proportional bar — and how many items the figures cover. Every
-// figure is the API's own (`TrendStats`); this only words it.
+// item compared across both dates with its movement (the market "index"), the breadth — how
+// many rose, held and fell, with a proportional bar — and how many items the figures cover.
+// Every figure is the API's own (`TrendStats`); this only words it.
 const props = defineProps<{
   stats: TrendStats
   window: TrendWindow
@@ -60,7 +60,7 @@ const count = (n: number) => n.toLocaleString()
       <dt class="text-muted-foreground text-xs font-medium tracking-wide uppercase">Priced</dt>
       <dd class="mt-1">
         <p class="text-2xl font-semibold tracking-tight tabular-nums">{{ count(stats.priced) }}</p>
-        <p class="text-muted-foreground mt-1 text-xs">{{ noun }} priced on both dates</p>
+        <p class="text-muted-foreground mt-1 text-xs">{{ noun }} compared across both dates</p>
       </dd>
     </div>
   </dl>

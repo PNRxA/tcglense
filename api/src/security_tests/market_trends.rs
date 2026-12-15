@@ -435,3 +435,94 @@ async fn pre_release_baselines_and_implausible_pairs_are_not_compared() {
     assert!(sealed["losers"].as_array().unwrap().is_empty(), "{sealed}");
     assert_eq!(sealed["market"]["priced"], 1);
 }
+
+/// Set (or clear) a product's own release date.
+async fn date_product(app: &TestApp, id: i32, released: Option<String>) {
+    let db = &app.state.db;
+    let mut model: crate::entities::product::ActiveModel =
+        crate::entities::product::Entity::find_by_id(id)
+            .one(db)
+            .await
+            .unwrap()
+            .unwrap()
+            .into();
+    model.released_at = Set(released);
+    model.update(db).await.unwrap();
+}
+
+/// A product with no release date of its own takes its set's: undated in a set released after
+/// the baseline, it is not compared; undated in a set long out, it is.
+#[tokio::test]
+async fn an_undated_product_falls_back_to_its_sets_release_date() {
+    use crate::test_support::insert_card_set;
+
+    let app = test_app().await;
+    let db = &app.state.db;
+    insert_card_set(db, "new", "New Set", Some(&day(3))).await;
+    insert_card_set(db, "old", "Old Set", Some(&day(400))).await;
+    // `pre` (undated, new set) preorder $200 -> $120; `box` (undated, old set) $100 -> $110.
+    let pre = insert_product(db, "pre", "New Box", "new", "Booster Box", None).await;
+    let box_ = insert_product(db, "box", "Old Box", "old", "Booster Box", None).await;
+    for id in [pre, box_] {
+        date_product(&app, id, None).await;
+    }
+    for (id, then, now) in [(pre, "200.00", "120.00"), (box_, "100.00", "110.00")] {
+        product_history(&app, id, 8, then).await;
+        product_history(&app, id, 0, now).await;
+    }
+
+    let (status, _, body) = send(&app, get("/api/games/mtg/trends?window=week")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let sealed = &body["sealed"];
+    assert_eq!(sealed["baseline"], day(8));
+    assert_eq!(ids(&sealed["gainers"]), vec!["box"]);
+    assert!(sealed["losers"].as_array().unwrap().is_empty(), "{sealed}");
+    assert_eq!(sealed["market"]["priced"], 1, "{sealed}");
+    assert_eq!(sealed["market"]["total_prev"], "100.00");
+}
+
+/// When the latest capture moved nothing, `day` falls back to the previous capture against its
+/// own predecessor — and the release guard follows the comparison to that earlier baseline: an
+/// item released between the two baselines is not compared in the fallback.
+#[tokio::test]
+async fn the_day_fallback_guards_releases_against_its_own_baseline() {
+    let app = test_app().await;
+    let db = &app.state.db;
+    // `a` $10 -> $14 -> $14. `fresh`, released on the first baseline (yesterday, after the
+    // fallback's baseline), preorder $50 -> $10 -> $10. Today repeats yesterday: no movers.
+    let a = insert_card(db, "a").await;
+    let fresh = insert_card(db, "fresh").await;
+    let mut model: card::ActiveModel = card::Entity::find_by_id(fresh)
+        .one(db)
+        .await
+        .unwrap()
+        .unwrap()
+        .into();
+    model.released_at = Set(Some(day(1)));
+    model.update(db).await.unwrap();
+    for (id, prices) in [
+        (a, [("10.00", 2), ("14.00", 1), ("14.00", 0)]),
+        (fresh, [("50.00", 2), ("10.00", 1), ("10.00", 0)]),
+    ] {
+        for (usd, offset) in prices {
+            card_history(&app, id, offset, Some(usd), None).await;
+        }
+    }
+
+    let (status, _, body) = send(&app, get("/api/games/mtg/trends?window=day")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let singles = &body["singles"];
+    assert_eq!(
+        singles["as_of"],
+        day(1),
+        "the flat latest capture fell back"
+    );
+    assert_eq!(singles["baseline"], day(2));
+    assert_eq!(ids(&singles["gainers"]), vec!["a"]);
+    assert!(
+        singles["losers"].as_array().unwrap().is_empty(),
+        "{singles}"
+    );
+    assert_eq!(singles["market"]["priced"], 1, "{singles}");
+    assert_eq!(singles["market"]["total_prev"], "10.00");
+}

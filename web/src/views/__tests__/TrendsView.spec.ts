@@ -212,7 +212,7 @@ describe('TrendsView', () => {
     expect(wrapper.text()).toContain('Sealed Gainer')
     expect(wrapper.text()).not.toContain('By rarity')
     expect(wrapper.text()).not.toContain('Sets on the move')
-    expect(wrapper.text()).toContain('Products priced on both dates')
+    expect(wrapper.text()).toContain('Products compared across both dates')
   })
 
   it('renders the empty state when the history does not reach the window', async () => {

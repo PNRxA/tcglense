@@ -49,7 +49,7 @@ test.describe('market trends', () => {
 
     await page.getByRole('button', { name: 'Sealed', exact: true }).click()
     await expect(page).toHaveURL(/kind=sealed/)
-    await expect(page.getByText('Products priced on both dates')).toBeVisible()
+    await expect(page.getByText('Products compared across both dates')).toBeVisible()
     await expect(page.getByRole('heading', { name: 'By rarity' })).toHaveCount(0)
   })
 

@@ -50,8 +50,8 @@ pub struct SinglesTrends {
     pub pct_gainers: Vec<TrendCardMover>,
     /// Top losers by percent change, same floor.
     pub pct_losers: Vec<TrendCardMover>,
-    /// The whole market: every listed printing priced at both dates, each counted once at its
-    /// primary finish (regular when compared at both dates, else foil).
+    /// The whole market: every listed printing compared (priced at both dates and not excluded),
+    /// each counted once at its primary finish (regular when priced at both dates, else foil).
     pub market: TrendStats,
     /// `market` split by rarity, known rarities first (common, uncommon, rare, mythic,
     /// special, bonus), only those present.
@@ -81,7 +81,8 @@ pub struct SealedTrends {
     pub losers: Vec<TrendProductMover>,
     pub pct_gainers: Vec<TrendProductMover>,
     pub pct_losers: Vec<TrendProductMover>,
-    /// Every product priced at both dates, counted once at its primary finish.
+    /// Every product compared (priced at both dates and not excluded), counted once at its
+    /// primary finish.
     pub market: TrendStats,
 }
 
@@ -114,11 +115,12 @@ pub struct TrendProductMover {
     pub change_pct: Option<f64>,
 }
 
-/// Totals over a group of items priced at both dates, each counted once at its primary finish.
+/// Totals over a group of compared items — priced at both dates, neither released after the
+/// baseline nor an implausible pair — each counted once at its primary finish.
 #[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct TrendStats {
-    /// How many items are priced at both dates.
+    /// How many items are compared.
     pub priced: u32,
     /// How many of them rose / fell / held.
     pub up: u32,

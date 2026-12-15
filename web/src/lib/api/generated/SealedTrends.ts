@@ -9,6 +9,7 @@ import type { TrendStats } from "./TrendStats";
  */
 export type SealedTrends = { latest: string | null, as_of: string | null, baseline: string | null, gainers: Array<TrendProductMover>, losers: Array<TrendProductMover>, pct_gainers: Array<TrendProductMover>, pct_losers: Array<TrendProductMover>, 
 /**
- * Every product priced at both dates, counted once at its primary finish.
+ * Every product compared (priced at both dates and not excluded), counted once at its
+ * primary finish.
  */
 market: TrendStats, };
