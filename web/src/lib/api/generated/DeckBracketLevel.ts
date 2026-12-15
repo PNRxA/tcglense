@@ -9,7 +9,7 @@ export type DeckBracketLevel = {
  */
 bracket: number, 
 /**
- * The bracket's name (`"Upgraded"`).
+ * The bracket's name (`"Clash"`).
  */
 label: string, 
 /**

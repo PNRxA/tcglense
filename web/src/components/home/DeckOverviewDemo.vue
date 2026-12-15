@@ -9,7 +9,7 @@ import DemoCardTile from './DemoCardTile.vue'
 // The glance chips, worded like `lib/deckOverview.ts`'s but frozen as strings here.
 const glances = [
   { label: 'Legal in Commander', class: 'bg-success/15 text-success' },
-  { label: 'Bracket 3 · Upgraded', class: 'bg-muted text-muted-foreground' },
+  { label: 'Bracket 3 · Clash', class: 'bg-muted text-muted-foreground' },
   { label: '38 lands · 38%', class: 'bg-muted text-muted-foreground' },
   { label: '2 combos', class: 'bg-muted text-muted-foreground' },
   { label: 'Mana base short on U', class: 'bg-warning/15 text-warning' },

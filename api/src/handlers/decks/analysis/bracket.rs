@@ -1,24 +1,33 @@
 //! The deck's **estimated Commander bracket** — where a list sits on Wizards' 1–5 ladder
-//! (Exhibition, Core, Upgraded, Optimized, cEDH), worked out from the cards themselves.
+//! (Exhibition, Battlecruiser, Clash, High-Power, Unlimited), worked out from the cards
+//! themselves. The definitions encoded here are those of [`BRACKET_RULES_SOURCE`], as of
+//! [`BRACKET_RULES_AS_OF`]; both ride every estimate.
 //!
 //! The ladder is a conversation starter: two players compare brackets before a game so
-//! neither is surprised. What makes it mechanisable is that brackets 1–3 are defined by
-//! things a decklist *shows* — how many Game Changers it runs, whether it denies lands,
-//! whether it takes extra turns — while bracket 4 is "no restrictions" and bracket 5 is a
-//! statement about the metagame you're sitting down in. So this module answers the half a
+//! neither is surprised. What makes it mechanisable is that brackets 2–4 are defined by
+//! things a decklist *shows* — how many Game Changers it runs, whether it denies lands —
+//! and bracket 5 is simply "no restrictions", so a list holding something brackets 1–4 all
+//! forbid (any mass land denial, more than six Game Changers) is bracket 5 on its cards
+//! alone. Bracket 1 shares bracket 2's card restrictions and differs only in *intent*, which
+//! no card text settles, so the estimate never returns it. So this module answers the half a
 //! list can answer, and says plainly which half that is.
 //!
 //! **The estimate is a floor.** It reports the lowest bracket the deck's cards don't rule
-//! out; everything it can't see — a two-card infinite combo, whether extra turns get
-//! chained, what you built the deck *for* — can only move a deck up. That is the same
-//! stance [`super::rules`] takes on legality (a false "in breach" is worse than a miss),
-//! and it is why the estimate never returns bracket 1 or bracket 5 on its own: both are
-//! claims about intent, and no amount of card text settles them.
+//! out; everything it can't see — a two-card combo, an extra-turn plan, which Game Changers
+//! are fast mana, what you built the deck *for* — can only move a deck up. That is the same
+//! stance [`super::rules`] takes on legality (a false "in breach" is worse than a miss).
+//! Fast mana is the one part of the Game Changer rules it can't see: bracket 3 allows no
+//! fast-mana Game Changer and bracket 4 at most three, but the catalog's `game_changer` flag
+//! is a plain boolean, and a hard-coded list of names would reproduce Wizards' curation
+//! rather than read it (the stance in [`super::signals::bracket`]). Unseen fast mana can only
+//! push a deck higher, so a caveat says so and the floor stays honest.
 //!
 //! The categories it counts live in [`super::signals::bracket`], one grammar over the card's
 //! own text per category (sharing its clause grammar with the deck-role predicates beside
 //! it), and every matched card is handed back with the estimate — a number a player can't
-//! audit is a number they won't trust.
+//! audit is a number they won't trust. Extra turns and tutors are reported as guidance and
+//! never decide the number: the extra-turn rule is about *intent* to take more than one, and
+//! no bracket limits tutors any more.
 //!
 //! Scoped to **Commander**. The ladder is defined for that format and no other, so a deck
 //! in any other format (or none) gets `None` — "nothing to say", exactly as an untracked
@@ -32,8 +41,23 @@ use super::{CardFacts, DeckAnalysisInput, NameFold, fold_by_name};
 /// The one format the bracket ladder is defined for, as [`super::formats`] keys it.
 const BRACKET_FORMAT_KEY: &str = "commander";
 
-/// Game Changers bracket 3 tolerates. Four or more is bracket 4 territory.
+/// Game Changers bracket 3 tolerates (none of them fast mana). Four to six is bracket 4.
 const BRACKET_THREE_GAME_CHANGERS: i64 = 3;
+
+/// Game Changers bracket 4 tolerates (at most three of them fast mana). Seven or more is
+/// bracket 5, which has no limit.
+const BRACKET_FOUR_GAME_CHANGERS: i64 = 6;
+
+/// The date of the Wizards announcement whose bracket definitions this module encodes (the
+/// ladder, the verdict, the categories' descriptions and the caveats). Bumped with
+/// [`BRACKET_RULES_SOURCE`] and the encoded rules whenever Wizards publishes a revision; a
+/// rewording of our own descriptions or caveats with no upstream change does not bump it
+/// (the procedure is `docs/operations.md` § Updating the Commander bracket rules).
+pub(crate) const BRACKET_RULES_AS_OF: &str = "2026-12-14";
+
+/// The URL of that Wizards announcement, bumped with [`BRACKET_RULES_AS_OF`] under the same
+/// rule.
+pub(crate) const BRACKET_RULES_SOURCE: &str = "https://magic.wizards.com/en/news/announcements/commander-brackets-beta-update-december-14-2026";
 
 /// Cards listed per category. `count` stays exact — a deck's row count is caller-controlled
 /// and this response isn't paginated, so the list is capped the way the deck list caps its
@@ -51,7 +75,7 @@ const MAX_NAMED_IN_REASON: usize = 3;
 pub struct DeckBracketLevel {
     /// 1–5.
     pub bracket: i32,
-    /// The bracket's name (`"Upgraded"`).
+    /// The bracket's name (`"Clash"`).
     pub label: String,
     /// One sentence on what playing at this bracket means.
     pub description: String,
@@ -69,23 +93,23 @@ const LADDER: &[(i32, &str, &str)] = &[
     ),
     (
         2,
-        "Core",
-        "Precon level. The deck has a plan and can win with it, but not quickly and not out of nowhere.",
+        "Battlecruiser",
+        "Slower games that build to big plays. No Game Changers, two-card combos or mass land denial, and no plan to take more than one extra turn.",
     ),
     (
         3,
-        "Upgraded",
-        "Above precon. Stronger cards and a tighter plan, without early or repeatable kills.",
+        "Clash",
+        "Up to three Game Changers, none of them fast mana. Still no two-card combos, no mass land denial, and no plan to take more than one extra turn.",
     ),
     (
         4,
-        "Optimized",
-        "High power. Anything legal, played to win as efficiently as the cards allow.",
+        "High-Power",
+        "Up to six Game Changers, at most three of them fast mana. Two-card combos and extra turns are fine; mass land denial still isn't.",
     ),
     (
         5,
-        "cEDH",
-        "Tournament Commander. Built against a known metagame, where winning is the only goal.",
+        "Unlimited",
+        "No restrictions at all. Includes cEDH, but isn't limited to it.",
     ),
 ];
 
@@ -99,7 +123,9 @@ fn level(bracket: i32) -> (&'static str, &'static str) {
 
 // ---------- Categories ----------
 
-/// A category of card the bracket ladder is written in terms of.
+/// A category of card the bracket estimate reports. The ladder is written in terms of the
+/// first three (Game Changers, mass land denial, extra turns); tutors are reported as
+/// information — no bracket limits them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
@@ -115,27 +141,27 @@ pub enum DeckBracketSignal {
 }
 
 /// The order categories are reported in: the two that decide a bracket first, then the two
-/// that only inform it.
+/// that only inform it (extra turns are about intent; no bracket limits tutors).
 const SIGNALS: &[(DeckBracketSignal, &str, &str)] = &[
     (
         DeckBracketSignal::GameChanger,
         "Game Changers",
-        "Wizards' list of the cards that most warp a game. Brackets 1 and 2 allow none, bracket 3 allows up to three, bracket 4 has no limit.",
+        "Wizards' list of the cards that most warp a game. Brackets 1 and 2 allow none, bracket 3 up to three (none of them fast mana), bracket 4 up to six (at most three fast mana), and bracket 5 has no limit.",
     ),
     (
         DeckBracketSignal::MassLandDenial,
         "Mass land denial",
-        "Destroying, bouncing, or locking down everyone's lands. Brackets 1 to 3 don't allow it at all.",
+        "Destroying, bouncing, or locking down everyone's lands. Only bracket 5 allows it.",
     ),
     (
         DeckBracketSignal::ExtraTurn,
         "Extra turns",
-        "Bracket 1 allows none. Brackets 2 and 3 allow them as long as they aren't chained into one another.",
+        "Brackets 1 to 3 are for decks that don't plan to take more than one extra turn — as a rule of thumb, at most one extra-turn card. Brackets 4 and 5 allow them freely.",
     ),
     (
         DeckBracketSignal::Tutor,
         "Tutors",
-        "Library searches for something other than a land. Brackets 1 and 2 expect these to be sparse — guidance rather than a limit.",
+        "Library searches for something other than a land. No bracket limits them; a tutor on the Game Changers list counts as a Game Changer.",
     ),
 ];
 
@@ -183,8 +209,9 @@ pub struct DeckBracketEstimate {
     pub format_key: String,
     /// That key's display label.
     pub format_label: String,
-    /// The lowest bracket the deck's cards don't rule out: 2, 3, or 4. Never 1 or 5 —
-    /// both are claims about intent, which a decklist can't settle.
+    /// The lowest bracket the deck's cards don't rule out: 2, 3, 4 or 5. Never 1 — bracket 1
+    /// shares bracket 2's card restrictions and differs only in intent, which a decklist
+    /// can't settle.
     pub bracket: i32,
     /// The estimated bracket's name.
     pub label: String,
@@ -199,10 +226,14 @@ pub struct DeckBracketEstimate {
     pub caveats: Vec<String>,
     /// Every category, in a stable order, whether or not the deck holds any.
     pub categories: Vec<DeckBracketCategory>,
-    /// Whether the deck also clears the extra bar bracket 1 sets (no Game Changers, no
-    /// mass land denial, no extra turns). Whether it *is* an Exhibition deck is still the
-    /// builder's call.
+    /// Whether nothing in the list rules out bracket 1 — true exactly when the estimate is
+    /// bracket 2, since brackets 1 and 2 share the same card restrictions. Whether the deck
+    /// *is* an Exhibition deck is intent, and still the builder's call.
     pub exhibition_possible: bool,
+    /// The date (`YYYY-MM-DD`) of the bracket definitions this estimate applies.
+    pub rules_as_of: String,
+    /// The Wizards article those bracket definitions were published in.
+    pub rules_source: String,
 }
 
 // ---------- Evaluation ----------
@@ -288,11 +319,13 @@ fn estimate_bracket(format_key: &str, input: &DeckAnalysisInput) -> DeckBracketE
     let game_changers = count_of(DeckBracketSignal::GameChanger);
     let land_denial = count_of(DeckBracketSignal::MassLandDenial);
     let extra_turns = count_of(DeckBracketSignal::ExtraTurn);
-    let tutors = count_of(DeckBracketSignal::Tutor);
 
     // The ladder, read from the bottom: bracket 2 is the floor a list can establish (1 is
-    // intent), 3 tolerates up to three Game Changers, and 4 is where anything goes.
-    let bracket = if land_denial > 0 || game_changers > BRACKET_THREE_GAME_CHANGERS {
+    // intent), 3 tolerates up to three Game Changers, 4 up to six, and 5 — no restrictions —
+    // is the only rung that allows mass land denial.
+    let bracket = if land_denial > 0 || game_changers > BRACKET_FOUR_GAME_CHANGERS {
+        5
+    } else if game_changers > BRACKET_THREE_GAME_CHANGERS {
         4
     } else if game_changers > 0 {
         3
@@ -303,7 +336,12 @@ fn estimate_bracket(format_key: &str, input: &DeckAnalysisInput) -> DeckBracketE
     for category in &mut categories {
         category.decisive = match category.signal {
             DeckBracketSignal::MassLandDenial => land_denial > 0,
-            DeckBracketSignal::GameChanger => game_changers > 0,
+            // Mass land denial alone is bracket 5, so Game Changers only put the estimate
+            // where it is when there is none — or when they'd reach bracket 5 on their own.
+            DeckBracketSignal::GameChanger => {
+                game_changers > 0
+                    && (land_denial == 0 || game_changers > BRACKET_FOUR_GAME_CHANGERS)
+            }
             _ => false,
         };
     }
@@ -318,14 +356,33 @@ fn estimate_bracket(format_key: &str, input: &DeckAnalysisInput) -> DeckBracketE
     let mut reasons: Vec<String> = Vec::new();
     if land_denial > 0 {
         reasons.push(format!(
-            "{land_denial} mass land denial {} — {}. Brackets 1 to 3 don't allow any.",
+            "{land_denial} mass land denial {} — {}. Brackets 1 to 4 don't allow any.",
             plural(land_denial, "card", "cards"),
             named(DeckBracketSignal::MassLandDenial)
         ));
     }
-    if game_changers > BRACKET_THREE_GAME_CHANGERS {
+    if game_changers > BRACKET_FOUR_GAME_CHANGERS {
         reasons.push(format!(
-            "{game_changers} Game Changers — {}. Bracket 3 allows at most three.",
+            "{game_changers} Game Changers — {}. Bracket 4 allows at most six.",
+            named(DeckBracketSignal::GameChanger)
+        ));
+    } else if land_denial > 0 && game_changers > 0 {
+        // Context, not a cause: the land denial already put the deck at bracket 5.
+        let own_bracket = if game_changers > BRACKET_THREE_GAME_CHANGERS {
+            4
+        } else {
+            3
+        };
+        reasons.push(format!(
+            "Also {game_changers} Game {} — {}. On their own they would make this bracket \
+             {own_bracket}.",
+            plural(game_changers, "Changer", "Changers"),
+            named(DeckBracketSignal::GameChanger)
+        ));
+    } else if game_changers > BRACKET_THREE_GAME_CHANGERS {
+        reasons.push(format!(
+            "{game_changers} Game Changers — {}. Bracket 3 allows at most three; bracket 4 \
+             allows up to six.",
             named(DeckBracketSignal::GameChanger)
         ));
     } else if game_changers > 0 {
@@ -343,38 +400,11 @@ fn estimate_bracket(format_key: &str, input: &DeckAnalysisInput) -> DeckBracketE
         );
     }
 
-    let exhibition_possible = bracket == 2 && extra_turns == 0;
+    // Brackets 1 and 2 share the same card restrictions, so a deck the list puts at 2 is one
+    // nothing in the list keeps out of 1 — the rest is intent.
+    let exhibition_possible = bracket == 2;
 
-    let mut caveats: Vec<String> = vec![
-        "Combos aren't counted here — the deck's combos read lists the ones it can assemble. \
-         A deck with a two-card infinite is bracket 4, or bracket 3 if it can only do it late."
-            .to_string(),
-    ];
-    if extra_turns > 0 {
-        caveats.push(format!(
-            "{extra_turns} extra-turn {} counted. Brackets 2 and 3 allow them; chaining them \
-             into one another is bracket 4, which a list can't show.",
-            plural(extra_turns, "card is", "cards are"),
-        ));
-    }
-    if tutors > 0 {
-        caveats.push(format!(
-            "{tutors} {} counted. Brackets 1 and 2 expect tutors to be sparse — a judgement \
-             call, not a limit.",
-            plural(tutors, "tutor is", "tutors are"),
-        ));
-    }
-    caveats.push(
-        "Bracket 5 (cEDH) describes the metagame a deck is built for, not what's in it."
-            .to_string(),
-    );
-    if exhibition_possible {
-        caveats.push(
-            "Nothing here rules out bracket 1 either — Exhibition is about how a deck was \
-             built, not what it holds."
-                .to_string(),
-        );
-    }
+    let caveats = caveats(bracket, game_changers, extra_turns, exhibition_possible);
 
     let (label, description) = level(bracket);
     DeckBracketEstimate {
@@ -395,7 +425,69 @@ fn estimate_bracket(format_key: &str, input: &DeckAnalysisInput) -> DeckBracketE
         caveats,
         categories,
         exhibition_possible,
+        rules_as_of: BRACKET_RULES_AS_OF.to_string(),
+        rules_source: BRACKET_RULES_SOURCE.to_string(),
     }
+}
+
+/// What the estimate could not see, at the bracket it landed on. Never empty: the floor is
+/// only honest alongside the reasons it might be too low — and at bracket 5, where there is
+/// nothing higher, the one caveat says that instead.
+fn caveats(
+    bracket: i32,
+    game_changers: i64,
+    extra_turns: i64,
+    exhibition_possible: bool,
+) -> Vec<String> {
+    if bracket >= 5 {
+        return vec![
+            "Bracket 5 (Unlimited) has no restrictions, so there is nothing above this \
+             estimate to rule out."
+                .to_string(),
+        ];
+    }
+    let mut caveats: Vec<String> = Vec::new();
+    // Fast mana is the part of the Game Changer rules the catalog's boolean can't show.
+    if game_changers > 0 {
+        caveats.push(if bracket <= 3 {
+            "This estimate can't tell which Game Changers are fast mana. Bracket 3 allows none \
+             that are, so a deck running any is at least bracket 4."
+                .to_string()
+        } else {
+            "This estimate can't tell which Game Changers are fast mana. Bracket 4 allows at \
+             most three that are, so a deck running more is bracket 5."
+                .to_string()
+        });
+    }
+    if bracket <= 3 {
+        caveats.push(
+            "Combos aren't counted here — the deck's combos read lists the ones it can \
+             assemble. Brackets 1 to 3 allow no two-card combos, so a deck with one is at least \
+             bracket 4."
+                .to_string(),
+        );
+        if extra_turns > 1 {
+            caveats.push(format!(
+                "{extra_turns} extra-turn cards are counted. Brackets 1 to 3 are for decks that \
+                 don't plan to take more than one extra turn — a rule of thumb is at most one \
+                 such card — so this deck may belong in bracket 4. That's intent, which a list \
+                 can't show."
+            ));
+        }
+    }
+    caveats.push(
+        "The brackets are also about intent — how fast and how hard a deck means to win. A \
+         list can only show the floor."
+            .to_string(),
+    );
+    if exhibition_possible {
+        caveats.push(
+            "Nothing here rules out bracket 1 either — Exhibition is about how a deck was \
+             built, not what it holds."
+                .to_string(),
+        );
+    }
+    caveats
 }
 
 /// Estimate a loaded deck's bracket, or `None` when its format isn't Commander — the one
@@ -465,71 +557,197 @@ mod tests {
     }
 
     #[test]
-    fn a_clean_list_floors_at_core() {
+    fn a_clean_list_floors_at_battlecruiser() {
         let input = deck(sections(), vec![entry("a", "Llanowar Elves", MAIN, 1, 0)]);
         let estimate = analyse_bracket(Some("Commander"), &input).unwrap();
         assert_eq!(estimate.bracket, 2);
-        assert_eq!(estimate.label, "Core");
+        assert_eq!(estimate.label, "Battlecruiser");
         assert!(estimate.exhibition_possible);
         assert!(estimate.reasons[0].contains("above bracket 2"));
         assert_eq!(estimate.ladder.len(), 5, "the whole ladder ships with it");
     }
 
     #[test]
-    fn game_changers_lift_the_estimate_to_upgraded_then_optimized() {
-        let three = deck(sections(), (1..=3).map(game_changer).collect::<Vec<_>>());
-        let estimate = analyse_bracket(Some("Commander"), &three).unwrap();
-        assert_eq!(estimate.bracket, 3);
-        assert_eq!(estimate.label, "Upgraded");
-        assert!(category(&estimate, DeckBracketSignal::GameChanger).decisive);
-        assert!(
-            !estimate.exhibition_possible,
-            "a deck with Game Changers is not an Exhibition deck"
+    fn the_ladder_is_the_current_one() {
+        let input = deck(sections(), vec![entry("a", "A", MAIN, 1, 0)]);
+        let estimate = analyse_bracket(Some("Commander"), &input).unwrap();
+        let labels: Vec<(i32, &str)> = estimate
+            .ladder
+            .iter()
+            .map(|rung| (rung.bracket, rung.label.as_str()))
+            .collect();
+        assert_eq!(
+            labels,
+            vec![
+                (1, "Exhibition"),
+                (2, "Battlecruiser"),
+                (3, "Clash"),
+                (4, "High-Power"),
+                (5, "Unlimited"),
+            ]
         );
+        assert!(
+            estimate
+                .ladder
+                .iter()
+                .all(|rung| !rung.description.is_empty())
+        );
+    }
 
-        let four = deck(sections(), (1..=4).map(game_changer).collect::<Vec<_>>());
-        let estimate = analyse_bracket(Some("Commander"), &four).unwrap();
-        assert_eq!(estimate.bracket, 4);
-        assert_eq!(estimate.label, "Optimized");
-        assert!(estimate.reasons[0].contains("at most three"));
+    /// The date and article of the definitions applied ride every estimate, so a reader can
+    /// tell which revision of the brackets the number is against.
+    #[test]
+    fn every_estimate_carries_the_rules_it_applies() {
+        let input = deck(sections(), vec![entry("a", "A", MAIN, 1, 0)]);
+        let estimate = analyse_bracket(Some("Commander"), &input).unwrap();
+        assert_eq!(estimate.rules_as_of, BRACKET_RULES_AS_OF);
+        assert_eq!(estimate.rules_source, BRACKET_RULES_SOURCE);
+        assert_eq!(estimate.rules_as_of, "2026-12-14");
+        assert!(
+            estimate
+                .rules_source
+                .starts_with("https://magic.wizards.com/")
+        );
     }
 
     #[test]
-    fn mass_land_denial_alone_reaches_optimized() {
+    fn game_changers_lift_the_estimate_to_clash_then_high_power_then_unlimited() {
+        let at = |count: i32| {
+            let input = deck(
+                sections(),
+                (1..=count).map(game_changer).collect::<Vec<_>>(),
+            );
+            analyse_bracket(Some("Commander"), &input).unwrap()
+        };
+
+        let three = at(3);
+        assert_eq!(three.bracket, 3);
+        assert_eq!(three.label, "Clash");
+        assert!(category(&three, DeckBracketSignal::GameChanger).decisive);
+        assert!(
+            !three.exhibition_possible,
+            "a deck with Game Changers is not an Exhibition deck"
+        );
+
+        let four = at(4);
+        assert_eq!(four.bracket, 4);
+        assert_eq!(four.label, "High-Power");
+        assert!(four.reasons[0].contains("at most three"));
+        assert!(four.reasons[0].contains("up to six"));
+        assert!(category(&four, DeckBracketSignal::GameChanger).decisive);
+
+        let six = at(6);
+        assert_eq!(six.bracket, 4, "bracket 4 allows up to six");
+        assert_eq!(six.label, "High-Power");
+
+        let seven = at(7);
+        assert_eq!(seven.bracket, 5);
+        assert_eq!(seven.label, "Unlimited");
+        assert!(seven.reasons[0].contains("at most six"));
+        assert!(category(&seven, DeckBracketSignal::GameChanger).decisive);
+        assert!(!seven.exhibition_possible);
+    }
+
+    /// Only bracket 5 allows mass land denial, so one such card — with no Game Changers at
+    /// all — is bracket 5 on its own.
+    #[test]
+    fn mass_land_denial_alone_reaches_unlimited() {
         let input = deck(
             sections(),
             vec![entry("arm", "Armageddon", MAIN, 1, 0).oracle("Destroy all lands.")],
         );
         let estimate = analyse_bracket(Some("Commander"), &input).unwrap();
-        assert_eq!(estimate.bracket, 4);
+        assert_eq!(estimate.bracket, 5);
+        assert_eq!(estimate.label, "Unlimited");
+        assert_eq!(category(&estimate, DeckBracketSignal::GameChanger).count, 0);
         assert!(category(&estimate, DeckBracketSignal::MassLandDenial).decisive);
+        assert!(!category(&estimate, DeckBracketSignal::GameChanger).decisive);
         assert!(estimate.reasons[0].contains("Armageddon"));
+        assert!(estimate.reasons[0].contains("Brackets 1 to 4"));
     }
 
-    /// Extra turns and tutors are reported but never move the number: bracket 2 and 3 both
-    /// allow them, and whether they're *chained* is exactly what a list can't show.
+    /// With mass land denial present, Game Changers are context unless they'd reach bracket 5
+    /// on their own — `decisive` means "this is what put the estimate where it is".
+    #[test]
+    fn game_changers_beside_land_denial_are_context_unless_they_reach_five() {
+        let with_changers = |count: i32| {
+            let mut entries =
+                vec![entry("arm", "Armageddon", MAIN, 1, 0).oracle("Destroy all lands.")];
+            entries.extend((1..=count).map(game_changer));
+            analyse_bracket(Some("Commander"), &deck(sections(), entries)).unwrap()
+        };
+
+        let one = with_changers(1);
+        assert_eq!(one.bracket, 5);
+        assert!(category(&one, DeckBracketSignal::MassLandDenial).decisive);
+        assert!(!category(&one, DeckBracketSignal::GameChanger).decisive);
+        assert_eq!(
+            one.reasons[1],
+            "Also 1 Game Changer — Game Changer 1. On their own they would make this bracket 3."
+        );
+
+        let five = with_changers(5);
+        assert_eq!(five.bracket, 5);
+        assert!(!category(&five, DeckBracketSignal::GameChanger).decisive);
+        assert!(five.reasons[1].starts_with("Also 5 Game Changers"));
+        assert!(five.reasons[1].ends_with("would make this bracket 4."));
+
+        let seven = with_changers(7);
+        assert_eq!(seven.bracket, 5);
+        assert!(category(&seven, DeckBracketSignal::MassLandDenial).decisive);
+        assert!(category(&seven, DeckBracketSignal::GameChanger).decisive);
+        assert!(seven.reasons[1].contains("Bracket 4 allows at most six."));
+    }
+
+    /// Extra turns and tutors are reported but never move the number: the extra-turn rule is
+    /// about intent, and no bracket limits tutors.
     #[test]
     fn extra_turns_and_tutors_inform_without_deciding() {
         let input = deck(
             sections(),
             vec![
                 entry("tw", "Time Warp", MAIN, 1, 0).oracle("Take an extra turn after this one."),
+                entry("tw2", "Temporal Manipulation", MAIN, 1, 0)
+                    .oracle("Take an extra turn after this one."),
                 entry("dt", "Demonic Tutor", MAIN, 1, 0)
                     .oracle("Search your library for a card, then shuffle and put that card into your hand."),
             ],
         );
         let estimate = analyse_bracket(Some("Commander"), &input).unwrap();
         assert_eq!(estimate.bracket, 2, "neither category decides a bracket");
-        assert_eq!(category(&estimate, DeckBracketSignal::ExtraTurn).count, 1);
+        assert_eq!(category(&estimate, DeckBracketSignal::ExtraTurn).count, 2);
         assert_eq!(category(&estimate, DeckBracketSignal::Tutor).count, 1);
         assert!(!category(&estimate, DeckBracketSignal::ExtraTurn).decisive);
+        assert!(!category(&estimate, DeckBracketSignal::Tutor).decisive);
         assert!(
-            !estimate.exhibition_possible,
-            "bracket 1 allows no extra turns at all"
+            estimate.exhibition_possible,
+            "brackets 1 and 2 share their card restrictions, extra turns included"
         );
         assert!(
-            estimate.caveats.iter().any(|c| c.contains("chaining")),
-            "the caveat has to say what wasn't checked"
+            estimate
+                .caveats
+                .iter()
+                .any(|c| c.starts_with("2 extra-turn cards are counted")),
+            "the caveat has to say what wasn't checked: {:?}",
+            estimate.caveats
+        );
+    }
+
+    /// One extra-turn card is within the rule of thumb, so it earns no caveat of its own.
+    #[test]
+    fn a_single_extra_turn_card_is_within_the_rule_of_thumb() {
+        let input = deck(
+            sections(),
+            vec![entry("tw", "Time Warp", MAIN, 1, 0).oracle("Take an extra turn after this one.")],
+        );
+        let estimate = analyse_bracket(Some("Commander"), &input).unwrap();
+        assert_eq!(estimate.bracket, 2);
+        assert!(estimate.exhibition_possible);
+        assert!(
+            !estimate
+                .caveats
+                .iter()
+                .any(|c| c.contains("extra-turn cards"))
         );
     }
 
@@ -646,13 +864,67 @@ mod tests {
     }
 
     /// The floor is only honest alongside what it couldn't see, so the caveats are never
-    /// empty — combos and cEDH intent are unconditional.
+    /// empty — and which ones apply depends on the rung the estimate landed on.
     #[test]
-    fn the_caveats_always_name_what_was_not_checked() {
-        let input = deck(sections(), vec![entry("a", "A", MAIN, 1, 0)]);
-        let estimate = analyse_bracket(Some("Commander"), &input).unwrap();
-        assert!(estimate.caveats.iter().any(|c| c.contains("combos")));
-        assert!(estimate.caveats.iter().any(|c| c.contains("cEDH")));
+    fn the_caveats_follow_the_bracket() {
+        let fast_mana = |c: &String| c.contains("fast mana");
+        let combos = |c: &String| c.contains("Combos aren't counted");
+        let intent = |c: &String| c.contains("also about intent");
+        let exhibition = |c: &String| c.contains("rules out bracket 1");
+        let tutor = |c: &String| c.to_lowercase().contains("tutor");
+        let at = |entries: Vec<AnalysisEntry>| {
+            analyse_bracket(Some("Commander"), &deck(sections(), entries)).unwrap()
+        };
+
+        // Bracket 2: combos, intent, Exhibition — no Game Changers, so no fast-mana caveat.
+        let two = at(vec![entry("a", "A", MAIN, 1, 0)]);
+        assert_eq!(two.bracket, 2);
+        assert!(!two.caveats.iter().any(fast_mana));
+        assert!(two.caveats.iter().any(combos));
+        assert!(two.caveats.iter().any(intent));
+        assert!(two.caveats.iter().any(exhibition));
+
+        // Bracket 3: fast mana first (bracket 3 allows none), then combos and intent.
+        let three = at((1..=2).map(game_changer).collect());
+        assert_eq!(three.bracket, 3);
+        assert!(fast_mana(&three.caveats[0]));
+        assert!(three.caveats[0].contains("at least bracket 4"));
+        assert!(three.caveats.iter().any(combos));
+        assert!(three.caveats.iter().any(intent));
+        assert!(!three.caveats.iter().any(exhibition));
+
+        // Bracket 4: fast mana (at most three), intent — two-card combos are allowed here.
+        let four = at((1..=5).map(game_changer).collect());
+        assert_eq!(four.bracket, 4);
+        assert!(fast_mana(&four.caveats[0]));
+        assert!(four.caveats[0].contains("bracket 5"));
+        assert!(!four.caveats.iter().any(combos));
+        assert!(four.caveats.iter().any(intent));
+        assert!(!four.caveats.iter().any(exhibition));
+
+        // Bracket 5: nothing above it, and one caveat that says so.
+        let five = at(vec![
+            entry("arm", "Armageddon", MAIN, 1, 0).oracle("Destroy all lands."),
+            game_changer(1),
+        ]);
+        assert_eq!(five.bracket, 5);
+        assert!(category(&five, DeckBracketSignal::MassLandDenial).decisive);
+        assert!(
+            !category(&five, DeckBracketSignal::GameChanger).decisive,
+            "one Game Changer didn't put a land-denial deck at bracket 5"
+        );
+        assert_eq!(five.caveats.len(), 1);
+        assert!(five.caveats[0].contains("no restrictions"));
+
+        // No bracket restricts tutors, so no caveat anywhere mentions them.
+        for estimate in [&two, &three, &four, &five] {
+            assert!(!estimate.caveats.is_empty());
+            assert!(
+                !estimate.caveats.iter().any(tutor),
+                "{:?}",
+                estimate.caveats
+            );
+        }
     }
 
     #[test]

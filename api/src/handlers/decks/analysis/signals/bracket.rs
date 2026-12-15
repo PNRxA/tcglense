@@ -1,5 +1,6 @@
-//! The four card categories the bracket ladder is written in terms of, read off a card's
-//! own catalog row.
+//! The four card categories the bracket estimate reports, read off a card's own catalog row:
+//! the three the ladder is written in terms of (Game Changers, mass land denial, extra
+//! turns) and tutors, reported as information — no bracket limits them.
 //!
 //! Like [`super::super::rules`], this is a **grammar over the printed text, not a curated
 //! list of ids** — a card printed after this code was written is classified the day the
@@ -27,8 +28,8 @@ use super::{
 /// Whether the card denies everyone their lands: destroying, bouncing, or sacrificing them
 /// as a group, or stopping them untapping at all.
 ///
-/// Brackets 1–3 allow none of it, so this is the one category that can move a deck straight
-/// to bracket 4 — which is why it declines on every shape that merely *mentions* lands.
+/// Brackets 1–4 allow none of it, so this is the one category that can move a deck straight
+/// to bracket 5 — which is why it declines on every shape that merely *mentions* lands.
 /// Cards that put lands **onto the battlefield** or return them **from a graveyard** are
 /// ramp, and are excluded by name rather than by hoping the verb list misses them
 /// (Splendid Reclamation is "Return all land cards from your graveyard …", which is the
@@ -43,7 +44,7 @@ pub(crate) fn is_mass_land_denial(card: &CardFacts) -> bool {
         // Locking lands down is denial without removing anything (Winter Orb, Back to
         // Basics). Both lock branches demand the WHOLE TABLE, not merely a plural: a
         // restriction you place on yourself is a cost, and one you place on a single target
-        // is tempo — neither is the thing brackets 1 to 3 forbid.
+        // is tempo — neither is the thing brackets 1 to 4 forbid.
         if denies_the_table(sentence)
             && (sentence.contains("don't untap")
                 || sentence.contains("doesn't untap")
@@ -85,8 +86,8 @@ pub(crate) fn is_extra_turn(card: &CardFacts) -> bool {
 
 /// Whether the card is a tutor — it searches your library for something that isn't a land.
 ///
-/// Land fetching is excluded because every deck in every bracket ramps: what the bracket
-/// guidance is about is how reliably a deck finds its *best* card. The exclusion reads the
+/// Land fetching is excluded because every deck in every bracket ramps: what a tutor count
+/// tells a player is how reliably a deck finds its *best* card. The exclusion reads the
 /// search's own descriptor ("search your library for a **basic land** card") rather than
 /// the whole sentence, so "search your library for a creature card, then put a land …"
 /// still counts. The descriptor scan itself is [`search_descriptor`], shared with the ramp
@@ -139,8 +140,8 @@ mod tests {
     }
 
     /// The near-misses, one per way the grammar could have been sloppy. Every one of these
-    /// is a card that belongs in a bracket 2 deck, and flagging it would push that deck two
-    /// brackets up.
+    /// is a card that belongs in a bracket 2 deck, and flagging it would push that deck three
+    /// brackets up (2 → 5).
     #[test]
     fn mass_land_denial_declines_everything_that_merely_mentions_lands() {
         for text in [
@@ -169,7 +170,7 @@ mod tests {
 
     /// The near-misses an adversarial review of this module found, each a real card that a
     /// plural-vs-singular reading of the lock branches called mass land denial. Every one of
-    /// them belongs in a bracket 2 deck, and flagging any of them jumps that deck to 4 — the
+    /// them belongs in a bracket 2 deck, and flagging any of them jumps that deck to 5 — the
     /// single most expensive mistake this file can make.
     #[test]
     fn mass_land_denial_declines_a_drawback_a_player_takes_on_themselves() {

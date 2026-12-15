@@ -325,8 +325,9 @@ pub fn tool() -> Tool {
              its caveats. \"roles\": counts of ramp, draw, removal, wipes, counterspells, tutors, \
              recursion and protection, read off rules text (a card the grammar is unsure of is \
              left out; a card may fill several; roles are not a partition of the deck). \
-             \"bracket\": the estimated Commander bracket — a floor (2, 3 or 4), not a verdict; \
-             null when the deck's format is not Commander. \"tokens\": tokens and emblems the \
+             \"bracket\": the estimated Commander bracket — a floor (2, 3, 4 or 5), not a verdict, \
+             with the date of the bracket rules it applies (`rules_as_of`); null when the \
+             deck's format is not Commander. \"tokens\": tokens and emblems the \
              cards make (no quantities). \"combos\": Commander Spellbook combos the deck can \
              assemble and those one card short; `available: false` means no combo data — \
              unknown, not \"no combos\". \"pricing\": `total_usd` is the deck's value \
