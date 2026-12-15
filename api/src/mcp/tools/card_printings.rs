@@ -36,18 +36,17 @@ pub const NAME: &str = "change_card_printings";
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct ChangeCardPrintingsInput {
-    /// Which list to change: "collection" (default) or "wishlist".
+    /// Default "collection".
     #[serde(default)]
     #[schemars(with = "HoldingList")]
     pub list: Option<HoldingList>,
-    /// The moves, 1–50 items.
     #[schemars(length(min = 1, max = 50))]
     pub items: Vec<CardPrintingItem>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
-    /// true to preview: nothing is written, and the answer is what the call would return, marked `preview: true`. Default false.
+    /// Dry run: writes nothing, answers what the real call would, marked `preview: true`.
     #[serde(default)]
     #[schemars(with = "bool")]
     pub preview: Option<bool>,
@@ -56,19 +55,17 @@ pub struct ChangeCardPrintingsInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct CardPrintingItem {
-    /// The `id` of the printing held now (from list_holdings or search_cards).
+    /// The printing held now.
     #[schemars(length(min = 1, max = 200))]
     pub card_id: String,
-    /// The `id` of the printing to hold instead — another printing of the same card (from
-    /// list_printings).
+    /// Another printing of the same card (list_printings).
     #[schemars(length(min = 1, max = 200))]
     pub new_card_id: String,
-    /// true to move foil copies (etched copies are held as foil), false for regular ones.
-    /// Default false.
+    /// true: move foil copies (etched ones are held as foil), else regular ones.
     #[serde(default)]
     #[schemars(with = "bool")]
     pub foil: Option<bool>,
-    /// How many copies to move: 1–100. Omitted = every copy of that finish held.
+    /// Omitted = every copy of that finish held.
     #[schemars(range(min = 1, max = 100))]
     #[serde(default)]
     #[schemars(with = "u32")]
@@ -107,18 +104,13 @@ pub fn tool() -> Tool {
     Tool::new(
         NAME,
         format!(
-            "Move held copies of a card on the user's collection (default) or wish list to \
-             another printing of the same card (a different set, art or treatment — \
-             list_printings gives a card's printings) in one step, instead of a remove_cards \
-             plus an add_cards. Each item moves `quantity` copies (default: every copy held) \
-             of one finish — the foil count when `foil` is true (etched copies are held as \
-             foil), else the regular one — from `card_id` to `new_card_id`, joining any \
-             copies of `new_card_id` already held; exactly the copies removed are added. A \
-             different card, a printing not held in that finish, or a `quantity` above what \
-             is held is refused on its item and nothing changes for it; the other items \
-             still apply, in order. Returns how many moved and both printings' resulting \
-             counts (`preview: true` answers the same without writing anything). Show the \
-             user both printings. {CARD_CONFIRMATION}"
+            "Move held copies on the user's collection or wish list to another printing of \
+             the same card (other set, art or treatment) in one call, instead of remove_cards \
+             plus add_cards; they join any copies of the new printing already held. An item \
+             naming a different card, a printing not held in that finish, or more copies than \
+             are held is refused (never cut down) and changes nothing; the other items still \
+             apply, in order. Returns how many moved and both printings' resulting counts. \
+             Show the user both printings. {CARD_CONFIRMATION}"
         ),
         input_schema::<ChangeCardPrintingsInput>(),
     )

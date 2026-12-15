@@ -22,8 +22,8 @@ pub const LIFE_CARVE_OUT: &str = "The only exception is `change_life` and `undo_
      call them only for a change I have explicitly stated, never one you inferred or guessed; \
      ask when the player, counter or amount is ambiguous, and report the resulting totals.";
 
-/// The snapshot step every deck-editing prompt puts first (the server instructions' own
-/// rule: the snapshot is shown as the plan's first step and confirmed with the edit).
+/// The snapshot step every deck-editing prompt puts first (`snapshot_deck`'s own rule: the
+/// snapshot is shown as the plan's first step and confirmed with the edit).
 pub const SNAPSHOT_FIRST: &str = "Before a multi-step deck edit, make `snapshot_deck` the \
      first step of the plan you show me, so my one confirmation covers the snapshot and the \
      edit; `restore_deck_snapshot` undoes the edit later.";

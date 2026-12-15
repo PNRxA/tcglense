@@ -53,99 +53,88 @@ pub const TCGPLAYER_MASS_ENTRY_URL: &str = "https://www.tcgplayer.com/massentry"
 /// rows past it are left off and counted.
 pub const MASS_ENTRY_URL_BUDGET: usize = 7_000;
 
-/// Which shopping list.
+// Which shopping list — described in the tool's description, not per variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "lowercase")]
 pub enum BuyListSource {
-    /// The user's wish list.
     Wishlist,
-    /// What the user's decks need beyond the collection.
     Decks,
-    /// What one preconstructed deck (`precon`) is missing from the collection.
     Precon,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct GetBuyListInput {
-    /// "wishlist" (the wanted cards, and — for an unfiltered list — the wanted sealed
-    /// products), "decks" (the cards the user's decks need beyond the collection) or
-    /// "precon" (the cards the `precon` is missing from the collection).
     pub source: BuyListSource,
-    /// Precon only (and required there): the precon's `slug`, from search_precons or
-    /// get_buildable_precons.
+    /// "precon" (required there): a precon's `slug` (search_precons,
+    /// get_buildable_precons).
     #[schemars(length(min = 1, max = 200))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub precon: Option<String>,
-    /// Decks only: "card" (default; any owned printing covers any printing a deck wants) or
+    /// "decks": "card" (default; any owned printing covers any printing a deck wants) or
     /// "printing" (the exact printing).
     #[serde(default)]
     #[schemars(with = "Matching")]
     pub mode: Option<Matching>,
-    /// Decks only: "sum" (default; every deck's copies add up) or "max" (cards move between
+    /// "decks": "sum" (default; every deck's copies add up) or "max" (cards move between
     /// decks: only the hungriest deck's copies count — with `deck_id`, that deck on its own).
     #[serde(default)]
     #[schemars(with = "DemandMode")]
     pub demand: Option<DemandMode>,
-    /// Decks only: just this deck's share of the shortfall (a `deck_id` from list_decks).
+    /// "decks": only this deck's share of the shortfall.
     #[schemars(range(min = 1))]
     #[serde(default)]
     #[schemars(with = "i64")]
     pub deck_id: Option<i64>,
-    /// Wish list only: a search filter in the search_cards `filter` syntax (e.g. "r:mythic
-    /// t:dragon") — only the wanted cards it matches.
+    /// "wishlist": a search_cards `filter` (e.g. "r:mythic t:dragon").
     #[schemars(length(max = MAX_FILTER_CHARS))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub filter: Option<String>,
-    /// Wish list only: only the wanted cards of this set code, e.g. "dsk".
+    /// "wishlist": a set code, e.g. "dsk".
     #[schemars(length(max = 20))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub set: Option<String>,
-    /// Wish list only, with `set`: also the set's related sub-sets (its promos, tokens,
-    /// commander decks), as in list_holdings.
+    /// "wishlist", with `set`: also its sub-sets (promos, tokens, commander decks).
     #[serde(default)]
     #[schemars(with = "bool")]
     pub include_related: Option<bool>,
-    /// Wish list only: row order, as in list_holdings (default "updated": most recently
-    /// changed first).
+    /// "wishlist": as in list_holdings (default "updated", most recently changed first).
     #[serde(default)]
     #[schemars(with = "HoldingSort")]
     pub sort: Option<HoldingSort>,
-    /// Wish list only: "asc" or "desc"; default is the sort's natural direction.
+    /// "wishlist": default name and cmc ascending, the rest highest/newest/rarest first.
     #[serde(default)]
     #[schemars(with = "SortDirection")]
     pub dir: Option<SortDirection>,
-    /// Wish list only: which wanted counter `min_copies` / `max_copies` read — "any"
-    /// (default), "regular" or "foil" (the latter two also keep only cards wanted in that
-    /// finish), as in list_holdings.
+    /// "wishlist": which wanted counter `min_copies` / `max_copies` read (default "any");
+    /// "regular" or "foil" also keeps only cards wanted in that finish.
     #[serde(default)]
     #[schemars(with = "HeldFinish")]
     pub finish: Option<HeldFinish>,
-    /// Wish list only: only cards wanted in at least this many copies (of `finish`).
+    /// "wishlist": only cards wanted in at least this many copies (of `finish`).
     #[schemars(range(min = 0))]
     #[serde(default)]
     #[schemars(with = "i32")]
     pub min_copies: Option<i32>,
-    /// Wish list only: only cards wanted in at most this many copies (of `finish`).
+    /// "wishlist": only cards wanted in at most this many copies (of `finish`).
     #[schemars(range(min = 0))]
     #[serde(default)]
     #[schemars(with = "i32")]
     pub max_copies: Option<i32>,
-    /// Card rows per page (1–200, default 100).
+    /// Default 100.
     #[schemars(range(min = 1, max = 200))]
     #[serde(default)]
     #[schemars(with = "u16")]
     pub limit: Option<u16>,
-    /// Which page of card rows (1-based, default 1).
     #[schemars(range(min = 1, max = 100))]
     #[serde(default)]
     #[schemars(with = "u32")]
     pub page: Option<u32>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -217,23 +206,19 @@ pub fn tool() -> Tool {
     Tool::new(
         NAME,
         format!(
-            "A shopping list for a store: `source` \"wishlist\" lists the user's wanted cards \
-             (narrowed and ordered as list_holdings: `filter`, in the search_cards filter \
-             syntax, `set` with `include_related`, the wanted-copy filters `finish` / \
-             `min_copies` / `max_copies`, and `sort` / `dir`; a list with no filter, set or \
-             copy filter also lists its wanted sealed products), \"decks\" the cards their \
-             decks need beyond their collection (`mode`, `demand` and `deck_id` as \
-             get_needed_cards; \
-             the copies are regular — pick the finish at the store), \"precon\" the cards \
-             the preconstructed deck `precon` (a `slug`) is missing from the whole \
-             collection (as get_needed_cards with `precon`; copies regular). Each row is a printing \
-             with the copies to buy and its TCGplayer product id (`tcgplayer_id`, `null` \
-             when TCGplayer doesn't list it). `tcgplayer_mass_entry.url` opens TCGplayer's \
-             Mass Entry with the whole list filled in — give the user that link; rows \
-             without an id go by name and set, and rows past the link's length limit are \
-             counted in `rows_left_off`. The list stops at 500 card rows (`truncated`, with \
-             `total_cards` exact); `page` / `limit` page through it, up to 200 rows a page. \
-             {}",
+            "A shopping list for a store, by `source`: \"wishlist\" the user's wanted cards \
+             (narrowed and ordered as in list_holdings; with no filter, set or copy filter it \
+             also lists the wanted sealed products), \"decks\" the cards their decks need \
+             beyond their collection (the get_needed_cards shortfall), \"precon\" the cards \
+             the precon `precon` is missing from the whole collection (as get_needed_cards \
+             with `precon`); for decks and a precon the copies are regular — pick the finish \
+             at the store. Each row is a printing with the copies to buy and its \
+             `tcgplayer_id` (`null` when TCGplayer doesn't list it). \
+             `tcgplayer_mass_entry.url` opens TCGplayer's Mass Entry with the whole list \
+             filled in — give the user that link; rows without an id go by name and set, and \
+             rows past the link's length limit are counted in `rows_left_off`. The list stops \
+             at 500 card rows (`truncated`, `total_cards` exact); `page` / `limit` page \
+             through it. {}",
             rate::BUY_LIST.sentence()
         ),
         input_schema::<GetBuyListInput>(),

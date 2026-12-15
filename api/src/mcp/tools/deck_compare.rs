@@ -44,23 +44,21 @@ pub const MAX_SECTION_ENTRIES: usize = 200;
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct CompareDecksInput {
-    /// The base deck (a `deck_id` from list_decks).
+    /// The base deck.
     #[schemars(range(min = 1))]
     pub deck_id: i64,
-    /// The deck to compare it with (another `deck_id` from list_decks, or the same one).
+    /// The deck to compare it with (may be the same one).
     #[schemars(range(min = 1))]
     pub other_deck_id: i64,
-    /// Compare the base deck as it was at this snapshot of it (a `snapshot_id` from
-    /// list_deck_snapshots for `deck_id`) instead of as it is now.
+    /// The base deck as of this snapshot of it (list_deck_snapshots), not as now.
     #[serde(default)]
     #[schemars(range(min = 1))]
     pub snapshot_id: Option<i64>,
-    /// Compare the other deck as it was at this snapshot of it (a `snapshot_id` from
-    /// list_deck_snapshots for `other_deck_id`) instead of as it is now.
+    /// The other deck as of this snapshot of it, not as now.
     #[serde(default)]
     #[schemars(range(min = 1))]
     pub other_snapshot_id: Option<i64>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -168,21 +166,18 @@ pub struct DiffSection {
 pub fn tool() -> Tool {
     Tool::new(
         NAME,
-        "Compare two of the user's decks (`deck_id` is the base, `other_deck_id` the other; \
-         both from list_decks): which cards the other deck adds, removes, or runs a different \
-         number of copies of, and which differ only in their regular/foil split (`finish`). \
-         Cards are folded by name across every printing and both finishes, so swapping one \
-         printing for another is not a difference and a playset split across printings is one \
-         card. `cards` and `summary` cover the deck proper (maybeboards excluded) and ignore \
-         which section a card is in; `sections` matches sections by name (maybeboards \
-         included, flagged), so a card moved between sections shows as removed from one and \
-         added to the other there. Up to 200 deck-wide entries and 200 section entries in all, \
-         with exact totals and `truncated`. Either side can be the deck as it was at one of \
-         its snapshots (`snapshot_id` for the base, `other_snapshot_id` for the other; from \
-         list_deck_snapshots): the same deck on both sides with `snapshot_id` says what \
-         changed since that snapshot, and with `other_snapshot_id` what restoring it would \
-         change. A deck that is not the user's is \"deck not found\" and another deck's \
-         snapshot \"snapshot not found\"; a deck compared with itself has no differences.",
+        "Compare two of the user's decks (from list_decks): which cards the other deck adds, \
+         removes or runs a different number of copies of, and which differ only in their \
+         regular/foil split (`finish`). Cards fold by name across printings and finishes, so \
+         a printing swap is no difference and a playset split across printings is one card. \
+         `cards` and `summary` cover the deck proper (maybeboards out) whatever the section; \
+         `sections` matches sections by name (maybeboards included, flagged), so a card moved \
+         between sections shows as removed from one and added to the other there. Lists are \
+         capped (exact totals, `truncated`). Either side can be the deck as of one of its \
+         snapshots: the same deck on both sides with `snapshot_id` says what changed since \
+         that snapshot, with `other_snapshot_id` what restoring it would change. A deck not \
+         the user's is \"deck not found\", another deck's snapshot \"snapshot not \
+         found\".",
         input_schema::<CompareDecksInput>(),
     )
     .with_title("Compare decks")

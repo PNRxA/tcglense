@@ -34,14 +34,14 @@ pub const MAX_RECORDS: usize = 50;
 /// Highest `get_deck_records` page (50,000 decks).
 pub const MAX_RECORDS_PAGE: u32 = 1_000;
 
-/// Which games to list.
+// Which games to list.
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "lowercase")]
 pub enum LifeGameStatus {
-    /// Still being played.
+    // Still being played.
     Active,
-    /// Result recorded.
+    // Result recorded.
     Finished,
 }
 
@@ -57,22 +57,20 @@ impl LifeGameStatus {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct ListLifeGamesInput {
-    /// "active" for games still being played (how to find the game in progress), "finished"
-    /// for played ones. Default: both.
+    /// Default: both.
     #[serde(default)]
     #[schemars(with = "LifeGameStatus")]
     pub status: Option<LifeGameStatus>,
-    /// How many games per page, newest first: 1–20, default 10.
+    /// Default 10.
     #[serde(default)]
     #[schemars(range(min = 1, max = 20))]
     #[schemars(with = "u64")]
     pub limit: Option<u64>,
-    /// Which page of `limit` games (1-based, default 1 = the newest); later pages are older.
     #[schemars(range(min = 1, max = MAX_LIST_PAGE))]
     #[serde(default)]
     #[schemars(with = "u32")]
     pub page: Option<u32>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -91,16 +89,13 @@ pub struct ListLifeGamesOutput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct GetLifeGameInput {
-    /// The tracked game's `id` (from list_life_games).
+    /// The game's `id`.
     pub game_id: i32,
-    /// Which page of the change history (1-based, default 1 = the 30 most recent changes;
-    /// 2 = the 30 before those, …). Keep asking for the next page while
-    /// `history_truncated` is true to reach older changes.
     #[schemars(range(min = 1, max = MAX_HISTORY_PAGE))]
     #[serde(default)]
     #[schemars(with = "u32")]
     pub history_page: Option<u32>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -109,17 +104,15 @@ pub struct GetLifeGameInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct GetDeckRecordsInput {
-    /// Narrow to one of the user's decks (its deck_id from list_decks). Default: every deck
-    /// that has been played.
+    /// One deck only (list_decks); default every played deck.
     #[serde(default)]
     #[schemars(with = "i32")]
     pub deck_id: Option<i32>,
-    /// Which page of 50 records (1-based, default 1 = the most-played decks).
     #[schemars(range(min = 1, max = MAX_RECORDS_PAGE))]
     #[serde(default)]
     #[schemars(with = "u32")]
     pub page: Option<u32>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -138,11 +131,9 @@ pub struct GetDeckRecordsOutput {
 pub fn list_tool() -> Tool {
     Tool::new(
         LIST_NAME,
-        "The user's games tracked with the life counter, newest first, a page at a time (the \
-         exact `total` and `has_more`; ask for the next `page` for older games): each with its \
-         id, format, status, starting life, tracked counters and players (seat id, name, life, \
-         deck or commander, result). To find the game being played now, pass status \
-         \"active\"; the player ids every other life tool takes come from here.",
+        "The user's life-counter games, newest first, paged (exact `total`, `has_more`). \
+         To find the game being played now, pass status \"active\"; the game and player ids \
+         the other life tools take come from here.",
         input_schema::<ListLifeGamesInput>(),
     )
     .with_title("List life-counter games")
@@ -152,12 +143,10 @@ pub fn list_tool() -> Tool {
 pub fn get_tool() -> Tool {
     Tool::new(
         GET_NAME,
-        "One tracked game in full: its players with life and every other counter (poison, \
-         energy, experience, commander damage per source player), one page of its changes \
-         (the 30 most recent by default, oldest of them first, each with the event_id \
-         undo_life_change takes; `history_total` counts them all and `history_truncated` says \
-         older ones exist — pass the next `history_page` to read them) and a link to the \
-         game's page.",
+        "One tracked game in full: players with life and every counter (commander damage \
+         per source player), and one page of changes — the 30 most recent, oldest of them \
+         first, each with the event_id undo_life_change takes; while `history_truncated` is \
+         true, older ones are on the next `history_page`.",
         input_schema::<GetLifeGameInput>(),
     )
     .with_title("Get a life-counter game")
@@ -167,9 +156,8 @@ pub fn get_tool() -> Tool {
 pub fn records_tool() -> Tool {
     Tool::new(
         RECORDS_NAME,
-        "Win/loss record per deck of the user's, from finished tracked games: games, wins, \
-         losses, draws, win rate (null when unplayed) and when it was last played. Most-played \
-         first, 50 a page (the exact `total` and `has_more`; ask for the next `page`).",
+        "Win/loss record per deck of the user's, from finished tracked games (win rate null \
+         when unplayed); most-played first, 50 a page.",
         input_schema::<GetDeckRecordsInput>(),
     )
     .with_title("Get deck records")

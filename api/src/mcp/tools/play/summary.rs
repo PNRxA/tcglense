@@ -40,16 +40,15 @@ pub const MAX_MOVE_SUMMARY_BYTES: usize = 16 * 1024;
 /// Room left for the `omitted` notes a cut writes.
 const NOTE_SLACK: usize = 256;
 
-/// How much an answer carries.
+// How much an answer carries: the whole table (`table`) or the slim `summary` (turn, each
+// seat's life and card counts, the new log lines, and after a move the cards it changed).
+/// "full" (default): the whole table as your seat sees it; "summary": the table in brief.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "lowercase")]
 pub enum PlayDetail {
-    /// The whole table as your seat sees it (`table`).
     #[default]
     Full,
-    /// The slim `summary`: turn, each seat's life and card counts, the new log lines (and,
-    /// after a move, the cards it changed).
     Summary,
 }
 

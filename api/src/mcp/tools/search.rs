@@ -103,44 +103,35 @@ pub const MAX_PAGE: u32 = 1_000;
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct SearchCardsInput {
-    /// Card names to look up, one entry per card (1–20); may be omitted when `filter` is
-    /// given. Every word must appear in the name, in any order. Without a filter a word may
-    /// instead be a set code or a collector number ("sol ring cmr", "cmr 129"); with a
-    /// filter it may not (use `set:` / `cn:` in the filter).
+    /// Card names, one entry per card; may be omitted with a `filter`. Every word must be in
+    /// the name, any order; without a filter a word may instead be a set code or collector
+    /// number ("sol ring cmr", "cmr 129"), with one use `set:`/`cn:` in the filter.
     #[schemars(length(max = 20), inner(length(min = 1, max = 200)))]
     #[serde(default)]
     pub queries: Vec<String>,
-    /// Optional search syntax every result must match, e.g. `art:squirrel art:sword`,
-    /// `set:tla`, `t:fish`, `c:blue`, `r:mythic`, `year>=2020`, `a:"rebecca guay"`,
-    /// `o:flying`, `kw:flying`, `otag:ramp`. Art-tag slugs come from search_art_tags and
-    /// `otag:` (role) slugs from search_oracle_tags; `set:` takes a set code; `kw:` takes a
-    /// keyword name (search_keywords explains one). One row per card
-    /// name unless `unique:prints`: a whole set is `set:<code> unique:prints` (add
-    /// `order:number` for collector order), set + numbers `set:<code> unique:prints (cn:1 or
-    /// cn:2)`.
+    /// Search syntax every result must match, e.g. `art:squirrel art:sword` (art slugs from
+    /// search_art_tags; all must be depicted), `otag:ramp` (role slugs from
+    /// search_oracle_tags), `kw:flying` (a keyword name), `set:tla`, `cn:12`, `t:fish`,
+    /// `c:blue`, `id<=bg` (colour identity), `usd<2`, `r:mythic`, `year>=2020`,
+    /// `a:"rebecca guay"`, `o:flying`, `!"Sol Ring"` (exact name).
     #[schemars(length(max = MAX_SEARCH_SYNTAX_CHARS))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub filter: Option<String>,
-    /// Most matches to return per query: up to 100 for one query or a filter alone, up to 10
-    /// each when several queries are given. Default 25 for a filter with at most one query
-    /// (a listing), else 5.
+    /// Matches per query (caps and defaults: see the description).
     #[schemars(range(min = 1, max = MAX_PAGE_LIMIT))]
     #[serde(default)]
     #[schemars(with = "u8")]
     pub limit: Option<u8>,
-    /// Which page of `limit` matches (1-based, default 1). Needs a `filter` and at most one
-    /// query; keep asking for the next page while `has_more` is true.
+    /// Needs a `filter` and at most one query.
     #[schemars(range(min = 1, max = MAX_PAGE))]
     #[serde(default)]
     #[schemars(with = "u32")]
     pub page: Option<u32>,
-    /// `true` for long listings: each card leaves out its links and set name (`image_url`,
-    /// `url`, `set_name`) and the answer carries one `links` object of URL templates
-    /// instead (put a card's `id` in place of `{id}`). Default false.
+    /// Cards drop `image_url`, `url` and `set_name` for one `links` template object.
     #[serde(default)]
     pub compact: bool,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -177,28 +168,20 @@ pub fn tool() -> Tool {
         NAME,
         format!(
             "Find cards in the TCGLense catalog. By name: pass every card the user mentioned in \
-         one call (up to 20 queries); each query returns up to `limit` distinct cards, each \
-         as one printing: the newest printing of that name unless the query named a set — \
-         put a set code (and optionally a collector number) in the query to get that set's \
-         printing. With `filter` (search syntax: `art:<slug>` from search_art_tags — several \
-         `art:` terms must all be depicted — `set:<code>`, `t:`, `c:`, `r:`, `year>=`, `a:`, \
-         `o:`, `kw:<keyword>`, `otag:<slug>` for a role such as ramp, from \
-         search_oracle_tags …): query words must all be in the name (put set codes and collector numbers \
-         in the filter as `set:`/`cn:`), `queries` may be omitted, and each card appears \
-         once, as a printing that matches the filter, most popular first; add `unique:prints` \
-         to list every matching printing (e.g. every Sol Ring printing with that art) or \
-         `unique:art` for one per artwork; `order:`/`direction:` work too (e.g. `order:usd` \
-         for the priciest first, `order:number` for collector-number order). Without \
-         `unique:prints` a set's showcase, borderless and other variants of a card collapse \
-         into one row, so to list every card in a set use `set:<code> unique:prints` (the walk \
-         then matches get_set's `card_count`), and to look up a set's collector numbers use \
-         `set:<code> unique:prints (cn:1 or cn:12 or …)`. To list a whole result set, give the \
-         filter with at most one query (`limit` default 25, up to 100) and page with `page` \
-         until `has_more` is false; several queries return at most 10 each (default 5) and \
-         cannot page. An unknown art tag, oracle tag or set code matches nothing. Use the returned `id` \
-         as `card_id` in the other tools. To see every printing of a card, call \
-         list_printings. {COMPACT_HINT} A compact card without an image is marked \
-         `no_image: true`."
+         one call; each query returns up to `limit` distinct cards, each as one printing: \
+         the newest printing of that name unless the query named a set (put a set code, and \
+         optionally a collector number, in the query; list_printings lists every printing). \
+         With `filter` (search syntax): query words must all be in the name, `queries` may \
+         be omitted, and each card appears once, as a matching printing, most popular first; `unique:prints` lists every \
+         matching printing, `unique:art` one per artwork; sort with `order:`/`direction:` \
+         (`order:usd`, `order:number` for collector order). Without `unique:prints` a set's \
+         showcase, borderless and other variants collapse into one row, so list a set with \
+         `set:<code> unique:prints` (matching get_set's `card_count`) and look up collector \
+         numbers with `set:<code> unique:prints (cn:1 or cn:12 or …)`. A listing (a filter \
+         with at most one query; `limit` default 25, up to 100) pages with `page` until \
+         `has_more` is false; several queries return at most 10 each (default 5) and cannot \
+         page. An unknown art tag, oracle tag or set code matches nothing. The returned `id` \
+         is the `card_id` other tools take. {COMPACT_HINT}"
         ),
         input_schema::<SearchCardsInput>(),
     )
@@ -804,18 +787,24 @@ mod tests {
         assert!(releases.contains("order:number"), "{releases}");
     }
 
-    /// The server instructions teach the same set recipe and the compact option.
+    /// `search_cards`' own description teaches the same set recipe and the compact option
+    /// (the server instructions used to repeat it; the description is its one home now).
     #[test]
-    fn the_instructions_teach_unique_prints_for_a_set_and_compact() {
-        let text = crate::mcp::server::INSTRUCTIONS;
+    fn the_description_teaches_unique_prints_for_a_set_and_compact() {
+        let text = tool().description.unwrap_or_default();
         for phrase in [
             "set:<code> unique:prints",
-            "unique:prints (cn:1 or cn:2",
+            "unique:prints (cn:1 or cn:12",
             "compact: true",
             "links.card_image",
+            "pass every card the user mentioned in one call",
+            "the newest printing of that name unless the query named a set",
         ] {
             assert!(text.contains(phrase), "{phrase}");
         }
+        assert!(
+            crate::mcp::server::INSTRUCTIONS.contains("one call for all the names the user gave")
+        );
     }
 
     /// `compact` is one input with one meaning on the three listing tools: the two card

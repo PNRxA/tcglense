@@ -46,23 +46,21 @@ pub const MAX_QUERY_CHARS: usize = MAX_SEARCH_SYNTAX_CHARS;
 /// Longest `set` code, in characters.
 pub const MAX_SET_CHARS: usize = 20;
 
-/// How the page is ordered (the REST listing's `sort` keys an assistant needs).
+// How the page is ordered (the REST listing's `sort` keys an assistant needs). Shared with
+// export_holdings and get_buy_list; only `price` carries a model-facing doc, the rest are
+// self-explanatory (updated = most recently added or changed, quantity = regular + foil
+// held, rarity rarest first, released newest printing first, cmc = mana value).
 #[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars", inline)]
 #[serde(rename_all = "lowercase")]
 pub enum HoldingSort {
-    /// Most recently added or changed first (the default).
     Updated,
-    /// Most copies held (regular + foil) first.
     Quantity,
     Name,
-    /// Rarest first.
     Rarity,
-    /// Newest printing first.
     Released,
-    /// Mana value.
     Cmc,
-    /// Priciest single copy first (not the held value).
+    /// One copy's price, not the held value.
     Price,
 }
 
@@ -80,7 +78,7 @@ impl HoldingSort {
     }
 }
 
-/// A sort direction; absent = the sort key's natural one.
+/// Default: name and cmc ascending, the rest highest/newest/rarest first.
 #[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars", inline)]
 #[serde(rename_all = "lowercase")]
@@ -89,16 +87,15 @@ pub enum SortDirection {
     Desc,
 }
 
-/// Which held counter the copy bounds read.
+// Which held counter the copy bounds read: any = regular + foil (the default); regular /
+// foil = that finish only, and at least one is held. Each tool's `finish` parameter says so
+// (no `///` docs here: they would repeat it in the schema).
 #[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars", inline)]
 #[serde(rename_all = "lowercase")]
 pub enum HeldFinish {
-    /// Regular + foil together (the default).
     Any,
-    /// Regular copies only — and at least one is held.
     Regular,
-    /// Foil copies only — and at least one is held.
     Foil,
 }
 
@@ -115,74 +112,68 @@ impl HeldFinish {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct ListHoldingsInput {
-    /// Which list to read: "collection" (default) or "wishlist".
+    /// Default "collection".
     #[serde(default)]
     #[schemars(with = "HoldingList")]
     pub list: Option<HoldingList>,
-    /// Another user's public handle (e.g. "alice-0001", as in their profile link) to read
-    /// their *public* list instead of the user's own. Omit for the user's own list.
+    /// Another user's handle (e.g. "alice-0001"): read their public list instead.
     #[schemars(length(max = MAX_HANDLE_CHARS))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub handle: Option<String>,
-    /// Search syntax narrowing the held cards — the same grammar as search_cards' filter,
-    /// e.g. "t:creature c:r", "kw:flying", "otag:ramp id<=bg usd<2" (a role's slug from
-    /// search_oracle_tags), "lightning" (name words). It matches what a card
-    /// is, never what is held: use `finish` / `min_copies` / `max_copies` for that.
+    /// search_cards' filter syntax, e.g. "t:creature c:r", "otag:ramp id<=bg usd<2",
+    /// "lightning" (name words), '!"Sol Ring"' (every printing held of one card).
     #[schemars(length(max = MAX_QUERY_CHARS))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub query: Option<String>,
-    /// Only cards from this set code, e.g. "dsk".
+    /// Set code, e.g. "dsk".
     #[schemars(length(max = MAX_SET_CHARS))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub set: Option<String>,
-    /// With `set`: also the set's related sub-sets (its promos, tokens, commander decks).
+    /// With `set`: also its sub-sets (promos, tokens, commander decks).
     #[serde(default)]
     #[schemars(with = "bool")]
     pub include_related: Option<bool>,
-    /// Order of the page (default "updated": most recently changed first).
+    /// Default "updated" (most recently changed first).
     #[serde(default)]
     #[schemars(with = "HoldingSort")]
     pub sort: Option<HoldingSort>,
-    /// "asc" or "desc"; default is the sort's natural direction.
+    /// Default: name and cmc ascending, the rest highest/newest/rarest first.
     #[serde(default)]
     #[schemars(with = "SortDirection")]
     pub dir: Option<SortDirection>,
-    /// Which held counter `min_copies` / `max_copies` read: "any" (regular + foil, default),
-    /// "regular" or "foil" — the latter two also keep only cards held in that finish, so
-    /// `finish: "foil"` alone lists every card held in foil.
+    /// The counter `min_copies` / `max_copies` read: "any" (regular + foil, default);
+    /// "regular" or "foil" also keep only cards held in that finish.
     #[serde(default)]
     #[schemars(with = "HeldFinish")]
     pub finish: Option<HeldFinish>,
-    /// Only cards held in at least this many copies (of the `finish` counter).
+    /// At least this many copies held.
     #[schemars(range(min = 0))]
     #[serde(default)]
     #[schemars(with = "i32")]
     pub min_copies: Option<i32>,
-    /// Only cards held in at most this many copies (of the `finish` counter).
+    /// At most this many copies held.
     #[schemars(range(min = 0))]
     #[serde(default)]
     #[schemars(with = "i32")]
     pub max_copies: Option<i32>,
-    /// Cards per page (1–100, default 25).
+    /// Default 25.
     #[schemars(range(min = 1, max = MAX_LIMIT))]
     #[serde(default)]
     #[schemars(with = "u8")]
     pub limit: Option<u8>,
-    /// Which page (1-based, default 1).
     #[schemars(range(min = 1, max = MAX_PAGE))]
     #[serde(default)]
     #[schemars(with = "u32")]
     pub page: Option<u32>,
-    /// `true` for long listings: each card leaves out its page link (`url`, the one link a
-    /// held row carries) and the answer carries one `links` object of URL templates instead
-    /// (put a card's `id` in place of `{id}`); a card without an image is marked
-    /// `no_image: true`. Default false.
+    // `url` is the one link a held row carries (never `image_url` / `set_name`).
+    /// `true`: each card drops its `url` for one `links` object of templates (`{id}` = its
+    /// `id`); a card without an image is marked `no_image: true`.
     #[serde(default)]
     pub compact: bool,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -227,23 +218,13 @@ pub fn tool() -> Tool {
     Tool::new(
         NAME,
         format!(
-            "List the cards on the user's collection (default) or wish list, one page at a time \
-         (`limit` 1–100, default 25; `page`), with each printing's regular and foil counts, \
-         its prices (one copy) and page link; `total` is the exact number of matching held \
-         printings and `has_more` says whether to ask for the next page. Narrow with `query` \
-         (search syntax, as in search_cards' filter: name words, t:, c:, kw:, r:, otag: …), \
-         `set` \
-         and the held-copy filters `finish` / `min_copies` / `max_copies`. The query matches \
-         what a card is, never what is held — `is:foil` there means the card exists in \
-         foil, not that a foil copy is held; use `finish: \"foil\"` for that. Order with \
-         `sort` (default: most recently changed first) and `dir`. With `handle`, reads \
-         another user's public list (an unknown handle and a list that is not public are \
-         the same not-found). Sealed products are in list_product_holdings; totals and value \
-         are in get_holdings_analysis. This lists held cards only: for the printings of a set \
-         the collection lacks (and what they would cost), use get_holdings_analysis kind \
-         \"set_missing\". To list the printings of one card the user holds, query its exact \
-         name: '!\"Sol Ring\"'. {COMPACT_HINT} A compact card without an image is marked \
-         `no_image: true`."
+            "One page of the held cards on the user's collection or wish list: each printing's \
+         regular and foil counts and one copy's prices; `total` counts matching held \
+         printings. `query` matches what a card is, never what is held (`is:foil` means the \
+         card exists in foil): filter held copies with `finish: \"foil\"`, `min_copies`, \
+         `max_copies`. With `handle`, an unknown handle and a list that is not public are the \
+         same not-found. Sealed products: list_product_holdings; totals, value and what a set \
+         lacks: get_holdings_analysis. {COMPACT_HINT}"
         ),
         input_schema::<ListHoldingsInput>(),
     )
@@ -507,7 +488,6 @@ mod tests {
             "never what is held",
             "finish: \"foil\"",
             "same not-found",
-            "1–100",
             "`compact: true`",
         ] {
             assert!(description.contains(phrase), "{phrase}");

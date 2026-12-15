@@ -44,29 +44,26 @@ pub const NAME: &str = "add_deck_to_collection";
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct AddDeckToCollectionInput {
-    /// One of the user's decks (a `deck_id` from list_decks) — or, with `handle`, the id of
-    /// that user's public deck. Give exactly one of `deck_id` and `precon`.
+    /// From list_decks (with `handle`: that user's public deck).
     #[schemars(range(min = 1))]
     #[serde(default)]
     #[schemars(with = "i64")]
     pub deck_id: Option<i64>,
-    /// Another user's public handle (e.g. "alice-0001"), to add their public deck `deck_id`
-    /// to the user's own collection. Only with `deck_id`.
+    /// Another user's handle (e.g. "alice-0001"), for their public deck. Only with `deck_id`.
     #[schemars(length(max = MAX_HANDLE_CHARS))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub handle: Option<String>,
-    /// A published precon's `slug` (from search_precons). Give exactly one of `deck_id` and
-    /// `precon`.
+    /// A precon's `slug` (search_precons).
     #[schemars(length(min = 1, max = MAX_SLUG_CHARS))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub precon: Option<String>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
-    /// true to preview: nothing is written, and the answer is what the call would return, marked `preview: true`. Default false.
+    /// Dry run: writes nothing, answers what the real call would, marked `preview: true`.
     #[serde(default)]
     #[schemars(with = "bool")]
     pub preview: Option<bool>,
@@ -139,16 +136,11 @@ pub fn tool() -> Tool {
     Tool::new(
         NAME,
         format!(
-            "Add every card of one of the user's decks (`deck_id`; its maybeboards don't \
-             count, its sideboard does) or of a published precon (`precon`, a slug from \
-             search_precons) to the user's card collection — give exactly one. With `handle`, \
-             `deck_id` is that user's public deck (its maybeboards don't count either), added \
-             to this user's collection; a private deck or unknown handle is \"deck not \
-             found\". Additive and \
-             NOT idempotent: the counts go up by the deck's, so calling it twice adds \
-             everything twice. It does not touch the wish list or the deck. {} Returns the \
-             source and how many distinct cards and regular / foil copies were added; \
-             `preview: true` answers the same without adding anything. \
+            "Add every card of a deck (`deck_id`; with `handle`, that user's public deck — a \
+             private deck or unknown handle is \"deck not found\") or of a precon (`precon`) \
+             to the user's card collection — exactly one of the two; a deck's maybeboards \
+             don't count, its sideboard does. Additive and NOT idempotent: calling it twice \
+             adds everything twice. It does not touch the wish list or the deck. {} \
              {COLLECTION_ADD_CONFIRMATION}",
             rate::COLLECTION_ADD.sentence()
         ),

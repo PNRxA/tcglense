@@ -55,29 +55,26 @@ pub const MAX_DROP_CARDS: usize = 30;
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct ListSetsInput {
-    /// Words in the set's name (every word must appear, in any order), or its exact code,
-    /// e.g. "bloomburrow" or "blb". Omit to list every set.
+    /// Name words (all must appear) or the exact code, e.g. "bloomburrow" or "blb".
     #[schemars(length(max = 100))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub query: Option<String>,
-    /// Only sets of this type, exactly as a result's `set_type` reads, e.g. "expansion",
-    /// "commander", "masters" (`set_types` lists them).
+    /// Exact `set_type`, e.g. "expansion", "commander" (`set_types` lists them).
     #[schemars(length(max = 50))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub set_type: Option<String>,
-    /// Most sets to return (1–100, default 25).
+    /// Default 25.
     #[schemars(range(min = 1, max = 100))]
     #[serde(default)]
     #[schemars(with = "u8")]
     pub limit: Option<u8>,
-    /// Which page of `limit` sets (default 1).
     #[schemars(range(min = 1, max = 1000))]
     #[serde(default)]
     #[schemars(with = "u32")]
     pub page: Option<u32>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -86,20 +83,20 @@ pub struct ListSetsInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct GetSetInput {
-    /// The set's code, e.g. "blb" (list_sets, or a card's `set_code`).
+    /// The set's code, e.g. "blb".
     #[schemars(length(min = 1, max = 20))]
     pub code: String,
-    /// For a set grouped into drops (`has_drops`): which page of 10 drops (default 1).
+    /// For a set with `has_drops`: the page of 10 drops.
     #[schemars(range(min = 1, max = 1000))]
     #[serde(default)]
     #[schemars(with = "u32")]
     pub drops_page: Option<u32>,
-    /// For a set grouped into drops: only drops whose title contains this text.
+    /// For a set with `has_drops`: only drops whose title contains this.
     #[schemars(length(max = 100))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub drop: Option<String>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -218,11 +215,9 @@ pub struct DropCard {
 pub fn list_tool() -> Tool {
     Tool::new(
         LIST_NAME,
-        "Browse the catalog's sets (expansions, Commander sets, Secret Lair, promos, tokens, …), \
-         newest first, optionally narrowed by name words or exact code (`query`) and \
-         `set_type`. Returns a page of sets with the exact `total`, `has_more`, and the set \
-         types among the matches. Use a set's `code` with get_set for its detail, and with \
-         search_cards (filter set:<code> unique:prints) for its cards.",
+        "Browse the catalog's sets (expansions, Commander sets, Secret Lair, promos, \
+         tokens …), newest first, optionally narrowed by `query` and `set_type`. get_set \
+         reads one set's detail; search_cards with filter set:<code> unique:prints its cards.",
         input_schema::<ListSetsInput>(),
     )
     .with_title("List sets")
@@ -232,17 +227,14 @@ pub fn list_tool() -> Tool {
 pub fn get_tool() -> Tool {
     Tool::new(
         GET_NAME,
-        "Read one set by its `code`: its detail, its printings grouped by treatment \
-         (`subtypes`: Normal, Borderless, Showcase, … with counts; null when the set has no \
-         special treatments) and, for a set grouped into drops such as Secret Lair \
-         (`has_drops`), a page of 10 drops (`drops_page`, optionally narrowed by title with \
-         `drop`), each with its release date, its printings (at most 30 listed, \
-         `card_count` exact) and a cheapest-printings total. It does not list the set's \
-         cards: read them with search_cards and the filter set:<code> unique:prints \
-         (`unique:prints` keeps every printing — without it a card's variants in the set \
-         collapse into one row — so paging to the end matches the set's `card_count`; add \
-         order:number for collector order and more terms to narrow), and look up collector \
-         numbers with set:<code> unique:prints (cn:1 or cn:2 …).",
+        "Read one set by its `code`: its detail, its printings by treatment (`subtypes`; \
+         null when it has no special treatments) and, for a set grouped into drops such as \
+         Secret Lair (`has_drops`), a page of 10 drops, each with its release date, printings \
+         (at most 30 listed, `card_count` exact) and a cheapest-printings total. It lists no \
+         cards: use search_cards with filter set:<code> unique:prints (without \
+         `unique:prints` a card's variants collapse into one row; with it, paging to the end \
+         matches `card_count`; add order:number for collector order), or \
+         set:<code> unique:prints (cn:1 or cn:2 …) for collector numbers.",
         input_schema::<GetSetInput>(),
     )
     .with_title("Get set")

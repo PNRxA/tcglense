@@ -29,26 +29,23 @@ pub const DELETE_NAME: &str = "delete_life_game";
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct UpdateLifeGameInput {
-    /// The tracked game's `id` (from list_life_games).
+    /// The game's `id`.
     pub game_id: i32,
-    /// The game's new label; "" clears it. Absent = unchanged.
+    /// "" clears it.
     #[serde(default)]
     #[schemars(length(max = 200))]
     #[schemars(with = "String")]
     pub name: Option<String>,
-    /// The new format, free text (e.g. "commander"); "" clears it. Absent = unchanged. Changing
-    /// it does not change the tracked counters — set `counters` for that.
+    /// "" clears it; changing it leaves `counters` as they are.
     #[serde(default)]
     #[schemars(length(max = 50))]
     #[schemars(with = "String")]
     pub format: Option<String>,
-    /// The complete set of counters to track beyond life — it replaces the current set; [] turns
-    /// them all off. Absent = unchanged. Values already recorded for a counter that is turned
-    /// off are kept.
+    /// Replaces the whole set; [] turns all off (recorded values are kept).
     #[serde(default)]
     #[schemars(with = "Vec<TrackedCounter>")]
     pub counters: Option<Vec<TrackedCounter>>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -57,9 +54,9 @@ pub struct UpdateLifeGameInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct DeleteLifeGameInput {
-    /// The tracked game's `id` (from list_life_games).
+    /// The game's `id`.
     pub game_id: i32,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -85,12 +82,9 @@ pub fn update_tool() -> Tool {
     Tool::new(
         UPDATE_NAME,
         format!(
-            "Edit a tracked game's settings: its name, its format, or which counters it tracks \
-             beyond life (counters replaces the whole set). Give at least one; an absent field \
-             is unchanged, and \"\" clears the name or format. Works on a finished game too \
-             (its result and history are untouched), and never changes anyone's life or the \
-             seats — use change_life for life and the player tools for seats. Turning a \
-             counter off hides it but keeps its recorded values. Returns the game. \
+            "Edit a tracked game's name, format or tracked counters — active or finished (its \
+             result and history stay untouched). Give at least one; absent fields are \
+             unchanged. Never changes life or seats (change_life; the player tools). \
              {GAME_EDIT_CONFIRMATION}"
         ),
         input_schema::<UpdateLifeGameInput>(),
@@ -103,10 +97,9 @@ pub fn delete_tool() -> Tool {
     Tool::new(
         DELETE_NAME,
         format!(
-            "Delete a tracked game, active or finished, with all its players and its whole \
-             history of changes. This cannot be undone. If the game was finished, its result \
-             stops counting towards the win/loss record of every deck seated in it \
-             (get_deck_records). Returns what was deleted. {GAME_DELETE_CONFIRMATION}"
+            "Delete a tracked game, active or finished, with its players and whole history. \
+             This cannot be undone. A finished game's result stops counting towards its decks' \
+             records (get_deck_records). {GAME_DELETE_CONFIRMATION}"
         ),
         input_schema::<DeleteLifeGameInput>(),
     )

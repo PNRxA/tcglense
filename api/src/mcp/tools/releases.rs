@@ -44,17 +44,16 @@ pub const MAX_PRODUCT_NAMES: usize = 8;
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct ListReleasesInput {
-    /// First day of the window, `YYYY-MM-DD`, inclusive. Default: today (UTC). A past date
-    /// works — use one to answer "what released recently".
+    /// `YYYY-MM-DD`, inclusive; default today (UTC). A past date answers "what released
+    /// recently".
     #[serde(default)]
     #[schemars(with = "String")]
     pub from: Option<String>,
-    /// Last day of the window, `YYYY-MM-DD`, inclusive. Default: `from` + 90 days. The window
-    /// spans at most 366 days (so `to` is at most 365 days after `from`).
+    /// `YYYY-MM-DD`, inclusive; default `from` + 90 days, at most `from` + 365.
     #[serde(default)]
     #[schemars(with = "String")]
     pub to: Option<String>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -165,29 +164,19 @@ fn is_false(b: &bool) -> bool {
 pub fn tool() -> Tool {
     Tool::new(
         NAME,
-        "List what a game releases inside a date window: sets (with their preconstructed \
-         decks and sealed products) and Secret Lair drops — for \"what's coming out?\" and, \
-         with a past `from`, \"what released recently?\". `from`/`to` are inclusive \
-         YYYY-MM-DD dates; `from` defaults to today (UTC), `to` to `from` + 90 days, and the \
-         window may span at most 366 days. The answer echoes the resolved window. This is a \
-         calendar of the catalog's own dates, not a spoiler or preview feed: it lists what \
-         the catalog knows, so a far-future window may be sparse. Each set carries its \
-         code, type, release date, card count, page link and up to 10 precon / 8 product \
-         names with exact counts; a set with `secret_lair: true` is a Secret Lair release of \
-         its own. A drop's `released_at` is its earliest card date in the window \
-         (`first_released_at` appears when the drop actually began earlier); `usual_sale` is \
-         when Wizards' online sale usually opens (queue, then start) — a convention, not an \
-         announced time, so call it the usual schedule. `sale_time_unknown: true` means the \
-         catalog has no usual schedule for the drop (its date is neither a Monday nor a \
-         confirmed online sale day — often a convention or promo item sold on its own terms): \
-         say its sale time is not known, rather than assume there is no queue or invent a \
-         time. At most 100 sets and 100 drops: \
-         `sets_omitted` / `secret_lair_drops_omitted` count the latest ones left out, and \
-         `sets_next_from` / `secret_lair_drops_next_from` give the first left-out entry's \
-         date — to continue, call again with `from` set to that date (entries already listed \
-         on that date appear again, so skip repeats). Use a set's `code` in search_cards' `filter` as \
-         `set:<code> unique:prints` (add `order:number` for collector order) to list its \
-         cards.",
+        "List what releases inside a date window: sets (with their precon decks and sealed \
+         products) and Secret Lair drops. Dates are the catalog's own, not a spoiler feed, so \
+         a far-future window may be sparse. A set with `secret_lair: true` is a Secret Lair \
+         release of its own. A drop's `released_at` is its earliest card date in the window \
+         (`first_released_at` when it began earlier); `usual_sale` is when Wizards' online \
+         sale usually opens — a convention, not an announced time, so call it the usual \
+         schedule; `sale_time_unknown` means the catalog has none for the drop (neither a \
+         Monday nor a confirmed online sale day — often a convention or promo item): say the \
+         sale time is not known, never that there is no queue, and invent no time. At most \
+         100 sets and 100 drops: `*_omitted` counts the latest left out; to \
+         continue, call again with `from` = `*_next_from` (entries on that date repeat; skip \
+         them). List a set's cards with search_cards `filter` `set:<code> unique:prints` \
+         (`order:number` for collector order).",
         input_schema::<ListReleasesInput>(),
     )
     .with_title("List releases")

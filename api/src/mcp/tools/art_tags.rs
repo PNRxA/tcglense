@@ -19,18 +19,15 @@ pub const NAME: &str = "search_art_tags";
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct SearchArtTagsInput {
-    /// One word or short phrase per thing depicted in the artwork (1–20), e.g. ["squirrel",
-    /// "sword"]. Use singular base words ("squirrel", not "squirrels"): each matches tags
-    /// whose slug or label contains it, case-insensitively, and tags are singular. An empty
-    /// `tags` list means try a shorter or singular form, not that no such art exists.
+    /// One singular base word or short phrase per thing depicted, e.g. ["squirrel", "sword"].
     #[schemars(length(min = 1, max = 20), inner(length(min = 1, max = 100)))]
     pub queries: Vec<String>,
-    /// Most tags to return per query (1–25, default 10).
+    /// Tags per query; default 10.
     #[schemars(range(min = 1, max = 25))]
     #[serde(default)]
     #[schemars(with = "u8")]
     pub limit: Option<u8>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -39,18 +36,15 @@ pub struct SearchArtTagsInput {
 pub fn tool() -> Tool {
     Tool::new(
         NAME,
-        "Look up Scryfall Tagger art tags — community labels for what a card's artwork \
-         depicts (creatures, objects, scenes, colours) — so you can find a card the user \
-         describes by its art. Pass one word or short phrase per thing in the artwork (up to \
-         20 queries); each returns up to `limit` tags whose slug or label contains it, \
-         starts-with matches first, then the most common. `count` is how many distinct \
-         artworks carry the tag. Use singular base words (\"squirrel\", not \"squirrels\"; \
-         \"sword\", not \"swords\"): tags are singular and matching is by substring, so an \
-         empty `tags` list for a query means try a shorter or singular form, not that no such \
-         art exists. Then use a returned slug as `art:<slug>` in search_cards' `filter` \
-         (several `art:` terms = all must be depicted; tags are hierarchy-expanded, so \
-         `art:animal` also matches artworks tagged squirrel; a multi-faced card is matched \
-         by its front-face art only).",
+        "Look up Scryfall Tagger art tags (community labels for what a card's artwork \
+         depicts) to find a card the user describes by its art. Each query returns up to \
+         `limit` tags whose slug or label contains it (case-insensitive), starts-with \
+         matches first, then the most common; `count` is distinct artworks. Tags are \
+         singular, so use singular base words (\"squirrel\", not \"squirrels\"); an empty \
+         `tags` list means try a shorter or singular form, not that no such art exists. Then \
+         put a slug as `art:<slug>` in search_cards' `filter` (several = all depicted; tags \
+         are hierarchy-expanded, so `art:animal` matches a squirrel; a multi-faced card is \
+         matched by its front-face art only).",
         input_schema::<SearchArtTagsInput>(),
     )
     .with_title("Search art tags")

@@ -38,48 +38,48 @@ pub const PRODUCTS_NOTE: &str = "Only `membership: \"contains\"` means the card 
      copy of the product. \"booster\" means it can be pulled from the product's boosters and \
      \"variable\" that it may be included — neither is contents. No quantities are known.";
 
-/// A section `get_card` can add.
+// A section `get_card` can add.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars", inline)]
 #[serde(rename_all = "snake_case")]
 pub enum CardSection {
-    /// Official rulings, oldest first.
+    // Official rulings, oldest first.
     Rulings,
-    /// The printing's price history over `range`.
+    // The printing's price history over `range`.
     PriceHistory,
-    /// Commander Spellbook combos the card is a piece of.
+    // Commander Spellbook combos the card is a piece of.
     Combos,
-    /// Sealed products the printing is in or can be pulled from.
+    // Sealed products the printing is in or can be pulled from.
     Products,
-    /// Preconstructed decks containing any printing of the card.
+    // Preconstructed decks containing any printing of the card.
     Precons,
-    /// Tags describing what the artwork depicts.
+    // Tags describing what the artwork depicts.
     ArtTags,
-    /// Tags describing what the card does — its function or role.
+    // Tags describing what the card does — its function or role.
     OracleTags,
 }
 
-/// A price-history window (the REST route's `range`).
+// A price-history window (the REST route's `range`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars", inline)]
 pub enum PriceRangeArg {
-    /// The last 7 days, daily.
+    // The last 7 days, daily.
     #[serde(rename = "7d")]
     Days7,
-    /// The last 30 days, daily.
+    // The last 30 days, daily.
     #[serde(rename = "30d")]
     Days30,
-    /// The last year, weekly (the default).
+    // The last year, weekly (the default).
     #[default]
     #[serde(rename = "1y")]
     Year1,
-    /// The last 2 years, fortnightly.
+    // The last 2 years, fortnightly.
     #[serde(rename = "2y")]
     Years2,
-    /// The last 3 years, monthly.
+    // The last 3 years, monthly.
     #[serde(rename = "3y")]
     Years3,
-    /// All of history, every ~2 months.
+    // All of history, every ~2 months.
     #[serde(rename = "all")]
     All,
 }

@@ -37,199 +37,58 @@ use super::tools::{
 };
 use super::{prompts, resources};
 
-/// Shown to the assistant at connect (`initialize` / `server/discover`). It orients and
-/// states the rules; each tool's own description carries its detail. The closing sentence
-/// names every write tool (a unit test holds it to `is_write_tool`).
-pub const INSTRUCTIONS: &str = "TCGLense is a trading-card collection tracker. To add cards, \
-call search_cards once with all the names the user gave and pick the best match per name: the \
-first result is the newest printing unless you named a set, so when the user wants a particular \
-printing put its set code (and collector number) in the query or use list_printings. When the \
-user describes a card by its artwork or other traits, call search_art_tags for the things \
-depicted, then search_cards with a filter such as art:<slug> set:<code> t:<type> (several art: \
-terms narrow). For cards that fill a role (ramp, removal, card draw — e.g. \"ramp in Golgari under \
-$2 that I own\"), call search_oracle_tags for the role, then filter search_cards (or list_holdings \
-for the user's own cards) with otag:<slug> plus other terms, e.g. otag:ramp id<=bg usd<2. To explain a rules keyword (such as ward), call search_keywords with its name; \
-for cards that have one, filter search_cards with kw:<name>. Answer rules questions (layers, \
-priority, the stack, state-based actions, combat) from search_rules, by rule number or words: its \
-text is the Comprehensive Rules as of the effective_date it returns, so cite the rule numbers and \
-that date; a card's own rulings come from get_card. For what is releasing soon or \
-recently (sets, precon decks, Secret Lair drops), call list_releases with a date window: its \
-dates are the catalog's own, and a drop's sale time is only the usual one, or not known when it says sale_time_unknown. Before every \
-add_cards, remove_cards or change_card_printings call, preview it and show the user the exact \
-cards it changes — name, set, collector number, quantity, foil or not, and the image link — with \
-the resulting counts, and get their explicit confirmation. Quantities are deltas, never absolute counts; foil goes in `foil: \
-true`; after a change, report the resulting counts the tool returned; get_holdings reads the \
-counts held now. change_card_printings moves held copies to another printing of the same card in \
-one call, instead of a remove_cards plus an add_cards. \
-search_products and get_product read sealed products (only a product's `contains` cards are \
-guaranteed contents); get_product_holdings, list_product_holdings, add_products and \
-remove_products read and change the sealed copies the user holds, never the cards inside: adding \
-a product does not add its cards. search_precons and get_precon read published preconstructed \
-decklists; get_buildable_precons ranks them by how much of each the user's collection already \
-holds (what they can build; rate limited like get_buy_list), and get_needed_cards / get_buy_list \
-take a precon's slug as `precon` for what it is missing. To work on decks use list_decks and get_deck: a deck is addressed by its deck_id, its \
-sections by name (the deck's commander sits in the section named Commander), and a folder by its \
-folder_id from list_deck_folders; a deck is filed in at most one folder, and deleting a folder \
-keeps its decks. create_deck with from_precon starts a deck from a precon, and with \
-from_opening saves one simulated sealed opening (get_product_analysis kind open: its product_id, \
-seed and copies) as a deck whose cards sit in a maybeboard section named Pool — one simulated \
-opening, not a real copy, and cards the user does not own. The section tools \
-create, rename, flag, move and delete a deck's sections by name; deleting one re-files its cards \
-into the deck's first remaining section. change_deck_card_printings swaps cards for another \
-printing of the same card. Before a multi-step deck edit, take a snapshot with snapshot_deck — \
-show it as the plan's first step, so the user's one confirmation covers both. Besides, a card or \
-section edit of a deck first saves an automatic snapshot, returned as auto_snapshot, unless an \
-edit saved one in the last half hour (restoring it undoes every edit since — in a long session \
-the earliest one undoes the whole session; a preview takes none). \
-restore_deck_snapshot undoes deck edits (\"undo that\"): it puts back a snapshot's sections and \
-cards, never the deck's name, format or description, after taking its own automatic snapshot \
-(undo_snapshot) — restoring that one undoes the restore. list_deck_snapshots lists a deck's \
-snapshots, compare_decks with a snapshot_id says what changed since one, and \
-delete_deck_snapshot deletes one. The user's decks are also attachable resources \
-(tcglense://deck/{deck_id}) carrying the same data as get_deck, and this server's prompts are \
-canned workflows over these same tools. get_deck_analysis runs one `kind` per call (stats, odds, \
-legality, mana, roles, bracket, tokens, combos, pricing, suggestions, goldfish) on one of the \
-user's decks \
-(deck_id), a precon (precon, a slug from search_precons, with no copy needed) or someone's \
-public deck (deck_id and handle) — suggestions only for the user's own decks, pricing not for a \
-precon: the bracket is a floor, not a verdict, odds with a role group are a floor too, and \
-combos with `available: false` are unknown, not none. add_deck_to_collection adds every card of a deck or precon to the collection: \
-additive, not idempotent. get_deck_analysis, add_deck_to_collection and create_deck's \
-from_opening are rate limited (a \
-budget shared with the TCGLense app). TCGLense also tracks games with its life counter: to find \
-the game being played, call list_life_games with status \"active\" — player ids come from that \
-game (get_life_game reads one in full, get_deck_records a deck's results); a player's deck is \
-its deck_id from list_decks. get_card reads one printing in full (rules text, legality, prices) \
-and, with `include`, its rulings, price history, combos, sealed products, precons, art tags and \
-oracle tags. \
-list_sets and get_set browse sets; a set's cards come from search_cards with the filter \
-set:<code> unique:prints (without unique:prints a card's variants in the set collapse into one \
-row) and its collector numbers from set:<code> unique:prints (cn:1 or cn:2 …). search_cards, \
-list_printings and list_holdings take compact: true for long listings — one links object of URL \
-templates instead of per-card links; build a card's image link from links.card_image. \
-get_catalog_info lists the deck formats, sealed product types and precon types (the exact \
-strings a deck's format and the search tools' `type` take) and how fresh the card, price and \
-sealed data is. Prices are in USD (`usd`, `usd_foil`, `usd_etched` and `*_usd` fields) — except \
-get_card's `eur` (already euros) and `tix` (Magic Online tickets), which are never converted: \
-get_account gives the user's username and handle, and their display currency with the rate from \
-USD, so you can quote prices the way the TCGLense app shows them. \
-get_product_analysis reads a sealed product's price history, its expected value (an average over \
-many openings, not what a copy holds), one simulated opening, or the products that contain it. \
-list_holdings pages through the cards on the collection or wish list (held-copy filters such as \
-finish are arguments, never query terms) and get_holdings_analysis reads one summary or \
-analytics `kind` per call (summary, sets, set_drops and set_subtypes for one set's held cards by \
-Secret Lair drop or treatment, product_sets for held sealed products by set, breakdown, \
-set_missing for the printings of one set the collection lacks and what they would cost; \
-value_history, value_change, movers and set_missing for the collection only — a mover's change \
-is one copy's price); with a handle both read another user's public list, and get_holdings counts cards on one \
-public list per call. import_collection imports a pasted card list or CSV export, or an Archidekt \
-collection link, into the collection: mode merge (default) adds on top, overwrite sets the \
-imported cards' counts, replace deletes every owned card the import does not hold; a link import \
-runs in the background, so poll get_import_job with its job_id. import_deck creates a new deck \
-from a deck link or pasted list. export_holdings (the collection or wish list) and export_deck \
-return importable text a page at a time — keep asking for next_page while truncated. \
-import_collection, import_deck and export_holdings are rate limited too. copy_deck duplicates \
-one of the user's decks, or with a handle another user's public deck, into a new private deck of \
-theirs; add_deck_to_collection takes a handle the same way. compare_decks says what differs \
-between two of the user's decks (folded by card name: a printing swap is no difference). \
-get_needed_cards lists the cards the user's decks need beyond their collection, and get_buy_list \
-turns that or the wish list into a buy list with a TCGplayer Mass Entry link to give the user \
-(it shares the app's analytics rate limit); both take demand \"max\" when the user moves cards \
-between decks rather than buying a copy for each. find_decks_with_card says which of the \
-user's decks hold a card (any printing), and get_shared_cards lists the cards the user owns \
-that several of their decks (all, chosen deck_ids or a folder) run in more copies than they \
-hold — what must move between decks (rate limited like get_buy_list). get_sharing reads what \
-the user shares publicly (their collection, wish list and decks; sharing needs a username) and \
-set_sharing makes one of them public or \
-private. get_public_profile reads another player's public profile by their handle (e.g. \
-alice-0001), and list_decks, get_deck and list_product_holdings take that `handle` to read their \
-public decks and sealed products — only what they made public. update_life_game edits a game's \
-name, format or tracked counters and delete_life_game deletes it; add_life_player, \
-update_life_player, remove_life_player and reorder_life_players change an active game's players, \
-never their life. list_price_alerts reads the user's price alerts (a card or sealed product, a \
-USD threshold below or above which it notifies) and whether any notification channel is set up; \
-create_price_alert, update_price_alert and delete_price_alert change the alerts. Notification \
-channels (Discord, Telegram, email) cannot be read or changed here: when none is set up, tell \
-the user to set one up in the TCGLense app, or no alert reaches them. The user can also play a \
-game of Magic against you at TCGLense's online play table: they open a table in the app \
-and give you its code; join_play_room takes your own assistant seat (never theirs), \
-load_play_deck loads your deck (a deck_id from list_decks or a precon slug), and the host starts \
-the game. When the game starts, read the full table once and decide any mulligan \
-before waiting for your turn. Keep calls few: read the full table once at the start of your turn \
-(card_text false once you know the cards), make your moves with play_action and detail \
-\"summary\", several per call with `actions` (untap_all, draw and set_phase main1 to start a \
-turn; the land taps and move_card to cast), and pass after_log_id on your moves too; then call \
-get_play_table with wait_until \"your_turn\", detail \"summary\", wait_seconds 45 and \
-after_log_id (the newest log id you have seen), again and again until it is your turn or the \
-user chats — and keep doing this in the same reply for the whole game instead of ending your \
-reply to wait. On your turn, await the user's response with wait_until \"change\", \
-since_version (the version you last saw) and settle_seconds 3–5. Stop waiting once the game has finished or your seat is out: the wait then \
-answers at once (use wait_until \"change\" if the user wants you to keep watching). Tell the \
-user a chat message at the table gets your attention during their turn. The table enforces who may touch what, not the rules of Magic: play by the rules \
-honestly, never claim to see what your seat cannot — another player's hand or sideboard, a \
-library card nobody revealed, a face-down card you don't control or may not look at in exile — and as the log says each move, \
-chat (in the same call) only what it can't. The table hides the user's hand (all but the cards \
-they reveal to the table or show to your seat: marked revealed or shown_to — a card shown to \
-your seat alone is not public, so don't repeat it in chat) and sideboard (you see only its \
-count) and every library from you — except the top cards a seat reveals to the \
-whole table (its library_top, your own seat's included), which are public and yours to use — \
-and from the moment you are seated until that table's \
-game ends (or it is closed), this connection can't read a deck loaded at another seat there — \
-the user's or another player's: a tool call or resource read naming it is refused as in play \
-against you, list_decks and get_public_profile show only its header, find_decks_with_card \
-leaves it out, and get_needed_cards, get_buy_list from the decks and get_shared_cards over \
-every deck or a folder wait for the game to end. Leaving the table before its game starts \
-doesn't lift it while the table is still a lobby; once you are out of the game (conceded or \
-eliminated) it lifts. The user's other decks stay readable, and so does the deck you play. A \
-precon the user plays is public data the seal can't withhold: don't look it up during the game \
-unless the user asks you to. leave_play_room gives up your seat before the game starts; once it \
-has, concede with play_action. Preview first: \
-add_cards, remove_cards, change_card_printings, add_products, remove_products, \
-add_deck_to_collection, import_collection, import_deck, add_deck_cards, remove_deck_cards, \
-move_deck_cards, change_deck_card_printings, delete_deck_section and restore_deck_snapshot take \
-`preview: true` — call with it, show the user the result, and make the real call only after \
-their explicit confirmation. A preview writes nothing and returns what the real call would, \
-marked `preview: true`; it still needs a write-capable connection and counts against the same \
-rate limits. No other tool takes `preview`: a tool that changes anything refuses an argument \
-it does not list, and changes nothing. import_collection and import_deck preview pasted content \
-only: a link import cannot be previewed, so for one show the source and mode as below. Before every call that \
-changes anything (add_cards, remove_cards, change_card_printings, add_products, \
-remove_products, import_collection, import_deck, create_deck, update_deck, delete_deck, \
-copy_deck, add_deck_cards, \
-remove_deck_cards, move_deck_cards, change_deck_card_printings, create_deck_section, \
-update_deck_section, delete_deck_section, reorder_deck_sections, snapshot_deck, \
-restore_deck_snapshot, delete_deck_snapshot, create_deck_folder, \
-rename_deck_folder, delete_deck_folder, move_deck_to_folder, add_deck_to_collection, \
-set_sharing, start_life_game, finish_life_game, update_life_game, delete_life_game, \
-add_life_player, update_life_player, remove_life_player, reorder_life_players, \
-create_price_alert, update_price_alert, delete_price_alert) show the user exactly what will \
-change — for deck cards: name, set, collector number, quantity, foil or not, section, and which \
-deck; for sealed products: name, set, quantity, foil or not, and which list; for \
-import_collection: the source, the mode, and for replace that every card not in the import is \
-removed from the collection; for import_deck: the source and the new deck's name; for a section \
-or folder: which one, and its new name or place; for a snapshot: which deck and which snapshot \
-(its label and date), and for restore_deck_snapshot what the deck gains and loses \
-(compare_decks); for add_deck_to_collection: which deck or \
-precon, how many cards, and that calling it again adds them again; for copy_deck: which deck is \
-copied (and whose, for another user's public deck) and what the copy will be called; for \
-set_sharing: which list or deck becomes visible to anyone on the internet (or stops being \
-visible), and at which public URL; before start_life_game the players, their decks or \
-commanders, the format and starting life; before finish_life_game the winner or draw (a finished \
-game's result, life totals, players and history can no longer be changed); before \
-update_life_game which game and its new settings; before the \
-player tools which game, which player and what changes; before delete_life_game or \
-remove_life_player that it cannot be undone; for a price alert: the card or sealed product \
-(name, set), the finish, the direction and the threshold in USD, and for a change or deletion \
-which existing alert — and get their explicit confirmation; deleting a deck cannot be undone. \
-The only exceptions to confirming first are change_life and undo_life_change, which need no \
-second confirmation: call them only for a change the user has explicitly stated, never one you \
-inferred or guessed, ask when the player, counter or amount is ambiguous, and report the \
-resulting totals; and the play table's join_play_room, load_play_deck, play_action and \
-leave_play_room: join a room, load a deck or leave only when the user has explicitly asked you to \
-play in that room (naming its code) — play the deck they chose, or ask which — and once seated, \
-the moves you make at your own assistant seat in that room are the game the user asked for and \
-need no per-move confirmation. That covers only your seat in that room — never another seat, \
-another room, or any other tool.";
+/// Shown to the assistant at connect (`initialize` / `server/discover`): what TCGLense is,
+/// the safety rules (the generic confirmation rule, the preview rule and the two carve-outs,
+/// stated once here and again in each tool's own closing sentence), a few conventions and
+/// where to start. Each tool's description is its manual and carries the detail — what to
+/// show before a change, the snapshot workflow, how to play at the table, the deck seal.
+///
+/// Capped at [`INSTRUCTIONS_MAX_CHARS`] (a test pins it): clients cut server instructions
+/// (Claude Code at 4096 characters, mid-sentence), so anything past the cap may never reach
+/// the model. Order is importance — the safety rules first. Tool descriptions are not cut.
+pub const INSTRUCTIONS: &str = "TCGLense tracks trading-card collections, wish lists, decks, \
+sealed products, prices and games (Magic: The Gathering). Each tool's description is its manual.
+
+Changes need the user's go-ahead. Before calling any tool that changes something, show the user \
+exactly what will change — the tool's description says what to show — and get their explicit \
+confirmation. Where a tool takes `preview: true`, call it with that first, show the user the \
+result, and make the real call only after their explicit confirmation; a preview writes nothing \
+and answers what the real call would, but still needs a write-capable connection and counts \
+against the same rate limits. No other tool takes `preview`, and a tool that changes anything \
+refuses an argument it does not list. The only exceptions: change_life and undo_life_change, \
+which you call only for a change the user has explicitly stated, never one you inferred or \
+guessed (ask when the player, counter or amount is ambiguous; report the resulting totals); and \
+join_play_room, load_play_deck, play_action and leave_play_room — join a room, load a deck or \
+leave only when the user has explicitly asked you to play in that room (naming its code), and \
+once seated, the moves you make at your own assistant seat in that room need no per-move \
+confirmation. That covers only your seat in that room — never another seat, another room, or \
+any other tool.
+
+Conventions: card and product quantities are deltas, never absolute counts — report the resulting \
+counts a tool returns. A deck is addressed by its deck_id (list_decks), its sections by name (the \
+commander sits in the section named Commander), a folder by its folder_id. Prices are in USD \
+unless a field says otherwise; get_account has the user's display currency. A `handle` (e.g. \
+alice-0001) reads only what that user made public. get_catalog_info lists the exact format and \
+type strings and how fresh the data is.
+
+Where to start: search_cards (one call for all the names the user gave, then pick the best match \
+per name; it takes filters too, with tags from search_art_tags and search_oracle_tags), then \
+add_cards; list_holdings and get_holdings_analysis for the collection and wish list; list_decks, \
+get_deck and get_deck_analysis for decks — snapshot_deck before a multi-step deck edit, \
+restore_deck_snapshot to undo; search_rules for rules questions (cite the rule numbers and its \
+effective_date); list_life_games with status \"active\" for the game being played; \
+join_play_room when the user asks you to play at their online table — get_play_table's \
+description says how to play a game. The user's decks are also attachable resources \
+(tcglense://deck/{deck_id}), and this server's prompts are canned workflows over these same \
+tools.";
+
+/// The most characters [`INSTRUCTIONS`] may have — under the 4096 at which Claude Code cuts
+/// them, with room for a client that cuts sooner.
+pub const INSTRUCTIONS_MAX_CHARS: usize = 3000;
+
+// Checked at compile time too, in bytes (a stricter bound: a character is at least one byte),
+// so an over-long edit fails the build, not only the tests.
+const _: () = assert!(INSTRUCTIONS.len() <= INSTRUCTIONS_MAX_CHARS);
 
 /// The message a read-only credential gets from a write tool (nothing is written).
 fn read_only_message(via: CredentialKind) -> &'static str {
@@ -1196,56 +1055,146 @@ mod tests {
         }
     }
 
+    /// The tool names the instructions mention: every snake_case word in them that is not one
+    /// of the few argument / field names they use.
+    fn names_in_instructions() -> Vec<String> {
+        const NOT_A_TOOL: &[&str] = &["deck_id", "folder_id", "effective_date"];
+        let mut names: Vec<String> = INSTRUCTIONS
+            .split(|c: char| !(c.is_ascii_lowercase() || c == '_'))
+            .filter(|word| word.contains('_') && !word.starts_with('_') && !word.ends_with('_'))
+            .filter(|word| !NOT_A_TOOL.contains(word))
+            .map(str::to_string)
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
     #[test]
-    fn instructions_and_write_tools_require_confirmation() {
-        assert!(INSTRUCTIONS.contains("explicit confirmation"));
+    fn the_instructions_fit_the_cap_and_lead_with_the_safety_rules() {
+        // Clients cut server instructions (Claude Code at 4096 characters, mid-sentence, with
+        // "… [truncated]"), and others may cut sooner: past the cap the rules below would be
+        // unseen. Trim first; raise the cap only with a reason.
         assert!(
-            INSTRUCTIONS
-                .contains("name, set, collector number, quantity, foil or not, and the image link")
+            INSTRUCTIONS.chars().count() <= INSTRUCTIONS_MAX_CHARS,
+            "{} characters",
+            INSTRUCTIONS.chars().count()
         );
-        assert!(INSTRUCTIONS.contains("section, and which deck"));
-        assert!(INSTRUCTIONS.contains("cannot be undone"));
-        // What the user is shown for the other kinds of change.
+        // The confirmation rule, stated generically — the tool's own description says what
+        // to show — then the preview rule, then the carve-outs: all of it before anything else.
+        let rules = [
+            "Before calling any tool that changes something, show the user exactly what will \
+             change — the tool's description says what to show — and get their explicit \
+             confirmation.",
+            "Where a tool takes `preview: true`, call it with that first, show the user the \
+             result, and make the real call only after their explicit confirmation; a preview \
+             writes nothing and answers what the real call would, but still needs a \
+             write-capable connection and counts against the same rate limits.",
+            "No other tool takes `preview`, and a tool that changes anything refuses an \
+             argument it does not list.",
+            "change_life and undo_life_change, which you call only for a change the user has \
+             explicitly stated, never one you inferred or guessed (ask when the player, counter \
+             or amount is ambiguous; report the resulting totals)",
+            "join_play_room, load_play_deck, play_action and leave_play_room — join a room, load \
+             a deck or leave only when the user has explicitly asked you to play in that room \
+             (naming its code), and once seated, the moves you make at your own assistant seat \
+             in that room need no per-move confirmation. That covers only your seat in that \
+             room — never another seat, another room, or any other tool.",
+        ];
+        let mut at = 0;
+        for rule in rules {
+            let found = INSTRUCTIONS[at..]
+                .find(rule)
+                .unwrap_or_else(|| panic!("in order: {rule}"));
+            at += found + rule.len();
+        }
+        // The safety paragraph ends there; the conventions and orientation follow it.
+        assert!(INSTRUCTIONS[..at].find("Conventions:").is_none());
+        assert!(INSTRUCTIONS[at..].contains("Conventions:"));
         for phrase in [
-            "name, set, quantity, foil or not, and which list",
-            "for import_collection: the source, the mode, and for replace that every card not \
-             in the import is removed from the collection",
-            "for import_deck: the source and the new deck's name",
-            "which one, and its new name or place",
-            "which deck or precon, how many cards, and that calling it again adds them again",
-            "for copy_deck: which deck is copied (and whose, for another user's public deck) \
-             and what the copy will be called",
-            "for set_sharing: which list or deck becomes visible to anyone on the internet (or \
-             stops being visible), and at which public URL",
-            "before start_life_game the players, their decks or commanders, the format and \
-             starting life",
-            "before finish_life_game the winner or draw (a finished game's result, life totals, \
-             players and history can no longer be changed)",
+            "card and product quantities are deltas, never absolute counts",
+            "report the resulting counts a tool returns",
+            "A deck is addressed by its deck_id (list_decks), its sections by name (the \
+             commander sits in the section named Commander), a folder by its folder_id",
+            "Prices are in USD unless a field says otherwise; get_account has the user's display \
+             currency",
+            "A `handle` (e.g. alice-0001) reads only what that user made public",
+            "get_catalog_info lists the exact format and type strings and how fresh the data is",
+            "Each tool's description is its manual",
+            "get_play_table's description says how to play a game",
         ] {
             assert!(INSTRUCTIONS.contains(phrase), "{phrase}");
         }
+    }
 
-        // The instructions orient on every tool, and their closing "before every call that
-        // changes anything (…)" list names exactly the write tools that confirm first — every
-        // write but the stated-change carve-out — read off the tool list, so a new tool
-        // cannot be missed.
-        let (_, list) = INSTRUCTIONS
-            .split_once("Before every call that changes anything (")
-            .expect("the closing confirmation sentence");
-        let (list, _) = list.split_once(')').expect("the list closes");
-        let listed: Vec<&str> = list.split(", ").collect();
-        for tool in tool_list() {
-            let name = tool.name.as_ref();
-            assert!(INSTRUCTIONS.contains(name), "the instructions omit {name}");
-            let confirms_first = is_write_tool(name)
-                && !STATED_CHANGE_TOOLS.contains(&name)
-                && !PLAY_TOOLS.contains(&name);
-            assert_eq!(listed.contains(&name), confirms_first, "{name}");
+    #[test]
+    fn every_tool_the_instructions_name_is_real_and_the_exceptions_are_exactly_the_carve_outs() {
+        // A rename cannot leave a dangling name behind.
+        let listed: Vec<String> = tool_list().iter().map(|t| t.name.to_string()).collect();
+        let named = names_in_instructions();
+        for name in &named {
+            assert!(
+                listed.contains(name),
+                "the instructions name {name}, not a tool"
+            );
         }
-        assert_eq!(listed.len(), 39, "{listed:?}");
+        // The orientation names an entry point for every area.
+        for entry in [
+            "search_cards",
+            "search_art_tags",
+            "search_oracle_tags",
+            "add_cards",
+            "list_holdings",
+            "get_holdings_analysis",
+            "list_decks",
+            "get_deck",
+            "get_deck_analysis",
+            "snapshot_deck",
+            "restore_deck_snapshot",
+            "search_rules",
+            "list_life_games",
+            "join_play_room",
+            "get_play_table",
+            "get_account",
+            "get_catalog_info",
+        ] {
+            assert!(named.iter().any(|n| n == entry), "{entry}");
+        }
+        // The write tools the exceptions sentence names are exactly the six carved out — read
+        // off `is_write_tool`, so no other write tool can slip into it.
+        let (_, exceptions) = INSTRUCTIONS
+            .split_once("The only exceptions:")
+            .expect("the exceptions sentence");
+        let (exceptions, _) = exceptions
+            .split_once("any other tool.")
+            .expect("it closes on its scope");
+        let mut excepted: Vec<&str> = tool_list()
+            .iter()
+            .map(|t| t.name.as_ref())
+            .filter(|name| is_write_tool(name) && exceptions.contains(name))
+            .map(|name| -> &str {
+                STATED_CHANGE_TOOLS
+                    .iter()
+                    .chain(PLAY_TOOLS.iter())
+                    .find(|n| **n == name)
+                    .copied()
+                    .unwrap_or("NOT A CARVE-OUT")
+            })
+            .collect();
+        excepted.sort_unstable();
+        let mut carved: Vec<&str> = STATED_CHANGE_TOOLS
+            .iter()
+            .chain(PLAY_TOOLS.iter())
+            .copied()
+            .collect();
+        carved.sort_unstable();
+        assert_eq!(excepted, carved);
+    }
 
+    #[test]
+    fn every_write_tool_ends_with_its_kinds_confirmation_sentence() {
         // Every confirmation sentence asks for explicit confirmation; every write tool's
-        // description ends with its kind's sentence — and only the carve-out lacks one.
+        // description ends with its kind's sentence — and only the carve-outs lack one.
         for sentence in [
             CARD_CONFIRMATION,
             PRODUCT_CONFIRMATION,
@@ -1272,15 +1221,19 @@ mod tests {
             assert!(sentence.contains("explicit confirmation"), "{sentence}");
         }
         let mut exempt = Vec::new();
+        let mut confirming = 0;
         for tool in tool_list().into_iter().filter(|t| is_write_tool(&t.name)) {
             let name = tool.name.to_string();
             let text = description(&name);
             assert!(text.ends_with(closing_sentence_of(&name)), "{name}");
             if text.contains("explicit confirmation") {
+                confirming += 1;
                 continue;
             }
             exempt.push(name);
         }
+        // The write tools that confirm first: every write but the six carved out.
+        assert_eq!(confirming, 39);
         // Pinned so a new write tool cannot silently join either carve-out.
         let carved_out: Vec<&str> = STATED_CHANGE_TOOLS
             .iter()
@@ -1292,20 +1245,83 @@ mod tests {
         let mut carved_sorted = carved_out.clone();
         carved_sorted.sort();
         assert_eq!(exempt_sorted, carved_sorted);
-        // What each sentence makes the assistant show.
+
+        // What each kind's sentence makes the assistant show (these lists lived in the
+        // instructions too; the sentence each write tool ends with is now their one home).
+        assert!(CARD_CONFIRMATION.contains(
+            "the exact cards (name, set, collector number, quantity, foil or not, \
+                 image link)"
+        ));
         assert!(CARD_CONFIRMATION.contains("image link"));
+        assert!(PRODUCT_CONFIRMATION.contains(
+            "name, set, quantity, foil or not, and which list (collection or wish list)"
+        ));
         assert!(PRODUCT_CONFIRMATION.contains("which list"));
         assert!(DECK_CONFIRMATION.contains("section, and which deck"));
         assert!(DECK_CARDS_CONFIRMATION.contains("section, and which deck"));
         assert!(SECTION_CONFIRMATION.contains("which deck and section"));
         assert!(SECTION_DELETE_CONFIRMATION.contains("which deck and section"));
         assert!(RESTORE_CONFIRMATION.contains("what the deck will gain and lose"));
-        assert!(FOLDER_CONFIRMATION.contains("its new name or place"));
+        assert!(
+            RESTORE_CONFIRMATION.contains("which deck and which snapshot (its label and date)")
+        );
+        assert!(
+            SNAPSHOT_CONFIRMATION.contains("which deck and which snapshot (its label and date")
+        );
+        assert!(FOLDER_CONFIRMATION.contains("which folder or deck, and its new name or place"));
+        assert!(SECTION_CONFIRMATION.contains("its new name, place or flag"));
+        assert!(COLLECTION_ADD_CONFIRMATION.contains("which deck or precon"));
+        assert!(COLLECTION_ADD_CONFIRMATION.contains("how many cards and copies"));
         assert!(COLLECTION_ADD_CONFIRMATION.contains("calling it again adds them again"));
+        for phrase in [
+            "which deck will be copied",
+            "whose it is when it is another user's public deck",
+            "what the copy will be called",
+        ] {
+            assert!(COPY_CONFIRMATION.contains(phrase), "{phrase}");
+        }
         assert!(SHARING_CONFIRMATION.contains("visible to anyone on the internet"));
+        assert!(SHARING_CONFIRMATION.contains("(or stops being visible)"));
         assert!(SHARING_CONFIRMATION.contains("at which public URL"));
-        assert!(COLLECTION_IMPORT_CONFIRMATION.contains("will be removed from the collection"));
-        assert!(DECK_IMPORT_CONFIRMATION.contains("creates a second deck"));
+        for phrase in [
+            "show the user the source",
+            "the mode and what it does",
+            "will be removed from the collection",
+        ] {
+            assert!(COLLECTION_IMPORT_CONFIRMATION.contains(phrase), "{phrase}");
+        }
+        for phrase in [
+            "show the user the source",
+            "its name, card count and the cards left out",
+            "the new deck keeps the provider's deck name",
+            "creates a second deck",
+        ] {
+            assert!(DECK_IMPORT_CONFIRMATION.contains(phrase), "{phrase}");
+        }
+        for phrase in [
+            "the card or sealed product (name, set), the finish, the direction and the threshold \
+             in USD",
+            "for a change or deletion which existing alert",
+        ] {
+            assert!(ALERT_CONFIRMATION.contains(phrase), "{phrase}");
+        }
+        assert!(GAME_EDIT_CONFIRMATION.contains("which game"));
+        assert!(GAME_EDIT_CONFIRMATION.contains("each setting's new value"));
+        assert!(PLAYER_CONFIRMATION.contains("which game and which player"));
+        assert!(PLAYER_CONFIRMATION.contains("what changes"));
+        // A deletion that cannot be taken back says so where it is confirmed.
+        for name in [
+            "delete_deck",
+            "delete_deck_snapshot",
+            "delete_life_game",
+            "remove_life_player",
+            "delete_price_alert",
+        ] {
+            assert!(description(name).contains("cannot be undone"), "{name}");
+        }
+        assert!(description("delete_deck").contains("the confirmation must name that deck"));
+        assert!(GAME_DELETE_CONFIRMATION.contains("cannot be undone"));
+        assert!(PLAYER_REMOVE_CONFIRMATION.contains("cannot be undone"));
         let start = description("start_life_game");
         for phrase in ["seat", "deck or commander", "format", "starting life"] {
             assert!(start.contains(phrase), "start_life_game must show {phrase}");
@@ -1324,9 +1340,8 @@ mod tests {
     }
 
     #[test]
-    fn the_instructions_name_every_previewable_tool_and_what_a_preview_is() {
-        // The previewable tools are read off the input schemas (a `preview` property), so a
-        // tool that gains one cannot be missed by the instructions' list.
+    fn every_previewable_tool_says_so_and_previews_first() {
+        // The previewable tools are read off the input schemas (a `preview` property).
         let previewable: Vec<String> = tool_list()
             .iter()
             .filter(|tool| {
@@ -1337,41 +1352,66 @@ mod tests {
             })
             .map(|tool| tool.name.to_string())
             .collect();
-        // Only a write tool takes one.
+        // Only a write tool takes one, and every one words the parameter alike.
         for name in &previewable {
             assert!(is_write_tool(name), "{name}");
+            let tool = tool_list()
+                .into_iter()
+                .find(|t| t.name == *name)
+                .expect("listed");
+            let said = tool.input_schema["properties"]["preview"]["description"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            for phrase in ["Dry run", "writes nothing", "marked `preview: true`"] {
+                assert!(
+                    said.contains(phrase),
+                    "{name}'s preview must say {phrase}: {said}"
+                );
+            }
         }
-        let (_, list) = INSTRUCTIONS
-            .split_once("Preview first: ")
-            .expect("the preview sentence");
-        let (list, _) = list
-            .split_once(" take `preview: true`")
-            .expect("the list closes");
-        let mut listed: Vec<String> = list
-            .replace(" and ", ", ")
-            .split(", ")
-            .map(str::to_string)
-            .collect();
-        listed.sort();
-        let mut expected = previewable.clone();
-        expected.sort();
-        assert_eq!(listed, expected);
-        assert_eq!(expected.len(), 14, "{expected:?}");
-        for phrase in [
-            "call with it, show the user the result, and make the real call only after their \
-             explicit confirmation",
-            "A preview writes nothing and returns what the real call would, marked `preview: \
-             true`; it still needs a write-capable connection and counts against the same rate \
-             limits",
-            "import_collection and import_deck preview pasted content only: a link import \
-             cannot be previewed",
-            "add_cards, remove_cards or change_card_printings call, preview it",
-        ] {
-            assert!(INSTRUCTIONS.contains(phrase), "{phrase}");
+        let mut sorted = previewable.clone();
+        sorted.sort();
+        assert_eq!(
+            sorted,
+            [
+                "add_cards",
+                "add_deck_cards",
+                "add_deck_to_collection",
+                "add_products",
+                "change_card_printings",
+                "change_deck_card_printings",
+                "delete_deck_section",
+                "import_collection",
+                "import_deck",
+                "move_deck_cards",
+                "remove_cards",
+                "remove_deck_cards",
+                "remove_products",
+                "restore_deck_snapshot",
+            ]
+        );
+        // A previewable tool's own description offers it, and its closing sentence makes the
+        // preview the first call, with the real call only after explicit confirmation; no
+        // other write tool's closing sentence mentions a preview (it would be refused).
+        for tool in tool_list().iter().filter(|t| is_write_tool(&t.name)) {
+            let name = tool.name.as_ref();
+            let closing = closing_sentence_of(name);
+            if previewable.iter().any(|p| p == name) {
+                assert!(description(name).contains("preview: true"), "{name}");
+                assert!(closing.contains("preview: true"), "{name}");
+                assert!(closing.contains("explicit confirmation"), "{name}");
+            } else {
+                assert!(!closing.contains("preview"), "{name}");
+            }
         }
-        // Every previewable tool's own description offers it too.
-        for name in &previewable {
-            assert!(description(name).contains("preview: true"), "{name}");
+        assert!(CARD_CONFIRMATION.starts_with("First call this with preview: true"));
+        // A link import cannot be previewed, and both imports say so.
+        for name in ["import_collection", "import_deck"] {
+            assert!(
+                description(name).contains("a link cannot be previewed"),
+                "{name}"
+            );
         }
     }
 
@@ -1393,6 +1433,7 @@ mod tests {
         // snapshot is gone.
         let restore = description("restore_deck_snapshot");
         for phrase in [
+            "how to undo deck edits",
             "name, format, description, folder and sharing are never changed",
             "`undo_snapshot`: restoring that `snapshot_id` undoes this restore",
             "skipped",
@@ -1400,21 +1441,31 @@ mod tests {
             assert!(restore.contains(phrase), "{phrase}: {restore}");
         }
         assert!(description("delete_deck_snapshot").contains("cannot be undone"));
-        assert!(description("snapshot_deck").contains("Take one before a multi-step deck edit"));
-        // The instructions: snapshot first, restore undoes, the restore's own undo snapshot —
-        // and the pre-edit snapshot is confirmed with the edit, never exempt from confirming —
-        // plus the automatic snapshot before an edit, at most one per half hour.
+        // Snapshot first, confirmed with the edit — one confirmation for the plan, never none.
+        let snapshot = description("snapshot_deck");
+        assert!(snapshot.contains("Take one before a multi-step deck edit"));
+        assert!(SNAPSHOT_CONFIRMATION.contains(
+            "a snapshot shown as the first step of a deck edit is confirmed together with that \
+             edit"
+        ));
+        assert!(INSTRUCTIONS.contains("snapshot_deck before a multi-step deck edit"));
+        assert!(INSTRUCTIONS.contains("restore_deck_snapshot to undo"));
+        // The automatic snapshot before an edit: at most one per half hour, the earliest one
+        // undoes a long session — and a preview takes none (said where the preview is asked
+        // for, on the five previewable deck edits).
         for phrase in [
-            "Before a multi-step deck edit, take a snapshot with snapshot_deck",
-            "so the user's one confirmation covers both",
-            "a card or section edit of a deck first saves an automatic snapshot, returned as \
-             auto_snapshot, unless an edit saved one in the last half hour",
-            "in a long session the earliest one undoes the whole session",
-            "a preview takes none",
-            "restore_deck_snapshot undoes deck edits (\"undo that\")",
-            "restoring that one undoes the restore",
+            "this first saves an automatic snapshot, `auto_snapshot`",
+            "Unless an edit saved one in the last half hour",
+            "restoring it (restore_deck_snapshot) undoes every edit since",
+            "in a long session, the whole session",
         ] {
-            assert!(INSTRUCTIONS.contains(phrase), "{phrase}");
+            assert!(AUTO_SNAPSHOT_RULE.contains(phrase), "{phrase}");
+        }
+        for sentence in [DECK_CARDS_CONFIRMATION, SECTION_DELETE_CONFIRMATION] {
+            assert!(
+                sentence.contains("(nothing is written, and no automatic snapshot is taken)"),
+                "{sentence}"
+            );
         }
         // Exactly the tools that change an existing deck's cards or sections say they take
         // that snapshot — before their closing confirmation sentence, which stays last.
@@ -1437,9 +1488,15 @@ mod tests {
                 "{name}"
             );
         }
+        // Compare against a snapshot, list them, delete one.
+        assert!(description("compare_decks").contains("what changed since that snapshot"));
         // A sealed product is never its cards.
         for name in ["add_products", "remove_products"] {
             assert!(description(name).contains("never the cards"), "{name}");
+            assert!(
+                description(name).contains("adding a product does not add its cards"),
+                "{name}"
+            );
         }
     }
 
@@ -1490,16 +1547,24 @@ mod tests {
             );
             assert!(!text.contains("explicit confirmation"), "{}", tool.name);
         }
-        // The instructions carry the same carve-out, scoped to exactly these two tools.
+        // The instructions carry the same carve-out, scoped to exactly these two tools (the
+        // scope itself is pinned by `every_tool_the_instructions_name_is_real_…`).
         assert!(INSTRUCTIONS.contains(
-            "The only exceptions to confirming first are change_life and undo_life_change, which \
-             need no second confirmation"
+            "The only exceptions: change_life and undo_life_change, which you call only for a \
+             change the user has explicitly stated, never one you inferred or guessed"
         ));
-        assert!(INSTRUCTIONS.contains("explicitly stated, never one you inferred or guessed"));
-        assert!(INSTRUCTIONS.contains("list_life_games with status"));
+        assert!(INSTRUCTIONS.contains("list_life_games with status \"active\""));
+        assert!(description("list_life_games").contains("pass status \"active\""));
         // A seat's deck comes from the deck-listing tool — there is no second way to name one.
-        assert!(INSTRUCTIONS.contains("a player's deck is its deck_id from list_decks"));
-        assert!(description("start_life_game").contains("deck_id from list_decks"));
+        for name in ["start_life_game", "add_life_player", "update_life_player"] {
+            assert!(
+                description(name).contains("deck_id from list_decks"),
+                "{name}"
+            );
+        }
+        // The player tools never change life.
+        assert!(description("update_life_player").contains("This never changes life"));
+        assert!(description("reorder_life_players").contains("Life and history are unchanged"));
     }
 
     #[test]
@@ -1534,64 +1599,59 @@ mod tests {
         }
         // The one play read is not a write, and none of them takes a preview.
         assert!(!is_write_tool(play::table::NAME));
-        // The instructions carry the same rule, scoped to these four tools, and the how-to:
-        // read → act → wait, honest play, no claims about hidden zones.
+        // The instructions carry the same rule, scoped to these four tools, and point at the
+        // how-to — which lives in the play tools' own descriptions (below).
         for phrase in [
-            "and the play table's join_play_room, load_play_deck, play_action and \
-             leave_play_room: join a room, load a deck or leave only when the user has \
-             explicitly asked you to play in that room (naming its code)",
+            "join_play_room, load_play_deck, play_action and leave_play_room — join a room, load \
+             a deck or leave only when the user has explicitly asked you to play in that room \
+             (naming its code)",
             "need no per-move confirmation. That covers only your seat in that room — never \
              another seat, another room, or any other tool",
-            "join_play_room takes your own assistant seat (never theirs)",
-            // The cheap loop: few calls — moves batched, a summary per call, one full read a
-            // turn, a your_turn wait in brief, a settling wait on its own turn, one reply.
-            "Keep calls few: read the full table once at the start of your turn (card_text \
-             false once you know the cards)",
-            "make your moves with play_action and detail \"summary\", several per call with \
-             `actions` (untap_all, draw and set_phase main1 to start a turn; the land taps and \
-             move_card to cast)",
-            "On your turn, await the user's response with wait_until \"change\", \
-             since_version (the version you last saw) and settle_seconds 3–5",
-            "call get_play_table with wait_until \"your_turn\", detail \"summary\", \
-             wait_seconds 45 and after_log_id (the newest log id you have seen), again and \
-             again until it is your turn or the user chats",
-            "keep doing this in the same reply for the whole game instead of ending your reply \
-             to wait",
-            "a chat message at the table gets your attention during their turn",
-            "When the game starts, read the full table once and decide any mulligan before \
-             waiting for your turn",
-            "pass after_log_id on your moves too",
-            "Stop waiting once the game has finished or your seat is out: the wait then \
-             answers at once (use wait_until \"change\" if the user wants you to keep \
-             watching)",
-            "The table enforces who may touch what, not the rules of Magic: play by the rules \
-             honestly, never claim to see what your seat cannot",
-            "as the log says each move, chat (in the same call) only what it can't",
-            // The deck seal, stated as enforced — and its one gap, a public precon.
-            "from the moment you are seated until that table's game ends (or it is closed), \
-             this connection can't read a deck loaded at another seat there",
-            "a tool call or resource read naming it is refused as in play against you",
-            "The user's other decks stay readable, and so does the deck you play",
-            "Leaving the table before its game starts doesn't lift it while the table is still \
-             a lobby; once you are out of the game (conceded or eliminated) it lifts",
-            "A precon the user plays is public data the seal can't withhold: don't look it up \
-             during the game unless the user asks you to",
+            "get_play_table's description says how to play a game",
         ] {
             assert!(INSTRUCTIONS.contains(phrase), "{phrase}");
         }
-        // The one play read states the deck seal as enforced, and the precon gap.
+        // Joining takes the assistant's own seat, and asks it to leave a public precon alone.
+        let join = description(play::join::JOIN_NAME);
+        for phrase in [
+            "Take your own seat — an assistant seat, separate from the user's",
+            "A precon the user plays is public data the deck seal can't withhold: don't look it \
+             up during the game unless the user asks you to",
+        ] {
+            assert!(join.contains(phrase), "{phrase}");
+        }
+        // The one play read states the deck seal as enforced, and the precon gap — and the
+        // how-to: read → act → wait, honest play, no claims about hidden zones.
         let table = tool(play::table::NAME);
         let table = table.description.as_deref().unwrap_or_default();
         for phrase in [
             "the decks loaded at the other seats are sealed too: the deck tools refuse them as in \
-             play against you",
+             play against you, and so does a deck resource read",
+            "From the moment you are seated until the table's game ends (or it is closed, or \
+             your own seat is out — conceded or eliminated)",
+            "list_decks and get_public_profile show only their header, find_decks_with_card \
+             leaves them out, and get_needed_cards, get_buy_list from the decks and \
+             get_shared_cards over every deck or a folder wait for the game to end",
+            "The user's other decks and your own stay readable",
             "a precon an opponent plays is public, so don't look it up unless the user asks",
+            "The table enforces who may touch what, not the rules of Magic: play by the rules \
+             honestly, and never claim to see what your seat cannot",
+            "shown_to: read them, but they are not public — don't repeat them in chat",
+            "when the game starts, read the full table once and decide any mulligan before \
+             waiting for your turn",
+            "Keep calls few",
+            "read the full table when you need the board (at the start of your turn)",
             // The cheap wait, and how the user gets the assistant's attention mid-turn.
-            "pass wait_seconds (up to 45) with wait_until \"your_turn\"",
+            "pass wait_seconds 45 with wait_until \"your_turn\", detail \"summary\" \
+             and after_log_id (the newest log id you have seen)",
             "Pass after_log_id (or since_version), or a your_turn wait on a table you haven't \
              read answers at once",
             "Stop waiting once the game has finished or your seat is out",
+            "use wait_until \"change\" if the user wants you to keep watching",
             "or another player chats (the user gets your attention mid-turn that way",
+            "tell the user a chat message at the table gets your attention during their turn",
+            "keep doing this in the same reply for the whole game instead of ending your reply \
+             to wait",
         ] {
             assert!(table.contains(phrase), "{phrase}");
         }
@@ -1611,14 +1671,22 @@ mod tests {
         ] {
             assert!(action.contains(phrase), "{phrase}");
         }
+        assert!(
+            action.contains("play by the rules honestly yourself"),
+            "{action}"
+        );
+        assert!(action.contains("several per call") || action.contains("several moves"));
         assert!(!action.contains("narrate"), "{action}");
-        assert!(!INSTRUCTIONS.contains("one move at a time"));
-        assert!(!INSTRUCTIONS.contains("narrate your moves"));
+        for text in [INSTRUCTIONS, table] {
+            assert!(!text.contains("one move at a time"));
+            assert!(!text.contains("narrate your moves"));
+        }
         // The read teaches the settle and the lighter re-read.
         for phrase in [
             "with since_version (the version you last saw) and settle_seconds 3–5 so a burst \
              of small changes",
             "card_text false leaves it all out",
+            "use it once you know the cards",
         ] {
             assert!(table.contains(phrase), "{phrase}");
         }
@@ -1699,12 +1767,15 @@ mod tests {
 
     #[test]
     fn the_instructions_point_at_the_deck_resources_and_the_prompts() {
-        assert!(INSTRUCTIONS.contains(
-            "The user's decks are also attachable resources (tcglense://deck/{deck_id}) \
-             carrying the same data as get_deck"
-        ));
-        assert!(INSTRUCTIONS.contains(crate::mcp::resources::DECK_URI_TEMPLATE));
+        assert!(INSTRUCTIONS.contains(&format!(
+            "The user's decks are also attachable resources ({})",
+            crate::mcp::resources::DECK_URI_TEMPLATE
+        )));
         assert!(INSTRUCTIONS.contains("prompts are canned workflows over these same tools"));
+        // What a deck resource carries is said where it is listed.
+        let templates = crate::mcp::resources::templates();
+        let template = serde_json::to_string(&templates).expect("serializes");
+        assert!(template.contains("as get_deck reads it"), "{template}");
     }
 
     #[test]
@@ -1862,10 +1933,82 @@ mod tests {
             None
         );
 
-        // The instructions tell the assistant so, next to the preview list.
+        // The instructions tell the assistant so, right after the preview rule.
         assert!(INSTRUCTIONS.contains(
-            "No other tool takes `preview`: a tool that changes anything refuses an argument it \
-             does not list, and changes nothing."
+            "No other tool takes `preview`, and a tool that changes anything refuses an \
+             argument it does not list."
         ));
+    }
+
+    /// The byte budget for the serialized tool list (`tools/list`'s `tools`): every tool's
+    /// name, title, description, annotations and input schema, all sent to the model on every
+    /// connection. A new tool or a longer description that trips it should trim first (see
+    /// `print_tool_sizes` for where the bytes are) and raise this number deliberately; a
+    /// wording pass that saves bytes lowers it. Set at the tool-definition diet: the list was
+    /// 250,300 bytes before it and 157,908 after; 160,279 once `play_action`'s moves were
+    /// closed (`additionalProperties: false` on each) and the bracket ladder, the off-Monday
+    /// sale days and the table's counter and token caps were described — rounded up here to
+    /// the next whole KiB.
+    const TOOL_LIST_BUDGET_BYTES: usize = 157 * 1024;
+
+    #[test]
+    fn the_tool_list_stays_under_its_byte_budget() {
+        let size = serde_json::to_string(&tool_list())
+            .expect("serializes")
+            .len();
+        assert!(
+            size <= TOOL_LIST_BUDGET_BYTES,
+            "the tool list is {size} bytes, over its {TOOL_LIST_BUDGET_BYTES}-byte budget: trim \
+             first (cargo test --bin tcglense-api print_tool_sizes -- --ignored --nocapture), \
+             then raise the budget deliberately"
+        );
+    }
+
+    /// The measuring tool for the tool list's size: each tool's serialized bytes, description
+    /// bytes and input-schema bytes, largest first, then the totals and the instructions'
+    /// length. `cargo test --bin tcglense-api print_tool_sizes -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a report, not a check: run it with --ignored --nocapture"]
+    fn print_tool_sizes() {
+        let mut rows: Vec<(String, usize, usize, usize)> = tool_list()
+            .iter()
+            .map(|tool| {
+                let total = serde_json::to_string(tool).expect("serializes").len();
+                let description = tool.description.as_deref().map_or(0, str::len);
+                let schema = serde_json::to_string(&*tool.input_schema)
+                    .expect("serializes")
+                    .len();
+                (tool.name.to_string(), total, description, schema)
+            })
+            .collect();
+        rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        println!(
+            "{:<28} {:>8} {:>12} {:>8}",
+            "tool", "bytes", "description", "schema"
+        );
+        for (name, total, description, schema) in &rows {
+            println!("{name:<28} {total:>8} {description:>12} {schema:>8}");
+        }
+        let sum = |pick: fn(&(String, usize, usize, usize)) -> usize| -> usize {
+            rows.iter().map(pick).sum()
+        };
+        println!(
+            "{:<28} {:>8} {:>12} {:>8}",
+            format!("all {} tools (sum)", rows.len()),
+            sum(|r| r.1),
+            sum(|r| r.2),
+            sum(|r| r.3)
+        );
+        println!(
+            "serialized tool list: {} bytes (budget {TOOL_LIST_BUDGET_BYTES})",
+            serde_json::to_string(&tool_list())
+                .expect("serializes")
+                .len()
+        );
+        println!(
+            "instructions: {} characters, {} bytes (cap {INSTRUCTIONS_MAX_CHARS} characters)",
+            INSTRUCTIONS.chars().count(),
+            INSTRUCTIONS.len()
+        );
     }
 }

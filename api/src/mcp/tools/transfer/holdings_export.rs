@@ -34,20 +34,17 @@ use super::{PageInfo, Paging};
 
 pub const NAME: &str = "export_holdings";
 
-/// The shapes `export_holdings` writes: the card-list exports' two (both lists) and the
-/// collection CSV's two (the collection only).
+// The shapes `export_holdings` writes: the card-list exports' two (both lists) and the
+// collection CSV's two (the collection only). Described once, in the tool's description (no
+// `///` docs here: they would repeat it in the schema).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "lowercase")]
 pub enum HoldingsExportFormat {
-    /// "4 Sol Ring (LTC) 284" per held finish, foil copies on a second line tagged " *F*".
     #[default]
     Text,
-    /// Card names only, each once.
     Names,
-    /// An Archidekt collection CSV (collection only).
     Archidekt,
-    /// A Moxfield collection CSV (collection only).
     Moxfield,
 }
 
@@ -65,66 +62,53 @@ impl HoldingsExportFormat {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct ExportHoldingsInput {
-    /// Which list to export: "collection" (default) or "wishlist".
+    /// Default "collection".
     #[serde(default)]
     #[schemars(with = "HoldingList")]
     pub list: Option<HoldingList>,
-    /// "text" (default), "names", or — collection only — "archidekt" / "moxfield" (CSV).
     #[serde(default)]
     #[schemars(with = "HoldingsExportFormat")]
     pub format: Option<HoldingsExportFormat>,
-    /// "text" / "names" only: a search filter in the site's card-search syntax, e.g.
-    /// "t:creature c:g" — only the held cards it matches.
+    // The card-list narrowing below (filter … max_copies) is the text / names formats' only,
+    // as list_holdings' arguments; the tool description says so once.
     #[schemars(length(max = MAX_SEARCH_SYNTAX_CHARS))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub filter: Option<String>,
-    /// "text" / "names" only: only cards from this set code, e.g. "dsk".
     #[schemars(length(max = 20))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub set: Option<String>,
-    /// "text" / "names" only, with `set`: also the set's related sub-sets (its promos,
-    /// tokens, commander decks), as in list_holdings.
     #[serde(default)]
     #[schemars(with = "bool")]
     pub include_related: Option<bool>,
-    /// "text" / "names" only: row order, as in list_holdings (default "updated": most
-    /// recently changed first).
     #[serde(default)]
     #[schemars(with = "HoldingSort")]
     pub sort: Option<HoldingSort>,
-    /// "text" / "names" only: "asc" or "desc"; default is the sort's natural direction.
     #[serde(default)]
     #[schemars(with = "SortDirection")]
     pub dir: Option<SortDirection>,
-    /// "text" / "names" only: which held counter `min_copies` / `max_copies` read — "any"
-    /// (default), "regular" or "foil" (the latter two also keep only cards held in that
-    /// finish), as in list_holdings.
     #[serde(default)]
     #[schemars(with = "HeldFinish")]
     pub finish: Option<HeldFinish>,
-    /// "text" / "names" only: only cards held in at least this many copies (of `finish`).
     #[schemars(range(min = 0))]
     #[serde(default)]
     #[schemars(with = "i32")]
     pub min_copies: Option<i32>,
-    /// "text" / "names" only: only cards held in at most this many copies (of `finish`).
     #[schemars(range(min = 0))]
     #[serde(default)]
     #[schemars(with = "i32")]
     pub max_copies: Option<i32>,
-    /// Rows per page (1–500, default 200).
+    /// Default 200.
     #[schemars(range(min = 1, max = 500))]
     #[serde(default)]
     #[schemars(with = "u16")]
     pub limit: Option<u16>,
-    /// Which page (1-based, default 1).
     #[schemars(range(min = 1, max = 10000))]
     #[serde(default)]
     #[schemars(with = "u32")]
     pub page: Option<u32>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -157,19 +141,15 @@ pub fn tool() -> Tool {
     Tool::new(
         NAME,
         format!(
-            "Export the user's card collection or wish list (`list`) as importable text, a \
-             page at a time: `format` \"text\" (default; \"4 Sol Ring (LTC) 284\" per held \
-             finish, foil on a \" *F*\" line — the line format import_collection and the \
-             deck importers read), \"names\" (each card name once), or for the collection \
-             only \"archidekt\" / \"moxfield\" (those sites' collection CSVs, sorted by name). \
-             \"text\" and \"names\" take list_holdings' narrowing — an optional `filter` \
-             (card-search syntax, matching what a card is, never what is held), `set` (with \
-             `include_related`), and the held-copy filters `finish` / `min_copies` / \
-             `max_copies` — and its order (`sort`, `dir`; default most recently changed \
-             first). Returns `content` (the page as a \
-             file), its `filename`, `rows`, the exact `total_rows`, and `truncated` / \
-             `next_page` when more remain (`limit` 1–500 rows, default 200) — show or save \
-             the content as it is. Sealed products are not included. {}",
+            "Export the user's card collection or wish list as importable text, one page per \
+             call: while `truncated`, ask for `next_page`. `format`: \"text\" (default; \"4 \
+             Sol Ring (LTC) 284\" per held finish, foil on a \" *F*\" line — what \
+             import_collection and the deck importers read), \"names\" (each card name once), \
+             or, collection only, \"archidekt\" / \"moxfield\" (those sites' collection CSVs, \
+             by name). Text and names only: `filter` (list_holdings' `query`, matching what a \
+             card is, never what is held), `set`, `include_related`, `sort`, `dir`, `finish`, \
+             `min_copies` and `max_copies` work as list_holdings' arguments. Show or save \
+             `content` as it is. Sealed products are not included. {}",
             rate::HOLDINGS_EXPORT.sentence()
         ),
         input_schema::<ExportHoldingsInput>(),

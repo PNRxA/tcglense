@@ -52,15 +52,15 @@ pub const MAX_PAGE: u32 = 10_000;
 /// Most wanting decks named per card; `deck_count` is exact.
 pub const MAX_DECK_NAMES: usize = 10;
 
-/// How a wanted card is matched against the collection.
+// How a wanted card is matched against the collection: "card", any owned printing covers
+// any printing a deck wants; "printing", only the exact one. Described on the tools' `mode`
+// inputs, not per variant.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "lowercase")]
 pub enum Matching {
-    /// Any printing the user owns covers any printing a deck wants.
     #[default]
     Card,
-    /// Only the exact printing a deck holds counts.
     Printing,
 }
 
@@ -73,15 +73,14 @@ impl From<Matching> for NeedMode {
     }
 }
 
-/// How several decks' demand for one card is combined.
+// How several decks' demand for one card is combined: "sum", every deck's copies added
+// together; "max", the hungriest deck's. Described on the tools' `demand` inputs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "lowercase")]
 pub enum DemandMode {
-    /// Every deck's copies added together (build every deck at once).
     #[default]
     Sum,
-    /// The hungriest deck's copies (cards move between decks).
     Max,
 }
 
@@ -97,41 +96,40 @@ impl From<DemandMode> for NeedDemand {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct GetNeededCardsInput {
-    /// "card" (default): any printing the user owns covers any printing a deck wants.
-    /// "printing": only the exact printing counts, and each row names that printing.
+    /// "card" (default): any owned printing covers any printing a deck wants. "printing":
+    /// only the exact printing counts.
     #[serde(default)]
     #[schemars(with = "Matching")]
     pub mode: Option<Matching>,
-    /// "sum" (default): every deck's copies add up — build every deck at once. "max": the
-    /// user moves cards between decks, so only the hungriest deck's copies count (with
-    /// `deck_id`, that deck on its own: what it wants minus what is owned).
+    /// "sum" (default): every deck's copies add up — build every deck at once; with
+    /// `deck_id`, that deck's share of the shortfall across every deck (a copy two decks
+    /// share is never owned by both). "max": the user moves cards between decks, so only
+    /// the hungriest deck's copies count (`required` is that deck's); with `deck_id`, that
+    /// deck on its own (its copies minus those owned).
     #[serde(default)]
     #[schemars(with = "DemandMode")]
     pub demand: Option<DemandMode>,
-    /// Only what this one deck (a `deck_id` from list_decks) still needs — with demand
-    /// "sum", its share of the shortfall across every deck. Omit for every deck.
+    /// Only what this deck (list_decks) still needs; see `demand`.
     #[schemars(range(min = 1))]
     #[serde(default)]
     #[schemars(with = "i64")]
     pub deck_id: Option<i64>,
-    /// Instead of the user's decks: what this preconstructed deck (a `slug` from
-    /// search_precons or get_buildable_precons) is missing from the collection. Not with
-    /// `deck_id`, `mode` or `demand`.
+    /// A precon's `slug` (search_precons, get_buildable_precons), instead of the
+    /// decks. Not with `deck_id`, `mode` or `demand`.
     #[schemars(length(min = 1, max = 200))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub precon: Option<String>,
-    /// Cards per page (1–100, default 50).
+    /// Default 50.
     #[schemars(range(min = 1, max = 100))]
     #[serde(default)]
     #[schemars(with = "u8")]
     pub limit: Option<u8>,
-    /// Which page (1-based, default 1); cards are sorted by name.
     #[schemars(range(min = 1, max = 10000))]
     #[serde(default)]
     #[schemars(with = "u32")]
     pub page: Option<u32>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -196,26 +194,17 @@ pub fn tool() -> Tool {
     Tool::new(
         NAME,
         format!(
-            "List the cards the user's decks need more copies of than their collection holds — a \
-         shopping list for building every deck at once, or with `deck_id` (from list_decks) \
-         for one deck: that deck's share of the shortfall across every deck, so a copy two \
-         decks share is never counted as owned by both. Maybeboards don't count. `mode` \
-         \"card\" (default) lets any owned printing cover any printing a deck wants; \
-         \"printing\" counts only the exact printing. `demand` \"sum\" (default) adds every \
-         deck's copies together; \"max\" is for a user who moves cards between decks: only \
-         the hungriest deck's copies count (`required` is that deck's), and with `deck_id` \
-         the deck is judged on its own (its copies minus those owned). Each card gives \
-         `needed`, `required`, \
-         `owned`, the decks that want it, `held_usd` (the shortfall at the printings and \
-         finishes the decks hold) and `cheapest_usd` (at the card's cheapest printing) — \
-         `null` means unpriced, never free — and `totals` sums the whole list (a total is a \
-         floor while its unpriced count is above 0). Sorted by name, up to 100 cards a page \
-         with the exact `total` and `has_more`. get_buy_list with source \"decks\" gives the \
-         same shortfall as a store-ready buy list. With `precon` (a precon's `slug`) it lists \
-         instead what that preconstructed deck (command zone + mainboard) is missing from the \
-         whole collection — no `deck_id`, `mode` or `demand`; `decks` is empty and `precon` \
-         says how much of it is owned (get_buy_list with source \"precon\" gives it as a buy \
-         list). With `precon`: {}",
+            "The cards the user's decks need more copies of than their collection holds — a \
+             shopping list for building every deck at once, or with `deck_id` for one deck. \
+             Maybeboards don't count. Each card gives `needed`, `required`, `owned`, the \
+             decks that want it, `held_usd` (the shortfall at the printings and finishes the \
+             decks hold) and `cheapest_usd` (at the card's cheapest printing) — `null` means \
+             unpriced, never free; `totals` sums the whole list (a total is a floor while its \
+             unpriced count is above 0). Sorted by name, paged, exact `total`. get_buy_list \
+             gives the same shortfall as a store-ready buy list. With `precon`, what that \
+             preconstructed deck (command zone + mainboard) is missing from the whole \
+             collection instead: `decks` is empty and `precon` says how much of it is owned. \
+             With `precon`: {}",
             rate::BUILDABLE.sentence()
         ),
         input_schema::<GetNeededCardsInput>(),

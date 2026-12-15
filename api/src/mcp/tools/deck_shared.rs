@@ -39,29 +39,26 @@ pub const MAX_DECK_NAMES: usize = 10;
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct GetSharedCardsInput {
-    /// Compare only these of the user's decks (`deck_id`s from list_decks; at most 200).
-    /// Omit, with no `folder_id`, for every deck. Not with `folder_id`.
+    /// Only these decks (list_decks). Not with `folder_id`.
     #[schemars(length(min = 1, max = MAX_SHARED_DECK_IDS))]
     #[serde(default)]
     #[schemars(with = "Vec<i64>")]
     pub deck_ids: Option<Vec<i64>>,
-    /// Compare only the decks filed in this folder (a `folder_id` from list_deck_folders).
-    /// Not with `deck_ids`.
+    /// Only the decks filed in this folder (list_deck_folders).
     #[schemars(range(min = 1))]
     #[serde(default)]
     #[schemars(with = "i64")]
     pub folder_id: Option<i64>,
-    /// Cards per page (1–100, default 50).
+    /// Default 50.
     #[schemars(range(min = 1, max = 100))]
     #[serde(default)]
     #[schemars(with = "u8")]
     pub limit: Option<u8>,
-    /// Which page (1-based, default 1); cards are sorted by name.
     #[schemars(range(min = 1, max = 10000))]
     #[serde(default)]
     #[schemars(with = "u32")]
     pub page: Option<u32>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -131,18 +128,14 @@ pub fn tool() -> Tool {
     Tool::new(
         NAME,
         format!(
-            "The cards the user already owns that two or more of their decks run in more \
-             copies between them than the collection holds — what must move between decks \
-             (\"I own one Mana Crypt and it's in four decks\", or with `deck_ids` / \
-             `folder_id`: \"can I bring these decks to game night without proxies?\"). \
-             Compares every deck by default, or only the `deck_ids` (from list_decks) or the \
-             decks in one `folder_id` (from list_deck_folders) — not both. Ownership counts \
-             any printing, regular and foil copies together (never an exact printing or \
-             finish); maybeboards don't count, sideboards do. Each card gives `owned`, \
-             `required` (the decks' copies between them), `short_by` and the decks running it \
-             with their copies. A card the user owns none of is not here: get_needed_cards \
-             lists what to buy (its demand \"max\" counts only the hungriest deck). Sorted by \
-             name, up to 100 cards a page with the exact `total` and `has_more`. {}",
+            "The cards the user owns that two or more of their decks run in more copies \
+             between them than the collection holds — what must move between decks (\"I own \
+             one Mana Crypt and it's in four decks\"; \"can I bring these decks to game night \
+             without proxies?\"). Every deck by default. Ownership counts any printing, \
+             regular and foil together; maybeboards don't count, sideboards do. `short_by` = \
+             `required` (the decks' copies between them) − `owned`. A card the user owns none \
+             of is not here: get_needed_cards lists what to buy. Sorted by name, paged, exact \
+             `total`. {}",
             rate::SHARED_CARDS.sentence()
         ),
         input_schema::<GetSharedCardsInput>(),

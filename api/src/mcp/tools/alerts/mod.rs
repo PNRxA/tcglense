@@ -42,7 +42,7 @@ pub const NO_CHANNEL_NOTE: &str = "No notification channel is set up, so no aler
      TCGLense app (settings_url). A met alert stays armed and notifies once a channel works. \
      This connection cannot read or change notification settings.";
 
-/// A USD amount argument: a decimal string ("12.50", "$12.50") or a JSON number (12.5).
+// A USD amount argument: a decimal string ("12.50", "$12.50") or a JSON number (12.5).
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(untagged)]

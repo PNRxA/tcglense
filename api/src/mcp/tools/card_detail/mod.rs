@@ -51,26 +51,24 @@ pub const MAX_PRECONS_PAGE: u32 = 1_000;
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct GetCardInput {
-    /// The printing's `id`, as returned by search_cards or list_printings (`card_id` in the
-    /// other tools).
+    /// A printing's `id` (search_cards, list_printings).
     #[schemars(length(min = 1, max = 200))]
     pub card_id: String,
-    /// Extra sections to add, each bounded: "rulings", "price_history", "combos",
-    /// "products", "precons", "art_tags", "oracle_tags". Omit for the card alone.
+    /// Extra sections; omit for the card alone.
     #[serde(default)]
     #[schemars(with = "Vec<CardSection>")]
     pub include: Option<Vec<CardSection>>,
-    /// With "price_history": the window and resolution — "7d" or "30d" (daily), "1y"
-    /// (weekly), "2y" (fortnightly), "3y" (monthly) or "all" (every ~2 months). Default "1y".
+    /// With "price_history": "7d"/"30d" daily, "1y" weekly (default), "2y" fortnightly, "3y"
+    /// monthly, "all" every ~2 months.
     #[serde(default)]
     #[schemars(with = "PriceRangeArg")]
     pub range: Option<PriceRangeArg>,
-    /// With "precons": which page of 25 precons (default 1).
+    /// With "precons": the page of 25.
     #[schemars(range(min = 1, max = 1000))]
     #[serde(default)]
     #[schemars(with = "u32")]
     pub precons_page: Option<u32>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -190,32 +188,23 @@ pub fn tool() -> Tool {
     Tool::new(
         NAME,
         format!(
-            "Read one printing of a card in full, by its `card_id` from search_cards or \
-             list_printings: rules text (each face's for a multi-faced card), mana cost, type \
-             line, power/toughness/loyalty/defense, colours and colour identity, keywords, \
-             rarity, per-format `legalities` (`null` = no legality data), prices (regular, \
-             foil, etched — etched is a price only: the collection tools count an etched copy \
-             as foil), finishes, artist, release date and links — `buy_links` (TCGplayer, \
-             Card Kingdom, Cardmarket, MTG Mate: the exact printing's page where \
-             `exact_printing` is true, else a name search) and `store_ids` (the printing's \
-             TCGplayer / Cardmarket / Gatherer multiverse / MTGO / Arena ids, `null` where \
-             unlisted). `include` adds bounded \
-             sections: \"rulings\" (official rulings, oldest first); \"price_history\" (the \
-             `range` window, default \"1y\", at most {MAX_PRICE_POINTS} points, oldest \
-             first); \"combos\" (Commander Spellbook combos it is a piece of, most-played \
-             first, at most {MAX_LISTED_COMBOS} listed with an exact `total`; `available: \
-             false` means no combo data on this server — unknown, not \"no combos\"); \
-             \"products\" (sealed products it is in, at most {MAX_LISTED_PRODUCTS} with an \
-             exact `total`: only `membership: \"contains\"` is guaranteed in every copy — \
-             \"booster\" can be pulled from its boosters and \"variable\" may be included, so \
-             never describe those as contents); \"precons\" (preconstructed decks with any \
-             printing of it, newest first, {PRECON_PAGE_SIZE} a page — `precons_page` for \
-             more; get_precon reads one); \"art_tags\" (what its artwork depicts, most \
-             specific first; search_art_tags and the art:<slug> filter find others); \
-             \"oracle_tags\" (what the card does — its roles, such as ramp or removal — most \
-             specific first; search_oracle_tags and the otag:<slug> filter find others). \
-             Rulings, combos, precons and oracle tags are about the card, so every printing \
-             answers the same."
+            "Read one printing of a card in full: text, stats, `legalities` (`null` = no \
+             legality data), prices (USD, but `eur` is euros and `tix` Magic Online tickets, \
+             never converted; etched is a price only: the collection tools count an etched copy \
+             as foil), `buy_links` (the exact printing's page where \
+             `exact_printing` is true, else a name search), store ids and more. `include` adds \
+             bounded sections: \"rulings\" (official, oldest first); \"price_history\" \
+             (`range`, at most {MAX_PRICE_POINTS} points); \"combos\" (Commander Spellbook, \
+             most-played first, {MAX_LISTED_COMBOS} listed, exact `total`; `available: false` \
+             means no combo data on this server — unknown, not \"no combos\"); \"products\" \
+             (sealed products, {MAX_LISTED_PRODUCTS} listed, exact `total`: only \
+             `membership: \"contains\"` is guaranteed in every copy — \"booster\" can be pulled \
+             from its boosters and \"variable\" may be included, so never describe those as \
+             contents); \"precons\" (decks with any printing of it, newest first, \
+             {PRECON_PAGE_SIZE} a page); \"art_tags\" (what the artwork depicts) and \
+             \"oracle_tags\" (the card's roles, such as ramp), most specific first, as \
+             art:/otag: slugs. Rulings, combos, precons and oracle tags are about the card: \
+             every printing answers the same."
         ),
         input_schema::<GetCardInput>(),
     )

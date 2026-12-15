@@ -20,18 +20,17 @@ use super::{PageInfo, Paging};
 
 pub const NAME: &str = "export_deck";
 
-/// The deck export's shapes, named for an assistant (REST's `moxfield-text` is "text").
+// The deck export's shapes, named for an assistant (REST's `moxfield-text` is "text"):
+// a deck list (each section's name, then "1 Sol Ring (C21) 263" per card, foil " *F*"), or
+// Archidekt's / Moxfield's deck CSV (sections in its Categories / Board column). Described
+// in the tool's description (no `///` docs here: they would repeat it in the schema).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "lowercase")]
 pub enum DeckExportArg {
-    /// A deck list: each section's name on its own line, then "1 Sol Ring (C21) 263" per
-    /// card, foil copies tagged " *F*".
     #[default]
     Text,
-    /// Archidekt's deck CSV (sections in its Categories column).
     Archidekt,
-    /// Moxfield's deck CSV (sections in its Board column).
     Moxfield,
 }
 
@@ -49,24 +48,22 @@ impl DeckExportArg {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct ExportDeckInput {
-    /// The deck's `deck_id`, as returned by list_decks.
+    /// From list_decks.
     #[schemars(range(min = 1))]
     pub deck_id: i64,
-    /// "text" (default), "archidekt" or "moxfield".
     #[serde(default)]
     #[schemars(with = "DeckExportArg")]
     pub format: Option<DeckExportArg>,
-    /// Card rows per page (1–500, default 200).
+    /// Default 200.
     #[schemars(range(min = 1, max = 500))]
     #[serde(default)]
     #[schemars(with = "u16")]
     pub limit: Option<u16>,
-    /// Which page (1-based, default 1).
     #[schemars(range(min = 1, max = 10000))]
     #[serde(default)]
     #[schemars(with = "u32")]
     pub page: Option<u32>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -95,14 +92,12 @@ const NOTE: &str = "A row is one card printing in one section (one line per fini
 pub fn tool() -> Tool {
     Tool::new(
         NAME,
-        "Export one of the user's decks (a `deck_id` from list_decks) as importable text: \
-         `format` \"text\" (default; each section's name, then \"1 Sol Ring (C21) 263\" per \
-         card, foil tagged \" *F*\" — the line format import_deck and most deck sites read), \
-         \"archidekt\" or \"moxfield\" (those sites' deck CSVs). Exact printings, finishes, \
-         quantities and every section (maybeboards included) are kept. Returns `content` (the \
-         page as a file), its `filename`, `rows`, the exact `total_rows`, and `truncated` / \
-         `next_page` when more remain (`limit` 1–500 card rows, default 200) — show or save \
-         the content as it is.",
+        "Export one of the user's decks as importable text, one page per call: while \
+         `truncated`, ask for `next_page`. `format`: \"text\" (default; each section's name, \
+         then \"1 Sol Ring (C21) 263\" per card, foil \" *F*\" — what import_deck and most \
+         deck sites read), \"archidekt\" or \"moxfield\" (those sites' deck CSVs). Keeps \
+         exact printings, finishes and every section, maybeboards included. Show or save \
+         `content` as it is.",
         input_schema::<ExportDeckInput>(),
     )
     .with_title("Export deck")

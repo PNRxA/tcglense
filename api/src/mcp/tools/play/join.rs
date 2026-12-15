@@ -29,14 +29,14 @@ pub const LEAVE_NAME: &str = "leave_play_room";
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct JoinPlayRoomInput {
-    /// The table's six-character invite code (shown in the TCGLense app's room page and link).
+    /// The table's invite code (six characters, from the user or the room's link).
     pub room_code: String,
-    /// The name the other players see for your seat (1–32 characters). Default "Assistant".
+    /// Your seat's name at the table. Default "Assistant".
     #[serde(default)]
     #[schemars(length(min = 1, max = 32))]
     #[schemars(with = "String")]
     pub name: Option<String>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -45,9 +45,9 @@ pub struct JoinPlayRoomInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct LeavePlayRoomInput {
-    /// The table's invite code.
+    /// Invite code of a table you joined.
     pub room_code: String,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -71,11 +71,12 @@ pub fn join_tool() -> Tool {
         JOIN_NAME,
         format!(
             "Take your own seat — an assistant seat, separate from the user's — at one of the \
-             user's online play tables, to play a game of Magic against them. The user opens \
-             the table in the TCGLense app and gives you its invite code; you can join only a \
-             table the user hosts or sits at, only before the game starts, and only while a \
-             chair is free. Joining again hands back the seat you already have. Next: \
-             load_play_deck, then wait with get_play_table until the host starts the game. \
+             user's online play tables (opened in the TCGLense app), to play Magic against \
+             them: only a table the user hosts or sits at, before its game starts, with a chair \
+             free. Joining again hands back your seat. Next: load_play_deck, then wait with \
+             get_play_table for the start — its description says how to play and how the other \
+             seats' decks are sealed from you. A precon the user plays is public data the deck \
+             seal can't withhold: don't look it up during the game unless the user asks you to. \
              {PLAY_CARVE_OUT}"
         ),
         input_schema::<JoinPlayRoomInput>(),
@@ -89,10 +90,10 @@ pub fn leave_tool() -> Tool {
         LEAVE_NAME,
         format!(
             "Give up your assistant seat at a play table before its game starts (the user's \
-             own seat is never touched). Leaving doesn't lift the deck seal: the decks loaded at \
-             the table's other seats stay unreadable to you while it is still a lobby (until \
-             the table is closed or its game starts). Once a game is under way, concede with \
-             play_action instead. {PLAY_CARVE_OUT}"
+             seat is untouched); once it is under way, concede with play_action instead. \
+             Leaving doesn't lift the deck seal: the other seats' decks stay unreadable to you \
+             while the table is a lobby (until it is closed or its game starts). \
+             {PLAY_CARVE_OUT}"
         ),
         input_schema::<LeavePlayRoomInput>(),
     )

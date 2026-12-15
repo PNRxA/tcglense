@@ -64,32 +64,22 @@ pub const MAX_LIBRARY_SECTIONS: usize = crate::handlers::decks::MAX_SECTIONS_PER
 /// Last pricing page a call may ask for.
 pub const MAX_PRICING_PAGE: u32 = 10_000;
 
-/// Which analysis `get_deck_analysis` runs.
+// Which analysis `get_deck_analysis` runs. Each kind is described once, in the tool's
+// description — no variant doc comments (they would be served as a second copy).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars", inline)]
 #[serde(rename_all = "lowercase")]
 pub enum AnalysisKind {
-    /// Composition (curve, colours, types, lands) and draw odds for one card.
     Stats,
-    /// The exact chance that several conditions on groups of cards all hold (`conditions`).
     Odds,
-    /// Coloured pips against sources, judged by Frank Karsten's tables.
     Mana,
-    /// Ramp, draw, removal, wipes, counters, tutors, recursion, protection counts.
     Roles,
-    /// The estimated Commander bracket (a floor; null unless the format is Commander).
     Bracket,
-    /// The tokens and emblems the deck's cards make.
     Tokens,
-    /// Commander Spellbook combos the deck can assemble or is one card short of.
     Combos,
-    /// The deck's value, most expensive rows first, with the cheapest printing of each.
     Pricing,
-    /// Cards in the user's collection the deck could play.
     Suggestions,
-    /// A simulated opening hand (random unless `seed` is given).
     Goldfish,
-    /// The verdict against the deck's format (null when the format is not tracked).
     Legality,
 }
 
@@ -114,140 +104,121 @@ impl AnalysisKind {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct GetDeckAnalysisInput {
-    /// One of the user's decks (a `deck_id` from list_decks); with `handle`, that user's
-    /// public deck instead. Give `deck_id`, `deck_id` + `handle`, or `precon` — exactly one
-    /// source.
+    /// From list_decks (with `handle`: that user's public deck).
     #[schemars(range(min = 1))]
     #[serde(default)]
     #[schemars(with = "i64")]
     pub deck_id: Option<i64>,
-    /// With `deck_id`: the public handle (`name-1234`) of the user whose public deck to
-    /// analyse. A private or unknown deck or handle is "deck not found".
+    /// With `deck_id`: the public deck owner's handle.
     #[schemars(length(min = 1, max = MAX_HANDLE_CHARS))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub handle: Option<String>,
-    /// A published precon's `slug` (from search_precons), instead of a deck.
+    /// A precon's `slug` (search_precons).
     #[schemars(length(min = 1, max = MAX_SLUG_CHARS))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub precon: Option<String>,
-    /// Which analysis to run.
     pub kind: AnalysisKind,
-    /// kind "stats" only: the exact name of the card to compute draw odds for (default: the
-    /// most-copied card in the library).
+    /// "stats": the exact card name to give draw odds for (default: the most-copied card).
     #[schemars(length(max = MAX_CARD_NAME_CHARS))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub card: Option<String>,
-    /// kinds "stats" and "odds": how many cards seen the headline odds assume (1–30,
-    /// default 7; also clamped to the library size).
+    /// "stats", "odds": cards seen (default 7; clamped to the library).
     #[schemars(range(min = 1, max = MAX_CARDS_SEEN))]
     #[serde(default)]
     #[schemars(with = "i64")]
     pub cards_seen: Option<i64>,
-    /// kind "goldfish" only: the shuffle seed (0–4294967295). Omit for a random hand; the
-    /// result echoes the seed so the same hand can be dealt again.
+    /// "goldfish": the shuffle seed; omit for a random hand (the result echoes its seed).
     #[schemars(range(min = 0, max = 4_294_967_295_i64))]
     #[serde(default)]
     #[schemars(with = "i64")]
     pub seed: Option<i64>,
-    /// kind "goldfish" only: London mulligans taken before the hand (0–6, default 0).
+    /// "goldfish": London mulligans taken before the hand (default 0).
     #[schemars(range(min = 0, max = MAX_MULLIGANS))]
     #[serde(default)]
     #[schemars(with = "i64")]
     pub mulligans: Option<i64>,
-    /// kind "goldfish" only: after a mulligan, the `card_id`s (from the returned `hand`) to
-    /// put on the bottom — at most one per mulligan, each a card in the opening hand as
-    /// dealt. Repeat the call with the same `seed` and `mulligans` to bottom from that hand.
+    /// "goldfish": `card_id`s from the opening hand as dealt to put on the bottom, at most
+    /// one per mulligan — repeat the call with the same `seed` and `mulligans`.
     #[schemars(length(max = MAX_MULLIGANS))]
     #[serde(default)]
     #[schemars(with = "Vec<String>")]
     pub bottom: Option<Vec<String>>,
-    /// kind "goldfish" only: cards drawn past the opening hand (0–100, default 0; clamped to
-    /// the library). Same `seed` + more `draws` = the same game one draw step later.
+    /// "goldfish": cards drawn past the opening hand (default 0; clamped to the library).
     #[schemars(range(min = 0, max = MAX_DRAWS))]
     #[serde(default)]
     #[schemars(with = "i64")]
     pub draws: Option<i64>,
-    /// kind "goldfish" only: the opening hand size (0–40, default 7).
+    /// "goldfish": the opening hand size (default 7).
     #[schemars(range(min = 0, max = MAX_OPENING))]
     #[serde(default)]
     #[schemars(with = "i64")]
     pub opening: Option<i64>,
-    /// kind "odds" only (and required there): 1–4 conditions, all of which must hold — each
-    /// "at least `min` (and at most `max`) of a group seen". See [`OddsConditionInput`].
+    /// "odds" (required there): every condition must hold.
     #[schemars(length(min = 1, max = MAX_ODDS_CONDITIONS))]
     #[serde(default)]
     #[schemars(with = "Vec<OddsConditionInput>")]
     pub conditions: Option<Vec<OddsConditionInput>>,
-    /// kinds "stats", "odds" and "goldfish": the names of the sections to shuffle as the library
-    /// (default — omitted or empty — everything but maybeboards, the command zone and the
-    /// sideboard). A precon's sections are "Command zone", "Deck" and "Sideboard". An
-    /// unknown name is refused.
+    /// "stats", "odds", "goldfish": the sections to shuffle as the library (an unknown name
+    /// is refused).
     #[schemars(length(max = MAX_LIBRARY_SECTIONS))]
     #[serde(default)]
     #[schemars(with = "Vec<String>")]
     pub sections: Option<Vec<String>>,
-    /// kind "pricing" only: which page of rows (1-based, default 1; 50 rows a page, most
-    /// expensive first). The totals are the whole deck's on every page.
+    /// "pricing" only: 50 rows a page.
     #[schemars(range(min = 1, max = MAX_PRICING_PAGE))]
     #[serde(default)]
     #[schemars(with = "u32")]
     pub page: Option<u32>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
 }
 
-/// Which cards an odds condition counts.
+// Which cards an odds condition counts — described on `OddsConditionInput::group`, not
+// per variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars", inline)]
 #[serde(rename_all = "lowercase")]
 pub enum OddsGroupKind {
-    /// The cards named in `names` (card names, case-insensitive; any printing). A name
-    /// matches a card's full name or either half of a "//" name: "Fire" finds "Fire // Ice",
-    /// a double-faced card answers to its front face.
     Cards,
-    /// Every land (by type line).
     Lands,
-    /// The cards filling `role`, as the "roles" kind counts them — a floor.
     Role,
-    /// Every card in the section named `section`.
     Section,
 }
 
-/// One condition of kind "odds": at least `min` (and at most `max`) of the group's cards
-/// among the cards seen.
+/// At least `min` (and at most `max`) of a group's cards among the cards seen.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct OddsConditionInput {
-    /// Which cards count: "cards" (with `names`), "lands", "role" (with `role`) or "section"
-    /// (with `section`).
+    /// "cards" takes `names`, "role" takes `role` (as the "roles" kind counts it), "section"
+    /// takes `section`; "lands" is every land.
     pub group: OddsGroupKind,
-    /// group "cards" only: 1–20 card names (a full name or either half of a "//" name).
+    /// Card names, case-insensitive, any printing: a full name or either half of a "//"
+    /// name ("Fire" finds "Fire // Ice"; a double-faced card answers to its front face).
     #[schemars(length(max = MAX_GROUP_NAMES))]
     #[serde(default)]
     #[schemars(with = "Vec<String>")]
     pub names: Option<Vec<String>>,
-    /// group "role" only: one of ramp, card_draw, removal, board_wipe, counterspell, tutor,
-    /// recursion, protection.
+    /// One of ramp, card_draw, removal, board_wipe, counterspell, tutor, recursion,
+    /// protection.
     #[serde(default)]
     #[schemars(with = "String")]
     pub role: Option<String>,
-    /// group "section" only: a section name, as get_deck lists them (a precon's are
-    /// "Command zone", "Deck" and "Sideboard").
+    /// A section name, as get_deck lists them.
     #[schemars(length(max = MAX_ODDS_NAME_CHARS))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub section: Option<String>,
-    /// At least this many of the group seen (0–8, default 1).
+    /// Default 1.
     #[schemars(range(min = 0, max = MAX_CONDITION_COUNT))]
     #[serde(default)]
     #[schemars(with = "i64")]
     pub min: Option<i64>,
-    /// At most this many (min–8; omit for no upper bound). Not for a role group.
+    /// Omit for no upper bound; not for a role group.
     #[schemars(range(min = 0, max = MAX_CONDITION_COUNT))]
     #[serde(default)]
     #[schemars(with = "i64")]
@@ -292,62 +263,45 @@ pub fn tool() -> Tool {
     Tool::new(
         NAME,
         format!(
-            "Analyse a deck; `kind` picks the analysis. Give exactly one source: `deck_id` for \
-             one of the user's decks (from list_decks; every kind), `deck_id` with `handle` \
-             for that user's public deck (every kind but \"suggestions\"; a private or unknown \
-             deck or handle is \"deck not found\"), or `precon` for a published precon (a slug \
-             from search_precons; every kind but \"pricing\" and \"suggestions\"). A precon is \
-             analysed as published, against the format its type states: its rows are single \
-             finishes and every result folds by card, as in the deck a copy of it makes. \
-             \"stats\": composition \
-             (mana curve, colours, card types, lands, average mana value) and the chance of \
-             drawing a card (`card`, an exact name; `cards_seen`) from the library — by \
-             default everything but maybeboards, the command zone and the sideboard; \
-             `sections` (section names, as get_deck lists them; a precon's are \"Command \
-             zone\", \"Deck\" and \"Sideboard\") picks other sections, and `library_sections` \
-             names the ones used. \"odds\": the exact chance (no simulation) that every one of \
-             1–4 `conditions` holds after `cards_seen` cards (1–30, default 7) from the same \
-             library (`sections` as for \"stats\"), with the curve up to 30 cards and each \
-             condition's own chance; a condition is at least `min` (0–8, default 1) and at most \
-             `max` of a group — `group` \"cards\" with `names`, \"lands\", \"role\" with \
-             `role` (as the \"roles\" kind counts it) or \"section\" with `section`. Each \
-             condition reports the `copies` its group matched (and a cards group its \
-             `unmatched_names`); a role group is a floor — the role grammar leaves out cards it \
-             is unsure of, so the true odds can only be higher (`is_floor`; a role group takes \
-             no `max`); the command zone is not in the library unless `sections` names it. \
-             \"legality\": the verdict \
-             against the deck's format — `legal`, the offending cards by name with their \
-             status and copies, deck-wide breaches (size, command zone, colour identity) and \
-             `unknown_count` (cards with no legality data, not counted as issues); null when \
-             the format is not one legality is tracked for, never \"illegal\" (the same shape \
-             get_deck embeds). \"mana\": coloured pips \
-             against sources per colour, judged by Frank Karsten's tables, with a verdict — read \
-             its caveats. \"roles\": counts of ramp, draw, removal, wipes, counterspells, tutors, \
-             recursion and protection, read off rules text (a card the grammar is unsure of is \
-             left out; a card may fill several; roles are not a partition of the deck). \
-             \"bracket\": the estimated Commander bracket — a floor (2, 3, 4 or 5), not a verdict, \
-             with the date of the bracket rules it applies (`rules_as_of`); null when the \
-             deck's format is not Commander. \"tokens\": tokens and emblems the \
-             cards make (no quantities). \"combos\": Commander Spellbook combos the deck can \
-             assemble and those one card short; `available: false` means no combo data — \
-             unknown, not \"no combos\". \"pricing\": `total_usd` is the deck's value \
-             (maybeboard excluded); rows most expensive first, each with the cheapest printing \
-             at the row's finish split; 50 rows a page — `page` walks them (`line_count` \
-             exact, `has_more`) while the totals and `swappable_count` stay the whole deck's, \
-             so every row's cheapest printing is reachable (to swap them, \
-             change_deck_card_printings). \"suggestions\" (the user's own decks only): cards in \
-             the user's collection the deck could play, ranked by EDHREC's global popularity \
-             (not synergy). \"goldfish\": a simulated opening hand, random unless `seed` is \
-             given; pass the returned `seed` to deal the same hand again. A hand is a pure \
-             function of its inputs, so with the same `seed`: `mulligans` (0–6) takes London \
-             mulligans, then `bottom` puts up to one card per mulligan (`card_id`s from that \
-             hand) on the bottom; `draws` (0–100) steps through the draw step; `opening` \
-             (0–40, default 7) sets the hand size; `sections` picks the library as for \
-             \"stats\". A library too large to shuffle, or a `bottom` card not in the hand, is \
-             refused. `null` means \
-             unknown or not applicable, never zero or none — except a combo's `mana_needed`, \
-             `prerequisites` and `bracket_tag`, where `null` means none; lists are capped \
-             (`truncated`, exact counts beside them). {}",
+            "Analyse a deck, one `kind` per call. Exactly one source: `deck_id` (the user's \
+             deck; every kind), `deck_id` with `handle` (that user's public deck; every kind \
+             but \"suggestions\"; a private or unknown deck or handle is \"deck not \
+             found\") or `precon` (every kind but \"pricing\" and \"suggestions\"). A precon \
+             is analysed as published, against the format its type states: its rows are \
+             single finishes and every result folds by card; its sections are \"Command \
+             zone\", \"Deck\" and \"Sideboard\". The library (\"stats\", \"odds\", \
+             \"goldfish\") is every section but maybeboards, the command zone and the \
+             sideboard unless `sections` picks others (`library_sections` names those used). \
+             \"stats\": curve, colours, types, lands, average mana value and the chance of \
+             drawing `card`. \"odds\": the exact chance (no simulation) that all `conditions` \
+             hold after `cards_seen` cards (and each condition's own chance; a cards group \
+             reports `unmatched_names`); a role group is a floor — the role grammar leaves \
+             out cards it is unsure of, so the true odds can only be higher (`is_floor`); the \
+             command zone is not in the library unless `sections` names it. \"legality\": the \
+             verdict against the deck's format, the same shape get_deck embeds \
+             (`unknown_count` = cards with no legality data, not issues); null when the format \
+             is not one legality is tracked for, never \"illegal\". \"mana\": coloured pips \
+             against sources per colour, judged by Frank Karsten's tables — read its caveats. \
+             \"roles\": per-role counts (ramp, draw, removal, …) read off rules text (a card \
+             the grammar is unsure of is left out; a card may fill several). \"bracket\": the \
+             estimated Commander bracket — a floor (2–5), not a verdict, under the bracket \
+             rules dated `rules_as_of`; null unless the format is Commander. \"tokens\": \
+             tokens and emblems the cards make (no quantities). \"combos\": Commander \
+             Spellbook combos the deck can assemble or is one card short of; `available: \
+             false` means no combo data — unknown, not \"no combos\". \"pricing\": \
+             `total_usd` is the deck's value (maybeboard excluded); rows most expensive first, \
+             each with the cheapest printing at its finish split; `page` walks them \
+             (`line_count` exact) while the totals and `swappable_count` stay the whole deck's \
+             (swap with change_deck_card_printings). \"suggestions\": cards in the user's \
+             collection the deck could play, ranked by EDHREC's global popularity (not \
+             synergy). \"goldfish\": a simulated opening hand, random unless `seed` is given — \
+             a pure function of its inputs, so with the returned `seed` the same hand comes \
+             again, `bottom` puts up to one card per mulligan on the bottom and more `draws` \
+             step through the draw step; a library too large to shuffle, or a `bottom` card \
+             not in the hand, is refused. `null` means unknown or not applicable, never zero \
+             or none — except a combo's `mana_needed`, `prerequisites` and `bracket_tag`, \
+             where `null` means none; lists are capped (`truncated`, exact counts beside \
+             them). {}",
             rate::ANALYSIS.sentence()
         ),
         input_schema::<GetDeckAnalysisInput>(),
@@ -1007,9 +961,8 @@ mod tests {
             "30 calls a minute",
             // The inputs beyond the first ones, and how they combine.
             "`bottom` puts up to one card per mulligan",
-            "`draws` (0–100)",
-            "`opening` (0–40, default 7)",
-            "`sections` picks the library as for",
+            "more `draws` step through the draw step",
+            "unless `sections` picks others",
             "`page` walks them",
             "`swappable_count` stay the whole deck's",
             "deck's value",
@@ -1024,6 +977,22 @@ mod tests {
              means none",
         ] {
             assert!(description.contains(phrase), "{phrase}");
+        }
+        // The per-input bounds and defaults live on the inputs: the schema carries the
+        // ranges, the descriptions the defaults the code applies.
+        let properties = &tool.input_schema["properties"];
+        assert_eq!(properties["draws"]["maximum"], MAX_DRAWS);
+        assert_eq!(properties["opening"]["maximum"], MAX_OPENING);
+        for (input, phrase) in [
+            ("opening", "default 7"),
+            ("cards_seen", "default 7"),
+            ("page", "50 rows"),
+            ("mulligans", "default 0"),
+        ] {
+            let text = properties[input]["description"]
+                .as_str()
+                .unwrap_or_default();
+            assert!(text.contains(phrase), "{input}: {phrase}");
         }
     }
 }

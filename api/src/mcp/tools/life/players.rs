@@ -34,12 +34,12 @@ pub const REORDER_NAME: &str = "reorder_life_players";
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct AddLifePlayerInput {
-    /// The tracked game's `id` (from list_life_games). It must be active.
+    /// The game's `id`; it must be active.
     pub game_id: i32,
-    /// The new player — the same shape as one of start_life_game's players.
+    // The new player — the same shape as one of start_life_game's players.
     #[serde(flatten)]
     pub player: StartPlayer,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -48,31 +48,24 @@ pub struct AddLifePlayerInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct UpdateLifePlayerInput {
-    /// The tracked game's `id` (from list_life_games). It must be active.
+    /// The game's `id`; it must be active.
     pub game_id: i32,
-    /// The player's `id`, from that game's players.
     pub player_id: i32,
-    /// The player's new name. Absent = unchanged.
     #[serde(default)]
     #[schemars(length(min = 1, max = 60))]
     #[schemars(with = "String")]
     pub name: Option<String>,
-    /// Link the player to this deck of the user's (its deck_id from list_decks), replacing any
-    /// deck or commander they had. At most one of deck_id / commander_card_id / clear_link.
     #[serde(default)]
     #[schemars(with = "i32")]
     pub deck_id: Option<i32>,
-    /// Link the player to this commander (a card `id` from search_cards), replacing any deck or
-    /// commander they had.
     #[serde(default)]
     #[schemars(length(min = 1, max = 200))]
     #[schemars(with = "String")]
     pub commander_card_id: Option<String>,
-    /// true to remove the player's deck or commander link.
     #[serde(default)]
     #[schemars(with = "bool")]
     pub clear_link: Option<bool>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -81,11 +74,10 @@ pub struct UpdateLifePlayerInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct RemoveLifePlayerInput {
-    /// The tracked game's `id` (from list_life_games). It must be active.
+    /// The game's `id`; it must be active.
     pub game_id: i32,
-    /// The player's `id`, from that game's players.
     pub player_id: i32,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -94,12 +86,11 @@ pub struct RemoveLifePlayerInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct ReorderLifePlayersInput {
-    /// The tracked game's `id` (from list_life_games). It must be active.
+    /// The game's `id`; it must be active.
     pub game_id: i32,
-    /// Every one of the game's player ids, each exactly once, in the new seat order.
     #[schemars(length(min = 1, max = 12))]
     pub player_ids: Vec<i32>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -109,11 +100,9 @@ pub fn add_tool() -> Tool {
     Tool::new(
         ADD_NAME,
         format!(
-            "Add a player to an active tracked game (at most 12 players), seated after the last \
-             one and starting on their own full life (starting_life, else the game's). \
-             Optionally link one of the user's decks (its deck_id from list_decks) or the \
-             commander they are playing (commander_card_id from search_cards) — not both. A \
-             finished game cannot be changed. Returns the game with the new player's id. \
+            "Add a player to an active tracked game (at most 12), seated last, on their own \
+             starting_life, else the game's; optionally with one of the user's decks (deck_id \
+             from list_decks) or a commander (commander_card_id), not both. \
              {PLAYER_CONFIRMATION}"
         ),
         input_schema::<AddLifePlayerInput>(),
@@ -126,11 +115,11 @@ pub fn update_tool() -> Tool {
     Tool::new(
         UPDATE_NAME,
         format!(
-            "Rename a player in an active tracked game, or change which deck (deck_id from \
-             list_decks) or commander (commander_card_id from search_cards) they are linked to \
-             — a new link replaces the old one, clear_link: true removes it. Absent fields are \
-             unchanged. This never changes life: correct a total with change_life. A finished \
-             game cannot be changed. Returns the game. {PLAYER_CONFIRMATION}"
+            "Rename a player in an active tracked game, or relink them: a deck (deck_id from \
+             list_decks) or a commander (commander_card_id, a card `id`) replaces their link, \
+             clear_link: true removes it — at most one of the three. Absent fields are \
+             unchanged. This never changes life: correct a total with change_life. \
+             {PLAYER_CONFIRMATION}"
         ),
         input_schema::<UpdateLifePlayerInput>(),
     )
@@ -142,11 +131,9 @@ pub fn remove_tool() -> Tool {
     Tool::new(
         REMOVE_NAME,
         format!(
-            "Remove a player from an active tracked game. Every change recorded for that \
-             player is deleted with them and cannot be undone; commander damage they dealt to \
-             others stays, from a player who has left. The last player cannot be removed — \
-             delete the game instead. A finished game cannot be changed. Returns the game. \
-             {PLAYER_REMOVE_CONFIRMATION}"
+            "Remove a player from an active tracked game: every change recorded for them is \
+             deleted and cannot be undone (commander damage they dealt stays). The last player \
+             cannot be removed — delete the game instead. {PLAYER_REMOVE_CONFIRMATION}"
         ),
         input_schema::<RemoveLifePlayerInput>(),
     )
@@ -158,10 +145,8 @@ pub fn reorder_tool() -> Tool {
     Tool::new(
         REORDER_NAME,
         format!(
-            "Set the seat order of an active tracked game: player_ids must be every one of the \
-             game's player ids (from get_life_game), each exactly once, in the new order. Life \
-             and history are unchanged. A finished game cannot be changed. Returns the game. \
-             {PLAYER_CONFIRMATION}"
+            "Set an active tracked game's seat order: player_ids lists every player id once, \
+             in the new order. Life and history are unchanged. {PLAYER_CONFIRMATION}"
         ),
         input_schema::<ReorderLifePlayersInput>(),
     )

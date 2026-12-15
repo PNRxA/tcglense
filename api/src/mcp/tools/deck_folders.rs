@@ -34,7 +34,7 @@ pub const MOVE_NAME: &str = "move_deck_to_folder";
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct ListDeckFoldersInput {
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -43,10 +43,10 @@ pub struct ListDeckFoldersInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct CreateDeckFolderInput {
-    /// The folder's name (1–100 characters), unique among the user's folders.
+    /// Unique among the user's folders.
     #[schemars(length(min = 1, max = MAX_FOLDER_NAME))]
     pub name: String,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -55,13 +55,13 @@ pub struct CreateDeckFolderInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct RenameDeckFolderInput {
-    /// The folder's `folder_id`, as returned by list_deck_folders.
+    /// From list_deck_folders.
     #[schemars(range(min = 1))]
     pub folder_id: i64,
-    /// The new name (1–100 characters), unique among the user's folders.
+    /// Unique among the user's folders.
     #[schemars(length(min = 1, max = MAX_FOLDER_NAME))]
     pub name: String,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -70,10 +70,10 @@ pub struct RenameDeckFolderInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct DeleteDeckFolderInput {
-    /// The folder's `folder_id`, as returned by list_deck_folders.
+    /// From list_deck_folders.
     #[schemars(range(min = 1))]
     pub folder_id: i64,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -82,16 +82,15 @@ pub struct DeleteDeckFolderInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct MoveDeckToFolderInput {
-    /// The deck's `deck_id`, as returned by list_decks.
+    /// From list_decks.
     #[schemars(range(min = 1))]
     pub deck_id: i64,
-    /// The folder to file the deck under (a `folder_id` from list_deck_folders). Omitted =
-    /// take the deck out of its folder.
+    /// From list_deck_folders; omitted = take the deck out of its folder.
     #[schemars(range(min = 1))]
     #[serde(default)]
     #[schemars(with = "i64")]
     pub folder_id: Option<i64>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -139,10 +138,8 @@ pub struct DeletedFolder {
 pub fn list_tool() -> Tool {
     Tool::new(
         LIST_NAME,
-        "List the user's deck folders, alphabetical: each folder's `folder_id`, name and how \
-         many decks are filed under it. A deck's `folder_id` (list_decks, get_deck) names the \
-         folder it is in; `null` means it is in none. Use a `folder_id` with create_deck, \
-         move_deck_to_folder and the folder write tools.",
+        "List the user's deck folders, alphabetical, with how many decks each holds. A deck's \
+         `folder_id` (list_decks, get_deck) names its folder; `null` = none.",
         input_schema::<ListDeckFoldersInput>(),
     )
     .with_title("List deck folders")
@@ -153,10 +150,8 @@ pub fn create_tool() -> Tool {
     Tool::new(
         CREATE_NAME,
         format!(
-            "Create a folder to organise the user's decks. Its name must be unique among their \
-             folders (up to {MAX_FOLDER_NAME} characters). Returns the new folder; file decks \
-             under it with move_deck_to_folder (or create_deck's `folder_id`). \
-             {FOLDER_CONFIRMATION}"
+            "Create a folder for the user's decks; file decks in it with move_deck_to_folder \
+             or create_deck's `folder_id`. {FOLDER_CONFIRMATION}"
         ),
         input_schema::<CreateDeckFolderInput>(),
     )
@@ -168,9 +163,8 @@ pub fn rename_tool() -> Tool {
     Tool::new(
         RENAME_NAME,
         format!(
-            "Rename one of the user's deck folders. The new name must be unique among their \
-             folders (up to {MAX_FOLDER_NAME} characters); the folder's decks stay in it. \
-             Returns the folder as stored. {FOLDER_CONFIRMATION}"
+            "Rename one of the user's deck folders; its decks stay in it. \
+             {FOLDER_CONFIRMATION}"
         ),
         input_schema::<RenameDeckFolderInput>(),
     )
@@ -182,9 +176,8 @@ pub fn delete_tool() -> Tool {
     Tool::new(
         DELETE_NAME,
         format!(
-            "Delete one of the user's deck folders. The folder's decks are kept, never \
-             deleted: they become unfiled (in no folder). Returns the deleted folder's name \
-             and how many decks were unfiled. {FOLDER_CONFIRMATION}"
+            "Delete one of the user's deck folders. Its decks are kept, never deleted: they \
+             become unfiled (in no folder). {FOLDER_CONFIRMATION}"
         ),
         input_schema::<DeleteDeckFolderInput>(),
     )
@@ -196,10 +189,9 @@ pub fn move_tool() -> Tool {
     Tool::new(
         MOVE_NAME,
         format!(
-            "File one of the user's decks under one of their folders (`folder_id`, from \
-             list_deck_folders), or omit `folder_id` to take the deck out of its folder. A \
-             deck is in at most one folder, so this replaces the one it was in; its cards are \
-             untouched. Returns the deck, with its new `folder_id`. {FOLDER_CONFIRMATION}"
+            "File one of the user's decks in one of their folders, or take it out of its \
+             folder. A deck is in at most one folder, so this replaces the one it was in; its \
+             cards are untouched. {FOLDER_CONFIRMATION}"
         ),
         input_schema::<MoveDeckToFolderInput>(),
     )

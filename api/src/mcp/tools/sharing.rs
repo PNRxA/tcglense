@@ -55,23 +55,21 @@ const PUBLIC_NOTE: &str = "Visible to anyone on the internet at `url`, without s
 const PRIVATE_NOTE: &str = "Private: only the user can see it. Anything someone already saw \
      or copied while it was public is not taken back.";
 
-/// What `set_sharing` changes.
+// What `set_sharing` changes — described in its description (no `///` docs here: they
+// would repeat it in the schema).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "lowercase")]
 pub enum SharingTarget {
-    /// The collection (cards and sealed products held) for the game.
     Collection,
-    /// The wish list (cards and sealed products wanted) for the game.
     Wishlist,
-    /// One deck (its whole list, sections, maybeboard and analysis); needs `deck_id`.
     Deck,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct GetSharingInput {
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -80,16 +78,14 @@ pub struct GetSharingInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct SetSharingInput {
-    /// What to share or stop sharing: "collection", "wishlist" or "deck".
     pub target: SharingTarget,
-    /// true makes it public (visible to anyone on the internet); false makes it private.
     pub public: bool,
-    /// With target "deck": the deck's `deck_id`, from list_decks. Not allowed otherwise.
+    /// With target "deck" only: from list_decks.
     #[schemars(range(min = 1))]
     #[serde(default)]
     #[schemars(with = "i64")]
     pub deck_id: Option<i64>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -154,12 +150,9 @@ pub struct SetSharingOutput {
 pub fn get_tool() -> Tool {
     Tool::new(
         GET_NAME,
-        "What the user currently shares publicly for the game: whether their collection and \
-         their wish list are public (each with its public link), which of their decks are \
-         public (up to 100, with `public_deck_count` in all), their public handle and \
-         profile link, and whether the profile is visible. Sharing needs a username: \
-         without one, `handle` is null and `note` says so. set_sharing changes any of it; \
-         get_public_profile reads another player's.",
+        "What the user shares publicly: whether their collection and wish list are public \
+         (with links), their public decks, their handle and profile link. Sharing needs a \
+         username: without one, `handle` is null and `note` says so.",
         input_schema::<GetSharingInput>(),
     )
     .with_title("Get sharing")
@@ -171,15 +164,13 @@ pub fn set_tool() -> Tool {
         SET_NAME,
         format!(
             "Make one thing public or private: `target` \"collection\" (every card and sealed \
-             product held, with counts and values), \"wishlist\" (every card and sealed \
-             product wanted) or \"deck\" (one deck — its whole list, sections, maybeboard and \
-             analysis; pass its `deck_id` from list_decks), and `public` true or false. A \
-             public list or deck is visible to anyone on the internet, without signing in, at \
-             the returned `url` under the user's handle, and appears on their public profile; \
-             making it private hides it again, but anything already seen or copied is not \
-             taken back. Making something public needs a username first (refused, nothing \
-             changed, without one — the user chooses one in TCGLense's account settings). \
-             get_sharing reads the current state. {SHARING_CONFIRMATION}"
+             product held, with counts and values), \"wishlist\" (everything wanted) or \
+             \"deck\" (one deck — its whole list, sections, maybeboard and analysis). Public \
+             means visible to anyone on the internet, without signing in, at the returned \
+             `url`, and on the user's public profile; making it private again does not take \
+             back what was already seen or copied. Making something public needs a username \
+             first (refused otherwise — the user picks one in TCGLense's account settings). \
+             {SHARING_CONFIRMATION}"
         ),
         input_schema::<SetSharingInput>(),
     )

@@ -29,11 +29,10 @@ pub const MAX_PROFILE_DECKS: usize = 25;
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct GetPublicProfileInput {
-    /// The player's public handle — their username, a dash and four digits, e.g.
-    /// "alice-0001" (the handle in a TCGLense /u/… link).
+    /// Username, dash, four digits, e.g. "alice-0001" (as in a TCGLense /u/… link).
     #[schemars(length(min = 1, max = MAX_HANDLE_CHARS))]
     pub handle: String,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -98,17 +97,11 @@ impl DeckSummary {
 pub fn tool() -> Tool {
     Tool::new(
         NAME,
-        "Read another player's public profile by their handle (e.g. \"alice-0001\", the \
-         handle in a TCGLense /u/… link): their username, when they joined, and what they \
-         share for the game — the public collection and wish list as totals (different \
-         cards, card copies, value) with their page links, and the public decks (up to 25, \
-         with `deck_count` in all). Only what the player made public is ever readable; an \
-         unknown handle and a player who shares nothing answer the same not-found. For the \
-         contents, pass the same `handle` to list_holdings (the cards of the public \
-         collection or wish list), get_holdings_analysis (kinds \"summary\" and \"sets\"), \
-         list_decks / get_deck (decks) and list_product_holdings (sealed products). \
-         get_sharing reads what the user themself \
-         shares.",
+        "Another player's public profile: username, join date, totals and links for their \
+         public collection and wish list, and their public decks. Only what they made public \
+         is readable; an unknown handle and a player who shares nothing are the same \
+         not-found. For the contents, pass the same `handle` to list_holdings, \
+         get_holdings_analysis, list_product_holdings, list_decks or get_deck.",
         input_schema::<GetPublicProfileInput>(),
     )
     .with_title("Get public profile")

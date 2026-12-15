@@ -39,15 +39,15 @@ pub const MAX_LIMIT: u8 = 25;
 /// Highest `page` accepted.
 pub const MAX_PAGE: u32 = 1_000;
 
-/// How the ranking is ordered.
+// How the ranking is ordered: "share", the share of the non-basic cards owned, highest
+// first; "cost", complete decks first, then by the missing cards' cost. Described on the
+// `sort` input, not per variant.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "lowercase")]
 pub enum RankSort {
-    /// The share of the non-basic cards already owned, highest first.
     #[default]
     Share,
-    /// Cheapest to finish: complete decks first, then by the missing cards' cost.
     Cost,
 }
 
@@ -63,37 +63,36 @@ impl From<RankSort> for BuildableSort {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct GetBuildablePreconsInput {
-    /// Words in the deck's name (every word must appear, in any order), as search_precons.
+    /// Words of the deck's name (every one must appear).
     #[schemars(length(max = 200))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub query: Option<String>,
-    /// Only decks from this set code, e.g. "cmm".
+    /// Set code, e.g. "cmm".
     #[schemars(length(max = 20))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub set: Option<String>,
-    /// Only decks of this type, exactly as get_catalog_info lists it, e.g. "Commander Deck".
+    /// Exactly as get_catalog_info lists it, e.g. "Commander Deck".
     #[schemars(length(max = 100))]
     #[serde(default, rename = "type", alias = "deck_type")]
     #[schemars(with = "String")]
     pub deck_type: Option<String>,
-    /// "share" (default: most of the non-basic cards already owned first) or "cost"
-    /// (cheapest to finish first).
+    /// "share" (default: the largest owned share first) or "cost" (cheapest to finish:
+    /// complete decks first).
     #[serde(default)]
     #[schemars(with = "RankSort")]
     pub sort: Option<RankSort>,
-    /// Precons per page (1–25, default 10).
+    /// Default 10.
     #[schemars(range(min = 1, max = 25))]
     #[serde(default)]
     #[schemars(with = "u8")]
     pub limit: Option<u8>,
-    /// Which page (1-based, default 1); `has_more` says whether to ask for the next.
     #[schemars(range(min = 1, max = MAX_PAGE))]
     #[serde(default)]
     #[schemars(with = "u32")]
     pub page: Option<u32>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -162,20 +161,15 @@ pub fn tool() -> Tool {
         NAME,
         format!(
             "What can the user build: the catalog's preconstructed decks ranked by how much of \
-             each the user's collection already holds. Each precon (its `slug` works in \
-             get_precon, create_deck's `from_precon`, and get_needed_cards / get_buy_list's \
-             `precon`) gives `total` copies in the deck (command zone + mainboard, never the \
-             sideboard), `owned` (any printing, regular and foil together, capped at what the \
-             deck runs — the user's own decks are not subtracted), `missing_count` and \
-             `missing_cards`, the same over the non-basic cards, `share` (0–1, of the \
-             non-basic cards, so basic lands don't inflate it) and `missing_cheapest_usd` \
-             (the missing copies at each card's cheapest printing; `null` means unpriced, \
-             never free, and it is a floor while `missing_unpriced_cards` is above 0). \
-             Filter by name words (`query`), `set` and `type` as search_precons; `sort` \
-             \"share\" (default) or \"cost\" (cheapest to finish). Up to 25 a page with the \
-             exact `total` and `has_more`. For one precon's missing cards call \
-             get_needed_cards with `precon`, or get_buy_list with source \"precon\" for a \
-             store-ready list. {}",
+             each the user's collection already holds. Counts are copies of the deck proper \
+             (command zone + mainboard, never the sideboard); `owned` is any printing, regular \
+             and foil together, capped at what the deck runs — the user's own decks are not \
+             subtracted; `share` (0–1) is over the non-basic cards, so basic lands don't \
+             inflate it; `missing_cheapest_usd` is the missing copies at each card's cheapest \
+             printing — `null` means unpriced, never free, and it is a floor while \
+             `missing_unpriced_cards` is above 0. A precon's `slug` works in get_precon, \
+             create_deck's `from_precon` and get_needed_cards / get_buy_list's `precon` (its \
+             missing cards, as a list or a store-ready buy list). {}",
             rate::BUILDABLE.sentence()
         ),
         input_schema::<GetBuildablePreconsInput>(),

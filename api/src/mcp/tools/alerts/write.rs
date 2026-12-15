@@ -31,27 +31,25 @@ const MAX_WORD_CHARS: usize = 20;
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct CreatePriceAlertInput {
-    /// The card to watch: its `id` from search_cards or list_printings (a specific
-    /// printing). Give exactly one of card_id and product_id.
+    /// A printing's `id` (search_cards, list_printings).
     #[schemars(length(min = 1, max = 200))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub card_id: Option<String>,
-    /// The sealed product to watch: its `id` from search_products. Give exactly one of
-    /// card_id and product_id.
+    /// A product's `id` (search_products).
     #[schemars(length(min = 1, max = 200))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub product_id: Option<String>,
-    /// "below" (notify when the price is at or under the threshold) or "above" (at or over).
+    /// "below" fires at or under the threshold, "above" at or over.
     pub direction: String,
-    /// The threshold in USD, e.g. "12.50" or 12.5 (more than 0, at most 1000000).
+    /// USD, e.g. "12.50" or 12.5.
     pub threshold_usd: UsdAmount,
-    /// Which price to watch: "nonfoil" (default), "foil", or "etched" (cards only).
+    /// "nonfoil" (default), "foil" or "etched" (cards only).
     #[serde(default)]
     #[schemars(with = "String")]
     pub finish: Option<String>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -60,26 +58,26 @@ pub struct CreatePriceAlertInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct UpdatePriceAlertInput {
-    /// The alert's `alert_id`, as returned by list_price_alerts.
+    /// From list_price_alerts.
     #[schemars(range(min = 1))]
     pub alert_id: i64,
-    /// A new threshold in USD, e.g. "15" or 15 (more than 0, at most 1000000).
+    /// USD.
     #[serde(default)]
     #[schemars(with = "UsdAmount")]
     pub threshold_usd: Option<UsdAmount>,
-    /// A new direction: "below" or "above".
+    /// "below" or "above".
     #[serde(default)]
     #[schemars(with = "String")]
     pub direction: Option<String>,
-    /// A new finish: "nonfoil", "foil", or "etched" (cards only).
+    /// "nonfoil", "foil" or "etched" (cards only).
     #[serde(default)]
     #[schemars(with = "String")]
     pub finish: Option<String>,
-    /// false pauses the alert (it is not checked), true resumes it.
+    /// false pauses it (not checked), true resumes it.
     #[serde(default)]
     #[schemars(with = "bool")]
     pub enabled: Option<bool>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -88,10 +86,10 @@ pub struct UpdatePriceAlertInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct DeletePriceAlertInput {
-    /// The alert's `alert_id`, as returned by list_price_alerts.
+    /// From list_price_alerts.
     #[schemars(range(min = 1))]
     pub alert_id: i64,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -135,19 +133,14 @@ pub fn create_tool() -> Tool {
     Tool::new(
         CREATE_NAME,
         format!(
-            "Create a price alert that notifies the user when a card printing (`card_id`, \
-             from search_cards or list_printings) or a sealed product (`product_id`, from \
-             search_products) reaches a USD price: `direction` \"below\" fires at or under \
-             `threshold_usd`, \"above\" at or over. `finish` picks which price is watched: \
-             \"nonfoil\" (default), \"foil\", or \"etched\" (cards only; sealed products have \
-             no etched price). Prices are USD only, and the threshold must be more than 0 \
-             and at most {}. The alert notifies once when the price crosses the threshold \
-             (also when it already has, at the next check) and re-arms when it crosses back. \
-             A user can have at most {MAX_ALERTS_PER_USER} alerts, so past that this is \
-             refused. Not idempotent: calling it again creates a second alert. Returns the \
-             alert as stored and `delivery`: when `any_channel_enabled` is false, tell the \
-             user it will not reach them until they set up a notification channel on the \
-             alerts page in the TCGLense app (`settings_url`) — that cannot be done here. \
+            "Create a price alert on a card printing (`card_id`) or a sealed product \
+             (`product_id`), exactly one. Prices are USD only; the threshold must be more than \
+             0 and at most {}. It notifies once when the price crosses the threshold (at the \
+             next check if it already has) and re-arms when it crosses back. A user has at \
+             most {MAX_ALERTS_PER_USER} alerts. Not idempotent: calling again creates a second \
+             alert. If the answer's `delivery.any_channel_enabled` is false, tell the user no \
+             alert reaches them until they set up Discord, Telegram or email on the alerts \
+             page in the TCGLense app (`settings_url`) — that cannot be done here. \
              {ALERT_CONFIRMATION}",
             MAX_THRESHOLD_CENTS / 100
         ),
@@ -161,15 +154,11 @@ pub fn update_tool() -> Tool {
     Tool::new(
         UPDATE_NAME,
         format!(
-            "Change one of the user's price alerts (`alert_id`, from list_price_alerts): any \
-             of `threshold_usd` (USD, more than 0, at most {}), `direction` (\"below\" or \
-             \"above\"), `finish` (\"nonfoil\", \"foil\", or \"etched\" for cards) and \
-             `enabled` (false pauses it, true resumes it); what you leave out stays as it \
-             is, and at least one must be given. The new values overwrite the old ones. \
+            "Change one of the user's price alerts: any of `threshold_usd` (more than 0, at \
+             most {}), `direction`, `finish`, `enabled`; at least one, the rest unchanged. \
              Changing the threshold, direction or finish re-arms the alert, so it is judged \
-             afresh and can notify again. Its card or product cannot be changed: delete it \
-             and create another. Returns the alert as stored, its previous settings and \
-             whether it was re-armed. {ALERT_CONFIRMATION}",
+             afresh and can notify again. Its card or product cannot change: delete it and \
+             create another. {ALERT_CONFIRMATION}",
             MAX_THRESHOLD_CENTS / 100
         ),
         input_schema::<UpdatePriceAlertInput>(),
@@ -182,10 +171,8 @@ pub fn delete_tool() -> Tool {
     Tool::new(
         DELETE_NAME,
         format!(
-            "Delete one of the user's price alerts (`alert_id`, from list_price_alerts). It \
-             cannot be undone (create_price_alert makes a new one). Returns the deleted \
-             alert as it was. To stop an alert for a while instead, update_price_alert \
-             with `enabled: false`. {ALERT_CONFIRMATION}"
+            "Delete one of the user's price alerts. It cannot be undone; to stop one for a \
+             while instead, update_price_alert with `enabled: false`. {ALERT_CONFIRMATION}"
         ),
         input_schema::<DeletePriceAlertInput>(),
     )

@@ -63,11 +63,10 @@ pub const MAX_SECTION_POSITION: i64 = 10_000;
 /// The sentence `delete_deck_section`'s description ends with: preview first, then show the
 /// user which deck and section and where its cards go, and get their explicit confirmation.
 /// The other three section tools keep [`SECTION_CONFIRMATION`].
-pub const SECTION_DELETE_CONFIRMATION: &str = "Before the real call, call it with `preview: \
-     true` (nothing is written) and show the user which deck and section will be deleted and \
-     where its cards go — the section `deleted.moved_to` names and how many copies \
-     (`deleted.card_count`) — then make the real call only after getting their explicit \
-     confirmation.";
+pub const SECTION_DELETE_CONFIRMATION: &str = "First call with `preview: true` (nothing is \
+     written, and no automatic snapshot is taken), show the user which deck and section will \
+     be deleted and where its cards go (`deleted.moved_to`, `deleted.card_count` copies), then \
+     make the real call only after their explicit confirmation.";
 
 /// A section tool's answer: the deck, the section the call created or changed (or the one
 /// it deleted), and every section of the deck after the change, in order.
@@ -103,23 +102,18 @@ pub struct DeletedSection {
 /// `SECTIONS_RULE` (whose sections are created with the flag seeded from the name), these
 /// can set `is_maybeboard` against the name, and a rename never changes it — the column is
 /// the only thing that puts a section in or out of the deck.
-pub const SECTION_NAME_RULE: &str = "A section's name decides two things: the section \
-     named \"Commander\" is the command zone (in a format with a command zone — Commander, \
-     Brawl, Oathbreaker, … — the deck's commander, colours and legality are read from it) and \
-     \"Sideboard\" is the sideboard. Whether a section is a maybeboard (outside the deck) is \
-     its `is_maybeboard` flag alone, never its name.";
+pub const SECTION_NAME_RULE: &str = "By name, \"Commander\" is the command zone (where a \
+     command-zone format reads the commander, colours and legality) and \"Sideboard\" the \
+     sideboard; whether a section is a maybeboard (outside the deck: its cards don't count as \
+     part of the deck) is its `is_maybeboard` flag alone, never its name.";
 
 pub fn create_tool() -> Tool {
     Tool::new(
         CREATE_NAME,
         format!(
-            "Add a section to one of the user's decks, after its last section. The name must \
-             not be one the deck already has, ignoring case. `is_maybeboard` omitted is true \
-             only for a maybeboard name (\"Maybeboard\", \"Considering\"); given, it wins over \
-             the name. A maybeboard's cards don't count as part of the deck. \
-             {SECTION_NAME_RULE} add_deck_cards and move_deck_cards create a \
-             missing section themselves, so this is only needed for an empty one or an \
-             explicit flag. Returns the new section and the deck's sections. \
+            "Add a section after the last one of one of the user's decks. \
+             {SECTION_NAME_RULE} add_deck_cards and move_deck_cards create a missing section \
+             themselves, so this is only for an empty one or an explicit flag. \
              {AUTO_SNAPSHOT_RULE} {SECTION_CONFIRMATION}"
         ),
         input_schema::<CreateDeckSectionInput>(),
@@ -132,18 +126,14 @@ pub fn update_tool() -> Tool {
     Tool::new(
         UPDATE_NAME,
         format!(
-            "Rename a section of one of the user's decks, move it with a new `position`, or \
-             flip `is_maybeboard`. Give at least one of `new_name`, `is_maybeboard`, \
-             `position`; an omitted field is left as it is. Flipping `is_maybeboard` moves the \
-             whole section in or out of the deck without touching its cards: true makes it a \
-             maybeboard, whose cards don't count as part of the deck (card count, value, \
-             legality, analysis); false counts them again. {SECTION_NAME_RULE} So a rename can \
-             make or unmake the command zone or the sideboard, but never moves a section in or \
-             out of the deck: when renaming to or from a maybeboard name (\"Maybeboard\", \
-             \"Considering\"), set `is_maybeboard` explicitly. The new name must not be another \
-             section's, ignoring case. To put several sections in order, use \
-             reorder_deck_sections. Never creates a section. Returns the section as stored \
-             and the deck's sections. {AUTO_SNAPSHOT_RULE} {SECTION_CONFIRMATION}"
+            "Rename a section of one of the user's decks (`new_name`), move it (`position`) or \
+             flip `is_maybeboard` — at least one; omitted = unchanged. Flipping \
+             `is_maybeboard` moves the whole section in or out of the deck without touching its \
+             cards. {SECTION_NAME_RULE} So a rename \
+             can make or unmake the command zone or sideboard but never moves a section in or \
+             out of the deck: renaming to or from \"Maybeboard\" or \"Considering\", set \
+             `is_maybeboard` explicitly. To order several sections use reorder_deck_sections. \
+             Never creates a section. {AUTO_SNAPSHOT_RULE} {SECTION_CONFIRMATION}"
         ),
         input_schema::<UpdateDeckSectionInput>(),
     )
@@ -155,14 +145,11 @@ pub fn delete_tool() -> Tool {
     Tool::new(
         DELETE_NAME,
         format!(
-            "Delete a section of one of the user's decks. Its cards are not deleted: they are \
-             re-filed into the deck's first remaining section (the first in the deck's order \
-             — whatever it is, even \"Commander\" or a maybeboard), merged with copies of the \
-             same printing already there; `deleted.moved_to` names it, so to send the cards \
-             somewhere else move them with move_deck_cards first. The last section of a deck \
-             cannot be deleted. Never creates a section. Returns the deck's remaining \
-             sections. With `preview: true` nothing is written and the answer is exactly what \
-             the call would return. {AUTO_SNAPSHOT_RULE} {SECTION_DELETE_CONFIRMATION}"
+            "Delete a section of one of the user's decks. Its cards are re-filed into the \
+             deck's first remaining section (in the deck's order, even \"Commander\" or a \
+             maybeboard), merged with copies of the same printing there; to send them \
+             elsewhere, move_deck_cards first. The last section of a deck cannot be deleted. \
+             {AUTO_SNAPSHOT_RULE} {SECTION_DELETE_CONFIRMATION}"
         ),
         input_schema::<DeleteDeckSectionInput>(),
     )
@@ -174,12 +161,9 @@ pub fn reorder_tool() -> Tool {
     Tool::new(
         REORDER_NAME,
         format!(
-            "Put the sections of one of the user's decks in a new order. `sections` must name \
-             every one of the deck's sections exactly once (get_deck lists them), in the order \
-             wanted; a list with a section missing, unknown or repeated is refused and \
-             nothing changes. Their positions become 0, 1, 2, … in that order. Never creates \
-             a section. Returns the deck's sections in the new order. {AUTO_SNAPSHOT_RULE} \
-             {SECTION_CONFIRMATION}"
+            "Put the sections of one of the user's decks in a new order (positions become 0, \
+             1, 2, …). A list with a section missing, unknown or repeated is refused and \
+             nothing changes. {AUTO_SNAPSHOT_RULE} {SECTION_CONFIRMATION}"
         ),
         input_schema::<ReorderDeckSectionsInput>(),
     )
@@ -418,7 +402,9 @@ mod tests {
                 "{}",
                 tool.name
             );
-            assert!(description.contains("ignoring case"), "{}", tool.name);
+            // Uniqueness ignoring case is said on the name parameter.
+            let schema = serde_json::to_string(&*tool.input_schema).unwrap_or_default();
+            assert!(schema.contains("ignoring case"), "{}", tool.name);
         }
         let update = update.description.as_deref().unwrap_or_default();
         assert!(
@@ -429,7 +415,8 @@ mod tests {
             update.contains("set `is_maybeboard` explicitly"),
             "{update}"
         );
-        let create = create.description.as_deref().unwrap_or_default();
+        // The flag's default and precedence are said on the `is_maybeboard` parameter.
+        let create = serde_json::to_string(&*create.input_schema).unwrap_or_default();
         assert!(create.contains("given, it wins over the name"), "{create}");
     }
 

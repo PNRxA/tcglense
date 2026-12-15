@@ -41,18 +41,18 @@ pub const NAME: &str = "get_catalog_info";
 /// Both vocabularies are a few dozen entries today.
 pub const MAX_TYPES: usize = 200;
 
-/// What `get_catalog_info` reports, one section each.
+// What `get_catalog_info` reports, one section each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "snake_case")]
 pub enum CatalogSection {
-    /// The deck formats legality is tracked for.
+    // The deck formats legality is tracked for.
     Formats,
-    /// The sealed-product types search_products' `type` takes.
+    // The sealed-product types search_products' `type` takes.
     ProductTypes,
-    /// The precon deck types search_precons' `type` takes.
+    // The precon deck types search_precons' `type` takes.
     PreconTypes,
-    /// When the card, price and sealed data were last refreshed.
+    // When the card, price and sealed data were last refreshed.
     Freshness,
 }
 
@@ -66,13 +66,12 @@ const ALL_SECTIONS: [CatalogSection; 4] = [
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct GetCatalogInfoInput {
-    /// Which sections to return: any of "formats", "product_types", "precon_types",
-    /// "freshness". Omit for all four.
+    /// Omit for all four sections.
     #[schemars(length(min = 1, max = 4))]
     #[serde(default)]
     #[schemars(with = "Vec<CatalogSection>")]
     pub include: Option<Vec<CatalogSection>>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -186,17 +185,13 @@ const NOTE: &str = "formats: a deck's format is free text, but deck analysis (le
 pub fn tool() -> Tool {
     Tool::new(
         NAME,
-        "Read the catalog's vocabularies and how current it is. `formats`: every deck format \
-         legality is tracked for (key, label, group, accepted aliases, popular) — what \
-         create_deck and update_deck's `format` should name. `product_types`: every sealed \
-         product type (e.g. \"collector_display\"), exactly as search_products' `type` takes \
-         it. `precon_types`: every precon deck type with its deck count (e.g. \"Commander \
-         Deck\"), exactly as search_precons' `type` takes it. `freshness`: when the card data \
-         (and the live card prices) was last imported and the provider's own timestamp of it, \
-         the newest daily card and sealed price snapshots, and the state of the sealed product \
-         and sealed contents syncs — use it to say how current a price is. Pass `include` to \
-         read only some sections (all four by default); lists are capped at 200 with exact \
-         `total`s.",
+        "Read the catalog's vocabularies and how current it is. `formats`: every format \
+         legality is tracked for — what create_deck and update_deck's `format` should name. \
+         `product_types`: exactly what search_products' `type` takes. `precon_types`: \
+         exactly what search_precons' `type` takes, with deck counts. `freshness`: when card \
+         data and live prices were last imported, the newest daily card and sealed price \
+         snapshots, and the sealed syncs' state — use it to say how current a price is. Lists \
+         are capped at 200 with exact `total`s.",
         input_schema::<GetCatalogInfoInput>(),
     )
     .with_title("Get catalog info")

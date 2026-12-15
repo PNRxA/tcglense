@@ -47,18 +47,17 @@ pub const REMOVE_NAME: &str = "remove_products";
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct AdjustProductsInput {
-    /// Which list to change: "collection" (default) or "wishlist".
+    /// Default "collection".
     #[serde(default)]
     #[schemars(with = "HoldingList")]
     pub list: Option<HoldingList>,
-    /// The changes, 1–50 items. Each moves one sealed product's count by `quantity`.
     #[schemars(length(min = 1, max = MAX_ITEMS))]
     pub items: Vec<AdjustProductItem>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
-    /// true to preview: nothing is written, and the answer is what the call would return, marked `preview: true`. Default false.
+    /// Dry run: writes nothing, answers what the real call would, marked `preview: true`.
     #[serde(default)]
     #[schemars(with = "bool")]
     pub preview: Option<bool>,
@@ -67,15 +66,15 @@ pub struct AdjustProductsInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct AdjustProductItem {
-    /// The sealed product's `id` (from search_products or get_product).
+    /// A product's `id` (search_products).
     #[schemars(length(min = 1, max = MAX_ID_CHARS))]
     pub product_id: String,
-    /// How many sealed copies to add or remove (a delta, not a total): 1–100, default 1.
+    /// Sealed copies to add or remove — a delta, not a total. Default 1.
     #[schemars(range(min = 1, max = MAX_ITEM_QUANTITY))]
     #[serde(default)]
     #[schemars(with = "u32")]
     pub quantity: Option<u32>,
-    /// true to change the foil count instead of the regular one. Default false.
+    /// true: the foil count instead of the regular one.
     #[serde(default)]
     #[schemars(with = "bool")]
     pub foil: Option<bool>,
@@ -108,21 +107,17 @@ pub struct AdjustProductResult {
 }
 
 /// What the descriptions say about the cards inside a product.
-const NOT_ITS_CARDS: &str = "A sealed-product holding counts sealed copies, never the cards \
-     inside: adding a product does not add its cards (for those use add_cards with the card \
-     ids from get_product, or add_deck_to_collection for a deck product).";
+const NOT_ITS_CARDS: &str = "A holding counts sealed copies, never the cards inside: adding a \
+     product does not add its cards (use add_cards with get_product's card ids, or \
+     add_deck_to_collection for a deck product).";
 
 pub fn add_tool() -> Tool {
     Tool::new(
         ADD_NAME,
         format!(
-            "Add sealed copies of products (booster boxes and packs, bundles, Commander decks, \
-             …) to the user's collection (default) or wish list. Each item adds `quantity` \
-             copies (a delta, never a total) of one product (its `id` from search_products), \
-             to the foil count when `foil` is true. {NOT_ITS_CARDS} Returns each product's \
-             resulting counts; an unknown product_id is reported on its item and the other \
-             items still apply. `preview: true` answers the same without writing anything. \
-             {PRODUCT_CONFIRMATION}"
+            "Add sealed copies of products (boxes, packs, bundles, Commander decks, …) to the \
+             user's collection or wish list. {NOT_ITS_CARDS} Returns each product's resulting \
+             counts; an unknown product_id fails its item only. {PRODUCT_CONFIRMATION}"
         ),
         input_schema::<AdjustProductsInput>(),
     )
@@ -134,13 +129,10 @@ pub fn remove_tool() -> Tool {
     Tool::new(
         REMOVE_NAME,
         format!(
-            "Remove sealed copies of products from the user's collection (default) or wish \
-             list. Each item removes `quantity` copies (a delta, never a total) of one \
-             product, from the foil count when `foil` is true. A count never goes below zero \
-             — removing more than are held leaves zero — and a product with no copies left \
-             is removed from the list, so report the resulting counts this returns rather \
-             than assuming — `preview: true` returns them without writing anything. \
-             {NOT_ITS_CARDS} {PRODUCT_CONFIRMATION}"
+            "Remove sealed copies of products from the user's collection or wish list. A count \
+             stops at zero (removing more than are held leaves zero) and a product with no \
+             copies left leaves the list, so report the resulting counts this returns, never \
+             assumed ones. {NOT_ITS_CARDS} {PRODUCT_CONFIRMATION}"
         ),
         input_schema::<AdjustProductsInput>(),
     )

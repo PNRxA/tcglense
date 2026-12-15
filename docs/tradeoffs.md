@@ -276,6 +276,66 @@ it deliberately leaves out is listed at the end of this section.
   an API key cannot step up at all. A tool result with `isError: true` and a message naming
   the fix ("reconnect and allow changes", "use a read_write API key") reaches the user
   through the assistant on every client, and nothing is written.
+- **Short instructions, the detail in the tool descriptions; lean schemas under a byte
+  budget.** Every connection pays for `tools/list` and the server instructions before the user
+  says a word — they were 250,300 bytes of tool JSON plus ~17 KB of instructions, now 160,279
+  bytes (~64 KB of descriptions, ~79 KB of input schemas; 157,908 at the diet, before
+  `play_action`'s moves were closed with `additionalProperties: false`) plus ~2,700 characters — and the two
+  are not read alike:
+  - *The instructions are capped at 3,000 characters* (`INSTRUCTIONS_MAX_CHARS`, test-pinned).
+    Clients cut them: Claude Code stops at 4,096 characters, mid-sentence, with
+    "… [truncated]", so ~13 KB of the old text — its own copy of the confirmation rule, both
+    carve-outs and the deck-seal explanation among it — never reached that client, while a
+    2,000-character tool description arrives whole. Other clients may cut sooner, hence the
+    margin. So the instructions hold only what must be seen before any tool is chosen, most
+    important first: the safety rules, a few conventions, where to start. Everything else —
+    what to show for each kind of change, the snapshot workflow, search idioms, analysis
+    caveats, rate limits, the play-table loop and the deck seal — lives once, in the one
+    tool's description where the assistant needs it (most of it already did: the instructions
+    largely repeated the descriptions). The cost: an assistant learns a tool's rules when it
+    reads that tool, not up front — acceptable because it must read a tool to call it.
+  - *The confirmation rule is generic, not a list of names.* The instructions used to name
+    the thirty-nine confirm-first tools and the fourteen previewable ones; every new tool grew
+    both lists and the text past the cut. Now they say "before any tool that changes
+    something, show exactly what will change — the tool's description says what to show — and
+    get explicit confirmation; preview first where a tool takes `preview: true`", and the
+    per-tool pins moved to where they bind: each write tool's description ends with its kind's
+    sentence (tested against `is_write_tool`), each previewable tool's sentence asks for the
+    preview first (tested against the schemas), and the instructions' exceptions sentence
+    names exactly the six carved-out tools (tested). A rule stated once generally and once per
+    tool, at the point of use, is harder to miss than a list the client may truncate.
+  - *Schemas are stripped of generator noise in one seam* (`tools::input_schema` →
+    `strip_schema_noise`): the root `$schema` (the 2025-11-25 spec says a schema without one is
+    JSON Schema 2020-12 — the dialect rmcp generates, so the keyword says nothing; a client
+    negotiating an older revision reads the same keywords, which these schemas use in their
+    2020-12 meaning only, `$defs` reached through ordinary JSON-pointer `$ref`s), the Rust type
+    name as `title`, `"default": null` on every optional field (absent already means none) and
+    integer `format`s such as `uint32` (storage detail; `minimum`/`maximum` carry the bounds).
+    About 16 KB, with no property, requiredness, type or bound changed — so the argument guard,
+    the deck seal's walk and the preview detection, which read the schemas, are untouched.
+    Number `format`s (`float`/`double`) and `$defs` descriptions are left for now.
+  - *A tool definition is prompt text, so each fact is said once and the schema isn't
+    restated.* The `///` doc comments on an MCP input type — its fields, the type itself and
+    its enum variants — are what schemars turns into parameter descriptions, served to the
+    model on every connection; a note for maintainers there (a REST twin, a history, which
+    core it calls) is paid for by every user and helps no assistant, so those go in `//`
+    comments. A fact lives in one place: workflow, caveats and when-to-use in the tool
+    description, a parameter-specific fact on the parameter, an enum described once (a
+    parameter's own doc or its variants', not both); what the schema already carries — type,
+    enum values, bounds, `minimum: 1` on a page, required-ness — gets no prose, and a default
+    the schema lacks stays in words. The result is self-describing JSON, so a description
+    names only what the assistant needs to choose the tool or to read a non-obvious field
+    honestly (null ≠ none, a floor, a count that isn't of physical cards), never every field.
+    A parameter several tools share (`game`, `preview`, `handle`, `deck_id`, a printing's
+    `card_id`) keeps one core wording, adding only that tool's qualifier — `preview`'s
+    phrases are pinned by test. The wording pass that set this cut the tool list by
+    about a third on top of the schema stripping; the cost is that an assistant reading one
+    parameter in isolation may need the tool description beside it, which every client sends
+    together.
+  - *A byte budget, ratcheted.* `the_tool_list_stays_under_its_byte_budget` holds the
+    serialized tool list under `TOOL_LIST_BUDGET_BYTES`, so growth is a decision: a new tool or
+    a longer description that trips it trims first (`print_tool_sizes` shows where the bytes
+    are) and raises the number deliberately; a wording pass lowers it.
 - **Image URLs, not inline image blocks.** Inline images cost the assistant (and the user)
   tokens on every search and most clients don't render them for the human anyway; an
   absolute `image_url` (the existing CDN-cached image proxy) and a card-page `url` let the
@@ -721,7 +781,8 @@ page of its own). Two choices to keep:
     whole sequence on one transaction, i.e. widening those cores and the `insert_deck_with_cards`
     seam too, for a tool whose outcome is mostly its arguments. Out of the first set.
   - *A write tool refuses an argument it does not declare; a read tool ignores it.* The
-    instructions tell an assistant to send `preview: true` before asking for confirmation, so
+    instructions and the previewable tools' closing sentences tell an assistant to send
+    `preview: true` before asking for confirmation, so
     an assistant will send it to a write tool that has none — and serde, which drops unknown
     keys, would turn that dry run into the real write (a deletion, a publish). Refusing every
     undeclared key on a write (`server.rs` `refuse_undeclared_arguments`, keyed off the
@@ -767,8 +828,9 @@ page of its own). Two choices to keep:
   paste list is not built: its rows are name + quantity, which the assistant can write itself.
 - **Prices stay USD; `get_account` hands over the rate.** Every tool returns USD (`usd`,
   `usd_foil`, `usd_etched`, `*_usd`), as REST does — `get_card`'s `eur` (Cardmarket's own euro
-  price) and `tix` (Magic Online tickets) are the only non-USD figures, and the instructions and
-  `get_account`'s notes say never to convert them — and the user's display currency is applied at the edge — in the SPA, and for an
+  price) and `tix` (Magic Online tickets) are the only non-USD figures, and `get_account`'s
+  description says never to convert them (the instructions only say "USD unless a field says
+  otherwise") — and the user's display currency is applied at the edge — in the SPA, and for an
   assistant by `get_account`'s `currency` + `usd_rate` (+ `rate_as_of`). Converting inside
   every tool would fork each price-bearing projection (cards, products, decks, holdings,
   analytics, buy lists, alerts) on a per-user setting, make one tool's answer differ by who
@@ -3968,7 +4030,8 @@ worth knowing before changing anything:
     `tcgl_` key — is sealed alike, because that is the assistant's door.
   - **What it can't seal, stated, not hidden.** A precon (public data — the same list is one
     `get_precon` away for anyone) and a pasted list (no deck to name) aren't account decks;
-    the instructions ask the assistant not to look a precon up mid-game, the one place the old
+    `join_play_room`'s and `get_play_table`'s descriptions ask the assistant not to look a
+    precon up mid-game, the one place the old
     request-to-the-model survives. A copy made earlier, the same list elsewhere (an Archidekt
     link) and anything the assistant read before the seal began aren't the sealed deck either.
 - **Cards that start outside the deck: a companion in the command zone, a sideboard as a
