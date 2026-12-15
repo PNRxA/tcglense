@@ -84,6 +84,13 @@ describe('holding invalidation', () => {
     expect(invalidatedKeys('collection')).toContainEqual(['collection-buildable', 'mtg'])
     expect(invalidatedKeys('wishlist')).not.toContainEqual(['collection-buildable', 'mtg'])
   })
+
+  it('refreshes the trade matcher after a write on either surface', () => {
+    // The match reads the wish list (what you'd receive) and the collection (what you'd
+    // give), so a card write on either surface changes it.
+    expect(invalidatedKeys('collection')).toContainEqual(['wishlist-trade', 'mtg'])
+    expect(invalidatedKeys('wishlist')).toContainEqual(['wishlist-trade', 'mtg'])
+  })
 })
 
 describe('collection summary across a bulk-threshold change', () => {

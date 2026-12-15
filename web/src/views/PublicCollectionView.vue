@@ -10,6 +10,7 @@ import SetGroupGrid from '@/components/cards/SetGroupGrid.vue'
 import StickySearchBar from '@/components/cards/StickySearchBar.vue'
 import ProductHoldingSection from '@/components/products/ProductHoldingSection.vue'
 import HoldingStatList from '@/components/shared/HoldingStatList.vue'
+import FindTradesLink from '@/components/trade/FindTradesLink.vue'
 import { useGameName } from '@/composables/useCatalog'
 import { useCurrency } from '@/composables/useCurrency'
 import { useHoldingsLanding } from '@/composables/useHoldingsLanding'
@@ -124,9 +125,14 @@ usePageMeta({
       />
 
       <header class="mb-6">
-        <h1 class="text-3xl font-semibold tracking-tight">
-          {{ username }}'s {{ gameName }} collection
-        </h1>
+        <!-- Title + "Find trades": this collection against your wish list, both ways (hidden
+             on your own). -->
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <h1 class="text-3xl font-semibold tracking-tight">
+            {{ username }}'s {{ gameName }} collection
+          </h1>
+          <FindTradesLink :game="game" :handle="handle" class="shrink-0" />
+        </div>
         <!-- Combined cards + sealed overview; the detailed per-section breakdowns live under
              the sealed and cards headings below (matching the authed collection landing). -->
         <HoldingStatList :items="combinedStats" size="lg" class="mt-4" />

@@ -15,6 +15,7 @@ import type {
   OwnedCountsMap,
 } from '@/lib/api'
 import { BUILDABLE_KEY } from '@/composables/useBuildablePrecons'
+import { TRADE_KEY } from '@/composables/useTrade'
 import { CARD_PAGE_SIZE, DROP_PAGE_SIZE, SUBTYPE_PAGE_SIZE } from '@/composables/useCatalog'
 import {
   deferHoldingRefetch,
@@ -265,6 +266,9 @@ export function makeHoldingQueries(cfg: HoldingQueriesConfig) {
     // The breakdown panel is a summary-shaped block (bars + a top list), not a grid: it
     // never reflows tiles, so it refetches on every write for both surfaces.
     qc.invalidateQueries({ queryKey: [`${prefix}-breakdown`, game] })
+    // The trade matcher reads both surfaces — the wish list's wants (what you'd receive) and
+    // the collection's copies (what you'd give) — so a card write on either changes it.
+    qc.invalidateQueries({ queryKey: [TRADE_KEY, game] })
     if (cfg.invalidateCollectionAnalytics) {
       qc.invalidateQueries({ queryKey: ['collection-value-history', game] })
       qc.invalidateQueries({ queryKey: ['collection-value-change', game] })
