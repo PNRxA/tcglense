@@ -214,7 +214,7 @@ pub(crate) async fn collection_csv_rows(
         ("q" = Option<String>, Query, description = "Optional Scryfall-style search filter — the same grammar as the collection list"),
         ("set" = Option<String>, Query, description = "Optional set-code scope"),
         ("include_related" = Option<bool>, Query, description = "With `set`, span the set's whole group"),
-        ("sort" = Option<String>, Query, description = "Sort key (`updated`/`quantity`/`name`/`rarity`/`released`/`cmc`/`price`)"),
+        ("sort" = Option<String>, Query, description = "Sort key (`updated`/`quantity`/`name`/`rarity`/`released`/`cmc`/`price`/`set`/`wubrg`/…; `wubrg` = a binder's colour order: W, U, B, R, G, multicoloured, colourless, lands)"),
         ("dir" = Option<String>, Query, description = "Sort direction (`asc`/`desc`)"),
         ("min_copies" = Option<i32>, Query, description = "Copy-count floor, as on the collection list"),
         ("max_copies" = Option<i32>, Query, description = "Copy-count ceiling, as on the collection list"),

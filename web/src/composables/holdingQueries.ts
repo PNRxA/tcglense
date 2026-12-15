@@ -304,6 +304,9 @@ export function makeHoldingQueries(cfg: HoldingQueriesConfig) {
       includeRelated?: Ref<boolean>
       enabled?: Ref<boolean>
       copies?: Ref<CopiesFilter>
+      /** Rows per page — the catalog grids' `CARD_PAGE_SIZE` unless a surface pages in its
+       * own unit (the binder's 9-pocket pages). */
+      pageSize?: Ref<number>
     } = {},
   ) {
     // Fall back to stable "no scope" / "not grouped" / "unfiltered" refs so the query key is
@@ -311,15 +314,17 @@ export function makeHoldingQueries(cfg: HoldingQueriesConfig) {
     const setCode = set ?? ref<string | undefined>(undefined)
     const includeRelated = opts.includeRelated ?? ref(false)
     const copies = opts.copies ?? ref<CopiesFilter>(EMPTY_COPIES_FILTER)
+    const pageSize = opts.pageSize ?? ref(CARD_PAGE_SIZE)
     const options = {
       // The copies filter rides the key as the REF (not `.value`), like every other reactive
-      // param here, so flipping it refetches.
-      queryKey: [prefix, game, setCode, query, sort, page, includeRelated, copies],
+      // param here, so flipping it refetches. So does the page size: page 2 of 9 and page 2
+      // of 60 are different rows under one `[prefix, game]` invalidation prefix.
+      queryKey: [prefix, game, setCode, query, sort, page, includeRelated, copies, pageSize],
       queryFn: (token: string) =>
         cfg.getList(token, game.value, {
           page: page.value,
-          // The catalog grids' page size, so the holding grid matches them.
-          pageSize: CARD_PAGE_SIZE,
+          // The catalog grids' page size by default, so the holding grid matches them.
+          pageSize: pageSize.value,
           q: query.value || undefined,
           set: setCode.value || undefined,
           includeRelated: includeRelated.value || undefined,

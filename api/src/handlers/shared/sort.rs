@@ -31,6 +31,11 @@ pub(crate) enum SortField {
     Set,
     /// Colour-count rank (colourless, mono, multi).
     Color,
+    /// A binder's colour order (`wubrg`): white, blue, black, red, green, then
+    /// multicoloured, then colourless, lands last — each band by name, then set and
+    /// collector number. Distinct from [`SortField::Color`]'s colour-count rank, which
+    /// the catalog lists keep.
+    Wubrg,
     Power,
     Toughness,
     /// EDHREC popularity rank (ascending = most popular).
@@ -53,6 +58,7 @@ impl SortField {
             "price" | "usd" => SortField::Price,
             "set" => SortField::Set,
             "color" | "colors" => SortField::Color,
+            "wubrg" => SortField::Wubrg,
             "power" | "pow" => SortField::Power,
             "toughness" | "tou" => SortField::Toughness,
             "edhrec" => SortField::Edhrec,
@@ -73,6 +79,7 @@ impl SortField {
             | SortField::Cmc
             | SortField::Set
             | SortField::Color
+            | SortField::Wubrg
             | SortField::Power
             | SortField::Toughness
             | SortField::Artist
@@ -213,6 +220,18 @@ pub(crate) fn apply_card_sort<Q: QueryOrder>(
         SortField::Color => query
             .order_by_with_nulls(color_rank_expr(), dir.order(), NullOrdering::Last)
             .order_by_asc(card::Column::Name),
+        // The band never NULL (every row lands in one), so no null ordering is needed;
+        // within a band the order is a binder's: name, then printing (set, number).
+        SortField::Wubrg => query
+            .order_by(wubrg_rank_expr(dialect), dir.order())
+            .order_by_asc(card::Column::Name)
+            .order_by_asc(card::Column::SetCode)
+            .order_by_with_nulls(
+                card::Column::CollectorNumberInt,
+                Order::Asc,
+                NullOrdering::Last,
+            )
+            .order_by_asc(card::Column::CollectorNumber),
         SortField::Power => query
             .order_by_with_nulls(
                 numeric_col_expr("power", dialect),
@@ -311,6 +330,32 @@ fn color_rank_expr() -> SimpleExpr {
     )
 }
 
+/// The binder colour band for `sort=wubrg`: W 0, U 1, B 2, R 3, G 4, multicoloured 5,
+/// colourless 6, colourless lands 7. A card's colours are its `colors`; a multi-faced
+/// printing (a ` // ` type line) carries them per face, so an empty top-level `colors` there
+/// falls back to its colour identity (a transforming Delver files under blue, not
+/// colourless) — a single-faced colourless card keeps its empty `colors` (an Eldrazi with
+/// devoid, a Signet with coloured costs) whatever its identity. `colors` is
+/// `scryfall::map`'s comma-joined WUBRG list, so a mono card is exactly one letter. Every
+/// column is cards-only (unambiguous under the holdings join) and the expression is per-row
+/// arithmetic on them, never a subquery; the substring test is `Dialect::strpos`, which is
+/// case-sensitive on both backends (`LIKE` is not on SQLite), so both band a card alike.
+fn wubrg_rank_expr(dialect: Dialect) -> SimpleExpr {
+    let type_line = "COALESCE(type_line, '')";
+    let multi_faced = dialect.strpos(type_line, "' // '");
+    let land = dialect.strpos(type_line, "'Land'");
+    let shown = format!(
+        "CASE WHEN colors IS NOT NULL AND colors <> '' THEN colors \
+         WHEN {multi_faced} > 0 THEN color_identity ELSE NULL END"
+    );
+    Expr::cust(format!(
+        "CASE COALESCE({shown}, '') \
+         WHEN 'W' THEN 0 WHEN 'U' THEN 1 WHEN 'B' THEN 2 WHEN 'R' THEN 3 WHEN 'G' THEN 4 \
+         WHEN '' THEN CASE WHEN {land} > 0 THEN 7 ELSE 6 END \
+         ELSE 5 END"
+    ))
+}
+
 /// Numeric value of a power/toughness-style text column for sorting, or NULL when
 /// non-numeric (so `NULLS LAST` parks `*`/`X`/absent values at the end). `col` is a
 /// fixed, cards-only column name — never user input. The integer-string guard is
@@ -395,5 +440,186 @@ mod tests {
         .await
         .expect("query asc");
         assert_eq!(ids(asc), vec![3, 1, 5, 2, 4]);
+    }
+
+    /// `sort=wubrg` reads like a binder: the five mono colours in W-U-B-R-G order, then
+    /// multicoloured, then colourless, lands last; each band by name, then set and collector
+    /// number (numeric first). A multi-faced printing with no top-level colours files under its
+    /// identity, a single-faced colourless card never does, and the order is total (an id
+    /// tiebreak) — so it pages deterministically.
+    #[tokio::test]
+    async fn wubrg_sort_orders_like_a_binder() {
+        use sea_orm::{ActiveModelTrait, IntoActiveModel};
+
+        let db = crate::test_support::migrated_memory_db().await;
+
+        let card = |id: i32,
+                    name: &str,
+                    colors: Option<&str>,
+                    identity: Option<&str>,
+                    type_line: &str,
+                    set: &str,
+                    number: &str| card::Model {
+            name: name.into(),
+            colors: colors.map(str::to_string),
+            color_identity: identity.map(str::to_string),
+            type_line: Some(type_line.into()),
+            set_code: set.into(),
+            collector_number: number.into(),
+            collector_number_int: number
+                .trim_end_matches(|c: char| !c.is_ascii_digit())
+                .parse()
+                .ok(),
+            ..card_model(id)
+        };
+
+        for c in [
+            card(
+                1,
+                "Forest",
+                None,
+                Some("G"),
+                "Basic Land — Forest",
+                "aaa",
+                "1",
+            ),
+            card(2, "Sol Ring", None, None, "Artifact", "aaa", "2"),
+            card(
+                3,
+                "Lightning Bolt",
+                Some("R"),
+                Some("R"),
+                "Instant",
+                "aaa",
+                "3",
+            ),
+            card(
+                4,
+                "Counterspell",
+                Some("U"),
+                Some("U"),
+                "Instant",
+                "aaa",
+                "4",
+            ),
+            card(
+                5,
+                "Swords to Plowshares",
+                Some("W"),
+                Some("W"),
+                "Instant",
+                "aaa",
+                "5",
+            ),
+            card(
+                6,
+                "Llanowar Elves",
+                Some("G"),
+                Some("G"),
+                "Creature — Elf",
+                "aaa",
+                "6",
+            ),
+            card(
+                7,
+                "Dark Ritual",
+                Some("B"),
+                Some("B"),
+                "Instant",
+                "aaa",
+                "7",
+            ),
+            card(
+                8,
+                "Lightning Helix",
+                Some("R,W"),
+                Some("R,W"),
+                "Instant",
+                "aaa",
+                "8",
+            ),
+            // A transforming DFC: no top-level colours, blue identity → the blue band.
+            card(
+                9,
+                "Delver of Secrets // Insectile Aberration",
+                None,
+                Some("U"),
+                "Creature — Human Wizard // Creature — Human Insect",
+                "aaa",
+                "9",
+            ),
+            // Devoid: colourless by its colours whatever its identity.
+            card(
+                10,
+                "Eldrazi Devoid",
+                None,
+                Some("B"),
+                "Creature — Eldrazi",
+                "aaa",
+                "10",
+            ),
+            // Same name in two printings: set, then collector number numerically (2 < 10).
+            card(
+                11,
+                "Counterspell",
+                Some("U"),
+                Some("U"),
+                "Instant",
+                "bbb",
+                "10",
+            ),
+            card(
+                12,
+                "Counterspell",
+                Some("U"),
+                Some("U"),
+                "Instant",
+                "bbb",
+                "2",
+            ),
+        ] {
+            c.into_active_model()
+                .insert(&db)
+                .await
+                .expect("insert card");
+        }
+
+        let db = &db;
+        let ids = |dir| async move {
+            apply_card_sort(
+                card::Entity::find(),
+                SortField::Wubrg,
+                dir,
+                false,
+                Dialect::Sqlite,
+            )
+            .all(db)
+            .await
+            .expect("query")
+            .iter()
+            .map(|r| r.id)
+            .collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            ids(SortDir::Asc).await,
+            vec![
+                5, // W
+                4, 12, 11, 9, // U: Counterspell ×3 (aaa, bbb #2, bbb #10), then Delver
+                7, // B
+                3, // R
+                6, // G
+                8, // multicoloured
+                10, 2, // colourless by name: Eldrazi Devoid, Sol Ring
+                1, // lands last
+            ]
+        );
+        // A reversed band order keeps each band's own name order.
+        assert_eq!(
+            ids(SortDir::Desc).await,
+            vec![1, 10, 2, 8, 6, 3, 7, 4, 12, 11, 9, 5]
+        );
+        assert_eq!(SortField::parse("wubrg").unwrap(), SortField::Wubrg);
+        assert_eq!(SortField::Wubrg.default_dir(), SortDir::Asc);
     }
 }

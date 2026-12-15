@@ -246,8 +246,9 @@ pub struct ListParams {
     pub q: Option<String>,
     /// Sort key. `updated` (the default) orders by most-recently-changed; `quantity`
     /// orders by total copies held (regular + foil); every other key
-    /// (`name`/`rarity`/`released`/`cmc`/`price`) reuses the catalog card sorts. An
-    /// unknown value is a 422.
+    /// (`name`/`rarity`/`released`/`cmc`/`price`/`set`/`wubrg`/…) reuses the shared card
+    /// sorts ([`super::sort::SortField`]) — `wubrg` is the binder's colour order. An unknown
+    /// value is a 422.
     #[serde(default)]
     pub sort: Option<String>,
     /// Sort direction (`asc`/`desc`); absent = the sort key's natural direction. An

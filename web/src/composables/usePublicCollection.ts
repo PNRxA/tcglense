@@ -148,6 +148,9 @@ export function usePublicCollectionQuery(
     includeRelated?: Ref<boolean>
     enabled?: Ref<boolean>
     copies?: Ref<CopiesFilter>
+    /** Rows per page — `CARD_PAGE_SIZE` unless the surface pages in its own unit (the
+     * binder's 9-pocket pages); in the key, like the authed list's. */
+    pageSize?: Ref<number>
   } = {},
 ) {
   const setCode = set ?? ref<string | undefined>(undefined)
@@ -155,12 +158,24 @@ export function usePublicCollectionQuery(
   // The copy-count filter (issue #677) is honoured on the public reads too, so a shared
   // collection browses with the same controls as the owner's. In the key as the REF.
   const copies = opts.copies ?? ref<CopiesFilter>(EMPTY_COPIES_FILTER)
+  const pageSize = opts.pageSize ?? ref(CARD_PAGE_SIZE)
   return useQuery<CollectionPage, ApiError>({
-    queryKey: ['public-collection', handle, game, setCode, related, query, sort, page, copies],
+    queryKey: [
+      'public-collection',
+      handle,
+      game,
+      setCode,
+      related,
+      query,
+      sort,
+      page,
+      copies,
+      pageSize,
+    ],
     queryFn: () =>
       getPublicCollection(handle.value, game.value, {
         page: page.value,
-        pageSize: CARD_PAGE_SIZE,
+        pageSize: pageSize.value,
         q: query.value || undefined,
         set: setCode.value || undefined,
         // With a set scope, `?related=1` spans the set's whole group (root + related
