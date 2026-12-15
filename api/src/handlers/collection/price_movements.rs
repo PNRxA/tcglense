@@ -74,7 +74,7 @@ use crate::extract::Path;
 use crate::handlers::shared::CardResponse;
 use crate::handlers::shared::product_holdings::{ProductResponse, product_response, set_name_map};
 use crate::handlers::shared::require_game;
-use crate::handlers::shared::valuation::{format_cents, price_cents};
+use crate::handlers::shared::valuation::{format_cents, format_signed_cents, price_cents};
 use crate::scryfall::format_date;
 use crate::state::AppState;
 
@@ -1502,17 +1502,6 @@ fn shape_sealed_window(
     }
 }
 
-/// Format a signed cent delta as a 2-dp USD string that always carries a leading `-` for a
-/// negative value — including the `(-100, 0)` range where [`format_cents`] alone drops the
-/// sign (its dollar part is a signless zero, so `-50` would render as `"0.50"`).
-pub(super) fn format_signed_cents(cents: i128) -> String {
-    if cents < 0 {
-        format!("-{}", format_cents(-cents))
-    } else {
-        format_cents(cents)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2030,16 +2019,6 @@ mod tests {
         assert_eq!(gainers[0].price_prev_cents, 100);
         assert_eq!(gainers[0].price_now_cents, 400);
         assert_eq!(gainers[0].change_cents, 300);
-    }
-
-    #[test]
-    fn format_signed_cents_signs_negatives_including_sub_dollar() {
-        assert_eq!(format_signed_cents(1234), "12.34");
-        assert_eq!(format_signed_cents(0), "0.00");
-        assert_eq!(format_signed_cents(-350), "-3.50");
-        // The case bare `format_cents` gets wrong: a sub-dollar loss keeps its sign.
-        assert_eq!(format_signed_cents(-50), "-0.50");
-        assert_eq!(format_signed_cents(-5), "-0.05");
     }
 
     #[test]

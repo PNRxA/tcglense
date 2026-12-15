@@ -80,4 +80,4 @@ pub(crate) use type_line::split_type_line;
 pub(crate) use validate::{validate_name, validate_optional};
 #[cfg(test)]
 pub(crate) use valuation::BULK_THRESHOLD_CENTS;
-pub(crate) use valuation::{cheapest_single_cents, format_cents};
+pub(crate) use valuation::{cheapest_single_cents, format_cents, format_signed_cents};

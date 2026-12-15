@@ -53,15 +53,14 @@ use crate::entities::{
 use crate::error::AppError;
 use crate::extract::{Path, Query};
 use crate::handlers::shared::require_game;
-use crate::handlers::shared::valuation::{format_cents, price_cents};
+use crate::handlers::shared::valuation::{format_cents, format_signed_cents, price_cents};
 use crate::state::AppState;
 
 use super::analytics_inputs::{
     HistoryTable, HoldingRow, latest_snapshot_date, load_card_holdings, load_product_holdings,
 };
 use super::price_movements::{
-    MoverWindowSel, SnapshotSeek, WindowTargets, decode_snapshot, format_signed_cents,
-    null_snapshot,
+    MoverWindowSel, SnapshotSeek, WindowTargets, decode_snapshot, null_snapshot,
 };
 
 /// The window the landing shows when the user has not picked one: a week. Daily moves are
