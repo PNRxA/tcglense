@@ -1123,10 +1123,16 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   walk after each way the seal lifts (game finished, assistant out of a three-seat game, room
   closed with and without a tombstone, a host's kick, a game started without the assistant,
   the user's seat swapped to a precon, idle past the limit); a swap to another deck moves the
-  seal (the walk on the new deck). **Limits, stated:** a precon, pasted list or draft seat at a seat names no account deck and is
-  not sealed (a precon is public anyway; no MCP tool reads a draft, and `load_play_deck`
-  refuses a draft's seat 0 — the user's own picks — before any read) — `join_play_room`'s and `get_play_table`'s
-  descriptions ask the assistant not to look one up; a copy, an outside list (an Archidekt link) or anything read before the seal took effect
+  seal (the walk on the new deck). **A draft's seat 0** (`deck_source = "draft"`, `deck_ref`
+  `"<id>:0"` — the user's own drafted picks) seals the draft's saved deck exactly as if it were
+  loaded: `seal::drafts_saved_decks` maps it to `draft_sessions.deck_id` while that still names
+  one of the seat owner's decks (two bounded queries, none without such a seat); no MCP tool
+  reads a draft's picks (`load_play_deck` refuses seat 0 before any read), and a bot's seat
+  (≥ 1) holds none of the user's cards and seals nothing (`get_play_table` says the draft is
+  sealed as the deck it was saved as; pinned by `security_tests::draft`). **Limits, stated:** a
+  precon or pasted list at a seat names no account deck and is not sealed (a precon is public
+  anyway) — `join_play_room`'s and `get_play_table`'s descriptions ask the assistant not to
+  look a precon up; an earlier save of a draft (only its latest `deck_id` is sealed), a copy, an outside list (an Archidekt link) or anything read before the seal took effect
   is not the sealed deck; an abandoned mid-game room stops sealing after 12 h idle (the host can
   lift it at once by closing the room); in a game of three or more the seal holds until the
   assistant's seat is out or the game ends. `get_play_table`'s description states exactly this
@@ -3168,7 +3174,10 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   403 `session_required`), sits in the router's `private` group (`no-store`, per-user limited)
   and is in `INTENTIONALLY_UNDOCUMENTED`. Every session route calls `draft::load_session`
   first — unknown, foreign or another game's = one 404 "draft not found". 20 drafts per user
-  per game (`MAX_SESSIONS_PER_GAME`; the 21st start is a 422). `start` (the opener) and
+  per game (`MAX_SESSIONS_PER_GAME`; the 21st start is a 422) — an **exact** cap: the insert
+  runs in one transaction that takes the per-user lock (`auth::refresh::lock_user_session_state`,
+  the API-key cap's seam), re-counts and inserts under it (pinned by
+  `security_tests::draft::concurrent_starts_never_pass_the_cap`). `start` (the opener) and
   `sessions/{id}/deck` (a bulk deck write) are the **Import** class by path
   (`UserRoute::from_path`, matched structurally); `start` is its own path rather than a `POST`
   on `sessions` because the class is decided by path alone and the list read must stay General.
@@ -3177,9 +3186,14 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   filter): `players × packs_per_player` packs = `ceil(needed / per_copy)` copies, the first
   `needed` packs in dealt order, pack *k* to seat `k % players` for round `k / players + 1`.
   Only a product whose **every** booster is draft-style (`DRAFT_BOOSTER_CODES`: `play`,
-  `draft`, `default`) can be drafted, and `draftable_product_condition` (two indexed `IN`
-  subqueries, never a per-row subplan) is the same rule for the products list; a draft needing
-  more packs than the opener's 36 is a 422 naming the arithmetic. Booster row ids never reach
+  `draft`, `default`) and one copy of which opens at most `MAX_PACKS_PER_OPENING` (36) packs
+  can be drafted, and `draftable_product_condition` (three indexed `IN` subqueries — the
+  per-copy count a grouped `HAVING` — never a per-row subplan) is the same rule for the
+  products list (a case of boxes is never listed: no table could be dealt from it). Whether a
+  table fits is the **whole-copies** rule: `ceil(needed / per_copy) × per_copy` ≤ 36 (a 24-pack
+  box deals 24 packs but not 30 — that is two boxes, 48), else a 422 naming the arithmetic;
+  `web/src/lib/draft.ts`'s `draftTableProblem` applies the same rule once the product's
+  packs-per-copy is known (its EV read) and `isDraftable` the listing's. Booster row ids never reach
   the wire or the table; the state stores internal card ids + foil, the wire external ids
   (`CardResponse`, like `OpenedCard`).
 - **The engine is pure and the only writer of the table.** `draft::Table` (`engine.rs`): one
@@ -3191,10 +3205,18 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   is a deterministic heuristic (`bot.rs`: rarity, capped EDHREC-rank/price nudges, type and
   curve, colour commitment growing with its pile) with ties broken by the shared SplitMix64
   stream from `(seed, step, seat)` — **never** client input; the same seed and picks replay
-  the same draft. `build::auto_build` is the one deck rule (best two colours by the same
-  value less a cost per unfilled slot, 23 spells, 17 basics split by pips; a short pile keeps
-  the ratio) — the view's `deck` summaries, the save's `auto_build` and the play table's draft
-  source all read it.
+  the same draft. Commitment is the lane's own weight (lands and colourless picks commit a bot
+  to nothing), a colour that would fill an open lane slot costs half, and a card is colourless
+  when its single face states no colours (the sync stores `[]` as NULL — never its identity;
+  only a multi-faced card falls back to its cost's pips, then its identity).
+  `build::auto_build` is the one deck rule (best two colours by the same value less a cost per
+  unfilled slot, 23 spells, 17 basics split by pips; a short pile keeps the ratio), run
+  **once**, when the draft completes, and **frozen** in the state (`TableState.builds`,
+  `engine::FrozenBuild` — pick positions + basics) because it ranks by facts the daily sync
+  rewrites (EDHREC rank, price): the view's `deck` summaries, the save's `auto_build` and the
+  play table's draft source all read `Table::seat_build`, never a rebuild (a table finished
+  before builds were frozen builds from facts as a fallback); pinned by
+  `engine::the_builds_freeze_at_completion_and_ignore_later_facts`.
 - **Hidden information.** While `drafting` the view carries the user's own pack and picks
   and, per bot, a name and a pick count only — `picks` and `deck` are `null`; nothing of a
   bot's pile or another seat's pack reaches the wire before `complete` (`view::session_view`
@@ -3202,8 +3224,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   the body).
 - **One pick per pick number.** `pick` names the session's `pick_number`; the engine runs on
   the state read and the write is one compare-and-swap `UPDATE … WHERE id AND user_id AND
-  pick_number = ? AND status = 'drafting'` — zero rows = 409, nothing written — so racing
-  picks can't both apply and no transaction is held while facts load. A stale number or a
+  pick_number = ? AND status = 'drafting'` (`pick::commit_pick`) — zero rows = 409, nothing
+  written — so racing picks can't both apply and no transaction is held while facts load
+  (pinned directly against the swap, and by concurrent picks taking exactly one card). A stale number or a
   complete draft is 409, a bad index 422 (the engine refuses before mutating).
 - **Saving is the sealed pool's layout through the one clone seam.**
   `insert_deck_with_cards` (deck cap, one transaction): `Mainboard` + a `Pool` maybeboard;
@@ -3211,7 +3234,16 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `Pool`. Not owned, worded not guarded (`DRAFT_DECK_NOTE`, the description). Basics resolve
   by name through `resolve_newest_printing_by_name` (newest non-★); one the catalog lacks is
   left out with a `caveats` line — a save or a play load never fails over a basic.
-  `deck_id` is FK-less (deleting the deck leaves the draft; saving again makes another deck).
+  `deck_id` is FK-less (deleting the deck leaves the draft; saving again makes another deck),
+  so the view and the list answer it **only while it still names one of the caller's decks**
+  (`view::live_deck_ids`, one bounded query for the list) — a deleted deck reads as `null`,
+  never a dangling id the SPA would link to or load. The saved deck's leftovers sit in `Pool`,
+  a **maybeboard** (the sealed pool's layout), so at the play table the user's seat from that
+  deck has no sideboard, while a draft seat (`source: "draft"`, a bot's or the user's seat 0)
+  brings its leftovers as a sideboard — a deliberate asymmetry (`docs/tradeoffs.md`). The
+  draft page's "Play against the bots" opens **one** room per panel (a retry reuses it) and
+  sits the saved deck down, falling back to the draft's seat 0 (the auto-built 40) when there
+  is no live saved deck or it has nothing to play with.
 - **At the play table** a draft seat (`LoadDeckRequest::Draft { session_id, seat }`) resolves
   through `draft::deck::draft_seat_deck_for` — the owner only (the seat must be the caller's
   or their assistant's, then `load_session`: foreign = 404), complete only (409), any seat on
@@ -3219,9 +3251,11 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   user's own picks) before any read. `draft_id`/`draft_seat` are deliberately not in
   `mcp::seal::DECK_ARGUMENTS` (they name a draft, not an account deck; the one load that would
   reveal the user's cards is refused outright) — a `//!` note in `mcp/tools/play/deck.rs`
-  says so. A draft seat at a table is not sealed.
+  says so; a `draft_seat` without `draft_id` is refused (never silently dropped beside a
+  `deck_id`/`precon`). A draft's **seat 0** at a table (the user's own picks) seals the draft's
+  saved deck from the user's assistant (see the deck seal above); a bot's seat seals nothing.
 - **The state is one versioned JSON text column** (`draft_sessions.state`, `TableState { v,
-  seats, step, round_start }`), read and written whole; `round`, `pick_number` and `status`
+  seats, step, round_start, builds }`), read and written whole; `round`, `pick_number` and `status`
   are columns because the list and the CAS read them. A new field is `#[serde(default)]` (or
   a `v` bump with a reader for the old shape) — never a migration of the blob.
 
