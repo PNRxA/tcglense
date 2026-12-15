@@ -22,6 +22,7 @@ pub(crate) mod holdings_adjust;
 pub(crate) mod holdings_move;
 pub(crate) mod lookup;
 pub(crate) mod pagination;
+pub(crate) mod price_window;
 pub(crate) mod pricing;
 pub(crate) mod product_holdings;
 pub(crate) mod product_holdings_adjust;

@@ -6,6 +6,7 @@
 //! to a provider in those dispatchers. Everything downstream (entities, handlers,
 //! routes, the SPA) is already generic over `game`.
 
+pub(crate) mod capture_state;
 pub mod fingerprint_sync;
 pub(crate) mod fingerprint_tasks;
 pub mod fingerprints;
@@ -275,7 +276,9 @@ pub async fn snapshot_all(db: &DatabaseConnection) {
 /// row with the last-known prices up front, so a killed, OOM'd, or hung import can no
 /// longer cost the day's snapshot (the 2026-08 outage); the history upsert's changed-guard
 /// makes the post-refresh re-capture touch only rows whose prices actually moved. A failure
-/// for one game is logged and does not abort the others.
+/// for one game is logged and does not abort the others. Each table's capture that returns
+/// `Ok` is then stamped complete ([`capture_state`]) — the day a whole-day-slice reader (the
+/// market trends) may take as its latest, since the batched upsert is not one transaction.
 pub async fn capture_snapshots(db: &DatabaseConnection) {
     let as_of_date = crate::scryfall::format_date(chrono::Utc::now().date_naive());
     for game in GAMES {
@@ -283,12 +286,22 @@ pub async fn capture_snapshots(db: &DatabaseConnection) {
             crate::scryfall::GAME => {
                 // Cards.
                 match crate::scryfall::snapshot_prices(db, game.id, &as_of_date).await {
-                    Ok(rows) => tracing::info!(
-                        game = game.id,
-                        rows,
-                        as_of = %as_of_date,
-                        "captured daily card price snapshot"
-                    ),
+                    Ok(rows) => {
+                        tracing::info!(
+                            game = game.id,
+                            rows,
+                            as_of = %as_of_date,
+                            "captured daily card price snapshot"
+                        );
+                        capture_state::record_completed(
+                            db,
+                            game.id,
+                            capture_state::CARD_CAPTURE,
+                            &as_of_date,
+                            rows,
+                        )
+                        .await;
+                    }
                     Err(err) => {
                         tracing::error!(game = game.id, error = %err, "card price snapshot failed")
                     }
@@ -296,12 +309,22 @@ pub async fn capture_snapshots(db: &DatabaseConnection) {
                 // Sealed products.
                 match crate::tcgcsv::price_history::snapshot_prices(db, game.id, &as_of_date).await
                 {
-                    Ok(rows) => tracing::info!(
-                        game = game.id,
-                        rows,
-                        as_of = %as_of_date,
-                        "captured daily product price snapshot"
-                    ),
+                    Ok(rows) => {
+                        tracing::info!(
+                            game = game.id,
+                            rows,
+                            as_of = %as_of_date,
+                            "captured daily product price snapshot"
+                        );
+                        capture_state::record_completed(
+                            db,
+                            game.id,
+                            capture_state::PRODUCT_CAPTURE,
+                            &as_of_date,
+                            rows,
+                        )
+                        .await;
+                    }
                     Err(err) => {
                         tracing::error!(game = game.id, error = %err, "product price snapshot failed")
                     }

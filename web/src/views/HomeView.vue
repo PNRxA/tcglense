@@ -155,6 +155,14 @@ const headlineFeatures: FeatureLink[] = [
 // that links to where it lives, just not one that needs a card to explain itself.
 const otherFeatures: FeatureLink[] = [
   {
+    icon: TrendingUp,
+    title: 'Market trends',
+    description:
+      "What's moving across every card and sealed product — biggest gainers and losers, " +
+      'market breadth, and trends by rarity, price tier and set.',
+    to: '/trends',
+  },
+  {
     icon: CalendarDays,
     title: 'Release calendar',
     description:

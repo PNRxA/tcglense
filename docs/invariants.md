@@ -3668,6 +3668,81 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   no `INCLUDE`: its copy is key-only plus a trailing `folded_onto_id` (its covering check needs
   the predicate's column), pinned by a planner canary.
 
+## Market trends
+
+- **Two date slices, never a per-row subplan.** `GET /api/games/{game}/trends`
+  (`handlers::catalog::trends`) resolves each series (singles from `card_price_history`,
+  sealed from `product_price_history`, each with its own dates) to ONE baseline date — the
+  newest capture at or before the reference date minus the window, measured with
+  `MoverWindowSel::lookback_days` (`handlers/shared/price_window.rs`, the collection movers'
+  own offsets) — and compares two whole-day slices: `MAX(as_of_date)` seeks and one
+  `(game, as_of_date)` range each on `m…050`'s `(game, as_of_date, id)` index, keyset-paged in
+  id order into compact cent rows (`trends/load.rs`). No correlated per-item `LIMIT 1`, no
+  full-history aggregate, no `GROUP BY` over the history table: the ranking and every
+  aggregate are a merge-join of the two slices in Rust, in integer cents (`trends/rank.rs`,
+  pure and unit-tested), and only the final top-N rows (25 per mover list, 10 sets each way)
+  are hydrated. Memory stays at about two slices of 20-byte `(id, cents, cents)` rows plus the
+  listed printings' 16-byte `(id, set, rarity, release day)` and 8 bytes per dated product.
+- **The reference date is the latest *completely captured* day, never the raw newest date.**
+  The daily capture (`catalog::capture_snapshots`) upserts a day in autocommitted 2000-row
+  batches, so while the first capture of a new day runs, `MAX(as_of_date)` is a partial slice.
+  Each table's capture that returns `Ok` stamps its date in `ingest_state`
+  (`catalog/capture_state.rs`: `(game, card_price_capture | product_price_capture)`, the date in
+  `source_updated_at`, monotonic), and the trends' reference date is the newest captured date
+  **at or before that stamp** (`load::reference_date`) — so a request landing mid-capture never
+  reads, memoises or lets the CDN cache a half-written day. No stamp (a fresh database,
+  a deployment that hasn't captured since the stamp shipped) falls back to the raw `MAX`; the
+  dummy seeder stamps the newest day it wrote, so a database that once captured live isn't
+  pinned to its old stamp after a reseed. A **new writer of a day's history rows** must either write the day atomically (the
+  TCGCSV backfill: one transaction per past day) or stamp it only once whole; pinned by
+  `security_tests::market_trends::a_partially_captured_day_is_never_the_latest`.
+- **Computed once per price epoch, never per request.** One computation per `(game, window)`
+  serializes every `min_price` floor's body and is memoised in-process (`trends/cache.rs`,
+  `AppState::market_trends`) under the game's analytics **price epoch** + `BODY_TTL` — every
+  pass that writes prices or price history bumps that epoch when it finishes, so a new price
+  writer that skips the bump serves stale trends for up to the TTL. The windows of one game
+  share one **reference** per epoch (`trends/reference.rs`: both series' reference dates, the
+  latest slices and the card metadata, read once and replaced — never accumulated — when the
+  epoch moves), so each further window reads only its baseline date and slice; a body ages out
+  `BODY_TTL` after its reference was read. The TTL stays as a backstop, not a fallback only for
+  a degraded epoch: the in-process epoch moves only on the instance that ran the pass (a
+  follower of a Redis-less multi-instance deploy never sees a bump), a failed Redis bump is
+  only logged, and the backfill and foil enrichment move prices without a capture stamp. A
+  degraded epoch keys on the TTL alone (never a per-request recompute). Misses are
+  single-flight behind a per-game compute gate, which also serialises the reference's lazy
+  fills (no lock of its own); memory is one body set per `(game, window)` plus one reference
+  per registered game. The parameter space is closed — six fixed windows (`all_time` has no shared
+  baseline → `422`) × four `min_price` floors (`1`/`5`/`20`/`100`, else `422`) — because it is
+  the memo key and the CDN's.
+- **Grids' fold, primary-finish aggregates.** The singles side is restricted to the listed
+  printings of `catalog::catalog_cards` (a folded foil-★ variant never appears as its own
+  mover, nor in any count); a mover is the finish (regular/foil) that moved most by its list's
+  measure, priced at **both** dates (the collection movers' rule), while every aggregate —
+  market index, breadth, rarity/price-tier buckets, sets — counts one **primary** finish
+  (regular when compared at both dates, else foil). Etched takes no part. Zero change is not a
+  mover; an item missing from either slice is not compared.
+- **Two guards decide what is compared, both where a pair is formed** (`rank::rank_series`'s
+  merge-join and its one `finishes` filter), so an excluded item or finish is absent from
+  **everything** — mover lists, `market` (`priced` included), rarity/tier buckets and the sets
+  up/down: (1) an item **released strictly after the window's baseline date** is skipped whole
+  (its baseline price is preorder pricing) — a printing's own `cards.released_at`, else its
+  set's `card_sets.released_at`; a product's `products.released_at`, else its set's; an unknown
+  date is compared, a date equal to the baseline is compared, and the `day` fallback judges
+  against its own (earlier) baseline; (2) an **implausible pair** — the lower price under
+  `IMPLAUSIBLE_BELOW_CENTS` (10¢) and the higher ≥ `IMPLAUSIBLE_RATIO` (500)× it, either
+  direction; a flat pair never — is dropped **per finish**, so the primary finish is regular
+  when *comparable*, else foil, and a mover is chosen among the comparable finishes. The
+  release dates ride the shared per-epoch reference (`trends/reference.rs`: a day number per
+  listed printing in the card metadata, the dated products in their own lazily read
+  `ReleaseDays`, the game's set dates read once per load as the fallback) — never a
+  per-request or per-row query. Pinned by `rank.rs`'s unit tests and
+  `security_tests::market_trends::pre_release_baselines_and_implausible_pairs_are_not_compared`.
+- **The same answer for every visitor:** public catalog cache group (CDN + `ETag`), per-IP
+  `PublicCatalog` limited; an empty or too-short history is a well-formed `200` (`baseline:
+  null`, empty lists), never a `404`/`500`. Not an MCP tool.
+
+Rationale: [`tradeoffs.md` § Market trends](./tradeoffs.md#market-trends).
+
 ## Comprehensive Rules
 
 - **The vendored file is Wizards' text, byte-for-byte.**

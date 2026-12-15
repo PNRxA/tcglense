@@ -44,6 +44,7 @@ mod keywords;
 mod leagues;
 mod life_counter;
 mod login;
+mod market_trends;
 mod mcp;
 mod mcp_alerts;
 mod mcp_buildable_precons;

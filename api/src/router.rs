@@ -38,8 +38,8 @@ use crate::{
             card_prints, card_rulings, card_sealed, export_cards, export_set_cards, get_card,
             get_product, get_rule, get_set, ingest_status, list_art_tags, list_cards, list_games,
             list_keywords, list_oracle_tags, list_products, list_releases, list_rules,
-            list_set_cards, list_set_drops, list_set_subtypes, list_sets, open_product,
-            preview_cards, product_card_sections, product_cards, product_containers,
+            list_set_cards, list_set_drops, list_set_subtypes, list_sets, market_trends,
+            open_product, preview_cards, product_card_sections, product_cards, product_containers,
             product_contents, product_ev, product_facets, product_image, product_prices,
             scan_cards, set_icon,
         },
@@ -854,6 +854,11 @@ pub fn build_router(state: AppState) -> Router {
         // every visitor, so CDN + ETag cached with the rest; another static sibling of
         // `cards`/`sets`.
         .route("/api/games/{game}/releases", get(list_releases))
+        // Catalog-wide market trends: what is moving across every card and sealed product
+        // over one window (`handlers::catalog::trends`). Computed once per price epoch from
+        // two date slices and memoised in-process; the same for every visitor, so CDN + ETag
+        // cached with the rest.
+        .route("/api/games/{game}/trends", get(market_trends))
         .route("/api/games/{game}/cards/{id}", get(get_card))
         .route("/api/games/{game}/cards/{id}/image", get(card_image))
         .route("/api/games/{game}/cards/{id}/prices", get(card_prices))

@@ -3194,6 +3194,122 @@ interesting decisions are the ones *not* taken:
   maintained (previous bullet). Cross-backend raw SQL through the `db::Dialect` placeholder seam
   (portable `SELECT … UNION ALL` bucket table; `||`/`COALESCE` like `encoded_snapshot`).
 
+## Market trends
+
+- **Two date slices instead of per-item point seeks.** The collection movers point-seek each
+  *held* item's anchors (a correlated `LIMIT 1` per item per anchor — §Price history), which is
+  right for a few hundred holdings and wrong for the whole catalog: ~100k printings × 2 anchors
+  is 200k correlated sub-selects. Catalog-wide, every item shares the same two anchors, so the
+  read becomes two contiguous ranges of `m…050`'s `(game, as_of_date, id)` index — one per date,
+  in id order, merge-joined in Rust. That is `O(rows on two days)`, independent of how many
+  years of history the table holds. The trade-off is that an item is compared only when it was
+  **captured on both dates** — a printing missing from the baseline day (added later, or a
+  day the capture skipped it) is not a mover, where the collection's carry-forward would have
+  used its last earlier price. For a daily feed that is the right reading of "moved this
+  window", and it keeps one baseline date per series to report. `m…050` is not covering
+  (prices stay on the heap), so each slice pays a heap fetch per row on Postgres. Measured on
+  the synthetic Magic-scale database below (`EXPLAIN (ANALYZE, BUFFERS)`, Postgres 16): a
+  20,000-row keyset page is an `Index Scan using idx_card_price_history_game_date_card` with
+  `Index Cond` on all three columns, ~300 buffers and ~7 ms; the date seeks are a backward
+  `Index Only Scan` touching 5 buffers; SQLite's `EXPLAIN QUERY PLAN` shows the same index
+  (`SEARCH … USING INDEX idx_card_price_history_game_date_card (game=? AND as_of_date=? AND
+  card_id>?)`). That buffer count reflects a day appended contiguously in id order, as the
+  capture writes it; on a long-lived table where same-day re-captures rewrite changed rows
+  (new heap tuples elsewhere) a slice touches more pages — not measured against prod. No new
+  index was added for it; if the cold slice read ever shows in the slow log, an
+  `INCLUDE (price_usd, price_usd_foil)` on `m…050` (Postgres) is the measured-first option.
+- **Lazily on first read, not in the sync tick.** The tick (`catalog::refresh_all`) takes only
+  a `&DatabaseConnection` — no `AppState`, so no memo to fill — and precomputing six windows
+  each tick would pay for windows nobody opens. Instead the first read after an epoch bump
+  computes its window, behind a per-game gate so a cold burst computes once and at most one
+  window's read runs per game at a time; the public catalog CDN group then shields the origin
+  for the hour. Every `min_price` floor comes out of the same pass (the percent
+  lists are cheap bounded top-N accumulators), so the floor is a pick, not a recompute.
+- **The latest date is a completed-capture stamp, not `MAX(as_of_date)`.** The capture upserts
+  a day in autocommitted 2000-row batches, so for the minutes the first capture of a new day
+  runs, the newest date holds only some entities' rows: comparing it would have ranked a
+  half-day as "the market" (every entity not yet captured silently dropped), memoised that
+  until the tick's epoch bump and let the CDN keep it for its max-age. Wrapping the capture in
+  one transaction was the alternative; a stamp was chosen because it needs no change to the
+  writer's batching (a ~100k-row write transaction would hold SQLite's single writer for the
+  whole capture and grow its WAL), it also covers a capture that dies half-way (no stamp, so
+  the previous whole day stays the latest until a later capture finishes), and it lives in the
+  database, so every replica reads the same answer. Bumping the price epoch right after the
+  pre-refresh capture was considered and not done: it doesn't stop a mid-capture read (the
+  partial day exists before any bump) and it would orphan every user's analytics bodies a
+  second time per tick. The stamp is monotonic and written only by the live capture: the
+  TCGCSV backfill writes past days in one transaction each, and the dummy seeder writes none,
+  so a database with no stamp falls back to the raw `MAX` — on an upgraded deployment that is
+  the window until its first capture after the deploy finishes.
+- **Keyed on the price epoch, not the latest date.** The snapshot re-runs every tick (an
+  intra-day re-capture rewrites today's rows), so the stamped date alone can't say the data
+  moved; the analytics price epoch, bumped after every tick, can. A body computed after a new
+  day's capture is stamped but before the tick's bump compares the complete new day; one
+  computed before compares the complete previous day — either is whole, and the bump at the
+  tick's end turns it over.
+- **One reference per game per epoch, and the TTL kept.** Every window of a game compares
+  against the same latest slice, so `trends/reference.rs` reads it (and the `catalog_cards`
+  metadata, release dates included) once per epoch and every later window reads only its
+  baseline — about 4.2 MB held per game for Magic (20 bytes per slice row, 16 per listed
+  printing, 8 per dated product), dropped when the epoch moves. The `BODY_TTL` age-out was reconsidered and kept as a backstop rather than only for a
+  degraded epoch: the in-memory analytics backend's epoch moves only on the process that ran
+  the pass (a follower of a Redis-less multi-instance deploy never sees a bump), a failed Redis
+  bump is only logged, and the backfill and foil enrichment move prices without a capture
+  stamp. With the shared reference, the hourly recompute that costs a single instance is one
+  reference read plus a baseline slice per window someone opens (figures below).
+- **Measured at Magic scale** (a throwaway benchmark, not committed: the app's own migrations,
+  then 110,000 cards across 900 sets and 10,000 products, each with a history row on 242 dates
+  — 90 consecutive days plus every 7th day back to 3.15 years, enough for every window — i.e.
+  26.6M `card_price_history` + 2.4M `product_price_history` rows written in `(date, id)` order
+  like the capture, indexes built after the load; release builds on a 4-core VM, OS page cache
+  warm, Postgres 16 with `shared_buffers=1GB`, the request timed with `curl` against a fresh
+  process, peak RSS from `VmHWM` reset after boot; two runs each, both shown). Before is the
+  first version of this endpoint (10 per list, every window reading its own latest slice and
+  metadata, 40-byte slice rows); after is this one (25 per list, the shared reference, 20-byte
+  rows). Cold first window: SQLite 0.76 / 0.90 s → 0.70 / 0.65 s; Postgres 0.35 / 0.27 s →
+  0.33 / 0.32 s (the first window still reads the latest slice and metadata — unchanged, and
+  within run-to-run noise). Each further cold window: SQLite 0.52–0.90 s → 0.20–0.29 s;
+  Postgres 0.24–0.36 s → 0.10–0.15 s. All six windows cold, summed: SQLite 3.80 / 4.99 s →
+  1.93 / 1.74 s; Postgres 2.05 / 1.53 s → 0.89 / 0.98 s. Peak RSS growth over the process's
+  post-boot RSS after the first window: SQLite +33 / +29 MB → +26 / +28 MB, Postgres +30 /
+  +25 MB → +17 / +18 MB; after all six: SQLite +49 / +60 MB → +34 / +35 MB, Postgres +56 /
+  +55 MB → +28 / +31 MB (allocator high-water marks, not live data). A memoised (warm)
+  request answers in 0.4–0.8 ms on either backend, before and after. The uncompressed body
+  grew from ~47 KB to ~107 KB with the longer lists (each row carries a full card/product
+  payload).
+- **Two finish rules on purpose.** Movers take the finish that moved most (so a foil spike
+  surfaces, as in the collection movers); aggregates take a fixed primary finish (regular, else
+  foil) so the market index and the breadth aren't biased toward whichever finish happened to
+  move. Percent lists need a baseline floor or $0.02 → $0.20 cards fill them; the floor is a
+  four-value allow-list rather than free input because it is part of the memo and CDN keys.
+- **Pre-release baselines aren't compared.** A benchmark on real data showed a set released
+  2026-01-23 reading as −80% against a 2025-12-15 baseline: the history holds preorder prices
+  from before release, and preorders settle hard once boxes open. That is not "the market moved
+  this window", so an item released strictly after the baseline date sits the window out
+  entirely (lists *and* aggregates — otherwise the set list and the index would still report
+  the crash). The printing's own release date is used (a reprint in a later set has its own),
+  falling back to its set's; sealed uses the product's (TCGCSV's group `publishedOn`), falling
+  back to its set's. An unknown date is compared — excluding it would silently empty a game
+  whose provider carries no dates. The dates are a 4-byte day per printing in the per-epoch
+  reference's card metadata (+4 bytes on each 12-byte row, ~0.4 MB for Magic) and a separate
+  lazily read `(id, day)` list for products, so no window pays a query for them.
+- **Implausible pairs are dropped, per finish.** The upstream archive behind the history
+  carried $0.03 for Mox Pearl for 167 days, so the two-year window ranked "$0.03 → $3,669.99,
+  +12,233,200%" first. The rule is a sub-dime lower price **and** a ≥ 500× ratio: the floor
+  alone would drop real bulk spikes, the ratio alone real $1 → $500 reserved-list moves (rare,
+  but real); both together are what a placeholder or a dropped decimal looks like, and nothing
+  a real market does in one window. Symmetric, because a real price collapsing to pennies on
+  the latest day is the same glitch on the other side. Per finish, not per item, so a glitched
+  foil price doesn't hide a sane regular move (and vice versa); both finish rules then read the
+  surviving finishes, which makes the primary finish "regular when comparable, else foil" — a
+  printing whose regular pair is a glitch counts its foil pair in the index rather than
+  dropping out. The `%` lists' `min_price` floor already kept most such rows off the `%` lists;
+  the guard is for the `$` lists and the aggregates, which have no floor. A flat pair (e.g.
+  $0.00 both days) is never implausible: it claims no move.
+- **No sparkline (yet).** A market-index time series needs one aggregate per day over the whole
+  history — exactly the full-history scan this design avoids. If wanted, it belongs in a
+  per-day rollup written by the tick, not in a read.
+
 ## Images & assets
 
 - **Image caching:** the proxy mechanics (lazy first-view download to

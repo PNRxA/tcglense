@@ -9,7 +9,12 @@ let dialogWarmed = false
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Layers, Sparkles } from '@lucide/vue'
-import type { CollectionMover, CollectionSealedMover } from '@/lib/api'
+import type {
+  CollectionMover,
+  CollectionSealedMover,
+  TrendCardMover,
+  TrendProductMover,
+} from '@/lib/api'
 import CardImage from '@/components/cards/CardImage.vue'
 import ProductImage from '@/components/products/ProductImage.vue'
 import { loadCardDetailDialog } from '@/components/cards/detailDialogLoader'
@@ -18,10 +23,19 @@ import { prefetchRouteChunks } from '@/lib/prefetch'
 import { productTypeLabel } from '@/lib/productType'
 import { changeDirection, formatSignedMoney, formatSignedPct } from '@/lib/valueChange'
 
-// One card or sealed-product row in the collection's "Biggest movers" panel. Card clicks
-// preserve the landing under the shared detail modal; product clicks use the sealed detail
-// route. Both keep real hrefs for modifier/middle clicks and new tabs.
-const props = defineProps<{ game: string; mover: CollectionMover | CollectionSealedMover }>()
+// One card or sealed-product price-movement row — the collection's "Biggest movers" panel and
+// the market trends page's gainers/losers lists. Card clicks preserve the page under the
+// shared detail modal; product clicks use the sealed detail route. Both keep real hrefs for
+// modifier/middle clicks and new tabs.
+//
+// The collection's rows carry the counts held (`quantity` / `foil_quantity`) and show them as
+// context; the market's rows have none, so the indicator simply doesn't render. `showPrev`
+// adds the baseline price ("$4.00 → $5.00") where the row has room to say where it came from.
+const props = defineProps<{
+  game: string
+  mover: CollectionMover | CollectionSealedMover | TrendCardMover | TrendProductMover
+  showPrev?: boolean
+}>()
 const money = useCurrency()
 
 const route = useRoute()
@@ -50,8 +64,10 @@ const metaText = computed(() => {
 // total (regular + foil) with a stacked-cards icon, plus a foil count with a sparkles icon
 // only when some copies are foil — but rendered in the row's muted inline style rather than
 // the solid overlay pill that badge uses over card art.
-const ownedTotal = computed(() => props.mover.quantity + props.mover.foil_quantity)
-const foilCount = computed(() => props.mover.foil_quantity)
+const ownedTotal = computed(() =>
+  'quantity' in props.mover ? props.mover.quantity + props.mover.foil_quantity : 0,
+)
+const foilCount = computed(() => ('foil_quantity' in props.mover ? props.mover.foil_quantity : 0))
 const to = computed(() =>
   isProduct.value && product.value
     ? `/sealed/${props.game}/${product.value.id}`
@@ -95,6 +111,7 @@ const pctText = computed(() => formatSignedPct(props.mover.change_pct))
 // The represented finish's single-copy price today; `foil` marks the rows whose movement is
 // the foil printing's, so a $25 figure over a $5 regular isn't read as a data error.
 const priceNow = computed(() => money.formatUsd(props.mover.price_now))
+const pricePrev = computed(() => (props.showPrev ? money.formatUsd(props.mover.price_prev) : null))
 const isFoilPrice = computed(() => props.mover.foil)
 
 // The success/destructive tokens keep the 4.5:1 WCAG AA contrast threshold on the
@@ -174,6 +191,13 @@ const chipClass = computed(() =>
           Foil
         </span>
         <span v-if="priceNow" class="text-muted-foreground text-xs tabular-nums">
+          <!-- The baseline only from `sm` up: on a phone the name needs the width more. -->
+          <span v-if="pricePrev" class="hidden sm:inline">
+            <span class="sr-only">from</span>
+            {{ pricePrev }}
+            <span aria-hidden="true">→</span>
+            <span class="sr-only">to</span>
+          </span>
           {{ priceNow }}
         </span>
       </p>

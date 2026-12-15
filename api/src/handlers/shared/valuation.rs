@@ -21,6 +21,17 @@ pub(crate) fn format_cents(cents: i128) -> String {
     format!("{dollars}.{rem:02}")
 }
 
+/// Format a signed cent delta as a 2-dp USD string that always carries a leading `-` for a
+/// negative value — including the `(-100, 0)` range where [`format_cents`] alone drops the
+/// sign (its dollar part is a signless zero, so `-50` would render as `"0.50"`).
+pub(crate) fn format_signed_cents(cents: i128) -> String {
+    if cents < 0 {
+        format!("-{}", format_cents(-cents))
+    } else {
+        format_cents(cents)
+    }
+}
+
 /// The cheapest way to own one copy of a printing: the lower of its regular (`usd`) and foil
 /// (`usd_foil`) price, in integer cents, or `None` when neither finish is priced. Unlike a
 /// [`Valuation`] (which totals held copies of *both* finishes) this collapses a printing to its
@@ -143,6 +154,16 @@ impl Valuation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn format_signed_cents_signs_negatives_including_sub_dollar() {
+        assert_eq!(format_signed_cents(1234), "12.34");
+        assert_eq!(format_signed_cents(0), "0.00");
+        assert_eq!(format_signed_cents(-350), "-3.50");
+        // The case bare `format_cents` gets wrong: a sub-dollar loss keeps its sign.
+        assert_eq!(format_signed_cents(-50), "-0.50");
+        assert_eq!(format_signed_cents(-5), "-0.05");
+    }
 
     #[test]
     fn price_cents_parses_and_rounds() {
