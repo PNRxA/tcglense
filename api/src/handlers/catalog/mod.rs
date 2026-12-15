@@ -92,7 +92,8 @@ pub use products::{
 pub(crate) use art_tags::card_art_tag_list;
 pub(crate) use boosters::{
     MAX_CARDS_PER_OPENING, MAX_PACKS_PER_OPENING, OpeningPool, PackCardOdds,
-    product_expected_value, product_opening, product_opening_pool,
+    draftable_product_condition, product_draft_packs, product_expected_value, product_opening,
+    product_opening_pool,
 };
 pub(crate) use cards::card_detail;
 pub(crate) use combos::card_combo_list;
