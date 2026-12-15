@@ -26,7 +26,7 @@ import {
   menuActionsFor,
   parseCount,
   parseFromTop,
-  parseLibraryCount,
+  parseStrictCount,
   pointToFraction,
   revealedTopLabel,
   zoneLabel,
@@ -1080,19 +1080,21 @@ describe('library bounds and positions', () => {
   })
 
   it('reads a public library count strictly: 1 to 30, never clamped', () => {
-    expect(parseLibraryCount('1')).toBe(1)
-    expect(parseLibraryCount(' 3 ')).toBe(3)
-    expect(parseLibraryCount('30')).toBe(PLAY_LIBRARY_COUNT_MAX)
+    // The library prompt's own bounds (`usePlayLibrary` asks `askStrictCount` with these).
+    const libraryCount = (raw: string | null) => parseStrictCount(raw, 1, PLAY_LIBRARY_COUNT_MAX)
+    expect(libraryCount('1')).toBe(1)
+    expect(libraryCount(' 3 ')).toBe(3)
+    expect(libraryCount('30')).toBe(PLAY_LIBRARY_COUNT_MAX)
     // Mill / exile / reveal move cards in front of the table: a bad answer moves nothing.
-    expect(parseLibraryCount('0')).toBeNull()
-    expect(parseLibraryCount('-2')).toBeNull()
-    expect(parseLibraryCount('31')).toBeNull()
-    expect(parseLibraryCount('50')).toBeNull()
-    expect(parseLibraryCount('2.5')).toBeNull()
-    expect(parseLibraryCount('3rd')).toBeNull()
-    expect(parseLibraryCount('lots')).toBeNull()
-    expect(parseLibraryCount('')).toBeNull()
-    expect(parseLibraryCount(null)).toBeNull()
+    expect(libraryCount('0')).toBeNull()
+    expect(libraryCount('-2')).toBeNull()
+    expect(libraryCount('31')).toBeNull()
+    expect(libraryCount('50')).toBeNull()
+    expect(libraryCount('2.5')).toBeNull()
+    expect(libraryCount('3rd')).toBeNull()
+    expect(libraryCount('lots')).toBeNull()
+    expect(libraryCount('')).toBeNull()
+    expect(libraryCount(null)).toBeNull()
   })
 
   it('names what a library is showing on top', () => {
@@ -1210,6 +1212,27 @@ describe('menuActionsFor — counters off the battlefield and commander casts', 
       (a) => a.id === 'counter_down',
     )
     expect(down).toMatchObject({ label: 'Remove a charge counter', counter: 'charge' })
+  })
+
+  it('offers no new counter name on a card carrying twelve; the ones it carries still step', () => {
+    const counters = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`c${i}`, 1]))
+    const full = counterEntries('graveyard', true, { counters })
+    expect(full).not.toContain('counter_custom')
+    expect(full).toContain('counter_up:c0')
+    expect(full).toContain('counter_down:c0')
+    // On the battlefield the fixed steps go too, unless the card already carries that name.
+    const base = card().def!
+    const def = { ...base, faces: [{ ...base.faces[0]!, loyalty: '3' }] }
+    const ids = (on: Record<string, number>) =>
+      entries('battlefield', true, { counters: on, def }).map((a) => a.id)
+    const atCap = ids(counters)
+    for (const id of ['plus_one', 'minus_one', 'loyalty_up']) expect(atCap).not.toContain(id)
+    const nine = Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`c${i}`, 1]))
+    const carrying = ids({ ...nine, '+1/+1': 1, '-1/-1': 1, loyalty: 3 })
+    for (const id of ['plus_one', 'minus_one', 'loyalty_up', 'loyalty_down']) {
+      expect(carrying).toContain(id)
+    }
+    expect(carrying).not.toContain('counter_custom')
   })
 
   it('never offers a − for a counter that is not there (the engine refuses a no-op)', () => {

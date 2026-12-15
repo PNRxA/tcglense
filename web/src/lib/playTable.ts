@@ -8,6 +8,7 @@ import type {
 } from '@/lib/api/play'
 import { seatColor as chartSeatColor } from '@/lib/lifeSeries'
 import { shareTargets, shownTo } from '@/lib/playTableHand'
+import { canAddCardCounter } from '@/lib/playCounters'
 
 /**
  * The play table's pure maths and vocabulary — everything the table needs to decide that has
@@ -412,6 +413,16 @@ export function faceDownLookLabel(
 const PUBLIC_ZONES: readonly PlayZone[] = ['battlefield', 'graveyard', 'exile', 'command']
 
 /**
+ * Is this one of {@link PUBLIC_ZONES} — a zone whose cards may take counters and commander
+ * casts? Never a hand, a library (a revealed top included) or a sideboard: the engine's
+ * `tracked_card` answers `wrong_zone` there. The zone viewer's steppers ask this too, so they
+ * and the card menu can't drift apart.
+ */
+export function isPublicZone(zone: PlayZone): boolean {
+  return PUBLIC_ZONES.includes(zone)
+}
+
+/**
  * May this viewer make a token copy of this card? Mirrors the engine's `clone_card` gate
  * (`view::sees_def` plus "not from a hand, a library or a sideboard" — a card shown on top of a
  * library is readable, but never copied): a seat still in the game
@@ -708,10 +719,18 @@ export function menuActionsFor(
   }
 
   if (zone === 'battlefield') {
-    out.push({ id: 'plus_one', label: 'Add +1/+1', group: 'counters' })
-    out.push({ id: 'minus_one', label: 'Add −1/−1', group: 'counters' })
+    // A card carries at most `MAX_CARD_COUNTERS` names: at the cap only the ones it already
+    // carries are offered (the engine refuses a new one).
+    if (canAddCardCounter(card, '+1/+1')) {
+      out.push({ id: 'plus_one', label: 'Add +1/+1', group: 'counters' })
+    }
+    if (canAddCardCounter(card, '-1/-1')) {
+      out.push({ id: 'minus_one', label: 'Add −1/−1', group: 'counters' })
+    }
     if (hasLoyalty(card)) {
-      out.push({ id: 'loyalty_up', label: 'Loyalty +1', group: 'counters' })
+      if (canAddCardCounter(card, 'loyalty')) {
+        out.push({ id: 'loyalty_up', label: 'Loyalty +1', group: 'counters' })
+      }
       // A counter floors at zero, so a step down from none changes nothing — and the engine
       // refuses an action that changes nothing rather than logging it.
       if ((card.counters.loyalty ?? 0) > 0) {
@@ -723,7 +742,9 @@ export function menuActionsFor(
     // Counters ride a card in every public zone (a suspended card's time counters in exile,
     // a graveyard card's), so each one already on it gets its own quick step.
     out.push(...counterSteps(card, zone))
-    out.push({ id: 'counter_custom', label: 'Add a counter…', group: 'counters' })
+    if (canAddCardCounter(card)) {
+      out.push({ id: 'counter_custom', label: 'Add a counter…', group: 'counters' })
+    }
     out.push(...commanderCastSteps(card))
   }
   if (zone === 'battlefield') {
@@ -1106,6 +1127,9 @@ export function rollAction(sides: number, count = 1): PlayAction {
     : { type: 'roll', sides: clamped.sides, count: clamped.count }
 }
 
+/** The engine's `MAX_HAND_SIZE` (`api/src/play/types.rs`): the most a `mulligan` redraws. */
+export const PLAY_HAND_SIZE_MAX = 30
+
 /** The engine's `MAX_RANDOM_CARDS`: cards one `random_from_hand` may pick. */
 export const PLAY_RANDOM_PICK_MAX = 20
 /** The engine's `MAX_RANDOM_CANDIDATES`: ids one `random_card` may propose. */
@@ -1245,20 +1269,20 @@ export function parseFromTop(raw: string | null): number | null {
 }
 
 /**
- * A "how many cards" answer for a **public, irreversible** library move (mill, exile from the
- * top, reveal) — an integer in 1..={@link PLAY_LIBRARY_COUNT_MAX}, or null for anything else
- * (a cancel, text, zero, a negative, past the bound).
- *
- * Strict where {@link parseCount} clamps: clamping is harmless for the private `look_top`
- * (the worst case is seeing one card more or fewer), but here a clamped "0" would mill a card
- * and a clamped "50" thirty, cards the player never asked to move, in front of the table.
+ * A whole number in `min..=max`, or null for anything else (a cancel, text, a fraction, a
+ * sign, out of range) — never clamped. The rule behind every count that moves cards in front
+ * of the table: a **public, irreversible** library move (mill, exile from the top, reveal —
+ * 1..={@link PLAY_LIBRARY_COUNT_MAX}), a random discard / exile, a mulligan. Strict where
+ * {@link parseCount} clamps: clamping is harmless for the private `look_top` (the worst case
+ * is seeing one card more or fewer), but here a clamped "0" would mill a card and a clamped
+ * "50" thirty, cards the player never asked to move.
  */
-export function parseLibraryCount(raw: string | null): number | null {
+export function parseStrictCount(raw: string | null, min: number, max: number): number | null {
   if (raw === null) return null
   const match = /^\s*(\d+)\s*$/.exec(raw)
   if (!match?.[1]) return null
   const value = Number.parseInt(match[1], 10)
-  if (value < 1 || value > PLAY_LIBRARY_COUNT_MAX) return null
+  if (value < min || value > max) return null
   return value
 }
 

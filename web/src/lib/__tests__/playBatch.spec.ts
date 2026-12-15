@@ -14,6 +14,7 @@ import {
   type PlayZoneVerbContext,
 } from '@/lib/playBatch'
 import type { PlayCardView, PlaySeatSnapshot } from '@/lib/api/play'
+import { MAX_CARD_COUNTERS } from '@/lib/playCounters'
 
 function card(id: number, overrides: Partial<PlayCardView> = {}): PlayCardView {
   return {
@@ -285,6 +286,23 @@ describe('the selection menu', () => {
       'to_exile_face_down',
       'to_command',
     ])
+  })
+
+  it('offers a counter only while every selected card can take it (the engine refuses all)', () => {
+    const full = Object.fromEntries(range(1, MAX_CARD_COUNTERS).map((i) => [`kind ${i}`, 1]))
+    const capped = card(1, { counters: full })
+    const ids = (cards: PlayCardView[]) =>
+      batchActionsFor('battlefield', cards, 'commander').map((a) => a.id)
+    // One card at its cap of names, none of them +1/+1 or −1/−1: no new name for the batch.
+    expect(ids([capped, card(2)])).not.toContain('plus_one')
+    expect(ids([capped, card(2)])).not.toContain('minus_one')
+    expect(ids([capped, card(2)])).not.toContain('counter_add')
+    // Removing one it carries is still fine.
+    expect(ids([capped, card(2)])).toContain('counter_remove')
+    // A name the capped card already carries always moves.
+    const withPlus = card(1, { counters: { ...full, 'kind 1': 0, '+1/+1': 2 } })
+    expect(ids([withPlus, card(2)])).toContain('plus_one')
+    expect(ids([withPlus, card(2)])).not.toContain('minus_one')
   })
 
   it('says untap when everything is tapped, and marks token-eating moves', () => {

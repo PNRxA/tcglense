@@ -50,9 +50,15 @@ pub(super) fn holder_of(card: &CardInstance) -> SeatId {
     }
 }
 
-/// Look up a card `actor` controls. A library card is never addressable this way — the
-/// actor was not shown it, so it reads as unknown — and neither is another seat's sideboard
-/// card ([`unseen_sideboard`]).
+/// Look up a card `actor` controls. A library card is never addressable this way — even one
+/// shown on top of a library: the library doors are the peek-driven ones — and a card the
+/// actor's view does not hold at all ([`knows_of`]: another seat's unrevealed hand card, any
+/// sideboard card but its own) is [`ActionError::NoSuchCard`] **before** any ownership
+/// answer, exactly what a made-up id gets. Opponents legitimately remember many hidden ids (a
+/// draw puts every drawn id in everyone else's `removed`, a bounced permanent keeps its id),
+/// so "`NotYourCard` = still in that hand, `NoSuchCard` = gone" would be an oracle — one that
+/// says which hand card was just re-minted face down. Only a card the actor's view holds (a
+/// public one, a hand card revealed or shown to it) gets [`ActionError::NotYourCard`].
 ///
 /// The one widening: a **face-down card in exile** answers to its owner *and* to its
 /// `visible_to` seat (the one seat that may look at it — a Gonti player may play the card it
@@ -66,7 +72,7 @@ pub(super) fn controlled(
     actor: SeatId,
 ) -> Result<&CardInstance, ActionError> {
     let card = state.cards.get(&id).ok_or(ActionError::NoSuchCard)?;
-    if card.zone == Zone::Library || unseen_sideboard(card, actor) {
+    if card.zone == Zone::Library || !knows_of(card, Some(actor), &shown_library_cards(state)) {
         return Err(ActionError::NoSuchCard);
     }
     if !answers_to(card, actor) {
@@ -123,12 +129,22 @@ pub(super) fn tracked_card(
     }
 }
 
-/// A card in a sideboard that is not `actor`'s: the one zone nobody but its owner is ever
-/// shown, so every action that names such an id answers [`ActionError::NoSuchCard`] —
-/// checked **before** any zone or ownership answer, which would otherwise confirm the id
-/// exists.
-pub(super) fn unseen_sideboard(card: &CardInstance, actor: SeatId) -> bool {
-    card.zone == Zone::Sideboard && card.owner != actor
+/// Look up a card any seat may hold, for the actions that reach across the table and insist
+/// on a zone themselves (`take_control`, an `attach` target): a card the actor's view does not
+/// hold ([`knows_of`] — another seat's unrevealed hand or sideboard card, an unshown library
+/// card) is [`ActionError::NoSuchCard`], like a made-up id, **before** the caller's zone
+/// answer, which would otherwise say the id exists and roughly where. A card it may read in a
+/// hidden zone (a revealed hand card, a shown library top) gets the caller's zone answer.
+pub(super) fn known_card(
+    state: &RoomState,
+    id: CardId,
+    actor: SeatId,
+) -> Result<&CardInstance, ActionError> {
+    let card = state.cards.get(&id).ok_or(ActionError::NoSuchCard)?;
+    if !knows_of(card, Some(actor), &shown_library_cards(state)) {
+        return Err(ActionError::NoSuchCard);
+    }
+    Ok(card)
 }
 
 // ---------- What a seat has been shown of its own library ----------

@@ -639,6 +639,24 @@ describe('usePlayTable — counters and trackers', () => {
     })
   }
 
+  it('sends a new card counter name as typed, and refuses one the engine would refuse', () => {
+    // The engine's `counter_name_fits` for a name new on a card — but never normalised: a card
+    // counter keeps its case (unlike a player counter).
+    const { api, store, send } = makeTable(withPiles())
+    const exiled = api.store.card(121)!
+    vi.spyOn(window, 'prompt').mockReturnValue('  Lore ')
+    api.runMenuAction('counter_custom', exiled)
+    expect(send).toHaveBeenLastCalledWith({ type: 'counter', card: 121, name: 'Lore', delta: 1 })
+    send.mockClear()
+    for (const bad of ['a\tb', '\u{1f600}'.repeat(13)]) {
+      vi.spyOn(window, 'prompt').mockReturnValue(bad)
+      api.runMenuAction('counter_custom', exiled)
+      expect(send).not.toHaveBeenCalled()
+      expect(store.lastError).toMatchObject({ id: null, code: 'invalid_counter_name' })
+    }
+    vi.restoreAllMocks()
+  })
+
   it('runs a menu sequence on an exile card: −1, −1 and the "−" is gone at zero', () => {
     const { api, store, send } = makeTable(withPiles())
     const exiled = () => api.store.card(121)!

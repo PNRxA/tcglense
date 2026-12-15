@@ -11,8 +11,9 @@ use super::tests::{
     play_from_hand, seat_of, started,
 };
 use super::types::{
-    Action, CardId, MAX_COMMANDER_CASTS, MAX_COUNTER_NAME, MAX_PLAYER_COUNTER_NAME_BYTES,
-    MAX_PLAYER_COUNTERS, PLAYER_COUNTERS, Patch, Placement, RoomState, SeatId, Zone,
+    Action, CardId, MAX_CARD_COUNTERS, MAX_COMMANDER_CASTS, MAX_COUNTER_NAME,
+    MAX_PLAYER_COUNTER_NAME_BYTES, MAX_PLAYER_COUNTERS, PLAYER_COUNTERS, Patch, Placement,
+    RoomState, SeatId, Zone,
 };
 use super::view;
 
@@ -1187,4 +1188,123 @@ fn knows_of_is_exactly_when_the_view_holds_the_card() {
             );
         }
     }
+}
+
+// ---------- How many counters a card may carry ----------
+
+/// Fill `card` with `MAX_CARD_COUNTERS` distinct names, one step each.
+fn fill_card(state: &mut RoomState, rng: &mut PlayRng, card: CardId) {
+    for n in 0..MAX_CARD_COUNTERS {
+        step(state, rng, ALICE, counter(card, &format!("kind {n}"), 1));
+    }
+    assert_eq!(card_of(state, card).counters.len(), MAX_CARD_COUNTERS);
+}
+
+#[test]
+fn a_card_carries_at_most_twelve_counter_names_and_existing_ones_still_move() {
+    assert_eq!(MAX_CARD_COUNTERS, 12, "the cap's refusal message says 12");
+    let (mut state, mut rng) = started(2);
+    let card = play_from_hand(&mut state, &mut rng, ALICE, 0);
+    fill_card(&mut state, &mut rng, card);
+    assert_eq!(
+        refused(
+            &mut state,
+            &mut rng,
+            ALICE,
+            counter(card, "one too many", 1)
+        ),
+        ActionError::Invalid("a card can carry at most 12 kinds of counter")
+    );
+    // An existing name still moves both ways, and the no-op rule still answers first.
+    step(&mut state, &mut rng, ALICE, counter(card, "kind 3", 4));
+    assert_eq!(card_of(&state, card).counters.get("kind 3"), Some(&5));
+    assert_eq!(
+        refused(
+            &mut state,
+            &mut rng,
+            ALICE,
+            counter(card, "one too many", -1)
+        ),
+        ActionError::Invalid("that card has none of that counter to remove")
+    );
+    // Taking one to zero frees its slot.
+    step(&mut state, &mut rng, ALICE, counter(card, "kind 0", -1));
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        counter(card, "one too many", 1),
+    );
+    assert_eq!(card_of(&state, card).counters.len(), MAX_CARD_COUNTERS);
+    // The cap is per card: another card starts empty.
+    let other = play_from_hand(&mut state, &mut rng, ALICE, 0);
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        counter(other, "one too many", 1),
+    );
+}
+
+#[test]
+fn a_new_card_counter_name_is_held_to_the_player_counter_bounds() {
+    let (mut state, mut rng) = started(2);
+    let card = play_from_hand(&mut state, &mut rng, ALICE, 0);
+    let emoji_13 = "\u{1f600}".repeat(13);
+    for name in ["poi\u{7}son", "tab\there", "new\nline", emoji_13.as_str()] {
+        assert_eq!(
+            refused(&mut state, &mut rng, ALICE, counter(card, name, 1)),
+            ActionError::Invalid("that counter name is out of bounds"),
+            "{name:?}"
+        );
+    }
+    // Within the bounds: 12 four-byte characters (48 bytes), 24 ASCII ones; stored as typed
+    // (trimmed, case kept — "+1/+1" and "Loyalty" are what a player means).
+    let emoji_12 = "\u{1f600}".repeat(12);
+    step(&mut state, &mut rng, ALICE, counter(card, &emoji_12, 1));
+    step(&mut state, &mut rng, ALICE, counter(card, "  Loyalty ", 3));
+    assert_eq!(card_of(&state, card).counters.get("Loyalty"), Some(&3));
+    assert_eq!(MAX_PLAYER_COUNTER_NAME_BYTES, 48);
+}
+
+#[test]
+fn a_table_saved_with_names_past_the_new_bounds_still_loads_and_its_counters_still_move() {
+    let (mut state, mut rng) = started(2);
+    let card = play_from_hand(&mut state, &mut rng, ALICE, 0);
+    // A table persisted before the bounds: a control character in one name, more names than
+    // the cap allows.
+    let legacy = "old\u{7}name".to_string();
+    {
+        let instance = state.cards.get_mut(&card).expect("card");
+        instance.counters.insert(legacy.clone(), 2);
+        for n in 0..MAX_CARD_COUNTERS {
+            instance.counters.insert(format!("legacy {n}"), 1);
+        }
+    }
+    let json = serde_json::to_string(&state).expect("serialise");
+    let mut state: RoomState = serde_json::from_str(&json).expect("an old table still loads");
+    // Its names still move and come off…
+    step(&mut state, &mut rng, ALICE, counter(card, &legacy, 1));
+    assert_eq!(card_of(&state, card).counters.get(&legacy), Some(&3));
+    step(&mut state, &mut rng, ALICE, counter(card, &legacy, -3));
+    step(&mut state, &mut rng, ALICE, counter(card, "legacy 4", -1));
+    // …and the same through a batch…
+    step(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::CounterCards {
+            cards: vec![card],
+            name: "legacy 5".to_string(),
+            delta: 2,
+        },
+    );
+    assert_eq!(card_of(&state, card).counters.get("legacy 5"), Some(&3));
+    // …while a new name waits until the card is back under the cap.
+    assert_eq!(card_of(&state, card).counters.len(), MAX_CARD_COUNTERS - 1);
+    step(&mut state, &mut rng, ALICE, counter(card, "fresh", 1));
+    assert_eq!(
+        refused(&mut state, &mut rng, ALICE, counter(card, "fresher", 1)),
+        ActionError::Invalid("a card can carry at most 12 kinds of counter")
+    );
 }

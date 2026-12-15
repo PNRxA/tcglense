@@ -1197,6 +1197,78 @@ fn from_top_puts_the_block_in_at_that_depth_in_list_order() {
 }
 
 #[test]
+fn from_top_counts_in_the_zone_without_the_batchs_own_cards_one_run_per_owner() {
+    let (mut state, mut rng) = started(2);
+    let hand = seat_of(&state, ALICE).hand.clone();
+    let [a, b, c, d] = [hand[0], hand[1], hand[2], hand[3]];
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        batch(vec![a, b, c, d], Zone::Graveyard),
+    );
+    assert_eq!(seat_of(&state, ALICE).graveyard, vec![a, b, c, d]);
+    // Cards already in the destination: the block lands contiguous, in list order, the first
+    // listed 3rd from the top of the pile as it stands without them — [C, D] + [A, B].
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        batch_at(vec![a, b], Zone::Graveyard, Placement::FromTop(3)),
+    );
+    assert_eq!(seat_of(&state, ALICE).graveyard, vec![c, d, a, b]);
+    // Listed in the other order, from deeper in the pile, beside a card from elsewhere.
+    let e = hand[4];
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        batch_at(vec![b, e, c], Zone::Graveyard, Placement::FromTop(2)),
+    );
+    assert_eq!(seat_of(&state, ALICE).graveyard, vec![d, b, e, c, a]);
+
+    // Different owners' libraries: each owner's cards are their own run from depth n.
+    let a1 = play_from_hand(&mut state, &mut rng, ALICE, 0);
+    let a2 = play_from_hand(&mut state, &mut rng, ALICE, 0);
+    let b1 = play_from_hand(&mut state, &mut rng, BOB, 0);
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::TakeControl {
+            card: b1,
+            x: None,
+            y: None,
+        },
+    );
+    let alice_before = seat_of(&state, ALICE).library.clone();
+    let bob_before = seat_of(&state, BOB).library.clone();
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        batch_at(vec![a1, b1, a2], Zone::Library, Placement::FromTop(2)),
+    );
+    let alice = &seat_of(&state, ALICE).library;
+    assert_eq!(alice[0], alice_before[0]);
+    assert_eq!(&alice[1..3], &[a1, a2]);
+    assert_eq!(&alice[3..], &alice_before[1..]);
+    let bob = &seat_of(&state, BOB).library;
+    assert_eq!(bob[0], bob_before[0]);
+    assert_eq!(bob[1], b1);
+    assert_eq!(&bob[2..], &bob_before[1..]);
+    assert_eq!(
+        last_log(&state),
+        format!(
+            "Alice put {}, {} and {} 2nd from the top of their owners' library",
+            name_of(&state, a1),
+            name_of(&state, b1),
+            name_of(&state, a2)
+        )
+    );
+}
+
+#[test]
 fn a_batch_of_one_from_top_logs_exactly_what_move_card_logs() {
     let (mut single, mut rng) = started(2);
     let (mut batched, mut rng2) = started(2);
@@ -1601,5 +1673,164 @@ fn a_revealed_hand_card_is_named_like_move_card_names_it() {
     assert_eq!(
         last_log(&state),
         "Alice put 2 cards from their hand on top of their library"
+    );
+}
+
+#[test]
+fn counter_cards_refuses_whole_when_one_card_is_at_its_cap_of_names() {
+    use crate::play::types::MAX_CARD_COUNTERS;
+    let (mut state, mut rng) = started(2);
+    let cards = board(&mut state, &mut rng, 2);
+    for n in 0..MAX_CARD_COUNTERS {
+        act(
+            &mut state,
+            &mut rng,
+            ALICE,
+            Action::Counter {
+                card: cards[0],
+                name: format!("kind {n}"),
+                delta: 1,
+            },
+        );
+    }
+    let counter_both = |name: &str| Action::CounterCards {
+        cards: cards.clone(),
+        name: name.to_string(),
+        delta: 1,
+    };
+    // A new name: the full card would change, so it is a refusal, never a skip — nothing at
+    // all is written, the other card included.
+    refused_cleanly(
+        &mut state,
+        &mut rng,
+        counter_both("one too many"),
+        ActionError::Invalid("a card can carry at most 12 kinds of counter"),
+    );
+    // A new name out of bounds refuses whole too.
+    refused_cleanly(
+        &mut state,
+        &mut rng,
+        counter_both("poi\u{7}son"),
+        ActionError::Invalid("that counter name is out of bounds"),
+    );
+    // A name the full card already carries moves on both.
+    act(&mut state, &mut rng, ALICE, counter_both("kind 2"));
+    assert_eq!(card_of(&state, cards[0]).counters.get("kind 2"), Some(&2));
+    assert_eq!(card_of(&state, cards[1]).counters.get("kind 2"), Some(&1));
+}
+
+// ---------- How many tokens a seat may own ----------
+
+fn live_tokens(state: &RoomState, seat: SeatId) -> usize {
+    state
+        .cards
+        .values()
+        .filter(|c| c.def.is_token && c.owner == seat && c.zone == Zone::Battlefield)
+        .count()
+}
+
+#[test]
+fn a_seat_owns_at_most_four_hundred_live_tokens_copies_included() {
+    use crate::play::engine::MAX_SEAT_TOKENS;
+    assert_eq!(MAX_SEAT_TOKENS, 400, "the cap's refusal message says 400");
+    let (mut state, mut rng) = started(2);
+    let own = play_from_hand(&mut state, &mut rng, ALICE, 0);
+    // 19 × 20 = 380, then a copy, then 19 more: 400 exactly.
+    for _ in 0..19 {
+        act(&mut state, &mut rng, ALICE, token("Soldier", 20));
+    }
+    act(&mut state, &mut rng, ALICE, Action::CloneCard { card: own });
+    act(&mut state, &mut rng, ALICE, token("Soldier", 19));
+    assert_eq!(live_tokens(&state, ALICE), MAX_SEAT_TOKENS);
+    let full = ActionError::Invalid("a seat can have at most 400 tokens on the table");
+    refused_cleanly(&mut state, &mut rng, token("Soldier", 1), full.clone());
+    refused_cleanly(
+        &mut state,
+        &mut rng,
+        Action::CloneCard { card: own },
+        full.clone(),
+    );
+    // A token handed to another seat is still its owner's.
+    let soldier = tokens_of(&state, "Soldier")[0];
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::GiveControl {
+            card: soldier,
+            to: BOB,
+        },
+    );
+    refused_cleanly(&mut state, &mut rng, token("Soldier", 1), full);
+    // The cap is per seat: Bob makes his own.
+    act(&mut state, &mut rng, BOB, token("Spirit", 20));
+    // A token leaving the battlefield ceases to exist, which frees its room (Bob controls
+    // the borrowed one now: he sends it home — to nowhere).
+    act(&mut state, &mut rng, BOB, mv(soldier, Zone::Graveyard));
+    assert_eq!(live_tokens(&state, ALICE), MAX_SEAT_TOKENS - 1);
+    act(&mut state, &mut rng, ALICE, token("Soldier", 1));
+    // A request that would cross the cap is refused whole, never cut short.
+    let three = tokens_of(&state, "Soldier")[..3].to_vec();
+    act(&mut state, &mut rng, ALICE, batch(three, Zone::Exile));
+    refused_cleanly(
+        &mut state,
+        &mut rng,
+        token("Soldier", 4),
+        ActionError::Invalid("a seat can have at most 400 tokens on the table"),
+    );
+    act(&mut state, &mut rng, ALICE, token("Soldier", 3));
+    assert_eq!(live_tokens(&state, ALICE), MAX_SEAT_TOKENS);
+}
+
+#[test]
+fn a_looker_moving_another_seats_face_down_exile_says_whose_exile() {
+    let (mut state, mut rng) = started(2);
+    // Two of Bob's permanents, taken and exiled face down by Alice: they wait in Bob's exile,
+    // Alice the one seat that may look.
+    let mut exiled = Vec::new();
+    for _ in 0..2 {
+        let id = play_from_hand(&mut state, &mut rng, BOB, 0);
+        act(
+            &mut state,
+            &mut rng,
+            ALICE,
+            Action::TakeControl {
+                card: id,
+                x: None,
+                y: None,
+            },
+        );
+        act(
+            &mut state,
+            &mut rng,
+            ALICE,
+            Action::MoveCard {
+                card: id,
+                zone: Zone::Exile,
+                placement: None,
+                x: None,
+                y: None,
+                face_down: Some(true),
+                face: None,
+            },
+        );
+        let card = card_of(&state, id);
+        assert!(card.face_down && card.visible_to == Some(ALICE) && card.owner == BOB);
+        exiled.push(id);
+    }
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::MoveCards {
+            cards: exiled,
+            zone: Zone::Battlefield,
+            placement: None,
+            face_down: Some(true),
+        },
+    );
+    assert_eq!(
+        last_log(&state),
+        "Alice moved 2 cards from Bob's exile to the battlefield"
     );
 }

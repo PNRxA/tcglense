@@ -331,6 +331,17 @@ describe('selection flows', () => {
     vi.restoreAllMocks()
   })
 
+  it('refuses a new counter name the engine would refuse, and sends nothing', () => {
+    const { api, selection, send } = makeTable()
+    for (const id of [111, 113]) selection.toggle(api.store.card(id)!)
+    // 13 four-byte characters: within 24 characters, past the engine's 48 bytes.
+    vi.spyOn(window, 'prompt').mockReturnValue('\u{1f600}'.repeat(13))
+    selection.run('counter_add')
+    expect(send).not.toHaveBeenCalled()
+    expect(api.store.lastError).toMatchObject({ id: null, code: 'invalid_counter_name' })
+    vi.restoreAllMocks()
+  })
+
   it('drops the whole selection on a zone the dragged card lands on', () => {
     const { api, selection, send } = makeTable()
     for (const id of [101, 102]) selection.toggle(api.store.card(id)!)
