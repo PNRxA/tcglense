@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, watchEffect } from 'vue'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { usePlayTableContext } from '@/composables/usePlayTable'
@@ -20,6 +20,12 @@ const card = computed<PlayCardView | null>(() => {
   const found = id === null ? null : (table.store.card(id) ?? null)
   if (!found || found.zone !== 'battlefield') return null
   return found.controller === table.store.mySeat?.id ? found : null
+})
+
+// …and forgets it: a picker closed that way never runs `close()`, and a remembered card would
+// pop the picker open uninvited the moment it came back under my control.
+watchEffect(() => {
+  if (table.giveControlFor.value !== null && card.value === null) close()
 })
 
 const receivers = computed(() =>

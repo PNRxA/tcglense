@@ -62,6 +62,7 @@ pub(super) fn life(
 /// that is empty, longer than [`MAX_COUNTER_NAME`] characters or
 /// [`MAX_PLAYER_COUNTER_NAME_BYTES`] UTF-8 bytes, or holds a control character.
 pub(super) fn player_counter_name(raw: &str) -> Option<String> {
+    // Checked on the raw text too: collapsing whitespace would swallow a tab or a newline.
     if raw.chars().any(char::is_control) {
         return None;
     }
@@ -70,9 +71,17 @@ pub(super) fn player_counter_name(raw: &str) -> Option<String> {
         .collect::<Vec<_>>()
         .join(" ")
         .to_lowercase();
-    let length = name.chars().count();
-    ((1..=MAX_COUNTER_NAME).contains(&length) && name.len() <= MAX_PLAYER_COUNTER_NAME_BYTES)
-        .then_some(name)
+    counter_name_fits(&name).then_some(name)
+}
+
+/// The bounds every counter name the table stores is held to — 1..=[`MAX_COUNTER_NAME`]
+/// characters, at most [`MAX_PLAYER_COUNTER_NAME_BYTES`] UTF-8 bytes, no control character —
+/// shared by a player counter ([`player_counter_name`], after normalising) and a **new** name
+/// on a card (`cards::counter_change`; a card counter name is stored as typed, trimmed).
+pub(super) fn counter_name_fits(name: &str) -> bool {
+    !name.chars().any(char::is_control)
+        && (1..=MAX_COUNTER_NAME).contains(&name.chars().count())
+        && name.len() <= MAX_PLAYER_COUNTER_NAME_BYTES
 }
 
 /// Any counter the seat wants to track, by a bounded free-text name ([`player_counter_name`];

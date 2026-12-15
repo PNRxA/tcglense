@@ -76,8 +76,10 @@ pub(super) fn draw(
             card.zone = Zone::Hand;
             // Off the library: nothing to carry, but a card entering a hand starts unshown.
             conceal(card);
-            // A zone change makes a new object (CR 400.7); a library card carries none anyway.
+            // A zone change makes a new object (CR 400.7); a library card carries none anyway,
+            // and arrives on its front face (as every move off the battlefield does, `relocate`).
             card.counters.clear();
+            card.face_index = 0;
         }
         changes.cards.insert(*id);
     }
@@ -204,6 +206,8 @@ fn hand_into_library_and_draw(
             card.zone = Zone::Library;
             conceal(card);
             card.counters.clear();
+            // A card turned over in hand goes back on its front (and so is drawn on it).
+            card.face_index = 0;
         }
         changes.cards.insert(*id);
     }
@@ -221,6 +225,7 @@ fn hand_into_library_and_draw(
         if let Some(card) = state.cards.get_mut(id) {
             card.zone = Zone::Hand;
             card.counters.clear();
+            card.face_index = 0;
         }
         changes.cards.insert(*id);
     }
@@ -323,7 +328,8 @@ pub(super) fn move_library_card(
     // A card the actor does not own is `NoSuchCard` before anything looks at its zone:
     // answering `NotYourCard`, or `WrongZone` for one that is not in a library, would let a
     // guessed or remembered id probe where another seat's cards are — another seat's
-    // sideboard included (this subsumes `unseen_sideboard`, which only covers that zone).
+    // sideboard and hand included (every card the actor's view lacks is a card it does not own,
+    // or one of its own unshown library cards, refused below).
     if instance.owner != actor {
         return Err(ActionError::NoSuchCard);
     }
@@ -819,10 +825,22 @@ pub(super) fn relocate(
         if from != to || into_exile_face_down {
             card.counters.clear();
         }
-        // Nothing turns a card over inside a sideboard (`toggle_face` refuses it there), so
-        // it waits on its front face — a card flipped in hand doesn't arrive stuck on its back.
-        if to == Zone::Sideboard {
+        // A card changing zones lands on its front face (the battlefield's arrival face is
+        // decided above, from `face`): a card flipped in hand to read its back must not show
+        // that back in a graveyard, sit on it on a shown library top, be drawn back on it, or
+        // wait on it in a sideboard (nothing turns a card over in there). A move within one
+        // zone keeps the face it shows.
+        if from != to && to != Zone::Battlefield {
             card.face_index = 0;
+        }
+        // Off the battlefield a card has no position: its last coordinates would follow it
+        // into a graveyard, exile, a hand or a library and back out to every viewer
+        // (`view::full_card_view` sends `x`/`y` for every visible card) — a fingerprint linking
+        // a re-minted face-down permanent to the card it later shows up as. Back to the centre
+        // every card starts at (`engine::start_game`).
+        if leaving_battlefield {
+            card.x = 0.5;
+            card.y = 0.5;
         }
     }
     if to == Zone::Battlefield {

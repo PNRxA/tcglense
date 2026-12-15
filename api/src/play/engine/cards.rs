@@ -13,16 +13,19 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{DateTime, Utc};
 
 use crate::play::engine::layout::{auto_slot, row_for};
-use crate::play::engine::log::{hidden_label, push_log, zone_label};
+use crate::play::engine::log::{hidden_label, public_name, push_log, zone_label};
+use crate::play::engine::players::counter_name_fits;
 use crate::play::engine::table::{
-    clamp01, controlled, holder_of, remove_from_zone, require_seat, seat_name, seat_pos,
-    set_revealed, tracked_card, unseen_sideboard,
+    clamp01, controlled, holder_of, known_card, remove_from_zone, require_seat, seat_name,
+    seat_pos, set_revealed, tracked_card,
 };
-use crate::play::engine::{ActionError, Changes, MAX_TOKEN_COUNT, MAX_TOTAL, valid_delta};
+use crate::play::engine::{
+    ActionError, Changes, MAX_SEAT_TOKENS, MAX_TOKEN_COUNT, MAX_TOTAL, valid_delta,
+};
 use crate::play::rng::PlayRng;
 use crate::play::types::{
-    CardDef, CardFace, CardId, CardInstance, LogKind, MAX_COMMANDER_CASTS, MAX_COUNTER_NAME,
-    RoomState, SeatId, Zone,
+    CardDef, CardFace, CardId, CardInstance, LogKind, MAX_CARD_COUNTERS, MAX_COMMANDER_CASTS,
+    MAX_COUNTER_NAME, RoomState, SeatId, Zone,
 };
 use crate::play::view::{sees_def, shown_library_cards};
 
@@ -121,10 +124,23 @@ pub(super) fn untap_all(
 }
 
 /// Transform / flip a double-faced card; a single-faced one just turns over. Deliberately
-/// not battlefield-only — reading the back of an MDFC in hand is the common case — which is
-/// why the log goes through [`hidden_label`]: a card still in a hand must not be named.
+/// not battlefield-only — reading the back of an MDFC in hand is the common case.
 /// Not in a sideboard, though: its owner already sees both faces there, and a turn the table
 /// can't see would only put a hidden card's id in everyone else's patch.
+///
+/// **A card the table can't read** (`log::public_name` is `None`: an unrevealed hand card — one
+/// shown to a seat included — or a face-down permanent) is turned as a private read of its
+/// other face: the version moves, but **no log line** is written (the engine's "at most one"),
+/// because "transformed" vs "turned over" would tell the table whether the hidden card is
+/// double-faced — and since a client offers "Transform" only for a card that has a back, so
+/// would any line at all. Nor does its id reach a viewer who can't read it: it is listed in
+/// `Changes::readers_only`, so `view::patch_for` sends it to the viewers who may read it (its
+/// owner, a seat it is shown to, the controller of a face-down permanent) and tells nobody
+/// else anything — no id in `removed` (a hand id they once saw land there would say *which*
+/// card was turned), and no unchanged scrubbed view of a face-down permanent (which would say
+/// which permanent was turned). All the rest of the table sees is the version moving. A
+/// publicly readable card keeps its line. A face-down card in exile is refused outright
+/// (below).
 pub(super) fn toggle_face(
     state: &mut RoomState,
     actor: SeatId,
@@ -139,7 +155,7 @@ pub(super) fn toggle_face(
     if instance.zone == Zone::Sideboard || (instance.zone == Zone::Exile && instance.face_down) {
         return Err(ActionError::WrongZone);
     }
-    let label = hidden_label(instance);
+    let name = public_name(instance);
     let mut flipped = false;
     if let Some(instance) = state.cards.get_mut(&card)
         && instance.def.faces.len() > 1
@@ -148,10 +164,15 @@ pub(super) fn toggle_face(
         flipped = true;
     }
     changes.cards.insert(card);
+    let Some(name) = name else {
+        // A private read: no line, and no id for anyone who can't see the card.
+        changes.readers_only.insert(card);
+        return Ok(());
+    };
     let text = if flipped {
-        format!("{who} transformed {label}")
+        format!("{who} transformed {name}")
     } else {
-        format!("{who} turned {label} over")
+        format!("{who} turned {name} over")
     };
     push_log(state, now, LogKind::Action, Some(actor), text);
 
@@ -295,12 +316,10 @@ pub(super) fn counter(
     let who = seat_name(state, actor);
     let trimmed = counter_step(&name, delta)?;
     let instance = countable(state, card, actor)?;
-    let before = instance.counters.get(&trimmed).copied().unwrap_or(0);
-    let total = counter_total(before, delta);
     // A step the floor or the ceiling swallows whole would log a change that never happened.
-    if total == before {
+    let Some((before, total)) = counter_change(instance, &trimmed, delta)? else {
         return Err(unchanged_counter(delta));
-    }
+    };
     let label = hidden_label(instance);
     if let Some(instance) = state.cards.get_mut(&card) {
         set_counter(instance, &trimmed, total);
@@ -366,6 +385,38 @@ pub(super) fn counter_step(name: &str, delta: i32) -> Result<String, ActionError
         return Err(ActionError::Invalid("that counter change is out of bounds"));
     }
     Ok(trimmed)
+}
+
+/// What a (shape-checked) step does to one card: `(before, after)`, or `None` when it changes
+/// nothing (the single `counter` refuses that, a `counter_cards` batch skips the card). A step
+/// that puts a **new** name on the card — one it does not carry — is held to the bounds every
+/// stored counter name keeps (`players::counter_name_fits`: no control character, at most
+/// [`MAX_PLAYER_COUNTER_NAME_BYTES`](crate::play::types::MAX_PLAYER_COUNTER_NAME_BYTES) bytes)
+/// and refused past [`MAX_CARD_COUNTERS`] names on the card; a name the card already carries
+/// always moves, so a table saved before those bounds keeps working. Both refusals are
+/// [`ActionError::Invalid`] — a batch refuses whole on them (never a skip: the card *would*
+/// change).
+pub(super) fn counter_change(
+    card: &CardInstance,
+    name: &str,
+    delta: i32,
+) -> Result<Option<(i32, i32)>, ActionError> {
+    let before = card.counters.get(name).copied().unwrap_or(0);
+    let total = counter_total(before, delta);
+    if total == before {
+        return Ok(None);
+    }
+    if before == 0 {
+        if !counter_name_fits(name) {
+            return Err(ActionError::Invalid("that counter name is out of bounds"));
+        }
+        if card.counters.len() >= MAX_CARD_COUNTERS {
+            return Err(ActionError::Invalid(
+                "a card can carry at most 12 kinds of counter",
+            ));
+        }
+    }
+    Ok(Some((before, total)))
 }
 
 /// A counter's total after a (validated) step: saturating, floored at 0, capped at
@@ -509,11 +560,9 @@ pub(super) fn attach(
             if target == card {
                 return Err(ActionError::Invalid("a card can't attach to itself"));
             }
-            let other = state.cards.get(&target).ok_or(ActionError::NoSuchCard)?;
-            // Another seat's sideboard card is an id nobody but its owner knows exists.
-            if unseen_sideboard(other, actor) {
-                return Err(ActionError::NoSuchCard);
-            }
+            // A card the actor's view lacks (another seat's hand or sideboard card, an unshown
+            // library card) answers like an id that never existed.
+            let other = known_card(state, target, actor)?;
             if other.zone != Zone::Battlefield {
                 return Err(ActionError::WrongZone);
             }
@@ -547,11 +596,9 @@ pub(super) fn take_control(
     changes: &mut Changes,
 ) -> Result<(), ActionError> {
     let who = seat_name(state, actor);
-    let instance = state.cards.get(&card).ok_or(ActionError::NoSuchCard)?;
-    // Another seat's sideboard card answers like an id that never existed.
-    if unseen_sideboard(instance, actor) {
-        return Err(ActionError::NoSuchCard);
-    }
+    // A card the actor's view lacks (another seat's hand or sideboard card, an unshown library
+    // card) answers like an id that never existed — before the zone answer.
+    let instance = known_card(state, card, actor)?;
     if instance.zone != Zone::Battlefield {
         return Err(ActionError::WrongZone);
     }
@@ -661,7 +708,8 @@ fn change_controller(
 /// ([`MAX_TOKEN_CARD_ID`]), the type line ([`MAX_TOKEN_TEXT`]), the power/toughness
 /// ([`MAX_TOKEN_PT`]) and the colours (letters from [`COLOR_LETTERS`], deduplicated, so at
 /// most five). A token lives in `state.cards` and rides every snapshot to every viewer —
-/// an unbounded one would be a cheap way to make the table unusable for everyone.
+/// an unbounded one would be a cheap way to make the table unusable for everyone — so a seat's
+/// live tokens are bounded too ([`check_token_room`], copies included).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn create_token(
     state: &mut RoomState,
@@ -705,6 +753,7 @@ pub(super) fn create_token(
     }
     let colors = dedup_colors(colors)?;
     let pos = require_seat(state, actor)?;
+    check_token_room(state, actor, count)?;
     let has_image = card_id.is_some();
     let def = CardDef {
         card_id,
@@ -819,15 +868,14 @@ pub(super) fn clone_card(
 ) -> Result<(), ActionError> {
     let who = seat_name(state, actor);
     let instance = state.cards.get(&card).ok_or(ActionError::NoSuchCard)?;
-    // Another seat's sideboard card answers like an id that never existed — checked first,
-    // ahead of any zone answer (`sees_def` already says no to it; this keeps the order
-    // explicit, like every other card-addressed arm).
+    // A card the actor may not read answers like an id that never existed — checked first,
+    // ahead of any zone answer (another seat's sideboard or unrevealed hand card included).
     // `shown_library_cards` is the view's own set: a card on top of a library that its owner
     // shows the table (`view::shown_top`) is readable by every seat, exactly as the view
     // renders it — so an unshown library card stays `NoSuchCard` (no existence oracle) while
     // a shown one gets the zone answer below.
     let shown = shown_library_cards(state);
-    if unseen_sideboard(instance, actor) || !sees_def(instance, Some(actor), &shown) {
+    if !sees_def(instance, Some(actor), &shown) {
         return Err(ActionError::NoSuchCard);
     }
     // Copying is limited to the public zones — battlefield, graveyard, exile, command —
@@ -842,6 +890,7 @@ pub(super) fn clone_card(
         Zone::Battlefield | Zone::Graveyard | Zone::Exile | Zone::Command => {}
     }
     let pos = require_seat(state, actor)?;
+    check_token_room(state, actor, 1)?;
     let mut def = instance.def.clone();
     def.is_token = true;
     def.is_commander = false;
@@ -916,6 +965,25 @@ pub(super) fn clone_card(
     changes.seats.insert(actor);
     push_log(state, now, LogKind::Action, Some(actor), text);
 
+    Ok(())
+}
+
+/// Would `count` more tokens keep the actor's live tokens — the tokens it owns on the
+/// battlefield, copies included (a token leaving the battlefield is deleted, so these are all
+/// that exist) — within [`MAX_SEAT_TOKENS`]? A token rides every snapshot to every viewer: the
+/// per-action bound ([`MAX_TOKEN_COUNT`]) alone, repeated at the socket's frame rate, would let
+/// one seat grow the table without end. Refused [`ActionError::Invalid`], nothing made.
+fn check_token_room(state: &RoomState, actor: SeatId, count: u32) -> Result<(), ActionError> {
+    let live = state
+        .cards
+        .values()
+        .filter(|c| c.def.is_token && c.owner == actor && c.zone == Zone::Battlefield)
+        .count();
+    if live + count as usize > MAX_SEAT_TOKENS {
+        return Err(ActionError::Invalid(
+            "a seat can have at most 400 tokens on the table",
+        ));
+    }
     Ok(())
 }
 

@@ -227,7 +227,11 @@ describe('ReleaseCalendarView', () => {
     )
     expect(sections[1]!.text()).toContain('Secret Lair drop')
 
-    // What the set ships, nested and linked.
+    // What the set ships, nested and linked — collapsed behind its count until opened.
+    const ships = august.get('button[aria-expanded="false"]')
+    expect(ships.text()).toContain('1 preconstructed deck · 1 sealed product')
+    expect(wrapper.find('a[href="/sealed/mtg/5551"]').exists()).toBe(false)
+    await ships.trigger('click')
     expect(wrapper.find('a[href="/decks/mtg/precons/squirreled-away-blc"]').text()).toContain(
       'Squirreled Away',
     )

@@ -207,6 +207,12 @@ describe('resource-kind wording', () => {
     ]) {
       expect(mcp.notGranted).toContain(absent)
     }
+    // Never overclaimed: its seat does see a hidden card shown to it (a hand card shown or
+    // revealed, a revealed library top, a face-down exiled card it may look at) and a
+    // face-down permanent it controls (given to it, or taken — a move like any other).
+    expect(mcp.notGranted).toContain(
+      'see another player’s hidden cards except those shown to its seat or that it controls',
+    )
     // …and stays out of what the grant does. The username and display currency are read
     // (get_account) but never written: account settings stay out of the write level.
     for (const absent of ['email', 'password', 'api key', 'scan']) {

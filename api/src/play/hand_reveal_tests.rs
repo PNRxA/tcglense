@@ -159,7 +159,8 @@ fn refused(state: &mut RoomState, rng: &mut PlayRng, actor: SeatId, action: Acti
 /// `shown_to` is the whole list for the owner and at most `[me]` for anyone else; a seat's
 /// `hand` list is exactly the hand cards that chair may see, in hand order; and the patch
 /// sends a changed card in `cards` iff the chair may see it, else in `removed` — for a
-/// private show only to the seat it names, nowhere for anyone else.
+/// private show only to the seat it names, nowhere for anyone else; a change only the card's
+/// readers can see (`readers_only`), to them alone and nowhere for anyone else.
 fn assert_no_leak(state: &RoomState, changes: &Changes) {
     for viewer in VIEWERS {
         let snap = view::snapshot_for(state, viewer);
@@ -233,10 +234,13 @@ fn assert_no_leak(state: &RoomState, changes: &Changes) {
             assert!(!patch.removed.contains(&remint.new), "{viewer:?}");
         }
         for id in &changes.cards {
-            let visible = state
-                .cards
-                .get(id)
-                .is_some_and(|c| view::card_view_with(c, viewer, &shown).is_some());
+            // A change only the card's readers can see (`readers_only`) reaches nobody else,
+            // not even as an unchanged scrubbed view.
+            let readers_only = changes.readers_only.contains(id);
+            let visible = state.cards.get(id).is_some_and(|c| {
+                view::card_view_with(c, viewer, &shown).is_some()
+                    && (!readers_only || view::sees_def(c, viewer, &shown))
+            });
             assert_eq!(
                 patch.cards.iter().any(|c| c.id == *id),
                 visible,
@@ -244,6 +248,7 @@ fn assert_no_leak(state: &RoomState, changes: &Changes) {
             );
             let told_to_forget = !visible
                 && !fresh.contains(id)
+                && !readers_only
                 && changes
                     .private_to
                     .get(id)
@@ -767,7 +772,8 @@ fn show_hand_refusals_change_nothing() {
     let h = hand(&state, ALICE);
 
     let cases: Vec<(Action, ActionError)> = vec![
-        (show(BOB, Some(vec![bobs]), true), ActionError::NotYourCard),
+        // Bob's unrevealed hand card is not in Alice's view: a made-up id's answer.
+        (show(BOB, Some(vec![bobs]), true), ActionError::NoSuchCard),
         (
             show(BOB, Some(vec![commander]), true),
             ActionError::WrongZone,
@@ -808,7 +814,7 @@ fn show_hand_refusals_change_nothing() {
         // A good card beside a bad one: nothing at all is shown.
         (
             show(BOB, Some(vec![h[0], bobs]), true),
-            ActionError::NotYourCard,
+            ActionError::NoSuchCard,
         ),
         (
             show(BOB, None, false),
@@ -873,15 +879,22 @@ fn show_hand_never_names_a_card_and_the_log_keeps_shown_cards_hidden() {
         show(CARA, Some(vec![h[2]]), false),
     );
     lines.push(last_log(&state));
-    // A line that names the card where it sits (`hidden_label`) still calls a card shown
-    // to one seat "a card": the log is public.
-    step(
+    // A card shown to one seat is still hidden from the table (the log is public): turning
+    // it over is a private read — no line at all, one version — and the seat it is shown to
+    // follows it while everyone else hears nothing.
+    let version = state.version;
+    let log_len = state.log.len();
+    let out = engine::apply(
         &mut state,
-        &mut rng,
         ALICE,
         Action::ToggleFace { card: h[0] },
-    );
-    assert_eq!(last_log(&state), "Alice turned a card over");
+        &mut rng,
+        now(),
+    )
+    .expect("a private turn");
+    assert_eq!(state.version, version + 1);
+    assert_eq!(state.log.len(), log_len);
+    assert_no_leak(&state, &out.changes);
     // A hand → library move of a shown card is "a card" too (`move_label`).
     step(&mut state, &mut rng, ALICE, mv(h[1], Zone::Library));
     assert_eq!(last_log(&state), "Alice put a card on top of their library");

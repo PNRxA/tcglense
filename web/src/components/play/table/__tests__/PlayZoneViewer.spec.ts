@@ -779,6 +779,45 @@ describe('PlayZoneViewer, counters and commander tax off the battlefield', () =>
     expect(send).not.toHaveBeenCalled()
   })
 
+  // The engine's `tracked_card` answers `wrong_zone` for a commander cast (or a counter) on a
+  // card in a hand, library or sideboard — so my own sideboard and my own revealed library top
+  // offer no steppers, though they are piles of mine the viewer opens; my graveyard, a public
+  // zone, still does.
+  it.each([
+    ['sideboard', 'sideboard', false],
+    ['revealed library top', 'library', false],
+    ['graveyard', 'graveyard', true],
+  ] as const)('tax steppers for a commander in my %s', async (_, zone, offered) => {
+    const store = usePlayRoomStore()
+    const commander = {
+      ...card(12, 'Kenrith'),
+      def: { ...def('Kenrith'), is_commander: true },
+      zone,
+      commander_casts: 1,
+    }
+    const pile = zone === 'library' ? { library_top: [12] } : { [zone]: [12] }
+    store.handleMessage({
+      type: 'snapshot',
+      snapshot: { ...snapshot(), seats: [{ ...seat(), ...pile }], cards: [commander] },
+    })
+    let table!: ReturnType<typeof usePlayTable>
+    const Host = defineComponent({
+      setup() {
+        table = usePlayTable()
+        return () => h(PlayZoneViewer)
+      },
+    })
+    mounted.push(
+      mount(Host, { global: { plugins: [[VueQueryPlugin, { queryClient: new QueryClient() }]] } }),
+    )
+    table.openViewer({ kind: 'zone', seatId: MINE, zone })
+    await nextTick()
+    await nextTick()
+    expect(document.body.textContent).toContain('Kenrith')
+    expect(document.body.querySelector('[data-play-card-counters]') !== null).toBe(offered)
+    expect(byLabel('Record a cast from the command zone') !== null).toBe(offered)
+  })
+
   it('shows their exiled card’s counters but offers me nothing to change', async () => {
     const { send } = await mountPile(THEIRS, 'exile')
     expect(

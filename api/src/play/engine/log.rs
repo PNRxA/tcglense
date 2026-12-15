@@ -299,20 +299,22 @@ pub(super) struct LibraryLanding {
 
 /// The one line of a `move_cards` batch of two or more (one card logs `move_card`'s own
 /// line). A few public cards are named ([`batch_names`]); anything else is a count, and — when
-/// every card left the same zone, `from` — where they came from (zone sizes are public, so
-/// this says nothing new). Into a library it says where, as a single move does.
+/// every card left the same zone, `from`, with whose it was (`their`, `Bob's` — a looker moving
+/// face-down cards out of another seat's exile — or `their owners'`) — where they came from
+/// (zone sizes and owners are public, so this says nothing new). Into a library it says where,
+/// as a single move does.
 pub(super) fn batch_move_text(
     who: &str,
     labels: &[Option<String>],
-    from: Option<Zone>,
+    from: Option<(Zone, String)>,
     to: Zone,
     all_face_down: bool,
     library: Option<LibraryLanding>,
 ) -> String {
     let what = match (batch_names(labels), from) {
         (Some(names), _) => names,
-        (None, Some(from)) => format!(
-            "{} from their {}",
+        (None, Some((from, whose))) => format!(
+            "{} from {whose} {}",
             cards_phrase(labels.len()),
             zone_label(from)
         ),

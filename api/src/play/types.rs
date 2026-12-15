@@ -167,6 +167,11 @@ pub const PLAYER_COUNTERS: [&str; 8] = [
 ];
 /// How many distinct player counters (non-zero names) one seat may hold at once.
 pub const MAX_PLAYER_COUNTERS: usize = 12;
+/// How many distinct counter names one card may carry at once — the player counters' bound:
+/// every patch resends a changed card's whole `counters` map, and a batch can touch 400 cards
+/// in one frame, so the MCP answers' worst case is pinned at this many names per card. A new
+/// name past it is refused; an existing one still moves.
+pub const MAX_CARD_COUNTERS: usize = MAX_PLAYER_COUNTERS;
 /// The most times a commander's casts from the command zone may be recorded
 /// ([`CardInstance::commander_casts`]); the tax is twice it.
 pub const MAX_COMMANDER_CASTS: i32 = 99;
@@ -176,7 +181,7 @@ pub const MAX_COUNTER_NAME: usize = 24;
 /// A player counter's name is also at most this many UTF-8 bytes once normalised (on top of
 /// [`MAX_COUNTER_NAME`] chars): it keeps the assistant summary's worst case bounded — six seats
 /// × [`MAX_PLAYER_COUNTERS`] names of 24 four-byte characters would push it past its cap, and
-/// the summary can only shed log lines.
+/// the summary can only shed log lines. A new counter name on a card is held to it too.
 pub const MAX_PLAYER_COUNTER_NAME_BYTES: usize = 48;
 pub const MAX_CHAT: usize = 500;
 pub const MAX_LOG: usize = 300;
@@ -734,7 +739,9 @@ pub enum Action {
     },
     /// Untap everything the actor controls.
     UntapAll,
-    /// Transform / flip to the other face (DFCs; a single-faced card is unchanged).
+    /// Transform / flip to the other face (DFCs; a single-faced card is unchanged). On a card
+    /// the table can't read (an unrevealed hand card, a face-down permanent) it is a private
+    /// read: one version, no log line.
     ToggleFace {
         card: CardId,
     },
@@ -748,8 +755,9 @@ pub enum Action {
         face_down: bool,
     },
     /// Hand the look at a face-down card in exile to `seat` (or to nobody, `None`). Its owner
-    /// or its current `visible_to` seat only. The ownership check runs first: a card the actor
-    /// neither holds nor may look at is `NotYourCard`, a library id `NoSuchCard`; `WrongZone`
+    /// or its current `visible_to` seat only. The ownership check runs first: a card not in
+    /// the actor's view (a library card, another seat's unrevealed hand or sideboard card) is
+    /// `NoSuchCard`, one it sees but neither holds nor may look at `NotYourCard`; `WrongZone`
     /// is only a card the actor holds that is not face down in exile; an unknown seat is
     /// `NoSuchSeat`, a seat out of the game `Invalid` (like `give_control`), and handing the
     /// look to whoever already has it (`None` to nobody included) `Invalid` ("already …").
@@ -761,7 +769,9 @@ pub enum Action {
     /// battlefield, graveyard, exile, command (a suspended card's time counters) — result ≤ 0
     /// removes it. Counters are cleared whenever the card changes zones. Never on a face-down
     /// card in exile (`wrong_zone` to its owner and its `visible_to` seat, `not_your_card` to
-    /// anyone else).
+    /// anyone else). A card carries at most `MAX_CARD_COUNTERS` names; a name new on the card
+    /// holds no control character and is at most 48 bytes (a name it already carries always
+    /// moves).
     Counter {
         card: CardId,
         name: String,
@@ -828,7 +838,8 @@ pub enum Action {
         /// next free slot of its type's row (a missing field reads as no position).
         x: Option<f32>,
         y: Option<f32>,
-        /// How many identical tokens (1..=20).
+        /// How many identical tokens (1..=20; a seat owns at most 400 live tokens, copies
+        /// included — a request past that is refused whole).
         count: u32,
     },
     /// Copy, as a token under the actor's control, any card the actor can see in a public
@@ -944,8 +955,12 @@ pub enum Action {
         cards: Vec<CardId>,
         tapped: bool,
     },
-    /// `counter` for many battlefield cards at once (all or nothing, one log line). A card the
-    /// step would not change is skipped; refused (as `counter` is) only when none would change.
+    /// `counter` for many cards at once (all or nothing, one log line): each a card `counter`
+    /// accepts — any public-zone card the actor may count on (the battlefield by its
+    /// controller, a graveyard, face-up exile or the command zone by its owner). A card the
+    /// step would not change is skipped; refused (as `counter` is) only when none would change,
+    /// or whole when any card refuses (a card at `MAX_CARD_COUNTERS` names given a new one
+    /// included).
     CounterCards {
         cards: Vec<CardId>,
         name: String,

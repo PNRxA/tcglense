@@ -11,10 +11,11 @@ import type {
  * The online table's counters, trackers and designations — the vocabulary and the bounds.
  *
  * **Mirrors `api/src/play/types.rs`** (`PLAYER_COUNTERS`, `MAX_PLAYER_COUNTERS`,
- * `MAX_COUNTER_NAME`, `MAX_PLAYER_COUNTER_NAME_BYTES`, `Designation`, `SeatFlag`, `DayNight`) and the engine's
- * `player_counter_name` (`api/src/play/engine/players.rs`). The engine is the authority and
- * re-validates everything; this file exists so the table never offers a button the engine
- * can only refuse (a "−" at zero, a 13th counter, a name it would reject).
+ * `MAX_CARD_COUNTERS`, `MAX_COUNTER_NAME`, `MAX_PLAYER_COUNTER_NAME_BYTES`, `Designation`,
+ * `SeatFlag`, `DayNight`) and the engine's `player_counter_name` / `counter_name_fits`
+ * (`api/src/play/engine/players.rs`). The engine is the authority and re-validates everything;
+ * this file exists so the table never offers a button the engine can only refuse (a "−" at
+ * zero, a 13th counter, a name it would reject).
  *
  * Deliberately **not** the life counter tool's vocabulary (`lib/lifeCounters.ts`): that tool is
  * a different surface with its own stored columns, and coupling the two would make a change to
@@ -42,6 +43,11 @@ export const MAX_COUNTER_NAME = 24
 export const MAX_PLAYER_COUNTER_NAME_BYTES = 48
 /** How many distinct (non-zero) player counters one seat may hold at once. */
 export const MAX_PLAYER_COUNTERS = 12
+/**
+ * The engine's `MAX_CARD_COUNTERS`: how many distinct counter names one card may carry. A new
+ * name past it is refused; a name the card already carries always still moves.
+ */
+export const MAX_CARD_COUNTERS = 12
 
 /** How a suggested counter reads when it is a label rather than a key. */
 const COUNTER_LABELS: Record<string, string> = {
@@ -62,21 +68,48 @@ export function playerCounterLabel(name: string): string {
   return name.charAt(0).toUpperCase() + name.slice(1)
 }
 
+/** Rust's `char::is_control`: C0 controls, DEL and the C1 range. */
+function hasControlChar(raw: string): boolean {
+  for (const ch of raw) {
+    const code = ch.codePointAt(0) ?? 0
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return true
+  }
+  return false
+}
+
+/**
+ * The engine's `counter_name_fits`: 1..=24 characters, at most 48 UTF-8 bytes, no control
+ * character — the bounds a player counter's name (after normalising) and a name **new** on a
+ * card are both held to. Checks only: a card counter's name is sent as typed (trimmed), its
+ * case kept.
+ */
+export function counterNameFits(name: string): boolean {
+  if (hasControlChar(name)) return false
+  const length = [...name].length
+  if (length < 1 || length > MAX_COUNTER_NAME) return false
+  return new TextEncoder().encode(name).length <= MAX_PLAYER_COUNTER_NAME_BYTES
+}
+
 /**
  * The engine's `player_counter_name`, client-side: whitespace trimmed and collapsed,
  * lowercased, 1..=24 characters and at most 48 UTF-8 bytes, no control characters — or `null`
  * for a name it would refuse.
  */
 export function normalizeCounterName(raw: string): string | null {
-  // Rust's `char::is_control`: C0 controls, DEL and the C1 range.
-  for (const ch of raw) {
-    const code = ch.codePointAt(0) ?? 0
-    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return null
-  }
+  // Checked on the raw text too: collapsing whitespace would swallow a tab or a newline.
+  if (hasControlChar(raw)) return null
   const name = raw.trim().split(/\s+/).join(' ').toLowerCase()
-  const length = [...name].length
-  if (length < 1 || length > MAX_COUNTER_NAME) return null
-  return new TextEncoder().encode(name).length <= MAX_PLAYER_COUNTER_NAME_BYTES ? name : null
+  return counterNameFits(name) ? name : null
+}
+
+/**
+ * Whether a card may take a step of counter `name` (omitted: some name it doesn't carry yet) —
+ * one it already carries always moves; a new one only while the card carries fewer than
+ * {@link MAX_CARD_COUNTERS} names.
+ */
+export function canAddCardCounter(card: Pick<PlayCardView, 'counters'>, name?: string): boolean {
+  if (name !== undefined && (card.counters[name] ?? 0) > 0) return true
+  return Object.values(card.counters).filter((value) => value !== 0).length < MAX_CARD_COUNTERS
 }
 
 /** One player counter as a row: poison first, then the suggestions' order, then by name. */

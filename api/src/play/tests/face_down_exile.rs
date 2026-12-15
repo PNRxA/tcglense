@@ -732,10 +732,11 @@ fn only_the_owner_and_the_looker_may_act_and_every_refusal_changes_nothing() {
         refused(&mut state, &mut rng, ALICE, let_look(on_board, Some(BOB))),
         ActionError::WrongZone
     );
-    // A look handed on does not lend the card's other zones: Bob can't touch Alice's hand.
+    // A look handed on does not lend the card's other zones: Bob can't touch Alice's hand —
+    // he can't even see that card is there (a made-up id's answer).
     assert_eq!(
         refused(&mut state, &mut rng, BOB, mv(in_hand, Zone::Graveyard)),
-        ActionError::NotYourCard
+        ActionError::NoSuchCard
     );
 }
 

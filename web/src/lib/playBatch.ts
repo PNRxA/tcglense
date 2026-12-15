@@ -7,6 +7,7 @@ import type {
 } from '@/lib/api/play'
 import type { PlaySelectZone } from '@/lib/playSelection'
 import { isFaceDownExile } from '@/lib/playTable'
+import { canAddCardCounter } from '@/lib/playCounters'
 
 /**
  * Moving many cards at once, as socket frames — pure, so every flow can be asserted as the exact
@@ -341,15 +342,27 @@ export function batchActionsFor(
         ? { id: 'tap', label: 'Tap', group: 'state' }
         : { id: 'untap', label: 'Untap', group: 'state' },
     )
-    out.push({ id: 'plus_one', label: 'Add +1/+1', group: 'counters' })
-    out.push({ id: 'minus_one', label: 'Add −1/−1', group: 'counters' })
+    // The engine refuses the whole batch when any one card can't take a new name (it carries
+    // `MAX_CARD_COUNTERS` others), so a preset is offered only while every card can take it.
+    if (cards.every((card) => canAddCardCounter(card, '+1/+1'))) {
+      out.push({ id: 'plus_one', label: 'Add +1/+1', group: 'counters' })
+    }
+    if (cards.every((card) => canAddCardCounter(card, '-1/-1'))) {
+      out.push({ id: 'minus_one', label: 'Add −1/−1', group: 'counters' })
+    }
   } else {
     out.push({ id: 'play', label: zone === 'command' ? 'Cast' : 'Play', group: 'state' })
   }
   // The free-named counters, wherever the single-card menu offers them — and only while some
-  // selected card can carry one (a selection of face-down exiled cards can't).
-  if (cards.some(takesCounters)) {
-    out.push({ id: 'counter_add', label: 'Add a counter…', group: 'counters' })
+  // selected card can carry one (a selection of face-down exiled cards can't). A new name is
+  // offered only while every card it would go on is under its cap, as the single-card menu
+  // does: the name is typed after the choice, so the bar can't tell whether a card at its cap
+  // already carries it (the engine's whole-batch refusal stays the backstop).
+  const counted = cards.filter(takesCounters)
+  if (counted.length > 0) {
+    if (counted.every((card) => canAddCardCounter(card))) {
+      out.push({ id: 'counter_add', label: 'Add a counter…', group: 'counters' })
+    }
     if (cards.some((card) => takesCounters(card) && counterChipsAny(card))) {
       out.push({ id: 'counter_remove', label: 'Remove a counter…', group: 'counters' })
     }

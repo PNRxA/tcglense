@@ -1203,16 +1203,20 @@ pub(super) mod tests {
         counters
     }
 
-    /// `MAX_PLAYER_COUNTERS` distinct card counter names of `MAX_COUNTER_NAME` characters,
-    /// each mostly the `"` that JSON doubles, at the highest total.
+    /// The costliest legal counters a card may carry: `MAX_CARD_COUNTERS` distinct names at the
+    /// highest total. A name new on a card is held to a player counter's bounds
+    /// (`players::counter_name_fits`: `MAX_COUNTER_NAME` characters and
+    /// `MAX_PLAYER_COUNTER_NAME_BYTES` bytes), so the costliest names are
+    /// [`worst_player_counters`]' — a card's keeps its case, which costs JSON nothing.
     pub(in crate::mcp::tools::play) fn worst_counters() -> BTreeMap<String, i32> {
-        use crate::play::types::{MAX_COUNTER_NAME, MAX_PLAYER_COUNTERS};
-        (0..MAX_PLAYER_COUNTERS)
-            .map(|n| {
-                let name = format!("{}{n:02}", "\"".repeat(MAX_COUNTER_NAME - 2));
-                (name, 9999)
-            })
-            .collect()
+        use crate::play::types::{MAX_CARD_COUNTERS, MAX_PLAYER_COUNTERS};
+        assert_eq!(
+            MAX_CARD_COUNTERS, MAX_PLAYER_COUNTERS,
+            "one shape serves both bounds"
+        );
+        let counters = worst_player_counters();
+        assert_eq!(counters.len(), MAX_CARD_COUNTERS, "distinct names");
+        counters
     }
 
     #[test]
