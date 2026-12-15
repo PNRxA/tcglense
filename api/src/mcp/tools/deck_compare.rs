@@ -58,7 +58,7 @@ pub struct CompareDecksInput {
     #[serde(default)]
     #[schemars(range(min = 1))]
     pub other_snapshot_id: Option<i64>,
-    /// Game id; default "mtg" (the only game).
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,

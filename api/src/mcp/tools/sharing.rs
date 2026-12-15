@@ -69,7 +69,7 @@ pub enum SharingTarget {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct GetSharingInput {
-    /// Default "mtg" (the only game).
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -85,7 +85,7 @@ pub struct SetSharingInput {
     #[serde(default)]
     #[schemars(with = "i64")]
     pub deck_id: Option<i64>,
-    /// Default "mtg" (the only game).
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,

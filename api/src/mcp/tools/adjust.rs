@@ -66,7 +66,7 @@ pub struct AdjustCardsInput {
     pub list: Option<HoldingList>,
     #[schemars(length(min = 1, max = 50))]
     pub items: Vec<AdjustItem>,
-    /// Default "mtg" (the only game).
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,

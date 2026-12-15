@@ -1989,4 +1989,14 @@ mod tests {
             INSTRUCTIONS.len()
         );
     }
+
+    #[test]
+    #[ignore]
+    fn zz_tmp_dump() {
+        std::fs::write(
+            "/tmp/claude-0/s/770418994133/scratchpad/final_tools.json",
+            serde_json::to_string_pretty(&tool_list()).unwrap(),
+        )
+        .unwrap();
+    }
 }

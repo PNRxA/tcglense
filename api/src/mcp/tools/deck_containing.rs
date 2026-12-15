@@ -29,7 +29,7 @@ pub struct FindDecksWithCardInput {
     /// From search_cards or list_printings.
     #[schemars(length(min = 1, max = 200))]
     pub card_id: String,
-    /// Game id; default "mtg" (the only game).
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,

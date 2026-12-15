@@ -296,7 +296,7 @@ pub struct GetHoldingsAnalysisInput {
     #[serde(default)]
     #[schemars(with = "MissingOrder")]
     pub sort: Option<MissingOrder>,
-    /// Default "mtg" (the only game).
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,

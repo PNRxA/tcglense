@@ -174,7 +174,7 @@ pub struct ListHoldingsInput {
     /// `id`); a card without an image is marked `no_image: true`.
     #[serde(default)]
     pub compact: bool,
-    /// Default "mtg" (the only game).
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,

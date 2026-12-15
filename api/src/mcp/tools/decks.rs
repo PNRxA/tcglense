@@ -87,7 +87,7 @@ pub struct ListDecksInput {
     #[serde(default)]
     #[schemars(with = "u32")]
     pub page: Option<u32>,
-    /// Game id; default "mtg" (the only game).
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -109,7 +109,7 @@ pub struct GetDeckInput {
     #[serde(default)]
     #[schemars(with = "String")]
     pub section: Option<String>,
-    /// Game id; default "mtg" (the only game).
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,

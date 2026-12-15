@@ -57,7 +57,7 @@ pub struct GetProductHoldingsInput {
     /// Product `id`s (search_products, get_product).
     #[schemars(length(min = 1, max = 100), inner(length(min = 1, max = 200)))]
     pub product_ids: Vec<String>,
-    /// Default "mtg" (the only game).
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -110,7 +110,7 @@ pub struct ListProductHoldingsInput {
     #[serde(default)]
     #[schemars(with = "String")]
     pub handle: Option<String>,
-    /// Default "mtg" (the only game).
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,

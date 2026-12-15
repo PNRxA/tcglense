@@ -526,12 +526,11 @@ pub enum PlayAction {
     SearchLibrary,
     /// You are out of the game (the last seat standing wins).
     Concede,
-    /// Move 1–400 distinct cards you control (none from a library) to one zone as ONE move
-    /// (not `actions`), all or nothing. face_down: all onto the battlefield face down;
-    /// otherwise they enter on their front face (move_card plays one on its back). Into the
-    /// library, graveyard, exile or command zone the list is the final top-to-bottom order:
-    /// top (default) puts the first on top, bottom the last at the very bottom, from_top n the
-    /// first n-th from the top.
+    /// Move 1–400 distinct cards you control (none from a library) to one zone in ONE move,
+    /// all or nothing; battlefield arrivals enter front face up (face_down: all face down).
+    /// Into the library, graveyard, exile or command zone the list is the final top-to-bottom
+    /// order: top (default) puts the first on top, bottom the last at the very bottom,
+    /// from_top n the first n-th from the top.
     MoveCards {
         cards: Vec<CardId>,
         zone: PlayZone,
@@ -1013,23 +1012,6 @@ pub async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    #[ignore]
-    fn zz_dump_play_tools() {
-        let tools = [
-            super::super::join::join_tool(),
-            super::super::deck::tool(),
-            super::super::table::tool(),
-            tool(),
-            super::super::join::leave_tool(),
-        ];
-        std::fs::write(
-            "/tmp/claude-0/s/770418994133/scratchpad/play_tools.json",
-            serde_json::to_string_pretty(&tools).unwrap(),
-        )
-        .unwrap();
-    }
 
     /// One of every offered move, every optional field filled.
     fn every_offered_move() -> Vec<PlayAction> {

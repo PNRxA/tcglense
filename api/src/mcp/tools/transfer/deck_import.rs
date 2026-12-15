@@ -90,7 +90,7 @@ pub struct ImportDeckInput {
     #[serde(default)]
     #[schemars(with = "bool")]
     pub auto_categorize: Option<bool>,
-    /// Default "mtg" (the only game).
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,

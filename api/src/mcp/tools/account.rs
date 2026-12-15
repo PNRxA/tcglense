@@ -31,7 +31,7 @@ pub const NAME: &str = "get_account";
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct GetAccountInput {
-    /// Default "mtg" (the only game); the account is the same in every game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,

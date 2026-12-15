@@ -118,7 +118,7 @@ pub struct ImportCollectionInput {
     #[serde(default)]
     #[schemars(with = "ImportMode")]
     pub mode: Option<ImportMode>,
-    /// Default "mtg" (the only game).
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -133,7 +133,7 @@ pub struct ImportCollectionInput {
 pub struct GetImportJobInput {
     #[schemars(range(min = 1))]
     pub job_id: u64,
-    /// Default "mtg" (the only game).
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,

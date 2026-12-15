@@ -88,7 +88,7 @@ pub struct SearchPreconsInput {
     #[serde(default)]
     #[schemars(with = "u32")]
     pub page: Option<u32>,
-    /// Game id; default "mtg" (the only game).
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -100,7 +100,7 @@ pub struct GetPreconInput {
     /// From search_precons.
     #[schemars(length(min = 1, max = 200))]
     pub slug: String,
-    /// Game id; default "mtg" (the only game).
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,

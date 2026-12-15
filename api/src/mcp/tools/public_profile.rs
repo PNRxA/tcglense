@@ -32,7 +32,7 @@ pub struct GetPublicProfileInput {
     /// Username, dash, four digits, e.g. "alice-0001" (as in a TCGLense /u/… link).
     #[schemars(length(min = 1, max = MAX_HANDLE_CHARS))]
     pub handle: String,
-    /// Default "mtg" (the only game).
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,

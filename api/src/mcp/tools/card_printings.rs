@@ -42,7 +42,7 @@ pub struct ChangeCardPrintingsInput {
     pub list: Option<HoldingList>,
     #[schemars(length(min = 1, max = 50))]
     pub items: Vec<CardPrintingItem>,
-    /// Default "mtg" (the only game).
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
