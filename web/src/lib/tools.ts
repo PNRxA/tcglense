@@ -1,5 +1,5 @@
 import type { Component } from 'vue'
-import { HeartPulse, Swords } from '@lucide/vue'
+import { HeartPulse, PackageOpen, Swords } from '@lucide/vue'
 
 /**
  * The tools registry — the play aids that sit beside the catalog rather than inside it.
@@ -52,6 +52,15 @@ export const TOOLS: Readonly<Record<string, ToolEntry[]>> = {
       icon: Swords,
       stage: 'alpha',
     },
+    {
+      slug: 'draft',
+      name: 'Draft with AI bots',
+      blurb:
+        'Crack booster packs around a table of AI drafters, pick a pool, then play the deck ' +
+        'you drafted at the online table.',
+      icon: PackageOpen,
+      stage: 'alpha',
+    },
   ],
 }
 
@@ -82,3 +91,11 @@ export const lifeDeckStatsPath = (game: string): string => `${lifePath(game)}/de
 export const playPath = (game: string): string => toolPath(game, 'play')
 export const playRoomPath = (game: string, code: string): string =>
   `${playPath(game)}/${encodeURIComponent(code.toUpperCase())}`
+
+/**
+ * The draft table's paths. A draft is the caller's own (session-only), addressed by its id;
+ * `?draft_product=` preselects a product on the hub (not `?product=`, which
+ * opens the global product modal) (the pack opener's "Draft this" link).
+ */
+export const draftPath = (game: string): string => toolPath(game, 'draft')
+export const draftSessionPath = (game: string, id: number): string => `${draftPath(game)}/${id}`

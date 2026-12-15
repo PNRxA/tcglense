@@ -458,4 +458,23 @@ describe('PackOpener', () => {
       'Each pick is treated as an independent weighted draw from its sheet.',
     )
   })
+
+  it('links a signed-in visitor to draft a product of draft-style boosters', async () => {
+    const { wrapper } = await mountOpener()
+    expect(wrapper.find('[data-testid="pack-opener-draft-link"]').exists()).toBe(false)
+    signIn()
+    await flushPromises()
+    expect(wrapper.get('[data-testid="pack-opener-draft-link"]').attributes('href')).toBe(
+      '/tools/mtg/draft?draft_product=900002',
+    )
+  })
+
+  it('offers no draft for a product whose boosters are not all draft-style', async () => {
+    const ev = productEv()
+    ev.packs = [...ev.packs, { ...packEv(1), booster_code: 'collector' }]
+    const { wrapper } = await mountOpener({ ev })
+    signIn()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="pack-opener-draft-link"]').exists()).toBe(false)
+  })
 })

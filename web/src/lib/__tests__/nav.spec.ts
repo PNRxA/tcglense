@@ -105,6 +105,7 @@ describe('resolveItem', () => {
       '/tools',
       '/tools/mtg/life',
       '/tools/mtg/play',
+      '/tools/mtg/draft',
       '/tools/mtg',
     ])
   })
@@ -116,6 +117,7 @@ describe('resolveItem', () => {
     expect(resolved.perGame[0]?.links.map((link) => [link.label, link.kind])).toEqual([
       ['Life counter', undefined],
       ['Play online', undefined],
+      ['Draft with AI bots', undefined],
       ['All Magic: The Gathering tools', 'index'],
     ])
   })
@@ -125,6 +127,7 @@ describe('resolveItem', () => {
     expect(resolved.perGame[0]?.links.map((link) => [link.label, link.stage])).toEqual([
       ['Life counter', undefined],
       ['Play online', 'alpha'],
+      ['Draft with AI bots', 'alpha'],
       ['All Magic: The Gathering tools', undefined],
     ])
   })

@@ -1,7 +1,13 @@
 <script setup lang="ts">
 import { computed, ref, toRef, useId, watch } from 'vue'
-import { useRoute, useRouter, type LocationQueryRaw, type LocationQueryValue } from 'vue-router'
-import { Loader2 } from '@lucide/vue'
+import {
+  RouterLink,
+  useRoute,
+  useRouter,
+  type LocationQueryRaw,
+  type LocationQueryValue,
+} from 'vue-router'
+import { Loader2, PackageOpen } from '@lucide/vue'
 import CardImage from '@/components/cards/CardImage.vue'
 import UpdatingCue from '@/components/cards/UpdatingCue.vue'
 import SaveOpeningAsDeck from '@/components/products/SaveOpeningAsDeck.vue'
@@ -13,6 +19,9 @@ import { useCurrency } from '@/composables/useCurrency'
 import { useDetailModalLink } from '@/composables/useDetailModalLink'
 import { PRODUCT_OPENER_KEYS, type PackOpenerKeys } from '@/lib/productQueryKeys'
 import { boosterLabel, openingSummary, openingVersusPrice } from '@/lib/productCounts'
+import { isDraftable } from '@/lib/draft'
+import { draftPath } from '@/lib/tools'
+import { useAuthStore } from '@/stores/auth'
 
 // "Open a pack": a seeded simulation of opening this product (issue #682), dealt by the API
 // (`GET /api/games/{game}/products/{id}/open?seed=&copies=`) off the same booster sheets the
@@ -66,6 +75,16 @@ const packsPerCopy = computed(() =>
 const singlePack = computed(() => packsPerCopy.value === 1)
 const openLabel = computed(() => (singlePack.value ? 'Open a pack' : 'Open a copy'))
 const show = computed(() => ev.value !== null)
+
+// "Draft this with AI bots": offered to a signed-in visitor (every draft route is per-user) on
+// a product whose boosters are all draft-style — the server's own rule, read off the EV answer
+// already in hand, so the link never leads to a 422.
+const auth = useAuthStore()
+const draftable = computed(() => auth.isAuthenticated && isDraftable(ev.value?.packs))
+const draftLink = computed(() => ({
+  path: draftPath(props.game),
+  query: { draft_product: props.id },
+}))
 
 /** The first value of a repeated query key, or null — a hand-written `?pack=` can be
  * anything, so both the shape and the range are checked before either is trusted. */
@@ -226,6 +245,15 @@ const { hrefFor, onActivate, warm } = useDetailModalLink()
         </select>
         <span class="hidden sm:inline">6 for a sealed pool</span>
       </label>
+
+      <RouterLink
+        v-if="draftable"
+        :to="draftLink"
+        class="text-primary inline-flex items-center gap-1 text-sm underline-offset-4 hover:underline"
+        data-testid="pack-opener-draft-link"
+      >
+        <PackageOpen class="size-4" aria-hidden="true" /> Draft this with AI bots
+      </RouterLink>
     </div>
 
     <!-- Everything the run produced. Polite, because it lands on a button press: the totals

@@ -9,6 +9,7 @@ import PlayLobbySeat from '@/components/play/PlayLobbySeat.vue'
 import { useSetPlaySeatReady } from '@/composables/usePlayRooms'
 import { PLAY_DEFAULT_LIFE, type PlayFormat } from '@/lib/api/play'
 import type { PlayRoomSummary, PlaySeatView } from '@/lib/api'
+import type { DraftContext } from '@/lib/draft'
 
 // The room before the game: who's here, what they've brought, and the one button that turns it
 // into a table.
@@ -28,6 +29,8 @@ const props = defineProps<{
   starting?: boolean
   leaving?: boolean
   closing?: boolean
+  /** The finished draft this room was opened from, so the assistant hint can name its deck. */
+  draft?: DraftContext | null
 }>()
 
 const emit = defineEmits<{ start: []; leave: []; close: []; remove: [seatId: number] }>()
@@ -127,7 +130,7 @@ const confirmingClose = ref(false)
 
     <aside class="space-y-4">
       <PlayInviteLink :game="game" :code="code" />
-      <PlayAssistantHint v-if="showAssistantHint" :code="code" />
+      <PlayAssistantHint v-if="showAssistantHint" :code="code" :draft="draft" />
 
       <div v-if="mySeat" class="bg-card space-y-3 rounded-xl border p-4">
         <Button
