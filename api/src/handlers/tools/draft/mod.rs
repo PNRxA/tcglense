@@ -39,7 +39,7 @@ use crate::handlers::shared::CardResponse;
 use crate::state::AppState;
 
 pub(crate) mod deck;
-mod pick;
+pub(crate) mod pick;
 mod products;
 mod sessions;
 mod view;
@@ -214,7 +214,11 @@ pub struct DraftSessionSummary {
     pub packs_per_player: u32,
     pub status: String,
     pub round: u32,
+    /// Your next pick across the whole draft, 1-based.
     pub pick_number: u32,
+    /// Your next pick within this round, 1-based (what the session's header shows).
+    pub pick_in_round: u32,
+    /// The deck this draft was last saved as (null if never, or since deleted).
     pub deck_id: Option<i32>,
     pub created_at: DateTimeUtc,
     pub updated_at: DateTimeUtc,

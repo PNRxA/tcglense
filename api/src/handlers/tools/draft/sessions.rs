@@ -10,10 +10,12 @@ use axum::{
 };
 use chrono::Utc;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, Set,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, PaginatorTrait, QueryFilter,
+    QueryOrder, Set, TransactionTrait,
 };
 
 use crate::auth::extractor::SessionUser;
+use crate::auth::refresh::lock_user_session_state;
 use crate::draft::{DraftCard, Table};
 use crate::entities::draft_session;
 use crate::entities::prelude::DraftSession;
@@ -23,7 +25,7 @@ use crate::handlers::catalog::product_draft_packs;
 use crate::handlers::shared::{load_product, require_game};
 use crate::state::AppState;
 
-use super::view::{decode_table, encode_table, load_facts, session_view, summary};
+use super::view::{decode_table, encode_table, live_deck_ids, load_facts, session_view, summary};
 use super::{
     DEFAULT_PACKS, DEFAULT_PLAYERS, DraftSessionList, DraftSessionView, MAX_PACKS, MAX_PLAYERS,
     MAX_SESSIONS_PER_GAME, MIN_PACKS, MIN_PLAYERS, STATUS_COMPLETE, STATUS_DRAFTING,
@@ -58,15 +60,10 @@ pub async fn start_draft(
     }
     let product = load_product(&state, &game, payload.product_id.trim()).await?;
 
-    let held = DraftSession::find()
-        .filter(draft_session::Column::UserId.eq(user.id))
-        .filter(draft_session::Column::Game.eq(game.as_str()))
-        .count(&state.db)
-        .await?;
-    if held >= MAX_SESSIONS_PER_GAME {
-        return Err(AppError::Validation(format!(
-            "you can keep at most {MAX_SESSIONS_PER_GAME} drafts; delete one to start another"
-        )));
+    // A cheap early refusal before the opener runs; the cap itself is the re-check under the
+    // per-user lock at the insert below.
+    if held_drafts(&state.db, user.id, &game).await? >= MAX_SESSIONS_PER_GAME {
+        return Err(at_cap());
     }
 
     let seed = payload.seed.unwrap_or_else(rand::random::<u32>);
@@ -99,6 +96,21 @@ pub async fn start_draft(
     let facts = load_facts(&state, &game, &ids).await?;
     let table = Table::deal(seed, players as usize, packs_per_player, packs, &facts);
 
+    // The cap is exact, not a soft count: the insert runs in one transaction that first takes
+    // the account's portable per-user lock (`lock_user_session_state` — the API-key cap's
+    // seam), then counts and inserts under it. Concurrent starts serialise on that lock (a
+    // row lock on Postgres, whose blocked `UPDATE` releases only after the winner commits, so
+    // the `COUNT` after it — a fresh READ COMMITTED snapshot — sees the winner's row; SQLite's
+    // single writer), so no two can both pass at 19.
+    let txn = state.db.begin().await?;
+    if !lock_user_session_state(&txn, user.id).await? {
+        txn.rollback().await?;
+        return Err(AppError::Unauthorized("user no longer exists".to_string()));
+    }
+    if held_drafts(&txn, user.id, &game).await? >= MAX_SESSIONS_PER_GAME {
+        txn.rollback().await?;
+        return Err(at_cap());
+    }
     let now = Utc::now();
     let session = draft_session::ActiveModel {
         user_id: Set(user.id),
@@ -117,11 +129,32 @@ pub async fn start_draft(
         updated_at: Set(now),
         ..Default::default()
     }
-    .insert(&state.db)
+    .insert(&txn)
     .await?;
+    txn.commit().await?;
 
     let view = session_view(&state, &session, &table).await?;
     Ok((StatusCode::CREATED, Json(view)).into_response())
+}
+
+/// How many drafts `user_id` keeps for `game`, drafting and complete alike.
+async fn held_drafts<C: ConnectionTrait>(
+    db: &C,
+    user_id: i32,
+    game: &str,
+) -> Result<u64, AppError> {
+    Ok(DraftSession::find()
+        .filter(draft_session::Column::UserId.eq(user_id))
+        .filter(draft_session::Column::Game.eq(game))
+        .count(db)
+        .await?)
+}
+
+/// The per-game cap's 422.
+fn at_cap() -> AppError {
+    AppError::Validation(format!(
+        "you can keep at most {MAX_SESSIONS_PER_GAME} drafts; delete one to start another"
+    ))
 }
 
 /// The status column for a table.
@@ -150,8 +183,13 @@ pub async fn list_drafts(
         .order_by_desc(draft_session::Column::Id)
         .all(&state.db)
         .await?;
+    let deck_ids: Vec<i32> = rows.iter().filter_map(|row| row.deck_id).collect();
+    let live = live_deck_ids(&state, user.id, &deck_ids).await?;
     Ok(Json(DraftSessionList {
-        data: rows.iter().map(summary).collect(),
+        data: rows
+            .iter()
+            .map(|row| summary(row, &live))
+            .collect::<Result<_, _>>()?,
     }))
 }
 

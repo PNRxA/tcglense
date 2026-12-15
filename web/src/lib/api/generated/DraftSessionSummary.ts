@@ -3,4 +3,16 @@
 /**
  * One row of the caller's draft list.
  */
-export type DraftSessionSummary = { id: number, product_id: string, product_name: string, players: number, packs_per_player: number, status: string, round: number, pick_number: number, deck_id: number | null, created_at: string, updated_at: string, };
+export type DraftSessionSummary = { id: number, product_id: string, product_name: string, players: number, packs_per_player: number, status: string, round: number, 
+/**
+ * Your next pick across the whole draft, 1-based.
+ */
+pick_number: number, 
+/**
+ * Your next pick within this round, 1-based (what the session's header shows).
+ */
+pick_in_round: number, 
+/**
+ * The deck this draft was last saved as (null if never, or since deleted).
+ */
+deck_id: number | null, created_at: string, updated_at: string, };

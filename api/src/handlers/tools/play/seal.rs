@@ -16,8 +16,8 @@
 //!   (closing a room deletes it and its seats), and something happened there in the last
 //!   [`SEAL_IDLE_LIMIT`] (`play_rooms.updated_at`, which every REST write and every sweep of a
 //!   changed table bumps);
-//! - the deck is loaded (`deck_source = "deck"`, its id in `deck_ref`) at **any other seat** of
-//!   that room — the user's own seat, and any other player's too (a public deck of theirs is
+//! - the deck is loaded (`deck_source = "deck"`, its id in `deck_ref` — or, for a draft's seat
+//!   0, the draft's saved deck; below) at **any other seat** of that room — the user's own seat, and any other player's too (a public deck of theirs is
 //!   readable by handle, so it is sealed the same way). `A`'s own assistant seat is the one
 //!   seat that seals nothing: it is the deck the assistant is playing. The same deck at both
 //!   (a mirror match) is still sealed — the other seat wins.
@@ -44,8 +44,15 @@
 //! can't be joined, so nothing is left to protect); a re-join replaces it with the live seat
 //! ([`clear_tombstone`]); the account's own seat leaving clears it too.
 //!
+//! **A draft seat 0** (`deck_source = "draft"`, `deck_ref` `"<draft id>:0"`) is the user's own
+//! drafted picks, so it seals the account deck that holds them: the draft's saved deck
+//! (`draft_sessions.deck_id`, while it still names one of the seat owner's decks), exactly as
+//! if that deck were loaded. The draft itself no MCP tool reads, and `load_play_deck` refuses
+//! its seat 0 outright. A bot's seat (≥ 1) holds none of the user's picks and seals nothing.
+//!
 //! **Not sealable:** a precon (public data, readable by anyone) and a pasted list (no deck to
-//! seal) — only `deck_source = "deck"` names a deck of an account.
+//! seal) — only `deck_source = "deck"` names a deck of an account (and a draft's seat 0, its
+//! saved deck).
 //!
 //! The lookup is two index seeks (`idx_play_seats_assistant_user`,
 //! `idx_play_assistant_tombstones_user`) that find nothing for almost every account; only an
@@ -57,8 +64,8 @@ use chrono::{Duration, Utc};
 use sea_orm::sea_query::OnConflict;
 use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QuerySelect, Set};
 
-use crate::entities::prelude::{PlayAssistantTombstone, PlayRoom, PlaySeat};
-use crate::entities::{play_assistant_tombstone, play_room, play_seat};
+use crate::entities::prelude::{Deck, DraftSession, PlayAssistantTombstone, PlayRoom, PlaySeat};
+use crate::entities::{deck, draft_session, play_assistant_tombstone, play_room, play_seat};
 use crate::error::AppError;
 use crate::play::types::RoomStatus;
 use crate::state::AppState;
@@ -68,9 +75,20 @@ use crate::state::AppState;
 /// later bumps `updated_at` and seals it again.
 pub(crate) const SEAL_IDLE_LIMIT: Duration = Duration::hours(12);
 
-/// What `play_seats.deck_source` says for one of an account's own decks (the only sealable
-/// source; `precon` and `text` name no deck).
+/// What `play_seats.deck_source` says for one of an account's own decks (`precon` and `text`
+/// name no deck).
 const DECK_SOURCE: &str = "deck";
+/// …and for a seat of one of the account's drafts (`deck_ref` `"<draft id>:<seat>"`); seat 0
+/// — the user's own picks — seals the draft's saved deck.
+const DRAFT_SOURCE: &str = "draft";
+
+/// The draft id of a draft seat's `deck_ref` when it names the **user's** seat (0), else
+/// `None` (a bot's seat, or a malformed ref).
+fn users_draft_seat(deck_ref: Option<&str>) -> Option<i32> {
+    let (draft, seat) = deck_ref?.split_once(':')?;
+    (seat.trim() == "0").then_some(())?;
+    draft.trim().parse().ok()
+}
 
 /// One deck in play against the account's assistant.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -141,13 +159,17 @@ pub(crate) async fn sealed_decks_for(
 
     let seats = PlaySeat::find()
         .filter(play_seat::Column::RoomId.is_in(codes.keys().copied()))
-        .filter(play_seat::Column::DeckSource.eq(DECK_SOURCE))
+        .filter(play_seat::Column::DeckSource.is_in([DECK_SOURCE, DRAFT_SOURCE]))
         .all(&state.db)
         .await?;
-    let mut sealed: Vec<SealedDeck> = seats
+    // The assistant's own seat: the deck it is playing, never sealed by itself.
+    let others: Vec<play_seat::Model> = seats
         .into_iter()
-        // The assistant's own seat: the deck it is playing, never sealed by itself.
         .filter(|seat| seat.assistant_user_id != Some(user_id))
+        .collect();
+    let mut sealed: Vec<SealedDeck> = others
+        .iter()
+        .filter(|seat| seat.deck_source.as_deref() == Some(DECK_SOURCE))
         .filter_map(|seat| {
             let deck_id = seat.deck_ref.as_deref()?.parse::<i32>().ok()?;
             Some(SealedDeck {
@@ -157,9 +179,80 @@ pub(crate) async fn sealed_decks_for(
             })
         })
         .collect();
+    sealed.extend(drafts_saved_decks(state, &others, &codes).await?);
     sealed.sort_by(|a, b| (a.deck_id, &a.room_code).cmp(&(b.deck_id, &b.room_code)));
     sealed.dedup_by_key(|deck| deck.deck_id);
     Ok(sealed)
+}
+
+/// The saved decks of the drafts whose **seat 0** (the user's own picks) is loaded at one of
+/// `seats`: each draft's `deck_id`, while it still names one of that seat owner's decks. Two
+/// bounded queries (the drafts, then the decks), and none when no seat holds a draft's seat 0.
+async fn drafts_saved_decks(
+    state: &AppState,
+    seats: &[play_seat::Model],
+    codes: &HashMap<i32, String>,
+) -> Result<Vec<SealedDeck>, AppError> {
+    // Draft id → (seat owner, room code), for every user's-seat draft load.
+    let mut wanted: Vec<(i32, i32, String)> = Vec::new();
+    for seat in seats {
+        if seat.deck_source.as_deref() != Some(DRAFT_SOURCE) {
+            continue;
+        }
+        let (Some(draft_id), Some(owner), Some(code)) = (
+            users_draft_seat(seat.deck_ref.as_deref()),
+            seat.user_id.or(seat.assistant_user_id),
+            codes.get(&seat.room_id),
+        ) else {
+            continue;
+        };
+        wanted.push((draft_id, owner, code.clone()));
+    }
+    if wanted.is_empty() {
+        return Ok(Vec::new());
+    }
+    // A draft counts only as its seat owner's (the loader proved that; this keeps it so).
+    let drafts: Vec<(i32, i32, Option<i32>)> = DraftSession::find()
+        .select_only()
+        .column(draft_session::Column::Id)
+        .column(draft_session::Column::UserId)
+        .column(draft_session::Column::DeckId)
+        .filter(draft_session::Column::Id.is_in(wanted.iter().map(|(id, _, _)| *id)))
+        .into_tuple()
+        .all(&state.db)
+        .await?;
+    let saved: HashMap<i32, (i32, i32)> = drafts
+        .into_iter()
+        .filter_map(|(id, owner, deck_id)| Some((id, (owner, deck_id?))))
+        .collect();
+    let candidates: Vec<(i32, i32, String)> = wanted
+        .into_iter()
+        .filter_map(|(draft_id, owner, code)| {
+            let (draft_owner, deck_id) = saved.get(&draft_id).copied()?;
+            (draft_owner == owner).then_some((deck_id, owner, code))
+        })
+        .collect();
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+    // A deck deleted since the save names nothing (the draft's `deck_id` is FK-less).
+    let live: Vec<(i32, i32)> = Deck::find()
+        .select_only()
+        .column(deck::Column::Id)
+        .column(deck::Column::UserId)
+        .filter(deck::Column::Id.is_in(candidates.iter().map(|(id, _, _)| *id)))
+        .into_tuple()
+        .all(&state.db)
+        .await?;
+    Ok(candidates
+        .into_iter()
+        .filter(|(deck_id, owner, _)| live.contains(&(*deck_id, *owner)))
+        .map(|(deck_id, owner, room_code)| SealedDeck {
+            deck_id,
+            owner_id: Some(owner),
+            room_code,
+        })
+        .collect())
 }
 
 /// Record that `user_id`'s assistant is leaving `room_id`'s lobby through the MCP leave tool,
@@ -204,4 +297,24 @@ pub(crate) async fn clear_tombstone<C: ConnectionTrait>(
         .exec(db)
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_drafts_seat_zero_names_the_users_picks() {
+        assert_eq!(users_draft_seat(Some("12:0")), Some(12));
+        for other in [
+            Some("12:1"),
+            Some("12:7"),
+            Some("12"),
+            Some("x:0"),
+            Some(""),
+            None,
+        ] {
+            assert_eq!(users_draft_seat(other), None, "{other:?}");
+        }
+    }
 }

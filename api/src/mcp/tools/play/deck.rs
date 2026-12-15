@@ -119,6 +119,14 @@ pub async fn run(
     input: LoadPlayDeckInput,
 ) -> Result<LoadPlayDeckOutput, ToolFailure> {
     let game = resolve_game(input.game.as_deref())?;
+    // A stray `draft_seat` beside a deck or precon would otherwise be dropped silently and
+    // the other source loaded — a different deck than the one meant.
+    if input.draft_seat.is_some() && input.draft_id.is_none() {
+        return Err(ToolFailure::new(
+            "draft_seat goes with draft_id: give draft_id and draft_seat together, or only \
+             deck_id or precon",
+        ));
+    }
     let request = match (
         input.deck_id,
         trimmed(input.precon.as_deref()),

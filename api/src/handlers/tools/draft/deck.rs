@@ -27,7 +27,7 @@ use crate::auth::extractor::SessionUser;
 use crate::auth::username::handle_of;
 use crate::collection_import::reconcile::resolve_newest_printing_by_name;
 use crate::draft::build::BASIC_NAMES;
-use crate::draft::{DraftCard, auto_build};
+use crate::draft::{DraftCard, FactsMap};
 use crate::entities::draft_session;
 use crate::entities::prelude::DraftSession;
 use crate::error::AppError;
@@ -119,20 +119,20 @@ pub(crate) async fn draft_seat_deck_for(
         ));
     }
     let table = decode_table(&session)?;
-    let Some(picks) = table
-        .state
-        .seats
-        .get(seat as usize)
-        .map(|s| s.picks.clone())
-    else {
+    let Some(picks) = table.state.seats.get(seat as usize).map(|s| &s.picks) else {
         return Err(AppError::Validation(format!(
             "that draft has seats 0 to {}",
             table.players().saturating_sub(1)
         )));
     };
-    let ids: Vec<i32> = picks.iter().map(|c| c.id).collect();
-    let facts = load_facts(state, game, &ids).await?;
-    let build = auto_build(&picks, &facts);
+    // The build frozen when the draft completed; facts only for a table finished before that.
+    let facts = if table.builds_frozen() {
+        FactsMap::new()
+    } else {
+        let ids: Vec<i32> = picks.iter().map(|c| c.id).collect();
+        load_facts(state, game, &ids).await?
+    };
+    let build = table.seat_build(seat as usize, &facts);
 
     let mut main = fold(&build.main);
     let mut caveats = Vec::new();

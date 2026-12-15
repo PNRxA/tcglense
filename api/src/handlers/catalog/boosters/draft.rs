@@ -12,6 +12,7 @@
 //! can be drafted: a collector or set booster is not built to be passed, and the draftable
 //! product list ([`crate::handlers::tools::draft`]) filters on the same codes.
 
+use sea_orm::sea_query::{Expr, Func};
 use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QuerySelect, QueryTrait};
 
 use crate::entities::{booster_config, product, sealed_pack};
@@ -31,8 +32,10 @@ pub(crate) struct DraftPacks {
 }
 
 /// Deal `needed` packs of `product` with `seed`. `422` for a product with no booster data,
-/// one whose packs aren't all draft boosters, or a draft needing more packs than the
-/// opener's bound (the copies it would open, counted before anything is drawn); the
+/// one whose packs aren't all draft boosters, one whose single copy is past the opener's
+/// bound, or a draft whose **whole copies** would be — `ceil(needed / per_copy) × per_copy`
+/// packs over [`MAX_PACKS_PER_OPENING`], counted before anything is drawn (so a 24-pack box
+/// deals 24 but not 30: that is two boxes, 48 packs); the
 /// opener's own card bound is checked by the engine, also before drawing. The caller has
 /// validated `game` and loaded `product`.
 pub(crate) async fn product_draft_packs(
@@ -60,6 +63,14 @@ pub(crate) async fn product_draft_packs(
             pack.config.name.as_deref().unwrap_or(&pack.config.code)
         )));
     }
+    if per_copy > MAX_PACKS_PER_OPENING {
+        // A case of boxes: even one copy is past the opener's bound, whatever the table. The
+        // draftable list leaves such a product out (`draftable_product_condition`).
+        return Err(AppError::Validation(format!(
+            "one copy of this product opens {per_copy} packs, past the pack opener's limit of \
+             {MAX_PACKS_PER_OPENING}, so it can't be drafted; pick a box or a single booster"
+        )));
+    }
     let needed = needed.max(1);
     let copies = needed.div_ceil(per_copy);
     let opened = u64::from(copies) * u64::from(per_copy);
@@ -77,11 +88,24 @@ pub(crate) async fn product_draft_packs(
     Ok(DraftPacks { packs })
 }
 
-/// The condition "this product can be drafted": it opens at least one booster, and every
-/// booster it opens is draft-style. Two `IN` subqueries over `sealed_packs` (indexed on
-/// `(game, product_id)`) joined to `booster_configs` by primary key — bounded and indexed,
-/// never a per-row subplan.
+/// The condition "this product can be drafted": it opens at least one booster, every
+/// booster it opens is draft-style, and one copy opens no more than the opener's
+/// [`MAX_PACKS_PER_OPENING`] packs (the dealer opens whole copies, so a case of boxes could
+/// never deal even a two-seat, one-pack table). Three `IN` subqueries over `sealed_packs`
+/// (indexed on `(game, product_id)`; the per-copy count a grouped `HAVING`) joined to
+/// `booster_configs` by primary key — bounded and indexed, never a per-row subplan. Whether a
+/// given table fits is the dealer's whole-copies rule ([`product_draft_packs`]).
 pub(crate) fn draftable_product_condition(game: &str) -> Condition {
+    let within_bound = sealed_pack::Entity::find()
+        .select_only()
+        .column(sealed_pack::Column::ProductId)
+        .filter(sealed_pack::Column::Game.eq(game))
+        .group_by(sealed_pack::Column::ProductId)
+        .having(
+            Expr::expr(Func::sum(Expr::col(sealed_pack::Column::Quantity)))
+                .lte(i64::from(MAX_PACKS_PER_OPENING)),
+        )
+        .into_query();
     let opens_draft = sealed_pack::Entity::find()
         .select_only()
         .column(sealed_pack::Column::ProductId)
@@ -115,4 +139,5 @@ pub(crate) fn draftable_product_condition(game: &str) -> Condition {
     Condition::all()
         .add(product::Column::Id.in_subquery(opens_draft))
         .add(product::Column::Id.not_in_subquery(opens_other))
+        .add(product::Column::Id.in_subquery(within_bound))
 }

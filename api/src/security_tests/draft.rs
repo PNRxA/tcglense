@@ -24,7 +24,7 @@
 use std::collections::HashSet;
 
 use chrono::Utc;
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, QueryFilter, Set};
 
 use super::decks::create_key;
 use super::harness::*;
@@ -672,4 +672,399 @@ async fn the_assistant_loads_a_bots_draft_deck_never_the_users() {
         seat.deck_ref.as_deref(),
         Some(format!("{draft_id}:2").as_str())
     );
+}
+
+#[tokio::test]
+async fn the_compare_and_swap_refuses_a_lost_race() {
+    use crate::draft::{FactsMap, Table, TableState};
+    use crate::handlers::tools::draft::pick::commit_pick;
+
+    let app = test_app_with_catalog().await;
+    let (session, _) = register(&app, "draft-cas@example.com", PW).await;
+    let view = new_draft(&app, &session, 2, 1, 5).await;
+    let id = view["id"].as_i64().unwrap();
+
+    // What a racing pick computed from the row it read…
+    let read = stored(&app, id).await;
+    let state: TableState = serde_json::from_str(&read.state).unwrap();
+    let mut table = Table {
+        seed: u32::try_from(read.seed).unwrap(),
+        rounds: 1,
+        round: u32::try_from(read.round).unwrap(),
+        complete: false,
+        state,
+    };
+    table.pick(0, &FactsMap::new()).expect("pick");
+
+    // …after another pick won: the row's pick_number moved on, so the swap writes nothing.
+    let mut won = read.clone().into_active_model();
+    won.pick_number = Set(read.pick_number + 1);
+    let won = won.update(&app.state.db).await.unwrap();
+    assert!(!commit_pick(&app.state.db, &read, &table).await.unwrap());
+    assert_eq!(stored(&app, id).await, won);
+
+    // A finished draft (the status filter) refuses it too, even at the read pick number.
+    let mut finished = won.clone().into_active_model();
+    finished.pick_number = Set(read.pick_number);
+    finished.status = Set("complete".to_string());
+    let finished = finished.update(&app.state.db).await.unwrap();
+    assert!(!commit_pick(&app.state.db, &read, &table).await.unwrap());
+    assert_eq!(stored(&app, id).await, finished);
+
+    // The row as it was read: the swap applies.
+    let mut back = finished.into_active_model();
+    back.status = Set("drafting".to_string());
+    back.update(&app.state.db).await.unwrap();
+    assert!(commit_pick(&app.state.db, &read, &table).await.unwrap());
+    assert_eq!(stored(&app, id).await.pick_number, read.pick_number + 1);
+}
+
+#[tokio::test]
+async fn racing_picks_take_exactly_one_card() {
+    let app = test_app_with_catalog().await;
+    let (session, _) = register(&app, "draft-race-many@example.com", PW).await;
+    let view = new_draft(&app, &session, 2, 1, 6).await;
+    let id = view["id"].as_i64().unwrap();
+
+    let answers =
+        futures_util::future::join_all((0..6).map(|_| pick(&app, &session, id, 1, 0))).await;
+    let won = answers
+        .iter()
+        .filter(|(status, _)| *status == StatusCode::OK)
+        .count();
+    assert_eq!(won, 1, "{answers:?}");
+    assert!(
+        answers
+            .iter()
+            .all(|(status, _)| matches!(*status, StatusCode::OK | StatusCode::CONFLICT)),
+        "{answers:?}"
+    );
+    let row = stored(&app, id).await;
+    assert_eq!(row.pick_number, 2);
+    let state: crate::draft::TableState = serde_json::from_str(&row.state).unwrap();
+    assert_eq!(state.seats[0].picks.len(), 1);
+}
+
+#[tokio::test]
+async fn concurrent_starts_never_pass_the_cap() {
+    let app = test_app_with_catalog().await;
+    let (session, _) = register(&app, "draft-cap-race@example.com", PW).await;
+    let template = stored(
+        &app,
+        new_draft(&app, &session, 2, 1, 1).await["id"]
+            .as_i64()
+            .unwrap(),
+    )
+    .await;
+    // Nineteen held (the template is one): one slot left.
+    for _ in 0..18 {
+        let mut copy = template.clone().into_active_model();
+        copy.id = sea_orm::ActiveValue::NotSet;
+        copy.insert(&app.state.db).await.unwrap();
+    }
+    let body = json!({ "product_id": PLAY_PACK, "players": 2, "packs_per_player": 1 });
+    let answers =
+        futures_util::future::join_all((0..5).map(|_| start(&app, &session, body.clone()))).await;
+    let created = answers
+        .iter()
+        .filter(|(status, _)| *status == StatusCode::CREATED)
+        .count();
+    assert_eq!(created, 1, "{answers:?}");
+    assert!(
+        answers.iter().all(|(status, _)| matches!(
+            *status,
+            StatusCode::CREATED | StatusCode::UNPROCESSABLE_ENTITY
+        )),
+        "{answers:?}"
+    );
+    let held = DraftSession::find()
+        .filter(draft_session::Column::UserId.eq(template.user_id))
+        .all(&app.state.db)
+        .await
+        .unwrap()
+        .len();
+    assert_eq!(held, 20);
+}
+
+#[tokio::test]
+async fn a_deleted_deck_reads_as_never_saved_and_the_list_shows_the_pick_in_round() {
+    let app = test_app_with_catalog().await;
+    let (session, _) = register(&app, "draft-stale-deck@example.com", PW).await;
+
+    // Mid-way into round two: the list's pick-in-round matches the session's header.
+    let mut view = new_draft(&app, &session, 3, 2, 14).await;
+    let id = view["id"].as_i64().unwrap();
+    while view["round"] == 1 || view["pick_in_round"] == 1 {
+        let number = view["pick_number"].as_i64().unwrap();
+        view = pick(&app, &session, id, number, 0).await.1;
+    }
+    let (_, _, list) = send(&app, get_with_bearer(&format!("{BASE}/sessions"), &session)).await;
+    let row = &list["data"][0];
+    assert_eq!(row["round"], 2);
+    assert_eq!(row["pick_in_round"], view["pick_in_round"]);
+    assert!(row["pick_number"].as_u64().unwrap() > row["pick_in_round"].as_u64().unwrap());
+
+    let done = draft_to_the_end(&app, &session, view).await;
+    assert!(done["deck_id"].is_null());
+    let (status, _, saved) = send(
+        &app,
+        json_with_bearer(
+            "POST",
+            &format!("{BASE}/sessions/{id}/deck"),
+            &session,
+            json!({ "auto_build": true }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved:?}");
+    let deck_id = saved["deck"]["id"].clone();
+    assert_eq!(
+        deck_id_as_read(&app, &session, id).await,
+        (deck_id.clone(), deck_id.clone())
+    );
+
+    // Delete the deck: the draft stays, and no longer names it.
+    let (status, _, _) = send(
+        &app,
+        json_with_bearer(
+            "DELETE",
+            &format!("/api/decks/mtg/{deck_id}"),
+            &session,
+            Value::Null,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        deck_id_as_read(&app, &session, id).await,
+        (Value::Null, Value::Null)
+    );
+    // The row still holds the id (FK-less); only the wire checks it.
+    assert!(stored(&app, id).await.deck_id.is_some());
+}
+
+/// A draft's `deck_id` as its view and its list row say it.
+async fn deck_id_as_read(app: &TestApp, session: &str, id: i64) -> (Value, Value) {
+    let (_, _, view) = send(
+        app,
+        get_with_bearer(&format!("{BASE}/sessions/{id}"), session),
+    )
+    .await;
+    let (_, _, list) = send(app, get_with_bearer(&format!("{BASE}/sessions"), session)).await;
+    (view["deck_id"].clone(), list["data"][0]["deck_id"].clone())
+}
+
+#[tokio::test]
+async fn a_product_whose_one_copy_is_past_the_opener_bound_is_not_draftable() {
+    use crate::entities::prelude::{Product, SealedPack};
+    use crate::entities::{product, sealed_pack};
+
+    let app = test_app_with_catalog().await;
+    let (session, _) = register(&app, "draft-case@example.com", PW).await;
+    // Make the 36-pack draft box a case: one copy past the bound.
+    let box_id = Product::find()
+        .filter(product::Column::ExternalId.eq(DRAFT_BOX))
+        .one(&app.state.db)
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
+    let pack = SealedPack::find()
+        .filter(sealed_pack::Column::ProductId.eq(box_id))
+        .one(&app.state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut case = pack.into_active_model();
+    case.quantity = Set(37);
+    case.update(&app.state.db).await.unwrap();
+
+    let (_, _, page) = send(&app, get_with_bearer(&format!("{BASE}/products"), &session)).await;
+    let ids: Vec<&str> = page["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["id"].as_str().unwrap())
+        .collect();
+    assert!(
+        !ids.contains(&DRAFT_BOX) && ids.contains(&PLAY_PACK),
+        "{ids:?}"
+    );
+    // Even the smallest table is refused, saying why — not "seat fewer players".
+    let (status, refused) = start(
+        &app,
+        &session,
+        json!({ "product_id": DRAFT_BOX, "players": 2, "packs_per_player": 1 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let message = refused.to_string();
+    assert!(
+        message.contains("one copy of this product opens 37 packs"),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn a_draft_seat_needs_its_draft_id_over_mcp() {
+    let app = mcp_app().await;
+    let (session, key) = user_with_key(&app, "draft-mcp-seat@example.com", "read_write").await;
+    let (status, _, deck) = send(
+        &app,
+        json_with_bearer(
+            "POST",
+            "/api/decks/mtg",
+            &session,
+            json!({ "name": "Mine" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{deck:?}");
+    let (code, _, _) = open_table(&app, &session, 2).await;
+    structured(&call(&app, &key, "join_play_room", json!({ "room_code": code })).await);
+
+    for args in [
+        json!({ "room_code": code, "deck_id": deck["id"], "draft_seat": 2 }),
+        json!({ "room_code": code, "precon": "some-precon", "draft_seat": 3 }),
+        json!({ "room_code": code, "draft_seat": 1 }),
+    ] {
+        let refused = tool_error(&call(&app, &key, "load_play_deck", args.clone()).await);
+        assert!(
+            refused.contains("draft_seat goes with draft_id"),
+            "{args}: {refused}"
+        );
+    }
+    // Nothing was loaded at the assistant's seat.
+    let seat = crate::entities::prelude::PlaySeat::find()
+        .filter(crate::entities::play_seat::Column::AssistantUserId.is_not_null())
+        .one(&app.state.db)
+        .await
+        .unwrap()
+        .expect("the assistant's seat");
+    assert!(
+        seat.deck_source.is_none() && seat.deck_json.is_none(),
+        "{seat:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_users_draft_seat_seals_its_saved_deck_from_their_assistant() {
+    let app = mcp_app().await;
+    let (session, key) = user_with_key(&app, "draft-seal@example.com", "read_write").await;
+    let done = draft_to_the_end(&app, &session, new_draft(&app, &session, 3, 1, 23).await).await;
+    let draft_id = done["id"].as_i64().unwrap();
+    let (status, _, saved) = send(
+        &app,
+        json_with_bearer(
+            "POST",
+            &format!("{BASE}/sessions/{draft_id}/deck"),
+            &session,
+            json!({ "auto_build": true }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved:?}");
+    let saved_id = saved["deck"]["id"].as_i64().unwrap();
+    // Before any table, the saved deck reads like any deck.
+    structured(&call(&app, &key, "get_deck", json!({ "deck_id": saved_id })).await);
+
+    let (code, token, seat_id) = open_table(&app, &session, 2).await;
+    let load_host = |body: Value| {
+        let mut req = with_seat(
+            "POST",
+            &format!("/api/tools/mtg/play/rooms/{code}/seats/{seat_id}/deck"),
+            &token,
+            body,
+        );
+        req.headers_mut().insert(
+            "authorization",
+            format!("Bearer {session}").parse().unwrap(),
+        );
+        req
+    };
+    // The user sits down with their own drafted picks (seat 0 — the play page's fallback).
+    let (status, _, seat) = send(
+        &app,
+        load_host(json!({ "source": "draft", "session_id": draft_id, "seat": 0 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{seat:?}");
+    structured(&call(&app, &key, "join_play_room", json!({ "room_code": code })).await);
+
+    // The saved deck holds those picks, so it is sealed exactly as a loaded deck is.
+    for (tool, args) in [
+        ("get_deck", json!({ "deck_id": saved_id })),
+        ("get_deck_analysis", json!({ "deck_id": saved_id })),
+    ] {
+        let refused = tool_error(&call(&app, &key, tool, args).await);
+        assert!(
+            refused.contains(crate::mcp::seal::IN_PLAY),
+            "{tool}: {refused}"
+        );
+    }
+    let listed = structured(&call(&app, &key, "list_decks", json!({})).await);
+    let row = listed["decks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["deck_id"] == saved_id)
+        .expect("listed")
+        .clone();
+    assert_eq!(row["in_play"], true, "{row:?}");
+    assert!(row.get("card_count").is_none(), "{row:?}");
+    // And no MCP path reads the user's picks from the draft itself.
+    let refused = tool_error(
+        &call(
+            &app,
+            &key,
+            "load_play_deck",
+            json!({ "room_code": code, "draft_id": draft_id, "draft_seat": 0 }),
+        )
+        .await,
+    );
+    assert!(refused.contains("user's own draft"), "{refused}");
+    // A bot's seat is not the user's cards: it stays loadable.
+    let loaded = structured(
+        &call(
+            &app,
+            &key,
+            "load_play_deck",
+            json!({ "room_code": code, "draft_id": draft_id, "draft_seat": 1 }),
+        )
+        .await,
+    );
+    assert_eq!(loaded["seat"]["ready"], true, "{loaded:?}");
+    // Still sealed with the assistant seated on a bot's deck from the same draft.
+    tool_error(&call(&app, &key, "get_deck", json!({ "deck_id": saved_id })).await);
+
+    // The user swaps to a bot's seat: none of their picks is in play, so the seal lifts.
+    let (status, _, _) = send(
+        &app,
+        load_host(json!({ "source": "draft", "session_id": draft_id, "seat": 2 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    structured(&call(&app, &key, "get_deck", json!({ "deck_id": saved_id })).await);
+
+    // Back to seat 0, but the saved deck since deleted: nothing left to seal, nothing refused.
+    let (status, _, _) = send(
+        &app,
+        load_host(json!({ "source": "draft", "session_id": draft_id, "seat": 0 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    tool_error(&call(&app, &key, "get_deck", json!({ "deck_id": saved_id })).await);
+    let (status, _, _) = send(
+        &app,
+        json_with_bearer(
+            "DELETE",
+            &format!("/api/decks/mtg/{saved_id}"),
+            &session,
+            Value::Null,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let gone = tool_error(&call(&app, &key, "get_deck", json!({ "deck_id": saved_id })).await);
+    assert!(!gone.contains(crate::mcp::seal::IN_PLAY), "{gone}");
 }

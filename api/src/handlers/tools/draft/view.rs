@@ -11,11 +11,10 @@ use crate::draft::build::BASIC_NAMES;
 use crate::draft::engine::passes_left;
 use crate::draft::facts::COLORS;
 use crate::draft::{
-    AutoBuild, CardFacts, CardFactsRow, DraftCard, FactsMap, Table, TableState, auto_build,
-    color_letters,
+    AutoBuild, CardFacts, CardFactsRow, DraftCard, FactsMap, Table, TableState, color_letters,
 };
-use crate::entities::prelude::Card;
-use crate::entities::{card, draft_session};
+use crate::entities::prelude::{Card, Deck};
+use crate::entities::{card, deck, draft_session};
 use crate::error::AppError;
 use crate::handlers::shared::CardResponse;
 use crate::state::AppState;
@@ -163,9 +162,44 @@ pub(crate) fn summarize(picks: &[DraftCard], build: &AutoBuild) -> DraftDeckSumm
     }
 }
 
-/// The owner's view of `session` (whose stored table is `table`). Facts are loaded only once
-/// the draft is complete (the auto-builds need them); while drafting the view needs only the
-/// rows of the user's own pack and picks.
+/// Which of `deck_ids` still name one of `user_id`'s decks — one bounded query for a whole
+/// list. A draft's `deck_id` is FK-less (deleting the deck leaves the draft), so this is how
+/// a deleted deck reads as `null` on the wire rather than as a dangling id.
+pub(crate) async fn live_deck_ids(
+    state: &AppState,
+    user_id: i32,
+    deck_ids: &[i32],
+) -> Result<HashSet<i32>, AppError> {
+    if deck_ids.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let ids: Vec<i32> = Deck::find()
+        .select_only()
+        .column(deck::Column::Id)
+        .filter(deck::Column::UserId.eq(user_id))
+        .filter(deck::Column::Id.is_in(deck_ids.iter().copied()))
+        .into_tuple()
+        .all(&state.db)
+        .await?;
+    Ok(ids.into_iter().collect())
+}
+
+/// `session.deck_id` if it still names one of the owner's decks, else `None`.
+pub(crate) async fn live_deck_id(
+    state: &AppState,
+    session: &draft_session::Model,
+) -> Result<Option<i32>, AppError> {
+    let Some(deck_id) = session.deck_id else {
+        return Ok(None);
+    };
+    let live = live_deck_ids(state, session.user_id, &[deck_id]).await?;
+    Ok(live.contains(&deck_id).then_some(deck_id))
+}
+
+/// The owner's view of `session` (whose stored table is `table`). The seats' decks are the
+/// builds frozen at completion ([`Table::seat_build`]), so facts load only for a table
+/// finished before builds were frozen; while drafting the view needs only the rows of the
+/// user's own pack and picks.
 pub(crate) async fn session_view(
     state: &AppState,
     session: &draft_session::Model,
@@ -193,12 +227,13 @@ pub(crate) async fn session_view(
         .filter(|id| seen.insert(*id))
         .collect();
     let responses = load_responses(state, game, &ids).await?;
-    let facts = if table.complete {
+    let facts = if table.complete && !table.builds_frozen() {
         load_facts(state, game, &ids).await?
     } else {
         FactsMap::new()
     };
-    let deck_of = |picks: &[DraftCard]| summarize(picks, &auto_build(picks, &facts));
+    let deck_of =
+        |seat: usize, picks: &[DraftCard]| summarize(picks, &table.seat_build(seat, &facts));
 
     let bots = seats
         .iter()
@@ -209,7 +244,7 @@ pub(crate) async fn session_view(
             name: bot_name(seat),
             pick_count: u32::try_from(s.picks.len()).unwrap_or(u32::MAX),
             picks: table.complete.then(|| dress(&s.picks, &responses)),
-            deck: table.complete.then(|| deck_of(&s.picks)),
+            deck: table.complete.then(|| deck_of(seat, &s.picks)),
         })
         .collect();
 
@@ -233,17 +268,21 @@ pub(crate) async fn session_view(
         .to_string(),
         pack: dress(&user.pack, &responses),
         picks: dress(&user.picks, &responses),
-        deck: table.complete.then(|| deck_of(&user.picks)),
+        deck: table.complete.then(|| deck_of(0, &user.picks)),
         bots,
-        deck_id: session.deck_id,
+        deck_id: live_deck_id(state, session).await?,
         created_at: session.created_at,
         updated_at: session.updated_at,
     })
 }
 
-/// The list row of `session`.
-pub(crate) fn summary(session: &draft_session::Model) -> DraftSessionSummary {
-    DraftSessionSummary {
+/// The list row of `session`; `live_decks` is [`live_deck_ids`] over the list's deck ids.
+pub(crate) fn summary(
+    session: &draft_session::Model,
+    live_decks: &HashSet<i32>,
+) -> Result<DraftSessionSummary, AppError> {
+    let table = decode_table(session)?;
+    Ok(DraftSessionSummary {
         id: session.id,
         product_id: session.product_id.clone(),
         product_name: session.product_name.clone(),
@@ -252,8 +291,9 @@ pub(crate) fn summary(session: &draft_session::Model) -> DraftSessionSummary {
         status: session.status.clone(),
         round: unsigned(session.round),
         pick_number: unsigned(session.pick_number),
-        deck_id: session.deck_id,
+        pick_in_round: table.pick_in_round(),
+        deck_id: session.deck_id.filter(|id| live_decks.contains(id)),
         created_at: session.created_at,
         updated_at: session.updated_at,
-    }
+    })
 }

@@ -1625,8 +1625,9 @@ mod tests {
         let table = tool(play::table::NAME);
         let table = table.description.as_deref().unwrap_or_default();
         for phrase in [
-            "the decks loaded at the other seats are sealed too: the deck tools refuse them as in \
-             play against you, and so does a deck resource read",
+            "the decks loaded at the other seats are sealed too (a draft the user plays: the deck \
+             they saved it as): the deck tools refuse them as in play against you, and so does a \
+             deck resource read",
             "From the moment you are seated until the table's game ends (or it is closed, or \
              your own seat is out — conceded or eliminated)",
             "list_decks and get_public_profile show only their header, find_decks_with_card \

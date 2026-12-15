@@ -13,10 +13,10 @@
 use axum::{Json, extract::State};
 use chrono::Utc;
 use sea_orm::sea_query::Expr;
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 
 use crate::auth::extractor::SessionUser;
-use crate::draft::PickError;
+use crate::draft::{PickError, Table};
 use crate::entities::draft_session;
 use crate::entities::prelude::DraftSession;
 use crate::error::AppError;
@@ -71,12 +71,30 @@ pub async fn pick_card(
         }
     }
 
+    if !commit_pick(&state.db, &session, &table).await? {
+        return Err(moved_on());
+    }
+
+    let session = load_session(&state, user.id, &game, id).await?;
+    let table = decode_table(&session)?;
+    Ok(Json(session_view(&state, &session, &table).await?))
+}
+
+/// The compare-and-swap: write `table` (the engine's result from `session` as read) only if
+/// the row still holds the `pick_number` and `drafting` status it was read with. `false` = it
+/// had moved on (a racing pick won) and nothing was written.
+pub(crate) async fn commit_pick(
+    db: &DatabaseConnection,
+    session: &draft_session::Model,
+    table: &Table,
+) -> Result<bool, AppError> {
+    let expected = session.pick_number;
     let now = Utc::now();
     let next = expected.saturating_add(1);
     let written = DraftSession::update_many()
         .col_expr(
             draft_session::Column::State,
-            Expr::value(encode_table(&table)?),
+            Expr::value(encode_table(table)?),
         )
         .col_expr(draft_session::Column::PickNumber, Expr::value(next))
         .col_expr(
@@ -85,20 +103,14 @@ pub async fn pick_card(
         )
         .col_expr(
             draft_session::Column::Status,
-            Expr::value(status_of(&table).to_string()),
+            Expr::value(status_of(table).to_string()),
         )
         .col_expr(draft_session::Column::UpdatedAt, Expr::value(now))
         .filter(draft_session::Column::Id.eq(session.id))
-        .filter(draft_session::Column::UserId.eq(user.id))
+        .filter(draft_session::Column::UserId.eq(session.user_id))
         .filter(draft_session::Column::PickNumber.eq(expected))
         .filter(draft_session::Column::Status.eq(STATUS_DRAFTING))
-        .exec(&state.db)
+        .exec(db)
         .await?;
-    if written.rows_affected == 0 {
-        return Err(moved_on());
-    }
-
-    let session = load_session(&state, user.id, &game, id).await?;
-    let table = decode_table(&session)?;
-    Ok(Json(session_view(&state, &session, &table).await?))
+    Ok(written.rows_affected == 1)
 }
