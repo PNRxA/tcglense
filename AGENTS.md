@@ -104,8 +104,11 @@ Adding a TCG = a `Game` in `catalog::GAMES` + a provider module + one arm each i
   after mutations; set a per-query `staleTime`. Reactive params go **inside** `queryKey`
   as refs/computed, never `.value`. **Client state → Pinia**; never duplicate a datum in
   both. Do **not** wrap `stores/auth.ts`'s refresh in vue-query.
-- **Pages:** view under `views/` + route in `router/index.ts`; authed pages need
-  `meta: { requiresAuth: true }`; per-view head tags via `usePageMeta()`.
+- **Pages:** view under `views/` + route in `router/index.ts` **and** a row in the API's
+  `handlers/spa/routes.rs` `ROUTES` (else the API 404s it); authed pages need
+  `meta: { requiresAuth: true }`; per-view head tags via `usePageMeta()` — a public,
+  indexable page puts its wording in `lib/pageMeta.ts` (+ a server `Page` kind and golden
+  cases) so the API serves it in the HTML.
 - **UI primitives:** `npx shadcn-vue@latest add <name>`; hand-written ones copy
   `components/ui/button/Button.vue`. Don't import `@vueuse/core` (transitive only); use
   `defineModel` for v-model.
@@ -198,7 +201,7 @@ area**; rationale: `docs/tradeoffs.md`; wire shapes: `docs/api-contracts.md`.
 
 **[Price alerts & release heads-ups](./docs/invariants.md#price-alerts-and-release-heads-ups)**
 - REST is session-only, out of OpenAPI; the alert **rules** are also MCP tools (the REST cores, `load_alert` first), the delivery **channels** never (booleans + app URL only); edge-triggered against the live price column; Discord webhooks host-allow-listed and sent over `notify_http` (no redirects); credentials redacted in `Debug`; email off by default.
-- The evaluator keyset-paginates and narrows by `updated_at` — **any new writer of `cards`/`products.price_usd*` must bump `updated_at`.**
+- The evaluator keyset-paginates and narrows by `updated_at` — **any new writer of `cards`/`products.price_usd*` must bump `updated_at`**, and nothing may stamp it wholesale (it is also the sitemap's card/product `<lastmod>`).
 - Release heads-ups are two opt-ins on the same `alert_channels` row, latched in `release_notifications` on delivery; what counts as a release is decided once in `catalog::releases`, shared with the public calendar (a drop's "usual" sale schedule — a Monday or a curated confirmed sale day, else `sale_time_unknown` on its first date — lives beside it, calendar-only).
 
 **[Tools: the life counter](./docs/invariants.md#tools-the-life-counter)**
@@ -239,6 +242,11 @@ area**; rationale: `docs/tradeoffs.md`; wire shapes: `docs/api-contracts.md`.
 
 **[Comprehensive Rules](./docs/invariants.md#comprehensive-rules)**
 - The vendored CR is Wizards' file byte-for-byte (BOM + CRLF, `.gitattributes`), never hand-edited — replaced only by `scripts/update-comprehensive-rules.sh` + the `VENDORED_EFFECTIVE_DATE` bump + `cargo test`; read only through `catalog::rules` (`lookup`/`search`/`contents` — REST, MCP and the keyword `rule` link, no second parser or matcher); every surface carries `effective_date` + `source`; lookups bounded (32 KiB subtree rule, 64 KiB cap test); same answer for every visitor.
+
+**[SPA documents, SEO & sitemaps](./docs/invariants.md#spa-documents-seo-and-sitemaps)**
+- With `WEB_ROOT` or `WEB_SHELL_URL`, every non-file, non-`/api` GET/HEAD is `handlers::spa::serve_document`: a pure function of the URL (never cookies/`Authorization`/`Host`; absolute URLs from `PUBLIC_SITE_URL`); fail open (DB error, 3 s timeout, 16-render cap → the plain shell, never a 5xx; no shell at all → 503 without the marker); not per-IP limited; an unknown path or a covered URL naming nothing = 404 shell + managed `noindex`, `no-store`; a missing file-like path a plain 404; every answer but the 503 carries `X-Tcglense-Document`, which both split-deploy Caddyfiles fall back on — keep them in step.
+- `spa/routes.rs` `ROUTES` mirrors `web/src/router/index.ts` (test); `pages.rs`/`structured.rs` port `lib/pageMeta.ts`/`structuredData.ts`, pinned by the shared golden fixture (change the TS, `UPDATE_PAGE_META_GOLDEN=1`, port to Rust); the head is replaced, never duplicated (`data-managed="seo"` tags `seo.ts` adopts); SEO prices en-US; the `#app` summary only uses classes in the built CSS, no inline style.
+- A URL-backed pager is an `<a href>` with `?page=` (a local-state pager passes `:linked="false"`); sitemap `<lastmod>` = `updated_at` for cards/products, the release date for sets/precons, omitted when future or garbage — never index `updated_at` for it.
 
 **[Images, Secret Lair drops & ingest](./docs/invariants.md#images-secret-lair-drops-and-catalog-ingest)**
 - Card images cache lazily; never add a bulk image path (the opt-in fingerprint build is the one exception); the optional `IMAGE_BUCKET_*` store is the same lazy cache made durable — written only on a live miss or stale hit, never by the fingerprint build, and every bucket failure fails open to the provider; a copy strictly older (`<`) than its URL's `?<epoch>` (`images::image_version`) is refreshed on a live view only, every attempt (success included) remembered under its own negative key (≤ 1 provider request per version per window; a failure serves the stale copy).

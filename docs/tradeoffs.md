@@ -1170,6 +1170,94 @@ page of its own). Two choices to keep:
   API's narrow policy for JSON. **Not** applied to the Vite dev server (its HMR needs
   `'unsafe-inline'`/`'unsafe-eval'`), so this is a production-HTML concern only.
 
+## Server-rendered page documents and sitemaps
+
+- **Why the API renders documents at all.** The SPA used to answer every URL with the same
+  `index.html`: one title, one description, a `200` for anything. Crawlers that never run
+  JavaScript (most link unfurlers, several search and AI crawlers) saw the site default on
+  every card page, Googlebot only saw the real head after its deferred rendering pass, and
+  an unknown id or a typo'd path was an indexable `200` (a soft 404). The document handler
+  fixes the three things a crawler reads before any script — the head, a little body text,
+  the status — and leaves the page itself to the SPA.
+- **A Rust port pinned by a golden fixture, not SSR or prerendering.** Vue SSR would put a
+  Node runtime beside the Rust binary in every topology (the combined image is one process)
+  and make every view and component SSR-safe and hydration-exact (browser-only APIs,
+  vue-query state transfer) — a rewrite of the front end for a few head tags. Build-time
+  prerendering can't cover a catalog of hundreds of thousands of card pages whose prices move
+  daily. What a crawler needs is small and already pure: one function per page in
+  `lib/pageMeta.ts` (the views were refactored onto it), from wire DTOs to tags. Porting that
+  module (and the `structuredData.ts` helpers it calls) is a line-by-line transliteration,
+  and the shared fixture turns any drift into a failing test on whichever side moved. The
+  costs, accepted: two implementations of the wording (a change is TS → regenerate → port);
+  `text.rs` has to reproduce JavaScript's string semantics exactly (UTF-16 lengths,
+  ECMAScript `\s`, `toLocaleString('en-US')`); and the server builds the head from the DTOs'
+  **wire JSON** rather than the Rust structs, an extra serialise/deserialise per render, so a
+  renamed wire field degrades to the plain shell instead of a silently wrong head.
+- **A summary, not the page.** The body text is a heading, a sentence or two and ≤ 20 links —
+  enough for a crawler to read what the page is and follow it into the catalog. Vue's
+  `mount` replaces it (no hydration, so no mismatch to keep in step), and it has no client
+  twin. It is styled only with classes the SPA already ships, because an inline `style`
+  would trip a stricter CSP (§ Browser security headers) and an unknown class would flash
+  unstyled before mount.
+- **A pure function of the URL, so a CDN can hold it.** Nothing per-viewer reaches a
+  document — no cookie, `Authorization` or `Host` is read, absolute URLs come from
+  `PUBLIC_SITE_URL` — so one cached copy is right for everyone, and a split deploy strips the
+  credentials before forwarding. A `200` is `public, no-cache` + a weak `ETag` rather than a
+  `max-age`, because the shell names the current deploy's hashed assets: a document cached
+  across a deploy would point at deleted files. The `ETag` is over the rendered bytes, so a
+  `304` saves the transfer, not the render — every revalidation still costs the bounded
+  catalog lookups, which is what the render cap below is for. Corollary: SEO price copy is
+  en-US (`seoUsd`), not the browser-locale `formatUsd` the rest of the app uses — the server
+  can't know the visitor's locale, and a head that changed with it would differ between the
+  server's HTML and the client's `usePageMeta` for the same URL.
+- **No per-IP rate limiter on documents; a render cap instead.** A `429` on a page is
+  exactly what a crawler must not get (it costs crawl budget and can drop URLs), and in a
+  split deploy every document reaches the API through the web container's proxy hop, so a
+  per-IP bucket would key the whole site's traffic to one address and throttle everyone
+  together. The DB is protected another way: 16 concurrent renders, each under a 3 s
+  timeout, over bounded indexed lookups by the URL's own key; past the cap a request gets
+  the plain shell at once without touching the DB. A crawl burst therefore degrades pages
+  to today's shell rather than queueing on the pool.
+- **Fail open everywhere.** The document is the only way into the app, so a `5xx` there is
+  an outage for humans to buy SEO for robots. A DB error, a timeout, a saturated cap, a shell
+  the template can't parse — all serve the plain shell with a `200`, i.e. exactly the old
+  behaviour. The one non-`200`/`404` is the `503` when no shell has ever loaded, and it
+  deliberately lacks the `X-Tcglense-Document` marker so a split deploy's Caddy serves its
+  own `index.html` instead. Only a **definite** "no such thing" is a `404`; a transient
+  failure must never turn a real page into a `404` a crawler would drop.
+- **Real 404s, but plain text for a missing file.** An unknown SPA path or a catalog URL that
+  names nothing gets the shell with a managed `noindex` and a `404` (the SPA still renders
+  its not-found view); a path whose last segment looks like a file gets a plain-text `404`
+  — HTML is never the right answer for `/assets/gone.js`, and under `nosniff` a script or
+  wasm load of it fails cleanly. The route table has to mirror the client router for this to
+  be safe, hence the test that parses `router/index.ts`.
+- **What stays client-only.** Listings, browses, searches (including `/rules/{game}?q=…`,
+  whose title the client derives from the query and whose canonical collapses onto the
+  contents page), authed pages, tools and `/u/…` share pages get the shell as built
+  (`Page::ShellOnly`): their content is per-query, per-user or visibility-gated, and none
+  is a stable, canonical catalog page. The paged listings are reached by links instead:
+  `CardPagination` and the release calendar's stepper render real `?page=` / `?month=`
+  anchors, because a crawler follows `href`s, not click handlers.
+- **Split deploys fetch the shell; they don't bake it in.** With `WEB_SHELL_URL` the API
+  reads `index.html` from the web container (cached 5 s, revalidated with a conditional
+  GET) instead of shipping the bundle in the API image, so the two images keep versioning
+  independently. The marker makes the edge tolerant of version skew: an older API, one
+  without `WEB_SHELL_URL`, the startup gate's `503`, or an API that is down all fall back to
+  Caddy's own `index.html` with a `200` — a customised Caddyfile that never forwards
+  documents simply keeps the old behaviour.
+- **Sitemap `<lastmod>`: honest or absent.** A release date as a card's `<lastmod>` told
+  crawlers a page whose price changes daily hadn't changed in years. `cards`/`products.
+  updated_at` became an honest change stamp once both catalog upserts skipped byte-identical
+  rows (`db::upsert_changed_guard`, `updated_at` out of the compare), so it is the card and
+  product `<lastmod>` now. Sets and precons keep their release date because nothing honest
+  is cheaper: `card_sets.updated_at` is a sync touch (every row says today), `precon_decks`
+  is rebuilt wholesale, and a per-set `MAX(cards.updated_at)` would be an unindexed pass
+  over the whole `cards` heap. Indexing `updated_at` to make that cheap was rejected: an
+  index on a column every price write changes makes those writes non-HOT and bloats the
+  index (the same reason it stays out of `idx_cards_listing`'s `INCLUDE`); the card chunk
+  reads it for free from the heap tuple its primary-key range scan already fetches. A future
+  date is never emitted (it is invalid); an upcoming set or precon simply has none.
+
 ## Postgres dual-backend
 
 - **Optional Postgres (dual-backend).** `DATABASE_URL`'s scheme picks SQLite (default)
@@ -3594,9 +3682,10 @@ interesting decisions are the ones *not* taken:
   refresh would need a versioned `langPath` or `cacheMethod: 'refresh'`. Only the
   `-lstm` cores and the `best_int` traineddata ship, because the scanner pins
   `OEM.LSTM_ONLY` and the legacy engine's data isn't published — requesting a legacy
-  OEM finds no legacy core (the SPA fallback answers the core URL with `index.html`,
-  which `nosniff` stops `importScripts` from running): it fails by design, not by
-  accident. A unit spec (`useCardScanner.spec.ts`) locks the
+  OEM finds no legacy core (the missing core URL is a plain-text `404` from the API's
+  document handler — `looks_like_file`, § Server-rendered page documents and sitemaps — or,
+  where documents aren't served, `index.html`, which `nosniff` stops `importScripts` from
+  running): it fails by design, not by accident. A unit spec (`useCardScanner.spec.ts`) locks the
   explicit-paths contract so a refactor can't silently fall back to the CDN. Bonus: the
   scanner now works where jsdelivr is blocked and leaks no usage/IP to a CDN.
 

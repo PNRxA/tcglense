@@ -2277,6 +2277,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (bumps on a real datum change), and `scryfall::enrich_foil_variant_prices` was fixed to stamp
   it too (★-variant foil prices arrive only through that path) — **any new writer of
   `cards`/`products.price_usd*` must bump `updated_at` or narrowing silently misses fires.**
+  The same column is the sitemap's card/product `<lastmod>` (§ SPA documents, SEO and
+  sitemaps), so the converse binds too: **never stamp it wholesale** (an unguarded upsert, a
+  sync touch) — that would make every sitemap URL say "today" and over-scan every alert alike.
   Two more couplings: an undelivered met alert is `touch`ed so the retry-next-pass contract
   survives narrowing, and the `since` cursor advances **only** when `evaluate_all` returns
   `true` (a mid-scan DB error must re-scan, not skip).
@@ -3538,6 +3541,140 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (CDN/`ETag`), per-IP limited — nothing on these routes reads the caller.
 
 Rationale: [`tradeoffs.md` § Comprehensive Rules](./tradeoffs.md#comprehensive-rules-issue-761).
+
+## SPA documents, SEO and sitemaps
+
+- **One handler serves every page document: `handlers::spa::serve_document`.** It is wired
+  only when `AppState::spa` (`SpaDocuments::from_config`) is `Some` — `WEB_ROOT` (the combined
+  image: `ServeDir` with `append_index_html_on_directories(false)` answers real files, so `/`
+  reaches the handler too, and falls back to it) or `WEB_SHELL_URL` (split deploys: the handler
+  is the whole fallback and Caddy forwards only documents to it). Neither set = no fallback, and
+  the `unmatched` group's `no-store` 404 stands (`security_tests::spa_html::
+  without_spa_serving_unmatched_paths_stay_the_routers_404`); the `/api/{*rest}` and
+  `/.well-known/…` catch-alls stay ahead of it (§ OAuth authorization server). It is a
+  fallback service, never a `.route`, so it has no OpenAPI entry. `GET`/`HEAD` only — anything
+  else is `405` (`Allow: GET, HEAD`). The answers, decided in `handler.rs`:
+  - a covered catalog URL that resolves → `200`, the shell with the page's head + summary;
+  - any other SPA route (`Page::ShellOnly`), and the rules contents with a non-blank `?q=` →
+    `200`, the shell exactly as built;
+  - a path no SPA route matches (longer than `MAX_PATH_BYTES` 512 or `MAX_SEGMENTS` 8
+    included), or a covered URL naming nothing (unknown game, card/product id, set code, a
+    sealed set no product holds, precon slug, keyword slug, rulebook or rule) → `404`, the
+    shell plus one managed `noindex, nofollow` robots tag (`render_not_found` — the SPA still
+    renders its not-found view), `no-store`;
+  - an unmatched path whose last segment looks like a file (`looks_like_file`: an extension of
+    1–16 alphanumerics) → a plain-text `404` — never HTML for a missing asset;
+  - no shell loadable at all → `503`, plain text, `no-store`, **without** the marker.
+  A `200` is `public, no-cache` (`DOCUMENT_CACHE`) with a weak `ETag` over the rendered bytes
+  (a matching `If-None-Match` → bodyless `304`); every other status is `no-store`. Every
+  answer but the `503` carries `X-Tcglense-Document: 1` (`DOCUMENT_MARKER`).
+- **A document is a pure function of the URL.** The path, plus `?q=` for the rules contents
+  (`load::searching`), and nothing else: the one request header read is `If-None-Match` —
+  never `Cookie`, `Authorization` or `Host` — and every absolute URL (canonical, `og:url`,
+  `og:image`, JSON-LD ids) is built from `PUBLIC_SITE_URL` (`structured::absolute_url`). That
+  is what makes the shared-cacheable `public, no-cache` honest and lets Caddy strip
+  credentials upstream; pinned by `spa_html::the_document_ignores_host_cookies_and_authorization`.
+  Never add anything per-viewer to a document (a signed-in flag, a currency, a price in the
+  browser's locale).
+- **Fail open, bounded — never a `5xx` for a renderable page.** A covered render first takes
+  one of `MAX_CONCURRENT_RENDERS` (16) permits by `try_acquire` (saturated → the plain shell at
+  once, no DB touched), then runs under `RENDER_TIMEOUT` (3 s); a timeout or any `Err` is the
+  plain shell with a `200` and a `warn`. Only a **definite** not-found is a `404`:
+  `AppError::NotFound` from the core (`load::found`), an unknown game (`catalog::find`), or a
+  miss in an in-memory table (glossary slug after `keywords::slugify`, rulebook, rule). The
+  reads are the REST/MCP cores — `load_card` + `card_detail`, `load_set` + `set_detail`,
+  `load_product` + `product_components` + `product_response`, `precon_detail` — and the
+  in-memory keyword/rules tables, each a bounded lookup by the URL's own key; a new covered
+  page keeps to that (no listing, search or per-user read in a document). Documents are **not**
+  per-IP rate limited (no `ratelimit::rate_limit` on the fallback); the render cap and the
+  timeout are what protect the DB — keep them if a document ever gains a read.
+- **`handlers/spa/routes.rs` `ROUTES` mirrors `web/src/router/index.ts`.** Every `path:` in the
+  router's `routes: [ … ]` (minus the catch-all) has one row — a covered `Page` kind or
+  `Page::ShellOnly` — and `the_route_table_mirrors_the_spa_router` parses the router file and
+  fails on any difference (a new SPA route would otherwise be a server `404`, a removed one a
+  `200` for a dead URL); it also refuses a router that starts using `children:`, `alias:` or
+  `redirect:` until the parser and `ROUTES` learn them. Matching is vue-router's defaults
+  (`:param` = one non-empty segment, percent-decoded; static segments case-insensitive; one
+  optional trailing slash; the earliest static segment wins — `/sealed/:game/products` over
+  `/sealed/:game/:id`).
+- **The head wording is one definition in two languages, pinned by one golden fixture.**
+  `web/src/lib/pageMeta.ts` (one pure function per covered page, over `structuredData.ts` and
+  `seo.ts`'s `SITE_NAME` / `SITE_DESCRIPTION` / `DEFAULT_OG_IMAGE`) is the source; `pages.rs` +
+  `structured.rs` are its line-by-line Rust port, over `text.rs` (JavaScript string semantics:
+  UTF-16 `.length`/`.slice`, ECMAScript `\s`, `toLocaleString('en-US')`/`toFixed(2)`) and
+  `wire.rs` (`Deserialize` views read back from the DTOs' **wire JSON** — a renamed wire field
+  fails to deserialise and the page falls back to the plain shell, never a silent `None`).
+  `web/src/lib/__tests__/fixtures/page-meta-golden.json` is read by both
+  `pageMeta.golden.spec.ts` and `handlers::spa::golden_tests::
+  page_meta_matches_the_shared_golden_fixture` (the Rust half skips the client-only cases:
+  absent data / a 404, a rules game with no rulebook). Changing wording: change the TS, run
+  `UPDATE_PAGE_META_GOLDEN=1 npx vitest run pageMeta.golden` (in `web/`), review the fixture
+  diff, then port to Rust until `cargo test spa::` passes. `pages.rs` `PRODUCT_TYPE_LABELS`
+  mirrors `lib/productType.ts` (`product_type_labels_mirror_the_spa`). A covered view builds
+  its head only through `usePageMeta(pageMetaOptions(() => xPageMeta(…)))`, never inline
+  options, and passes `noindex` when its entity fetch 404s (`isNotFound`: an `ApiError` 404
+  only — a `5xx`/offline says nothing about the URL), so the client agrees with the server's
+  `404`. SEO price copy is en-US (`structuredData.ts` `seoUsd`), never the browser-locale
+  `formatUsd`. A new public, indexable view adds its wording to `pageMeta.ts`, a `Page` kind +
+  loader in `load.rs`, and fixture cases; until then it is `ShellOnly`.
+- **The head is replaced, never duplicated; the client adopts it.** `template.rs` cuts the
+  shell's baseline `<title>`, description and every `og:*`/`twitter:*` (`OWNED_META`, plus any
+  robots/canonical/JSON-LD a build adds) and writes the page's full set where the `<title>`
+  was, everything else byte for byte. Per-page optional tags (robots, canonical, `og:url`,
+  JSON-LD) carry `data-managed="seo"`; `seo.ts`'s helpers update the first match in place,
+  remove any further copies, and remove only managed tags when clearing. So `web/index.html`'s
+  SEO tags stay plain `<meta>`/`<title>` in `<head>` — the scan finds them by name/property;
+  a shell whose head or `<div id="app">` it can't find is served unmodified (a `warn`, never
+  an error). Every interpolated string goes through `escape::html` (element text and either
+  quote of attribute) and the JSON-LD through `escape::json_for_script` (no `</script`, `<!--`,
+  U+2028/9); `spa_html` seeds hostile catalog names into every context.
+- **The summary lives inside `<div id="app">` and is replaced on mount.** A heading, a
+  paragraph or two and ≤ 20 links (`summary::MAX_ITEMS`), escaped, styled only with utility
+  classes the SPA's own views already use — they must exist in the built CSS (unpinned: keep
+  them to classes some view uses) — and never an inline `style` (CSP). `main.ts` stays a plain
+  `createApp(App).mount('#app')`, never `createSSRApp`/hydration (`mountReplacesSummary.spec.ts`).
+  Server-only: no client twin.
+- **The shell source** (`shell.rs`, `ShellSource`): `<WEB_ROOT>/index.html` on disk, else
+  `WEB_SHELL_URL` over HTTP; kept 5 s (`SHELL_TTL`) then revalidated (mtime, or a conditional
+  GET), single-flight, stale-on-error (a failed refresh keeps the last good copy), 2 s
+  backoff after a failure with nothing cached, a 3 s per-request timeout on the shared
+  `state.http` (the client has no overall timeout, by design), a 1 MiB cap, and fetched
+  **before** any catalog read, so it never holds a DB connection. `WEB_SHELL_URL` is
+  validated at boot (absolute `http(s)`, a host, no credentials — else startup panics) and
+  ignored, with a warning, when `WEB_ROOT` is set.
+- **Split deploys: the marker is the contract.** `deploy/web.Caddyfile` and `deploy/Caddyfile`
+  send `/` and `not file {path}` — exactly what `try_files {path} /index.html` used to rewrite
+  — to the API (`spa_document`), with `header_up -Cookie -Authorization`, and serve the local
+  `index.html` with a `200` (`spa_shell`) when the answer lacks `X-Tcglense-Document`
+  (`handle_response`: an API without `WEB_SHELL_URL`/`WEB_ROOT` or too old, the startup gate's
+  `503`, a missing shell) or when the upstream is down (`handle_errors` on 502–504, gated by the
+  `spa_document` var so only documents fall back). Keep the marker name, the marker-less `503`
+  and both Caddyfiles in step; `docker-compose.prod.yml` sets `WEB_SHELL_URL:
+  http://web/index.html` (a real file there, so the fetch is served from disk, never looped
+  back to the API). Every other topology (combined image, `do.Caddyfile`, App Platform) sends
+  everything to the API already.
+- **URL-backed pagers are links.** `CardPagination` (`linked`, default `true`) renders Prev/Next
+  as `<a href>` to the current URL with `?page=` set (page 1 drops the key; every other query
+  key and the path kept; `rel="prev"`/`"next"`), a disabled end with **no** `href`
+  (`aria-disabled`), a plain left click still going through the model; a pager over local
+  state — a sealed product's per-section pages (`ProductCardsSection`) — **must** pass
+  `:linked="false"`, or the link lies. `ReleaseWindowStepper`'s enabled steps are `?month=`
+  anchors (the query `useReleaseCalendarNav().goTo` writes), a disabled end a disabled
+  `<button>`. `lib/plainClick.ts` `isPlainLeftClick` is the one "take this click over" rule
+  (also `MoverRow`, `useDetailModalLink`) — modified/middle clicks follow the `href`.
+- **Sitemap `<lastmod>` is honest or absent** (`handlers/sitemap.rs`). A card or sealed
+  product carries the date its row last actually changed — `cards`/`products.updated_at`,
+  bumped only by a real datum change (a price move included) and never wholesale
+  (§ Price alerts) — through `change_lastmod` (a future stamp clamped to today; a pre-2000
+  stamp, i.e. zeroed, falls back to the release date). A card set, sealed-catalog set,
+  precon-set page or precon carries its **release date** (`release_lastmod`; no honest change
+  stamp exists — `card_sets.updated_at` is a sync touch, `precon_decks` is rebuilt wholesale),
+  omitted when future, unparseable or before 1990. The index's entries carry the latest
+  sync. The chunk queries read `updated_at` off the primary-key range scan's heap fetch —
+  **never index `updated_at` for this** (it would break `idx_cards_listing`'s `INCLUDE` rule
+  and make every price write non-HOT; § Search and indexes).
+
+Rationale: [`tradeoffs.md` § Server-rendered page documents and sitemaps](./tradeoffs.md#server-rendered-page-documents-and-sitemaps).
 
 ## Images, Secret Lair drops and catalog ingest
 

@@ -1650,14 +1650,24 @@ URL per keyword, from the static `crate::catalog::keywords` table, so no query �
 Comprehensive Rules — `/rules`, `/rules/{game}` for each game with a vendored rulebook and
 its nine sections `/rules/{game}/{1..9}` only, never a URL per rule or subrule, from the
 in-memory `catalog::rules`, so no query — and the legal pages), `/sitemaps/sets.xml` (every card set,
-plus every sealed-catalog set that actually holds products), `/sitemaps/cards-{n}.xml`
-(cards), and `/sitemaps/products-{n}.xml` (sealed products). Cards and products are
-chunked at 5 000 URLs/file — well under the protocol's 50 000 cap, because Google
-timed out fetching the full-size chunks (issues #294, #318). The `<loc>`s are the
+plus every sealed-catalog set that actually holds products, and every set that published a
+preconstructed deck — `/decks/{game}/precons/sets/{code}`), `/sitemaps/cards-{n}.xml`
+(cards), `/sitemaps/products-{n}.xml` (sealed products) and `/sitemaps/precons-{n}.xml`
+(preconstructed decks, by slug — `/decks/{game}/precons/{slug}`). Cards, products and
+precons are chunked at 5 000 URLs/file — well under the protocol's 50 000 cap, because Google
+timed out fetching the full-size chunks (issues #294, #318); a chunk is a primary-key keyset
+window, and a chunk past the end is a `404`. The `<loc>`s are the
 SPA's own routes (e.g. `/cards/mtg/sets/blb`, `/sealed/mtg/sets/blb`,
-`/sealed/mtg/{id}`), built against `PUBLIC_SITE_URL` — not the API's `/api/...` URLs —
-with a `<lastmod>` from the set/card/product `released_at` (a sealed-catalog set page
-uses its matching card-set's release date, when one resolves) or the latest sync.
+`/sealed/mtg/{id}`), built against `PUBLIC_SITE_URL` — not the API's `/api/...` URLs.
+`<lastmod>` is a `YYYY-MM-DD` date that is never in the future, or absent:
+
+| Entry | `<lastmod>` |
+|---|---|
+| card, sealed product | the date its row last actually changed — `cards`/`products.updated_at`, bumped only by a real datum change (a price move included), never wholesale by the sync; a stamp past today is clamped to today, a zeroed (pre-2000) one falls back to the release date |
+| card set, sealed-catalog set, precon set, precon | the release date (the matching card set's for a sealed-catalog or precon set page, when one resolves) — none of them has an honest change stamp |
+| any release date that is in the future, unparseable or before 1990 | omitted |
+| the index's child entries | the latest card-data sync |
+| `pages.xml` URLs | none |
 Served at the **site root** so the sitemap-protocol
 scope rule covers the whole site (dev Vite and the split-deploy Caddyfiles proxy
 `/sitemap.xml` + `/sitemaps/*` to the API; the combined image routes them natively);
@@ -1675,6 +1685,40 @@ the main public/authenticated endpoint groups — so an agent reads the contract
 than scraping the SPA. Like `robots.txt` it's a static build-time file (no DB needed, so
 not an API route), generated from `VITE_SITE_URL` by the `seoDiscoveryFiles` Vite plugin
 and served at the site root; keep its endpoint facts in sync with this document.
+
+### Page documents (server-rendered SPA HTML)
+
+With `WEB_ROOT` (the combined image) or `WEB_SHELL_URL` (split deploys, where Caddy forwards
+`/` and every path that isn't a file in the bundle), the API answers **page documents**:
+every request no API route, discovery catch-all or real static file matches goes to
+`handlers::spa::serve_document`. Fallback service only — not in the OpenAPI document. Only
+`GET`/`HEAD`; any other method is `405` with `Allow: GET, HEAD`.
+
+| Request | Status | Body | `Cache-Control` |
+|---|---|---|---|
+| a covered page that resolves — `/`, `/cards/{game}/cards/{id}`, `/cards/{game}/sets/{code}`, `/sealed/{game}/{id}`, `/sealed/{game}/sets/{code}`, `/decks/{game}/precons/{slug}`, `/keywords`, `/keywords/{game}`, `/keywords/{game}/{slug}`, `/rules`, `/rules/{game}`, `/rules/{game}/{number}`, `/releases`, `/releases/{game}` | `200` | the shell with the page's head and a summary inside `<div id="app">` | `public, no-cache` + weak `ETag` |
+| any other SPA route (authed pages, browses, tools, `/u/…`, `/docs`, …), or `/rules/{game}?q=<non-blank>` | `200` | the shell as built | `public, no-cache` + weak `ETag` |
+| a path the SPA has no route for, or a covered URL naming nothing (unknown game, card/product id, set code, a sealed set no product holds, precon slug, keyword, rulebook or rule) | `404` | the shell + `<meta name="robots" content="noindex, nofollow" data-managed="seo">` | `no-store` |
+| …such a path whose last segment looks like a file (`/assets/gone.js`, `/favicon.png`) | `404` | `Not Found`, `text/plain` | `no-store` |
+| any request, when no shell has ever loaded | `503` | plain text, **no** marker | `no-store` |
+
+Every answer except the `503` carries **`X-Tcglense-Document: 1`** — a split deploy's Caddy
+serves its own `index.html` (with a `200`) for any answer without it, and when the API is
+unreachable (502–504). A matching `If-None-Match` on a `200` is a bodyless `304` (same
+`ETag`, `Cache-Control` and marker); the `ETag` is over the rendered bytes, so a `304` still
+costs the render. The head carries `<title>` (`{title} · TCGLense`), `description`,
+`robots` (`index, follow`), `canonical`, `og:site_name|type|title|description|url|image`,
+`twitter:card|title|description|image` and, where the page has one, a JSON-LD `@graph`
+(a card or sealed product: `Product` — only when priced, since it carries `offers` — +
+`BreadcrumbList`; a precon: `BreadcrumbList` + its sealed product's `Product` when it has
+one; the keyword index: `DefinedTermSet`; a keyword: `DefinedTerm` + `BreadcrumbList`; a
+rule: `BreadcrumbList`); robots, canonical, `og:url` and the JSON-LD carry `data-managed="seo"`. The
+values are exactly `web/src/lib/pageMeta.ts`'s for the same data (pinned by the shared golden
+fixture), with prices in en-US. The response depends on the URL alone — no cookie,
+`Authorization` or `Host` is read; absolute URLs use `PUBLIC_SITE_URL` — and degrades to the
+plain shell (`200`) on any read error, a 3 s render timeout, or past 16 concurrent renders.
+Documents are not per-IP rate limited. During startup migrations the gate's maintenance
+`503` (JSON, no marker) answers instead.
 
 ### Image proxy
 

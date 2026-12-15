@@ -34,14 +34,8 @@
           "power": null,
           "toughness": null,
           "loyalty": null,
-          "color_identity": [
-            "U",
-            "R"
-          ],
-          "colors": [
-            "U",
-            "R"
-          ],
+          "color_identity": ["U", "R"],
+          "colors": ["U", "R"],
           "layout": "split",
           "prices": {
             "usd": "1234.5",
@@ -286,12 +280,8 @@
           "power": "5",
           "toughness": "5",
           "loyalty": null,
-          "color_identity": [
-            "W"
-          ],
-          "colors": [
-            "W"
-          ],
+          "color_identity": ["W"],
+          "colors": ["W"],
           "layout": "normal",
           "prices": {
             "usd": null,
@@ -441,10 +431,7 @@
           "power": null,
           "toughness": null,
           "loyalty": "4",
-          "color_identity": [
-            "W",
-            "U"
-          ],
+          "color_identity": ["W", "U"],
           "colors": [],
           "layout": "normal",
           "prices": {
@@ -1026,11 +1013,7 @@
           "set_name": "Teenage Mutant Ninja Turtles Commander",
           "deck_type": "Commander Deck",
           "released_at": "2026-03-06",
-          "color_identity": [
-            "W",
-            "U",
-            "G"
-          ],
+          "color_identity": ["W", "U", "G"],
           "card_count": 100,
           "sideboard_count": 0,
           "price_usd": "88.10",
@@ -1147,11 +1130,7 @@
           "set_name": null,
           "deck_type": "Welcome Deck",
           "released_at": "2026-03-06",
-          "color_identity": [
-            "W",
-            "U",
-            "G"
-          ],
+          "color_identity": ["W", "U", "G"],
           "card_count": 30,
           "sideboard_count": 0,
           "price_usd": null,
