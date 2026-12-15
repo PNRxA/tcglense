@@ -22,6 +22,7 @@ pub(crate) mod holdings_adjust;
 pub(crate) mod holdings_move;
 pub(crate) mod lookup;
 pub(crate) mod pagination;
+pub(crate) mod price_window;
 pub(crate) mod pricing;
 pub(crate) mod product_holdings;
 pub(crate) mod product_holdings_adjust;
@@ -80,4 +81,4 @@ pub(crate) use type_line::split_type_line;
 pub(crate) use validate::{validate_name, validate_optional};
 #[cfg(test)]
 pub(crate) use valuation::BULK_THRESHOLD_CENTS;
-pub(crate) use valuation::{cheapest_single_cents, format_cents, format_signed_cents};
+pub(crate) use valuation::{cheapest_single_cents, format_cents};

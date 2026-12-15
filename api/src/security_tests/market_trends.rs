@@ -1,0 +1,287 @@
+//! The catalog-wide market trends: `GET /api/games/{game}/trends` is a public,
+//! shared-cacheable catalog read — the same for every visitor — over two date slices of the
+//! price history, memoised per price epoch.
+//!
+//! Drives the real router: over the seeded dummy catalog (a year of walked daily prices per
+//! card and product, ending today) for the wire shape, and over hand-built fixtures for exact
+//! values, the foil-★ fold, the `day` fallback and the epoch-keyed memo.
+
+use chrono::{Duration, Utc};
+use sea_orm::{ActiveModelTrait, ActiveValue::NotSet, EntityTrait, Set};
+
+use super::harness::*;
+use crate::entities::{card, card_price_history, product_price_history};
+use crate::test_support::{insert_card, insert_product};
+
+fn day(offset: i64) -> String {
+    crate::scryfall::format_date(Utc::now().date_naive() - Duration::days(offset))
+}
+
+async fn card_history(
+    app: &TestApp,
+    card_id: i32,
+    offset: i64,
+    usd: Option<&str>,
+    foil: Option<&str>,
+) {
+    card_price_history::ActiveModel {
+        id: NotSet,
+        game: Set("mtg".into()),
+        card_id: Set(card_id),
+        as_of_date: Set(day(offset)),
+        price_usd: Set(usd.map(str::to_string)),
+        price_usd_foil: Set(foil.map(str::to_string)),
+        price_usd_etched: Set(None),
+        price_eur: Set(None),
+        price_tix: Set(None),
+        created_at: Set(Utc::now()),
+    }
+    .insert(&app.state.db)
+    .await
+    .expect("insert card history");
+}
+
+async fn product_history(app: &TestApp, product_id: i32, offset: i64, usd: &str) {
+    product_price_history::ActiveModel {
+        id: NotSet,
+        game: Set("mtg".into()),
+        product_id: Set(product_id),
+        as_of_date: Set(day(offset)),
+        price_usd: Set(Some(usd.to_string())),
+        price_usd_foil: Set(None),
+        created_at: Set(Utc::now()),
+    }
+    .insert(&app.state.db)
+    .await
+    .expect("insert product history");
+}
+
+fn ids(list: &Value) -> Vec<&str> {
+    list.as_array()
+        .expect("a list")
+        .iter()
+        .map(|row| {
+            row["card"]["id"]
+                .as_str()
+                .or(row["product"]["id"].as_str())
+                .unwrap()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn trends_are_public_shared_cacheable_and_well_formed_over_the_seed() {
+    let app = test_app_with_catalog().await;
+
+    let (status, headers, body) = send(&app, get("/api/games/mtg/trends?window=week")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        cache_control(&headers),
+        Some(crate::handlers::cache::PUBLIC_CATALOG_CACHE),
+        "the trends are the same for every visitor, so browser + CDN cacheable"
+    );
+    assert!(headers.contains_key("etag"));
+    assert_eq!(body["window"], "week");
+    assert_eq!(body["min_price_usd"], "1.00");
+
+    let singles = &body["singles"];
+    assert_eq!(singles["latest"], day(0));
+    assert_eq!(singles["as_of"], day(0));
+    assert_eq!(singles["baseline"], day(7));
+    assert!(
+        singles["market"]["priced"].as_u64().unwrap() > 0,
+        "{singles}"
+    );
+    let market = &singles["market"];
+    assert_eq!(
+        market["priced"].as_u64().unwrap(),
+        market["up"].as_u64().unwrap()
+            + market["down"].as_u64().unwrap()
+            + market["unchanged"].as_u64().unwrap()
+    );
+    assert_eq!(singles["by_price_tier"].as_array().unwrap().len(), 5);
+    assert!(!singles["by_rarity"].as_array().unwrap().is_empty());
+    assert_eq!(singles["set_min_priced"], 20);
+    let gainers = singles["gainers"].as_array().unwrap();
+    let losers = singles["losers"].as_array().unwrap();
+    assert!(!gainers.is_empty() && !losers.is_empty(), "{singles}");
+    assert!(gainers.len() <= 10 && losers.len() <= 10);
+    let change = |row: &Value| row["change_usd"].as_str().unwrap().parse::<f64>().unwrap();
+    assert!(gainers.windows(2).all(|w| change(&w[0]) >= change(&w[1])));
+    assert!(gainers.iter().all(|row| change(row) > 0.0));
+    assert!(losers.iter().all(|row| change(row) < 0.0));
+    assert!(gainers[0]["card"]["name"].is_string());
+    assert!(gainers[0]["foil"].is_boolean());
+    // Every percentage row clears the $1 floor at the baseline.
+    for row in singles["pct_gainers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(singles["pct_losers"].as_array().unwrap())
+    {
+        assert!(row["price_prev"].as_str().unwrap().parse::<f64>().unwrap() >= 1.0);
+    }
+
+    let sealed = &body["sealed"];
+    assert_eq!(sealed["latest"], day(0));
+    assert_eq!(sealed["baseline"], day(7));
+    assert!(sealed["market"]["priced"].as_u64().unwrap() > 0, "{sealed}");
+
+    // A higher floor is the same computation, another pick: every % row clears $20.
+    let (status, _, body20) =
+        send(&app, get("/api/games/mtg/trends?window=week&min_price=20")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body20["min_price_usd"], "20.00");
+    assert_eq!(
+        body20["singles"]["gainers"], singles["gainers"],
+        "$ lists have no floor"
+    );
+    for row in body20["singles"]["pct_gainers"].as_array().unwrap() {
+        assert!(row["price_prev"].as_str().unwrap().parse::<f64>().unwrap() >= 20.0);
+    }
+
+    // Every fixed window answers 200; the seed's 365 days don't reach a year back, so `year`
+    // is the insufficient-history state: a null baseline and empty lists, never an error.
+    for window in ["day", "month"] {
+        let (status, _, body) =
+            send(&app, get(&format!("/api/games/mtg/trends?window={window}"))).await;
+        assert_eq!(status, StatusCode::OK, "{window}: {body}");
+        assert!(body["singles"]["baseline"].is_string(), "{window}");
+    }
+    let (status, _, year) = send(&app, get("/api/games/mtg/trends?window=year")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(year["singles"]["baseline"].is_null());
+    assert_eq!(year["singles"]["latest"], day(0));
+    assert!(year["singles"]["gainers"].as_array().unwrap().is_empty());
+    assert_eq!(year["singles"]["market"]["priced"], 0);
+    assert!(year["singles"]["market"]["change_pct"].is_null());
+    assert_eq!(
+        year["singles"]["by_price_tier"].as_array().unwrap().len(),
+        5
+    );
+}
+
+#[tokio::test]
+async fn bad_params_are_422_and_an_unknown_game_404() {
+    let app = test_app_with_catalog().await;
+    for uri in [
+        "/api/games/mtg/trends?window=all_time",
+        "/api/games/mtg/trends?window=fortnight",
+        "/api/games/mtg/trends?min_price=3",
+        "/api/games/mtg/trends?min_price=1.00",
+    ] {
+        let (status, headers, body) = send(&app, get(uri)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}: {body}");
+        assert_eq!(cache_control(&headers), Some("no-store"), "{uri}");
+    }
+    let (status, _, _) = send(&app, get("/api/games/nope/trends")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn an_empty_catalog_is_a_well_formed_200() {
+    let app = test_app().await;
+    let (status, _, body) = send(&app, get("/api/games/mtg/trends")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["window"], "week", "the default window");
+    for series in ["singles", "sealed"] {
+        assert!(body[series]["latest"].is_null());
+        assert!(body[series]["baseline"].is_null());
+        assert!(body[series]["gainers"].as_array().unwrap().is_empty());
+        assert_eq!(body[series]["market"]["total_now"], "0.00");
+    }
+}
+
+#[tokio::test]
+async fn exact_values_folds_the_day_fallback_and_the_epoch_memo() {
+    let app = test_app().await;
+    let db = &app.state.db;
+
+    // `a`: $10 -> $14 regular. `b`: $2.00 -> $1.50. `star`: a foil-★ variant folded onto `a`,
+    // whose own wild move must never surface. Today's capture repeats yesterday's prices (an
+    // unchanged feed), so `day` falls back to yesterday vs the day before.
+    let a = insert_card(db, "a").await;
+    let b = insert_card(db, "b").await;
+    let star = insert_card(db, "star").await;
+    let mut folded: card::ActiveModel = card::Entity::find_by_id(star)
+        .one(db)
+        .await
+        .unwrap()
+        .unwrap()
+        .into();
+    folded.folded_onto_id = Set(Some(a));
+    folded.update(db).await.unwrap();
+    for (id, prices) in [
+        (a, [("10.00", 2), ("14.00", 1), ("14.00", 0)]),
+        (b, [("2.00", 2), ("1.50", 1), ("1.50", 0)]),
+        (star, [("1.00", 2), ("90.00", 1), ("90.00", 0)]),
+    ] {
+        for (usd, offset) in prices {
+            card_history(&app, id, offset, Some(usd), None).await;
+        }
+    }
+    let product = insert_product(db, "p1", "Box", "tst", "Booster Box", Some("100.00")).await;
+    product_history(&app, product, 1, "100.00").await;
+    product_history(&app, product, 0, "120.00").await;
+
+    let (status, _, body) = send(&app, get("/api/games/mtg/trends?window=day")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let singles = &body["singles"];
+    assert_eq!(singles["latest"], day(0));
+    assert_eq!(
+        singles["as_of"],
+        day(1),
+        "the flat latest capture fell back a day"
+    );
+    assert_eq!(singles["baseline"], day(2));
+    assert_eq!(ids(&singles["gainers"]), vec!["a"]);
+    assert_eq!(singles["gainers"][0]["price_prev"], "10.00");
+    assert_eq!(singles["gainers"][0]["price_now"], "14.00");
+    assert_eq!(singles["gainers"][0]["change_usd"], "4.00");
+    assert_eq!(singles["gainers"][0]["change_pct"], 40.0);
+    assert_eq!(ids(&singles["losers"]), vec!["b"]);
+    assert_eq!(singles["losers"][0]["change_usd"], "-0.50");
+    assert_eq!(ids(&singles["pct_gainers"]), vec!["a"]);
+    let market = &singles["market"];
+    assert_eq!(
+        market["priced"], 2,
+        "the folded star is not its own printing"
+    );
+    assert_eq!(market["up"], 1);
+    assert_eq!(market["down"], 1);
+    assert_eq!(market["total_prev"], "12.00");
+    assert_eq!(market["total_now"], "15.50");
+    assert_eq!(market["change_usd"], "3.50");
+    // Two printings: far under the set minimum, so no set ranks.
+    assert!(singles["sets_up"].as_array().unwrap().is_empty());
+
+    // Sealed moved on its own latest capture: no fallback.
+    let sealed = &body["sealed"];
+    assert_eq!(sealed["as_of"], day(0));
+    assert_eq!(sealed["baseline"], day(1));
+    assert_eq!(ids(&sealed["gainers"]), vec!["p1"]);
+    assert_eq!(sealed["gainers"][0]["change_usd"], "20.00");
+
+    // A price written without an epoch bump is not seen (the memo answers) ...
+    let mut row: card_price_history::ActiveModel = card_price_history::Entity::find()
+        .all(db)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|r| r.card_id == b && r.as_of_date == day(0))
+        .unwrap()
+        .into();
+    row.price_usd = Set(Some("9.00".into()));
+    row.update(db).await.unwrap();
+    let (_, _, cached) = send(&app, get("/api/games/mtg/trends?window=day")).await;
+    assert_eq!(cached, body, "same epoch: the memoised body");
+
+    // ... and a bumped epoch (what every price-writing pass does) recomputes: `b` now moved
+    // today, so `day` compares the latest capture again.
+    app.state.analytics_cache.bump_prices("mtg").await;
+    let (_, _, fresh) = send(&app, get("/api/games/mtg/trends?window=day")).await;
+    assert_eq!(fresh["singles"]["as_of"], day(0));
+    assert_eq!(fresh["singles"]["baseline"], day(1));
+    assert_eq!(ids(&fresh["singles"]["gainers"]), vec!["b"]);
+    assert_eq!(fresh["singles"]["gainers"][0]["change_usd"], "7.50");
+}

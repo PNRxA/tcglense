@@ -72,6 +72,7 @@ use crate::entities::{
 use crate::error::AppError;
 use crate::extract::Path;
 use crate::handlers::shared::CardResponse;
+use crate::handlers::shared::price_window::MoverWindowSel;
 use crate::handlers::shared::product_holdings::{ProductResponse, product_response, set_name_map};
 use crate::handlers::shared::require_game;
 use crate::handlers::shared::valuation::{format_cents, format_signed_cents, price_cents};
@@ -92,57 +93,6 @@ const TOP_N: usize = 5;
 #[derive(Debug, Deserialize)]
 pub struct MoversParams {
     pub window: Option<String>,
-}
-
-/// One requested movers window. `None` at the call sites below means "every window" — the
-/// original all-windows response. Shared with [`super::value_change`], whose `?window=` takes
-/// the same tokens so the two surfaces speak one vocabulary.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum MoverWindowSel {
-    Day,
-    Week,
-    Month,
-    Year,
-    TwoYear,
-    ThreeYear,
-    AllTime,
-}
-
-impl MoverWindowSel {
-    /// Parse a wire token into a window, or a `422` for anything else (mirrors
-    /// `PriceRange::parse`). The tokens match the response field names, so the SPA passes the
-    /// window it already keys on with no mapping.
-    pub(super) fn parse(value: &str) -> Result<Self, AppError> {
-        Ok(match value {
-            "day" => Self::Day,
-            "week" => Self::Week,
-            "month" => Self::Month,
-            "year" => Self::Year,
-            "two_year" => Self::TwoYear,
-            "three_year" => Self::ThreeYear,
-            "all_time" => Self::AllTime,
-            other => {
-                return Err(AppError::Validation(format!(
-                    "unknown movers window {other:?}; expected one of \
-                     day/week/month/year/two_year/three_year/all_time"
-                )));
-            }
-        })
-    }
-
-    /// The wire token, reused as the analytics-cache params segment (an absent window keeps the
-    /// empty segment the pre-windowing cache used).
-    pub(super) fn token(self) -> &'static str {
-        match self {
-            Self::Day => "day",
-            Self::Week => "week",
-            Self::Month => "month",
-            Self::Year => "year",
-            Self::TwoYear => "two_year",
-            Self::ThreeYear => "three_year",
-            Self::AllTime => "all_time",
-        }
-    }
 }
 
 /// Which per-item anchors a `window` request needs fetched. Unneeded anchors are selected as
@@ -784,14 +734,20 @@ impl WindowTargets {
         let latest_date = NaiveDate::parse_from_str(latest, "%Y-%m-%d").map_err(|e| {
             AppError::Internal(format!("unparseable snapshot date {latest:?}: {e}"))
         })?;
+        let back = |window: MoverWindowSel| {
+            // Every fixed window has a lookback; only `AllTime` lacks one, and it isn't
+            // asked for here.
+            let days = window.lookback_days().unwrap_or_default();
+            format_date(latest_date - Duration::days(days))
+        };
         Ok(Self {
-            day: format_date(latest_date - Duration::days(1)),
+            day: back(MoverWindowSel::Day),
             prev_day: format_date(latest_date - Duration::days(2)),
-            week: format_date(latest_date - Duration::days(7)),
-            month: format_date(latest_date - Duration::days(30)),
-            year: format_date(latest_date - Duration::days(365)),
-            two_year: format_date(latest_date - Duration::days(730)),
-            three_year: format_date(latest_date - Duration::days(1095)),
+            week: back(MoverWindowSel::Week),
+            month: back(MoverWindowSel::Month),
+            year: back(MoverWindowSel::Year),
+            two_year: back(MoverWindowSel::TwoYear),
+            three_year: back(MoverWindowSel::ThreeYear),
         })
     }
 }
@@ -2019,28 +1975,6 @@ mod tests {
         assert_eq!(gainers[0].price_prev_cents, 100);
         assert_eq!(gainers[0].price_now_cents, 400);
         assert_eq!(gainers[0].change_cents, 300);
-    }
-
-    #[test]
-    fn mover_window_parse_accepts_tokens_and_422s_unknown() {
-        for (token, expected) in [
-            ("day", MoverWindowSel::Day),
-            ("week", MoverWindowSel::Week),
-            ("month", MoverWindowSel::Month),
-            ("year", MoverWindowSel::Year),
-            ("two_year", MoverWindowSel::TwoYear),
-            ("three_year", MoverWindowSel::ThreeYear),
-            ("all_time", MoverWindowSel::AllTime),
-        ] {
-            let parsed = MoverWindowSel::parse(token).expect("known token parses");
-            assert_eq!(parsed, expected);
-            // The token round-trips, so the SPA's response-field name is also the cache segment.
-            assert_eq!(parsed.token(), token);
-        }
-        assert!(matches!(
-            MoverWindowSel::parse("bogus"),
-            Err(AppError::Validation(_))
-        ));
     }
 
     #[test]

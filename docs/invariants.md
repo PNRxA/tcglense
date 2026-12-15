@@ -3512,6 +3512,42 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   no `INCLUDE`: its copy is key-only plus a trailing `folded_onto_id` (its covering check needs
   the predicate's column), pinned by a planner canary.
 
+## Market trends
+
+- **Two date slices, never a per-row subplan.** `GET /api/games/{game}/trends`
+  (`handlers::catalog::trends`) resolves each series (singles from `card_price_history`,
+  sealed from `product_price_history`, each with its own dates) to ONE baseline date — the
+  newest capture at or before the reference date minus the window, measured with
+  `MoverWindowSel::lookback_days` (`handlers/shared/price_window.rs`, the collection movers'
+  own offsets) — and compares two whole-day slices: `MAX(as_of_date)` seeks and one
+  `(game, as_of_date)` range each on `m…050`'s `(game, as_of_date, id)` index, keyset-paged in
+  id order into compact cent rows (`trends/load.rs`). No correlated per-item `LIMIT 1`, no
+  full-history aggregate, no `GROUP BY` over the history table: the ranking and every
+  aggregate are a merge-join of the two slices in Rust, in integer cents (`trends/rank.rs`,
+  pure and unit-tested), and only the final top-N rows are hydrated. Memory stays at about two
+  slices of `(id, cents, cents)` plus the listed printings' `(id, set, rarity)`.
+- **Computed once per price epoch, never per request.** One computation per `(game, window)`
+  serializes every `min_price` floor's body and is memoised in-process (`trends/cache.rs`,
+  `AppState::market_trends`) under the game's analytics **price epoch** + `BODY_TTL` — every
+  pass that writes prices or price history bumps that epoch when it finishes, so a new price
+  writer that skips the bump serves stale trends for up to the TTL. A degraded epoch keys on
+  the TTL alone (never a per-request recompute). Misses are single-flight behind a per-game
+  compute gate. The parameter space is closed — six fixed windows (`all_time` has no shared
+  baseline → `422`) × four `min_price` floors (`1`/`5`/`20`/`100`, else `422`) — because it is
+  the memo key and the CDN's.
+- **Grids' fold, primary-finish aggregates.** The singles side is restricted to the listed
+  printings of `catalog::catalog_cards` (a folded foil-★ variant never appears as its own
+  mover, nor in any count); a mover is the finish (regular/foil) that moved most by its list's
+  measure, priced at **both** dates (the collection movers' rule), while every aggregate —
+  market index, breadth, rarity/price-tier buckets, sets — counts one **primary** finish
+  (regular when priced at both dates, else foil). Etched takes no part. Zero change is not a
+  mover; an item missing from either slice is not compared.
+- **The same answer for every visitor:** public catalog cache group (CDN + `ETag`), per-IP
+  `PublicCatalog` limited; an empty or too-short history is a well-formed `200` (`baseline:
+  null`, empty lists), never a `404`/`500`. Not an MCP tool.
+
+Rationale: [`tradeoffs.md` § Market trends](./tradeoffs.md#market-trends).
+
 ## Comprehensive Rules
 
 - **The vendored file is Wizards' text, byte-for-byte.**

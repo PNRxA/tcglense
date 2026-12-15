@@ -3194,6 +3194,46 @@ interesting decisions are the ones *not* taken:
   maintained (previous bullet). Cross-backend raw SQL through the `db::Dialect` placeholder seam
   (portable `SELECT … UNION ALL` bucket table; `||`/`COALESCE` like `encoded_snapshot`).
 
+## Market trends
+
+- **Two date slices instead of per-item point seeks.** The collection movers point-seek each
+  *held* item's anchors (a correlated `LIMIT 1` per item per anchor — §Price history), which is
+  right for a few hundred holdings and wrong for the whole catalog: ~100k printings × 2 anchors
+  is 200k correlated sub-selects. Catalog-wide, every item shares the same two anchors, so the
+  read becomes two contiguous ranges of `m…050`'s `(game, as_of_date, id)` index — one per date,
+  in id order, merge-joined in Rust. That is `O(rows on two days)`, independent of how many
+  years of history the table holds. The trade-off is that an item is compared only when it was
+  **captured on both dates** — a printing missing from the baseline day (added later, or a
+  day the capture skipped it) is not a mover, where the collection's carry-forward would have
+  used its last earlier price. For a daily feed that is the right reading of "moved this
+  window", and it keeps one baseline date per series to report. `m…050` is not covering
+  (prices stay on the heap), so each slice pays a heap fetch per row on Postgres (~100k) — a
+  day's rows are appended by one capture batch, so they should sit on comparatively few pages,
+  though that is not measured against prod — and the read runs once per epoch per window, not
+  per request. No new index was added for it; if the cold slice read ever shows in the slow log,
+  an `INCLUDE (price_usd, price_usd_foil)` on `m…050` (Postgres) is the measured-first option.
+- **Lazily on first read, not in the sync tick.** The tick (`catalog::refresh_all`) takes only
+  a `&DatabaseConnection` — no `AppState`, so no memo to fill — and precomputing six windows
+  each tick would pay for windows nobody opens. Instead the first read after an epoch bump
+  computes its window (two slices), behind a per-game gate so a cold burst computes once and at
+  most one window's read runs per game at a time; the public catalog CDN group then shields
+  the origin for the hour. Every `min_price` floor comes out of the same pass (the percent
+  lists are cheap bounded top-N accumulators), so the floor is a pick, not a recompute.
+- **Keyed on the price epoch, not the latest date.** The snapshot is batched and re-runs every
+  tick (an intra-day re-capture rewrites today's rows), so the newest date alone can't say the
+  data moved; the analytics price epoch, bumped after every tick, can. A request that lands
+  mid-capture may memoise a partial latest slice until the tick's bump, the same window every
+  per-user analytics body already accepts. The `BODY_TTL` age-out covers a missed bump and the
+  other replicas of a multi-instance deploy (an in-memory epoch moves only on the leader).
+- **Two finish rules on purpose.** Movers take the finish that moved most (so a foil spike
+  surfaces, as in the collection movers); aggregates take a fixed primary finish (regular, else
+  foil) so the market index and the breadth aren't biased toward whichever finish happened to
+  move. Percent lists need a baseline floor or $0.02 → $0.20 cards fill them; the floor is a
+  four-value allow-list rather than free input because it is part of the memo and CDN keys.
+- **No sparkline (yet).** A market-index time series needs one aggregate per day over the whole
+  history — exactly the full-history scan this design avoids. If wanted, it belongs in a
+  per-day rollup written by the tick, not in a read.
+
 ## Images & assets
 
 - **Image caching:** the proxy mechanics (lazy first-view download to

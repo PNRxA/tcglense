@@ -43,6 +43,7 @@ mod holdings_card_export;
 mod keywords;
 mod life_counter;
 mod login;
+mod market_trends;
 mod mcp;
 mod mcp_alerts;
 mod mcp_buildable_precons;

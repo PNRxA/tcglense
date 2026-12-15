@@ -59,9 +59,8 @@ use crate::state::AppState;
 use super::analytics_inputs::{
     HistoryTable, HoldingRow, latest_snapshot_date, load_card_holdings, load_product_holdings,
 };
-use super::price_movements::{
-    MoverWindowSel, SnapshotSeek, WindowTargets, decode_snapshot, null_snapshot,
-};
+use super::price_movements::{SnapshotSeek, WindowTargets, decode_snapshot, null_snapshot};
+use crate::handlers::shared::price_window::MoverWindowSel;
 
 /// The window the landing shows when the user has not picked one: a week. Daily moves are
 /// often tiny or empty on a young collection, while longer windows hide the news — the same

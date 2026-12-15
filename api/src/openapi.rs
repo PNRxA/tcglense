@@ -123,6 +123,7 @@ an OAuth access token issued for the resource `{origin}/api/mcp`.",
         crate::handlers::catalog::card_art_tags,
         crate::handlers::catalog::card_oracle_tags,
         crate::handlers::catalog::list_releases,
+        crate::handlers::catalog::market_trends,
         // --- Sealed products ---
         crate::handlers::catalog::list_products,
         crate::handlers::catalog::product_facets,

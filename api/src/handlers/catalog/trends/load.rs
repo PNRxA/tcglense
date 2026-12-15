@@ -1,0 +1,169 @@
+//! The market trends' database reads: the reference dates, the two **date slices** a window
+//! compares, and the singles catalog side. Every read is a bounded, indexed shape — no
+//! correlated per-row subplan, no full-history aggregate:
+//!
+//! - **Dates** are `MAX(as_of_date)` over `game = ?` (optionally `AND as_of_date <= target`),
+//!   a backward seek on `m…050`'s `(game, as_of_date, {card,product}_id)` index that stops at
+//!   the first entry — the same tiny-point-seek shape the collection movers' reference date
+//!   rides.
+//! - **A slice** is every row of one `(game, as_of_date)` — one contiguous range of that same
+//!   index, walked in id order — read in keyset pages of [`PAGE`] rows (`… AND id > last ORDER
+//!   BY id LIMIT n`), so no statement materialises a whole day and no connection is held across
+//!   an await of anything but the next page. Each row is cut to a compact [`SliceRow`] (id +
+//!   two cent values) as it arrives; the decimal strings never accumulate.
+//! - **The catalog side** is the listed printings' `(id, set_code, rarity)` through
+//!   [`crate::handlers::catalog::catalog_cards`] — the one base query every grid starts from,
+//!   so a folded foil-★ variant is absent by construction — keyset-paged by id the same way.
+
+use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
+
+use crate::entities::prelude::{CardPriceHistory, ProductPriceHistory};
+use crate::entities::{card, card_price_history, product_price_history};
+use crate::error::AppError;
+use crate::handlers::catalog::catalog_cards;
+use crate::handlers::shared::valuation::price_cents;
+
+use super::rank::{CardMeta, CardMetaBuilder, Cents, SliceRow};
+
+/// Rows per keyset page.
+const PAGE: u64 = 20_000;
+
+/// Which price-history twin a read targets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum History {
+    Cards,
+    Products,
+}
+
+/// A stored decimal price as integer cents (`None` when unpriced, unparseable or absurd).
+fn cents(price: Option<&str>) -> Option<Cents> {
+    price_cents(price).and_then(|c| Cents::try_from(c).ok())
+}
+
+/// The newest snapshot date of `game` in `table`, at or before `on_or_before` when given.
+pub(super) async fn snapshot_date(
+    db: &DatabaseConnection,
+    table: History,
+    game: &str,
+    on_or_before: Option<&str>,
+) -> Result<Option<String>, AppError> {
+    let date = match table {
+        History::Cards => {
+            let mut query = CardPriceHistory::find()
+                .select_only()
+                .column_as(card_price_history::Column::AsOfDate.max(), "as_of_date")
+                .filter(card_price_history::Column::Game.eq(game));
+            if let Some(bound) = on_or_before {
+                query = query.filter(card_price_history::Column::AsOfDate.lte(bound));
+            }
+            query.into_tuple::<Option<String>>().one(db).await?
+        }
+        History::Products => {
+            let mut query = ProductPriceHistory::find()
+                .select_only()
+                .column_as(product_price_history::Column::AsOfDate.max(), "as_of_date")
+                .filter(product_price_history::Column::Game.eq(game));
+            if let Some(bound) = on_or_before {
+                query = query.filter(product_price_history::Column::AsOfDate.lte(bound));
+            }
+            query.into_tuple::<Option<String>>().one(db).await?
+        }
+    };
+    Ok(date.flatten())
+}
+
+/// Every row of `game`'s snapshot on `date`, as compact cent rows sorted by id.
+pub(super) async fn load_slice(
+    db: &DatabaseConnection,
+    table: History,
+    game: &str,
+    date: &str,
+) -> Result<Vec<SliceRow>, AppError> {
+    type Raw = (i32, Option<String>, Option<String>);
+    let mut slice: Vec<SliceRow> = Vec::new();
+    let mut after = i32::MIN;
+    loop {
+        let page: Vec<Raw> = match table {
+            History::Cards => {
+                CardPriceHistory::find()
+                    .select_only()
+                    .column(card_price_history::Column::CardId)
+                    .column(card_price_history::Column::PriceUsd)
+                    .column(card_price_history::Column::PriceUsdFoil)
+                    .filter(card_price_history::Column::Game.eq(game))
+                    .filter(card_price_history::Column::AsOfDate.eq(date))
+                    .filter(card_price_history::Column::CardId.gt(after))
+                    .order_by_asc(card_price_history::Column::CardId)
+                    .limit(PAGE)
+                    .into_tuple()
+                    .all(db)
+                    .await?
+            }
+            History::Products => {
+                ProductPriceHistory::find()
+                    .select_only()
+                    .column(product_price_history::Column::ProductId)
+                    .column(product_price_history::Column::PriceUsd)
+                    .column(product_price_history::Column::PriceUsdFoil)
+                    .filter(product_price_history::Column::Game.eq(game))
+                    .filter(product_price_history::Column::AsOfDate.eq(date))
+                    .filter(product_price_history::Column::ProductId.gt(after))
+                    .order_by_asc(product_price_history::Column::ProductId)
+                    .limit(PAGE)
+                    .into_tuple()
+                    .all(db)
+                    .await?
+            }
+        };
+        let full = page.len() as u64 == PAGE;
+        if let Some(last) = page.last() {
+            after = last.0;
+        }
+        slice.extend(page.into_iter().map(|(id, usd, foil)| SliceRow {
+            id,
+            usd: cents(usd.as_deref()),
+            foil: cents(foil.as_deref()),
+        }));
+        if !full {
+            break;
+        }
+    }
+    // Keyset order is id order already; sorting is a cheap guarantee for the merge-join.
+    slice.sort_unstable_by_key(|row| row.id);
+    slice.dedup_by_key(|row| row.id);
+    Ok(slice)
+}
+
+/// The listed printings of `game` (folded foil-★ variants excluded) with their set and rarity.
+pub(super) async fn load_card_meta(
+    db: &DatabaseConnection,
+    game: &str,
+) -> Result<CardMeta, AppError> {
+    type Raw = (i32, String, Option<String>);
+    let mut meta = CardMetaBuilder::default();
+    let mut after = i32::MIN;
+    loop {
+        let page: Vec<Raw> = catalog_cards(game)
+            .select_only()
+            .column(card::Column::Id)
+            .column(card::Column::SetCode)
+            .column(card::Column::Rarity)
+            .filter(card::Column::Id.gt(after))
+            .order_by_asc(card::Column::Id)
+            .limit(PAGE)
+            .into_tuple()
+            .all(db)
+            .await?;
+        let full = page.len() as u64 == PAGE;
+        if let Some(last) = page.last() {
+            after = last.0;
+        }
+        for (id, set_code, rarity) in page {
+            meta.push(id, set_code, rarity);
+        }
+        if !full {
+            break;
+        }
+    }
+    Ok(meta.finish())
+}
