@@ -134,8 +134,9 @@ handlers `api/src/handlers/oauth/`, wire shapes in
   a short lead plus a compact list the card shows on a phone. The `mcp` entry also states what
   the grant can **never** do (`notGranted`: the email address, changing account settings
   (the username and display currency are read, never written) and the password,
-  API keys and connected apps, where alerts are sent, the user's own play seat or any seat's
-  hidden cards, photo scanning) —
+  API keys and connected apps, where alerts are sent, the user's own play seat, any other
+  seat's hidden cards except those shown to the assistant's seat or that it controls, photo
+  scanning) —
   a new tool that reaches any of those must change that line too. The MCP grant's prompts
   (static text) and deck resources (the read `get_deck` / `list_decks` already perform) add
   no power, so they need no wording of their own — a prompt or resource that did would.
@@ -2503,9 +2504,10 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   whether it is double-faced), and on any other card the table can't read (an unrevealed hand
   card — shown to a seat or not — or a face-down permanent, `log::public_name` `None`) it is a
   **private read**: the face flips and the version moves, but **no log line** (any line would
-  say the card has a back — the SPA offers "Transform" only then) and its id goes only to the
-  viewers who may read it (`Changes::private_to` under no seat, so nobody else gets it in
-  `removed`), and `move_card` ignores — never refuses — a `face` for a card
+  say the card has a back — the SPA offers "Transform" only then) and the card goes only to the
+  viewers who may read it (`Changes::readers_only`: `patch_for` tells anyone `sees_def` says
+  no to nothing — no id in `removed`, and no unchanged scrubbed view of a face-down permanent
+  in `cards`; only the version moves for them), and `move_card` ignores — never refuses — a `face` for a card
   the actor can't read, so accept-or-refuse can't say whether it has a back. `patch_for` puts a
   card that changed *into* a zone this viewer may not see into `removed` alongside cards that
   actually left the table — indistinguishable on the wire on purpose. The log is the same

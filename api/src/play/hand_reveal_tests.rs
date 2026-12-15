@@ -159,7 +159,8 @@ fn refused(state: &mut RoomState, rng: &mut PlayRng, actor: SeatId, action: Acti
 /// `shown_to` is the whole list for the owner and at most `[me]` for anyone else; a seat's
 /// `hand` list is exactly the hand cards that chair may see, in hand order; and the patch
 /// sends a changed card in `cards` iff the chair may see it, else in `removed` — for a
-/// private show only to the seat it names, nowhere for anyone else.
+/// private show only to the seat it names, nowhere for anyone else; a change only the card's
+/// readers can see (`readers_only`), to them alone and nowhere for anyone else.
 fn assert_no_leak(state: &RoomState, changes: &Changes) {
     for viewer in VIEWERS {
         let snap = view::snapshot_for(state, viewer);
@@ -233,10 +234,13 @@ fn assert_no_leak(state: &RoomState, changes: &Changes) {
             assert!(!patch.removed.contains(&remint.new), "{viewer:?}");
         }
         for id in &changes.cards {
-            let visible = state
-                .cards
-                .get(id)
-                .is_some_and(|c| view::card_view_with(c, viewer, &shown).is_some());
+            // A change only the card's readers can see (`readers_only`) reaches nobody else,
+            // not even as an unchanged scrubbed view.
+            let readers_only = changes.readers_only.contains(id);
+            let visible = state.cards.get(id).is_some_and(|c| {
+                view::card_view_with(c, viewer, &shown).is_some()
+                    && (!readers_only || view::sees_def(c, viewer, &shown))
+            });
             assert_eq!(
                 patch.cards.iter().any(|c| c.id == *id),
                 visible,
@@ -244,6 +248,7 @@ fn assert_no_leak(state: &RoomState, changes: &Changes) {
             );
             let told_to_forget = !visible
                 && !fresh.contains(id)
+                && !readers_only
                 && changes
                     .private_to
                     .get(id)

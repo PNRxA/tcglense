@@ -1269,23 +1269,13 @@ export function parseFromTop(raw: string | null): number | null {
 }
 
 /**
- * A "how many cards" answer for a **public, irreversible** library move (mill, exile from the
- * top, reveal) — an integer in 1..={@link PLAY_LIBRARY_COUNT_MAX}, or null for anything else
- * (a cancel, text, zero, a negative, past the bound).
- *
- * Strict where {@link parseCount} clamps: clamping is harmless for the private `look_top`
- * (the worst case is seeing one card more or fewer), but here a clamped "0" would mill a card
- * and a clamped "50" thirty, cards the player never asked to move, in front of the table.
- */
-export function parseLibraryCount(raw: string | null): number | null {
-  return parseStrictCount(raw, 1, PLAY_LIBRARY_COUNT_MAX)
-}
-
-/**
  * A whole number in `min..=max`, or null for anything else (a cancel, text, a fraction, a
- * sign, out of range) — never clamped. The rule behind {@link parseLibraryCount}, and behind
- * every other count that moves cards in front of the table (a random discard / exile, a
- * mulligan), where a clamped typo would move cards nobody asked to move.
+ * sign, out of range) — never clamped. The rule behind every count that moves cards in front
+ * of the table: a **public, irreversible** library move (mill, exile from the top, reveal —
+ * 1..={@link PLAY_LIBRARY_COUNT_MAX}), a random discard / exile, a mulligan. Strict where
+ * {@link parseCount} clamps: clamping is harmless for the private `look_top` (the worst case
+ * is seeing one card more or fewer), but here a clamped "0" would mill a card and a clamped
+ * "50" thirty, cards the player never asked to move.
  */
 export function parseStrictCount(raw: string | null, min: number, max: number): number | null {
   if (raw === null) return null

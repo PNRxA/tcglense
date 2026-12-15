@@ -45,7 +45,72 @@ afterEach(() => {
   while (mounted.length) mounted.pop()?.unmount()
 })
 
+/** Record every `scrollTop` an `<ol>` is given, with a tall list (jsdom lays nothing out). */
+function recordListScrolls(): { scrolls: number[]; restore: () => void } {
+  const proto = HTMLOListElement.prototype
+  const scrolls: number[] = []
+  Object.defineProperty(proto, 'scrollHeight', { configurable: true, get: () => 5000 })
+  Object.defineProperty(proto, 'scrollTop', {
+    configurable: true,
+    get: () => scrolls[scrolls.length - 1] ?? 0,
+    set: (value: number) => {
+      scrolls.push(value)
+    },
+  })
+  return {
+    scrolls,
+    restore: () => {
+      delete (proto as unknown as Record<string, unknown>).scrollHeight
+      delete (proto as unknown as Record<string, unknown>).scrollTop
+    },
+  }
+}
+
 describe('PlayLog', () => {
+  it('opens on its newest line — mounted in a sheet, or the panel re-expanded', async () => {
+    const recorded = recordListScrolls()
+    try {
+      const store = usePlayRoomStore()
+      store.handleMessage({
+        type: 'snapshot',
+        snapshot: snapshot(Array.from({ length: 40 }, (_, i) => entry(i + 1))),
+      })
+      let table: ReturnType<typeof usePlayTable> | null = null
+      const Host = defineComponent({
+        props: { inSheet: Boolean },
+        setup(props) {
+          table = usePlayTable()
+          return () => h(PlayLog, { inSheet: props.inSheet })
+        },
+      })
+      const options = {
+        global: { plugins: [[VueQueryPlugin, { queryClient: new QueryClient() }]] as never },
+      }
+      // A sheet mounts the log the moment it opens.
+      const sheet = mount(Host, { ...options, props: { inSheet: true } })
+      mounted.push(sheet)
+      await nextTick()
+      expect(recorded.scrolls).toEqual([5000])
+      sheet.unmount()
+      mounted.pop()
+
+      // The desktop panel: collapsed, then shown again — a fresh list, at the bottom.
+      recorded.scrolls.length = 0
+      const panel = mount(Host, options)
+      mounted.push(panel)
+      table!.logOpen.value = false
+      await nextTick()
+      recorded.scrolls.length = 0
+      table!.logOpen.value = true
+      await nextTick()
+      await nextTick()
+      expect(panel.find('ol').exists()).toBe(true)
+      expect(recorded.scrolls).toEqual([5000])
+    } finally {
+      recorded.restore()
+    }
+  })
+
   it('keeps following the tail once the log is at its cap', async () => {
     const store = usePlayRoomStore()
     store.handleMessage({

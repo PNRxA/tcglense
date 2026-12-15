@@ -3743,13 +3743,15 @@ worth knowing before changing anything:
   about why — which is the point. A hand card revealed or shown to the actor is in its view,
   so it keeps its old answers.
 - **A hidden card's face is turned in silence.** `toggle_face` on an unrevealed hand card or a
-  face-down permanent writes no log line and sends its id to nobody who can't read it. Any
-  line — "transformed a card" or a neutral "turned a card over" — would tell the table that
-  hidden card is double-faced (the SPA offers the verb only for a card with a back), the
-  very tell `toggle_face` refusing a face-down exiled card was added to avoid. The version
-  still moves (one version per accepted action is the socket's ordering contract), so the
-  table can tell *something* private happened, as it can for a drag; not what, nor to which
-  card.
+  face-down permanent writes no log line and sends the card to nobody who can't read it
+  (`Changes::readers_only`): not its id in `removed`, and not the unchanged scrubbed view of a
+  face-down permanent either — any id at all would say *which* card was turned. Any line —
+  "transformed a card" or a neutral "turned a card over" — would tell the table that hidden
+  card is double-faced (the SPA offers the verb only for a card with a back), the very tell
+  `toggle_face` refusing a face-down exiled card was added to avoid. The residual tell: the
+  version still moves (one version per accepted action is the socket's ordering contract),
+  with an otherwise empty patch, so the table can tell *something* private happened — as it
+  can for a drag — but not what, nor to which card.
 - **Card counters are capped and new names bounded — but never retroactively.** Card counter
   names were 1–24 characters of anything, any number per card, while player counters had a
   cap, a byte bound and no control characters; a 400-card `counter_cards` frame could add a
@@ -3760,7 +3762,8 @@ worth knowing before changing anything:
   oversized maps shrinking only as names come off. Names are not normalised (unlike player
   counters): "+1/+1" and "Loyalty" are what a player typed, and folding them would split a
   stored counter from its next step. Tokens got the same treatment: a seat's live tokens are
-  capped at `MAX_DECK_CARDS` — at most double what it brought — since 20 a frame at the
+  capped at `MAX_DECK_CARDS` (400) — no more than the largest deck a seat may bring, so a
+  seat's cards on the table are at most double the deck cap — since 20 a frame at the
   socket's rate was otherwise unbounded.
 - **A face-down exiled card takes no counters and no casts — refused by who asks, never by
   what it is.** Counters and a commander's cast count are public trackers on public cards;
@@ -3966,8 +3969,8 @@ worth knowing before changing anything:
     sees it whole (no peek — "move a card out" is plain `MoveCard`); everyone else, an
     assistant seat included, sees only `sideboard_count`, as across a real table. Another
     seat's sideboard id is `NoSuchCard` to every action, *before* any zone answer — as is
-    another seat's unrevealed hand id (the hand used to answer `NotYourCard`; see the next
-    entry). Only an owned, non-token card may go in, so a borrowed permanent goes home
+    another seat's unrevealed hand id (the hand used to answer `NotYourCard`; see "Every
+    card-addressing refusal answers an unseen card like a made-up id" above). Only an owned, non-token card may go in, so a borrowed permanent goes home
     and a token is never parked outside the game.
   - **The cap counts everything a seat brings** (deck, command zone, companion, sideboard):
     `MAX_DECK_CARDS` bounds the memory and the snapshot a seat puts on the table, and a

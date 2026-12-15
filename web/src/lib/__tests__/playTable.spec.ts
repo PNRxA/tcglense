@@ -26,7 +26,7 @@ import {
   menuActionsFor,
   parseCount,
   parseFromTop,
-  parseLibraryCount,
+  parseStrictCount,
   pointToFraction,
   revealedTopLabel,
   zoneLabel,
@@ -1080,19 +1080,21 @@ describe('library bounds and positions', () => {
   })
 
   it('reads a public library count strictly: 1 to 30, never clamped', () => {
-    expect(parseLibraryCount('1')).toBe(1)
-    expect(parseLibraryCount(' 3 ')).toBe(3)
-    expect(parseLibraryCount('30')).toBe(PLAY_LIBRARY_COUNT_MAX)
+    // The library prompt's own bounds (`usePlayLibrary` asks `askStrictCount` with these).
+    const libraryCount = (raw: string | null) => parseStrictCount(raw, 1, PLAY_LIBRARY_COUNT_MAX)
+    expect(libraryCount('1')).toBe(1)
+    expect(libraryCount(' 3 ')).toBe(3)
+    expect(libraryCount('30')).toBe(PLAY_LIBRARY_COUNT_MAX)
     // Mill / exile / reveal move cards in front of the table: a bad answer moves nothing.
-    expect(parseLibraryCount('0')).toBeNull()
-    expect(parseLibraryCount('-2')).toBeNull()
-    expect(parseLibraryCount('31')).toBeNull()
-    expect(parseLibraryCount('50')).toBeNull()
-    expect(parseLibraryCount('2.5')).toBeNull()
-    expect(parseLibraryCount('3rd')).toBeNull()
-    expect(parseLibraryCount('lots')).toBeNull()
-    expect(parseLibraryCount('')).toBeNull()
-    expect(parseLibraryCount(null)).toBeNull()
+    expect(libraryCount('0')).toBeNull()
+    expect(libraryCount('-2')).toBeNull()
+    expect(libraryCount('31')).toBeNull()
+    expect(libraryCount('50')).toBeNull()
+    expect(libraryCount('2.5')).toBeNull()
+    expect(libraryCount('3rd')).toBeNull()
+    expect(libraryCount('lots')).toBeNull()
+    expect(libraryCount('')).toBeNull()
+    expect(libraryCount(null)).toBeNull()
   })
 
   it('names what a library is showing on top', () => {

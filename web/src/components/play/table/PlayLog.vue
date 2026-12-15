@@ -49,6 +49,15 @@ watch(
     if (el) el.scrollTop = el.scrollHeight
   },
 )
+// …and open on it: the list is a fresh element whenever it appears (a sheet mounts the log
+// as it opens; the desktop panel re-creates it on expanding), which starts at the top.
+watch(
+  list,
+  (el) => {
+    if (el) el.scrollTop = el.scrollHeight
+  },
+  { flush: 'post' },
+)
 
 /**
  * Inside a sheet the panel is the sheet's whole body: full width, full height, always open,

@@ -168,9 +168,9 @@ pub const STARTING_HAND: u32 = 7;
 /// How many copies one `create_token` may mint.
 pub const MAX_TOKEN_COUNT: u32 = 20;
 /// How many live tokens (copies included) one seat may own on the table at once — the deck
-/// cap, so a seat can at most double what it brought: tokens are deleted when they leave the
-/// battlefield, so this bounds what a seat can *create* over a game, which the per-action
-/// [`MAX_TOKEN_COUNT`] alone does not. (A battlefield past `MAX_BATCH_CARDS` is still possible
+/// cap (400) whatever the seat brought, so a seat's cards on the table are at most double the
+/// deck cap: tokens are deleted when they leave the battlefield, so this bounds how many a
+/// seat can hold at once, which the per-action [`MAX_TOKEN_COUNT`] alone does not. (A battlefield past `MAX_BATCH_CARDS` is still possible
 /// — deck cards and tokens together — which is why the SPA chunks whole-zone verbs.)
 pub const MAX_SEAT_TOKENS: usize = crate::play::types::MAX_DECK_CARDS;
 /// Bounds on a seat's life total and on one `life` step.
@@ -226,6 +226,16 @@ pub struct Changes {
     /// **old** id may be listed too (`moves::relocate`: a privately shown hand card going face
     /// down): those seats then hear the old id in `removed` besides [`Remint::held_by`].
     pub private_to: BTreeMap<CardId, BTreeSet<SeatId>>,
+    /// Changed cards (in `cards`) whose change only a viewer who may read the card
+    /// (`view::sees_def`) can see — `cards::toggle_face` turning a card the table can't read
+    /// (an unrevealed hand card, a face-down permanent). `view::patch_for` sends such a card
+    /// to those viewers and tells every other viewer **nothing** about it: not its id in
+    /// `removed` (a hand id they once saw land there would say *which* card was turned), and
+    /// not an unchanged scrubbed view in `cards` either (that would say which face-down
+    /// permanent was turned — and, since a client offers the verb only for a card with a
+    /// back, that it is double-faced). Only for a change that leaves every non-reader's view
+    /// of the card exactly as it was, so skipping it loses them nothing.
+    pub readers_only: BTreeSet<CardId>,
 }
 
 /// One card re-keyed under a fresh id — the one re-mint mechanism: a library randomised

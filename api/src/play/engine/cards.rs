@@ -133,12 +133,14 @@ pub(super) fn untap_all(
 /// other face: the version moves, but **no log line** is written (the engine's "at most one"),
 /// because "transformed" vs "turned over" would tell the table whether the hidden card is
 /// double-faced — and since a client offers "Transform" only for a card that has a back, so
-/// would any line at all. Nor does its id reach a viewer who can't see it: it is listed in
-/// `Changes::private_to` under no seat, so `view::patch_for` sends it to the viewers who may
-/// read it (its owner, a seat it is shown to, the controller of a face-down permanent) and
-/// tells nobody else anything (a hand id they once saw land in `removed` would say *which*
-/// card was turned). A publicly readable card keeps its line. A face-down card in exile is
-/// refused outright (below).
+/// would any line at all. Nor does its id reach a viewer who can't read it: it is listed in
+/// `Changes::readers_only`, so `view::patch_for` sends it to the viewers who may read it (its
+/// owner, a seat it is shown to, the controller of a face-down permanent) and tells nobody
+/// else anything — no id in `removed` (a hand id they once saw land there would say *which*
+/// card was turned), and no unchanged scrubbed view of a face-down permanent (which would say
+/// which permanent was turned). All the rest of the table sees is the version moving. A
+/// publicly readable card keeps its line. A face-down card in exile is refused outright
+/// (below).
 pub(super) fn toggle_face(
     state: &mut RoomState,
     actor: SeatId,
@@ -164,7 +166,7 @@ pub(super) fn toggle_face(
     changes.cards.insert(card);
     let Some(name) = name else {
         // A private read: no line, and no id for anyone who can't see the card.
-        changes.private_to.insert(card, BTreeSet::new());
+        changes.readers_only.insert(card);
         return Ok(());
     };
     let text = if flipped {

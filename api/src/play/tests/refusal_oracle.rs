@@ -91,6 +91,23 @@ fn probes(probe: CardId, own: CardId) -> Vec<Action> {
             name: "charge".to_string(),
             delta: 1,
         },
+        // `random_card`'s `cards` (`knows_of`), and the peek-driven library doors
+        // (`was_peeked`; `move_library_card` refuses a card the actor does not own first).
+        Action::RandomCard {
+            seat: BOB,
+            zone: Zone::Graveyard,
+            cards: Some(vec![probe]),
+        },
+        Action::MoveLibraryCard {
+            card: probe,
+            zone: Zone::Graveyard,
+            placement: None,
+            x: None,
+            y: None,
+            face_down: None,
+        },
+        Action::ReorderTop { cards: vec![probe] },
+        Action::BottomRandom { cards: vec![probe] },
     ]
 }
 

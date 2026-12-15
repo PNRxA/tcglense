@@ -305,8 +305,9 @@ export function usePlaySelection(
       case 'counter_add':
       case 'counter_remove': {
         // A new name is held to the engine's bounds; removing one only needs it found (a name
-        // a card already carries always moves). A card at its cap of names refuses a new one
-        // — the engine refuses the whole batch then, and its message says why.
+        // a card already carries always moves). The bar offers a new name only while every
+        // card is under its cap of names (`batchActionsFor`); should one fill up meanwhile, the
+        // engine refuses the whole batch, and its message says why.
         const name =
           id === 'counter_add'
             ? promptNewCounterName(store, 'Counter name')

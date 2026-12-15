@@ -1453,8 +1453,9 @@ fn toggle_face_never_names_a_card_the_view_hides() {
         },
     );
     let hidden = landed(&out, hidden);
+    state.cards.get_mut(&hidden).unwrap().def = double_faced(&name);
     let lines = state.log.len();
-    act(
+    let out = act(
         &mut state,
         &mut rng,
         ALICE,
@@ -1466,6 +1467,25 @@ fn toggle_face_never_names_a_card_the_view_hides() {
         "a face-down permanent turns silently"
     );
     assert!(!last_log(&state).contains(&name));
+    // Its controller reads the new face; everyone else would get the same scrubbed id as
+    // before — which, sent at all, would say *which* face-down permanent was turned (and so
+    // that it is double-faced). They hear nothing about it.
+    let mine = view::patch_for(&state, &out.changes, Some(ALICE));
+    assert_eq!(mine.cards.len(), 1);
+    assert_eq!(mine.cards[0].id, hidden);
+    assert_eq!(mine.cards[0].face_index, 1);
+    for viewer in [Some(BOB), None] {
+        let theirs = view::patch_for(&state, &out.changes, viewer);
+        assert!(
+            theirs.cards.is_empty() && theirs.removed.is_empty(),
+            "{viewer:?}"
+        );
+        assert!(theirs.log.is_empty());
+        // And their snapshot of the table is the one they already had.
+        let snap = view::snapshot_for(&state, viewer);
+        let seen = snap.cards.iter().find(|c| c.id == hidden).unwrap();
+        assert!(seen.def.is_none() && seen.face_index == 0, "{viewer:?}");
+    }
 
     // A face-up permanent is public: its line stays.
     let public = play_from_hand(&mut state, &mut rng, ALICE, 2);

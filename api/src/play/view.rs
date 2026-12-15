@@ -24,10 +24,14 @@
 //!   (`engine::table::conceal`), and neither covers a card drawn later.
 //! - A changed card a viewer may not see goes into that viewer's patch `removed` — the same
 //!   whether it went hidden (unshown, left a hand for the library) or was never visible to
-//!   them (a draw). The one exception is a private show (`Changes::private_to`, from
+//!   them (a draw). Two exceptions. A private show (`Changes::private_to`, from
 //!   `show_hand`, or a concede ending one): only the seats it names get an unseen card in
 //!   `removed` (it was just unshown to them); every other viewer gets nothing about those
 //!   cards, not even their ids, so nobody but the target learns *which* cards were shown.
+//!   And a change only the card's readers can see (`Changes::readers_only`: `toggle_face` on a
+//!   card the table can't read): a viewer [`sees_def`] says no to gets nothing about the card —
+//!   not its id in `removed`, nor the unchanged scrubbed view of a face-down permanent, whose
+//!   id would say which one was turned.
 //!   A privately shown hand card that goes face down is re-minted (`relocate`); its old id
 //!   reaches its owner (`Remint::held_by`) and the seats it was shown to (`private_to` under
 //!   the old id) — the same seats, by the same record. A hand put back by a mulligan is
@@ -367,10 +371,16 @@ pub fn snapshot_for(state: &RoomState, viewer: Option<SeatId>) -> Snapshot {
 /// - the **new** id is sent in `cards` when the viewer may see it and is otherwise skipped,
 ///   never put in `removed` — that would hand the viewer the new id of a card it can't see.
 ///
-/// **A private show ending** (`show_hand`, a concede — [`Changes::private_to`]) is the other:
+/// **A private show ending** (`show_hand`, a concede — [`Changes::private_to`]) is another:
 /// a changed card the viewer can't see goes into `removed` only for the seats it was shown
 /// to; anyone else never saw it, and its id in their `removed` would say which hand card was
 /// shown — so they hear nothing.
+///
+/// **A change only the card's readers can see** (a private `toggle_face` —
+/// [`Changes::readers_only`]) is the third: a viewer [`sees_def`] says no to hears nothing
+/// about the card — no id in `removed`, and no view in `cards` even where the zone is public
+/// (a face-down permanent's scrubbed view is unchanged, and its id alone would say which one
+/// was turned).
 pub fn patch_for(state: &RoomState, changes: &Changes, viewer: Option<SeatId>) -> Patch {
     let seats = ordered_seats(state)
         .into_iter()
@@ -400,6 +410,10 @@ pub fn patch_for(state: &RoomState, changes: &Changes, viewer: Option<SeatId>) -
             // card's new id, which this viewer never had and must not be told. (`engine::apply`
             // puts every card that entered or left a seat's shown library top into
             // `changes.cards`.)
+            // A change only the card's readers can see (a private `toggle_face`): anyone else
+            // hears nothing — not even an unchanged scrubbed view, whose id would say which
+            // face-down permanent was turned.
+            Some(card) if changes.readers_only.contains(id) && !sees_def(card, viewer, &shown) => {}
             Some(card) => match card_view_with(card, viewer, &shown) {
                 Some(view) => cards.push(view),
                 None if fresh.contains(id) => {}
