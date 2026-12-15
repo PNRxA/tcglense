@@ -2238,6 +2238,37 @@ page of its own). Two choices to keep:
   the lists with no price for **any** missing card — those have no floor at all, and reading
   their `null` as a $0 floor would put them ahead of every real one (fewest unpriced first).
 
+## Trade matcher (`GET /api/wishlist/{game}/trade/{handle}`)
+
+- **Card mode matches across finishes.** `mode=card` is the needed list's identity rule (any
+  printing, finishes combined), so a wish for a foil copy is met by a regular one. A trade is
+  about what changes hands, so the line still names the holder's printing and finish and
+  prices it there; a wanter who cares about the finish asks for `mode=printing`. Within an
+  identity the copies offered come from the printing and finish the wanter listed first, then
+  the holder's cheapest priced copies — the ones a holder parts with first — so the match list
+  is a realistic offer, not the dearest reading of it.
+- **A tolerance, not "closest" or "biggest" alone.** Minimising the difference alone suggests a
+  $0.25-for-$0.25 swap over a $100-for-$99.50 one; maximising value alone ignores fairness. So a
+  pair is *balanced* within `max($1.00, 5% of the larger side)` — a range two friends would
+  shake on — and among balanced pairs the most value wins (the larger smaller side, then the
+  smaller gap); only when nothing is balanced does the closest pair win, flagged
+  `balanced: false`. Ties go to the caller receiving less, so a suggestion the caller proposes
+  never shorts the friend where it needn't.
+- **Bounded, with the cut on the wire.** The search is a subset-sum over each side's copies; at
+  most 100 copies a side (the most valuable — a pile of $0.10 commons matters least) and a 2²⁰-
+  unit bitset keep the worst case a few milliseconds whatever two collections hold. Past
+  $10,485.76 a side the search rounds prices to a coarser unit (`resolution_cents`) rather than
+  growing the bitset; the reported totals are still the exact cents of the copies chosen. A
+  greedy or a heuristic would be cheaper but can't be pinned against brute force; this can.
+- **A private wish list is `available: false`, not an empty list.** An empty `give` would read
+  as "they want nothing you have". The flag leaks nothing: the public profile's `wishlists`
+  already tells any visitor which of a public collection owner's wish lists are public. The
+  friend's collection, by contrast, is the request's subject, so a private one is the sharing
+  surface's one 404 — the same body as an unknown handle.
+- **No MCP tool yet.** The tool list and its byte budget are pinned; the REST read comes first
+  and a tool can ride `trade_matches_for` later (charging the Analytics class in-tool, and
+  revisiting the consent wording).
+
 ## Data ingest & datasets
 
 - **Card data import:** runs in the background on boot, streaming Scryfall's

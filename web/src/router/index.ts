@@ -182,6 +182,18 @@ const router = createRouter({
       component: () => import('@/views/WishlistBrowseView.vue'),
       props: true,
     },
+    // The trade matcher: your wish list against a friend's public collection (and their public
+    // wish list against yours), with a trade fair on price. The friend's handle is the last
+    // segment — optional, so the bare page is the handle box — and `?mode=printing` the
+    // stricter match. Signed-in only (the read is per-user): a signed-out visitor following a
+    // "Find trades" link from a public profile goes through login and back.
+    {
+      path: '/wishlist/:game/trade/:handle?',
+      name: 'wishlist-trade',
+      component: () => import('@/views/TradeView.vue'),
+      props: true,
+      meta: { requiresAuth: true },
+    },
     // The wanted sealed products in a game, or scoped to one set — the wish-list twin of the
     // collection product browse grids, clicked into from the landing's set tiles. Same public
     // route pattern (no requiresAuth; the view prompts a signed-out visitor to sign in).

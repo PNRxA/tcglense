@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { LayoutGrid } from '@lucide/vue'
+import { ArrowLeftRight, LayoutGrid } from '@lucide/vue'
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import PageBreadcrumbs from '@/components/PageBreadcrumbs.vue'
@@ -27,6 +27,7 @@ import {
   useWishlistSummaryQuery,
 } from '@/composables/useWishlist'
 import { usePageMeta } from '@/lib/seo'
+import { tradePath } from '@/lib/trade'
 import { useAuthStore } from '@/stores/auth'
 
 // The per-game wish-list landing (issue #167). By default it lists just the sets
@@ -160,6 +161,14 @@ usePageMeta({
               <template v-if="relatedCount > 0"> · {{ relatedCount }} related</template>
               <template v-if="filtering"> matching “{{ trimmedFilter }}”</template>
             </p>
+            <!-- The trade matcher: this wish list against a friend's public collection. A
+                 text link, not a header button — the button row is full on a phone. -->
+            <RouterLink
+              :to="tradePath(game)"
+              class="text-muted-foreground hover:text-foreground mt-1 inline-flex items-center gap-1 text-sm underline"
+            >
+              <ArrowLeftRight class="size-3.5" aria-hidden="true" />Find a trade with a friend
+            </RouterLink>
           </div>
           <!-- "Buy all" (issue #292) beside the gear: the whole list — cards and sealed
                products — to a store's bulk-entry page. Disabled until there's something on
