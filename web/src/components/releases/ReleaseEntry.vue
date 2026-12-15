@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, useId } from 'vue'
+import { computed, useId } from 'vue'
 import { Boxes, ChevronDown, Layers, Package, Sparkles } from '@lucide/vue'
 import { RouterLink } from 'vue-router'
 import { setIconUrl } from '@/lib/api'
@@ -21,8 +21,10 @@ import {
 // list of links to pages that already exist; nothing here words a preview or a spoiler,
 // because the catalog holds none. What ships is collapsed by default behind a one-line count
 // ("3 preconstructed decks · 28 sealed products"): a big set ships dozens of links, and a
-// month of open rows buries the calendar under them. The state is per row and local (no URL,
-// no store), and the lists mount only while open, so a long calendar's rows cost no DOM. A
+// month of open rows buries the calendar under them. The open state is a `v-model:expanded`
+// (local when unbound): `ReleaseGroupItems` holds it per entry key so a row stays open when
+// its sale group dissolves and remounts it. No URL, no store; the lists mount only while open,
+// so a long calendar's rows cost no DOM. A
 // drop's sale countdown is not here: drops sharing a sale share one block (`SaleGroup`),
 // which owns the clock.
 const props = defineProps<{
@@ -77,7 +79,7 @@ const products = computed<Product[]>(() => props.entry.release.products)
 
 // The disclosure's label counts everything nested (not the cut below), so the collapsed row
 // says how much it hides.
-const expanded = ref(false)
+const expanded = defineModel<boolean>('expanded', { default: false })
 const bodyId = useId()
 const plural = (n: number, noun: string) => `${n.toLocaleString()} ${noun}${n === 1 ? '' : 's'}`
 const shipsSummary = computed(() =>
