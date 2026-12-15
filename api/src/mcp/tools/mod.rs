@@ -301,9 +301,91 @@ pub async fn cards_by_external_id(
         .collect())
 }
 
-/// The JSON Schema of a tool's input type (draft 2020-12, as the MCP spec requires).
+/// The JSON Schema of a tool's input type (draft 2020-12, as the MCP spec requires), with
+/// the generator's noise stripped ([`strip_schema_noise`]). rmcp caches the generated schema
+/// per type; the stripped copy is a fresh `Arc`, and it is what `tools/list` serves.
 pub fn input_schema<T: JsonSchema + 'static>() -> Arc<JsonObject> {
-    rmcp::handler::server::common::schema_for_type::<T>()
+    let mut schema = rmcp::handler::server::common::schema_for_type::<T>()
+        .as_ref()
+        .clone();
+    strip_schema_noise(&mut schema);
+    Arc::new(schema)
+}
+
+/// The integer `format` annotations schemars writes from a Rust type (`u32` → `uint32`, …):
+/// they say how the server stores a number, never what the model may send (`minimum` /
+/// `maximum` carry that), so they are stripped.
+const INTEGER_FORMATS: &[&str] = &[
+    "int", "uint", "int8", "uint8", "int16", "uint16", "int32", "uint32", "int64", "uint64",
+    "int128", "uint128",
+];
+
+/// Drop what a generated input schema spends tokens on and tells the model nothing — the one
+/// seam every tool's schema passes through ([`input_schema`]), so `tools/list` stays lean:
+///
+/// - the root `$schema` keyword: since the 2025-11-25 spec ("JSON Schema Usage"), a schema
+///   without one **is** JSON Schema 2020-12, the dialect rmcp generates;
+/// - the root `title` (the Rust type's name, e.g. `"ImportCollectionInput"`) and any `title`
+///   directly on a `$defs` entry;
+/// - `"default": null` anywhere (schemars' marker on an `Option` field: absent already means
+///   none, and the property not being `required` says it may be left out);
+/// - an integer `format` (`uint32`, `int64`, …) on an integer schema.
+///
+/// Property names, `required`, `type`, `enum` / `const`, `minimum` / `maximum`, lengths,
+/// `$ref`s and every description are untouched, so the keys `refuse_undeclared_arguments`
+/// reads, the deck seal's schema walk and `play_action`'s `Action` mirror see what they did.
+pub fn strip_schema_noise(schema: &mut JsonObject) {
+    schema.remove("$schema");
+    schema.remove("title");
+    if let Some(serde_json::Value::Object(defs)) = schema.get_mut("$defs") {
+        for def in defs.values_mut() {
+            if let serde_json::Value::Object(def) = def {
+                def.remove("title");
+            }
+        }
+    }
+    strip_keywords(schema);
+}
+
+/// [`strip_schema_noise`]'s recursive part: `"default": null` and integer `format`s, at any
+/// depth. A key is only removed when its value is the noise itself — a property *named*
+/// `default` or `format` (import_deck has a `format`) maps to a schema object, never to
+/// `null` or a format string, so it is never touched.
+fn strip_keywords(schema: &mut JsonObject) {
+    if schema
+        .get("default")
+        .is_some_and(serde_json::Value::is_null)
+    {
+        schema.remove("default");
+    }
+    let integer_format = schema
+        .get("format")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|format| INTEGER_FORMATS.contains(&format))
+        && is_integer_type(schema.get("type"));
+    if integer_format {
+        schema.remove("format");
+    }
+    for value in schema.values_mut() {
+        strip_value(value);
+    }
+}
+
+fn strip_value(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(map) => strip_keywords(map),
+        serde_json::Value::Array(items) => items.iter_mut().for_each(strip_value),
+        _ => {}
+    }
+}
+
+/// `"type": "integer"`, or a type list that includes it (`["integer", "null"]`).
+fn is_integer_type(kind: Option<&serde_json::Value>) -> bool {
+    match kind {
+        Some(serde_json::Value::String(kind)) => kind == "integer",
+        Some(serde_json::Value::Array(kinds)) => kinds.iter().any(|k| k == "integer"),
+        _ => false,
+    }
 }
 
 /// Annotations for a read-only tool over the closed catalog / the user's own data
@@ -383,6 +465,92 @@ mod tests {
         assert_eq!(blank.0, "name must not be empty");
         assert!(required("name", &"s".repeat(101), 100).is_err());
         assert!(required("name", &"é".repeat(100), 100).is_ok());
+    }
+
+    #[test]
+    fn the_schema_noise_is_stripped_and_nothing_else() {
+        let mut schema = serde_json::json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "title": "SomeInput",
+            "type": "object",
+            "required": ["items"],
+            "properties": {
+                "limit": {
+                    "default": null, "description": "Page size.", "format": "uint32",
+                    "minimum": 1, "maximum": 100, "type": "integer"
+                },
+                "deck_id": { "format": "int64", "type": ["integer", "null"] },
+                "ratio": { "format": "double", "type": "number" },
+                "when": { "format": "date", "type": "string" },
+                "dry": { "default": false, "type": "boolean" },
+                "format": { "default": null, "enum": ["text", "csv"], "type": "string" },
+                "default": { "type": "string", "title": "kept: not a $defs entry" },
+                "items": { "items": { "$ref": "#/$defs/Item" }, "type": "array" }
+            },
+            "$defs": {
+                "Item": {
+                    "title": "Item",
+                    "properties": { "n": { "default": null, "format": "uint8", "type": "integer" } },
+                    "type": "object"
+                },
+                "Kind": { "oneOf": [{ "const": "a", "type": "string" }] }
+            }
+        })
+        .as_object()
+        .cloned()
+        .expect("an object");
+        strip_schema_noise(&mut schema);
+        assert_eq!(
+            serde_json::Value::Object(schema),
+            serde_json::json!({
+                "type": "object",
+                "required": ["items"],
+                "properties": {
+                    "limit": {
+                        "description": "Page size.", "minimum": 1, "maximum": 100,
+                        "type": "integer"
+                    },
+                    "deck_id": { "type": ["integer", "null"] },
+                    "ratio": { "format": "double", "type": "number" },
+                    "when": { "format": "date", "type": "string" },
+                    "dry": { "default": false, "type": "boolean" },
+                    "format": { "enum": ["text", "csv"], "type": "string" },
+                    "default": { "type": "string", "title": "kept: not a $defs entry" },
+                    "items": { "items": { "$ref": "#/$defs/Item" }, "type": "array" }
+                },
+                "$defs": {
+                    "Item": {
+                        "properties": { "n": { "type": "integer" } },
+                        "type": "object"
+                    },
+                    "Kind": { "oneOf": [{ "const": "a", "type": "string" }] }
+                }
+            })
+        );
+    }
+
+    /// The served schemas are the stripped ones: no tool's input schema carries the noise.
+    #[test]
+    fn every_served_input_schema_is_stripped() {
+        for tool in crate::mcp::server::tool_list() {
+            let schema = serde_json::to_string(&*tool.input_schema).expect("serializes");
+            assert!(!tool.input_schema.contains_key("$schema"), "{}", tool.name);
+            assert!(!tool.input_schema.contains_key("title"), "{}", tool.name);
+            assert!(!schema.contains("\"default\":null"), "{}", tool.name);
+            for format in INTEGER_FORMATS {
+                assert!(
+                    !schema.contains(&format!("\"format\":\"{format}\"")),
+                    "{}: {format}",
+                    tool.name
+                );
+            }
+            assert_eq!(
+                tool.input_schema.get("type").and_then(|t| t.as_str()),
+                Some("object"),
+                "{}",
+                tool.name
+            );
+        }
     }
 
     #[test]

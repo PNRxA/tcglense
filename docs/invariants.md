@@ -334,8 +334,11 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `get_buildable_precons`, `get_needed_cards` with a `precon`, `export_holdings`) is still a
   **read** tool.
 - **The user confirms every change — with two owner-approved carve-outs.** The server
-  `instructions` and **every** write tool's description but six require explicit confirmation
-  before each write call, and each write tool's description **ends with** its kind's sentence.
+  `instructions` state the rule **generically** — before any tool that changes something, show
+  the user exactly what will change ("the tool's description says what to show") and get their
+  explicit confirmation; preview first where a tool takes `preview: true` — and **every** write
+  tool's description but six requires explicit confirmation before each write call, each one
+  **ending with** its kind's sentence, which is the one home of what to show.
   The fourteen previewable tools' sentences (below) tell the assistant to call with
   `preview: true` **first**, show the user what the preview returned, then make the real call
   only after explicit confirmation: `add_cards` / `remove_cards` / `change_card_printings` show
@@ -400,26 +403,50 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   instruction; the deck is the one they chose, or the assistant asks); once seated, moves at the
   assistant's **own** seat in that room are the game the user asked for and need no per-move
   confirmation — and it covers only that seat in that room, never another seat, another room or
-  any other tool. A unit test reads the
-  write set off `is_write_tool`: the instructions must name every tool, their closing "before
-  every call that changes anything (…)" list must name exactly the write tools outside the
-  carve-outs (thirty-nine), and every write tool's description must end with the sentence its row
+  any other tool. Unit tests read the
+  write set off `is_write_tool`: every tool name the instructions mention must be a real tool
+  (a rename cannot dangle), the write tools their "The only exceptions:" sentence names must be
+  exactly the six carved out, the instructions must hold the generic rule, the preview rule and
+  both carve-outs' scope sentences in that order before anything else, within
+  `INSTRUCTIONS_MAX_CHARS` (3,000 — clients truncate instructions; `tradeoffs.md`), exactly
+  thirty-nine write tools' descriptions must ask for explicit confirmation, and every write tool's
+  description must end with the sentence its row
   of the test's tool → sentence table (`closing_sentence_of`) gives (a new write tool with no
   row fails it); every sentence but `STATED_CHANGE` and `PLAY_CARVE_OUT` contains "explicit
   confirmation", and the tools whose description lacks it must be exactly the six in
   `STATED_CHANGE_TOOLS` and `PLAY_TOOLS` (`the_play_carve_out_is_the_users_request_and_covers_only_the_assistants_seat`
-  pins the play sentence's scope and the instructions' how-to). It also
+  pins the play sentence's scope and `get_play_table`'s how-to and deck-seal text). It also
   pins what each sentence shows ("image link", "section, and which deck" — `DECK_CONFIRMATION`
   and `DECK_CARDS_CONFIRMATION` both — "which deck and section" — `SECTION_CONFIRMATION` and
   `SECTION_DELETE_CONFIRMATION` both — "what the deck will gain and lose", "which list", "its
   new name or place", "calling it again adds them again",
   "visible to anyone on the internet", "at which public URL", "will be removed from the
-  collection", "creates a second deck") and that the instructions keep "section, and which
-  deck", "cannot be undone" and the import, copy, sharing and start/finish clauses. Never soften
+  collection", "creates a second deck", the alert's fields, the copy's name and whose deck,
+  the import's source and mode) and that every deletion that cannot be taken back says "cannot
+  be undone" in its description — the per-kind lists that used to be repeated in the
+  instructions live only in these sentences now. Never soften
   any of that wording — the replace-import and publishing warnings least of all — and never
   widen either carve-out to another tool: the life-counter management writes are structural
   edits, not a stated life change, and confirm first; and the play carve-out is a game the user
   started, never licence to act anywhere else.
+- **The instructions are short; the tool list has a byte budget.** `server.rs` `INSTRUCTIONS`
+  is capped at `INSTRUCTIONS_MAX_CHARS` (3,000 characters, test-pinned: clients truncate server
+  instructions — Claude Code at 4,096) and ordered by importance: what TCGLense is, the generic
+  confirmation + preview rule and both carve-outs, a few conventions (deltas, addressing, USD,
+  `handle`, `get_catalog_info`), where to start per area, and the deck-resource / prompts
+  pointer. Everything else lives in the description of the one tool where the assistant needs
+  it — a clause about a tool goes in that tool's description, never back into the instructions.
+  Every input schema passes through `tools::input_schema`, whose `strip_schema_noise` drops the
+  root `$schema` (since the 2025-11-25 spec a schema without one is JSON Schema 2020-12, the
+  dialect rmcp generates), the type-name `title` at the root and on `$defs` entries,
+  `"default": null`, and integer `format`s (`uint32`, `int64`, …) — never a property name,
+  `required`, `type`, `enum`/`const`, bound or description, so `refuse_undeclared_arguments`,
+  the deck seal's schema walk, the previewable-tool detection and `play_action`'s `Action`
+  mirror read what they always did (`tools::tests::every_served_input_schema_is_stripped`).
+  The serialized tool list stays under `TOOL_LIST_BUDGET_BYTES`
+  (`the_tool_list_stays_under_its_byte_budget`); `print_tool_sizes` (`#[ignore]`d: `cargo test
+  --bin tcglense-api print_tool_sizes -- --ignored --nocapture`) shows where the bytes are. A new
+  tool or a longer description that trips the budget trims first and raises it deliberately.
 - **A preview is the real call, rolled back — never a second copy of a core** (issue #774).
   Fourteen write tools take an optional `preview` — `add_cards`, `remove_cards`,
   `change_card_printings`, `add_products`, `remove_products`, `add_deck_to_collection`,
@@ -456,16 +483,19 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   dispatch before its arguments are read, and charging the real call's rate class (Import for
   the three import-class tools). `preview` on any other write tool, a misspelled flag, or a
   non-boolean `preview` is refused by the dispatch with nothing written — never run as the
-  real call (`refuse_undeclared_arguments`, above); the instructions say so beside the
-  `Preview first:` list. A new previewable tool keeps all of that, takes
+  real call (`refuse_undeclared_arguments`, above); the instructions say so right after the
+  preview rule. A new previewable tool keeps all of that, takes
   `preview: Option<bool>`, says `preview: true` in its description and ends with a
   preview-first confirmation sentence, and gets a case in `security_tests::mcp_preview_holdings`
   / `mcp_preview_decks` (the preview answers what the real call then answers from the same
   state; every table and `updated_at` untouched; no analytics version bumped; no snapshot left
-  or pruned; read-only refused; the same rate class). The instructions' `Preview first:` list
-  is pinned to the tools whose input schema has a `preview` property, at fourteen, and each of
-  their descriptions must say `preview: true`
-  (`server.rs` `the_instructions_name_every_previewable_tool_and_what_a_preview_is`).
+  or pruned; read-only refused; the same rate class). The previewable tools are read off the
+  input schemas (a `preview` property) and pinned at fourteen; each of their descriptions must
+  say `preview: true` and end with a closing sentence that asks for the preview first, and no
+  other write tool's closing sentence mentions a preview (`server.rs`
+  `every_previewable_tool_says_so_and_previews_first`). The instructions state the preview rule
+  generically ("where a tool takes `preview: true`, call it with that first …"), never as a
+  list of names.
 - **An assistant's deck edit is preceded by an automatic snapshot — one per 30-minute window,
   through one seam** (issue #774). `mcp/tools/deck_snapshots/autosnapshot.rs`
   `before_deck_edit` → `snapshots::take_assistant_snapshot` is called by **exactly** the eight
@@ -493,8 +523,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   never brings the header back), `delete_deck`, the tools that make a new deck (`create_deck`,
   `copy_deck`, `import_deck`) or the folder tools — and never by REST or the web app. Each of
   the eight descriptions carries `autosnapshot::AUTO_SNAPSHOT_RULE` before its closing
-  confirmation sentence (pinned by `server.rs`' tests, as is the instructions' "a preview takes
-  none"); `security_tests::mcp_deck_autosnapshot` pins one per window per tool, the
+  confirmation sentence (pinned by `server.rs`' tests, as is the "no automatic snapshot is
+  taken" in the preview-first sentences of the five previewable ones —
+  `DECK_CARDS_CONFIRMATION`, `SECTION_DELETE_CONFIRMATION`); `security_tests::mcp_deck_autosnapshot` pins one per window per tool, the
   budgets, the undo, and none for a preview, the other deck tools, REST or a refused call
   (a read-only credential, a foreign deck, a bad argument, and each section-decided refusal
   above — after which the next real edit still takes its snapshot).
@@ -520,7 +551,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   row `(page − 1) × limit`, every order ending on the row id) — a batch of several queries, or
   no filter, is a lookup and never pages — and since the default folds a card's printings,
   every place that teaches listing a set or looking up set + number (the `search_cards` /
-  `get_set` / `list_sets` / `list_releases` descriptions, `get_set`'s `note`, `INSTRUCTIONS`) says
+  `get_set` / `list_sets` / `list_releases` descriptions and `get_set`'s `note`) says
   `set:<code> unique:prints` (`order:number` for collector order); `compact: true` on
   `search_cards` / `list_printings` / `list_holdings` drops the per-card links (and
   `set_name`) for one `links` template object built by `Links::card_templates` — the real
@@ -543,7 +574,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   second parser or matcher; the lookup's own 32 KB children bound kept). A number-shaped query the rulebook
   lacks is a per-query `error`, **never** a fallback word search (its hits would be rules
   that merely mention the digits, read as the rule asked for). Every answer carries the
-  rulebook's `effective_date` and `source`, which the description and `INSTRUCTIONS` tell the
+  rulebook's `effective_date` and `source`, which the description (and `INSTRUCTIONS`, briefly) tell the
   assistant to cite with the rule numbers; the description also says the CR is not
   tournament policy (no MTR/IPG) and the tool does not adjudicate. Its per-call text bound
   (`RESULT_BUDGET_BYTES`, 48 KiB of serialized results spent in query order; the whole answer
@@ -1071,12 +1102,12 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   closed with and without a tombstone, a host's kick, a game started without the assistant,
   the user's seat swapped to a precon, idle past the limit); a swap to another deck moves the
   seal (the walk on the new deck). **Limits, stated:** a precon or pasted list at a seat names no account deck and is
-  not sealed (a precon is public anyway) — the instructions ask the assistant not to look one
-  up; a copy, an outside list (an Archidekt link) or anything read before the seal took effect
+  not sealed (a precon is public anyway) — `join_play_room`'s and `get_play_table`'s
+  descriptions ask the assistant not to look one up; a copy, an outside list (an Archidekt link) or anything read before the seal took effect
   is not the sealed deck; an abandoned mid-game room stops sealing after 12 h idle (the host can
   lift it at once by closing the room); in a game of three or more the seal holds until the
-  assistant's seat is out or the game ends. The server instructions and `get_play_table`'s
-  description state exactly this (pinned by test), and the consent text says the decks in play
+  assistant's seat is out or the game ends. `get_play_table`'s description states exactly this
+  (pinned by test; the server instructions only point at it), and the consent text says the decks in play
   are held back. **(3) One choke point.** A move is
   `registry::apply_for_caller`, the body `apply_action` runs (`apply_and_fan_out`): one
   version, a per-viewer patch to every socket; a move the engine refuses changes nothing (not
@@ -1137,7 +1168,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   **neither** `after_log_id` nor `since_version` (it hasn't read this table: the host may have
   started between its lobby read and the wait, and the opening hand must not be slept
   through). Once the game is finished or the seat is out it answers at once every time, so
-  the instructions and the description tell the assistant to stop waiting then (or wait on
+  `get_play_table`'s description tells the assistant to stop waiting then (or wait on
   `change` if the user wants it watching). In a lobby either mode ends on any lobby change and on the
   start (a `your_turn` wait that began in the lobby ends on the start, whoever goes first —
   the opening hand is to be looked at). The condition only decides *when*: it is judged under
@@ -1160,7 +1191,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   a table the caller named neither a version nor a log line of — both a table it hasn't seen,
   whose opening hand must not be slept through; a `change` wait past a stale `since_version`
   and a `your_turn` wait ended by the turn passing do settle (`registry/wait.rs`). The
-  instructions' own-turn recipe names `since_version` (else the `change` wait is met at the
+  description's own-turn recipe names `since_version` (else the `change` wait is met at the
   first look and only sleeps the settle). It turns a burst of the user's small changes on the assistant's own
   turn into one answer. **(6) Presence** is lit by the assistant's first read or *accepted* move on a table
   that shows its seat absent — one `engine::set_connected` (`mark_present_locked`; after a move

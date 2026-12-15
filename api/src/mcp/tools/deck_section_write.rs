@@ -64,7 +64,8 @@ pub const MAX_SECTION_POSITION: i64 = 10_000;
 /// user which deck and section and where its cards go, and get their explicit confirmation.
 /// The other three section tools keep [`SECTION_CONFIRMATION`].
 pub const SECTION_DELETE_CONFIRMATION: &str = "Before the real call, call it with `preview: \
-     true` (nothing is written) and show the user which deck and section will be deleted and \
+     true` (nothing is written, and no automatic snapshot is taken) and show the user which \
+     deck and section will be deleted and \
      where its cards go — the section `deleted.moved_to` names and how many copies \
      (`deleted.card_count`) — then make the real call only after getting their explicit \
      confirmation.";

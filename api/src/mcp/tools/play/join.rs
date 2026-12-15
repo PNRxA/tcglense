@@ -75,8 +75,10 @@ pub fn join_tool() -> Tool {
              the table in the TCGLense app and gives you its invite code; you can join only a \
              table the user hosts or sits at, only before the game starts, and only while a \
              chair is free. Joining again hands back the seat you already have. Next: \
-             load_play_deck, then wait with get_play_table until the host starts the game. \
-             {PLAY_CARVE_OUT}"
+             load_play_deck, then wait with get_play_table until the host starts the game — \
+             its description says how to play, and how the decks at the other seats are sealed \
+             from you. A precon the user plays is public data the deck seal can't withhold: \
+             don't look it up during the game unless the user asks you to. {PLAY_CARVE_OUT}"
         ),
         input_schema::<JoinPlayRoomInput>(),
     )

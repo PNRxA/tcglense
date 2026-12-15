@@ -141,23 +141,31 @@ pub fn tool() -> Tool {
          included), which are public and may be used — \
          and a face-down card you don't control has no name, nor does a face-down card in \
          exile unless its visible_to is your seat (it shows no counters or casts either). \
-         While you sit at a table that \
-         has not finished, the decks loaded at the other seats are sealed too: the deck tools \
-         refuse them as in play against you (list_decks shows only their header) until the \
-         game ends or the table is closed, while the user's other decks and your own stay \
+         The table enforces who may touch what, not the rules of Magic: play by the rules \
+         honestly, and never claim to see what your seat cannot. From the moment you are \
+         seated until the table's game ends (or it is closed, or your own seat is out — \
+         conceded or eliminated), the decks loaded at the other seats are sealed too: the deck \
+         tools refuse them as in play against you, and so does a deck resource read; list_decks \
+         and get_public_profile show only their header, find_decks_with_card leaves them out, \
+         and get_needed_cards, get_buy_list from the decks and get_shared_cards over every deck \
+         or a folder wait for the game to end. The user's other decks and your own stay \
          readable; a precon an opponent plays is public, so don't look it up unless the user \
          asks. Card ids here are the table's \
          own (what play_action takes); a card's card_id reads its full text with get_card. \
          Rules text comes once per distinct card face per table (later copies, and basic \
          lands, carry none); card_text false leaves it all out — for a re-read once you know the cards. \
-         Before the host starts the game this answers the lobby instead. detail \"summary\" \
+         Before the host starts the game this answers the lobby instead; when the game \
+         starts, read the full table once and decide any mulligan before waiting for your \
+         turn. Keep calls few: detail \"summary\" \
          answers only whose turn it is, each seat's life and card counts and the log lines — \
          read the full table when you need the board (at the start of your turn). To wait for \
          the other player, pass wait_seconds (up to 45) with wait_until \"your_turn\", \
          detail \"summary\" and after_log_id (the newest log id you have seen): it answers as \
          soon as it is your turn, the game ends, or another player chats (the user gets your \
-         attention mid-turn that way — to block or respond), with the log lines since; repeat \
-         it until then. Pass after_log_id (or since_version), or a your_turn wait on a table \
+         attention mid-turn that way — to block or respond; tell the user a chat message at \
+         the table gets your attention during their turn), with the log lines since; repeat \
+         it until then, and keep doing this in the same reply for the whole game instead of \
+         ending your reply to wait. Pass after_log_id (or since_version), or a your_turn wait on a table \
          you haven't read answers at once. Stop waiting once the game has finished or your \
          seat is out — the wait then answers at once; use wait_until \"change\" if the user \
          wants you to keep watching. wait_until \"change\" with since_version instead answers \

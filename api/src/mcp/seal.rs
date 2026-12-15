@@ -44,7 +44,7 @@ use super::tools::ToolFailure;
 /// addresses a deck must use one of these (pinned by `server`'s schema walk).
 pub const DECK_ARGUMENTS: &[&str] = &["deck_id", "other_deck_id", "deck_ids"];
 
-/// The words every seal refusal carries (tests and the instructions match on them).
+/// The words every seal refusal carries (tests match on them).
 pub const IN_PLAY: &str = "is in play against you";
 
 /// The decks sealed for one call's caller.

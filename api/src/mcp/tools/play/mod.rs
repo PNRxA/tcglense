@@ -38,7 +38,8 @@
 //!   is refused to every tool call and resource read that names it, shown header-only by the
 //!   listings and kept out of the cross-deck folds — the dispatch enforces it, not these tools.
 //!   A precon or pasted list names no account deck and is not sealed (a precon is public
-//!   anyway); the instructions ask the assistant not to look one up mid-game.
+//!   anyway); `join_play_room`'s and `get_play_table`'s descriptions ask the assistant not to
+//!   look one up mid-game.
 //! - **Every move goes through the one choke point** (`registry::apply_for_caller`, or once
 //!   per move of a batch under one lock, `apply_batch_for_caller`), so the version bumps by one
 //!   per move and every socket gets its own patch of each — and the assistant's own patches
@@ -61,7 +62,7 @@ use super::{ToolContext, ToolFailure, required};
 
 /// The second owner-approved confirmation carve-out (the first is the life counter's
 /// `life::STATED_CHANGE`): every play write tool's description ends with it, and
-/// `server::INSTRUCTIONS` repeats it. Joining, loading and leaving happen only on the user's
+/// `server::INSTRUCTIONS` restates its scope. Joining, loading and leaving happen only on the user's
 /// explicit request naming the room; after that, moves at the assistant's own seat in that
 /// room need no per-move confirmation — and nothing else does.
 pub const PLAY_CARVE_OUT: &str = "Join a room, load a deck or leave only when the user has \

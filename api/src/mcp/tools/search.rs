@@ -804,18 +804,24 @@ mod tests {
         assert!(releases.contains("order:number"), "{releases}");
     }
 
-    /// The server instructions teach the same set recipe and the compact option.
+    /// `search_cards`' own description teaches the same set recipe and the compact option
+    /// (the server instructions used to repeat it; the description is its one home now).
     #[test]
-    fn the_instructions_teach_unique_prints_for_a_set_and_compact() {
-        let text = crate::mcp::server::INSTRUCTIONS;
+    fn the_description_teaches_unique_prints_for_a_set_and_compact() {
+        let text = tool().description.unwrap_or_default();
         for phrase in [
             "set:<code> unique:prints",
-            "unique:prints (cn:1 or cn:2",
+            "unique:prints (cn:1 or cn:12",
             "compact: true",
             "links.card_image",
+            "pass every card the user mentioned in one call",
+            "the newest printing of that name unless the query named a set",
         ] {
             assert!(text.contains(phrase), "{phrase}");
         }
+        assert!(
+            crate::mcp::server::INSTRUCTIONS.contains("one call for all the names the user gave")
+        );
     }
 
     /// `compact` is one input with one meaning on the three listing tools: the two card

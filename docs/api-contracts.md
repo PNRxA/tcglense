@@ -629,141 +629,33 @@ Content-Type: application/json
   `precon` and `create_deck` without `from_opening` included — rides the General bucket only. Every response is `Cache-Control: no-store`.
 
 **Server.** `serverInfo.name` `"tcglense"`, capabilities `tools`, `prompts` and `resources`
-(the last two bare: no `listChanged`, no `subscribe`), and `instructions` telling the
-assistant to search once for every name (the first result is the newest printing unless the
-query named a set) and, when the user describes a card by its artwork or other traits, to look
-up art-tag slugs with `search_art_tags` and then call `search_cards` with a `filter` such as
-`art:<slug> set:<code> t:<type>`, for cards that fill a role (ramp, removal, card draw — "ramp
-in Golgari under $2 that I own") to look the role up with `search_oracle_tags` and then filter
-`search_cards` (or `list_holdings` for the user's own cards) with `otag:<slug>` plus other
-terms (`otag:ramp id<=bg usd<2`), to explain a rules keyword with `search_keywords` (and
-find cards that have one with `kw:<name>` in `search_cards`' `filter`), to answer rules
-questions from `search_rules` (by rule number or words) citing the rule numbers and the
-Comprehensive Rules' `effective_date` it returns (a card's own rulings come from `get_card`),
-to answer what is
-releasing soon or recently with `list_releases` (its dates are the catalog's own, a drop's
-sale time only the usual one), preview every card change and show the user the exact cards
-(name, set, collector number, quantity, foil, image link) with the resulting counts, get
-explicit confirmation before the real call, treat quantities as deltas, and report the
-resulting counts. It then adds the deck guidance:
-decks are read with `list_decks` / `get_deck`, a deck's sections are addressed by name and the
-commander sits in the section named `Commander`; `search_precons` / `get_precon` read
-published preconstructed decklists (`create_deck` with `from_precon` starts a deck from one),
-`get_buildable_precons` ranks them by how much of each the collection holds (rate limited like
-`get_buy_list`), and `get_needed_cards` / `get_buy_list` take a precon's slug as `precon` for
-what it is missing,
-and `search_products` / `get_product` read sealed products, of which only the `contains`
-cards are guaranteed contents; `get_product_holdings` / `list_product_holdings` /
-`add_products` / `remove_products` read and change the sealed copies the user holds — never the
-cards inside, so adding a product adds no cards; a folder is addressed by its `folder_id` from
-`list_deck_folders` — a deck is filed in at most one folder, and deleting a folder keeps its
-decks; the section tools create, rename, flag, move and delete sections by name, and deleting
-one re-files its cards into the deck's first remaining section; `change_deck_card_printings`
-swaps a card for another printing of the same card (and `change_card_printings` moves held
-collection or wish-list copies to another printing in one call, instead of a remove plus an add); `get_deck_analysis` runs one `kind` per
-call (the bracket is a floor, not a verdict; combos with `available: false` are unknown, not
-none) — on one of the user's decks, a precon (its slug, no copy needed) or someone's public
-deck (`deck_id` + `handle`), suggestions only for the user's own decks and pricing not for a
-precon; `add_deck_to_collection` is additive and not idempotent; those two are rate limited (a
-budget shared with the app). For the life counter it says to find the game being played with
-`list_life_games` `status: "active"` (player ids come from that game; `get_life_game` reads one
-in full, `get_deck_records` a deck's results) and that a player's deck is its `deck_id` from
-`list_decks`. Then one orientation run per newer family: `get_card` (one printing in full, and
-with `include` its rulings, price history, combos, sealed products, precons, art tags and
-oracle tags),
-`list_sets` / `get_set` (a set's cards come from `search_cards` with `set:<code>
-unique:prints`, its collector numbers from `set:<code> unique:prints (cn:1 or cn:2 …)`), that
-`search_cards`, `list_printings` and `list_holdings` take `compact: true` for long listings
-(the image link then built from `links.card_image`),
-`get_catalog_info` (the deck formats, product and precon types — the exact strings a deck's
-format and the search tools' `type` take — and how fresh the data is), the rule that every
-price is USD with `get_account` giving the user's username, handle, display currency and the
-rate from USD to quote prices as the app shows them, and
-`get_product_analysis` (price history, an expected value that is an average over many openings
-and not what a copy holds, one simulated opening, or the containing products);
-`list_holdings` (held-copy filters such as finish are arguments, never query terms) and
-`get_holdings_analysis` (one `kind` per call; `set_missing` for the printings of one set the
-collection lacks and what they would cost; value history, value change, movers and
-`set_missing` for the collection only, a mover's change being one copy's price), both reading another user's public
-list with a `handle`; `import_collection` (merge adds, overwrite sets the imported cards'
-counts, replace deletes every owned card the import does not hold; a link import runs in the
-background, polled with `get_import_job`), `import_deck`, and `export_holdings` /
-`export_deck` (importable text a page at a time — keep asking for `next_page` while
-`truncated`), the three named as rate limited too; `copy_deck` (own or, with a `handle`, a
-public deck into a new private deck; `add_deck_to_collection` takes a `handle` the same way),
-`compare_decks` (folded by card name; either side optionally a snapshot), the deck snapshots
-(take one with `snapshot_deck` before a multi-step deck edit — shown as the plan's first step,
-so the user's one confirmation covers both; besides, a card or section edit of a deck first
-saves an automatic snapshot, returned as `auto_snapshot`, unless an edit saved one in the last
-half hour — at most one per half hour, a fixed window from that snapshot; restoring it undoes
-every edit since, so in a long session the earliest one undoes the whole session, and a
-preview takes none; `restore_deck_snapshot` undoes
-edits and takes its own automatic undo snapshot first; `list_deck_snapshots`,
-`delete_deck_snapshot`), that
-the user's decks are also attachable resources (`tcglense://deck/{deck_id}`) carrying the same
-data as `get_deck` and that the prompts are canned workflows over these same tools,
-`get_needed_cards`, `get_buy_list` (a TCGplayer Mass
-Entry link to give the user; the app's analytics budget; both take `demand` "max" when the
-user moves cards between decks), `find_decks_with_card` and `get_shared_cards` (owned cards
-several decks run in more copies than are held, rate limited like `get_buy_list`);
-`get_sharing` / `set_sharing` (sharing needs a username) and `get_public_profile`, with
-`list_decks`, `get_deck` and `list_product_holdings` taking the `handle` — only what a player
-made public; the life-counter management tools (`update_life_game`, `delete_life_game` and the
-four player tools, which never change life); how to play a game against the user at the online
-table (`join_play_room` takes the assistant's own seat, `load_play_deck`, then read →
-`play_action` → wait with `get_play_table`'s `wait_seconds` — kept cheap, i.e. few calls: one full read at the
-start of its turn (and once at the start, to decide a mulligan; `card_text: false` once it knows
-the cards), moves batched with `actions` (a turn's start = `untap_all`, `draw`, `set_phase`; a
-cast = the land taps + `move_card`) with `detail: "summary"`
-and `after_log_id`, a `change` wait with `since_version` and `settle_seconds` 3–5 for the user's response on its own
-turn, then `wait_until: "your_turn"` +
-`detail: "summary"` + `wait_seconds: 45` + `after_log_id` repeated in the same reply for the
-whole game — stopping once the game has finished or its seat is out — and the user told that a
-table chat line gets its attention mid-turn; the table
-enforces who may touch what, not Magic's rules, so play honestly, never claim to see a hidden
-zone, and chat (in the same call) only what the log of its moves can't say; the table hides the user's hand, sideboard (a count) and every library, and from the
-moment the assistant is seated until that game ends or the table is closed the connection can't
-read a deck loaded at another seat — a call or resource naming it is refused as in play,
-`list_decks` / `get_public_profile` show only its header, `find_decks_with_card` leaves it out,
-the cross-deck shortfalls wait; leaving before the start doesn't lift it while the table is a
-lobby, being out of the game does; the user's other decks and the assistant's own stay readable;
-a precon the user plays is public, so the assistant is asked not to look it up); and the
-price-alert tools, with the rule that
-notification channels (Discord, Telegram, email) cannot be read or changed here — when none is
-set up, the assistant tells the user to set one up in the app. **Preview first:** it names the
-fourteen tools that take `preview: true` (below) — call with it, show the user the result, and
-make the real call only after explicit confirmation; a preview writes nothing, returns what the
-real call would marked `preview: true`, still needs a write-capable connection and counts
-against the same rate limits; `import_collection` and `import_deck` preview pasted content only
-(a link cannot be previewed, so the source and mode are shown instead) — the list is pinned to
-the tools whose input schema has a `preview` property — and no other tool takes `preview`: a
-tool that changes anything refuses an argument it does not list, and changes nothing. Before
-**every** call that
-changes anything — the closing sentence names the thirty-nine write tools that confirm first,
-every write tool but `change_life` / `undo_life_change` and the four play-table writes (a unit
-test holds that list to `is_write_tool`) — the instructions then state both carve-outs: stated life
-changes, and the play tools (join, load, leave only on the user's explicit request naming the
-room; moves at the assistant's own seat in that room without per-move confirmation; never
-another seat, room or tool) — the assistant shows the user exactly what will change and gets explicit
-confirmation: for deck cards the name, set, collector number, quantity, foil, section and deck;
-for sealed products the name, set, quantity, foil and list; for `import_collection` the source,
-the mode, and for replace that every card not in the import is removed from the collection; for
-`import_deck` the source and the new deck's name; for a section or folder which one and its new
-name or place; for a snapshot which deck and which snapshot (its label and date), and for a
-restore what the deck gains and loses (`compare_decks`); for `add_deck_to_collection` which deck or precon, how many cards, and that
-calling it again adds them again; for `copy_deck` which deck is copied (and whose) and what the
-copy will be called; for `set_sharing` which list or deck becomes visible to anyone on the
-internet (or stops being visible) and at which public URL; before `start_life_game` the players,
-their decks or commanders, the format and starting life; before `finish_life_game` the winner or
-draw (a finished game's result, life totals, players and history can no longer be changed —
-only its name, format and tracked counters, or deleting it); before `update_life_game` which game and its new
-settings; before the player tools which game, which player and what changes; before
-`delete_life_game` or `remove_life_player` that it cannot be undone; for a price alert the card
-or sealed product (name, set), the finish, the direction and the USD threshold, and for a change
-or deletion which existing alert; and deleting a deck cannot be undone. The **only** exception to confirming first is
-`change_life` / `undo_life_change`, which need no second confirmation but may only be called
-for a change the user explicitly stated — never inferred or guessed — asking when the player,
-counter or amount is ambiguous, and reporting the resulting totals.
+(the last two bare: no `listChanged`, no `subscribe`), and `instructions` (`server.rs`
+`INSTRUCTIONS`, at most 3,000 characters — clients truncate instructions, Claude Code at 4,096)
+in order of importance: what TCGLense is and that each tool's description is its manual; the
+confirmation rule, stated generically — before any tool that changes something, show the user
+exactly what will change (the tool's description says what to show) and get explicit
+confirmation; where a tool takes `preview: true`, call it with that first, show the result and
+make the real call only after explicit confirmation (a preview writes nothing and answers what
+the real call would, but still needs a write-capable connection and counts against the same rate
+limits); no other tool takes `preview`, and a write tool refuses an argument it does not list —
+and the **only** exceptions, both scoped as the carve-out sentences are: `change_life` /
+`undo_life_change` only for a change the user explicitly stated (never inferred or guessed; ask
+when the player, counter or amount is ambiguous; report the resulting totals), and the four
+play-table writes (join, load, leave only on the user's explicit request naming the room; moves
+at the assistant's own seat in that room without per-move confirmation; never another seat, room
+or tool); then conventions (quantities are deltas — report the resulting counts; a deck by
+`deck_id`, its sections by name, a folder by `folder_id`; prices in USD unless a field says
+otherwise, `get_account` for the display currency; a `handle` reads only what that user made
+public; `get_catalog_info` for exact format/type strings and freshness); then where to start per
+area (`search_cards` with `search_art_tags` / `search_oracle_tags`, `add_cards`, `list_holdings` /
+`get_holdings_analysis`, `list_decks` / `get_deck` / `get_deck_analysis`, `snapshot_deck` before a
+multi-step deck edit and `restore_deck_snapshot` to undo, `search_rules` citing rule numbers and
+`effective_date`, `list_life_games` with `status: "active"`, `join_play_room` with
+`get_play_table`'s description as the how-to), and the pointer to the deck resources
+(`tcglense://deck/{deck_id}`) and the prompts. Everything the instructions used to spell out —
+what to show for each kind of change, the snapshot workflow, the search idioms, the analysis
+caveats, rate limits, the play-table loop, honesty and hidden information, the deck seal — is in
+the description of the tool it concerns (`docs/invariants.md` § MCP server).
 
 **Prompts.** `prompts/list` returns six static workflows (`mcp/prompts/`), each with a
 `title`, `description` and argument metadata: `upgrade_precon { precon, budget? }`,

@@ -917,10 +917,10 @@ mod tests {
         ] {
             assert!(description.contains(phrase), "{phrase}");
         }
+        assert!(description.contains("A card's own rulings come from get_card"));
         let instructions = crate::mcp::server::INSTRUCTIONS;
-        assert!(instructions.contains("from search_rules"));
-        assert!(instructions.contains("cite the rule numbers"));
-        assert!(instructions.contains("a card's own rulings come from get_card"));
+        assert!(instructions.contains("search_rules for rules questions"));
+        assert!(instructions.contains("cite the rule numbers and its effective_date"));
     }
 
     /// The measurements behind the caps (run with `--nocapture` to read them).

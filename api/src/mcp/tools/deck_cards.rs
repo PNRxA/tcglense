@@ -58,7 +58,7 @@ pub const MAX_CARD_ID_CHARS: usize = 200;
 /// the user the exact change, then get their explicit confirmation. `create_deck`,
 /// `update_deck` and `delete_deck` keep [`super::DECK_CONFIRMATION`].
 pub const DECK_CARDS_CONFIRMATION: &str = "Before the real call, call it with `preview: true` \
-     (nothing is written) and show the user exactly what will change — for each card: name, \
+     (nothing is written, and no automatic snapshot is taken) and show the user exactly what will change — for each card: name, \
      set, collector number, quantity, foil or not, section, and which deck, with the counts \
      and sections the preview returned — then make the real call only after getting their \
      explicit confirmation.";

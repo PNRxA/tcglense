@@ -34,7 +34,7 @@ pub mod start;
 pub mod view;
 
 /// The carve-out wording `change_life` and `undo_life_change` carry (and `server::INSTRUCTIONS`
-/// repeats): no second confirmation, but only for a change the user explicitly stated.
+/// restates): no second confirmation, but only for a change the user explicitly stated.
 pub const STATED_CHANGE: &str = "Call this only for a change the user has explicitly stated \
      (\"I'm at 34\", \"Sam took 5 commander damage from me\", \"undo that\") — never one you \
      inferred or guessed. The user's statement is the instruction, so no second confirmation \
