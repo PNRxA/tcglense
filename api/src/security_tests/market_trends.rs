@@ -105,7 +105,7 @@ async fn trends_are_public_shared_cacheable_and_well_formed_over_the_seed() {
     let gainers = singles["gainers"].as_array().unwrap();
     let losers = singles["losers"].as_array().unwrap();
     assert!(!gainers.is_empty() && !losers.is_empty(), "{singles}");
-    assert!(gainers.len() <= 10 && losers.len() <= 10);
+    assert!(gainers.len() <= 25 && losers.len() <= 25);
     let change = |row: &Value| row["change_usd"].as_str().unwrap().parse::<f64>().unwrap();
     assert!(gainers.windows(2).all(|w| change(&w[0]) >= change(&w[1])));
     assert!(gainers.iter().all(|row| change(row) > 0.0));
@@ -284,4 +284,63 @@ async fn exact_values_folds_the_day_fallback_and_the_epoch_memo() {
     assert_eq!(fresh["singles"]["baseline"], day(1));
     assert_eq!(ids(&fresh["singles"]["gainers"]), vec!["b"]);
     assert_eq!(fresh["singles"]["gainers"][0]["change_usd"], "7.50");
+}
+
+/// The daily capture writes a day in autocommitted batches, so while the first capture of a
+/// new day runs, the newest date holds only some entities' rows. The trends compare the
+/// latest **stamped** (completely captured) day instead, so a request landing mid-capture never
+/// reads — or memoises — a partial slice; once the capture is stamped (and the tick's epoch
+/// bump lands) the new day is the latest.
+#[tokio::test]
+async fn a_partially_captured_day_is_never_the_latest() {
+    use crate::catalog::capture_state::{CARD_CAPTURE, PRODUCT_CAPTURE, record_completed};
+
+    let app = test_app().await;
+    let db = &app.state.db;
+    let a = insert_card(db, "a").await;
+    let b = insert_card(db, "b").await;
+    // Two complete days a week apart: `a` $10 -> $12, `b` $5 -> $4.
+    for (id, then, now) in [(a, "10.00", "12.00"), (b, "5.00", "4.00")] {
+        card_history(&app, id, 8, Some(then), None).await;
+        card_history(&app, id, 1, Some(now), None).await;
+    }
+    let p = insert_product(db, "p", "Box", "tst", "Booster Box", Some("100.00")).await;
+    let q = insert_product(db, "q", "Case", "tst", "Booster Case", Some("50.00")).await;
+    for (id, then, now) in [(p, "100.00", "110.00"), (q, "50.00", "40.00")] {
+        product_history(&app, id, 8, then).await;
+        product_history(&app, id, 1, now).await;
+    }
+    record_completed(db, "mtg", CARD_CAPTURE, &day(1), 2).await;
+    record_completed(db, "mtg", PRODUCT_CAPTURE, &day(1), 2).await;
+
+    // Today's capture is half-way: only `a` and `p` have a row yet.
+    card_history(&app, a, 0, Some("99.00"), None).await;
+    product_history(&app, p, 0, "999.00").await;
+
+    let (status, _, body) = send(&app, get("/api/games/mtg/trends?window=week")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let singles = &body["singles"];
+    assert_eq!(singles["latest"], day(1), "the partial day is not the latest");
+    assert_eq!(singles["baseline"], day(8));
+    assert_eq!(singles["market"]["priced"], 2, "the whole slice is compared");
+    assert_eq!(singles["market"]["total_now"], "16.00");
+    let sealed = &body["sealed"];
+    assert_eq!(sealed["latest"], day(1));
+    assert_eq!(sealed["market"]["priced"], 2);
+    assert_eq!(sealed["market"]["total_now"], "150.00");
+
+    // The capture finishes and is stamped; the tick's bump turns the memo over.
+    card_history(&app, b, 0, Some("1.00"), None).await;
+    product_history(&app, q, 0, "1.00").await;
+    record_completed(db, "mtg", CARD_CAPTURE, &day(0), 2).await;
+    record_completed(db, "mtg", PRODUCT_CAPTURE, &day(0), 2).await;
+    app.state.analytics_cache.bump_prices("mtg").await;
+    let (_, _, body) = send(&app, get("/api/games/mtg/trends?window=week")).await;
+    let singles = &body["singles"];
+    assert_eq!(singles["latest"], day(0));
+    assert_eq!(singles["baseline"], day(8), "the newest capture at or before a week back");
+    assert_eq!(singles["market"]["priced"], 2);
+    assert_eq!(singles["market"]["total_now"], "100.00");
+    assert_eq!(body["sealed"]["latest"], day(0));
+    assert_eq!(body["sealed"]["market"]["total_now"], "1000.00");
 }

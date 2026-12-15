@@ -2,10 +2,14 @@
 //! compares, and the singles catalog side. Every read is a bounded, indexed shape — no
 //! correlated per-row subplan, no full-history aggregate:
 //!
-//! - **Dates** are `MAX(as_of_date)` over `game = ?` (optionally `AND as_of_date <= target`),
-//!   a backward seek on `m…050`'s `(game, as_of_date, {card,product}_id)` index that stops at
-//!   the first entry — the same tiny-point-seek shape the collection movers' reference date
-//!   rides.
+//! - **Dates** are `MAX(as_of_date)` over `game = ? AND as_of_date <= bound`, a backward seek
+//!   on `m…050`'s `(game, as_of_date, {card,product}_id)` index that stops at the first entry —
+//!   the same tiny-point-seek shape the collection movers' reference date rides. The
+//!   **reference** (latest) date is bounded by the completed-capture stamp
+//!   ([`crate::catalog::capture_state`]), never the raw newest date: the daily capture writes a
+//!   day in autocommitted batches, so until it finishes the newest date is a partial slice.
+//!   With no stamp yet (a fresh or seeded database, or a deployment that hasn't captured since
+//!   the stamp shipped) it is the unbounded `MAX`.
 //! - **A slice** is every row of one `(game, as_of_date)` — one contiguous range of that same
 //!   index, walked in id order — read in keyset pages of [`PAGE`] rows (`… AND id > last ORDER
 //!   BY id LIMIT n`), so no statement materialises a whole day and no connection is held across
@@ -18,12 +22,13 @@
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 
 use crate::entities::prelude::{CardPriceHistory, ProductPriceHistory};
+use crate::catalog::capture_state;
 use crate::entities::{card, card_price_history, product_price_history};
 use crate::error::AppError;
 use crate::handlers::catalog::catalog_cards;
 use crate::handlers::shared::valuation::price_cents;
 
-use super::rank::{CardMeta, CardMetaBuilder, Cents, SliceRow};
+use super::rank::{CardMeta, CardMetaBuilder, SliceCents, SliceRow};
 
 /// Rows per keyset page.
 const PAGE: u64 = 20_000;
@@ -36,8 +41,23 @@ pub(super) enum History {
 }
 
 /// A stored decimal price as integer cents (`None` when unpriced, unparseable or absurd).
-fn cents(price: Option<&str>) -> Option<Cents> {
-    price_cents(price).and_then(|c| Cents::try_from(c).ok())
+fn cents(price: Option<&str>) -> Option<SliceCents> {
+    price_cents(price).and_then(|c| SliceCents::try_from(c).ok())
+}
+
+/// The latest **completely captured** snapshot date of `game` in `table`: the newest date at or
+/// before the capture stamp, or the newest date at all when nothing is stamped yet.
+pub(super) async fn reference_date(
+    db: &DatabaseConnection,
+    table: History,
+    game: &str,
+) -> Result<Option<String>, AppError> {
+    let dataset = match table {
+        History::Cards => capture_state::CARD_CAPTURE,
+        History::Products => capture_state::PRODUCT_CAPTURE,
+    };
+    let stamp = capture_state::completed_date(db, game, dataset).await?;
+    snapshot_date(db, table, game, stamp.as_deref()).await
 }
 
 /// The newest snapshot date of `game` in `table`, at or before `on_or_before` when given.
@@ -131,6 +151,8 @@ pub(super) async fn load_slice(
     // Keyset order is id order already; sorting is a cheap guarantee for the merge-join.
     slice.sort_unstable_by_key(|row| row.id);
     slice.dedup_by_key(|row| row.id);
+    // The latest slice is held for a whole epoch (`reference.rs`): don't keep growth slack.
+    slice.shrink_to_fit();
     Ok(slice)
 }
 

@@ -8,23 +8,29 @@
 //! breadth (how many rose / fell / held) and a market index (summed price now vs then), and —
 //! singles only — that index split by rarity and by price tier, plus the sets on the move.
 //!
-//! **Two date slices, never a per-row subplan.** A window resolves to ONE baseline date — the
-//! newest capture at or before the reference date minus the window ([`MoverWindowSel::
-//! lookback_days`], the collection's own offsets) — and compares two whole-day slices of the
-//! history table, each one contiguous range of `m…050`'s `(game, as_of_date, id)` index
-//! ([`load`]). The ranking and every aggregate are a merge-join of those slices in Rust, in
-//! integer cents ([`rank`]); only the final top-N rows are hydrated into full card/product
-//! payloads. An item not captured on both dates simply isn't compared. The `day` window keeps
-//! the collection movers' fallback: when the latest capture moved nothing (an unchanged
-//! upstream feed), it compares the previous capture instead and says so in `as_of`.
+//! **Two date slices, never a per-row subplan.** Each series' reference date is its latest
+//! **completely captured** day — the completed-capture stamp
+//! ([`crate::catalog::capture_state`]), never the raw `MAX(as_of_date)`, which is a partial
+//! slice while the daily capture's autocommitted batches are still landing. A window resolves
+//! to ONE baseline date — the newest capture at or before the reference date minus the window
+//! ([`MoverWindowSel::lookback_days`], the collection's own offsets) — and compares two
+//! whole-day slices of the history table, each one contiguous range of `m…050`'s
+//! `(game, as_of_date, id)` index ([`load`]). The ranking and every aggregate are a merge-join
+//! of those slices in Rust, in integer cents ([`rank`]); only the final top-N rows are hydrated
+//! into full card/product payloads. An item not captured on both dates simply isn't compared.
+//! The `day` window keeps the collection movers' fallback: when the latest capture moved
+//! nothing (an unchanged upstream feed), it compares the previous capture instead and says so
+//! in `as_of`.
 //!
 //! **Computed once per price epoch, lazily, then memoised** ([`cache`]) — never per request.
 //! Lazily on the first read rather than in the sync tick because the tick takes only a
 //! `&DatabaseConnection` (no `AppState`, so no memo to fill), most windows are never asked for
-//! between two ticks, and the public catalog CDN group already shields the origin: a cold
-//! window costs one two-slice read, once per epoch per replica, behind a per-game gate so a
-//! cold burst computes once. Every `min_price` floor's body comes out of that one pass, so the
-//! floor is a pick, not a recompute.
+//! between two ticks, and the public catalog CDN group already shields the origin. The latest
+//! slice and the singles catalog metadata are the game's shared [`reference`], read once per
+//! epoch for all six windows, so a cold window costs one baseline seek + one baseline slice
+//! (plus the reference, for the first window of an epoch), once per epoch per replica, behind
+//! a per-game gate so a cold burst computes once. Every `min_price` floor's body comes out of
+//! that one pass, so the floor is a pick, not a recompute.
 //!
 //! **The same for every visitor**: public, no auth, no clock beyond the stored dates — CDN +
 //! `ETag` cached in the public catalog group like every other catalog read. The parameter space
@@ -34,6 +40,7 @@ mod cache;
 mod dto;
 mod load;
 mod rank;
+mod reference;
 
 use std::collections::{HashMap, HashSet};
 
@@ -61,8 +68,9 @@ pub use dto::{
 };
 
 use cache::TrendBodies;
-use load::{History, load_card_meta, load_slice, snapshot_date};
+use load::{History, load_slice, snapshot_date};
 use rank::{CardMeta, MIN_SET_PRICED, Move, PCT_FLOORS_USD, SeriesRank, Stats, rank_series};
+use reference::Reference;
 
 /// The window answered when the caller names none.
 const DEFAULT_WINDOW: MoverWindowSel = MoverWindowSel::Week;
@@ -142,9 +150,16 @@ pub async fn market_trends(
     let epoch = state.analytics_cache.price_epoch(&game).await;
     let bodies = state
         .market_trends
-        .get_or_compute(&game, window, epoch, || {
-            compute_bodies(&state, &game, window)
-        })
+        .get_or_compute(
+            &game,
+            window,
+            epoch,
+            || Reference::load(&state.db, &game),
+            |reference| {
+                let (state, game) = (&state, &game);
+                async move { compute_bodies(state, &reference, game, window).await }
+            },
+        )
         .await?;
     let body = bodies
         .body(floor)
@@ -167,11 +182,13 @@ fn days_before(date: &str, days: i64) -> Result<String, AppError> {
     Ok(format_date(parsed - Duration::days(days)))
 }
 
-/// Compare one history table over `window`: the newest snapshot against the newest at or
-/// before it minus the window, with the `day` fallback. `meta` is the singles catalog side
-/// (`None` for sealed); it is loaded only once a baseline exists.
+/// Compare one history table over `window`: the reference (latest complete) capture against the
+/// newest at or before it minus the window, with the `day` fallback. The latest slice and the
+/// singles catalog side come from the game's shared `reference` (read once per epoch, and only
+/// once some window has a baseline); this reads only the baseline date and slice.
 async fn compare(
     state: &AppState,
+    reference: &Reference,
     table: History,
     game: &str,
     window: MoverWindowSel,
@@ -186,7 +203,7 @@ async fn compare(
     };
     let meta_for_empty = (table == History::Cards).then_some(&empty_meta);
 
-    let Some(latest) = snapshot_date(db, table, game, None).await? else {
+    let Some(latest) = reference.date(table).map(str::to_string) else {
         return Ok(empty(None, meta_for_empty));
     };
     let days = window.lookback_days().unwrap_or(1);
@@ -196,13 +213,12 @@ async fn compare(
     };
 
     let meta = match table {
-        History::Cards => Some(load_card_meta(db, game).await?),
+        History::Cards => Some(reference.card_meta(db, game).await?),
         History::Products => None,
     };
-    let now = load_slice(db, table, game, &latest).await?;
+    let now = reference.slice(db, table, game).await?.unwrap_or_default();
     let prev = load_slice(db, table, game, &baseline).await?;
-    let rank = rank_series(&prev, &now, meta.as_ref());
-    drop(now);
+    let rank = rank_series(&prev, now, meta);
 
     // An unchanged latest capture moves nothing: for `day`, compare the previous capture (the
     // current baseline) against its own predecessor instead, reusing the slice in hand.
@@ -210,7 +226,7 @@ async fn compare(
         let earlier_target = days_before(&baseline, days)?;
         if let Some(earlier) = snapshot_date(db, table, game, Some(&earlier_target)).await? {
             let earlier_slice = load_slice(db, table, game, &earlier).await?;
-            let retried = rank_series(&earlier_slice, &prev, meta.as_ref());
+            let retried = rank_series(&earlier_slice, &prev, meta);
             if !retried.has_no_movers() {
                 return Ok(SeriesOutcome {
                     latest: Some(latest),
@@ -232,11 +248,12 @@ async fn compare(
 /// Run one window's computation and serialize a body per `min_price` floor.
 async fn compute_bodies(
     state: &AppState,
+    reference: &Reference,
     game: &str,
     window: MoverWindowSel,
 ) -> Result<TrendBodies, AppError> {
-    let singles = compare(state, History::Cards, game, window).await?;
-    let sealed = compare(state, History::Products, game, window).await?;
+    let singles = compare(state, reference, History::Cards, game, window).await?;
+    let sealed = compare(state, reference, History::Products, game, window).await?;
 
     let cards = hydrate_cards(state, game, singles.rank.mover_ids().collect()).await?;
     let products = hydrate_products(state, game, sealed.rank.mover_ids().collect()).await?;

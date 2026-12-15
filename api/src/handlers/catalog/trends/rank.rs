@@ -26,8 +26,8 @@ use std::collections::HashMap;
 /// catalog many times over.
 pub(super) type Cents = i64;
 
-/// How many movers each list keeps.
-pub(super) const TOP_N: usize = 10;
+/// How many movers each list keeps (the page shows the first few and expands to the rest).
+pub(super) const TOP_N: usize = 25;
 
 /// How many sets each "sets on the move" direction keeps.
 pub(super) const TOP_SETS: usize = 10;
@@ -53,12 +53,17 @@ pub(super) const PRICE_TIERS: [(&str, Option<Cents>); 5] = [
 /// The rarities in display order; any other rarity string sorts after these, alphabetically.
 const RARITY_ORDER: [&str; 6] = ["common", "uncommon", "rare", "mythic", "special", "bonus"];
 
+/// A stored slice price in cents. `i32` (up to ~$21M) rather than [`Cents`] so a slice row is
+/// 20 bytes, not 40: the latest slice is held for a whole price epoch (`trends/reference.rs`),
+/// ~100k rows for Magic. The loader drops a price that doesn't fit, like any absurd one.
+pub(super) type SliceCents = i32;
+
 /// One entity's priced finishes on one snapshot date (`None` = unpriced that day).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct SliceRow {
     pub(super) id: i32,
-    pub(super) usd: Option<Cents>,
-    pub(super) foil: Option<Cents>,
+    pub(super) usd: Option<SliceCents>,
+    pub(super) foil: Option<SliceCents>,
 }
 
 /// The catalog side a singles comparison is grouped by: each **listed** printing's set and
@@ -121,6 +126,7 @@ impl CardMetaBuilder {
     pub(super) fn finish(mut self) -> CardMeta {
         self.meta.rows.sort_unstable_by_key(|row| row.0);
         self.meta.rows.dedup_by_key(|row| row.0);
+        self.meta.rows.shrink_to_fit();
         self.meta
     }
 }
@@ -242,7 +248,7 @@ fn for_each_pair(prev: &[SliceRow], now: &[SliceRow], mut f: impl FnMut(&SliceRo
 fn finishes(prev: &SliceRow, now: &SliceRow) -> impl Iterator<Item = (bool, Cents, Cents)> {
     [(false, prev.usd, now.usd), (true, prev.foil, now.foil)]
         .into_iter()
-        .filter_map(|(foil, p, n)| Some((foil, p?, n?)))
+        .filter_map(|(foil, p, n)| Some((foil, Cents::from(p?), Cents::from(n?))))
 }
 
 /// The aggregate (primary) finish: regular when priced at both anchors, else foil.
@@ -519,7 +525,7 @@ fn rank_sets(sets: impl Iterator<Item = (String, Stats)>) -> (Vec<RankedSet>, Ve
 mod tests {
     use super::*;
 
-    fn row(id: i32, usd: Option<Cents>, foil: Option<Cents>) -> SliceRow {
+    fn row(id: i32, usd: Option<SliceCents>, foil: Option<SliceCents>) -> SliceRow {
         SliceRow { id, usd, foil }
     }
 
