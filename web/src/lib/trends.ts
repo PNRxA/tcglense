@@ -1,0 +1,142 @@
+import type { LocationQuery, LocationQueryRaw } from 'vue-router'
+import type { TrendBucket, TrendMinPrice, TrendStats, TrendWindow } from '@/lib/api'
+import { bucketLabel } from '@/lib/holdingBreakdown'
+import { CHANGE_WINDOW_OPTIONS, DEFAULT_CHANGE_WINDOW } from '@/lib/valueChange'
+
+// The market-trends page's pure half: where the page lives, the URL state it keeps (window,
+// singles/sealed, the $/% ranking and the percentage floor), and the wording of the API's
+// bucket keys. Nothing here is reactive — `composables/useTrends.ts` marries these to the
+// route and the query — and nothing here re-derives a figure the API already computed.
+
+/** Where a game's market trends live. The nav registry, the all-games hub and the sitemap
+ *  (`pages_body` in api/src/handlers/sitemap.rs) all build this path. */
+export function trendsPath(game: string): string {
+  return `/trends/${encodeURIComponent(game)}`
+}
+
+/** The six windows the trends endpoint answers, in picker order — the collection's window
+ * vocabulary (`CHANGE_WINDOW_OPTIONS`: same labels, same order) without `all_time`, which the
+ * catalog-wide endpoint refuses. */
+export const TREND_WINDOW_OPTIONS = CHANGE_WINDOW_OPTIONS.filter(
+  (opt): opt is (typeof CHANGE_WINDOW_OPTIONS)[number] & { value: TrendWindow } =>
+    opt.value !== 'all_time',
+)
+
+/** The window the page opens on — a week, as the collection movers do (and the API default). */
+export const DEFAULT_TREND_WINDOW: TrendWindow = DEFAULT_CHANGE_WINDOW as TrendWindow
+
+/** The percentage lists' baseline floors, in picker order. */
+export const TREND_MIN_PRICE_OPTIONS: readonly { value: TrendMinPrice; label: string }[] = [
+  { value: 1, label: '$1+' },
+  { value: 5, label: '$5+' },
+  { value: 20, label: '$20+' },
+  { value: 100, label: '$100+' },
+]
+
+export const DEFAULT_TREND_MIN_PRICE: TrendMinPrice = 1
+
+/** Which series the page shows: card printings or sealed products. */
+export type TrendKind = 'singles' | 'sealed'
+
+/** How the movers are ranked: by dollar change or by percent change. */
+export type TrendRank = 'usd' | 'pct'
+
+/** The page's whole URL state, every field resolved (a missing or malformed param is the
+ * default, never an error — a hand-edited link still lands somewhere sensible). */
+export interface TrendsParams {
+  window: TrendWindow
+  kind: TrendKind
+  rank: TrendRank
+  minPrice: TrendMinPrice
+}
+
+function first(value: LocationQuery[string] | undefined): string | null {
+  const raw = Array.isArray(value) ? value[0] : value
+  return typeof raw === 'string' ? raw : null
+}
+
+/** Read the page's state off the route query. */
+export function parseTrendsQuery(query: LocationQuery): TrendsParams {
+  const window = first(query.window)
+  const min = Number(first(query.min))
+  return {
+    window: TREND_WINDOW_OPTIONS.find((opt) => opt.value === window)?.value ?? DEFAULT_TREND_WINDOW,
+    kind: first(query.kind) === 'sealed' ? 'sealed' : 'singles',
+    rank: first(query.rank) === 'pct' ? 'pct' : 'usd',
+    minPrice:
+      TREND_MIN_PRICE_OPTIONS.find((opt) => opt.value === min)?.value ?? DEFAULT_TREND_MIN_PRICE,
+  }
+}
+
+/**
+ * The route query for a state, every default left out (so the plain path is the default view)
+ * and every key this page doesn't own kept (the shared card modal's `?card=` among them). The
+ * floor is kept through a switch to the $ ranking (where it changes nothing on screen), so
+ * switching back to % finds it where the reader left it.
+ */
+export function trendsQuery(params: TrendsParams, current: LocationQuery = {}): LocationQueryRaw {
+  const query: LocationQueryRaw = { ...current }
+  for (const key of ['window', 'kind', 'rank', 'min']) delete query[key]
+  if (params.window !== DEFAULT_TREND_WINDOW) query.window = params.window
+  if (params.kind !== 'singles') query.kind = params.kind
+  if (params.rank !== 'usd') query.rank = params.rank
+  if (params.minPrice !== DEFAULT_TREND_MIN_PRICE) query.min = String(params.minPrice)
+  return query
+}
+
+/** The five price tiers' wording, keyed as the API sends them (on the baseline price). */
+const PRICE_TIER_LABELS: Record<string, string> = {
+  under_1: 'Under $1',
+  '1_to_5': '$1 – $5',
+  '5_to_20': '$5 – $20',
+  '20_to_100': '$20 – $100',
+  '100_plus': '$100+',
+}
+
+/** A price-tier key's label; an unknown key renders as itself. */
+export function priceTierLabel(key: string): string {
+  return PRICE_TIER_LABELS[key] ?? key
+}
+
+/** A rarity key's label — the collection breakdown's wording, so the two surfaces agree. */
+export function rarityLabel(key: string): string {
+  return bucketLabel('rarity', key)
+}
+
+/** A breakdown row ready to render: its label plus the API's stats. */
+export interface TrendBucketRow {
+  key: string
+  label: string
+  stats: TrendStats
+}
+
+export function bucketRows(
+  buckets: readonly TrendBucket[],
+  label: (key: string) => string,
+): TrendBucketRow[] {
+  return buckets.map((bucket) => ({ key: bucket.key, label: label(bucket.key), stats: bucket.stats }))
+}
+
+/** The up / unchanged / down shares of a market's priced items, as percentages summing to 100
+ * (all zero when nothing is priced) — the breadth bar's segment widths. */
+export function breadthShares(stats: TrendStats): { up: number; unchanged: number; down: number } {
+  const total = stats.up + stats.down + stats.unchanged
+  if (total <= 0) return { up: 0, unchanged: 0, down: 0 }
+  return {
+    up: (stats.up / total) * 100,
+    unchanged: (stats.unchanged / total) * 100,
+    down: (stats.down / total) * 100,
+  }
+}
+
+/** A `YYYY-MM-DD` snapshot date as a short, year-qualified date ("Dec 8, 2026") — the header's
+ * "as of … compared with …" line spans windows up to three years, so the year matters. */
+export function formatTrendDate(date: string): string {
+  const parsed = new Date(`${date}T00:00:00`)
+  if (Number.isNaN(parsed.getTime())) return date
+  return new Intl.DateTimeFormat(undefined, {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  }).format(parsed)
+}
