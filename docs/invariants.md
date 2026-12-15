@@ -2373,6 +2373,12 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   absent and `life/stats.rs` inner-joins `decks` *scoped to the caller*. A **rematch** distinguishes
   a *copied* reference (dropped once it stops resolving, so an old pod stays re-playable) from an
   *explicit* one (still a `404`).
+  **A seat's league link** (`life_session_players.league_player_id`, not on `LifeSeatResponse`)
+  belongs to [leagues](#tools-leagues): written only by the leagues module (the finished-game
+  carve-out — attaching a finished game writes that metadata, never life or a result — is
+  there), never by a seat route, and never copied by a rematch; `LifeSessionDetail.league`
+  (filled by `session_detail`, so on the read and every detail-returning write) is its link
+  back.
   **Counters beyond life** (#595 — poison/energy/experience, plus commander damage keyed by the
   *source* seat) ride `life_events.counter` + `source_player_id` rather than five more seat columns,
   so invariant 2 holds unchanged: they're folded out of the history by `replay_seat` (one chain per
@@ -2404,6 +2410,104 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   is written only by those two cores, and a seat is a deck xor a commander. No MCP tool takes a
   layout or a rotation: `update_life_player` patches over the seat `PUT`'s full replace and
   always resends the stored rotation. Extend a core, never a tool, when the rules change.
+
+## Tools: leagues
+
+- **A league is a single-owner container over the life counter** (`/api/tools/{game}/leagues`,
+  `api/src/handlers/tools/leagues/`; tables `leagues` / `league_players` / `league_matches` /
+  `league_match_players`). A roster member and a match have **no `user_id`**, so every nested
+  route calls `load_league` first — a write `begin_league_write` (below) — then `load_member` /
+  `load_match` scoped to that league: an unknown, foreign, or other-league league / member /
+  match id is a **404, never 403** — on every route. A member id in a manual match's `player_ids` that isn't on this roster is a
+  **422** (the league itself was found; the body is wrong). Reads take `AuthUser`, writes
+  `WritableUser`, all in the router's `private` group (no-store, the General per-user class).
+- **Standings and per-deck records are match-driven and derived, never stored.** The one fold
+  (`load.rs` `LeagueData::outcomes` → the pure `standings.rs`) reads the league's matches →
+  their linked life sessions that still exist, are the owner's and are **finished** → the
+  seats whose `league_player_id` names a member of this roster → the seat `result`
+  (`win`/`loss`/`draw`; `none` is not a game). A guest seat (no link) and a link to someone off
+  the roster count for nothing. Points = wins·win + draws·draw + losses·loss + **byes·win**; a
+  bye is never a game played. `win_rate` is **`null` with no games played, never `0`** (the
+  life counter's convention). Rank = points, wins, win rate (null lowest), then roster position;
+  level members share a rank (1, 1, 3). A deck record groups by (member, what the seat played):
+  its `deck_id` if it still resolves in the owner's decks, else its commander if the catalog
+  still holds it, else **unknown** — a deleted deck falls into unknown, never a dangling id. Any
+  new result source must flow through this fold, not a stored tally.
+- **A match's state is derived from its link, never stored:** one player = `bye`; else no
+  `session_id`, or one whose session **no longer exists** = `pending` (orphan-tolerant: deleting
+  the life game returns the match to pending and takes its result out of the standings, and the
+  match can be started afresh); else the session's `active` / `finished`. `league_matches.session_id`
+  is FK-less and **unique** (a game counts towards at most one match, of any league — NULLs
+  allowed on both backends); a game with fewer than two seats can't be attached (it would read
+  as a bye).
+- **`life_session_players.league_player_id` is written only by the leagues module**: at
+  `start` (the new game's seats, through the life counter's own `insert_session_on` core via
+  `ResolvedSeat.league_player_id`, which `LifeSeatInput` deliberately cannot carry) and at
+  `attach` (an existing game's seats). Attaching is the **one deliberate write to a finished
+  session's seats** — metadata only, never `life` or `result`, and done with a plain
+  `update_many` rather than a life-seat core (those refuse a finished game, which is right for
+  them). The life-seat routes never set it, a mid-game added seat is a guest (`None`), and a
+  rematch (`from_session_id`) never copies it — so a rematch is never a league game. It is
+  not on `LifeSeatResponse`.
+- **A league never deletes a life session.** Deleting a match clears its game's seat links in
+  the same transaction and keeps the game; deleting a league clears every link to its
+  roster (`league_player_id IN` the members) and cascades its own rows. The life side needs
+  no change on delete (orphan tolerance). Every `LifeSessionDetail` — the detail read and each
+  write's echo, all built by `life::session_detail` (the MCP life tools' projection drops it) —
+  carries `league` (the match's league id/name, match id, round, table, or `null`) from one
+  indexed lookup on the unique `session_id` (`leagues::league_ref_for_session`), so a client's
+  cached detail stays coherent.
+- **Starting a match** (pending, non-bye only — else **409**) opens the game and links it in
+  **one transaction**, the link a compare-and-set on the `session_id` it read (a concurrent
+  double start is a 409, never two games); it respects the life session cap; the seats are the
+  paired members in order with their default deck/commander only if it still resolves.
+- **Every league write locks the league row first, then decides.** Each write core (roster
+  add / edit / remove, draw a round, pair by hand, attach, start, delete a match, the header
+  `PATCH` incl. finish / reopen, delete the league) opens with `begin_league_write`
+  (`leagues/mod.rs`): the transaction's **first statement** is the owner-scoped bump of
+  `leagues.updated_at` (an unknown / foreign league updates nothing → 404), and only then does
+  it load the league, `LeagueData`, members, matches, deck/commander refs and the life session
+  **through that transaction** and run every gate (finished → 409, the latest round unfinished
+  → 409, `round = latest + 1`, the next table number, the roster / match caps, "member is in a
+  match" → 409, name clashes). Write-first is the codebase's idiom (`touch_deck` first): on
+  Postgres the `UPDATE` takes the row lock and the waiter reads the committed rows; on SQLite
+  the deferred transaction holds the write lock before any read, so it can't
+  `SQLITE_BUSY_SNAPSHOT`. Never read a gate on `state.db` before the transaction (two requests
+  both pass it: a duplicate round, a member removed while a pairing seats them) and never touch
+  `state.db` inside it (the SQLite pool is one connection). The echo is built from the league
+  read inside the transaction, so its `updated_at` is the stored one. The one cross-league race
+  — the same game attached into two leagues at once — is decided by the unique `session_id`
+  index and mapped to the same **409** (`matches.rs` `match_insert_error`). Creating a league
+  has no row to lock: its 200-per-game cap is a read before the insert (a soft bound). Pinned by
+  `security_tests::leagues::concurrent_round_draws_draw_exactly_one_round` (a multi-connection
+  file-backed SQLite pool).
+- **Pairing is drawn by the server** (`pairing.rs`, pure, the RNG injected — production uses
+  `play::rng::PlayRng::from_entropy`, the online table's fair shuffle; never client-supplied or
+  seeded). `swiss` = shuffle then a stable sort by points; `random` = the shuffle. Pod size 2: a
+  bye first for an odd count (lowest-ordered without one, else lowest), then the rematch-free
+  pairing nearest the walk order (a bounded search) or, failing that, the greedy walk. Pod size
+  ≥ 3: no byes; `pod_sizes` (ceil, or floor when ceil leaves a pod two short; never a pod above
+  the life counter's 12 seats). Dropped members are skipped. A new round waits for the latest
+  to have no `pending`/`active` match (**409**).
+- **A finished league is frozen for roster / round / match writes (409)**; header edits — and
+  `PATCH status: "active"`, which reopens it — and every read still work. Removing a member who
+  is in any match (a bye included) is a **409** — drop them instead. Bounds: 200 leagues per
+  (user, game), 64 members, 100 rounds, 1000 matches, pod size 2–12, points 0–100 → **422**.
+  Roster names are unique per league case-insensitively via the stored `name_key` (lowercased,
+  trimmed) and a unique `(league_id, name_key)` index — a clash is a **409**, a repeat inside one
+  create request a **422**; `attach` maps seats to members by that same key and adds unmatched
+  names as members.
+- **The SPA keeps the two caches coupled both ways** (`web/src/composables/useLeagues.ts`,
+  `useLifeCounter.ts`). Standings are derived from life games, so a life write that changes a
+  game's result or existence — finishing a league game, deleting any game — must call
+  `invalidateLeagues` (the `['leagues', game]` family); and a league write that creates, links
+  or unlinks a life game (start, attach, delete a match, delete the league) must refresh the
+  life-session queries, whose `league` ref it changed. A new life write that can change a result
+  (or a new league write that links a game) joins the matching side. League keys start with
+  `league`, which `useAuthCacheReset` treats as per-user.
+- **No MCP tools ride leagues yet.** The `*_for` cores are `pub(crate)` for when they do; adding
+  one means the MCP rules (write scope in the dispatch seam, the confirmation sentence, the
+  OAuth consent wording) apply then.
 
 ## Tools: the online table (play)
 

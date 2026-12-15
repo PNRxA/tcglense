@@ -55,6 +55,7 @@ use serde::{Deserialize, Serialize};
 use crate::entities::prelude::{Card, Deck, LifeEvent, LifeSession, LifeSessionPlayer};
 use crate::entities::{card, deck, life_event, life_session, life_session_player};
 use crate::error::AppError;
+use crate::handlers::tools::leagues::league_ref_for_session;
 use crate::state::AppState;
 
 pub(crate) mod counters;
@@ -80,7 +81,8 @@ pub(crate) use players::{
 pub(crate) use read::{count_sessions_for, get_session_for, list_sessions_for};
 pub(crate) use stats::deck_records_for;
 pub(crate) use write::{
-    create_session_for, delete_session_for, finish_session_for, update_session_for,
+    NewSession, ResolvedSeat, create_session_for, delete_session_for, finish_session_for,
+    insert_session_on, require_session_capacity, update_session_for,
 };
 
 // The `#[utoipa::path]`-generated route metadata structs, re-exported so
@@ -268,7 +270,7 @@ const MAX_DELTA: i32 = 1_000;
 const MIN_STARTING_LIFE: i32 = 1;
 const MAX_STARTING_LIFE: i32 = 9_999;
 
-const MAX_SESSION_NAME: usize = 200;
+pub(crate) const MAX_SESSION_NAME: usize = 200;
 const MAX_FORMAT: usize = 50;
 const MAX_PLAYER_NAME: usize = 60;
 
@@ -431,6 +433,22 @@ pub struct LifeSessionDetail {
     /// the table's full state without re-implementing the replay. Deterministically ordered
     /// (by seat, then counter, then source seat).
     pub counters: Vec<LifeCounterResponse>,
+    /// The league match this game is, for a link back to the league (`handlers::tools::leagues`),
+    /// or null for a game in no league match. Always serialized; optional in the TS type only so
+    /// a client building a detail locally (an optimistic update) needn't invent one.
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub league: Option<LifeLeagueRef>,
+}
+
+/// Which league match a tracked game counts towards (see `handlers::tools::leagues`).
+#[derive(Debug, Serialize, PartialEq, Eq, utoipa::ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct LifeLeagueRef {
+    pub league_id: i32,
+    pub league_name: String,
+    pub match_id: i32,
+    pub round: i32,
+    pub table_number: i32,
 }
 
 /// The result of one change: the seat as it now stands and the event that moved it. Kept small
@@ -687,8 +705,8 @@ pub(crate) fn require_active(session: &life_session::Model) -> Result<(), AppErr
 }
 
 /// A session's seats in display order.
-pub(crate) async fn seats_of(
-    db: &sea_orm::DatabaseConnection,
+pub(crate) async fn seats_of<C: sea_orm::ConnectionTrait>(
+    db: &C,
     session_id: i32,
 ) -> Result<Vec<life_session_player::Model>, AppError> {
     Ok(LifeSessionPlayer::find()
@@ -710,7 +728,25 @@ pub(crate) async fn deck_names_for(
     game: &str,
     seats: &[life_session_player::Model],
 ) -> Result<HashMap<i32, String>, AppError> {
-    let ids: Vec<i32> = seats.iter().filter_map(|s| s.deck_id).collect();
+    deck_names_by_id(
+        db,
+        user_id,
+        game,
+        seats.iter().filter_map(|s| s.deck_id).collect(),
+    )
+    .await
+}
+
+/// [`deck_names_for`] over bare deck ids — the same ownership-scoped, orphan-tolerant lookup,
+/// shared with the league roster's default decks.
+pub(crate) async fn deck_names_by_id<C: sea_orm::ConnectionTrait>(
+    db: &C,
+    user_id: i32,
+    game: &str,
+    mut ids: Vec<i32>,
+) -> Result<HashMap<i32, String>, AppError> {
+    ids.sort_unstable();
+    ids.dedup();
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
@@ -737,7 +773,23 @@ pub(crate) async fn commanders_for(
     game: &str,
     seats: &[life_session_player::Model],
 ) -> Result<HashMap<i32, CommanderRef>, AppError> {
-    let ids: Vec<i32> = seats.iter().filter_map(|s| s.commander_card_id).collect();
+    commanders_by_id(
+        db,
+        game,
+        seats.iter().filter_map(|s| s.commander_card_id).collect(),
+    )
+    .await
+}
+
+/// [`commanders_for`] over bare `cards.id`s — shared with the league roster's default
+/// commanders.
+pub(crate) async fn commanders_by_id<C: sea_orm::ConnectionTrait>(
+    db: &C,
+    game: &str,
+    mut ids: Vec<i32>,
+) -> Result<HashMap<i32, CommanderRef>, AppError> {
+    ids.sort_unstable();
+    ids.dedup();
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
@@ -837,10 +889,14 @@ pub(crate) async fn session_detail(
     // Fold before the seats are consumed by the response shaper: the counter state is derived
     // from the very rows being returned, so a client that trusts either one gets the same game.
     let counters = replay::counter_values(&seats, &events);
+    // One indexed lookup on the match's unique `session_id`, so every detail — the read and each
+    // write's echo alike — links back to its league and a client's cached copy stays coherent.
+    let league = league_ref_for_session(&state.db, user_id, session.id).await?;
     Ok(LifeSessionDetail {
         session: session_response(session, seats, &refs),
         events: events.into_iter().map(LifeEventResponse::from).collect(),
         counters,
+        league,
     })
 }
 
@@ -864,13 +920,24 @@ pub(crate) async fn resolve_deck_ref(
     game: &str,
     deck_id: Option<i32>,
 ) -> Result<Option<i32>, AppError> {
+    resolve_deck_ref_on(&state.db, user_id, game, deck_id).await
+}
+
+/// [`resolve_deck_ref`] against an arbitrary connection — a league write resolves a member's
+/// default deck through the transaction that holds its league's lock.
+pub(crate) async fn resolve_deck_ref_on<C: sea_orm::ConnectionTrait>(
+    db: &C,
+    user_id: i32,
+    game: &str,
+    deck_id: Option<i32>,
+) -> Result<Option<i32>, AppError> {
     let Some(id) = deck_id else {
         return Ok(None);
     };
     let exists = Deck::find_by_id(id)
         .filter(deck::Column::UserId.eq(user_id))
         .filter(deck::Column::Game.eq(game))
-        .one(&state.db)
+        .one(db)
         .await?
         .is_some();
     if !exists {
@@ -886,6 +953,15 @@ pub(crate) async fn resolve_commander_ref(
     game: &str,
     external_id: Option<String>,
 ) -> Result<Option<i32>, AppError> {
+    resolve_commander_ref_on(&state.db, game, external_id).await
+}
+
+/// [`resolve_commander_ref`] against an arbitrary connection — see [`resolve_deck_ref_on`].
+pub(crate) async fn resolve_commander_ref_on<C: sea_orm::ConnectionTrait>(
+    db: &C,
+    game: &str,
+    external_id: Option<String>,
+) -> Result<Option<i32>, AppError> {
     let Some(external_id) = external_id.filter(|id| !id.trim().is_empty()) else {
         return Ok(None);
     };
@@ -895,7 +971,7 @@ pub(crate) async fn resolve_commander_ref(
         .filter(card::Column::Game.eq(game))
         .filter(card::Column::ExternalId.eq(external_id.trim()))
         .into_tuple()
-        .one(&state.db)
+        .one(db)
         .await?;
     id.map(Some)
         .ok_or_else(|| AppError::NotFound("card not found".to_string()))

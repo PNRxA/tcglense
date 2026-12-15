@@ -5,7 +5,7 @@ import { useAuthStore } from '@/stores/auth'
 
 /**
  * Whether a query key addresses per-user data. Every per-user family is namespaced under
- * a `collection*` / `wishlist*` / `life*` / `play*` prefix (or the `import-job` poll); no
+ * a `collection*` / `wishlist*` / `life*` / `league*` / `play*` prefix (or the `import-job` poll); no
  * public catalog key uses those, so this never matches shared data.
  *
  * This is a belt to the `meta.authed` tag's braces: `useAuthedQuery` tags every per-user
@@ -22,6 +22,8 @@ function isPerUserQueryKey(key: readonly unknown[]): boolean {
     (head.startsWith('collection') ||
       head.startsWith('wishlist') ||
       head.startsWith('life') ||
+      // Leagues are wholly per-user; their detail is seeded by `setQueryData` (no meta).
+      head.startsWith('league') ||
       // The play table's room list is per-user (rooms you host or hold a seat in); the
       // single-room read is public, but it shares the family head, and dropping a public
       // room summary on an identity change costs one refetch and keeps the rule one line.

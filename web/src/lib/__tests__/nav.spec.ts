@@ -104,6 +104,7 @@ describe('resolveItem', () => {
     expect(warmTargets('tools')).toEqual([
       '/tools',
       '/tools/mtg/life',
+      '/tools/mtg/leagues',
       '/tools/mtg/play',
       '/tools/mtg',
     ])
@@ -115,6 +116,7 @@ describe('resolveItem', () => {
     expect(resolved.perGame[0]?.game.id).toBe('mtg')
     expect(resolved.perGame[0]?.links.map((link) => [link.label, link.kind])).toEqual([
       ['Life counter', undefined],
+      ['Leagues', undefined],
       ['Play online', undefined],
       ['All Magic: The Gathering tools', 'index'],
     ])
@@ -124,6 +126,7 @@ describe('resolveItem', () => {
     const resolved = resolveItem(itemById('tools'), GAMES)
     expect(resolved.perGame[0]?.links.map((link) => [link.label, link.stage])).toEqual([
       ['Life counter', undefined],
+      ['Leagues', undefined],
       ['Play online', 'alpha'],
       ['All Magic: The Gathering tools', undefined],
     ])

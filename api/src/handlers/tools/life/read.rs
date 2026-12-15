@@ -190,7 +190,8 @@ pub async fn get_session(
 }
 
 /// The core behind [`get_session`] (and the MCP `get_life_game` tool): one of the user's
-/// tracked games in full. Another user's (or another game's) session is a `404`.
+/// tracked games in full, with the league match it counts towards (if any). Another user's (or
+/// another game's) session is a `404`.
 pub(crate) async fn get_session_for(
     state: &AppState,
     user_id: i32,

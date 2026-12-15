@@ -473,6 +473,24 @@ const router = createRouter({
       component: () => import('@/views/LifeSessionView.vue'),
       props: true,
     },
+    // Leagues: pairings + standings over life-counter games. Same two-level shape as the life
+    // counter (a list, then one league), but the pages are wholly per-user — there is nothing to
+    // show a signed-out visitor — so they take the router's sign-in guard instead of an in-place
+    // prompt.
+    {
+      path: '/tools/:game/leagues',
+      name: 'leagues',
+      component: () => import('@/views/LeaguesView.vue'),
+      props: true,
+      meta: { requiresAuth: true },
+    },
+    {
+      path: '/tools/:game/leagues/:leagueId',
+      name: 'league',
+      component: () => import('@/views/LeagueView.vue'),
+      props: true,
+      meta: { requiresAuth: true },
+    },
     // The play table (issue: online manual games). Same two-level shape as the life counter —
     // a hub, then one room — but neither page requires an account: a room is reached by its
     // invite code and a guest holds their seat with a per-seat token (`lib/playSeat.ts`), so
