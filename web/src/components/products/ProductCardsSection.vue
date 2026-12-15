@@ -134,7 +134,9 @@ defineExpose({ open })
   <div v-if="show" ref="sectionTop" class="scroll-mt-6">
     <CollapsibleSection v-model:expanded="expanded" :title="title" :count="count" :blurb="blurb">
       <template v-if="loaded">
-        <!-- Top pager mirrors the one below (#264) so a long section can be paged from its top too. -->
+        <!-- Top pager mirrors the one below (#264) so a long section can be paged from its top too.
+             Not `linked`: each section's page is local state, never in the URL, so a
+             `?page=` href would lie. -->
         <div class="mb-4">
           <CardPagination
             v-model:page="page"
@@ -142,6 +144,7 @@ defineExpose({ open })
             :total="total"
             :loading="paging"
             :scroll-target="sectionTop"
+            :linked="false"
           />
         </div>
         <UpdatingOverlay :loading="paging">
@@ -160,6 +163,7 @@ defineExpose({ open })
             :total="total"
             :loading="paging"
             :scroll-target="sectionTop"
+            :linked="false"
           />
         </div>
       </template>

@@ -1,6 +1,7 @@
 import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
 import { PRODUCT_MODAL_OWNED_KEYS } from '@/lib/detailModalQuery'
 import { applyDetailOrigin, type DetailOriginKind } from '@/lib/detailOrigin'
+import { isPlainLeftClick } from '@/lib/plainClick'
 import { loadCardDetailDialog } from '@/components/cards/detailDialogLoader'
 import { loadProductDetailDialog } from '@/components/products/detailDialogLoader'
 
@@ -79,10 +80,7 @@ export function useDetailModalLink() {
   // Anchor click handler: leave modifier/middle clicks (and anything already handled) to the
   // browser so the real page still opens; a plain left-click opens the modal in place.
   function onActivate(event: MouseEvent, kind: DetailModalKind, game: string, id: string): void {
-    if (event.defaultPrevented) return
-    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
-      return
-    }
+    if (!isPlainLeftClick(event)) return
     event.preventDefault()
     open(kind, game, id)
   }
