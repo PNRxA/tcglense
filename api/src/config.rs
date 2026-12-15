@@ -143,6 +143,14 @@ pub struct Config {
     /// and SPA in one container); the split deployment (Caddy serving the SPA and
     /// proxying `/api`) leaves it unset. See [`crate::router`].
     pub web_root: Option<PathBuf>,
+    /// Where an API **without** [`Self::web_root`] fetches the SPA shell (`index.html`) from —
+    /// the split deploy's web server, e.g. `http://web/index.html` (`WEB_SHELL_URL`). When set
+    /// (and `WEB_ROOT` isn't), the API serves SPA *documents* itself — each page's real head
+    /// tags and a `404` for unknown paths (`handlers::spa`) — for the requests the web server's
+    /// Caddy forwards; the shell is cached briefly and revalidated. Unset (the default) = the
+    /// API serves only `/api` (and the root sitemaps/discovery documents). With `WEB_ROOT`
+    /// also set, `WEB_ROOT`'s own `index.html` wins and this is ignored.
+    pub web_shell_url: Option<String>,
     /// Fetch the raw provider datasets (Scryfall bulk cards + sets, MTGJSON
     /// `AllPrintings`, TCGCSV catalog/prices) **directly from the upstream services**
     /// rather than from a TCGLense mirror. Default `false`: a self-host reads from the
@@ -334,6 +342,7 @@ impl std::fmt::Debug for Config {
             // Its own `Debug` redacts the access key pair.
             .field("image_bucket", &self.image_bucket)
             .field("web_root", &self.web_root)
+            .field("web_shell_url", &self.web_shell_url)
             .field("sync_from_upstream", &self.sync_from_upstream)
             .field("dataset_mirror_url", &self.dataset_mirror_url)
             .field("mirror_enabled", &self.mirror_enabled)
@@ -744,6 +753,18 @@ fn looks_like_production(host: &str, public_site_url: &str) -> bool {
 /// Validate and canonicalise the configured public SPA origin. Email links carry
 /// credentials, so accepting an arbitrary string (credentials, query, fragment,
 /// or a non-HTTP scheme) is both an operational footgun and a phishing risk.
+/// `WEB_SHELL_URL` must be an absolute `http(s)` URL with a host and no credentials.
+fn validate_web_shell_url(raw: &str) -> Result<String, String> {
+    let url = Url::parse(raw).map_err(|e| format!("WEB_SHELL_URL is not a valid URL: {e}"))?;
+    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+        return Err("WEB_SHELL_URL must be an absolute http(s) URL, e.g. http://web/index.html".into());
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("WEB_SHELL_URL must not carry credentials".into());
+    }
+    Ok(url.to_string())
+}
+
 fn normalize_public_site_url(raw: &str) -> Result<String, String> {
     let value = raw.trim().trim_end_matches('/');
     let url = Url::parse(value)
@@ -983,6 +1004,13 @@ impl Config {
         // Optional static-SPA directory the API serves itself (the single-process
         // combined image); unset = the API serves only /api (see the field docs).
         let web_root = env_trimmed("WEB_ROOT").map(PathBuf::from);
+        // Optional URL of the SPA shell for an API that serves documents without the bundle
+        // on disk (split deploys); validated so a typo fails at boot, not per request.
+        let web_shell_url = env_trimmed("WEB_SHELL_URL")
+            .map(|raw| validate_web_shell_url(&raw).unwrap_or_else(|message| panic!("{message}")));
+        if web_root.is_some() && web_shell_url.is_some() {
+            tracing::warn!("WEB_ROOT and WEB_SHELL_URL are both set; WEB_ROOT's index.html is used");
+        }
 
         // Dataset source: a self-host reads the big provider files from the TCGLense
         // mirror by default (offloading the upstreams / riding the mirror CDN). The
@@ -1095,6 +1123,7 @@ impl Config {
             cdn_mode,
             image_bucket,
             web_root,
+            web_shell_url,
             sync_from_upstream,
             dataset_mirror_url,
             mirror_enabled,

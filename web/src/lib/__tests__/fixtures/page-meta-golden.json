@@ -1,0 +1,1808 @@
+{
+  "origin": "https://example.test",
+  "cases": [
+    {
+      "name": "home",
+      "page": "home",
+      "args": {},
+      "expected": {
+        "description": "Browse every set, card, sealed product, and preconstructed deck, chart daily prices, build and analyse decks, and track your collection and wish list.",
+        "canonicalPath": "/",
+        "noindex": false,
+        "documentTitle": "TCGLense"
+      }
+    },
+    {
+      "name": "card: priced split card, image, multi-face oracle",
+      "page": "card",
+      "args": {
+        "game": "mtg",
+        "notFound": false,
+        "card": {
+          "id": "8f9a2b1c-1111-4222-8333-944455556666",
+          "name": "Fire // Ice",
+          "set_code": "apc",
+          "set_name": "Apocalypse",
+          "collector_number": "128",
+          "rarity": "uncommon",
+          "lang": "en",
+          "released_at": "2001-06-04T00:00:00Z",
+          "mana_cost": "{1}{R} // {1}{U}",
+          "cmc": 4,
+          "type_line": "Instant // Instant",
+          "oracle_text": null,
+          "power": null,
+          "toughness": null,
+          "loyalty": null,
+          "color_identity": [
+            "U",
+            "R"
+          ],
+          "colors": [
+            "U",
+            "R"
+          ],
+          "layout": "split",
+          "prices": {
+            "usd": "1234.5",
+            "usd_foil": "2.00",
+            "usd_etched": "2",
+            "eur": "1.10",
+            "tix": "0.03"
+          },
+          "has_image": true,
+          "drop_name": null,
+          "drop_slug": null,
+          "drop_noun": null,
+          "secret_lair_bonus": false,
+          "secret_lair_spend_incentive": false,
+          "faces": [
+            {
+              "name": "Fire",
+              "mana_cost": "{1}{R}",
+              "type_line": null,
+              "oracle_text": "Fire deals 2 damage divided as you choose among one or two targets.",
+              "power": null,
+              "toughness": null,
+              "loyalty": null
+            },
+            {
+              "name": "Ice",
+              "mana_cost": "{1}{U}",
+              "type_line": null,
+              "oracle_text": "Tap target permanent.\nDraw a card.",
+              "power": null,
+              "toughness": null,
+              "loyalty": null
+            }
+          ],
+          "legalities": null
+        }
+      },
+      "expected": {
+        "title": "Fire // Ice · Apocalypse",
+        "description": "Fire // Ice — Uncommon Instant // Instant · Apocalypse · #128. Latest price $1,234.50. Track its price history on TCGLense.",
+        "canonicalPath": "/cards/mtg/cards/8f9a2b1c-1111-4222-8333-944455556666",
+        "image": "https://example.test/api/games/mtg/cards/8f9a2b1c-1111-4222-8333-944455556666/image?size=normal",
+        "type": "product",
+        "noindex": false,
+        "jsonLd": {
+          "@context": "https://schema.org",
+          "@graph": [
+            {
+              "@type": "Product",
+              "name": "Fire // Ice",
+              "brand": {
+                "@type": "Brand",
+                "name": "Apocalypse"
+              },
+              "description": "Fire // Ice — Uncommon Instant // Instant from Apocalypse. Fire deals 2 damage divided as you choose among one or two targets. // Tap target permanent.\nDraw a card.",
+              "sku": "APC-128",
+              "offers": {
+                "@type": "AggregateOffer",
+                "lowPrice": "2.00",
+                "highPrice": "1234.50",
+                "offerCount": 2,
+                "priceCurrency": "USD",
+                "url": "https://example.test/cards/mtg/cards/8f9a2b1c-1111-4222-8333-944455556666"
+              },
+              "additionalProperty": [
+                {
+                  "@type": "PropertyValue",
+                  "name": "Set",
+                  "value": "Apocalypse"
+                },
+                {
+                  "@type": "PropertyValue",
+                  "name": "Set code",
+                  "value": "APC"
+                },
+                {
+                  "@type": "PropertyValue",
+                  "name": "Collector number",
+                  "value": "128"
+                },
+                {
+                  "@type": "PropertyValue",
+                  "name": "Rarity",
+                  "value": "Uncommon"
+                },
+                {
+                  "@type": "PropertyValue",
+                  "name": "Mana cost",
+                  "value": "1R // 1U"
+                },
+                {
+                  "@type": "PropertyValue",
+                  "name": "Mana value",
+                  "value": 4
+                },
+                {
+                  "@type": "PropertyValue",
+                  "name": "Color identity",
+                  "value": "Blue/Red"
+                }
+              ],
+              "image": "https://example.test/api/games/mtg/cards/8f9a2b1c-1111-4222-8333-944455556666/image?size=normal",
+              "category": "Instant // Instant",
+              "releaseDate": "2001-06-04"
+            },
+            {
+              "@type": "BreadcrumbList",
+              "itemListElement": [
+                {
+                  "@type": "ListItem",
+                  "position": 1,
+                  "name": "Home",
+                  "item": "https://example.test/"
+                },
+                {
+                  "@type": "ListItem",
+                  "position": 2,
+                  "name": "Cards",
+                  "item": "https://example.test/cards/mtg/cards"
+                },
+                {
+                  "@type": "ListItem",
+                  "position": 3,
+                  "name": "Apocalypse",
+                  "item": "https://example.test/cards/mtg/sets/apc"
+                },
+                {
+                  "@type": "ListItem",
+                  "position": 4,
+                  "name": "Fire // Ice"
+                }
+              ]
+            }
+          ]
+        },
+        "documentTitle": "Fire // Ice · Apocalypse · TCGLense"
+      }
+    },
+    {
+      "name": "card: unpriced, no image, hostile name and set",
+      "page": "card",
+      "args": {
+        "game": "mtg",
+        "notFound": false,
+        "card": {
+          "id": "deadbeef-0000-4000-8000-00000000abcd",
+          "name": "\"><script>alert('x')</script> & Co's <b>Card</b>",
+          "set_code": "x&y",
+          "set_name": "Set </script><!-- &    ",
+          "collector_number": "7★",
+          "rarity": null,
+          "lang": "ja",
+          "released_at": "2024-01-05",
+          "mana_cost": null,
+          "cmc": null,
+          "type_line": null,
+          "oracle_text": "{T}: Add {C}. </script><script>alert(1)</script>",
+          "power": null,
+          "toughness": null,
+          "loyalty": null,
+          "color_identity": [],
+          "colors": [],
+          "layout": "normal",
+          "prices": {
+            "usd": null,
+            "usd_foil": null,
+            "usd_etched": null,
+            "eur": null,
+            "tix": null
+          },
+          "has_image": false,
+          "drop_name": null,
+          "drop_slug": null,
+          "drop_noun": null,
+          "secret_lair_bonus": false,
+          "secret_lair_spend_incentive": false,
+          "faces": [],
+          "legalities": null
+        }
+      },
+      "expected": {
+        "title": "\"><script>alert('x')</script> & Co's <b>Card</b> · Set </script><!-- &    ",
+        "description": "\"><script>alert('x')</script> & Co's <b>Card</b> — Set </script><!-- & · #7★. Track its price history on TCGLense.",
+        "canonicalPath": "/cards/mtg/cards/deadbeef-0000-4000-8000-00000000abcd",
+        "type": "product",
+        "noindex": false,
+        "jsonLd": {
+          "@context": "https://schema.org",
+          "@graph": [
+            {
+              "@type": "BreadcrumbList",
+              "itemListElement": [
+                {
+                  "@type": "ListItem",
+                  "position": 1,
+                  "name": "Home",
+                  "item": "https://example.test/"
+                },
+                {
+                  "@type": "ListItem",
+                  "position": 2,
+                  "name": "Cards",
+                  "item": "https://example.test/cards/mtg/cards"
+                },
+                {
+                  "@type": "ListItem",
+                  "position": 3,
+                  "name": "Set </script><!-- &    ",
+                  "item": "https://example.test/cards/mtg/sets/x&y"
+                },
+                {
+                  "@type": "ListItem",
+                  "position": 4,
+                  "name": "\"><script>alert('x')</script> & Co's <b>Card</b>"
+                }
+              ]
+            }
+          ]
+        },
+        "documentTitle": "\"><script>alert('x')</script> & Co's <b>Card</b> · Set </script><!-- &     · TCGLense"
+      }
+    },
+    {
+      "name": "card: EUR-only price, creature stats, long oracle text, emoji",
+      "page": "card",
+      "args": {
+        "game": "mtg",
+        "notFound": false,
+        "card": {
+          "id": "c0ffee00-1234-4abc-8def-000000000042",
+          "name": "🔥 Blazing Archon of the Endless Ember Wastes and Beyond the Horizon",
+          "set_code": "sld",
+          "set_name": "Secret Lair Drop",
+          "collector_number": "1042",
+          "rarity": "mythic",
+          "lang": "en",
+          "released_at": "2023-11-17",
+          "mana_cost": "{6}{W}{W}",
+          "cmc": 0,
+          "type_line": "Creature — Archon",
+          "oracle_text": "Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance.",
+          "power": "5",
+          "toughness": "5",
+          "loyalty": null,
+          "color_identity": [
+            "W"
+          ],
+          "colors": [
+            "W"
+          ],
+          "layout": "normal",
+          "prices": {
+            "usd": null,
+            "usd_foil": null,
+            "usd_etched": null,
+            "eur": "0.5",
+            "tix": "12"
+          },
+          "has_image": true,
+          "drop_name": null,
+          "drop_slug": null,
+          "drop_noun": null,
+          "secret_lair_bonus": false,
+          "secret_lair_spend_incentive": false,
+          "faces": [],
+          "legalities": null
+        }
+      },
+      "expected": {
+        "title": "🔥 Blazing Archon of the Endless Ember Wastes and Beyond the Horizon · Secret Lair Drop",
+        "description": "🔥 Blazing Archon of the Endless Ember Wastes and Beyond the Horizon — Mythic Creature — Archon · Secret Lair Drop · #1042. Track its price history on TCGLense.",
+        "canonicalPath": "/cards/mtg/cards/c0ffee00-1234-4abc-8def-000000000042",
+        "image": "https://example.test/api/games/mtg/cards/c0ffee00-1234-4abc-8def-000000000042/image?size=normal",
+        "type": "product",
+        "noindex": false,
+        "jsonLd": {
+          "@context": "https://schema.org",
+          "@graph": [
+            {
+              "@type": "Product",
+              "name": "🔥 Blazing Archon of the Endless Ember Wastes and Beyond the Horizon",
+              "brand": {
+                "@type": "Brand",
+                "name": "Secret Lair Drop"
+              },
+              "description": "🔥 Blazing Archon of the Endless Ember Wastes and Beyond the Horizon — Mythic Creature — Archon from Secret Lair Drop. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. Flying, vigilance. F",
+              "sku": "SLD-1042",
+              "offers": {
+                "@type": "Offer",
+                "price": "0.50",
+                "priceCurrency": "EUR",
+                "url": "https://example.test/cards/mtg/cards/c0ffee00-1234-4abc-8def-000000000042"
+              },
+              "additionalProperty": [
+                {
+                  "@type": "PropertyValue",
+                  "name": "Set",
+                  "value": "Secret Lair Drop"
+                },
+                {
+                  "@type": "PropertyValue",
+                  "name": "Set code",
+                  "value": "SLD"
+                },
+                {
+                  "@type": "PropertyValue",
+                  "name": "Collector number",
+                  "value": "1042"
+                },
+                {
+                  "@type": "PropertyValue",
+                  "name": "Rarity",
+                  "value": "Mythic"
+                },
+                {
+                  "@type": "PropertyValue",
+                  "name": "Mana cost",
+                  "value": "6WW"
+                },
+                {
+                  "@type": "PropertyValue",
+                  "name": "Mana value",
+                  "value": 0
+                },
+                {
+                  "@type": "PropertyValue",
+                  "name": "Color identity",
+                  "value": "White"
+                },
+                {
+                  "@type": "PropertyValue",
+                  "name": "Power",
+                  "value": "5"
+                },
+                {
+                  "@type": "PropertyValue",
+                  "name": "Toughness",
+                  "value": "5"
+                }
+              ],
+              "image": "https://example.test/api/games/mtg/cards/c0ffee00-1234-4abc-8def-000000000042/image?size=normal",
+              "category": "Creature — Archon",
+              "releaseDate": "2023-11-17"
+            },
+            {
+              "@type": "BreadcrumbList",
+              "itemListElement": [
+                {
+                  "@type": "ListItem",
+                  "position": 1,
+                  "name": "Home",
+                  "item": "https://example.test/"
+                },
+                {
+                  "@type": "ListItem",
+                  "position": 2,
+                  "name": "Cards",
+                  "item": "https://example.test/cards/mtg/cards"
+                },
+                {
+                  "@type": "ListItem",
+                  "position": 3,
+                  "name": "Secret Lair Drop",
+                  "item": "https://example.test/cards/mtg/sets/sld"
+                },
+                {
+                  "@type": "ListItem",
+                  "position": 4,
+                  "name": "🔥 Blazing Archon of the Endless Ember Wastes and Beyond the Horizon"
+                }
+              ]
+            }
+          ]
+        },
+        "documentTitle": "🔥 Blazing Archon of the Endless Ember Wastes and Beyond the Horizon · Secret Lair Drop · TCGLense"
+      }
+    },
+    {
+      "name": "card: planeswalker priced regular + equal foil",
+      "page": "card",
+      "args": {
+        "game": "mtg",
+        "notFound": false,
+        "card": {
+          "id": "aaaa0000-0000-4000-8000-000000000003",
+          "name": "Teferi, Hero of Dominaria",
+          "set_code": "dom",
+          "set_name": "Dominaria",
+          "collector_number": "207",
+          "rarity": "mythic",
+          "lang": "en",
+          "released_at": "2024-01-05",
+          "mana_cost": "{3}{W}{U}",
+          "cmc": 5,
+          "type_line": "Legendary Planeswalker — Teferi",
+          "oracle_text": "+1: Draw a card. At the beginning of the next end step, untap up to two lands.",
+          "power": null,
+          "toughness": null,
+          "loyalty": "4",
+          "color_identity": [
+            "W",
+            "U"
+          ],
+          "colors": [],
+          "layout": "normal",
+          "prices": {
+            "usd": "12.34",
+            "usd_foil": "12.34",
+            "usd_etched": null,
+            "eur": null,
+            "tix": null
+          },
+          "has_image": false,
+          "drop_name": null,
+          "drop_slug": null,
+          "drop_noun": null,
+          "secret_lair_bonus": false,
+          "secret_lair_spend_incentive": false,
+          "faces": [],
+          "legalities": null
+        }
+      },
+      "expected": {
+        "title": "Teferi, Hero of Dominaria · Dominaria",
+        "description": "Teferi, Hero of Dominaria — Mythic Legendary Planeswalker — Teferi · Dominaria · #207. Latest price $12.34. Track its price history on TCGLense.",
+        "canonicalPath": "/cards/mtg/cards/aaaa0000-0000-4000-8000-000000000003",
+        "type": "product",
+        "noindex": false,
+        "jsonLd": {
+          "@context": "https://schema.org",
+          "@graph": [
+            {
+              "@type": "Product",
+              "name": "Teferi, Hero of Dominaria",
+              "brand": {
+                "@type": "Brand",
+                "name": "Dominaria"
+              },
+              "description": "Teferi, Hero of Dominaria — Mythic Legendary Planeswalker — Teferi from Dominaria. +1: Draw a card. At the beginning of the next end step, untap up to two lands.",
+              "sku": "DOM-207",
+              "offers": {
+                "@type": "Offer",
+                "price": "12.34",
+                "priceCurrency": "USD",
+                "url": "https://example.test/cards/mtg/cards/aaaa0000-0000-4000-8000-000000000003"
+              },
+              "additionalProperty": [
+                {
+                  "@type": "PropertyValue",
+                  "name": "Set",
+                  "value": "Dominaria"
+                },
+                {
+                  "@type": "PropertyValue",
+                  "name": "Set code",
+                  "value": "DOM"
+                },
+                {
+                  "@type": "PropertyValue",
+                  "name": "Collector number",
+                  "value": "207"
+                },
+                {
+                  "@type": "PropertyValue",
+                  "name": "Rarity",
+                  "value": "Mythic"
+                },
+                {
+                  "@type": "PropertyValue",
+                  "name": "Mana cost",
+                  "value": "3WU"
+                },
+                {
+                  "@type": "PropertyValue",
+                  "name": "Mana value",
+                  "value": 5
+                },
+                {
+                  "@type": "PropertyValue",
+                  "name": "Color identity",
+                  "value": "White/Blue"
+                },
+                {
+                  "@type": "PropertyValue",
+                  "name": "Loyalty",
+                  "value": "4"
+                }
+              ],
+              "category": "Legendary Planeswalker — Teferi",
+              "releaseDate": "2024-01-05"
+            },
+            {
+              "@type": "BreadcrumbList",
+              "itemListElement": [
+                {
+                  "@type": "ListItem",
+                  "position": 1,
+                  "name": "Home",
+                  "item": "https://example.test/"
+                },
+                {
+                  "@type": "ListItem",
+                  "position": 2,
+                  "name": "Cards",
+                  "item": "https://example.test/cards/mtg/cards"
+                },
+                {
+                  "@type": "ListItem",
+                  "position": 3,
+                  "name": "Dominaria",
+                  "item": "https://example.test/cards/mtg/sets/dom"
+                },
+                {
+                  "@type": "ListItem",
+                  "position": 4,
+                  "name": "Teferi, Hero of Dominaria"
+                }
+              ]
+            }
+          ]
+        },
+        "documentTitle": "Teferi, Hero of Dominaria · Dominaria · TCGLense"
+      }
+    },
+    {
+      "name": "card: unknown id (404)",
+      "page": "card",
+      "args": {
+        "game": "mtg",
+        "notFound": true,
+        "card": null
+      },
+      "expected": {
+        "type": "product",
+        "noindex": true,
+        "documentTitle": "TCGLense"
+      }
+    },
+    {
+      "name": "set: loaded",
+      "page": "set",
+      "args": {
+        "game": "mtg",
+        "code": "blb",
+        "set": {
+          "name": "Bloomburrow & Friends <3"
+        },
+        "notFound": false
+      },
+      "expected": {
+        "title": "Bloomburrow & Friends <3",
+        "description": "Browse cards from Bloomburrow & Friends <3 on TCGLense, with singles prices tracked over time.",
+        "canonicalPath": "/cards/mtg/sets/blb",
+        "noindex": false,
+        "documentTitle": "Bloomburrow & Friends <3 · TCGLense"
+      }
+    },
+    {
+      "name": "set: unknown code (404)",
+      "page": "set",
+      "args": {
+        "game": "mtg",
+        "code": "zzz9",
+        "set": null,
+        "notFound": true
+      },
+      "expected": {
+        "title": "ZZZ9",
+        "canonicalPath": "/cards/mtg/sets/zzz9",
+        "noindex": true,
+        "documentTitle": "ZZZ9 · TCGLense"
+      }
+    },
+    {
+      "name": "sealed product: priced box with contents",
+      "page": "sealedProduct",
+      "args": {
+        "game": "mtg",
+        "notFound": false,
+        "product": {
+          "id": "501234",
+          "name": "Bloomburrow Play Booster Box",
+          "set_code": "blb",
+          "set_name": "Bloomburrow",
+          "product_type": "play_display",
+          "url": "https://www.tcgplayer.com/product/501234",
+          "has_image": true,
+          "prices": {
+            "usd": "129.99",
+            "usd_foil": null
+          },
+          "msrp": "160.00",
+          "released_at": "2024-08-02"
+        },
+        "components": [
+          {
+            "kind": "sealed",
+            "name": "Bloomburrow Play Booster Pack",
+            "quantity": 36,
+            "product": {
+              "id": "501235",
+              "name": "Bloomburrow Play Booster Pack",
+              "set_code": "blb",
+              "set_name": "Bloomburrow",
+              "product_type": "play_pack",
+              "url": "https://www.tcgplayer.com/product/501234",
+              "has_image": true,
+              "prices": {
+                "usd": "4.50",
+                "usd_foil": null
+              },
+              "msrp": "160.00",
+              "released_at": "2024-08-02"
+            },
+            "card": null
+          },
+          {
+            "kind": "card",
+            "name": "Season of Loss",
+            "quantity": 1,
+            "product": null,
+            "card": {
+              "id": "11112222-3333-4444-8555-666677778888",
+              "name": "Season of Loss",
+              "set_code": "tst",
+              "set_name": "Test Set",
+              "collector_number": "1",
+              "rarity": "common",
+              "lang": "en",
+              "released_at": "2024-01-05",
+              "mana_cost": null,
+              "cmc": null,
+              "type_line": null,
+              "oracle_text": null,
+              "power": null,
+              "toughness": null,
+              "loyalty": null,
+              "color_identity": [],
+              "colors": [],
+              "layout": "normal",
+              "prices": {
+                "usd": null,
+                "usd_foil": null,
+                "usd_etched": null,
+                "eur": null,
+                "tix": null
+              },
+              "has_image": false,
+              "drop_name": null,
+              "drop_slug": null,
+              "drop_noun": null,
+              "secret_lair_bonus": false,
+              "secret_lair_spend_incentive": false,
+              "faces": [],
+              "legalities": null
+            }
+          },
+          {
+            "kind": "other",
+            "name": "Spindown life counter & \"dice\"",
+            "quantity": 1,
+            "product": null,
+            "card": null
+          }
+        ]
+      },
+      "expected": {
+        "title": "Bloomburrow Play Booster Box",
+        "description": "Bloomburrow Play Booster Box. Contains 36× Bloomburrow Play Booster Pack, 1× Season of Loss and more. Latest price $129.99. Track its price history on TCGLense.",
+        "canonicalPath": "/sealed/mtg/501234",
+        "image": "https://example.test/api/games/mtg/products/501234/image?size=normal",
+        "type": "product",
+        "noindex": false,
+        "jsonLd": {
+          "@context": "https://schema.org",
+          "@graph": [
+            {
+              "@type": "Product",
+              "name": "Bloomburrow Play Booster Box",
+              "description": "Bloomburrow Play Booster Box is a Play Booster Box from Bloomburrow. Contents: 36× Bloomburrow Play Booster Pack, 1× Season of Loss, 1× Spindown life counter & \"dice\".",
+              "sku": "501234",
+              "offers": {
+                "@type": "Offer",
+                "price": "129.99",
+                "priceCurrency": "USD",
+                "url": "https://www.tcgplayer.com/product/501234"
+              },
+              "additionalProperty": [
+                {
+                  "@type": "PropertyValue",
+                  "name": "Set",
+                  "value": "Bloomburrow"
+                },
+                {
+                  "@type": "PropertyValue",
+                  "name": "Set code",
+                  "value": "BLB"
+                },
+                {
+                  "@type": "PropertyValue",
+                  "name": "Product type",
+                  "value": "Play Booster Box"
+                }
+              ],
+              "category": "Play Booster Box",
+              "brand": {
+                "@type": "Brand",
+                "name": "Bloomburrow"
+              },
+              "image": "https://example.test/api/games/mtg/products/501234/image?size=normal",
+              "releaseDate": "2024-08-02",
+              "isRelatedTo": [
+                {
+                  "@type": "Product",
+                  "name": "Bloomburrow Play Booster Pack",
+                  "url": "https://example.test/sealed/mtg/501235"
+                },
+                {
+                  "@type": "Product",
+                  "name": "Season of Loss",
+                  "url": "https://example.test/cards/mtg/cards/11112222-3333-4444-8555-666677778888"
+                }
+              ]
+            },
+            {
+              "@type": "BreadcrumbList",
+              "itemListElement": [
+                {
+                  "@type": "ListItem",
+                  "position": 1,
+                  "name": "Home",
+                  "item": "https://example.test/"
+                },
+                {
+                  "@type": "ListItem",
+                  "position": 2,
+                  "name": "Sealed",
+                  "item": "https://example.test/sealed/mtg"
+                },
+                {
+                  "@type": "ListItem",
+                  "position": 3,
+                  "name": "Bloomburrow Play Booster Box"
+                }
+              ]
+            }
+          ]
+        },
+        "documentTitle": "Bloomburrow Play Booster Box · TCGLense"
+      }
+    },
+    {
+      "name": "sealed product: MSRP only, unknown type, no set name, no image",
+      "page": "sealedProduct",
+      "args": {
+        "game": "mtg",
+        "notFound": false,
+        "product": {
+          "id": "999",
+          "name": "Mystery <Thing> \"Deluxe\"",
+          "set_code": "myst",
+          "set_name": null,
+          "product_type": "mystery_thing_box",
+          "url": null,
+          "has_image": false,
+          "prices": {
+            "usd": null,
+            "usd_foil": null
+          },
+          "msrp": "49.99",
+          "released_at": null
+        },
+        "components": []
+      },
+      "expected": {
+        "title": "Mystery <Thing> \"Deluxe\"",
+        "description": "Mystery <Thing> \"Deluxe\" — Mystery Thing Box. Track its price history on TCGLense.",
+        "canonicalPath": "/sealed/mtg/999",
+        "type": "product",
+        "noindex": false,
+        "jsonLd": {
+          "@context": "https://schema.org",
+          "@graph": [
+            {
+              "@type": "Product",
+              "name": "Mystery <Thing> \"Deluxe\"",
+              "description": "Mystery <Thing> \"Deluxe\" is a Mystery Thing Box from MYST.",
+              "sku": "999",
+              "offers": {
+                "@type": "Offer",
+                "price": "49.99",
+                "priceCurrency": "USD",
+                "url": "https://example.test/sealed/mtg/999",
+                "priceSpecification": {
+                  "@type": "UnitPriceSpecification",
+                  "priceType": "https://schema.org/MSRP",
+                  "price": "49.99",
+                  "priceCurrency": "USD"
+                }
+              },
+              "additionalProperty": [
+                {
+                  "@type": "PropertyValue",
+                  "name": "Set",
+                  "value": "MYST"
+                },
+                {
+                  "@type": "PropertyValue",
+                  "name": "Set code",
+                  "value": "MYST"
+                },
+                {
+                  "@type": "PropertyValue",
+                  "name": "Product type",
+                  "value": "Mystery Thing Box"
+                }
+              ],
+              "category": "Mystery Thing Box",
+              "brand": {
+                "@type": "Brand",
+                "name": "MYST"
+              }
+            },
+            {
+              "@type": "BreadcrumbList",
+              "itemListElement": [
+                {
+                  "@type": "ListItem",
+                  "position": 1,
+                  "name": "Home",
+                  "item": "https://example.test/"
+                },
+                {
+                  "@type": "ListItem",
+                  "position": 2,
+                  "name": "Sealed",
+                  "item": "https://example.test/sealed/mtg"
+                },
+                {
+                  "@type": "ListItem",
+                  "position": 3,
+                  "name": "Mystery <Thing> \"Deluxe\""
+                }
+              ]
+            }
+          ]
+        },
+        "documentTitle": "Mystery <Thing> \"Deluxe\" · TCGLense"
+      }
+    },
+    {
+      "name": "sealed product: unpriced, type in name",
+      "page": "sealedProduct",
+      "args": {
+        "game": "mtg",
+        "notFound": false,
+        "product": {
+          "id": "1000",
+          "name": "Bloomburrow Bundle",
+          "set_code": "blb",
+          "set_name": "Bloomburrow",
+          "product_type": "bundle",
+          "url": null,
+          "has_image": true,
+          "prices": {
+            "usd": null,
+            "usd_foil": null
+          },
+          "msrp": null,
+          "released_at": "2024-08-02"
+        },
+        "components": [
+          {
+            "kind": "other",
+            "name": "Spindown life counter & \"dice\"",
+            "quantity": 1,
+            "product": null,
+            "card": null
+          }
+        ]
+      },
+      "expected": {
+        "title": "Bloomburrow Bundle",
+        "description": "Bloomburrow Bundle. Contains 1× Spindown life counter & \"dice\". Track its price history on TCGLense.",
+        "canonicalPath": "/sealed/mtg/1000",
+        "image": "https://example.test/api/games/mtg/products/1000/image?size=normal",
+        "type": "product",
+        "noindex": false,
+        "jsonLd": {
+          "@context": "https://schema.org",
+          "@graph": [
+            {
+              "@type": "BreadcrumbList",
+              "itemListElement": [
+                {
+                  "@type": "ListItem",
+                  "position": 1,
+                  "name": "Home",
+                  "item": "https://example.test/"
+                },
+                {
+                  "@type": "ListItem",
+                  "position": 2,
+                  "name": "Sealed",
+                  "item": "https://example.test/sealed/mtg"
+                },
+                {
+                  "@type": "ListItem",
+                  "position": 3,
+                  "name": "Bloomburrow Bundle"
+                }
+              ]
+            }
+          ]
+        },
+        "documentTitle": "Bloomburrow Bundle · TCGLense"
+      }
+    },
+    {
+      "name": "sealed product: unknown id (404)",
+      "page": "sealedProduct",
+      "args": {
+        "game": "mtg",
+        "notFound": true,
+        "product": null,
+        "components": []
+      },
+      "expected": {
+        "type": "product",
+        "noindex": true,
+        "documentTitle": "TCGLense"
+      }
+    },
+    {
+      "name": "sealed set: found",
+      "page": "sealedBrowse",
+      "args": {
+        "game": "mtg",
+        "gameName": "Magic: The Gathering",
+        "code": "blb",
+        "setName": "Bloomburrow",
+        "notFound": false
+      },
+      "expected": {
+        "title": "Bloomburrow sealed products — Magic: The Gathering",
+        "description": "Browse sealed Magic: The Gathering products from Bloomburrow — booster boxes, bundles and decks — with current prices and price history on TCGLense.",
+        "canonicalPath": "/sealed/mtg/sets/blb",
+        "noindex": false,
+        "documentTitle": "Bloomburrow sealed products — Magic: The Gathering · TCGLense"
+      }
+    },
+    {
+      "name": "sealed set: no products (404)",
+      "page": "sealedBrowse",
+      "args": {
+        "game": "mtg",
+        "gameName": "Magic: The Gathering",
+        "code": "QQQ",
+        "setName": "QQQ",
+        "notFound": true
+      },
+      "expected": {
+        "title": "QQQ sealed products — Magic: The Gathering",
+        "description": "Browse sealed Magic: The Gathering products from QQQ — booster boxes, bundles and decks — with current prices and price history on TCGLense.",
+        "canonicalPath": "/sealed/mtg/sets/QQQ",
+        "noindex": true,
+        "documentTitle": "QQQ sealed products — Magic: The Gathering · TCGLense"
+      }
+    },
+    {
+      "name": "precon: ships in a priced product",
+      "page": "precon",
+      "args": {
+        "game": "mtg",
+        "gameName": "Magic: The Gathering",
+        "notFound": false,
+        "precon": {
+          "slug": "turtle-power-tmc",
+          "game": "mtg",
+          "name": "Turtle Power",
+          "set_code": "tmc",
+          "set_name": "Teenage Mutant Ninja Turtles Commander",
+          "deck_type": "Commander Deck",
+          "released_at": "2026-03-06",
+          "color_identity": [
+            "W",
+            "U",
+            "G"
+          ],
+          "card_count": 100,
+          "sideboard_count": 0,
+          "price_usd": "88.10",
+          "face_card": null,
+          "format": "commander",
+          "summary": {},
+          "sideboard_summary": {},
+          "cards": [],
+          "product": {
+            "id": "600001",
+            "name": "Turtle Power Commander Deck",
+            "set_code": "tmc",
+            "set_name": "Teenage Mutant Ninja Turtles Commander",
+            "product_type": "commander_deck",
+            "url": "https://www.tcgplayer.com/product/501234",
+            "has_image": true,
+            "prices": {
+              "usd": "44.99",
+              "usd_foil": null
+            },
+            "msrp": null,
+            "released_at": "2024-08-02"
+          }
+        }
+      },
+      "expected": {
+        "title": "Turtle Power — Commander Deck · Teenage Mutant Ninja Turtles Commander",
+        "description": "The full decklist for Turtle Power, the Commander Deck from Teenage Mutant Ninja Turtles Commander — 100 cards, with prices, on TCGLense.",
+        "canonicalPath": "/decks/mtg/precons/turtle-power-tmc",
+        "noindex": false,
+        "jsonLd": {
+          "@context": "https://schema.org",
+          "@graph": [
+            {
+              "@type": "BreadcrumbList",
+              "itemListElement": [
+                {
+                  "@type": "ListItem",
+                  "position": 1,
+                  "name": "Home",
+                  "item": "https://example.test/"
+                },
+                {
+                  "@type": "ListItem",
+                  "position": 2,
+                  "name": "Preconstructed",
+                  "item": "https://example.test/precons"
+                },
+                {
+                  "@type": "ListItem",
+                  "position": 3,
+                  "name": "Magic: The Gathering",
+                  "item": "https://example.test/decks/mtg/precons"
+                },
+                {
+                  "@type": "ListItem",
+                  "position": 4,
+                  "name": "Turtle Power"
+                }
+              ]
+            },
+            {
+              "@type": "Product",
+              "name": "Turtle Power Commander Deck",
+              "description": "Turtle Power Commander Deck is a Commander Deck from Teenage Mutant Ninja Turtles Commander.",
+              "sku": "600001",
+              "offers": {
+                "@type": "Offer",
+                "price": "44.99",
+                "priceCurrency": "USD",
+                "url": "https://www.tcgplayer.com/product/501234"
+              },
+              "additionalProperty": [
+                {
+                  "@type": "PropertyValue",
+                  "name": "Set",
+                  "value": "Teenage Mutant Ninja Turtles Commander"
+                },
+                {
+                  "@type": "PropertyValue",
+                  "name": "Set code",
+                  "value": "TMC"
+                },
+                {
+                  "@type": "PropertyValue",
+                  "name": "Product type",
+                  "value": "Commander Deck"
+                }
+              ],
+              "category": "Commander Deck",
+              "brand": {
+                "@type": "Brand",
+                "name": "Teenage Mutant Ninja Turtles Commander"
+              },
+              "releaseDate": "2024-08-02"
+            }
+          ]
+        },
+        "documentTitle": "Turtle Power — Commander Deck · Teenage Mutant Ninja Turtles Commander · TCGLense"
+      }
+    },
+    {
+      "name": "precon: no product, no set name, hostile name",
+      "page": "precon",
+      "args": {
+        "game": "mtg",
+        "gameName": "Magic: The Gathering",
+        "notFound": false,
+        "precon": {
+          "slug": "black-deck-w17",
+          "game": "mtg",
+          "name": "Black Deck </script>",
+          "set_code": "w17",
+          "set_name": null,
+          "deck_type": "Welcome Deck",
+          "released_at": "2026-03-06",
+          "color_identity": [
+            "W",
+            "U",
+            "G"
+          ],
+          "card_count": 30,
+          "sideboard_count": 0,
+          "price_usd": null,
+          "face_card": null,
+          "format": "commander",
+          "summary": {},
+          "sideboard_summary": {},
+          "cards": [],
+          "product": null
+        }
+      },
+      "expected": {
+        "title": "Black Deck </script> — Welcome Deck · W17",
+        "description": "The full decklist for Black Deck </script>, the Welcome Deck from W17 — 30 cards, with prices, on TCGLense.",
+        "canonicalPath": "/decks/mtg/precons/black-deck-w17",
+        "noindex": false,
+        "jsonLd": {
+          "@context": "https://schema.org",
+          "@graph": [
+            {
+              "@type": "BreadcrumbList",
+              "itemListElement": [
+                {
+                  "@type": "ListItem",
+                  "position": 1,
+                  "name": "Home",
+                  "item": "https://example.test/"
+                },
+                {
+                  "@type": "ListItem",
+                  "position": 2,
+                  "name": "Preconstructed",
+                  "item": "https://example.test/precons"
+                },
+                {
+                  "@type": "ListItem",
+                  "position": 3,
+                  "name": "Magic: The Gathering",
+                  "item": "https://example.test/decks/mtg/precons"
+                },
+                {
+                  "@type": "ListItem",
+                  "position": 4,
+                  "name": "Black Deck </script>"
+                }
+              ]
+            }
+          ]
+        },
+        "documentTitle": "Black Deck </script> — Welcome Deck · W17 · TCGLense"
+      }
+    },
+    {
+      "name": "precon: unknown slug (404)",
+      "page": "precon",
+      "args": {
+        "game": "mtg",
+        "gameName": "Magic: The Gathering",
+        "notFound": true,
+        "precon": null
+      },
+      "expected": {
+        "title": "Preconstructed deck",
+        "noindex": true,
+        "documentTitle": "Preconstructed deck · TCGLense"
+      }
+    },
+    {
+      "name": "keyword: short definition",
+      "page": "keyword",
+      "args": {
+        "game": "mtg",
+        "gameName": "Magic: The Gathering",
+        "notFound": false,
+        "entry": {
+          "name": "Vigilance",
+          "slug": "vigilance",
+          "kind": "ability",
+          "text": "Attacking doesn't cause this creature to tap.",
+          "parameterized": false,
+          "match_mode": "word",
+          "rule": "702.20"
+        }
+      },
+      "expected": {
+        "title": "Vigilance — Magic: The Gathering keyword ability",
+        "description": "Vigilance: Attacking doesn't cause this creature to tap. See the cards that use it, with prices, on TCGLense.",
+        "canonicalPath": "/keywords/mtg/vigilance",
+        "noindex": false,
+        "jsonLd": {
+          "@context": "https://schema.org",
+          "@graph": [
+            {
+              "@type": "DefinedTerm",
+              "name": "Vigilance",
+              "description": "Attacking doesn't cause this creature to tap.",
+              "url": "https://example.test/keywords/mtg/vigilance",
+              "inDefinedTermSet": {
+                "@type": "DefinedTermSet",
+                "name": "Magic: The Gathering keyword glossary",
+                "url": "https://example.test/keywords/mtg"
+              }
+            },
+            {
+              "@type": "BreadcrumbList",
+              "itemListElement": [
+                {
+                  "@type": "ListItem",
+                  "position": 1,
+                  "name": "Home",
+                  "item": "https://example.test/"
+                },
+                {
+                  "@type": "ListItem",
+                  "position": 2,
+                  "name": "Keywords",
+                  "item": "https://example.test/keywords/mtg"
+                },
+                {
+                  "@type": "ListItem",
+                  "position": 3,
+                  "name": "Vigilance"
+                }
+              ]
+            }
+          ]
+        },
+        "documentTitle": "Vigilance — Magic: The Gathering keyword ability · TCGLense"
+      }
+    },
+    {
+      "name": "keyword: long definition with mana braces",
+      "page": "keyword",
+      "args": {
+        "game": "mtg",
+        "gameName": "Magic: The Gathering",
+        "notFound": false,
+        "entry": {
+          "name": "Ward",
+          "slug": "ward",
+          "kind": "ability",
+          "text": "Whenever this permanent becomes the target of a spell or ability an opponent controls, counter it unless that player pays {2}. Ward costs can also be life or other costs, such as discarding a card or sacrificing a permanent, and they stack.",
+          "parameterized": true,
+          "match_mode": "word",
+          "rule": "702.20"
+        }
+      },
+      "expected": {
+        "title": "Ward — Magic: The Gathering keyword ability",
+        "description": "Ward: Whenever this permanent becomes the target of a spell or ability an opponent controls, counter it unless that player pays 2. Ward costs can also be life…",
+        "canonicalPath": "/keywords/mtg/ward",
+        "noindex": false,
+        "jsonLd": {
+          "@context": "https://schema.org",
+          "@graph": [
+            {
+              "@type": "DefinedTerm",
+              "name": "Ward",
+              "description": "Whenever this permanent becomes the target of a spell or ability an opponent controls, counter it unless that player pays 2. Ward costs can also be life or other costs, such as discarding a card or sacrificing a permanent, and they stack.",
+              "url": "https://example.test/keywords/mtg/ward",
+              "inDefinedTermSet": {
+                "@type": "DefinedTermSet",
+                "name": "Magic: The Gathering keyword glossary",
+                "url": "https://example.test/keywords/mtg"
+              }
+            },
+            {
+              "@type": "BreadcrumbList",
+              "itemListElement": [
+                {
+                  "@type": "ListItem",
+                  "position": 1,
+                  "name": "Home",
+                  "item": "https://example.test/"
+                },
+                {
+                  "@type": "ListItem",
+                  "position": 2,
+                  "name": "Keywords",
+                  "item": "https://example.test/keywords/mtg"
+                },
+                {
+                  "@type": "ListItem",
+                  "position": 3,
+                  "name": "Ward"
+                }
+              ]
+            }
+          ]
+        },
+        "documentTitle": "Ward — Magic: The Gathering keyword ability · TCGLense"
+      }
+    },
+    {
+      "name": "keyword: ability word, long definition without spaces",
+      "page": "keyword",
+      "args": {
+        "game": "mtg",
+        "gameName": "Magic: The Gathering",
+        "notFound": false,
+        "entry": {
+          "name": "Landfall",
+          "slug": "landfall",
+          "kind": "ability_word",
+          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "parameterized": false,
+          "match_mode": "word",
+          "rule": null
+        }
+      },
+      "expected": {
+        "title": "Landfall — Magic: The Gathering ability word",
+        "description": "Landfall…",
+        "canonicalPath": "/keywords/mtg/landfall",
+        "noindex": false,
+        "jsonLd": {
+          "@context": "https://schema.org",
+          "@graph": [
+            {
+              "@type": "DefinedTerm",
+              "name": "Landfall",
+              "description": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+              "url": "https://example.test/keywords/mtg/landfall",
+              "inDefinedTermSet": {
+                "@type": "DefinedTermSet",
+                "name": "Magic: The Gathering keyword glossary",
+                "url": "https://example.test/keywords/mtg"
+              }
+            },
+            {
+              "@type": "BreadcrumbList",
+              "itemListElement": [
+                {
+                  "@type": "ListItem",
+                  "position": 1,
+                  "name": "Home",
+                  "item": "https://example.test/"
+                },
+                {
+                  "@type": "ListItem",
+                  "position": 2,
+                  "name": "Keywords",
+                  "item": "https://example.test/keywords/mtg"
+                },
+                {
+                  "@type": "ListItem",
+                  "position": 3,
+                  "name": "Landfall"
+                }
+              ]
+            }
+          ]
+        },
+        "documentTitle": "Landfall — Magic: The Gathering ability word · TCGLense"
+      }
+    },
+    {
+      "name": "keyword: unknown slug (404)",
+      "page": "keyword",
+      "args": {
+        "game": "mtg",
+        "gameName": "Magic: The Gathering",
+        "notFound": true,
+        "entry": null
+      },
+      "expected": {
+        "noindex": true,
+        "documentTitle": "TCGLense"
+      }
+    },
+    {
+      "name": "keyword index",
+      "page": "keywordIndex",
+      "args": {
+        "game": "mtg",
+        "gameName": "Magic: The Gathering"
+      },
+      "expected": {
+        "title": "Magic: The Gathering keyword glossary",
+        "description": "Every Magic: The Gathering keyword ability, keyword action and ability word explained — look up what each one does and see the cards that use it.",
+        "canonicalPath": "/keywords/mtg",
+        "noindex": false,
+        "jsonLd": {
+          "@context": "https://schema.org",
+          "@graph": [
+            {
+              "@type": "DefinedTermSet",
+              "name": "Magic: The Gathering keyword glossary",
+              "url": "https://example.test/keywords/mtg"
+            }
+          ]
+        },
+        "documentTitle": "Magic: The Gathering keyword glossary · TCGLense"
+      }
+    },
+    {
+      "name": "keyword hub",
+      "page": "keywordHub",
+      "args": {},
+      "expected": {
+        "title": "Trading card game keyword glossaries",
+        "description": "Look up what any trading-card keyword does — every keyword ability, keyword action and ability word explained, with the cards that use it.",
+        "canonicalPath": "/keywords",
+        "noindex": false,
+        "documentTitle": "Trading card game keyword glossaries · TCGLense"
+      }
+    },
+    {
+      "name": "rule: heading with children",
+      "page": "rule",
+      "args": {
+        "game": "mtg",
+        "notFound": false,
+        "lookup": {
+          "effective_date": "2026-11-14",
+          "source": {
+            "name": "Magic: The Gathering Comprehensive Rules",
+            "publisher": "Wizards of the Coast",
+            "url": "https://magic.wizards.com/en/rules"
+          },
+          "rule": {
+            "number": "702.19",
+            "kind": "subrule",
+            "text": "Trample",
+            "heading": true,
+            "examples": [],
+            "child_count": 5
+          },
+          "ancestors": [
+            {
+              "number": "7",
+              "kind": "section",
+              "text": "Additional Rules",
+              "heading": true
+            },
+            {
+              "number": "702",
+              "kind": "rule",
+              "text": "Keyword Abilities",
+              "heading": true
+            }
+          ],
+          "previous": "702.18e",
+          "next": "702.19a",
+          "children": [
+            {
+              "number": "702.19a",
+              "kind": "sub_subrule",
+              "text": "Trample is a static ability that modifies the rules for assigning an attacking creature’s combat damage.",
+              "heading": false,
+              "examples": [],
+              "child_count": 0
+            }
+          ],
+          "descendants_omitted": false
+        }
+      },
+      "expected": {
+        "title": "702.19 Trample — Comprehensive Rules",
+        "description": "Magic: The Gathering Comprehensive Rules 702.19, Trample. 702.19a Trample is a static ability that modifies the rules for assigning an attacking creature’s…",
+        "canonicalPath": "/rules/mtg/702.19",
+        "noindex": false,
+        "jsonLd": {
+          "@context": "https://schema.org",
+          "@graph": [
+            {
+              "@type": "BreadcrumbList",
+              "itemListElement": [
+                {
+                  "@type": "ListItem",
+                  "position": 1,
+                  "name": "Home",
+                  "item": "https://example.test/"
+                },
+                {
+                  "@type": "ListItem",
+                  "position": 2,
+                  "name": "Rules",
+                  "item": "https://example.test/rules/mtg"
+                },
+                {
+                  "@type": "ListItem",
+                  "position": 3,
+                  "name": "7 Additional Rules",
+                  "item": "https://example.test/rules/mtg/7"
+                },
+                {
+                  "@type": "ListItem",
+                  "position": 4,
+                  "name": "702 Keyword Abilities",
+                  "item": "https://example.test/rules/mtg/702"
+                },
+                {
+                  "@type": "ListItem",
+                  "position": 5,
+                  "name": "702.19 Trample"
+                }
+              ]
+            }
+          ]
+        },
+        "documentTitle": "702.19 Trample — Comprehensive Rules · TCGLense"
+      }
+    },
+    {
+      "name": "rule: long subrule with braces, long ancestors",
+      "page": "rule",
+      "args": {
+        "game": "mtg",
+        "notFound": false,
+        "lookup": {
+          "effective_date": "2026-11-14",
+          "source": {
+            "name": "Magic: The Gathering Comprehensive Rules",
+            "publisher": "Wizards of the Coast",
+            "url": "https://magic.wizards.com/en/rules"
+          },
+          "rule": {
+            "number": "605.1a",
+            "kind": "sub_subrule",
+            "text": "An activated ability is a mana ability if it meets all of the following criteria: it doesn’t require a target (see rule 115.6), it could add mana when it resolves, and it’s not a loyalty ability. {T}: Add {G}.",
+            "heading": false,
+            "examples": [],
+            "child_count": 0
+          },
+          "ancestors": [
+            {
+              "number": "6",
+              "kind": "section",
+              "text": "Spells, Abilities, and Effects",
+              "heading": true
+            },
+            {
+              "number": "605",
+              "kind": "rule",
+              "text": "Mana Abilities",
+              "heading": true
+            },
+            {
+              "number": "605.1",
+              "kind": "subrule",
+              "text": "Some activated abilities and some triggered abilities are mana abilities, which are subject to special rules.",
+              "heading": false
+            }
+          ],
+          "previous": "605.1",
+          "next": "605.1b",
+          "children": [],
+          "descendants_omitted": false
+        }
+      },
+      "expected": {
+        "title": "605.1a An activated ability is a mana ability if it… — Comprehensive Rules",
+        "description": "605.1a An activated ability is a mana ability if it meets all of the following criteria: it doesn’t require a target (see rule 115.6), it could add mana when…",
+        "canonicalPath": "/rules/mtg/605.1a",
+        "noindex": false,
+        "jsonLd": {
+          "@context": "https://schema.org",
+          "@graph": [
+            {
+              "@type": "BreadcrumbList",
+              "itemListElement": [
+                {
+                  "@type": "ListItem",
+                  "position": 1,
+                  "name": "Home",
+                  "item": "https://example.test/"
+                },
+                {
+                  "@type": "ListItem",
+                  "position": 2,
+                  "name": "Rules",
+                  "item": "https://example.test/rules/mtg"
+                },
+                {
+                  "@type": "ListItem",
+                  "position": 3,
+                  "name": "6 Spells, Abilities, and Effects",
+                  "item": "https://example.test/rules/mtg/6"
+                },
+                {
+                  "@type": "ListItem",
+                  "position": 4,
+                  "name": "605 Mana Abilities",
+                  "item": "https://example.test/rules/mtg/605"
+                },
+                {
+                  "@type": "ListItem",
+                  "position": 5,
+                  "name": "605.1 Some activated abilities and…",
+                  "item": "https://example.test/rules/mtg/605.1"
+                },
+                {
+                  "@type": "ListItem",
+                  "position": 6,
+                  "name": "605.1a An activated ability is a mana…"
+                }
+              ]
+            }
+          ]
+        },
+        "documentTitle": "605.1a An activated ability is a mana ability if it… — Comprehensive Rules · TCGLense"
+      }
+    },
+    {
+      "name": "rule: section, no children shown",
+      "page": "rule",
+      "args": {
+        "game": "mtg",
+        "notFound": false,
+        "lookup": {
+          "effective_date": "2026-11-14",
+          "source": {
+            "name": "Magic: The Gathering Comprehensive Rules",
+            "publisher": "Wizards of the Coast",
+            "url": "https://magic.wizards.com/en/rules"
+          },
+          "rule": {
+            "number": "1",
+            "kind": "section",
+            "text": "Game Concepts",
+            "heading": true,
+            "examples": [],
+            "child_count": 10
+          },
+          "ancestors": [],
+          "previous": null,
+          "next": "100",
+          "children": [],
+          "descendants_omitted": true
+        }
+      },
+      "expected": {
+        "title": "1 Game Concepts — Comprehensive Rules",
+        "description": "Magic: The Gathering Comprehensive Rules 1, Game Concepts.",
+        "canonicalPath": "/rules/mtg/1",
+        "noindex": false,
+        "jsonLd": {
+          "@context": "https://schema.org",
+          "@graph": [
+            {
+              "@type": "BreadcrumbList",
+              "itemListElement": [
+                {
+                  "@type": "ListItem",
+                  "position": 1,
+                  "name": "Home",
+                  "item": "https://example.test/"
+                },
+                {
+                  "@type": "ListItem",
+                  "position": 2,
+                  "name": "Rules",
+                  "item": "https://example.test/rules/mtg"
+                },
+                {
+                  "@type": "ListItem",
+                  "position": 3,
+                  "name": "1 Game Concepts"
+                }
+              ]
+            }
+          ]
+        },
+        "documentTitle": "1 Game Concepts — Comprehensive Rules · TCGLense"
+      }
+    },
+    {
+      "name": "rule: unknown number (404)",
+      "page": "rule",
+      "args": {
+        "game": "mtg",
+        "notFound": true,
+        "lookup": null
+      },
+      "expected": {
+        "noindex": true,
+        "documentTitle": "TCGLense"
+      }
+    },
+    {
+      "name": "rules: contents",
+      "page": "rules",
+      "args": {
+        "game": "mtg",
+        "gameName": "Magic: The Gathering",
+        "search": "",
+        "missing": false
+      },
+      "expected": {
+        "title": "Magic: The Gathering Comprehensive Rules",
+        "description": "Browse and search the Magic: The Gathering Comprehensive Rules — every section, rule and subrule plus the glossary, linked by number. Unofficial; the official document governs.",
+        "canonicalPath": "/rules/mtg",
+        "noindex": false,
+        "documentTitle": "Magic: The Gathering Comprehensive Rules · TCGLense"
+      }
+    },
+    {
+      "name": "rules: missing game",
+      "page": "rules",
+      "args": {
+        "game": "xyz",
+        "gameName": "XYZ",
+        "search": "",
+        "missing": true
+      },
+      "expected": {
+        "title": "XYZ Comprehensive Rules",
+        "description": "Browse and search the XYZ Comprehensive Rules — every section, rule and subrule plus the glossary, linked by number. Unofficial; the official document governs.",
+        "noindex": true,
+        "documentTitle": "XYZ Comprehensive Rules · TCGLense"
+      }
+    },
+    {
+      "name": "rules hub",
+      "page": "rulesHub",
+      "args": {},
+      "expected": {
+        "title": "Trading card game Comprehensive Rules",
+        "description": "Browse and search the Comprehensive Rules of trading card games — every section, rule and subrule, with the glossary, linked by number.",
+        "canonicalPath": "/rules",
+        "noindex": false,
+        "documentTitle": "Trading card game Comprehensive Rules · TCGLense"
+      }
+    },
+    {
+      "name": "releases",
+      "page": "releases",
+      "args": {
+        "game": "mtg",
+        "gameName": "Magic: The Gathering"
+      },
+      "expected": {
+        "title": "Magic: The Gathering release calendar",
+        "description": "Upcoming and recent Magic: The Gathering releases by month — sets, Secret Lair drops, preconstructed decks and sealed products, with release dates from the catalog and a day-before heads-up on TCGLense.",
+        "canonicalPath": "/releases/mtg",
+        "noindex": false,
+        "documentTitle": "Magic: The Gathering release calendar · TCGLense"
+      }
+    },
+    {
+      "name": "releases hub",
+      "page": "releasesHub",
+      "args": {},
+      "expected": {
+        "title": "Release calendar",
+        "description": "Upcoming and recent trading-card game releases by month — sets, Secret Lair drops, preconstructed decks and sealed products — with release dates and a day-before heads-up.",
+        "canonicalPath": "/releases",
+        "noindex": false,
+        "documentTitle": "Release calendar · TCGLense"
+      }
+    }
+  ]
+}

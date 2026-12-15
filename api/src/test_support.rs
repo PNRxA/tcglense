@@ -51,6 +51,7 @@ pub(crate) fn test_config() -> Config {
         cdn_mode: false,
         image_bucket: None,
         web_root: None,
+        web_shell_url: None,
         sync_from_upstream: false,
         dataset_mirror_url: "https://tcglense.example".to_string(),
         mirror_enabled: false,

@@ -5,6 +5,7 @@
 use axum::{
     Router,
     extract::{DefaultBodyLimit, State},
+    handler::Handler,
     http::{HeaderMap, HeaderName, HeaderValue, Method, header},
     middleware::{from_fn, from_fn_with_state, map_response},
     response::{IntoResponse, Response},
@@ -12,7 +13,7 @@ use axum::{
 };
 use tower_http::{
     cors::CorsLayer,
-    services::{ServeDir, ServeFile},
+    services::ServeDir,
     trace::TraceLayer,
 };
 
@@ -102,6 +103,7 @@ use crate::{
             set_collection_visibility, set_wishlist_visibility,
         },
         sitemap::{sitemap_child, sitemap_index},
+        spa::serve_document,
         tools::life::{
             add_player, adjust_life, create_session, deck_records, delete_session, finish_session,
             get_session, list_sessions, remove_player, reorder_players, undo_life_event,
@@ -1282,29 +1284,40 @@ pub fn build_router(state: AppState) -> Router {
         .layer(map_response(no_store_layer));
     app = app.merge(unmatched);
 
-    // Optional static-SPA fallback (see `Config::web_root`). When `WEB_ROOT` is set,
-    // any request the `/api/...` routes above didn't match is served from that
-    // directory: a real file (e.g. `/assets/index-abc.js`) is returned directly, and
-    // any unknown path falls back to `index.html` so client-side SPA routes resolve.
-    // This is what lets the single-process "combined" Docker image serve both the API
-    // and the SPA from one binary. Unset (the default) adds no fallback, so the API
-    // keeps returning its normal JSON 404 for unmatched routes (existing API-only
-    // deployments are untouched).
+    // Optional SPA serving (see `Config::web_root` / `Config::web_shell_url`). When the API
+    // serves the SPA, any request the routes above didn't match is a static file or a
+    // document:
     //
-    // `ServeDir::fallback` (not `not_found_service`, which force-overrides the status
-    // to 404) so a deep-linked SPA route like `/collection/mtg` serves `index.html`
-    // with a real `200` — a 404 would break crawlers, CDN caching, and monitoring.
-    // Both `ServeDir`/`ServeFile` are infallible, so they slot in as the fallback.
-    if let Some(web_root) = state.config.web_root.clone() {
+    // * `WEB_ROOT` (the single-process "combined" image): a real file (e.g.
+    //   `/assets/index-abc.js`) is served from that directory by `ServeDir`; every other path
+    //   falls through to the document handler (`handlers::spa`), which serves the SPA shell
+    //   per URL — a covered catalog page with its own head tags + summary (`200`), any other
+    //   SPA route as built (`200`), and a path the SPA has no route for, or a catalog URL
+    //   naming nothing, as a real `404` (shell + `noindex`). A missing file-like path
+    //   (`/assets/gone.js`) is a plain `404`. `append_index_html_on_directories(false)` so `/`
+    //   (a directory) reaches the handler instead of being served `index.html` raw.
+    // * `WEB_SHELL_URL` (split deploys): no bundle on disk — the handler fetches the shell
+    //   from the web server, and Caddy forwards exactly the document requests here (see
+    //   `deploy/web.Caddyfile`).
+    //
+    // Neither set (the default) adds no fallback, so the API keeps returning its normal 404
+    // for unmatched routes (the `unmatched` group above — existing API-only deployments are
+    // untouched).
+    if state.spa.is_some() {
         // A lowest-priority `/api/*` catch-all so an *unknown* API path stays a real
         // JSON 404 instead of being swallowed by the SPA fallback below (matching the
         // split deployment). Registered API routes — and their handler-level 404s
         // (unknown game/set/card) — are more specific and still take precedence.
-        let serve_spa =
-            ServeDir::new(&web_root).fallback(ServeFile::new(web_root.join("index.html")));
-        let serve_spa = Router::new()
-            .fallback_service(serve_spa)
-            .layer(from_fn(spa_headers_middleware));
+        let documents = serve_document.with_state(state.clone());
+        let serve_spa = match state.config.web_root.clone() {
+            Some(web_root) => Router::new().fallback_service(
+                ServeDir::new(&web_root)
+                    .append_index_html_on_directories(false)
+                    .fallback(documents),
+            ),
+            None => Router::new().fallback_service(documents),
+        };
+        let serve_spa = serve_spa.layer(from_fn(spa_headers_middleware));
 
         let not_found = || async { AppError::NotFound("resource not found".to_string()) };
         app = app.route("/api/{*rest}", any(not_found));
@@ -1338,7 +1351,7 @@ pub fn build_router(state: AppState) -> Router {
             app = app.route("/.well-known/oauth-protected-resource", any(not_found));
         }
 
-        app = app.fallback_service(serve_spa);
+        app = app.fallback_service(serve_spa.with_state(state.clone()));
     }
 
     // Startup gate (innermost of the shared layers, so it wraps every merged route

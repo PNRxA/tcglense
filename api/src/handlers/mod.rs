@@ -17,5 +17,6 @@ pub mod search;
 pub mod shared;
 pub mod sharing;
 pub mod sitemap;
+pub mod spa;
 pub mod tools;
 pub mod wishlist;

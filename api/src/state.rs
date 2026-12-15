@@ -16,6 +16,7 @@ use crate::email::Emailer;
 use crate::error::AppError;
 use crate::handlers::catalog::product_index_cache::ProductCardIndexCache;
 use crate::handlers::collection::PreconCatalogCache;
+use crate::handlers::spa::SpaDocuments;
 use crate::handlers::tools::play::registry::PlayRegistry;
 use crate::ratelimit::{AuthRateLimiter, UserRateLimiter};
 
@@ -103,6 +104,9 @@ pub struct AppState {
     /// Defaults to `true` so the test/lib harnesses — which build state over an
     /// already-migrated DB — serve immediately with the gate open.
     pub migrations_complete: Arc<AtomicBool>,
+    /// The SPA document service (`handlers::spa`): the cached shell + render permits, when
+    /// the API serves documents (`WEB_ROOT` or `WEB_SHELL_URL`); `None` = it serves none.
+    pub spa: Option<Arc<SpaDocuments>>,
 }
 
 impl AppState {
@@ -178,9 +182,10 @@ impl AppState {
         let rate_limiters = Arc::new(AuthRateLimiter::new(redis.clone()));
         let user_rate_limiters = Arc::new(UserRateLimiter::new(redis.clone()));
         let analytics_cache = Arc::new(AnalyticsCache::new(redis));
+        let config_ref = Arc::new(config);
         Ok(Self {
             db,
-            config: Arc::new(config),
+            config: config_ref.clone(),
             dummy_password_hash,
             images,
             http,
@@ -199,6 +204,7 @@ impl AppState {
             // Gate open by default (harnesses build over a migrated DB); `main.rs`
             // closes it while the boot migrations run.
             migrations_complete: Arc::new(AtomicBool::new(true)),
+            spa: SpaDocuments::from_config(&config_ref),
         })
     }
 
