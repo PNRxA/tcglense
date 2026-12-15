@@ -34,16 +34,17 @@ pub const MAX_ITEMS: usize = 50;
 /// Most copies one item may move.
 pub const MAX_ITEM_QUANTITY: u32 = 100;
 
-/// Which of the user's lists a change applies to — shared with the sealed-product tools
-/// (`product_holdings`, `product_adjust`).
+// Which of the user's lists a change applies to — shared with the sealed-product tools
+// (`product_holdings`, `product_adjust`). No `///` docs: the variants' names say it all and
+// each tool's `list` parameter carries the rest (doc comments here are model-facing text).
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "lowercase")]
 pub enum HoldingList {
-    /// What the user owns.
+    // What the user owns.
     #[default]
     Collection,
-    /// What the user wants.
+    // What the user wants.
     Wishlist,
 }
 
@@ -59,18 +60,17 @@ impl HoldingList {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct AdjustCardsInput {
-    /// Which list to change: "collection" (default) or "wishlist".
+    /// Default "collection".
     #[serde(default)]
     #[schemars(with = "HoldingList")]
     pub list: Option<HoldingList>,
-    /// The changes, 1–50 items. Each moves one card's count by `quantity`.
     #[schemars(length(min = 1, max = 50))]
     pub items: Vec<AdjustItem>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg" (the only game).
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
-    /// true to preview: nothing is written, and the answer is what the call would return, marked `preview: true`. Default false.
+    /// true: answer what the call would return, writing nothing.
     #[serde(default)]
     #[schemars(with = "bool")]
     pub preview: Option<bool>,
@@ -79,15 +79,15 @@ pub struct AdjustCardsInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct AdjustItem {
-    /// The card's `id` (from search_cards or list_printings) — the exact printing.
+    /// The exact printing's `id` (search_cards, list_printings).
     #[schemars(length(min = 1, max = 200))]
     pub card_id: String,
-    /// How many copies to add or remove (a delta, not a total): 1–100, default 1.
+    /// Copies to add or remove — a delta, not a total. Default 1.
     #[schemars(range(min = 1, max = 100))]
     #[serde(default)]
     #[schemars(with = "u32")]
     pub quantity: Option<u32>,
-    /// true to change the foil count instead of the regular one. Default false.
+    /// true: the foil count instead of the regular one.
     #[serde(default)]
     #[schemars(with = "bool")]
     pub foil: Option<bool>,
@@ -118,11 +118,8 @@ pub fn add_tool() -> Tool {
     Tool::new(
         ADD_NAME,
         format!(
-            "Add copies of cards to the user's collection (default) or wish list. Each item \
-             adds `quantity` copies (a delta, never a total) of one exact printing, to the \
-             foil count when `foil` is true. Returns each card's resulting counts; an \
-             unknown card_id is reported on its item and the other items still apply. \
-             `preview: true` answers the same without writing anything. {CARD_CONFIRMATION}"
+            "Add copies of cards to the user's collection or wish list. Returns each card's \
+             resulting counts; an unknown card_id fails its item only. {CARD_CONFIRMATION}"
         ),
         input_schema::<AdjustCardsInput>(),
     )
@@ -134,12 +131,9 @@ pub fn remove_tool() -> Tool {
     Tool::new(
         REMOVE_NAME,
         format!(
-            "Remove copies of cards from the user's collection (default) or wish list. Each \
-             item removes `quantity` copies (a delta, never a total) of one exact printing, \
-             from the foil count when `foil` is true. A count never goes below zero — \
-             removing more than are held leaves zero — and a card with no copies left is \
-             removed from the list, so report the resulting counts this returns rather than \
-             assuming — `preview: true` returns them without writing anything. \
+            "Remove copies of cards from the user's collection or wish list. A count stops at \
+             zero (removing more than are held leaves zero) and a card with no copies left \
+             leaves the list, so report the resulting counts this returns, never assumed ones. \
              {CARD_CONFIRMATION}"
         ),
         input_schema::<AdjustCardsInput>(),

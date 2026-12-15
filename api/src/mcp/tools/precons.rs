@@ -35,17 +35,14 @@ pub const MAX_LIMIT: u8 = 25;
 /// Highest search `page` accepted.
 pub const MAX_PAGE: u32 = 1_000;
 
-/// How `search_precons` orders its results.
+// How `search_precons` orders its results — described on its `sort` input, not per variant.
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "lowercase")]
 pub enum PreconSort {
-    /// Newest release first (the default).
     #[default]
     Released,
-    /// By name.
     Name,
-    /// Most valuable first.
     Price,
 }
 
@@ -62,39 +59,36 @@ impl PreconSort {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct SearchPreconsInput {
-    /// Words in the deck's name (every word must appear, in any order), e.g. "dandan".
-    /// Omit to list the newest precons.
+    /// Words of the deck's name (every one must appear), e.g. "dandan".
     #[schemars(length(max = 200))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub query: Option<String>,
-    /// Only decks from this set code, e.g. "cmm".
+    /// A set code, e.g. "cmm".
     #[schemars(length(max = 20))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub set: Option<String>,
-    /// Only decks of this type, exactly as a result's `deck_type` reads, e.g.
-    /// "Commander Deck". The get_catalog_info tool lists every valid type.
+    /// Exactly as get_catalog_info lists it, e.g. "Commander Deck".
     #[schemars(length(max = 100))]
     #[serde(default, rename = "type")]
     #[schemars(with = "String")]
     pub deck_type: Option<String>,
-    /// "released" (default, newest first), "name", or "price" (most valuable first).
+    /// "released" (default, newest first), "name" or "price" (most valuable first).
     #[serde(default)]
     #[schemars(with = "PreconSort")]
     pub sort: Option<PreconSort>,
-    /// Most decks to return (1–25, default 10).
+    /// Default 10.
     #[schemars(range(min = 1, max = 25))]
     #[serde(default)]
     #[schemars(with = "u8")]
     pub limit: Option<u8>,
-    /// Which page of `limit` decks (1-based, default 1); `has_more` says whether to ask for
-    /// the next.
+    /// 1-based (default 1).
     #[schemars(range(min = 1, max = MAX_PAGE))]
     #[serde(default)]
     #[schemars(with = "u32")]
     pub page: Option<u32>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Game id; default "mtg" (the only game).
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -103,10 +97,10 @@ pub struct SearchPreconsInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct GetPreconInput {
-    /// The precon's `slug`, as returned by search_precons.
+    /// From search_precons.
     #[schemars(length(min = 1, max = 200))]
     pub slug: String,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Game id; default "mtg" (the only game).
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -211,12 +205,10 @@ pub struct PreconProduct {
 pub fn search_tool() -> Tool {
     Tool::new(
         SEARCH_NAME,
-        "Search the catalog's preconstructed decks (Commander decks, starter decks, Secret \
-         Lair decks, Jumpstart themes, …) by name words, set code and/or deck type \
-         (get_catalog_info lists the types), newest first by default. Every filter is \
-         optional; with none it lists the newest precons. `total` is the exact match count, \
-         and while `has_more` is true the next `page` has more. Use a result's `slug` with get_precon to read its decklist, or as `from_precon` in \
-         create_deck to start a deck from it.",
+        "Search the catalog's preconstructed decks (Commander, starter and Secret Lair \
+         decks, Jumpstart themes, …); with no filter, the newest. `total` is exact; \
+         `has_more` says whether to ask for the next page. A result's `slug` goes to \
+         get_precon (its decklist) or create_deck's `from_precon` (a deck from it).",
         input_schema::<SearchPreconsInput>(),
     )
     .with_title("Search precons")
@@ -226,13 +218,12 @@ pub fn search_tool() -> Tool {
 pub fn get_tool() -> Tool {
     Tool::new(
         GET_NAME,
-        "Read one preconstructed deck's full decklist: each row is a single finish of one \
-         printing (`foil: true` means that many foil copies, so the same printing can appear \
-         twice), on the \"commander\", \"main\" or \"side\" board, plus the sealed product it \
-         ships in. A card's `id` is the `card_id` the other tools take; search_cards or \
-         list_printings give its image and page links. To build from it, pass `slug` as \
-         `from_precon` to create_deck (a copy of the whole list), or pass card ids to \
-         add_cards / add_deck_cards.",
+        "Read one preconstructed deck's decklist and the sealed product it ships in: each \
+         row is a single finish of one printing (`foil: true` rows are the foil copies, so a \
+         printing can appear twice) on the \"commander\", \"main\" or \"side\" board. A \
+         card's `id` is the `card_id` other tools take (search_cards or list_printings give \
+         its links). To build from it, pass `slug` as create_deck's `from_precon` (a copy of \
+         the whole list), or card ids to add_cards / add_deck_cards.",
         input_schema::<GetPreconInput>(),
     )
     .with_title("Get precon")

@@ -57,27 +57,24 @@ pub const MAX_CARD_ID_CHARS: usize = 200;
 /// `remove_deck_cards`, `move_deck_cards`, `change_deck_card_printings`): preview first, show
 /// the user the exact change, then get their explicit confirmation. `create_deck`,
 /// `update_deck` and `delete_deck` keep [`super::DECK_CONFIRMATION`].
-pub const DECK_CARDS_CONFIRMATION: &str = "Before the real call, call it with `preview: true` \
-     (nothing is written, and no automatic snapshot is taken) and show the user exactly what will change — for each card: name, \
-     set, collector number, quantity, foil or not, section, and which deck, with the counts \
-     and sections the preview returned — then make the real call only after getting their \
-     explicit confirmation.";
+pub const DECK_CARDS_CONFIRMATION: &str = "First call with `preview: true` (nothing is \
+     written, and no automatic snapshot is taken); show the user each card's name, set, \
+     collector number, quantity, foil or not, section, and which deck, with the preview's \
+     counts; call for real only after their explicit confirmation.";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct DeckCardsInput {
-    /// The deck's `deck_id`, as returned by list_decks.
+    /// From list_decks.
     #[schemars(range(min = 1))]
     pub deck_id: i64,
-    /// The changes, 1–100 items. Each moves one printing's count in one section by
-    /// `quantity`.
     #[schemars(length(min = 1, max = 100))]
     pub items: Vec<DeckCardItem>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
-    /// true to preview: nothing is written, and the answer is what the call would return, marked `preview: true`. Default false.
+    /// Dry run: writes nothing, answers as the real call would.
     #[serde(default)]
     #[schemars(with = "bool")]
     pub preview: Option<bool>,
@@ -86,23 +83,20 @@ pub struct DeckCardsInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct DeckCardItem {
-    /// The card's `id` (from search_cards, list_printings, get_deck or get_precon) — the
-    /// exact printing.
+    /// The exact printing's `id`.
     #[schemars(length(min = 1, max = 200))]
     pub card_id: String,
-    /// How many copies to add or remove (a delta, not a total): 1–100, default 1.
+    /// Copies to add or remove (a delta, never a total); default 1.
     #[schemars(range(min = 1, max = 100))]
     #[serde(default)]
     #[schemars(with = "u32")]
     pub quantity: Option<u32>,
-    /// true to change the foil count instead of the regular one. Default false.
+    /// true = the foil count.
     #[serde(default)]
     #[schemars(with = "bool")]
     pub foil: Option<bool>,
-    /// The section, by name (case-insensitive), e.g. "Commander", "Lands", "Sideboard",
-    /// "Maybeboard". Adding: omitted = the card's type section ("Creatures", "Lands", …) or
-    /// "Mainboard"; a section the deck lacks is created. Removing: omitted = the one section
-    /// holding that printing.
+    /// Section name (case-insensitive). Omitted: an add files the card by type
+    /// ("Creatures", "Lands", …, else "Mainboard"); a removal uses the one section holding it.
     #[schemars(length(max = 100))]
     #[serde(default)]
     #[schemars(with = "String")]
@@ -124,24 +118,18 @@ pub struct DeckCardsOutput {
 }
 
 /// How the deck tools' descriptions name the special sections (shared by the card tools).
-pub const SECTIONS_RULE: &str = "The command zone is the section named \"Commander\" (in a \
-     format with a command zone — Commander, Brawl, Oathbreaker, … — the deck's commander, \
-     colours and legality are read from it), \"Sideboard\" is the sideboard and \
-     \"Maybeboard\" sits outside the deck.";
+pub const SECTIONS_RULE: &str = "\"Commander\" is the command zone (a command-zone \
+     format's commander, colours and legality come from it); \"Maybeboard\" is outside the \
+     deck.";
 
 pub fn add_tool() -> Tool {
     Tool::new(
         ADD_NAME,
         format!(
-            "Add copies of cards to one of the user's decks. Each item adds `quantity` copies \
-             (a delta, never a total) of one exact printing to one section, to the foil count \
-             when `foil` is true. With no `section` a card is filed by its type (\"Creatures\", \
-             \"Lands\", …, else \"Mainboard\"); a named section the deck does not have yet is \
-             created (listed in `created_sections`). {SECTIONS_RULE} Returns each card's \
-             resulting counts in its section; an unknown card_id is reported on its item and \
-             the other items still apply. With `preview: true` nothing is written and the \
-             answer is exactly what the call would return. {AUTO_SNAPSHOT_RULE} \
-             {DECK_CARDS_CONFIRMATION}"
+            "Add copies of exact printings to sections of one of the user's decks, creating a \
+             missing section (in `created_sections`; written before the cards). \
+             {SECTIONS_RULE} An unknown card_id fails on its item; the others still apply. \
+             {AUTO_SNAPSHOT_RULE} {DECK_CARDS_CONFIRMATION}"
         ),
         input_schema::<DeckCardsInput>(),
     )
@@ -153,14 +141,10 @@ pub fn remove_tool() -> Tool {
     Tool::new(
         REMOVE_NAME,
         format!(
-            "Remove copies of cards from one of the user's decks. Each item removes `quantity` \
-             copies (a delta, never a total) of one exact printing from one section, from the \
-             foil count when `foil` is true. With no `section` the one section holding that \
-             printing is used (if it is in several, name one). A count never goes below zero \
-             and a printing with no copies left leaves the section, so report the resulting \
-             counts this returns rather than assuming — `preview: true` returns them with \
-             nothing written. Never creates a section. {SECTIONS_RULE} \
-             {AUTO_SNAPSHOT_RULE} {DECK_CARDS_CONFIRMATION}"
+            "Remove copies of exact printings from sections of one of the user's decks. A \
+             count stops at zero and a printing with none left leaves the section, so report \
+             the resulting counts returned. Never creates a section. {AUTO_SNAPSHOT_RULE} \
+             {DECK_CARDS_CONFIRMATION}"
         ),
         input_schema::<DeckCardsInput>(),
     )

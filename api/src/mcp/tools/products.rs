@@ -64,16 +64,14 @@ pub const NOTE: &str = "Only `contains` cards are guaranteed in every copy. `exc
      quantities (`distinct_cards` is not a count of cards in the box); for a deck product \
      use get_precon (see `precons`) for exact counts.";
 
-/// How `search_products` orders its results (the sealed browse's `sort` keys).
+// How `search_products` orders its results (the sealed browse's `sort` keys) — described on
+// its `sort` input, not per variant.
 #[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars", inline)]
 #[serde(rename_all = "lowercase")]
 pub enum ProductSortArg {
-    /// By name, A–Z (the default).
     Name,
-    /// By market price, priciest first.
     Price,
-    /// By release date, newest first.
     Released,
 }
 
@@ -87,23 +85,20 @@ impl ProductSortArg {
     }
 }
 
-/// How `get_product` orders a page of cards (the shared card-list `sort` keys).
+// How `get_product` orders a page of cards (the shared card-list `sort` keys; each in its
+// natural direction: number = collector number, rarity rarest first, cmc = mana value, price
+// priciest first in USD — the foil price when a card has no regular one — released newest
+// printing first, edhrec most played first). No variant doc comments: the names say it.
 #[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars", inline)]
 #[serde(rename_all = "lowercase")]
 pub enum ProductCardSort {
     Name,
-    /// Collector number.
     Number,
-    /// Rarest first.
     Rarity,
-    /// Mana value.
     Cmc,
-    /// Priciest first (USD, the foil price when a card has no regular one).
     Price,
-    /// Newest printing first.
     Released,
-    /// Most played on EDHREC first.
     Edhrec,
 }
 
@@ -129,19 +124,18 @@ fn dir_key(dir: SortDirection) -> &'static str {
     }
 }
 
-/// Which card section of a product `get_product` pages.
+// Which card section of a product `get_product` pages: "contains" (guaranteed in every
+// copy), "exclusive" (booster pulls exclusive to this product's booster family), "booster"
+// (the shared booster pull pool), "variable" (may be included). What they mean is stated once,
+// in get_product's description.
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "lowercase")]
 pub enum ProductSection {
-    /// Guaranteed in every copy (the default).
     #[default]
     Contains,
-    /// Booster pulls exclusive to this product's booster family.
     Exclusive,
-    /// The shared booster pull pool.
     Booster,
-    /// May be included (randomised inserts).
     Variable,
 }
 
@@ -159,43 +153,40 @@ impl ProductSection {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct SearchProductsInput {
-    /// Words in the product's name (every word must appear, in any order), e.g.
-    /// "collector booster". Omit to list every product.
+    /// Words of the product's name (every one must appear), e.g. "collector booster".
     #[schemars(length(max = 200))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub query: Option<String>,
-    /// Only products from this set code, e.g. "dsk".
+    /// A set code, e.g. "dsk".
     #[schemars(length(max = 20))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub set: Option<String>,
-    /// Only products of this type, exactly as a result's `product_type` reads, e.g.
-    /// "collector_display". The get_catalog_info tool lists every valid type.
+    /// Exactly as get_catalog_info lists it, e.g. "collector_display".
     #[schemars(length(max = 100))]
     #[serde(default, rename = "type")]
     #[schemars(with = "String")]
     pub product_type: Option<String>,
-    /// Order: "name" (default, A–Z), "price" (priciest first) or "released" (newest first).
+    /// "name" (default, A–Z), "price" (priciest first) or "released" (newest first).
     #[serde(default)]
     #[schemars(with = "ProductSortArg")]
     pub sort: Option<ProductSortArg>,
-    /// "asc" or "desc"; default is the sort's natural direction.
+    /// Default: the sort's natural direction.
     #[serde(default)]
     #[schemars(with = "SortDirection")]
     pub dir: Option<SortDirection>,
-    /// Most products to return (1–25, default 10).
+    /// Default 10.
     #[schemars(range(min = 1, max = 25))]
     #[serde(default)]
     #[schemars(with = "u8")]
     pub limit: Option<u8>,
-    /// Which page of `limit` products (1-based, default 1); `has_more` says whether to ask
-    /// for the next.
+    /// 1-based (default 1).
     #[schemars(range(min = 1, max = MAX_SEARCH_PAGE))]
     #[serde(default)]
     #[schemars(with = "u32")]
     pub page: Option<u32>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Game id; default "mtg" (the only game).
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -204,46 +195,42 @@ pub struct SearchProductsInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct GetProductInput {
-    /// The product's `id`, as returned by search_products.
+    /// A product `id` from search_products.
     #[schemars(length(min = 1, max = 200))]
     pub product_id: String,
-    /// Which card section to page: "contains", "exclusive", "booster" or "variable" — see
-    /// `sections` for the ones this product has. Omitted = "contains", or with `component`
-    /// every section of that component.
+    /// Default "contains" (with `component`: every section of it); the answer's `sections`
+    /// lists the product's.
     #[serde(default)]
     #[schemars(with = "ProductSection")]
     pub section: Option<ProductSection>,
-    /// Restrict the page to the cards packed in one unlisted box component — a `component`
-    /// value from `sections`. Without `section` the page covers the whole component (each
-    /// card's `membership` says how certain it is).
+    /// Only the cards packed in this unlisted box component (a `component` from
+    /// `sections`); without `section`, all of them (each card's `membership` says how
+    /// certain it is).
     #[schemars(length(max = 200))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub component: Option<String>,
-    /// Search syntax narrowing the product's cards — the same grammar as search_cards'
-    /// filter, e.g. "r:mythic", "t:creature c:g", "lightning" (name words). The sections
-    /// and their `distinct_cards` then describe only the matching cards.
+    /// search_cards' filter syntax, e.g. "r:mythic", "t:creature c:g", "lightning"; the
+    /// sections and their `distinct_cards` then describe only the matching cards.
     #[schemars(length(max = MAX_CARD_QUERY_CHARS))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub query: Option<String>,
-    /// Order of the page's cards: "name", "number", "rarity", "cmc", "price", "released" or
-    /// "edhrec". Default: the product's own order (guaranteed cards first, then by set
-    /// number). With no `section`, it orders the cards within each section.
+    /// Default: the product's own order (guaranteed cards first, then set number); with no
+    /// `section`, it orders within each section.
     #[serde(default)]
     #[schemars(with = "ProductCardSort")]
     pub sort: Option<ProductCardSort>,
-    /// "asc" or "desc" for `sort`; default is the sort's natural direction (e.g. priciest
-    /// first for "price").
+    /// Default: the sort's natural direction (e.g. priciest first for "price").
     #[serde(default)]
     #[schemars(with = "SortDirection")]
     pub dir: Option<SortDirection>,
-    /// Which page of 100 cards (default 1).
+    /// The page of 100 cards (default 1).
     #[schemars(range(min = 1, max = 10000))]
     #[serde(default)]
     #[schemars(with = "u32")]
     pub page: Option<u32>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Game id; default "mtg" (the only game).
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -378,11 +365,9 @@ pub fn search_tool() -> Tool {
     Tool::new(
         SEARCH_NAME,
         "Search the catalog's sealed products (booster boxes and packs, bundles, Commander \
-         decks, Secret Lair drops, …) by name words, set code and/or product type \
-         (get_catalog_info lists the types). Every filter is optional. Order with `sort` \
-         (\"name\" A–Z by default, \"price\" priciest first, \"released\" newest first) \
-         and `dir`; `total` is the exact match count, and while `has_more` is true the next \
-         `page` has more. Use a result's `id` with get_product to see what is in it.",
+         decks, Secret Lair drops, …); every filter is optional. `total` is exact; `has_more` \
+         says whether to ask for the next page. A result's `id` goes to get_product (what is \
+         in it).",
         input_schema::<SearchProductsInput>(),
     )
     .with_title("Search products")
@@ -393,16 +378,13 @@ pub fn get_tool() -> Tool {
     Tool::new(
         GET_NAME,
         "Read one sealed product: what is in the box (`components`), the preconstructed decks \
-         it ships (`precons`), its card sections and one page of 100 cards from one section (default \
-         `contains`) or one `component` (all its sections unless `section` is given). \
-         Narrow the cards with `query` (search syntax, e.g. \"r:mythic\", \"t:creature\") and \
-         order them with `sort` / `dir` (e.g. `sort: \"price\"` for the priciest first); \
-         `page` walks the rest while `has_more` is true. Only `contains` cards are guaranteed in every copy; `exclusive` and `booster` cards \
-         are the pool its boosters can open and `variable` cards may be included — never \
-         describe those as contents. A section lists each distinct card once with no \
-         quantities, so `distinct_cards` is not how many cards the box holds; for a deck \
-         product, get_precon on its `precons` gives exact counts. A card's `id` is the \
-         `card_id` the other tools take; search_cards or list_printings give its links.",
+         it ships (`precons`), its card sections and one page of cards from one `section` or \
+         `component`. Only `contains` cards are guaranteed in every copy; `exclusive` and \
+         `booster` cards are the pool its boosters can open and `variable` cards may be \
+         included — never describe those as contents. A section lists each distinct card \
+         once with no quantities, so `distinct_cards` is not how many cards the box holds; \
+         for a deck product, get_precon on its `precons` gives exact counts. A card's `id` \
+         is the `card_id` other tools take (search_cards or list_printings give its links).",
         input_schema::<GetProductInput>(),
     )
     .with_title("Get product")

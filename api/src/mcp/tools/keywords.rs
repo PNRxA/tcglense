@@ -36,17 +36,15 @@ pub const MAX_KEYWORD_LIMIT: u8 = 25;
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct SearchKeywordsInput {
-    /// Keyword names to explain (1–20), e.g. ["flying", "ward", "landfall"]. Every word must
-    /// appear in the keyword's name, in any order, case-insensitively; names starting with the
-    /// query come first. Names only — not the explanation text.
+    /// Keyword names, e.g. ["flying", "ward", "landfall"].
     #[schemars(length(min = 1, max = 20), inner(length(min = 1, max = 100)))]
     pub queries: Vec<String>,
-    /// Most keywords to return per query (1–25, default 3).
+    /// Keywords per query; default 3.
     #[schemars(range(min = 1, max = 25))]
     #[serde(default)]
     #[schemars(with = "u8")]
     pub limit: Option<u8>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -114,16 +112,14 @@ impl KeywordSummary {
 pub fn tool() -> Tool {
     Tool::new(
         NAME,
-        "Explain rules keywords — keyword abilities (Flying, Ward), keyword actions (Scry, \
-         Proliferate) and ability words (Landfall) — from TCGLense's curated glossary. Pass \
-         one keyword name per query (up to 20); each returns up to `limit` keywords whose \
-         name contains every word of the query, names starting with it first (so \"flying\" \
-         answers Flying first), each with its kind, plain-English explanation (the official \
-         reminder text where one exists), glossary page link and, when the Comprehensive Rules \
-         define it, its `rule` number — pass that to search_rules for the full rule text. \
-         Names only: the explanations are not searched, so query the keyword itself, not \
-         what it does. To find cards that have a keyword, use search_cards with `filter` `kw:<name>` (quote a \
-         multi-word name: `kw:\"first strike\"`).",
+        "Explain rules keywords (abilities like Flying, actions like Scry, ability words \
+         like Landfall) from TCGLense's curated glossary. Each query returns up to `limit` \
+         keywords whose name contains its every word (case-insensitive), names starting \
+         with it first, each with its kind, plain-English explanation and, when the \
+         Comprehensive Rules define it, its `rule` number for search_rules. Only names are \
+         searched, never the explanations: query the keyword, not what it does. Cards with a \
+         keyword: search_cards `filter` `kw:<name>` (quote a multi-word one: \
+         `kw:\"first strike\"`).",
         input_schema::<SearchKeywordsInput>(),
     )
     .with_title("Search keywords")

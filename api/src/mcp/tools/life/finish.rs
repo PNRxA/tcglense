@@ -21,17 +21,15 @@ pub const NAME: &str = "finish_life_game";
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct FinishLifeGameInput {
-    /// The tracked game's `id`. It must be active.
+    /// The game's `id`; it must be active.
     pub game_id: i32,
-    /// The winning player's id; every other player loses. Give this or `draw: true`.
     #[serde(default)]
     #[schemars(with = "i32")]
     pub winner_player_id: Option<i32>,
-    /// true to record a draw for the whole table. Give this or `winner_player_id`.
     #[serde(default)]
     #[schemars(with = "bool")]
     pub draw: Option<bool>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -42,10 +40,8 @@ pub fn tool() -> Tool {
         NAME,
         format!(
             "Record a tracked game's result: winner_player_id wins and every other player \
-             loses, or draw: true for the whole table. The game becomes finished — its \
-             result, life totals, players and history can no longer be changed (its name, \
-             format and tracked counters still can, and it can still be deleted) — and counts \
-             towards each deck's record. Returns the finished game. {FINISH_CONFIRMATION}"
+             loses, or draw: true for the whole table (exactly one). The result counts \
+             towards each seated deck's record. {FINISH_CONFIRMATION}"
         ),
         input_schema::<FinishLifeGameInput>(),
     )

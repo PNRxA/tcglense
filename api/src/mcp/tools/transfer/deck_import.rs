@@ -38,14 +38,14 @@ use super::{DECK_IMPORT_CONFIRMATION, sample_truncated};
 
 pub const NAME: &str = "import_deck";
 
-/// How pasted deck `content` is laid out — the REST import's `format`.
+// How pasted deck `content` is laid out — the REST import's `format`: csv = the provider's
+// deck CSV export, text = a plain deck list. Said on the `format` parameter (no `///` docs
+// here: they would repeat it in the schema).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "lowercase")]
 pub enum DeckFileFormat {
-    /// The provider's deck CSV export.
     Csv,
-    /// A plain deck list, one card per line, section headers on their own lines.
     Text,
 }
 
@@ -61,43 +61,41 @@ impl From<DeckFileFormat> for DeckImportFileFormat {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct ImportDeckInput {
-    /// Which site the deck comes from: "archidekt", "moxfield", "manabox" or "mythictools".
-    /// For a plain pasted list from anywhere else, "moxfield" reads the common
-    /// "1 Sol Ring (C21) 263" format.
+    /// "archidekt", "moxfield", "manabox" or "mythictools"; for a plain list from
+    /// anywhere else, "moxfield".
     #[schemars(length(min = 1, max = 50))]
     pub provider: String,
-    /// A public deck link at the provider, e.g. "https://archidekt.com/decks/123456"
-    /// (Archidekt only; Moxfield links are disabled — paste its export instead). Give exactly
-    /// one of `url` and `content`.
+    /// A public Archidekt deck link, e.g. "https://archidekt.com/decks/123456" (Moxfield
+    /// links are disabled: paste its export).
     #[schemars(length(max = 500))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub url: Option<String>,
-    /// The pasted deck export (with `format`). Give exactly one of `url` and `content`.
+    /// A pasted deck export, with `format`.
     #[serde(default)]
     #[schemars(with = "String")]
     pub content: Option<String>,
-    /// With `content`: "text" (a deck list) or "csv" (the provider's deck CSV; required for
-    /// Archidekt, whose text export is not accepted).
+    /// "text": one card per line ("1 Sol Ring (C21) 263", "4 Lightning Bolt", "*F*" for
+    /// foil), section headers such as "Commander" or "Sideboard" on their own lines. "csv":
+    /// the provider's deck CSV (required for Archidekt, whose text export is not accepted).
     #[serde(default)]
     #[schemars(with = "DeckFileFormat")]
     pub format: Option<DeckFileFormat>,
-    /// With `content`: the new deck's name (1–200 characters; default "Imported <provider>
-    /// deck"). A linked deck keeps the provider's name.
+    /// With `content`: default "Imported <provider> deck". A link keeps the provider's name.
     #[schemars(length(max = 200))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub name: Option<String>,
-    /// File cards from a generic "Mainboard" into type sections (Creatures, Lands, …).
-    /// Default true; a provider's own categories are always kept.
+    /// Default true: file a plain "Mainboard" into type sections (Creatures, Lands, …).
     #[serde(default)]
     #[schemars(with = "bool")]
     pub auto_categorize: Option<bool>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg" (the only game).
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
-    /// true to preview: nothing is written, and the answer is what the call would return, marked `preview: true`. Default false.
+    /// Pasted content only: true answers the deck it would create (no `deck_id`),
+    /// creating nothing.
     #[serde(default)]
     #[schemars(with = "bool")]
     pub preview: Option<bool>,
@@ -173,22 +171,13 @@ pub fn tool() -> Tool {
     Tool::new(
         NAME,
         format!(
-            "Create a NEW deck for the user from another site's deck: either `url`, a public \
-             deck link (`provider` \"archidekt\"; Moxfield links are disabled — paste its \
-             export instead), or `content`, a pasted deck export with its `format` (\"text\": \
-             one card per line such as \"1 Sol Ring (C21) 263\" or \"4 Lightning Bolt\", foil \
-             tagged \"*F*\", section headers such as \"Commander\" or \"Sideboard\" on their \
-             own lines; \"csv\": the provider's deck CSV) and an optional `name`. The source's \
-             categories and boards become the deck's sections (the commander goes in the \
-             section named \"Commander\"); with `auto_categorize` (default true) a plain \
-             mainboard is filed into type sections. At most {MAX_DECK_IMPORT_ROWS} card rows; \
-             the whole request is capped at 256 KiB. Cards not in the catalog are left out \
-             (and counted, with a sample of up to 20); if none match, no deck is created. It \
-             never changes an existing deck or the collection — to add cards to a deck use \
-             add_deck_cards. Returns the new deck (deck_id, name, format, card count, …) and \
-             the match counts. For pasted `content`, `preview: true` returns that answer — \
-             the deck it would create, without a `deck_id` — with nothing created; a link \
-             cannot be previewed. {} {DECK_IMPORT_CONFIRMATION}",
+            "Create a NEW deck from another site's deck: exactly one of `url` and `content`. \
+             The source's categories and boards become sections (the commander goes in the \
+             section named \"Commander\"). At most {MAX_DECK_IMPORT_ROWS} card rows; the \
+             request is capped at 256 KiB. Cards not in the catalog are left out (counted, up \
+             to 20 sampled); if none match, no deck is created. Never changes an existing deck \
+             (that is add_deck_cards) or the collection. Returns the new deck and the match \
+             counts. {} {DECK_IMPORT_CONFIRMATION}",
             rate::DECK_IMPORT.sentence()
         ),
         input_schema::<ImportDeckInput>(),

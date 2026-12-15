@@ -813,10 +813,10 @@ no image (what a full row's `image_url: null` says). A compact `list_holdings` r
 `{ ...CardLine, quantity, foil_quantity, no_image? }` with the same marker (a held row has no
 `image_url` to be `null`, so the marker is the only way to tell). Absent or `false`, the wire
 shape is unchanged (no `links`, no `no_image`). The descriptions (`tools::COMPACT_HINT`, true for
-all three: "its links (and its set name, where the row carries one)") say to use it for long
-listings and that before changing the collection the image link is still shown — built from
-`links.card_image`, never for a `no_image: true` card, or read from a non-compact lookup — and
-each says how an imageless compact card is marked.
+all three: "cards drop their links (and set name, where the row has one)") say to use it for
+long listings and that before changing the collection the image link is still shown — from
+`links.card_image`, never for a `no_image: true` card, or a non-compact lookup — which is also
+how each says an imageless compact card is marked.
 
 | Tool | Annotations | Input | Output |
 |------|-------------|-------|--------|

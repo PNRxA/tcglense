@@ -48,19 +48,19 @@ pub const MAX_PROVIDER_CHARS: usize = 50;
 /// The REST paste route's "nothing was sent" message, for the tool's pasted content.
 const EMPTY_CONTENT: &str = "paste your collection first";
 
-/// How an import is applied to the collection — the REST import's reconcile modes.
+// How an import is applied to the collection — the REST import's reconcile modes. Each mode
+// is described once, in `import_collection`'s description (no `///` docs here: they would
+// repeat it in the schema).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "lowercase")]
 pub enum ImportMode {
-    /// Add the imported counts on top of what the user already owns (the default).
+    // Add the imported counts on top of what the user already owns (the default).
     #[default]
     Merge,
-    /// Set each imported card to the imported counts; cards not in the import are left as
-    /// they are.
+    // Set each imported card to the imported counts; other cards are left as they are.
     Overwrite,
-    /// Make the collection exactly the import: set the imported cards and DELETE every owned
-    /// card the import does not contain.
+    // Make the collection exactly the import: DELETE every owned card it does not contain.
     Replace,
 }
 
@@ -96,36 +96,33 @@ impl From<ReconcileMode> for ImportMode {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct ImportCollectionInput {
-    /// The pasted collection: a card list, one card per line ("2 Sol Ring (C21) 263", foil
-    /// copies tagged "*F*", or just "4 Lightning Bolt"), or the whole text of a ManaBox,
-    /// Mythic Tools, Archidekt or Moxfield collection CSV export. The format is detected.
-    /// Give exactly one of `content` and `url`.
+    /// A card list, one per line ("2 Sol Ring (C21) 263", "*F*" for foil; "4 Lightning
+    /// Bolt" takes the newest printing), or the whole text of a ManaBox, Mythic Tools,
+    /// Archidekt or Moxfield collection CSV export (format detected).
     #[serde(default)]
     #[schemars(with = "String")]
     pub content: Option<String>,
-    /// A public collection link (or id) at the `provider`, e.g.
-    /// "https://archidekt.com/collection/v2/12345". Give exactly one of `content` and `url`.
+    /// A public Archidekt collection link (or id), e.g.
+    /// "https://archidekt.com/collection/v2/12345". Moxfield links are disabled (paste its
+    /// CSV export); ManaBox and Mythic Tools have no links.
     #[schemars(length(max = 500))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub url: Option<String>,
-    /// With `url` only: whose link it is — "archidekt" (Moxfield links cannot be imported;
-    /// paste its CSV export as `content` instead).
+    /// With `url`: "archidekt".
     #[schemars(length(max = 50))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub provider: Option<String>,
-    /// How the import is applied: "merge" (default — adds on top), "overwrite" (sets the
-    /// imported cards' counts) or "replace" (the collection becomes exactly the import:
-    /// everything else is deleted).
+    // How the import is applied (default merge) — the description says what each mode does.
     #[serde(default)]
     #[schemars(with = "ImportMode")]
     pub mode: Option<ImportMode>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg" (the only game).
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
-    /// true to preview: nothing is written, and the answer is what the call would return, marked `preview: true`. Default false.
+    /// Pasted content only: true answers the same counts, importing nothing.
     #[serde(default)]
     #[schemars(with = "bool")]
     pub preview: Option<bool>,
@@ -134,10 +131,9 @@ pub struct ImportCollectionInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct GetImportJobInput {
-    /// The `job_id` import_collection returned for a link import.
     #[schemars(range(min = 1))]
     pub job_id: u64,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg" (the only game).
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -278,26 +274,17 @@ pub fn import_tool() -> Tool {
     Tool::new(
         IMPORT_NAME,
         format!(
-            "Import cards into the user's card collection — a one-off import (nothing is \
-             remembered or synced afterwards) from exactly one of: `content`, a pasted card \
-             list (one card per line, e.g. \"2 Sol Ring (C21) 263\", \"1 Sol Ring (C21) 263 \
-             *F*\" for foil, or \"4 Lightning Bolt\", which takes the newest printing) or the \
-             whole text of a ManaBox, Mythic Tools, Archidekt or Moxfield collection CSV \
-             export (detected from its header); or `url`, a public collection link with its \
-             `provider` (\"archidekt\"; Moxfield links are disabled — paste its CSV export \
-             instead; ManaBox and Mythic Tools have no links). The whole request is capped \
-             at 256 KiB, so split a longer paste into several merge calls. `mode`: \"merge\" \
-             (default) adds the imported counts on top of what the user owns; \"overwrite\" \
-             sets each imported card to the imported counts and leaves other cards alone; \
-             \"replace\" makes the collection exactly the import — every owned card not in \
-             it is DELETED (refused when nothing in the import matches the catalog, so the \
-             collection is never wiped). A card naming a printing that is not in the catalog \
-             is skipped, never swapped for another printing. Pasted content is imported now \
-             and the answer has the counts (matched, skipped with a sample of up to 20, \
-             copies, removed); a link is queued in the background and answers a job_id for \
-             get_import_job. `preview: true` (pasted content only — a link cannot be \
-             previewed) answers the same counts without importing anything. Never touches \
-             the wish list or decks. {} {COLLECTION_IMPORT_CONFIRMATION}",
+            "Import cards into the user's collection, one-off (nothing stays synced), from \
+             exactly one of `content` and `url`. `mode`: \"merge\" (default) adds the \
+             imported counts on top; \"overwrite\" sets each imported card to its imported \
+             counts, leaving other cards alone; \"replace\" makes the collection exactly the \
+             import — every owned card not in it is DELETED (refused when nothing in the \
+             import matches the catalog, so it never wipes the collection). A card naming a \
+             printing not in the catalog is skipped, never swapped for another. Pasted content \
+             is imported at once and answers the counts (a sample of up to 20 skipped cards); \
+             a link runs in the background and answers a job_id for get_import_job. The \
+             request is capped at 256 KiB: split a longer paste into several merge calls. \
+             Never touches the wish list or decks. {} {COLLECTION_IMPORT_CONFIRMATION}",
             rate::COLLECTION_IMPORT.sentence()
         ),
         input_schema::<ImportCollectionInput>(),
@@ -309,11 +296,10 @@ pub fn import_tool() -> Tool {
 pub fn job_tool() -> Tool {
     Tool::new(
         JOB_NAME,
-        "Read a collection link import started by import_collection: its status (\"queued\" \
-         while it waits its turn, \"running\" with the rows fetched so far, \"complete\" with \
-         what it did — counts, skipped cards with a sample of up to 20, copies, removed — or \
-         \"error\" with why). Only the user's own jobs; a finished job is kept for 15 minutes, \
-         and an unknown or expired job_id is \"import job not found\".",
+        "The status of a collection link import from import_collection: \"queued\", \
+         \"running\" (rows fetched so far), \"complete\" (what it did) or \"error\" (why). \
+         The user's own jobs only; a finished job is kept 15 minutes, and an unknown or \
+         expired job_id is \"import job not found\".",
         input_schema::<GetImportJobInput>(),
     )
     .with_title("Get import job")

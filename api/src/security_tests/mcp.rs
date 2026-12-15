@@ -707,7 +707,12 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
     assert_eq!(deck_add["properties"]["items"]["maxItems"], 100);
     assert_eq!(deck_add["required"], json!(["deck_id", "items"]));
     let product = by_name("get_product");
-    let sections = product["properties"]["section"].to_string();
+    // The section values are the schema's enum (the `$ref`'d definition), not prose.
+    assert_eq!(
+        product["properties"]["section"]["$ref"],
+        "#/$defs/ProductSection"
+    );
+    let sections = product["$defs"]["ProductSection"]["enum"].to_string();
     for key in ["contains", "exclusive", "booster", "variable"] {
         assert!(sections.contains(key), "{sections}");
     }

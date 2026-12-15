@@ -26,23 +26,21 @@ const MAX_SLUG: usize = 200;
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct LoadPlayDeckInput {
-    /// The table's invite code (you must have joined it with join_play_room).
+    /// Invite code of a table you joined.
     pub room_code: String,
-    /// One of the user's decks: its deck_id from list_decks. Give exactly one of deck_id /
-    /// precon.
+    /// From list_decks. Give exactly one of deck_id / precon.
     #[serde(default)]
     #[schemars(with = "i64")]
     pub deck_id: Option<i64>,
-    /// A published preconstructed deck: its slug from search_precons. Give exactly one of
-    /// deck_id / precon.
+    /// A precon's slug from search_precons.
     #[serde(default)]
     #[schemars(with = "String")]
     pub precon: Option<String>,
-    /// Say you're ready once it is loaded (default true; loading always clears ready first).
+    /// Say you're ready once loaded. Default true (a load always clears ready first).
     #[serde(default)]
     #[schemars(with = "bool")]
     pub ready: Option<bool>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -58,15 +56,12 @@ pub fn tool() -> Tool {
     Tool::new(
         NAME,
         format!(
-            "Load the deck you will play into your assistant seat at a play table, before the \
-             game starts: one of the user's decks (deck_id from list_decks) or a published \
-             precon (precon, a slug from search_precons). Commander tables put the deck's \
-             commander in the command zone; a companion starts in the command zone in every \
-             format, and the sideboard in your own sideboard — cards outside the game only you \
-             see (the others see its count), which move_card brings in once the game starts; \
-             the maybeboard stays out. Loading \
-             again replaces the deck. With ready (default true) your seat says it is ready; \
-             the host starts the game in the TCGLense app. {PLAY_CARVE_OUT}"
+            "Load the deck you will play into your assistant seat before the game starts: one \
+             of the user's decks or a published precon. Commander tables put its commander in \
+             the command zone; a companion starts there in every format; the sideboard goes to \
+             your own sideboard (cards outside the game only you see; others see its count), \
+             which move_card brings in during the game; the maybeboard stays out. Loading again \
+             replaces the deck. The host starts the game in the TCGLense app. {PLAY_CARVE_OUT}"
         ),
         input_schema::<LoadPlayDeckInput>(),
     )

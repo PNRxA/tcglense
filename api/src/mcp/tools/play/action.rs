@@ -25,8 +25,8 @@ use serde::{Deserialize, Serialize};
 use crate::handlers::tools::play::registry::{CallerBatch, CallerError};
 use crate::play::engine::ActionError;
 use crate::play::types::{
-    Action, CardId, DayNight, Designation, LibraryEnd, PLAYER_COUNTERS, Phase, Placement,
-    RandomHandOutcome, SeatFlag, SeatId, Zone,
+    Action, CardId, DayNight, Designation, LibraryEnd, Phase, Placement, RandomHandOutcome,
+    SeatFlag, SeatId, Zone,
 };
 
 use super::super::{ToolContext, ToolFailure, input_schema, resolve_game, write};
@@ -36,7 +36,7 @@ use super::{PLAY_CARVE_OUT, assistant_seat, room_not_found};
 
 pub const NAME: &str = "play_action";
 
-/// Where a card goes (the engine's `Zone`). `sideboard` is your own cards outside the game.
+// Where a card goes (the engine's `Zone`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "snake_case")]
@@ -64,8 +64,9 @@ impl From<PlayZone> for Zone {
     }
 }
 
-/// Where in an ordered zone (the engine's `Placement`): "top", "bottom", or
-/// {"from_top": n} — n-th from the top, 1 = the top (a shorter zone puts it on the bottom).
+// The engine's `Placement`.
+/// Where in an ordered zone (default "top"): {"from_top": n} is n-th from the top, 1 = the
+/// top (past the end = the bottom). The sideboard ignores it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "snake_case")]
@@ -85,7 +86,7 @@ impl From<PlayPlacement> for Placement {
     }
 }
 
-/// Which end of your library (the engine's `LibraryEnd`).
+// Which end of the library (the engine's `LibraryEnd`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "snake_case")]
@@ -103,8 +104,8 @@ impl From<PlayLibraryEnd> for LibraryEnd {
     }
 }
 
-/// A public pile a card can be picked from at random (the engine's `Zone`, narrowed to the
-/// two `random_card` accepts).
+// A public pile a card can be picked from at random (the engine's `Zone`, narrowed to the
+// two `random_card` accepts).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "snake_case")]
@@ -122,17 +123,14 @@ impl From<PlayPileZone> for Zone {
     }
 }
 
-/// What happens to the cards picked at random from your hand (the engine's
-/// `RandomHandOutcome`).
+// What happens to the cards picked at random from the hand (the engine's
+// `RandomHandOutcome`) — described on `random_from_hand`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "snake_case")]
 pub enum PlayRandomHandOutcome {
-    /// Into your graveyard.
     Discard,
-    /// Into your exile.
     Exile,
-    /// They stay in your hand, revealed to the table.
     Reveal,
 }
 
@@ -146,7 +144,7 @@ impl From<PlayRandomHandOutcome> for RandomHandOutcome {
     }
 }
 
-/// A step of the turn (the engine's `Phase`) — a shared pointer, nothing is enforced by it.
+// A step of the turn (the engine's `Phase`) — described on `set_phase`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "snake_case")]
@@ -174,14 +172,13 @@ impl From<PlayPhase> for Phase {
     }
 }
 
-/// A table-wide designation one seat holds at a time (the engine's `Designation`).
+// A table-wide designation one seat holds at a time (the engine's `Designation`) —
+// described on `set_designation`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "snake_case")]
 pub enum PlayDesignation {
-    /// The monarch (draws a card at the end of their turn — do that yourself).
     Monarch,
-    /// The initiative (venture into the Undercity — track the room yourself).
     Initiative,
 }
 
@@ -194,7 +191,7 @@ impl From<PlayDesignation> for Designation {
     }
 }
 
-/// Day or night (the engine's `DayNight`).
+// Day or night (the engine's `DayNight`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "snake_case")]
@@ -212,12 +209,12 @@ impl From<PlayDayNight> for DayNight {
     }
 }
 
-/// An on/off designation of your own seat (the engine's `SeatFlag`).
+// An on/off designation of the actor's own seat (the engine's `SeatFlag`) — described on
+// `set_seat_flag`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "snake_case")]
 pub enum PlaySeatFlag {
-    /// The city's blessing (Ascend) — once you have it, you keep it for the game.
     CitysBlessing,
 }
 
@@ -229,43 +226,34 @@ impl From<PlaySeatFlag> for SeatFlag {
     }
 }
 
-/// One move at your seat. `card` is always a card id from get_play_table (the table's own id,
-/// never a catalog id); a seat id comes from its seats.
+// The rules every variant shares are stated once, on the enum; a variant's own doc says only
+// what is specific to it (the re-minted ids are in the tool description, beside
+// `removed_card_ids`). Variants whose name and fields say it all carry no doc.
+/// One move at your seat, by `type`. `card` / `cards` are the table's ids from get_play_table,
+/// never catalog ids; seat ids come from its seats; n is at most 30. Omit x and y: a card
+/// arriving on a battlefield joins the row for its type beside what is there (give
+/// both or neither — 0–1, its centre — only to place it somewhere particular). Any zone change
+/// clears a card's counters; a token leaving the battlefield ceases to exist. A face-down card
+/// in exile may be looked at only by its visible_to seat (not its owner, unless that seat);
+/// that seat or its owner may move it (onto your battlefield; any other zone is its owner's),
+/// turn it up or pass the look with let_look; it carries no counters.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PlayAction {
-    /// Draw n cards (1–30) from the top of your library.
     Draw {
         n: u32,
     },
-    /// Shuffle your library (every card in it gets a new id).
     Shuffle,
-    /// Shuffle your hand into your library and draw hand_size (every card in both gets a new
-    /// id).
+    /// Shuffle your hand into your library and draw hand_size.
     Mulligan {
         hand_size: u32,
     },
-    /// Move a card you control to one of your zones: cast or play it (battlefield), discard
-    /// (graveyard), exile, bounce (hand), put it into your library (placement "top", "bottom" or
-    /// {"from_top": n} — n-th from the top, 1 = the top).
-    /// face_down puts it onto the battlefield face down, or with zone exile into its owner's
-    /// exile face down (foretell, hideaway): only you may then look at it, until you hand the
-    /// look on with let_look (moving a card already face down within exile keeps whoever had the
-    /// look, or nobody). A face-down exiled card whose visible_to is you is yours to move
-    /// even if another seat owns it (onto your battlefield; any other zone is its owner's).
-    /// Going face down from your library, an unrevealed hand card or your sideboard gives the
-    /// card a new id, and so does a face-down card returning to a hand, library or sideboard:
-    /// read the new id from the answer (the old id is in removed_card_ids). Omit x and y: the table files the
-    /// card into the row for its type (creatures, other permanents, artifacts, lands) beside
-    /// what is already there. Give x/y (0–1, the card's centre on your battlefield) only to
-    /// put a card somewhere particular — both or neither: one alone puts the other at the
-    /// middle. A token that leaves the battlefield ceases to exist. face (battlefield, face
-    /// up only) plays a double-faced card showing that face: 1 = its back (a modal
-    /// double-faced card cast as its back face); omitted = its front. Your sideboard (cards
-    /// outside the game — a companion is in the command zone instead): move a card from it
-    /// with its id (a wish → hand, a companion-style cast → battlefield, face as above), or
-    /// put one of your own non-token cards into it.
+    /// Move a card you control. face_down: onto the battlefield face down, or with zone exile
+    /// into its owner's exile face down (foretell, hideaway), visible_to you (a move within
+    /// exile keeps its looker). face (battlefield, face up): 1 = a double-faced card's back;
+    /// omitted = its front. From your sideboard (cards outside the game): a wish → hand, a
+    /// companion-style cast → battlefield; into it only your own non-token cards.
     MoveCard {
         card: CardId,
         zone: PlayZone,
@@ -285,11 +273,9 @@ pub enum PlayAction {
         #[schemars(with = "u8")]
         face: Option<u8>,
     },
-    /// Move a library card you were just shown by look_top / search_library, or one on top of
-    /// your library that you show the table (library_top) — a tutor, a scry to the bottom,
-    /// playing the revealed top card. Onto the battlefield, omit x and y as for move_card;
-    /// face_down with zone exile exiles it face down (hideaway) as for move_card (a card the
-    /// table was not shown gets a new id).
+    /// Move a library card you were shown (look_top / search_library) or that is in your
+    /// library_top — a tutor, a scry to the bottom, playing the revealed top. face_down as
+    /// for move_card.
     MoveLibraryCard {
         card: CardId,
         zone: PlayZone,
@@ -306,25 +292,20 @@ pub enum PlayAction {
         #[schemars(with = "bool")]
         face_down: Option<bool>,
     },
-    /// Put the top cards you were shown (by look_top / search_library, or revealed on top of
-    /// your own library — its library_top) back on top in this order (first = new top).
+    /// Put top cards you were shown (peeked, or your library_top) back on top in this order,
+    /// first = the new top.
     ReorderTop {
         cards: Vec<CardId>,
     },
-    /// Put library cards you were shown by look_top / search_library, or revealed on top of
-    /// your own library (its library_top), on the bottom of your library in a random order
-    /// the table draws ("the rest on the bottom in a random order"); they need not be the
-    /// top ones. They get new card ids there.
+    /// Put library cards you were shown (peeked, or your library_top; not only top ones) on
+    /// the bottom in a random order the table draws. They get new ids.
     BottomRandom {
         cards: Vec<CardId>,
     },
-    /// Move n cards (1–30) straight off the top (from omitted or "top") or the bottom of your
-    /// library without looking at them first: mill (graveyard), "exile the top card" (exile),
-    /// put it onto the battlefield (face_down true to manifest or cloak), or into your hand.
-    /// With zone exile, face_down true exiles them face down without anyone looking — nobody,
-    /// you included, may look at them (their visible_to is absent) until let_look names a seat;
-    /// each gets a new id. Battlefield cards are placed for you. Nothing is shown to you
-    /// privately.
+    /// Move n cards off the top (default) or bottom of your library unseen: mill, exile,
+    /// battlefield (face_down: manifest, cloak) or hand. face_down with exile: face down with
+    /// no visible_to — nobody, you included, may look until let_look names a seat. Nothing is
+    /// shown to you.
     MoveFromLibrary {
         n: u32,
         zone: PlayZone,
@@ -335,81 +316,70 @@ pub enum PlayAction {
         #[schemars(with = "bool")]
         face_down: Option<bool>,
     },
-    /// Reveal the top n cards (1–30) of your library to the whole table, where they are (they
-    /// show in your seat's library_top); n 0 stops. A draw, shuffle or reordering ends it;
-    /// putting some of them on the bottom hides just those.
+    /// Reveal your top n to the table in place (your library_top); 0 stops. A draw, shuffle
+    /// or reorder ends it; putting some on the bottom hides just those.
     RevealTop {
         n: u32,
     },
-    /// Play with the top card of your library revealed to the table (on true — Future Sight,
-    /// Courser of Kruphix), whichever card is on top; on false stops.
+    /// Play with your library's top card revealed, whichever it is (Future Sight, Courser of
+    /// Kruphix); false stops.
     KeepTopRevealed {
         on: bool,
     },
-    /// Tap (tapped true) or untap one of your permanents.
     Tap {
         card: CardId,
         tapped: bool,
     },
-    /// Untap everything you control.
     UntapAll,
-    /// Transform / flip a double-faced card to its other face.
+    /// Transform / flip a double-faced card.
     ToggleFace {
         card: CardId,
     },
-    /// Turn one of your permanents face down or face up — or a card in exile: face down (your
-    /// own, then only you may look at it) or face up (a face-down one you own or may look at;
-    /// it becomes public).
+    /// Turn your permanent, or a card in exile, face down or up. Down in exile: your own card,
+    /// then only you may look. Up: one you own or may look at; it becomes public.
     SetFaceDown {
         card: CardId,
         face_down: bool,
     },
-    /// Let one seat look at a face-down card in exile (seat; yourself included), or nobody
-    /// (seat omitted). Only its owner or the seat that may look at it now (its visible_to)
-    /// can; that seat may then look at, move and turn up the card. The log never names it.
-    /// Refused for a seat out of the game, or for the seat that may already look.
+    /// Let one seat (yourself included) look at a face-down exiled card, or nobody (seat
+    /// omitted). Only its owner or its visible_to may; the log never names it. Refused for a
+    /// seat out of the game or the seat that already may look.
     LetLook {
         card: CardId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(with = "SeatId")]
         seat: Option<SeatId>,
     },
-    /// Add delta (negative removes) to a named counter ("+1/+1", "loyalty", "charge", "time",
-    /// …) on a card you control on the battlefield, or one of your own in your graveyard,
-    /// exile or command zone (a suspended card's time counters go on after it is exiled) —
-    /// never in a hand, library or sideboard, nor on a face-down card in exile. Counters fall
-    /// off whenever a card changes zones (and when one is turned face down in exile). A change
-    /// that leaves the count where it was (removing one at zero) is refused.
+    /// Add delta (negative removes) to a named counter ("+1/+1", "loyalty", "time", …) on a
+    /// card you control on the battlefield, or your own in your graveyard, exile or command
+    /// zone (suspend: exile it first) — never in a hand, library or sideboard. A change that
+    /// leaves the count as it was (removing at zero) is refused.
     Counter {
         card: CardId,
         name: String,
         delta: i32,
     },
-    /// Record that you cast your own commander from the command zone (delta 1; -1 corrects a
-    /// mistake): its count shows as commander_casts, and the commander tax is twice it. It is
-    /// not a counter — it stays with the card through every zone. Record it when you cast the
-    /// commander, and pay the tax yourself.
+    /// Record casting your commander from the command zone (delta 1; -1 corrects): it shows
+    /// as commander_casts and the commander tax is twice it — pay the tax yourself. Not a
+    /// counter: it stays through zone changes.
     CommanderCast {
         card: CardId,
         delta: i32,
     },
-    /// Reveal (or stop revealing) a card in your hand to the table.
+    /// Reveal (or stop revealing) a hand card to the table.
     Reveal {
         card: CardId,
         revealed: bool,
     },
-    /// Reveal your whole hand to the table (revealed true — "target player reveals their
-    /// hand") or stop revealing it (false), in one move. Only the cards in your hand now: a
-    /// card you draw later is not revealed. Refused when every card in your (non-empty) hand
-    /// is already revealed — nothing would change.
+    /// Reveal (or stop revealing) your whole hand as it is now; later draws aren't revealed.
+    /// Refused when every card of a non-empty hand is already revealed.
     RevealHand {
         revealed: bool,
     },
-    /// Show cards in your hand to ONE other seat only (seat: its seat id) — "target opponent
-    /// looks at your hand" — or stop (shown false). Omit cards for your whole hand as it is
-    /// now (stopping: every card shown to that seat), or list the hand card ids to show. Each
-    /// card stays shown to that seat until it leaves your hand or you stop; a card drawn later
-    /// is not shown. The log says how many cards and to whom, never which.
+    /// Show hand cards to ONE seat only ("target opponent looks at your hand"), or stop
+    /// (shown false). cards omitted = your whole hand now (stopping: all shown to that seat).
+    /// A card stays shown until it leaves your hand or you stop; later draws aren't shown. The
+    /// log says how many and to whom, never which.
     ShowHand {
         seat: SeatId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -424,9 +394,7 @@ pub enum PlayAction {
         #[schemars(with = "u32")]
         to: Option<CardId>,
     },
-    /// Gain control of another seat's permanent. Omit x and y: it joins the row for its
-    /// type on your battlefield (give both or neither — one alone puts the other at the
-    /// middle).
+    /// Gain control of another seat's permanent, onto your battlefield.
     TakeControl {
         card: CardId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -436,16 +404,13 @@ pub enum PlayAction {
         #[schemars(with = "f32")]
         y: Option<f32>,
     },
-    /// Hand one of your permanents to another seat still in the game (to = its seat id): it
-    /// joins the row for its type on their battlefield. Its owner never changes.
+    /// Give your permanent to a seat still in the game (to); its owner never changes.
     GiveControl {
         card: CardId,
         to: SeatId,
     },
-    /// Create count (1–20) identical tokens on your battlefield: a name, and optionally a type
-    /// line, power/toughness ("2/2") and colours (W U B R G). Omit x and y: each token takes
-    /// the next free place in the row for its type line, side by side (give both or neither —
-    /// one alone puts the other at the middle).
+    /// Create count (1–20) identical tokens on your battlefield, side by side; optional
+    /// type_line, power_toughness ("2/2"), colors (W U B R G).
     CreateToken {
         name: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -468,45 +433,41 @@ pub enum PlayAction {
         #[serde(default = "one")]
         count: u32,
     },
-    /// Make a token copy of any card you can see on a battlefield or in a graveyard, exile or
-    /// command zone — any seat's, never a hand, a library or a sideboard. The copy is yours,
-    /// on your battlefield (beside the original when that is your own permanent), and as a
-    /// token it ceases to exist when it leaves the battlefield. It has no counters: add them
-    /// yourself.
+    /// Token copy, on your battlefield (beside the original if yours), of a card you can see
+    /// on any seat's battlefield, graveyard, exile or command zone — never a hand, library or
+    /// sideboard. No counters: add them yourself.
     CloneCard {
         card: CardId,
     },
-    /// Change your own life total by delta (negative = lose life).
+    /// Change your own life total by delta.
     Life {
         delta: i32,
     },
-    /// Change one of your own player counters by delta. Any name (1–24 characters and at
-    /// most 48 bytes, stored lowercase) — e.g. poison, energy, experience, rad, ticket, speed, storm, or
-    /// ring (the Ring's temptation level); at most 12 different ones at once. A change that
-    /// leaves the count where it was (removing one at zero) is refused.
+    /// Change one of your own player counters by delta: any name (≤ 24 characters, 48 bytes;
+    /// stored lowercase), e.g. poison, energy, rad, speed, ring (the Ring's temptation);
+    /// at most 12 at once. A change that leaves the count as it was is refused.
     PlayerCounter {
         name: String,
         delta: i32,
     },
-    /// Commander damage you TOOK from from_seat's commander (it does not change life — record
-    /// that with life too).
+    /// Commander damage you TOOK from from_seat's commander; record the life loss with life
+    /// too.
     CommanderDamage {
         from_seat: SeatId,
         delta: i32,
     },
-    /// Become the monarch or take the initiative (held true — from whoever has it), or give
-    /// it up (held false — only if you hold it). Only the designation is recorded: do its
-    /// draw or venture yourself.
+    /// Become the monarch / take the initiative (held true, from whoever has it) or give it
+    /// up (false, only if yours). Only recorded: do the monarch's draw or the venture yourself.
     SetDesignation {
         designation: PlayDesignation,
         held: bool,
     },
-    /// Turn one of your own seat's flags on or off (the city's blessing).
+    /// Your own seat's flag: citys_blessing (Ascend), kept for the game once on.
     SetSeatFlag {
         flag: PlaySeatFlag,
         on: bool,
     },
-    /// Make it day or night; omit value to clear it.
+    /// value omitted clears it.
     SetDayNight {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(with = "PlayDayNight")]
@@ -514,12 +475,11 @@ pub enum PlayAction {
     },
     /// End your turn: the next seat still in the game becomes active.
     PassTurn,
-    /// Move the turn's pointer to a phase.
+    /// Move the turn's phase pointer (shared, enforces nothing).
     SetPhase {
         phase: PlayPhase,
     },
-    /// Roll count dice (1–20, default 1) with this many sides (2–1000). The table draws every
-    /// result and logs them (and their total) for everyone.
+    /// Roll count dice (1–20, default 1) with sides 2–1000.
     Roll {
         sides: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -527,24 +487,20 @@ pub enum PlayAction {
         count: Option<u32>,
     },
     FlipCoin,
-    /// "Discard / exile / reveal N cards at random": the table picks count cards (1–20; more
-    /// than your hand holds takes the whole hand) at random from YOUR hand — you never choose
-    /// which, and every card counts the same, revealed, shown or not — and discards them
-    /// (graveyard), exiles them, or reveals them (they stay in your hand, revealed exactly as
-    /// by reveal / reveal_hand). A card that leaves your hand stops being revealed or shown.
-    /// A reveal is refused when every card in your hand is already revealed. The log names the
-    /// cards picked.
+    /// The table picks count (1–20; more than your hand = all of it) cards at random from
+    /// YOUR hand — every card equally, revealed, shown or not — and discards, exiles or
+    /// reveals them (they stay in hand, revealed as by reveal_hand). A card leaving your hand
+    /// stops being revealed or shown. reveal is refused if every hand card is already
+    /// revealed. The log names the picks.
     RandomFromHand {
         count: u32,
         outcome: PlayRandomHandOutcome,
     },
-    /// "A card at random from a graveyard / exile": the table picks one card at random from
-    /// any seat's graveyard or exile (seat — yours or another's) and names it in the log.
-    /// Only cards everyone can read are picked: never a face-down exiled card, not even one
-    /// you may look at (naming one in cards is refused). cards (card ids in that zone, at most
-    /// 100) limits the pick to those — e.g. only the creature cards — and the log says how
-    /// many of how many face-up cards. Nothing moves: to act on the pick, its owner moves it
-    /// with move_card.
+    /// The table picks one card at random from seat's (any seat's) graveyard or exile and
+    /// names it in the log. Only face-up cards: never a face-down exiled card, not even one
+    /// you may look at (naming one in cards is refused). cards (≤ 100 ids in that zone)
+    /// limits the pick, e.g. to the creatures. Nothing moves: its owner moves it with
+    /// move_card.
     RandomCard {
         seat: SeatId,
         zone: PlayPileZone,
@@ -552,36 +508,30 @@ pub enum PlayAction {
         #[schemars(with = "Vec<CardId>")]
         cards: Option<Vec<CardId>>,
     },
-    /// "A player / opponent at random": the table picks one seat still in the game (with
-    /// opponent true, never yours) and names it in the log. Nothing else changes — it does
+    /// The table picks a seat still in the game (opponent: never yours) and logs it; it does
     /// not pass the turn.
     RandomPlayer {
         #[serde(default)]
         opponent: bool,
     },
-    /// Say something to the table (shown in the log) — what the log of your moves can't say:
-    /// targets, choices, reasons.
+    /// A line in the log.
     Chat {
         text: String,
     },
-    /// Look at the top n cards of your library (answered to you alone, in `peek`).
+    /// Look at your top n, in `peek` (to you alone).
     LookTop {
         n: u32,
     },
-    /// Look through your whole library (answered to you alone, in `peek`).
+    /// Look through your library, in `peek` (to you alone).
     SearchLibrary,
-    /// Concede: you are out of the game (the last seat standing wins).
+    /// You are out of the game (the last seat standing wins).
     Concede,
-    /// Move many cards you control (1–400 distinct card ids, none from a library) to one of
-    /// your zones in one move — discard a hand, exile a graveyard, put several back on your
-    /// library. All or nothing: one card you can't move refuses the whole move. No position:
-    /// battlefield arrivals each take the next free place in the row for their type. For the
-    /// library, graveyard, exile or command zone the list is the final top-to-bottom order
-    /// (placement top, the default, puts the first listed on top; bottom puts the last listed
-    /// at the very bottom; from_top N puts the block in with the first listed N-th from the
-    /// top). face_down puts them all onto the battlefield face down; they enter on their
-    /// front face (use move_card to play one on its back). One move: it is not `actions`,
-    /// which makes several moves in a row — though it may be one of them.
+    /// Move 1–400 distinct cards you control (none from a library) to one zone as ONE move
+    /// (not `actions`), all or nothing. face_down: all onto the battlefield face down;
+    /// otherwise they enter on their front face (move_card plays one on its back). Into the
+    /// library, graveyard, exile or command zone the list is the final top-to-bottom order:
+    /// top (default) puts the first on top, bottom the last at the very bottom, from_top n the
+    /// first n-th from the top.
     MoveCards {
         cards: Vec<CardId>,
         zone: PlayZone,
@@ -592,21 +542,20 @@ pub enum PlayAction {
         #[schemars(with = "bool")]
         face_down: Option<bool>,
     },
-    /// Tap (tapped true) or untap many of your permanents (1–400 distinct card ids) in one
-    /// move. All or nothing.
+    /// Tap or untap 1–400 distinct permanents of yours as one move, all or nothing.
     TapCards {
         cards: Vec<CardId>,
         tapped: bool,
     },
-    /// Add delta (negative removes) to a named counter on each of many permanents you control
-    /// (1–400 distinct card ids) in one move. All or nothing.
+    /// Add delta to a named counter on 1–400 distinct permanents you control as one move,
+    /// all or nothing.
     CounterCards {
         cards: Vec<CardId>,
         name: String,
         delta: i32,
     },
-    /// Shuffle your hand into your library, then draw n (0–30; omit it to draw as many as the
-    /// hand held) — a "wheel". Not a mulligan: use mulligan for that.
+    /// Shuffle your hand into your library and draw n (0–30; omitted = the hand's size) — a
+    /// wheel, not a mulligan.
     RedrawHand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(with = "u32")]
@@ -830,32 +779,26 @@ const TOO_FAST: &str = "too many moves at once at this table — nothing was cha
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct PlayActionInput {
-    /// The table's invite code (you must have joined it with join_play_room).
+    /// Invite code of a table you joined.
     pub room_code: String,
-    /// One move, by its `type`. Give this or `actions`, not both.
+    /// One move. Give this or `actions`.
     #[serde(default)]
     #[schemars(with = "PlayAction")]
     pub action: Option<PlayAction>,
-    /// Several moves (1–20) made in order in one call, stopping at the first one the table
-    /// refuses (the ones before it stay made). look_top / search_library only as the last.
-    /// Give this or `action`, not both.
+    /// Several moves, in order. Give this or `action`.
     #[serde(default)]
     #[schemars(with = "Vec<PlayAction>", length(min = 1, max = 20))]
     pub actions: Option<Vec<PlayAction>>,
-    /// "full" (default — the whole table after your moves) or "summary" (whose turn, each
-    /// seat's life and card counts, the newest log lines, and the cards your moves changed as
-    /// your seat sees them now: a fraction of the size).
+    // Described once, on `PlayDetail`.
     #[serde(default)]
     #[schemars(with = "PlayDetail")]
     pub detail: Option<PlayDetail>,
-    /// The newest log id you have seen: the answer's log lines (at most 5, plus one per further
-    /// move of a batch) are then only those after it, and when more came after it than fit,
-    /// `omitted` counts the ones left out — so pass it on your moves too, or chat between your
-    /// moves can go unseen.
+    /// The newest log id you have seen: the answer's log (up to 5 lines, +1 per further move
+    /// of a batch) is then only the lines after it; `omitted` counts any left out.
     #[serde(default)]
     #[schemars(with = "u32")]
     pub after_log_id: Option<u32>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -906,42 +849,32 @@ pub fn tool() -> Tool {
     Tool::new(
         NAME,
         format!(
-            "Make moves at your own assistant seat in a play table's game (after the host has \
-             started it): draw, play or move a card (or many at once), tap, add counters, change your life, make \
-             tokens, reveal your hand or show it to one seat, record a commander cast, take \
-             the monarch or the initiative, set day or night, pass the turn, chat, look at or \
-             reveal the top of your library, mill, roll dice, pick cards or a player at random \
-             (the table draws every random result and logs it for everyone — never decide one \
-             yourself; you learn it from the answer, so a move that depends on it goes in your \
-             next call, not the same batch), concede, … — \
-             `action` is one move, chosen by its `type`; card ids come from get_play_table. \
-             `actions` makes several moves (up to {MAX_BATCH_ACTIONS}) in one call, in order, \
-             stopping at the first one the table refuses (the ones before it stay made: the \
-             answer's `applied` counts them and `refused` names the index and why; if the \
-             first is refused the call is an error and nothing is changed); look_top / search_library only as the last. Batch whatever you would do in a row: \
-             to start your turn, untap_all, draw 1 and set_phase main1; to cast a spell, tap \
-             the lands that pay for it and move_card it, in one call. Each move writes its own \
-             log line the whole table sees (\"Assistant tapped Mountain\"), so a chat — in the \
-             same call — is for what the log can't say (targets, choices, reasons), not a \
-             restatement. You can only act for your own seat: cards you control (and a \
-             face-down card in exile whose visible_to is you), your own life and counters (a \
-             player counter takes any name — the usual ones are {suggested}). The table \
-             enforces ownership, not the rules of Magic — play by the rules honestly \
-             yourself. Answers the table as your seat now sees it, and for \
-             look_top / search_library a `peek` shown only to you. With detail \"summary\" it \
-             answers the table in brief instead — whose turn, each seat's life and card counts, \
-             the newest log lines — plus `changed_cards` (each card your moves changed that \
-             you may see, as it is now, with its table id, name, zone and seat: after a draw, \
-             the cards you drew) and `removed_card_ids` (cards they put where you can't see \
-             them or off the table, and the old id of a card given a new one: a shuffle, going \
-             face down from a library, an unrevealed hand or your sideboard, or a face-down \
-             card returning to a hand or library — read the new id from the answer; a later \
-             move in the same batch naming the old id is refused as an unknown card, so end \
-             the batch there): use it for your moves, and read the full table with \
-             get_play_table when you need the whole board. Pass after_log_id (the newest log \
-             id you have seen) on your moves too: the log is then only the lines since, and \
-             `omitted` counts any it had to leave out. {PLAY_CARVE_OUT}",
-            suggested = PLAYER_COUNTERS.join(", ")
+            "Make moves at your own assistant seat once the host has started the game. `action` is \
+             one move, by its `type`. `actions` makes several moves (up to {MAX_BATCH_ACTIONS}) in \
+             one call, in order, stopping at the first one the table refuses: the moves before it \
+             stay made, `applied` counts them and `refused` gives its index and why (if the first \
+             is refused the call is an error and nothing changed); look_top / search_library only \
+             as the last. Batch whatever you would do in a row: to start your turn, untap_all, \
+             draw 1 and set_phase main1; to cast a spell, tap the lands that pay for it and \
+             move_card it, in one call. The table draws every random result (dice, coin, random \
+             picks) and logs it — never decide one yourself; you learn it from the answer, so a \
+             move that depends on it goes in your next call. Each move logs its own line the whole \
+             table sees (\"Assistant tapped Mountain\"), so a chat — in the same call — is for \
+             what the log can't say (targets, choices, reasons), not a restatement. You act only \
+             for your own seat: cards you control (and a face-down card in exile whose visible_to \
+             is you), your own life and counters. The table enforces ownership, not the rules of \
+             Magic — play by the rules honestly yourself. Answers the table as your seat now sees \
+             it, plus a `peek` only you see after look_top / search_library. With detail \
+             \"summary\" it answers the table in brief plus `changed_cards` (each card your moves \
+             changed that you may see, as it is now: after a draw, the cards you drew) and \
+             `removed_card_ids` (cards now out of your sight or off the table, and the old id of a \
+             card given a new one): use it for your moves, and get_play_table when you need the \
+             whole board. A card gets a new id on a shuffle, mulligan or redraw_hand (library and \
+             hand), on bottom_random, going face down out of a library, an unrevealed hand or your \
+             sideboard, and when a face-down card returns to a hand, library or sideboard: read \
+             the new id from the answer; a later move in the same batch naming the old id is \
+             refused as an unknown card, so end the batch there. Pass after_log_id on your moves \
+             too, or chat between them can go unseen. {PLAY_CARVE_OUT}"
         ),
         input_schema::<PlayActionInput>(),
     )
@@ -1080,6 +1013,23 @@ pub async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore]
+    fn zz_dump_play_tools() {
+        let tools = [
+            super::super::join::join_tool(),
+            super::super::deck::tool(),
+            super::super::table::tool(),
+            tool(),
+            super::super::join::leave_tool(),
+        ];
+        std::fs::write(
+            "/tmp/claude-0/s/770418994133/scratchpad/play_tools.json",
+            serde_json::to_string_pretty(&tools).unwrap(),
+        )
+        .unwrap();
+    }
 
     /// One of every offered move, every optional field filled.
     fn every_offered_move() -> Vec<PlayAction> {

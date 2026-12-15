@@ -38,18 +38,18 @@ pub const UNDO_NAME: &str = "undo_life_change";
 /// Most changes in one `change_life` call.
 pub const MAX_CHANGES: usize = 20;
 
-/// Which of a player's numbers a change moves.
+// Which of a player's numbers a change moves.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "snake_case")]
 pub enum LifeCounter {
-    /// Life total (may go negative).
+    // Life total (may go negative).
     #[default]
     Life,
     Poison,
     Energy,
     Experience,
-    /// Damage dealt to this player by `source_player_id`'s commander.
+    // Damage dealt to this player by `source_player_id`'s commander.
     CommanderDamage,
 }
 
@@ -68,12 +68,12 @@ impl LifeCounter {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct ChangeLifeInput {
-    /// The tracked game's `id` (from list_life_games). It must be active.
+    /// The game's `id` (list_life_games); it must be active.
     pub game_id: i32,
-    /// The changes, 1–20. Each is recorded as its own change (undoable on its own).
+    /// Each is recorded, and undoable, on its own.
     #[schemars(length(min = 1, max = 20))]
     pub changes: Vec<LifeChangeItem>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -82,24 +82,21 @@ pub struct ChangeLifeInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct LifeChangeItem {
-    /// The player's id (from the game's players).
     pub player_id: i32,
-    /// A relative change: -5 for "lost 5", 3 for "gained 3" (-1000 to 1000). Give exactly one
-    /// of delta / set_to.
+    /// -5 for "lost 5", 3 for "gained 3".
     #[serde(default)]
     #[schemars(range(min = -1000, max = 1000))]
     #[schemars(with = "i32")]
     pub delta: Option<i32>,
-    /// An absolute value: "I'm at 34" is set_to 34. Give exactly one of delta / set_to.
+    /// "I'm at 34" is set_to 34.
     #[serde(default)]
     #[schemars(with = "i32")]
     pub set_to: Option<i32>,
-    /// Which number moves: "life" (default), "poison", "energy", "experience" or
-    /// "commander_damage". A counter the game isn't tracking fails on that item.
+    /// Default "life" (may go negative); a counter the game isn't tracking fails the item.
     #[serde(default)]
     #[schemars(with = "LifeCounter")]
     pub counter: Option<LifeCounter>,
-    /// For commander_damage only (required there): the player whose commander dealt it.
+    /// commander_damage only, and required there: the player whose commander dealt it.
     #[serde(default)]
     #[schemars(with = "i32")]
     pub source_player_id: Option<i32>,
@@ -132,12 +129,11 @@ pub struct ChangeResult {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct UndoLifeChangeInput {
-    /// The tracked game's `id`. It must be active.
+    /// The game's `id`; it must be active.
     pub game_id: i32,
-    /// The change's `event_id` (from change_life, or get_life_game's history — older changes
-    /// are on its later `history_page`s).
+    /// From change_life, or get_life_game's history (older ones on later `history_page`s).
     pub event_id: i32,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -147,13 +143,10 @@ pub fn change_tool() -> Tool {
     Tool::new(
         CHANGE_NAME,
         format!(
-            "Record life or counter changes on an active tracked game. Each change moves one \
-             player's life (default) or poison / energy / experience / commander damage \
-             (with source_player_id, the player whose commander dealt it) by `delta`, or sets \
-             it to `set_to`. Commander damage does not change life — record both if the user \
-             says both. Returns each change's resulting value and event_id (for \
-             undo_life_change); a change that fails is reported on its item and the others \
-             still apply. {STATED_CHANGE}"
+            "Record life or counter changes on an active tracked game: each moves one \
+             player's number by `delta` or sets it to `set_to` (exactly one). Commander damage \
+             does not change life — record both if the user says both. A failed change is \
+             reported on its item; the others still apply. {STATED_CHANGE}"
         ),
         input_schema::<ChangeLifeInput>(),
     )
@@ -165,11 +158,8 @@ pub fn undo_tool() -> Tool {
     Tool::new(
         UNDO_NAME,
         format!(
-            "Undo one recorded change on an active tracked game, by its event_id (from \
-             change_life, or get_life_game's history — page back with its history_page to \
-             find an older change); the player's later values are re-derived. Returns the \
-             game as it now stands. \
-             {STATED_CHANGE}"
+            "Undo one recorded change on an active tracked game; the player's later values are \
+             re-derived. {STATED_CHANGE}"
         ),
         input_schema::<UndoLifeChangeInput>(),
     )

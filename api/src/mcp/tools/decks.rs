@@ -62,36 +62,32 @@ pub const MAX_SECTION_CHARS: usize = crate::handlers::decks::MAX_SECTION_NAME;
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct ListDecksInput {
-    /// Only the decks whose name contains every word of this (case-insensitive), e.g.
-    /// "dragon tribal".
+    /// Only decks whose name contains every word of this (case-insensitive).
     #[schemars(length(max = 200))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub query: Option<String>,
-    /// Another player's public handle (e.g. "alice-0001"): list their **public** decks
-    /// instead of the user's own. Omit for the user's own decks.
+    /// Another player's public handle (e.g. "alice-0001"): list their public decks instead.
     #[schemars(length(max = MAX_HANDLE_CHARS))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub handle: Option<String>,
-    /// Only the decks filed in this folder (a `folder_id` from list_deck_folders). The
-    /// user's own decks only: folders are private, so not with `handle`.
+    /// Only decks filed in this folder (from list_deck_folders). Not with `handle`.
     #[schemars(range(min = 1))]
     #[serde(default)]
     #[schemars(with = "i64")]
     pub folder_id: Option<i64>,
-    /// Decks per page (1–100, default 100).
+    /// Decks per page (default 100).
     #[schemars(range(min = 1, max = MAX_DECKS_LISTED))]
     #[serde(default)]
     #[schemars(with = "u8")]
     pub limit: Option<u8>,
-    /// Which page of `limit` decks (1-based, default 1); `has_more` says whether to ask for
-    /// the next.
+    /// 1-based (default 1).
     #[schemars(range(min = 1, max = MAX_DECK_PAGE))]
     #[serde(default)]
     #[schemars(with = "u32")]
     pub page: Option<u32>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Game id; default "mtg" (the only game).
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -100,22 +96,20 @@ pub struct ListDecksInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct GetDeckInput {
-    /// The deck's `deck_id`, as returned by list_decks (with the same `handle`, for
-    /// another player's public deck).
+    /// From list_decks (with the same `handle`, for a public deck).
     #[schemars(range(min = 1))]
     pub deck_id: i64,
-    /// Another player's public handle (e.g. "alice-0001"): read their **public** deck
-    /// `deck_id` instead of one of the user's own. Omit for the user's own decks.
+    /// Another player's public handle (e.g. "alice-0001"): read their public deck instead.
     #[schemars(length(max = MAX_HANDLE_CHARS))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub handle: Option<String>,
-    /// Only list the cards of this section (a section name, case-insensitive).
+    /// Only this section's cards (name, case-insensitive).
     #[schemars(length(max = 100))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub section: Option<String>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Game id; default "mtg" (the only game).
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -363,20 +357,15 @@ pub struct LegalityIssue {
 pub fn list_tool() -> Tool {
     Tool::new(
         LIST_NAME,
-        "List the user's decks, most recently updated first, a page at a time (`limit` \
-         1–100, default 100; `page`): name, format, card count, colours, commanders, value \
-         and the description (cut to 200 characters; get_deck returns it whole). `total` is \
-         the exact number of matching decks and `has_more` says whether to ask for the next \
-         page. `query` keeps only the decks whose name contains every one of its words; \
-         `folder_id` (from list_deck_folders) only the decks filed in that folder. Use a \
-         deck's `deck_id` with get_deck and the deck write tools. A deck's `folder_id` is \
-         the folder it is filed under, `null` for none. With `handle` (another player's \
-         public handle, e.g. \"alice-0001\") it lists that player's public decks instead — \
-         read-only to you: pass the same `handle` to get_deck, `url` is the public page and \
-         `folder_id` is always null (folders are private, so `folder_id` cannot go with \
-         `handle`); an unknown handle and one with no public deck answer the same not-found. \
-         A deck in play against you at an online play table is listed by its header only \
-         (`in_play: true` and its `room_code`, no contents) until that game ends.",
+        "The user's decks, most recently updated first, a page at a time: name, format, card \
+         count, colours, commanders, value, `folder_id` (null = in no folder) and the \
+         description cut to 200 characters (get_deck returns it whole). `total` is exact; \
+         `has_more` says whether to ask for the next page. A `deck_id` is what get_deck and \
+         the deck write tools take. With `handle`, another player's public decks instead — \
+         read-only to you; pass the same `handle` to get_deck; `url` is the public page; an \
+         unknown handle and one with no public deck are the same not-found. A deck in play \
+         against you at an online play table is listed by its header only (`in_play: true`, \
+         its `room_code`) until that game ends.",
         input_schema::<ListDecksInput>(),
     )
     .with_title("List decks")
@@ -386,18 +375,15 @@ pub fn list_tool() -> Tool {
 pub fn get_tool() -> Tool {
     Tool::new(
         GET_NAME,
-        "Read one of the user's decks: its header (name, format and the whole description — \
-         update_deck replaces a description whole, so edit this text, never a cut one), its \
-         sections (in order, with copy counts), its cards \
-         (each row one printing in one section, with regular and foil counts; up to 500, or \
-         only `section`'s), the maybeboard's totals and the deck's legality in its format. \
-         The command zone is the section named \"Commander\" — in a format with a command \
-         zone the deck's commander, colours and legality are read from it; \"Sideboard\" is \
-         the sideboard and a maybeboard section sits outside the deck. A card's `id` is the `card_id` the other tools take; \
-         search_cards or list_printings give its links. With `handle` (another player's \
-         public handle) it reads that player's public deck `deck_id` (from list_decks with \
-         the same `handle`) — the same read, its `url` the public page; a private, unknown \
-         or other player's deck is the same \"deck not found\".",
+        "Read one deck: its header (the description whole — update_deck replaces a \
+         description whole, so edit this text, never a cut one), its sections in order with \
+         copy counts, its card rows (one printing in one section, regular and foil counts; up \
+         to 500), the maybeboard's totals and its legality in its format. The section named \
+         \"Commander\" is the command zone — in a format with one, the deck's commander, \
+         colours and legality are read from it; \"Sideboard\" is the sideboard; a maybeboard \
+         section sits outside the deck. A card's `id` is the `card_id` other tools take \
+         (search_cards or list_printings give its links). With `handle`, that player's public \
+         deck; a private, unknown or other player's deck is the same \"deck not found\".",
         input_schema::<GetDeckInput>(),
     )
     .with_title("Get deck")

@@ -21,12 +21,12 @@ use super::view::{self, LifeGameDetail};
 
 pub const NAME: &str = "start_life_game";
 
-/// A counter a game can track beyond life.
+// A counter a game can track beyond life.
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "snake_case")]
 pub enum TrackedCounter {
-    /// Damage from each opponent's commander (21 from one is lethal).
+    // Damage from each opponent's commander (21 from one is lethal).
     CommanderDamage,
     Poison,
     Energy,
@@ -47,38 +47,37 @@ impl TrackedCounter {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct StartLifeGameInput {
-    /// An optional label for the game.
+    /// Optional label.
     #[serde(default)]
     #[schemars(length(max = 200))]
     #[schemars(with = "String")]
     pub name: Option<String>,
-    /// The format, free text (e.g. "commander", "standard"). A Commander format turns
-    /// commander damage on unless `counters` says otherwise.
+    /// Free text, e.g. "commander"; a Commander format turns commander damage on unless
+    /// `counters` says otherwise.
     #[serde(default)]
     #[schemars(length(max = 50))]
     #[schemars(with = "String")]
     pub format: Option<String>,
-    /// The life every player starts on (1–9999). Default 20, or the rematched game's.
+    /// Default 20, or the rematched game's.
     #[serde(default)]
     #[schemars(range(min = 1, max = 9999))]
     #[schemars(with = "i32")]
     pub starting_life: Option<i32>,
-    /// Counters to track beyond life. Default: the rematched game's, else commander damage
-    /// for a Commander format and none otherwise.
+    /// Tracked beyond life. Default: the rematched game's, else commander damage for a
+    /// Commander format, else none.
     #[serde(default)]
     #[schemars(with = "Vec<TrackedCounter>")]
     pub counters: Option<Vec<TrackedCounter>>,
-    /// The players, in seat order (1–12). May be empty only with `from_game_id`, which then
-    /// copies that game's players.
+    /// In seat order; may be empty only with `from_game_id`.
     #[serde(default)]
     #[schemars(length(max = 12))]
     pub players: Vec<StartPlayer>,
-    /// Rematch: copy the players, decks/commanders, starting life and format of this earlier
-    /// game (its id from list_life_games); anything given here overrides the copy.
+    /// Rematch: copy this earlier game's players, decks/commanders, starting life and
+    /// format; anything given here overrides the copy.
     #[serde(default)]
     #[schemars(with = "i32")]
     pub from_game_id: Option<i32>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -87,23 +86,21 @@ pub struct StartLifeGameInput {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct StartPlayer {
-    /// The player's name. Default "Player N".
+    /// Default "Player N".
     #[serde(default)]
     #[schemars(length(max = 60))]
     #[schemars(with = "String")]
     pub name: Option<String>,
-    /// One of the user's decks, as its deck_id from list_decks. At most one of deck_id /
-    /// commander_card_id.
+    /// The user's deck (list_decks); not with commander_card_id.
     #[serde(default)]
     #[schemars(with = "i32")]
     pub deck_id: Option<i32>,
-    /// The commander this player is playing, as a card `id` from search_cards — for a player
-    /// whose deck the user doesn't have.
+    /// A card `id`, for a player whose deck the user doesn't have.
     #[serde(default)]
     #[schemars(length(min = 1, max = 200))]
     #[schemars(with = "String")]
     pub commander_card_id: Option<String>,
-    /// This player's own starting life, overriding the game's.
+    /// Overrides the game's.
     #[serde(default)]
     #[schemars(range(min = 1, max = 9999))]
     #[schemars(with = "i32")]
@@ -134,11 +131,11 @@ pub fn tool() -> Tool {
     Tool::new(
         NAME,
         format!(
-            "Start tracking a new game with the life counter. Give the players in seat order — \
-             each optionally with one of the user's decks (its deck_id from list_decks) or \
-             the commander they are playing (commander_card_id from search_cards) — or \
-             from_game_id to rematch an earlier game. Returns the game with each player's id, \
-             which change_life and finish_life_game take. {START_CONFIRMATION}"
+            "Start tracking a new game with the life counter: the players in seat order, \
+             each optionally with one of the user's decks (its deck_id from list_decks) or the \
+             commander they are playing (commander_card_id from search_cards), not both — or \
+             from_game_id to rematch an earlier game. Each player's id in the answer is what \
+             the other life tools take. {START_CONFIRMATION}"
         ),
         input_schema::<StartLifeGameInput>(),
     )

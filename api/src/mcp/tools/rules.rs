@@ -74,19 +74,15 @@ pub const MAX_ANCESTOR_CHARS: usize = 150;
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct SearchRulesInput {
-    /// What to look up (1–10). Each is either a rule number — "702.19b", "704", "7" (a
-    /// section) — or words, e.g. ["702.19b", "layers", "state-based actions"]. Words match
-    /// the start of words in rule text and glossary terms, in any order, case-insensitively,
-    /// singular and plural matching each other.
+    /// Rule numbers or words, e.g. ["702.19b", "704", "7", "layers", "state-based actions"].
     #[schemars(length(min = 1, max = 10), inner(length(min = 1, max = 200)))]
     pub queries: Vec<String>,
-    /// Most hits to return per word query (1–20, default 5). A rule number answers that
-    /// one rule.
+    /// Hits per word query; default 5.
     #[schemars(range(min = 1, max = 20))]
     #[serde(default)]
     #[schemars(with = "u8")]
     pub limit: Option<u8>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -328,28 +324,21 @@ impl RuleQueryResult {
 pub fn tool() -> Tool {
     Tool::new(
         NAME,
-        "Read the Magic: The Gathering Comprehensive Rules — the official rulebook (layers, \
-         priority, the stack, replacement effects, state-based actions, combat, every keyword's \
-         full rule). Each query (up to 10) is either a rule number (\"702.19b\", \"704\", \"7\" \
-         for a section), which returns that rule with its parent rules and its subrules (a big \
-         rule lists its subrules' numbers and headings — look one up for its text), or words, \
-         which return up to `limit` matching rules and glossary terms: every word must start a \
-         word in the rule text or glossary term, in any order, singular and plural matching \
-         each other (\"ability\" finds \"abilities\"), and headings and glossary terms \
-         matching the words rank first (so \"state-based actions\" answers rule 704 first). \
-         The rule asked for and every hit carry a link to its page (a glossary term's is the \
-         rules page searching for it); subrules listed under a rule carry their number only. \
-         The answer carries the rules' `effective_date` and source: when you answer a rules question from it, quote \
-         or paraphrase the rule text and cite the rule numbers and that effective date. A \
-         number that is not in the rules answers an `error` for that query — it is never \
-         searched as words. One call returns at most about 50 KB of rule text: a result cut \
-         to fit says `truncated` and lists the `omitted` numbers to ask for again (with none \
-         listed, ask that query again on its own). This tool \
-         returns the rules' text; it does not rule on a game situation — you reason from the \
-         text. The Comprehensive Rules do not cover tournament policy (the Magic Tournament \
-         Rules and Infraction Procedure Guide are not included). A card's own rulings come \
-         from get_card with `include: [\"rulings\"]`; a keyword's reminder text from \
-         search_keywords (whose `rule` number can be looked up here).",
+        "Read the Magic: The Gathering Comprehensive Rules (layers, priority, the stack, \
+         replacement effects, state-based actions, combat, every keyword's full rule). A \
+         rule-number query (\"702.19b\", \"704\", \"7\" for a section) returns that rule with \
+         its parents and subrules (a big rule lists only its subrules' numbers and headings: \
+         look one up for its text); a number not in the rules is an `error`, never searched \
+         as words. A word query returns up to `limit` rules and glossary terms in which every \
+         word starts a word, any order, singular matching plural; headings and glossary terms \
+         rank first. Text is the Comprehensive Rules as of the returned `effective_date`: \
+         quote or paraphrase it and cite the rule numbers and that effective date. One call \
+         returns at most about 50 KB of text: a cut result says `truncated` and lists the \
+         `omitted` numbers to ask for again (none listed: ask that query again alone). This \
+         returns text; it does not rule on a game situation — you reason from it. The rules \
+         do not cover tournament policy (the Magic Tournament Rules and Infraction Procedure \
+         Guide are not included). A card's own rulings come from get_card with \
+         `include: [\"rulings\"]`; a keyword's reminder text from search_keywords.",
         input_schema::<SearchRulesInput>(),
     )
     .with_title("Search the Comprehensive Rules")

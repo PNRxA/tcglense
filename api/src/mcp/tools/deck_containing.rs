@@ -26,11 +26,10 @@ pub const MAX_DECKS: usize = 100;
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct FindDecksWithCardInput {
-    /// The card's `card_id` (from search_cards or list_printings). Any printing of the card
-    /// counts.
+    /// From search_cards or list_printings.
     #[schemars(length(min = 1, max = 200))]
     pub card_id: String,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Game id; default "mtg" (the only game).
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -79,15 +78,12 @@ pub struct PrintingCopies {
 pub fn tool() -> Tool {
     Tool::new(
         NAME,
-        "Which of the user's decks contain a card (`card_id` from search_cards) — any printing \
-         of it counts. Each deck comes with its summary (as list_decks gives it: the description \
-         cut to 200 characters), the copies in \
-         the deck proper (`quantity`) and in its maybeboards (`maybeboard_quantity`, counted \
-         apart: a deck with only those is still considering the card), and the exact printings \
-         behind them. Most recently updated deck first, up to 100 with the exact `total`; no \
-         deck holding it is an empty list. A deck in play against you at an online play table \
-         is not searched until that game ends: it is listed in `not_searched` whatever the \
-         card.",
+        "Which of the user's decks contain a card, any printing of it, most recently updated \
+         first (up to 100, exact `total`): each deck's list_decks summary, its copies in the \
+         deck proper (`quantity`) and in its maybeboards (`maybeboard_quantity`: a deck with \
+         only those is still considering the card), and the exact printings behind them. A \
+         deck in play against you at an online play table is not searched until that game \
+         ends: it is listed in `not_searched` whatever the card.",
         input_schema::<FindDecksWithCardInput>(),
     )
     .with_title("Find decks with card")

@@ -27,8 +27,8 @@ use crate::handlers::shared::CardResponse;
 
 use super::super::dto::CardLine;
 use super::deck_cards::{
-    DECK_CARDS_CONFIRMATION, DeckRef, MAX_CARD_ID_CHARS, MAX_DECK_ITEMS, SECTIONS_RULE,
-    deck_ref_on, unknown_card,
+    DECK_CARDS_CONFIRMATION, DeckRef, MAX_CARD_ID_CHARS, MAX_DECK_ITEMS, deck_ref_on,
+    unknown_card,
 };
 use super::deck_sections::{DeckSections, holding_sections, sole_holder};
 use super::deck_snapshots::SnapshotSummary;
@@ -44,17 +44,16 @@ pub const NAME: &str = "change_deck_card_printings";
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct ChangePrintingsInput {
-    /// The deck's `deck_id`, as returned by list_decks.
+    /// From list_decks.
     #[schemars(range(min = 1))]
     pub deck_id: i64,
-    /// The swaps, 1–100 items.
     #[schemars(length(min = 1, max = MAX_DECK_ITEMS))]
     pub items: Vec<PrintingItem>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
-    /// true to preview: nothing is written, and the answer is what the call would return, marked `preview: true`. Default false.
+    /// Dry run: writes nothing, answers as the real call would.
     #[serde(default)]
     #[schemars(with = "bool")]
     pub preview: Option<bool>,
@@ -63,15 +62,14 @@ pub struct ChangePrintingsInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct PrintingItem {
-    /// The `id` of the printing the deck holds now (from get_deck).
+    /// The printing the deck holds now (get_deck).
     #[schemars(length(min = 1, max = MAX_CARD_ID_CHARS))]
     pub card_id: String,
-    /// The `id` of the printing to hold instead — another printing of the same card (from
-    /// list_printings).
+    /// The printing to hold instead (list_printings).
     #[schemars(length(min = 1, max = MAX_CARD_ID_CHARS))]
     pub new_card_id: String,
-    /// The section holding `card_id`, by name (case-insensitive). Omitted = the one section
-    /// holding it (after this call's earlier items).
+    /// Section name (case-insensitive). Omitted = the one section holding `card_id` (after
+    /// earlier items; name one if several).
     #[schemars(length(max = MAX_SECTION_CHARS))]
     #[serde(default)]
     #[schemars(with = "String")]
@@ -112,18 +110,12 @@ pub fn tool() -> Tool {
     Tool::new(
         NAME,
         format!(
-            "Swap cards in one of the user's decks to another printing of the same card (a \
-             different set, art or finish treatment — list_printings gives a card's \
-             printings). Each item replaces the printing `card_id` in one section with \
-             `new_card_id`, keeping its regular and foil counts; when the section already \
-             holds `new_card_id` the two rows merge (counts summed). With no `section` the one \
-             section holding `card_id` is used (if it is in several, name one). A \
-             `new_card_id` that is a different card is refused on its item. Items apply in \
-             order, each on its own, so a failed item (an unknown id, a card not in the deck, \
-             a different card) is reported on its item while the others still apply. Never \
-             creates a section. {SECTIONS_RULE} Returns each item's old and new printing and \
-             the new printing's resulting counts in its section. With `preview: true` nothing \
-             is written and the answer is exactly what the call would return. \
+            "Swap cards in one of the user's decks to another printing of the same card. \
+             Each item replaces `card_id` in one section with `new_card_id`, keeping its \
+             regular and foil counts (merged into a row of `new_card_id` already there). Items \
+             apply in order, each on its own: a failed item (unknown id, card not in the deck, \
+             a different card) is reported on its item and the others still apply. Never \
+             creates a section. Returns each item's old and new printing and resulting counts. \
              {AUTO_SNAPSHOT_RULE} {DECK_CARDS_CONFIRMATION}"
         ),
         input_schema::<ChangePrintingsInput>(),

@@ -43,17 +43,16 @@ pub const NAME: &str = "move_deck_cards";
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct MoveDeckCardsInput {
-    /// The deck's `deck_id`, as returned by list_decks.
+    /// From list_decks.
     #[schemars(range(min = 1))]
     pub deck_id: i64,
-    /// The moves, 1–100 items.
     #[schemars(length(min = 1, max = 100))]
     pub items: Vec<MoveItem>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
-    /// true to preview: nothing is written, and the answer is what the call would return, marked `preview: true`. Default false.
+    /// Dry run: writes nothing, answers as the real call would.
     #[serde(default)]
     #[schemars(with = "bool")]
     pub preview: Option<bool>,
@@ -62,15 +61,13 @@ pub struct MoveDeckCardsInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct MoveItem {
-    /// The card's `id` (from get_deck) — the exact printing.
+    /// The printing's `id` (get_deck).
     #[schemars(length(min = 1, max = 200))]
     pub card_id: String,
-    /// The section to move it to, by name (case-insensitive); created when the deck has
-    /// none by that name.
+    /// Section name (case-insensitive).
     #[schemars(length(min = 1, max = 100))]
     pub to_section: String,
-    /// The section to move it from, by name; it must hold the card. Omitted = the one
-    /// section holding it (after this call's earlier moves).
+    /// Must hold the card. Omitted = the one section holding it (after earlier items).
     #[schemars(length(max = 100))]
     #[serde(default)]
     #[schemars(with = "String")]
@@ -81,15 +78,12 @@ pub fn tool() -> Tool {
     Tool::new(
         NAME,
         format!(
-            "Move cards between sections of one of the user's decks — e.g. into \
-             \"Commander\" to make a card the commander, or into \"Sideboard\" or \
-             \"Maybeboard\". Each item moves one printing's whole row (regular and foil \
-             copies) from `from_section` (omitted = the one section holding it) to \
-             `to_section`, merging into a row already there; items apply in order, so a card \
-             can be moved again by a later item. A `to_section` the deck does not have yet is \
-             created (listed in `created_sections`) only for an item that can move. {SECTIONS_RULE} Returns each \
-             card's resulting counts in `to_section`. With `preview: true` nothing is \
-             written and the answer is exactly what the call would return. \
+            "Move cards between sections of one of the user's decks, e.g. into \
+             \"Commander\" to make a card the commander. Each item moves one printing's whole \
+             row (regular and foil) to `to_section`, merging into a row already there; items \
+             apply in order (a later item can move a card again). A missing `to_section` is \
+             created (listed in `created_sections`) only for an item that can move. \
+             {SECTIONS_RULE} Returns each card's resulting counts in `to_section`. \
              {AUTO_SNAPSHOT_RULE} {DECK_CARDS_CONFIRMATION}"
         ),
         input_schema::<MoveDeckCardsInput>(),

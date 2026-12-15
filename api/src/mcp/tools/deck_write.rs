@@ -40,63 +40,53 @@ pub const DELETE_NAME: &str = "delete_deck";
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct CreateDeckInput {
-    /// The deck's name (1–200 characters). Required unless `from_precon` or `from_opening` is
-    /// given, where it overrides the source's name.
+    /// Required unless `from_precon` or `from_opening` is given (then it renames the source).
     #[schemars(length(max = 200))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub name: Option<String>,
-    /// The deck's format, e.g. "Commander", "Modern" (up to 50 characters) — a format label
-    /// from get_catalog_info's `formats`, or legality and analysis won't recognise it. Not
-    /// with `from_precon` or `from_opening`.
+    /// A label from get_catalog_info's `formats`, e.g. "Commander" (else legality and
+    /// analysis won't recognise it). Not with `from_precon`/`from_opening`.
     #[schemars(length(max = 50))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub format: Option<String>,
-    /// A description (up to 4000 characters). Not with `from_precon` or `from_opening`.
+    /// Not with `from_precon`/`from_opening`.
     #[schemars(length(max = 4000))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub description: Option<String>,
-    /// A precon `slug` (from search_precons) to start the deck as a copy of: its cards,
-    /// sections (the commander in "Commander"), format and description.
+    /// A precon `slug` from search_precons.
     #[schemars(length(max = 200))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub from_precon: Option<String>,
-    /// A simulated sealed opening to save as the deck's pool — the `product_id`, `seed` and
-    /// `copies` of a get_product_analysis kind "open" result, which this replays exactly. Not
-    /// with `from_precon`.
     #[serde(default)]
     pub from_opening: Option<FromOpeningInput>,
-    /// Cards to add once the deck exists (0–100 items, as add_deck_cards takes them).
     #[schemars(length(max = 100))]
     #[serde(default)]
     pub cards: Vec<DeckCardItem>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
-    /// A folder to file the new deck under (a `folder_id` from list_deck_folders). Omitted =
-    /// in no folder. Not with `from_precon` or `from_opening` (those start in no folder).
+    /// From list_deck_folders. Not with `from_precon`/`from_opening`: those start in no
+    /// folder (file them later with move_deck_to_folder).
     #[schemars(range(min = 1))]
     #[serde(default)]
     #[schemars(with = "i64")]
     pub folder_id: Option<i64>,
 }
 
-/// `create_deck`'s `from_opening`: the seeded opening to replay and save.
+// `create_deck`'s `from_opening`: the seeded opening to replay and save.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct FromOpeningInput {
-    /// The sealed product's `id` (from search_products), as given to get_product_analysis.
     #[schemars(length(min = 1, max = 200))]
     pub product_id: String,
-    /// The seed the opening was rolled with (the "open" result's `seed`, 0–4294967295).
-    /// Required: without it a different pool would be saved than the one shown.
     #[schemars(range(min = 0, max = 4_294_967_295_i64))]
     pub seed: i64,
-    /// How many copies were opened (default 1) — the "open" result's `copies`.
+    /// Default 1.
     #[schemars(range(min = 1, max = 36))]
     #[serde(default)]
     #[schemars(with = "u32")]
@@ -106,27 +96,24 @@ pub struct FromOpeningInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct UpdateDeckInput {
-    /// The deck's `deck_id`, as returned by list_decks.
+    /// From list_decks.
     #[schemars(range(min = 1))]
     pub deck_id: i64,
-    /// A new name (1–200 characters). Omitted = unchanged.
     #[schemars(length(max = 200))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub name: Option<String>,
-    /// A new format (up to 50 characters) — a format label from get_catalog_info's
-    /// `formats`, or legality and analysis won't recognise it; "" clears it. Omitted =
-    /// unchanged.
+    /// A label from get_catalog_info's `formats` (else legality and analysis won't
+    /// recognise it).
     #[schemars(length(max = 50))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub format: Option<String>,
-    /// A new description (up to 4000 characters); "" clears it. Omitted = unchanged.
     #[schemars(length(max = 4000))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub description: Option<String>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -135,10 +122,10 @@ pub struct UpdateDeckInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct DeleteDeckInput {
-    /// The deck's `deck_id`, as returned by list_decks.
+    /// From list_decks.
     #[schemars(range(min = 1))]
     pub deck_id: i64,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -175,28 +162,21 @@ pub fn create_tool() -> Tool {
     Tool::new(
         CREATE_NAME,
         format!(
-            "Create a deck for the user. Either name it (with an optional format and \
-             description) — it starts with the usual empty sections (\"Commander\", \
-             \"Creatures\", \"Lands\", …, \"Maybeboard\") — or pass a precon `slug` as \
-             `from_precon` to start from a copy of that preconstructed deck (its cards in their \
-             sections, the commander in \"Commander\"; `name` optionally renames it; its format \
-             and description come from the precon, so change them afterwards with \
-             update_deck) — or pass `from_opening` (the `product_id`, `seed` and `copies` of a \
-             get_product_analysis kind \"open\" result) to save that simulated sealed opening \
-             as a pool: it is replayed exactly, every card it dealt lands in a maybeboard \
-             section named \"{POOL_SECTION}\" beside an empty \"Mainboard\" to build the deck in \
-             (move cards across with move_deck_cards; analysis skips the pool), and the deck is \
-             format-less. The pool is one simulated opening, not the contents of a real copy, \
-             and the cards are not owned — nothing is added to the collection, and \
-             add_deck_to_collection on a pool deck would add the cards moved into the deck as \
-             if the user had them; say so, and show the result's `note` and `caveats`. Give at \
-             most one of `from_precon` and `from_opening`. `from_opening` is rate limited: {} \
-             calls a minute, shared with {}. `cards` (optional, as add_deck_cards takes them) are added once the \
-             deck exists; if adding them fails the deck still exists — the error gives its \
-             `deck_id`, so add them with add_deck_cards rather than calling create_deck \
-             again. `folder_id` (optional, from list_deck_folders) files a named deck under \
-             that folder; a precon copy or a pool starts in no folder, so file it afterwards \
-             with move_deck_to_folder. {DECK_CONFIRMATION}",
+            "Create a deck for the user from at most one source. None: `name` it; it gets the \
+             usual empty sections (\"Commander\", \"Creatures\", \"Lands\", …, \
+             \"Maybeboard\"). `from_precon`: a copy of that precon's cards, sections, format \
+             and description (change those with update_deck). `from_opening` (a \
+             get_product_analysis kind \"open\" result, replayed exactly): a format-less deck \
+             with every card in a maybeboard section \"{POOL_SECTION}\" beside an empty \
+             \"Mainboard\" to build in (move_deck_cards; analysis skips the pool). The pool is \
+             one simulated opening, not the contents of a real copy, and cards the user does \
+             not own: nothing is added to the collection, and add_deck_to_collection on it \
+             would add the cards moved into the deck as if owned — say so, and show the \
+             result's `note` and `caveats`. `from_opening` is rate limited: {} calls a minute, \
+             shared with {}. `cards` (as add_deck_cards takes them) are added after the deck \
+             is created, not atomically: if they fail, the deck still exists (the error gives \
+             its `deck_id`) — use add_deck_cards, never create_deck again. \
+             {DECK_CONFIRMATION}",
             rate::OPENING_DECK.class.per_minute(),
             rate::OPENING_DECK.shared_with,
         ),
@@ -210,11 +190,9 @@ pub fn update_tool() -> Tool {
     Tool::new(
         UPDATE_NAME,
         format!(
-            "Rename one of the user's decks or change its format or description. Give at \
-             least one of `name`, `format`, `description`; an omitted field is left as it is, \
-             and an empty string clears `format` or `description` (a name cannot be blank). \
-             A new description replaces the old one whole: to edit it, start from get_deck's \
-             text. Returns the deck as stored. {DECK_CONFIRMATION}"
+            "Change a deck's `name`, `format` or `description` (at least one; omitted = \
+             unchanged; \"\" clears format or description; a name cannot be blank). A \
+             description is replaced whole: edit from get_deck's text. {DECK_CONFIRMATION}"
         ),
         input_schema::<UpdateDeckInput>(),
     )
@@ -227,8 +205,8 @@ pub fn delete_tool() -> Tool {
         DELETE_NAME,
         format!(
             "Delete one of the user's decks with all its sections and cards. This cannot be \
-             undone. First show the user the deck's name and card count (get_deck) and get \
-             their explicit confirmation naming that deck. {DECK_CONFIRMATION}"
+             undone. Show the user the deck's name and card count (get_deck) first. \
+             {DECK_CONFIRMATION}"
         ),
         input_schema::<DeleteDeckInput>(),
     )

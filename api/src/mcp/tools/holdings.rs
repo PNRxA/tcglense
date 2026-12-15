@@ -30,21 +30,19 @@ pub const MAX_CARD_IDS: usize = 100;
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct GetHoldingsInput {
-    /// Card `id`s (from search_cards or list_printings), 1–100.
+    /// Card `id`s (search_cards, list_printings).
     #[schemars(length(min = 1, max = 100), inner(length(min = 1, max = 200)))]
     pub card_ids: Vec<String>,
-    /// Another user's public handle (e.g. "alice-0001", as in their profile link) to read
-    /// the counts on their *public* list instead of the user's own. Omit for the user's own.
+    /// Another user's handle (e.g. "alice-0001"): read their public list instead.
     #[schemars(length(max = MAX_HANDLE_CHARS))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub handle: Option<String>,
-    /// Which list to read: "collection" or "wishlist". Without `handle`, omit it for both
-    /// of the user's lists; with `handle`, one list per call (default "collection").
+    /// Omit for both of the user's lists; with `handle`, one list (default "collection").
     #[serde(default)]
     #[schemars(with = "HoldingList")]
     pub list: Option<HoldingList>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg" (the only game).
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -71,12 +69,10 @@ pub struct CardHoldings {
 pub fn tool() -> Tool {
     Tool::new(
         NAME,
-        "How many copies of each card the user has in their collection and on their wish \
-         list, split into regular and foil. A card that is not held — or an unknown id — \
-         reads as zero. `list` narrows to one of the two. With `handle`, reads another \
-         user's *public* list instead — one list per call (`list`, default \"collection\") — \
-         e.g. \"which of these cards does alice own\"; an unknown handle and a list that is \
-         not public are the same not-found.",
+        "Regular and foil copies of each card the user holds now, in their collection and \
+         on their wish list; not held (or an unknown id) reads as zero. With `handle` (e.g. \
+         \"which of these does alice own\"), one list per call, and an unknown handle and a \
+         list that is not public are the same not-found.",
         input_schema::<GetHoldingsInput>(),
     )
     .with_title("Get holdings")

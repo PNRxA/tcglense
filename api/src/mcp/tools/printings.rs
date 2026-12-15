@@ -25,21 +25,18 @@ pub const MAX_PAGE: u32 = 1_000;
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct ListPrintingsInput {
-    /// The `id` of any printing of the card, as returned by search_cards.
+    /// The `id` of any printing of the card.
     #[schemars(length(min = 1, max = 200))]
     pub card_id: String,
-    /// Which page of 60 printings (1-based, default 1); `has_more` says whether to ask for
-    /// the next.
+    /// 1-based page of 60 printings.
     #[schemars(range(min = 1, max = MAX_PAGE))]
     #[serde(default)]
     #[schemars(with = "u32")]
     pub page: Option<u32>,
-    /// `true` for long listings: each card leaves out its links and set name (`image_url`,
-    /// `url`, `set_name`) and the answer carries one `links` object of URL templates
-    /// instead (put a card's `id` in place of `{id}`). Default false.
+    /// Cards drop `image_url`, `url` and `set_name` for one `links` template object.
     #[serde(default)]
     pub compact: bool,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -64,17 +61,13 @@ pub fn tool() -> Tool {
     Tool::new(
         NAME,
         format!(
-            "List every printing (set, collector number, prices) of one card, given the `id` \
-             of any of its printings, 60 a page: the requested printing comes first, then the \
-             others newest first. `total` is how many printings the card has; when \
-             `has_more` is true, call again with the next `page` (a basic land has hundreds). \
-             Use it when the user names a specific set, artwork or version. One call answers \
-             two narrower questions too: the cheapest printing of a card is search_cards with \
-             filter '!\"Sol Ring\" unique:prints order:usd direction:asc' and `limit` 1 \
-             (`!\"…\"` is the exact name; a foil-only printing sorts by its foil price, an \
-             unpriced one last), and the printings of \
-             a card the user holds are list_holdings with query '!\"Sol Ring\"'. \
-             {COMPACT_HINT} A compact card without an image is marked `no_image: true`."
+            "List every printing of one card, 60 a page: the given printing first, then the \
+             others newest first; while `has_more` is true, call again with the next `page`. \
+             Use it when the user names a set, artwork or version. Narrower \
+             questions take one call elsewhere: the cheapest printing is search_cards with \
+             filter '!\"Sol Ring\" unique:prints order:usd direction:asc' and `limit` 1 (a \
+             foil-only printing sorts by its foil price, an unpriced one last); the printings \
+             the user holds are list_holdings with query '!\"Sol Ring\"'. {COMPACT_HINT}"
         ),
         input_schema::<ListPrintingsInput>(),
     )

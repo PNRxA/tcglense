@@ -54,10 +54,10 @@ pub const NOTE: &str = "Counts are sealed copies of each product, never the card
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct GetProductHoldingsInput {
-    /// Sealed product `id`s (from search_products or get_product), 1–100.
+    /// Product `id`s (search_products, get_product).
     #[schemars(length(min = 1, max = 100), inner(length(min = 1, max = 200)))]
     pub product_ids: Vec<String>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg" (the only game).
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -81,38 +81,36 @@ pub struct ProductHoldings {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct ListProductHoldingsInput {
-    /// Which list to read: "collection" (default) or "wishlist".
+    /// Default "collection".
     #[serde(default)]
     #[schemars(with = "HoldingList")]
     pub list: Option<HoldingList>,
-    /// Words in the product's name (every word must appear, in any order), e.g.
-    /// "collector booster". Omit for every held product.
+    /// Words that must all appear in the product's name, e.g. "collector booster".
     #[schemars(length(max = 200))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub query: Option<String>,
-    /// Only products from this set code, e.g. "dsk".
+    /// Set code, e.g. "dsk".
     #[schemars(length(max = 20))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub set: Option<String>,
-    /// Products per page (1–25, default 10).
+    /// Default 10.
     #[schemars(range(min = 1, max = 25))]
     #[serde(default)]
     #[schemars(with = "u8")]
     pub limit: Option<u8>,
-    /// Which page (1-based, default 1), most recently changed first.
+    /// 1-based.
     #[schemars(range(min = 1, max = 10000))]
     #[serde(default)]
     #[schemars(with = "u32")]
     pub page: Option<u32>,
-    /// Another player's public handle (e.g. "alice-0001"): read their **public** collection
-    /// or wish list instead of the user's own. Omit for the user's own.
+    /// Another user's handle (e.g. "alice-0001"): read their public list instead.
     #[schemars(length(max = MAX_HANDLE_CHARS))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub handle: Option<String>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg" (the only game).
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -158,11 +156,10 @@ pub struct ProductListSummary {
 pub fn get_tool() -> Tool {
     Tool::new(
         GET_NAME,
-        "How many sealed copies of each product (booster box, bundle, Commander deck, …) the \
-         user has in their collection and on their wish list, split into regular and foil. \
-         These count sealed products, never the cards inside them — a held product's cards \
-         are not in get_holdings. A product that is not held — or an unknown id — reads as \
-         zero.",
+        "Regular and foil sealed copies of each product (booster box, bundle, Commander \
+         deck, …) the user holds, in their collection and on their wish list — sealed copies, \
+         never the cards inside (those are not in get_holdings). Not held (or an unknown id) \
+         reads as zero.",
         input_schema::<GetProductHoldingsInput>(),
     )
     .with_title("Get product holdings")
@@ -172,15 +169,10 @@ pub fn get_tool() -> Tool {
 pub fn list_tool() -> Tool {
     Tool::new(
         LIST_NAME,
-        "List the sealed products on the user's collection (default) or wish list, most \
-         recently changed first, with each product's regular and foil sealed-copy counts, \
-         optionally narrowed by name words (`query`) and set code; plus the whole list's \
-         summary (`unique_products`, `total_products` — sealed copies, not cards — and \
-         `total_value_usd`). These count sealed products, never the cards inside them. Use \
-         `page` for more. With `handle` (another player's public handle, e.g. \
-         \"alice-0001\") it reads that player's public collection or wish list instead — \
-         only a list they made public; an unknown handle and a list they keep private \
-         answer the same not-found.",
+        "One page of the sealed products on the user's collection or wish list, most \
+         recently changed first, with regular and foil sealed-copy counts, plus the whole \
+         list's summary. Every count is sealed copies, never the cards inside. With \
+         `handle`, an unknown handle and a list that is not public are the same not-found.",
         input_schema::<ListProductHoldingsInput>(),
     )
     .with_title("List product holdings")

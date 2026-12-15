@@ -24,11 +24,9 @@ use super::SnapshotSummary;
 
 /// The sentence each of the eight tools' descriptions carries (before its confirmation
 /// sentence, which stays last).
-pub const AUTO_SNAPSHOT_RULE: &str = "Unless an edit already saved one in the last half hour, \
-     this call first saves an automatic snapshot of the deck, returned as `auto_snapshot` (at \
-     most one per half hour, so in a long session the earliest one undoes the whole session): \
-     restoring that `snapshot_id` with restore_deck_snapshot puts the deck back as it was \
-     before this call, undoing every edit since.";
+pub const AUTO_SNAPSHOT_RULE: &str = "Unless an edit saved one in the last half hour, this \
+     first saves an automatic snapshot, `auto_snapshot`: restoring it (restore_deck_snapshot) \
+     undoes every edit since — in a long session, the whole session.";
 
 /// Take the assistant snapshot of `deck` if one is due (see the module doc): `Some` with its
 /// summary when one was taken, `None` when the deck already has one from the last 30 minutes or when the deck can't be

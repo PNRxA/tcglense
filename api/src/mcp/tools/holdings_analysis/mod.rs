@@ -68,31 +68,21 @@ pub const NAME: &str = "get_holdings_analysis";
 /// Highest `page` a paged kind accepts.
 pub const MAX_PAGE: u32 = 1_000;
 
-/// Which read `get_holdings_analysis` runs.
+// Which read `get_holdings_analysis` runs. Each kind is described once, in the tool's
+// description — no `///` docs on the variants (they would repeat it in the schema).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars", inline)]
 #[serde(rename_all = "snake_case")]
 pub enum HoldingsAnalysisKind {
-    /// Distinct cards, copies and value of the whole list (or one set).
     Summary,
-    /// Per-set completion and value, newest set first.
     Sets,
-    /// One set's held cards grouped by Secret Lair drop (sets with `has_drops`).
     SetDrops,
-    /// One set's held cards grouped by treatment (borderless, showcase, …).
     SetSubtypes,
-    /// The printings of one set the collection does not hold, and what they would cost
-    /// (collection only).
     SetMissing,
-    /// Per-set sealed-product copies and value, newest set first.
     ProductSets,
-    /// Value and copies by rarity, colour, card type and finish; the top holdings.
     Breakdown,
-    /// The collection's value over time (collection only).
     ValueHistory,
-    /// How much the collection's value moved over a window (collection only).
     ValueChange,
-    /// The held cards and sealed products whose price moved most (collection only).
     Movers,
 }
 
@@ -170,14 +160,14 @@ impl HoldingsAnalysisKind {
     }
 }
 
-/// The order kind `set_missing` lists a set's missing printings in.
+// The order kind `set_missing` lists a set's missing printings in: price = the priciest
+// first (by the cheapest finish), unpriced last (the default); number = collector number.
+// Said on the `sort` parameter, not here (`///` docs would repeat it in the schema).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars", inline)]
 #[serde(rename_all = "snake_case")]
 pub enum MissingOrder {
-    /// The priciest first (by the cheapest finish), unpriced last (the default).
     Price,
-    /// Collector-number order.
     Number,
 }
 
@@ -197,26 +187,21 @@ impl MissingOrder {
     }
 }
 
-/// A `value_history` window, as the REST `range` names it.
+// A `value_history` window, as the REST `range` names it; its resolution is said on the
+// `range` parameter (7d/30d daily, 1y weekly, 2y fortnightly, 3y monthly, all ~bimonthly).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars", inline)]
 pub enum HistoryRange {
-    /// The last 7 days, daily.
     #[serde(rename = "7d")]
     Week,
-    /// The last 30 days, daily (the default).
     #[serde(rename = "30d")]
     Month,
-    /// The last year, weekly.
     #[serde(rename = "1y")]
     Year,
-    /// The last 2 years, fortnightly.
     #[serde(rename = "2y")]
     TwoYears,
-    /// The last 3 years, monthly.
     #[serde(rename = "3y")]
     ThreeYears,
-    /// All of the history, about every two months.
     #[serde(rename = "all")]
     All,
 }
@@ -240,7 +225,7 @@ impl HistoryRange {
 #[serde(rename_all = "snake_case")]
 pub enum MoveWindow {
     Day,
-    /// The default.
+    // The default (said on the `window` parameter).
     Week,
     Month,
     Year,
@@ -266,60 +251,52 @@ impl MoveWindow {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct GetHoldingsAnalysisInput {
-    /// Which read to run.
     pub kind: HoldingsAnalysisKind,
-    /// Which list: "collection" (default) or "wishlist" (not for value_history,
-    /// value_change, movers or set_missing).
+    /// Default "collection" (the only list for set_missing, value_history, value_change and
+    /// movers).
     #[serde(default)]
     #[schemars(with = "HoldingList")]
     pub list: Option<HoldingList>,
-    /// kinds "summary", "sets", "set_drops", "set_subtypes", "set_missing" and
-    /// "product_sets" only: another user's public handle (e.g. "alice-0001") to read their *public* list
-    /// instead of the user's own.
+    /// Another user's handle (e.g. "alice-0001"): read their public list instead.
     #[schemars(length(max = MAX_HANDLE_CHARS))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub handle: Option<String>,
-    /// A set code, e.g. "dsk": optional for kind "summary" (scopes the figures to the
-    /// set), required for "set_drops" and "set_subtypes" (the set to group) and
-    /// "set_missing" (the set to check).
+    /// Set code, e.g. "dsk": optional for summary; required for set_drops, set_subtypes
+    /// and set_missing.
     #[schemars(length(max = MAX_SET_CHARS))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub set: Option<String>,
-    /// kind "summary" with `set` only: also the set's related sub-sets (its promos,
-    /// tokens, commander decks), as the app's set view can.
+    /// summary with `set` only: also its sub-sets (promos, tokens, commander decks).
     #[serde(default)]
     #[schemars(with = "bool")]
     pub include_related: Option<bool>,
-    /// kinds "summary", "sets" and "breakdown" only: the per-copy price cutoff, in US
-    /// cents, under which a copy counts as bulk (0–1000000; default 100 = $1) — the
-    /// user's bulk setting in the app, if they have changed it.
+    /// summary, sets and breakdown only; US cents.
     #[schemars(range(min = 0, max = MAX_BULK_THRESHOLD_CENTS))]
     #[serde(default)]
     #[schemars(with = "i64")]
     pub bulk_max_cents: Option<i64>,
-    /// kinds "sets" and "product_sets" (50 sets a page), "set_drops" and "set_subtypes"
-    /// (10 groups a page) and "set_missing" (100 cards a page) only: which page (1-based,
-    /// default 1).
+    /// Paged kinds only (sets, product_sets, set_drops, set_subtypes, set_missing); 1-based.
     #[schemars(range(min = 1, max = MAX_PAGE))]
     #[serde(default)]
     #[schemars(with = "u32")]
     pub page: Option<u32>,
-    /// kind "value_history" only: the window and resolution (default "30d").
+    /// value_history only. Default "30d". Points are daily for 7d and 30d, weekly for 1y,
+    /// fortnightly for 2y, monthly for 3y, about every two months for all.
     #[serde(default)]
     #[schemars(with = "HistoryRange")]
     pub range: Option<HistoryRange>,
-    /// kinds "value_change" and "movers" only: the window (default "week").
+    /// value_change and movers only. Default "week".
     #[serde(default)]
     #[schemars(with = "MoveWindow")]
     pub window: Option<MoveWindow>,
-    /// kind "set_missing" only: "price" (default, priciest first) or "number"
-    /// (collector-number order).
+    /// set_missing only: "price" (default; priciest first by the cheapest finish, unpriced
+    /// last) or "number" (collector number).
     #[serde(default)]
     #[schemars(with = "MissingOrder")]
     pub sort: Option<MissingOrder>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg" (the only game).
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -360,52 +337,40 @@ pub fn tool() -> Tool {
     Tool::new(
         NAME,
         format!(
-            "Summaries and analytics of the user's collection (default) or wish list; `kind` \
-             picks one read. \"summary\": distinct cards, copies, total value and its bulk \
-             part, optionally for one `set` (with `include_related`, its sub-sets too). \
-             \"sets\": each set the list holds cards in, newest first, {SETS_PER_PAGE} a page \
-             (`page`; exact `total_sets`, `has_more`): cards held of the set's total (the \
-             app's N/M completion), copies, value and its bulk part, and whether the set \
-             has drops / treatments to group by; collection rows also carry \
-             `missing_cards` and `missing_value_usd` (`null` on the wish list, and for a set \
-             whose details are not synced yet, which \"set_missing\" can't list) — \
-             `missing_cards` can differ slightly from `set_cards − held_cards` (that count \
-             includes printings the catalog doesn't list, and a held card and its held \
-             foil-★ twin are two held cards but one printing). \"set_drops\": one `set`'s held cards \
-             grouped by Secret Lair drop (a set with `has_drops`); \"set_subtypes\": one \
-             `set`'s held cards grouped by treatment (borderless, showcase, …) — \
-             {GROUPS_PER_PAGE} groups a page, in the set's order (exact `total_groups`), each \
-             with its held printings and copies and up to {MAX_GROUP_CARDS} of the printings \
-             (`held_cards` exact; only groups with a held card appear — get_set's drops give \
-             each drop's full size, for completion). \"set_missing\": one `set`'s \
-             printings the collection does not hold (collection only), {MISSING_PER_PAGE} a \
-             page, priciest first or `sort: \"number\"`; exact `missing_cards`, \
-             `missing_value_usd` = one copy of each in its cheapest finish (the lower of \
-             `usd` and `usd_foil`), unpriced ones counted in `unpriced_missing`, never as \
-             zero. \"product_sets\": each set the list \
-             holds sealed products in, newest first, {SETS_PER_PAGE} a page: products and \
-             sealed copies held (never cards) and their value. \"breakdown\": copies and \
-             value by rarity, colour identity, card type and finish, plus the ten most \
-             valuable holdings by held value (price × copies). The bulk part is the copies \
-             priced under `bulk_max_cents` each (default 100 = $1; pass the user's own bulk \
-             setting if they changed it, so the figures match the app) for kinds summary, \
-             sets and breakdown; `bulk_cutoff_cents` names the cutoff applied. Collection \
-             only: \"value_history\": the current collection re-priced on past days \
-             (holdings are not dated, so early days under-count a basket whose cards were \
-             priced later), cards and sealed products as separate values, oldest first, at \
-             the `range`'s resolution (7d and 30d daily, 1y weekly, 2y fortnightly, 3y \
-             monthly, all about every two months; default 30d), at most \
-             {MAX_HISTORY_POINTS} points, the newest kept (`truncated` says so). \
-             \"value_change\": the value at the latest price capture and how much it moved \
-             over the `window` (default week), for cards, sealed and both; a change is \
-             `null` when the history is shorter than the window. \"movers\": the five \
-             biggest gainers and losers over the `window` among held cards and, separately, \
-             held sealed products — each the price change of ONE copy, never multiplied by \
-             the copies held. `null` means unknown or unpriced, never zero. With `handle`, \
-             kinds summary, sets, set_drops, set_subtypes, set_missing and product_sets read \
-             another user's public list (an unknown handle and a list that is not public are the \
-             same not-found). Kinds breakdown, value_history, value_change and movers only: \
-             {}",
+            "The user's collection or wish list in aggregate; `kind` picks the read. `null` \
+             means unknown or unpriced, never zero. \"summary\": distinct cards, copies, value \
+             and its bulk part, optionally for one `set`. \"sets\": each set with held cards, \
+             newest first, {SETS_PER_PAGE} a page: cards held of the set's total (N/M \
+             completion), copies, value, bulk part, whether it has drops / treatments to group \
+             by; collection rows add `missing_cards` and `missing_value_usd` (`null` on the \
+             wish list, and for a set whose details are not synced yet, which \"set_missing\" \
+             can't list) — `missing_cards` can differ slightly from `set_cards − held_cards` \
+             (that count includes printings the catalog doesn't list, and a held card and its \
+             held foil-★ twin are two held cards but one printing). \"set_drops\" / \
+             \"set_subtypes\": one `set`'s held cards grouped by Secret Lair drop (a set with \
+             `has_drops`) / by treatment (borderless, showcase, …), {GROUPS_PER_PAGE} groups a \
+             page in the set's order, each with up to {MAX_GROUP_CARDS} of the printings \
+             (`held_cards` exact); only groups with a held card appear (get_set gives a drop's \
+             full size). \"set_missing\" (collection only): one `set`'s printings the \
+             collection lacks, {MISSING_PER_PAGE} a page, priciest first or `sort: \"number\"`; \
+             `missing_value_usd` = one copy of each in its cheapest finish (the lower of `usd` \
+             and `usd_foil`), unpriced ones counted in `unpriced_missing`, not as $0. \
+             \"product_sets\": per set, sealed products and copies held (never cards) and \
+             value, {SETS_PER_PAGE} a page. \"breakdown\": copies and value by rarity, colour \
+             identity, card type and finish, plus the ten most valuable holdings (price × \
+             copies). Bulk = copies priced under `bulk_max_cents` each (default 100 = $1; pass \
+             the user's own bulk setting if they changed it, so figures match the app). \
+             Collection only: \"value_history\": today's holdings re-priced on past days, \
+             cards and sealed separately (holdings are not dated, so early days under-count \
+             cards priced later), at most {MAX_HISTORY_POINTS} points, the newest kept \
+             (`truncated`). \"value_change\": the value at the latest price capture and its \
+             move over `window`, for cards, sealed and both; `null` when the history is \
+             shorter than the window. \"movers\": the five biggest gainers and losers over \
+             `window` among held cards and, separately, sealed products — each the price \
+             change of ONE copy, never multiplied by the copies held. `handle` works for \
+             summary, sets, set_drops, set_subtypes, set_missing and product_sets (an unknown \
+             handle and a list that is not public are the same not-found). breakdown, \
+             value_history, value_change and movers: {}",
             rate::HOLDINGS_ANALYSIS.sentence()
         ),
         input_schema::<GetHoldingsAnalysisInput>(),

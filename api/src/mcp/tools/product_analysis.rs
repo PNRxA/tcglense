@@ -61,18 +61,15 @@ pub const PRICE_NOTE: &str = "Market prices of one sealed copy of the product, U
 pub const CONTAINERS_NOTE: &str = "Sealed products whose own composition directly includes \
      this product, with how many of it each holds.";
 
-/// Which analysis `get_product_analysis` runs.
+// Which analysis `get_product_analysis` runs — each kind described once, in the tool's
+// description (no variant doc comments).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars", inline)]
 #[serde(rename_all = "snake_case")]
 pub enum ProductAnalysisKind {
-    /// The product's price history over `range`.
     PriceHistory,
-    /// What a copy is worth on average from its boosters, at today's prices.
     ExpectedValue,
-    /// One seeded simulated opening of its boosters.
     Open,
-    /// The sealed products that contain this one.
     Containers,
 }
 
@@ -90,29 +87,26 @@ impl ProductAnalysisKind {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct GetProductAnalysisInput {
-    /// The product's `id`, as returned by search_products.
+    /// A product `id` from search_products.
     #[schemars(length(min = 1, max = 200))]
     pub product_id: String,
-    /// Which analysis to run.
     pub kind: ProductAnalysisKind,
-    /// kind "price_history" only: "7d" or "30d" (daily), "1y" (weekly), "2y" (fortnightly),
-    /// "3y" (monthly) or "all" (every ~2 months). Default "1y".
+    /// "price_history": default "1y" (7d, 30d daily; 1y weekly; 2y fortnightly; 3y monthly;
+    /// all every ~2 months).
     #[serde(default)]
     #[schemars(with = "PriceRangeArg")]
     pub range: Option<PriceRangeArg>,
-    /// kind "open" only: the roll seed (0–4294967295). Omit for a random one; the result
-    /// echoes it so the same opening can be replayed.
+    /// "open": the roll seed; omit for a random one (the result echoes it, to replay).
     #[schemars(range(min = 0, max = 4_294_967_295_i64))]
     #[serde(default)]
     #[schemars(with = "i64")]
     pub seed: Option<i64>,
-    /// kind "open" only: how many copies to open (default 1). At most 36 packs and 1200
-    /// cards in all.
+    /// "open": copies to open (default 1).
     #[schemars(range(min = 1, max = 36))]
     #[serde(default)]
     #[schemars(with = "u32")]
     pub copies: Option<u32>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Game id; default "mtg" (the only game).
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -281,22 +275,20 @@ pub fn tool() -> Tool {
     Tool::new(
         NAME,
         format!(
-            "Analyse one sealed product (`product_id` from search_products); `kind` picks the \
-             analysis. \"price_history\": the market price of one sealed copy over `range` \
-             (default \"1y\"), oldest first, at most {MAX_PRICE_POINTS} points. \
+            "Analyse one sealed product, one `kind` per call. \"price_history\": the market \
+             price of one sealed copy, oldest first, at most {MAX_PRICE_POINTS} points. \
              \"expected_value\": what one copy is worth on average from its boosters at \
              today's prices, per pack and per sheet, with the most valuable pulls and their \
              odds — an average over many openings, never what a copy holds or a prediction; \
              `available: false` means the product has no booster data (a deck opens none), \
              which is not an error and not zero. \"open\": ONE simulated opening of `copies` \
-             copies (default 1) rolled from the booster sheets with `seed` (random when \
-             omitted; the result echoes it to replay) — describe it as one simulation, never \
-             as the contents of a copy; more than {MAX_PACKS_PER_OPENING} packs or \
+             copies rolled from the booster sheets — describe it as one simulation, never as \
+             the contents of a copy; more than {MAX_PACKS_PER_OPENING} packs or \
              {MAX_CARDS_PER_OPENING} cards is refused before anything is drawn. \
              \"containers\": the sealed products that directly contain this one (a booster \
-             box or bundle for a pack), with how many each holds. No number here is a count \
-             of the cards in a copy: an expected card count is per pack, on average. Show the \
-             result's `caveats` and `note`. get_product reads what is in the box."
+             box or bundle for a pack), with how many each holds. No number here is a count of \
+             the cards in a copy: an expected card count is per pack, on average. Show the \
+             result's `caveats` and `note`."
         ),
         input_schema::<GetProductAnalysisInput>(),
     )

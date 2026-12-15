@@ -89,12 +89,11 @@ pub const MAX_SEARCH_SYNTAX_CHARS: usize = 1000;
 /// The sentence `search_cards`', `list_printings`' and `list_holdings`' descriptions carry
 /// about their one `compact` input (opt-in: the confirm-before-a-change rule needs the image
 /// link, which a compact row leaves to the `links` template).
-pub const COMPACT_HINT: &str = "Use `compact: true` for long listings: each card leaves out \
-     its links (and its set name, where the row carries one), and the answer carries one \
-     `links` object of URL templates (`card_page`, `card_image`; put a card's `id` in place of \
-     `{id}`) instead. Before changing the collection, still show the user each card's image \
-     link — built from `links.card_image` (never for a card marked `no_image: true`, which \
-     has none) or read from a non-compact lookup.";
+pub const COMPACT_HINT: &str = "Use `compact: true` for long listings: cards drop their \
+     links (and set name, where the row has one) for one `links` object of URL templates \
+     (`card_page`, `card_image`; `{id}` = a card's `id`). Before changing the collection, \
+     still show each card's image link — from `links.card_image` (never for a card marked \
+     `no_image: true`: it has none) or a non-compact lookup.";
 
 /// Most card rows a decklist read (`get_precon`, `get_deck`) returns; more sets `truncated`.
 pub const MAX_LIST_CARDS: usize = 500;
@@ -103,48 +102,45 @@ pub const MAX_LIST_CARDS: usize = 500;
 /// the assistant previews the call first (`preview: true`, nothing written), shows the user the
 /// exact cards — the image link included — with the resulting counts the preview returned, and
 /// only then makes the real call, on the user's explicit confirmation.
-pub const CARD_CONFIRMATION: &str = "First call this with preview: true (nothing is written), \
-     then show the user the exact cards (name, set, collector number, quantity, foil or not, \
-     image link) and the resulting counts the preview returned, and only call it without \
-     preview after getting their explicit confirmation.";
+pub const CARD_CONFIRMATION: &str = "First call this with preview: true, then show the user \
+     the exact cards (name, set, collector number, quantity, foil or not, image link) and the \
+     preview's resulting counts, and only call it without preview after getting their \
+     explicit confirmation.";
 
 /// The sentence every deck write tool's description ends with: the user sees the exact
 /// change and confirms it first. The deck twin of [`CARD_CONFIRMATION`] (no image link is
 /// required for a deck edit; the section and the deck are).
-pub const DECK_CONFIRMATION: &str = "Only call this after showing the user exactly what \
-     will change — for cards: name, set, collector number, quantity, foil or not, section, \
-     and which deck — and getting their explicit confirmation.";
+pub const DECK_CONFIRMATION: &str = "Call only after showing the user exactly what will \
+     change (for cards: name, set, collector number, quantity, foil or not, section, and which \
+     deck) and getting their explicit confirmation.";
 
 /// The sentence every deck-folder write tool's description ends with (the folder twin of
 /// [`DECK_CONFIRMATION`]: these change what a folder is called or where a deck is filed,
 /// never a card).
-pub const FOLDER_CONFIRMATION: &str = "Only call this after showing the user exactly what \
-     will change — which folder or deck, and its new name or place — and getting their \
-     explicit confirmation.";
+pub const FOLDER_CONFIRMATION: &str = "Call only after showing the user which folder or \
+     deck, and its new name or place, and getting their explicit confirmation.";
 /// The sentence every deck **section** write tool's description ends with — the section
 /// twin of [`DECK_CONFIRMATION`] (those tools change a section, not cards).
-pub const SECTION_CONFIRMATION: &str = "Only call this after showing the user exactly what \
-     will change — which deck and section, and its new name, place or flag — and getting \
-     their explicit confirmation.";
+pub const SECTION_CONFIRMATION: &str = "Call only after showing the user which deck and \
+     section, and its new name, place or flag, and getting their explicit confirmation.";
 /// The sentence every sealed-product write tool's description ends with: the assistant
 /// previews the call first (`preview: true`), shows the user exactly which sealed products
 /// change, on which list, with the preview's resulting counts, and confirms it first — the
 /// sealed-product twin of [`CARD_CONFIRMATION`] (a product has no collector number
 /// or image link to show).
-pub const PRODUCT_CONFIRMATION: &str = "First call this with preview: true (nothing is \
-     written), then show the user exactly which sealed products will change — name, set, \
-     quantity, foil or not, and which list (collection or wish list) — and the resulting \
-     counts the preview returned, and only call it without preview after getting their \
-     explicit confirmation.";
+pub const PRODUCT_CONFIRMATION: &str = "First call this with preview: true, then show the \
+     user exactly which sealed products will change — name, set, quantity, foil or not, and \
+     which list (collection or wish list) — and the preview's resulting counts, and only call \
+     it without preview after getting their explicit confirmation.";
 
 /// The sentence `add_deck_to_collection`'s description ends with (neither a card-list nor a
 /// folder change: the assistant previews the call first (`preview: true`), the user sees which
 /// deck or precon and how many cards the preview says go into their collection, and that a
 /// repeat adds them again, and confirms it first).
-pub const COLLECTION_ADD_CONFIRMATION: &str = "First call this with preview: true (nothing is \
-     added), then show the user which deck or precon and how many cards and copies the \
-     preview says will be added to their collection, and that calling it again adds them \
-     again, and only call it without preview after getting their explicit confirmation.";
+pub const COLLECTION_ADD_CONFIRMATION: &str = "First call with preview: true, then show the \
+     user which deck or precon, how many cards and copies the preview adds to their \
+     collection, and that calling it again adds them again; call without preview only after \
+     their explicit confirmation.";
 
 /// What every tool call (and every resource read) runs with.
 pub struct ToolContext<'a> {

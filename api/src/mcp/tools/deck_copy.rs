@@ -28,30 +28,27 @@ pub const NAME: &str = "copy_deck";
 
 /// The sentence `copy_deck`'s description ends with: the user sees which deck is copied
 /// (and whose, for a public one) and what the copy will be called, and confirms it first.
-pub const COPY_CONFIRMATION: &str = "Only call this after showing the user which deck will \
-     be copied (its name, and whose it is when it is another user's public deck) and what \
-     the copy will be called, and getting their explicit confirmation.";
+pub const COPY_CONFIRMATION: &str = "Call only after showing the user which deck will be \
+     copied (its name, and whose it is when it is another user's public deck) and what the \
+     copy will be called, and getting their explicit confirmation.";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct CopyDeckInput {
-    /// The deck to copy: one of the user's decks (a `deck_id` from list_decks), or — with
-    /// `handle` — the id of that user's public deck.
+    /// One of the user's decks (list_decks), or with `handle` that user's public deck.
     #[schemars(range(min = 1))]
     pub deck_id: i64,
-    /// Another user's public handle (e.g. "alice-0001", as their public profile and deck
-    /// links show it), to copy their public deck `deck_id`. Omit to copy one of the user's
-    /// own decks.
+    /// Another user's public handle, e.g. "alice-0001".
     #[schemars(length(max = MAX_HANDLE_CHARS))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub handle: Option<String>,
-    /// The copy's name (1–200 characters). Omitted = the source's name plus " (copy)".
+    /// Default: the source's name plus " (copy)".
     #[schemars(length(max = 200))]
     #[serde(default)]
     #[schemars(with = "String")]
     pub name: Option<String>,
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game.
+    /// Default "mtg", the only game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -82,15 +79,12 @@ pub fn tool() -> Tool {
     Tool::new(
         NAME,
         format!(
-            "Copy a deck into the user's decks: one of their own (`deck_id` from list_decks) — \
-             the copy is filed in the same folder — or, with `handle`, another user's public \
-             deck — the copy starts in no folder. The copy is a new private deck owned by the \
-             user, named `name` or else the source's name plus \" (copy)\", with the source's \
-             format, description, sections (maybeboards included) and every card with its \
-             regular and foil counts; the source is not changed. Calling it twice makes two \
-             copies. A user has at most 1000 decks per game. A deck that is not the user's, a \
-             private deck and an unknown handle are all \"deck not found\". Returns the new \
-             deck (its `deck_id` for the other deck tools), its sections and the source. \
+            "Copy a deck into a new private deck of the user's: one of their own (the copy \
+             keeps its folder) or, with `handle`, another user's public deck (the copy starts \
+             in no folder). The copy has the source's format, description, sections \
+             (maybeboards included) and cards with their regular and foil counts; the source is \
+             unchanged. Each call makes another copy. At most 1000 decks per game. A deck not \
+             the user's, a private deck or an unknown handle is \"deck not found\". \
              {COPY_CONFIRMATION}"
         ),
         input_schema::<CopyDeckInput>(),

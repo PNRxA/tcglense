@@ -1438,11 +1438,10 @@ mod tests {
         // undoes a long session — and a preview takes none (said where the preview is asked
         // for, on the five previewable deck edits).
         for phrase in [
-            "this call first saves an automatic snapshot of the deck, returned as \
-             `auto_snapshot`",
-            "Unless an edit already saved one in the last half hour",
-            "in a long session the earliest one undoes the whole session",
-            "undoing every edit since",
+            "this first saves an automatic snapshot, `auto_snapshot`",
+            "Unless an edit saved one in the last half hour",
+            "restoring it (restore_deck_snapshot) undoes every edit since",
+            "in a long session, the whole session",
         ] {
             assert!(AUTO_SNAPSHOT_RULE.contains(phrase), "{phrase}");
         }

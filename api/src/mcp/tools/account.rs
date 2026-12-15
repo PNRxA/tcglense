@@ -26,13 +26,12 @@ use super::{ToolContext, ToolFailure, input_schema, read_only, resolve_game};
 
 pub const NAME: &str = "get_account";
 
-/// The account is the connected user's, the same in every game; `game` is taken (and
-/// validated) only so every tool reads the same way.
+// The account is the connected user's, the same in every game; `game` is taken (and
+// validated) only so every tool reads the same way.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct GetAccountInput {
-    /// Game id. Defaults to "mtg" (Magic: The Gathering), currently the only game. The
-    /// account and its display currency are the same in every game.
+    /// Default "mtg" (the only game); the account is the same in every game.
     #[serde(default)]
     #[schemars(with = "String")]
     pub game: Option<String>,
@@ -73,13 +72,11 @@ const NOTE_NO_RATE: &str = "Prices from every TCGLense tool are in USD (`usd`, `
 pub fn tool() -> Tool {
     Tool::new(
         NAME,
-        "Read who the connected user is: their username and public handle (null until they \
-         choose a username) and their display currency — the currency the TCGLense app shows \
-         prices in — with `usd_rate`, the reference exchange rate from USD, and its date. \
-         The prices these tools return are in USD — multiply by `usd_rate` to quote one in \
-         the user's currency — except get_card's `eur` (already euros) and `tix` (Magic Online \
-         tickets), which are never converted. Read-only: account settings (username, currency, email, password) \
-         cannot be changed here — the user changes them in the TCGLense app.",
+        "The connected user's username and public handle (null until they choose a \
+         username) and the currency the TCGLense app shows them prices in, with `usd_rate` \
+         from USD. Tools return prices in USD: multiply by `usd_rate` to quote one in the \
+         user's currency — except get_card's `eur` (euros) and `tix` (Magic Online tickets), \
+         never converted. Account settings cannot be changed here, only in the app.",
         input_schema::<GetAccountInput>(),
     )
     .with_title("Get account")
