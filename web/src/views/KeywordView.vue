@@ -13,17 +13,12 @@ import { Button } from '@/components/ui/button'
 import { useGamesQuery } from '@/composables/useCatalog'
 import { useKeywordEntry } from '@/composables/useKeywords'
 import { previewCards } from '@/lib/api'
-import { KIND_BLURBS, KIND_LABELS, glossaryPath, keywordPath } from '@/lib/keywords'
+import { KIND_BLURBS, glossaryPath, keywordPath } from '@/lib/keywords'
 import { PRICED_CATALOG_STALE_MS } from '@/lib/queryClient'
 import { rulePath } from '@/lib/rules'
+import { keywordPageMeta, pageMetaOptions } from '@/lib/pageMeta'
 import { usePageMeta } from '@/lib/seo'
-import {
-  breadcrumbList,
-  definedTermNode,
-  graph,
-  keywordCrumbs,
-  keywordMetaDescription,
-} from '@/lib/structuredData'
+import { keywordCrumbs } from '@/lib/structuredData'
 
 // One keyword's page — the landing target for a search like "tcglense vigilance". The
 // answer sits above the fold, then the page turns the visitor into a catalog visit:
@@ -72,28 +67,14 @@ const browseAll = computed(() => ({
   query: { q: `kw:"${entry.value?.name}"` },
 }))
 
-usePageMeta({
-  title: () =>
-    entry.value
-      ? `${entry.value.name} — ${gameName.value} ${KIND_LABELS[entry.value.kind].toLowerCase()}`
-      : undefined,
-  // Lead with the definition, not the boilerplate: the snippet has to answer "what does
-  // vigilance do" in the SERP itself. `assembleMetaDescription` drops a clause whole when
-  // it won't fit, so putting the definition second lost it on most entries.
-  description: () => (entry.value ? keywordMetaDescription(entry.value) : undefined),
-  canonicalPath: () => (entry.value ? keywordPath(game.value, entry.value.slug) : undefined),
-  // The SPA answers 200 for any slug, so an unknown one has to say "don't index me"
-  // itself — that plus the dropped canonical is the soft-404 signal. Deliberate; a
-  // "simplification" here quietly fills the index with dead keyword URLs.
-  noindex: () => notFound.value,
-  jsonLd: () =>
-    entry.value
-      ? graph(
-          definedTermNode(game.value, gameName.value, entry.value),
-          breadcrumbList(crumbs.value),
-        )
-      : undefined,
-})
+// Title, the definition-led description, canonical and the `DefinedTerm` + breadcrumb JSON-LD —
+// lib/pageMeta.ts, which the API mirrors when it serves this URL's HTML. The definition leads
+// the description so the snippet answers "what does vigilance do" itself. An unknown slug is
+// `noindex` with no canonical — the soft-404 signal (the API answers it a real 404).
+const meta = computed(() =>
+  keywordPageMeta(game.value, gameName.value, entry.value, notFound.value),
+)
+usePageMeta(pageMetaOptions(() => meta.value))
 </script>
 
 <template>

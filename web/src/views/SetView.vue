@@ -34,6 +34,7 @@ import { useSetGrouping } from '@/composables/useSetGrouping'
 import { useWishlistCounts } from '@/composables/useWishlist'
 import { SET_DEFAULT_SORT, SET_SORT_OPTIONS } from '@/lib/cardSort'
 import { type Card } from '@/lib/api'
+import { isNotFound, pageMetaOptions, setPageMeta } from '@/lib/pageMeta'
 import { usePageMeta } from '@/lib/seo'
 import { formatReleaseLabel } from '@/lib/releaseDate'
 
@@ -91,14 +92,12 @@ const setQuery = useSetQuery(game, code)
 
 const set = computed(() => setQuery.data.value)
 
-usePageMeta({
-  title: () => set.value?.name ?? code.value.toUpperCase(),
-  description: () =>
-    set.value
-      ? `Browse cards from ${set.value.name} on TCGLense, with singles prices tracked over time.`
-      : undefined,
-  canonicalPath: () => `/cards/${game.value}/sets/${code.value}`,
-})
+// Title (the set's name), description and canonical — lib/pageMeta.ts, which the API mirrors
+// when it serves this URL's HTML. An unknown code (the fetch's 404) is a soft 404: `noindex`.
+const meta = computed(() =>
+  setPageMeta(game.value, code.value, set.value, isNotFound(setQuery.error.value)),
+)
+usePageMeta(pageMetaOptions(() => meta.value))
 
 const cardsQuery = useSetCardsQuery(game, code, {
   page,

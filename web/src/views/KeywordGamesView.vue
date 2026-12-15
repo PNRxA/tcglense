@@ -2,18 +2,14 @@
 import { BookOpen } from '@lucide/vue'
 import GameHubGrid from '@/components/shared/GameHubGrid.vue'
 import { glossaryPath } from '@/lib/keywords'
+import { KEYWORD_HUB_META, pageMetaOptions } from '@/lib/pageMeta'
 import { usePageMeta } from '@/lib/seo'
 
 // The glossary hub: pick a game, then browse its rules keywords. Mirrors CardsView and
 // SealedGamesView so the section reads as part of the same catalog rather than a
 // one-off — same tile, same copy shape, same games registry.
-usePageMeta({
-  title: 'Trading card game keyword glossaries',
-  description:
-    'Look up what any trading-card keyword does — every keyword ability, keyword action ' +
-    'and ability word explained, with the cards that use it.',
-  canonicalPath: '/keywords',
-})
+// lib/pageMeta.ts, which the API mirrors when it serves this URL's HTML.
+usePageMeta(pageMetaOptions(() => KEYWORD_HUB_META))
 </script>
 
 <template>

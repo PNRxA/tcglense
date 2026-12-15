@@ -160,8 +160,16 @@ describe('usePageMeta over a server-emitted head', () => {
   ]
   const count = (selector: string) => document.head.querySelectorAll(selector).length
 
+  // Counts keyed by selector, so a failure names the tag that was doubled or missing.
+  const counts = (selectors: string[]) =>
+    Object.fromEntries(selectors.map((selector) => [selector, count(selector)]))
+
   function expectExactlyOne(selectors: string[]) {
-    for (const selector of selectors) expect(count(selector), selector).toBe(1)
+    expect(counts(selectors)).toEqual(Object.fromEntries(selectors.map((s) => [s, 1])))
+  }
+
+  function expectNone(selectors: string[]) {
+    expect(counts(selectors)).toEqual(Object.fromEntries(selectors.map((s) => [s, 0])))
   }
 
   afterEach(() => {
@@ -202,7 +210,7 @@ describe('usePageMeta over a server-emitted head', () => {
     const signIn = run({ title: 'Sign in', noindex: true })
 
     expectExactlyOne(SINGLE_TAGS)
-    for (const selector of PER_PAGE_TAGS) expect(count(selector), selector).toBe(0)
+    expectNone(PER_PAGE_TAGS)
     expect(meta('name', 'robots')).toBe('noindex, nofollow')
     expect(document.title).toBe(`Sign in · ${SITE_NAME}`)
     signIn.stop()
@@ -212,7 +220,8 @@ describe('usePageMeta over a server-emitted head', () => {
     document.head.innerHTML = SERVER_HEAD
     const scope = run({ title: 'Settings', noindex: true })
     expectExactlyOne(SINGLE_TAGS)
-    for (const selector of PER_PAGE_TAGS) expect(count(selector), selector).toBe(0)
+    expectNone(PER_PAGE_TAGS)
+    expect(meta('name', 'robots')).toBe('noindex, nofollow')
     scope.stop()
   })
 
@@ -232,7 +241,7 @@ describe('usePageMeta over a server-emitted head', () => {
     // Clearing an optional tag removes every managed copy, not just the first.
     document.head.innerHTML = SERVER_HEAD + SERVER_HEAD
     const bare = run({})
-    for (const selector of PER_PAGE_TAGS) expect(count(selector), selector).toBe(0)
+    expectNone(PER_PAGE_TAGS)
     bare.stop()
   })
 
@@ -271,7 +280,7 @@ describe('usePageMeta over a server-emitted head', () => {
     await router.push('/plain')
     await flushPromises()
     expectExactlyOne(SINGLE_TAGS)
-    for (const selector of PER_PAGE_TAGS) expect(count(selector), selector).toBe(0)
+    expectNone(PER_PAGE_TAGS)
     expect(document.title).toBe(`Life counter · ${SITE_NAME}`)
 
     await router.push('/card')

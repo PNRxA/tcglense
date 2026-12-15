@@ -50,17 +50,15 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { useGamesQuery } from '@/composables/useCatalog'
 import { useMcpEnabled } from '@/composables/usePublicConfig'
 import { CONNECTED_APPS_PATH } from '@/lib/oauthConsent'
+import { homePageMeta, pageMetaOptions } from '@/lib/pageMeta'
 import { usePageMeta } from '@/lib/seo'
 import { useAuthStore } from '@/stores/auth'
 
 const auth = useAuthStore()
 
-usePageMeta({
-  description:
-    'Browse every set, card, sealed product, and preconstructed deck, chart daily prices, ' +
-    'build and analyse decks, and track your collection and wish list.',
-  canonicalPath: '/',
-})
+// The landing's description + canonical — lib/pageMeta.ts, which the API mirrors when it
+// serves `/`'s HTML.
+usePageMeta(pageMetaOptions(homePageMeta))
 
 // The games registry feeds the universal search section at the top of the page: the box
 // searches the first game (today the only one) and offers a picker when there are several.

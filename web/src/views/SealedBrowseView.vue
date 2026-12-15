@@ -30,6 +30,7 @@ import {
 import { useClampPage } from '@/composables/useClampPage'
 import { PRODUCT_SORT_OPTIONS, productDefaultSortFor } from '@/lib/cardSort'
 import { productTypeLabel } from '@/lib/productType'
+import { pageMetaOptions, sealedBrowsePageMeta } from '@/lib/pageMeta'
 import { usePageMeta } from '@/lib/seo'
 
 // Serves both the flat all-products browse (`/sealed/:game/products`) and a set-scoped browse
@@ -102,20 +103,19 @@ const heading = computed(() =>
   scoped.value ? (scopedSetRef.value?.name ?? props.code?.toUpperCase() ?? '') : 'All products',
 )
 
-usePageMeta({
-  title: () =>
-    scoped.value
-      ? `${heading.value} sealed products — ${gameName.value}`
-      : `${gameName.value} sealed products`,
-  description: () =>
-    scoped.value
-      ? `Browse sealed ${gameName.value} products from ${heading.value} — booster boxes, ` +
-        `bundles and decks — with current prices and price history on TCGLense.`
-      : `Browse and filter sealed ${gameName.value} products — booster boxes, bundles and ` +
-        `decks — with current prices and price history on TCGLense.`,
-  canonicalPath: () =>
-    scoped.value ? `/sealed/${game.value}/sets/${props.code}` : `/sealed/${game.value}/products`,
-})
+// Title, description and canonical — lib/pageMeta.ts, which the API mirrors when it serves a
+// set-scoped URL's HTML. A scoped code the facet list doesn't hold (no product in that set)
+// is a soft 404 once the list has loaded: `noindex`, matching the API's real 404.
+const meta = computed(() =>
+  sealedBrowsePageMeta(
+    game.value,
+    gameName.value,
+    props.code,
+    heading.value,
+    scoped.value && facetsQuery.isSuccess.value && !scopedSetRef.value,
+  ),
+)
+usePageMeta(pageMetaOptions(() => meta.value))
 
 const productsQuery = useProductsQuery(game, {
   page,

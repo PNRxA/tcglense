@@ -23,9 +23,9 @@ import {
   monthAnchorId,
   monthCountLabel,
   releaseCountLabel,
-  releasesPath,
   visibleCalendarMonths,
 } from '@/lib/releases'
+import { pageMetaOptions, releasesPageMeta } from '@/lib/pageMeta'
 import { usePageMeta } from '@/lib/seo'
 import { useReleaseCalendarStore } from '@/stores/releaseCalendar'
 
@@ -122,14 +122,8 @@ async function navigate(month: string | null) {
   if (lost) monthNav.value?.focusRange()
 }
 
-usePageMeta({
-  title: () => `${gameName.value} release calendar`,
-  description: () =>
-    `Upcoming and recent ${gameName.value} releases by month — sets, Secret Lair drops, ` +
-    `preconstructed decks and sealed products, with release dates from the catalog and a ` +
-    `day-before heads-up on TCGLense.`,
-  canonicalPath: () => releasesPath(game.value),
-})
+// lib/pageMeta.ts, which the API mirrors when it serves this URL's HTML.
+usePageMeta(pageMetaOptions(() => releasesPageMeta(game.value, gameName.value)))
 </script>
 
 <template>

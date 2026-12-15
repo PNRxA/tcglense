@@ -6,17 +6,9 @@ import ProductDetailContent from '@/components/products/ProductDetailContent.vue
 import PageBreadcrumbs from '@/components/PageBreadcrumbs.vue'
 import { useProductQuery, useProductContentsQuery } from '@/composables/useProducts'
 import { useProductBackLink } from '@/composables/useProductBackLink'
-import { productImageUrl } from '@/lib/api'
-import { productTypeLabel } from '@/lib/productType'
-import { absoluteUrl, usePageMeta } from '@/lib/seo'
-import {
-  breadcrumbList,
-  graph,
-  productMetaDescription,
-  sealedCrumbs,
-  sealedProductNode,
-  type Crumb,
-} from '@/lib/structuredData'
+import { isNotFound, pageMetaOptions, sealedProductPageMeta } from '@/lib/pageMeta'
+import { usePageMeta } from '@/lib/seo'
+import { sealedCrumbs, type Crumb } from '@/lib/structuredData'
 
 // The full sealed-product detail page. The detail body itself lives in ProductDetailContent
 // (shared with the browse-grid modal, ProductDetailDialog); this view adds what only a real
@@ -44,53 +36,24 @@ const backLink = useProductBackLink(game)
 // body (near the prices), so it shows on both this page and the browse-grid modal — see that
 // component and SetPriceAlertButton.
 
-const typeLabel = computed(() =>
-  product.value ? productTypeLabel(product.value.product_type) : '',
-)
-const setName = computed(
-  () => product.value?.set_name ?? product.value?.set_code.toUpperCase() ?? '',
-)
-
-// Absolute image URL for the social preview + JSON-LD; undefined when no image.
-const productImage = computed(() =>
-  product.value?.has_image
-    ? absoluteUrl(productImageUrl(game.value, product.value.id, 'normal'))
-    : undefined,
-)
-
 // Home › Sealed › {Product}, shared by the visible trail and the JSON-LD breadcrumb.
 const crumbs = computed<Crumb[]>(() =>
   product.value ? sealedCrumbs(game.value, product.value) : [],
 )
 
-usePageMeta({
-  title: () => product.value?.name,
-  description: () =>
-    product.value
-      ? productMetaDescription(product.value, typeLabel.value, setName.value, components.value)
-      : undefined,
-  canonicalPath: () => (product.value ? `/sealed/${game.value}/${product.value.id}` : undefined),
-  image: productImage,
-  type: 'product',
-  // A schema.org `Product` node (composition via `isRelatedTo`, plus the tracked price as
-  // `offers` — Google requires one of offers/review/aggregateRating) and a `BreadcrumbList`, in
-  // one `@graph`. A product with neither a market price nor an MSRP yields no Product node
-  // (breadcrumbs still ship); builders + the full rationale live in lib/structuredData.ts.
-  jsonLd: () =>
-    product.value
-      ? graph(
-          sealedProductNode(
-            game.value,
-            product.value,
-            typeLabel.value,
-            setName.value,
-            components.value,
-            productImage.value,
-          ),
-          breadcrumbList(crumbs.value),
-        )
-      : undefined,
-})
+// Title, description (with "what's in the box" once the composition loads), canonical, the
+// product image and a schema.org `Product` + `BreadcrumbList` — all in lib/pageMeta.ts, which
+// the API mirrors when it serves this URL's HTML. An unknown id (the fetch's 404) is a soft
+// 404: `noindex`.
+const meta = computed(() =>
+  sealedProductPageMeta(
+    game.value,
+    product.value,
+    components.value,
+    isNotFound(productQuery.error.value),
+  ),
+)
+usePageMeta(pageMetaOptions(() => meta.value))
 </script>
 
 <template>

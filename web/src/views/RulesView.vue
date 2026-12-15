@@ -10,7 +10,8 @@ import RulesContents from '@/components/rules/RulesContents.vue'
 import { useCardSearch } from '@/composables/useCardSearch'
 import { useGameName } from '@/composables/useCatalog'
 import { useRulesQuery } from '@/composables/useRules'
-import { RULES_HUB_PATH, rulesPath } from '@/lib/rules'
+import { RULES_HUB_PATH } from '@/lib/rules'
+import { pageMetaOptions, rulesPageMeta } from '@/lib/pageMeta'
 import { usePageMeta } from '@/lib/seo'
 
 // One game's Comprehensive Rules: the table of contents, and a search over every rule,
@@ -43,20 +44,20 @@ const crumbs = computed(() => [
   { label: gameName.value },
 ])
 
-usePageMeta({
-  title: () =>
-    searching.value
-      ? `“${committed.value}” — ${gameName.value} Comprehensive Rules`
-      : `${gameName.value} Comprehensive Rules`,
-  description: () =>
-    `Browse and search the ${gameName.value} Comprehensive Rules — every section, rule and ` +
-    'subrule plus the glossary, linked by number. Unofficial; the official document governs.',
-  // A search is a view of this page, not a page of its own: every `?q=` collapses here.
-  canonicalPath: () => (missing.value ? undefined : rulesPath(game.value)),
-  // The SPA answers 200 for any game, so one with no rules says "don't index me" itself —
-  // the soft-404 signal the rule and keyword pages give.
-  noindex: () => missing.value,
-})
+// Title (the search's own while searching), description and canonical — lib/pageMeta.ts. A
+// search is a view of this page, not a page of its own: every `?q=` collapses onto one
+// canonical, and a game with no rules says "don't index me" itself. The API mirrors the
+// unsearched form when it serves this URL's HTML.
+usePageMeta(
+  pageMetaOptions(() =>
+    rulesPageMeta(
+      game.value,
+      gameName.value,
+      searching.value ? committed.value : '',
+      missing.value,
+    ),
+  ),
+)
 </script>
 
 <template>
