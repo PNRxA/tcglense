@@ -172,7 +172,7 @@ pub struct SearchProductsInput {
     #[serde(default)]
     #[schemars(with = "ProductSortArg")]
     pub sort: Option<ProductSortArg>,
-    /// Default: the sort's natural direction.
+    /// Default: the direction `sort` names.
     #[serde(default)]
     #[schemars(with = "SortDirection")]
     pub dir: Option<SortDirection>,
@@ -216,11 +216,13 @@ pub struct GetProductInput {
     #[schemars(with = "String")]
     pub query: Option<String>,
     /// Default: the product's own order (guaranteed cards first, then set number); with no
-    /// `section`, it orders within each section.
+    /// `section`, it orders within each section. "price" uses the foil price when a card has
+    /// no regular one.
     #[serde(default)]
     #[schemars(with = "ProductCardSort")]
     pub sort: Option<ProductCardSort>,
-    /// Default: the sort's natural direction (e.g. priciest first for "price").
+    /// Default: name, number and cmc ascending, edhrec most played first, the rest
+    /// highest/newest/rarest first.
     #[serde(default)]
     #[schemars(with = "SortDirection")]
     pub dir: Option<SortDirection>,
@@ -379,9 +381,9 @@ pub fn get_tool() -> Tool {
         "Read one sealed product: what is in the box (`components`), the preconstructed decks \
          it ships (`precons`), its card sections and one page of cards from one `section` or \
          `component`. Only `contains` cards are guaranteed in every copy; `exclusive` (pulls only \
-         this product's booster family can open) and `booster` (the set's shared pull pool) \
-         cards are what its boosters can open and `variable` cards may be included — never \
-         describe those as contents. A section lists each distinct card \
+         this product's booster family can open) and `booster` cards are what its boosters \
+         can open and `variable` cards may be included — never describe those as contents. A \
+         section lists each distinct card \
          once with no quantities, so `distinct_cards` is not how many cards the box holds; \
          for a deck product, get_precon on its `precons` gives exact counts. A card's `id` \
          is the `card_id` other tools take (search_cards or list_printings give its links).",

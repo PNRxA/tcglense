@@ -78,7 +78,7 @@ impl HoldingSort {
     }
 }
 
-/// Default: the sort's natural direction.
+/// Default: name and cmc ascending, the rest highest/newest/rarest first.
 #[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars", inline)]
 #[serde(rename_all = "lowercase")]
@@ -140,7 +140,7 @@ pub struct ListHoldingsInput {
     #[serde(default)]
     #[schemars(with = "HoldingSort")]
     pub sort: Option<HoldingSort>,
-    /// Default: the sort's natural direction.
+    /// Default: name and cmc ascending, the rest highest/newest/rarest first.
     #[serde(default)]
     #[schemars(with = "SortDirection")]
     pub dir: Option<SortDirection>,

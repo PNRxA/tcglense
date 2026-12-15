@@ -206,8 +206,8 @@ pub fn delete_tool() -> Tool {
         DELETE_NAME,
         format!(
             "Delete one of the user's decks with all its sections and cards. This cannot be \
-             undone. Show the user the deck's name and card count (get_deck) first. \
-             {DECK_CONFIRMATION}"
+             undone. Show the user the deck's name and card count (get_deck); the confirmation \
+             must name that deck. {DECK_CONFIRMATION}"
         ),
         input_schema::<DeleteDeckInput>(),
     )

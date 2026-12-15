@@ -131,11 +131,12 @@ pub fn tool() -> Tool {
          readable; a precon an opponent plays is public, so don't look it up unless the user asks. \
          get_card reads a card's full text by its card_id; rules text comes once per distinct card \
          face per table (none for later copies or basic lands), and card_text false leaves it all \
-         out. Before the start this answers the lobby; when the game starts, read the full table \
-         once and decide any mulligan before waiting for your turn. Keep calls few: detail \
+         out — use it once you know the cards. Before the start this answers the lobby; when \
+         the game starts, read the full table once and decide any mulligan before waiting for \
+         your turn. Keep calls few: detail \
          \"summary\" answers only whose turn it is, each seat's life and card counts and the log \
          lines — read the full table when you need the board (at the start of your turn). To wait \
-         for the other player, pass wait_seconds (up to 45) with wait_until \"your_turn\", detail \
+         for the other player, pass wait_seconds 45 with wait_until \"your_turn\", detail \
          \"summary\" and after_log_id (the newest log id you have seen): it answers as soon as it \
          is your turn, the game ends, or another player chats (the user gets your attention \
          mid-turn that way — to block or respond; tell the user a chat message at the table gets \

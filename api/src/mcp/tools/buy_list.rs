@@ -106,7 +106,7 @@ pub struct GetBuyListInput {
     #[serde(default)]
     #[schemars(with = "HoldingSort")]
     pub sort: Option<HoldingSort>,
-    /// "wishlist": default is the sort's natural direction.
+    /// "wishlist": default name and cmc ascending, the rest highest/newest/rarest first.
     #[serde(default)]
     #[schemars(with = "SortDirection")]
     pub dir: Option<SortDirection>,

@@ -1,8 +1,8 @@
 //! The MCP server's oracle-tag (function / role) surface (issue #760): `search_oracle_tags`
 //! — the twin of `search_art_tags` over the same engine — `get_card`'s `oracle_tags`
-//! section, and the workflow the server instructions teach: look the role up, then filter
-//! `search_cards` / `list_holdings` with `otag:<slug>`. Driven through the real router over
-//! the dummy seed's oracle tags (`scryfall/dummy/tags.rs`).
+//! section, and the workflow `search_oracle_tags`' description teaches: look the role up,
+//! then filter `search_cards` / `list_holdings` with `otag:<slug>`. Driven through the real
+//! router over the dummy seed's oracle tags (`scryfall/dummy/tags.rs`).
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
@@ -203,7 +203,7 @@ async fn get_card_lists_a_reversible_printings_oracle_tags_like_its_cards() {
     assert_eq!(slugs(&rest["data"]), slugs(&reversible));
 }
 
-/// The instructions' workflow end to end: "ramp in Golgari under $2 that I own" — look up
+/// `search_oracle_tags`' workflow end to end: "ramp in Golgari under $2 that I own" — look up
 /// the role, filter the catalog with it, then the user's own cards.
 #[tokio::test]
 async fn a_role_is_looked_up_then_filters_the_catalog_and_the_collection() {

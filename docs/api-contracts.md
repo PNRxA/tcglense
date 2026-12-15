@@ -643,14 +643,14 @@ and the **only** exceptions, both scoped as the carve-out sentences are: `change
 when the player, counter or amount is ambiguous; report the resulting totals), and the four
 play-table writes (join, load, leave only on the user's explicit request naming the room; moves
 at the assistant's own seat in that room without per-move confirmation; never another seat, room
-or tool); then conventions (quantities are deltas — report the resulting counts; a deck by
-`deck_id`, its sections by name — the commander in the one named Commander — a folder by
-`folder_id`; prices in USD unless a field says otherwise, `get_account` for the display currency;
-a `handle` reads only what that user made public; `get_catalog_info` for exact format/type strings
-and freshness); then where to start per area (`search_cards` with `search_art_tags` /
-`search_oracle_tags`, `add_cards`, `list_holdings` / `get_holdings_analysis`, `list_decks` /
-`get_deck` / `get_deck_analysis`, `snapshot_deck` before a multi-step deck edit and
-`restore_deck_snapshot` to undo, `search_rules` citing rule numbers and `effective_date`,
+or tool); then conventions (card and product quantities are deltas — report the resulting
+counts; a deck by `deck_id`, its sections by name — the commander in the one named Commander — a
+folder by `folder_id`; prices in USD unless a field says otherwise, `get_account` for the display
+currency; a `handle` reads only what that user made public; `get_catalog_info` for exact
+format/type strings and freshness); then where to start per area (`search_cards` with
+`search_art_tags` / `search_oracle_tags`, `add_cards`, `list_holdings` / `get_holdings_analysis`,
+`list_decks` / `get_deck` / `get_deck_analysis`, `snapshot_deck` before a multi-step deck edit
+and `restore_deck_snapshot` to undo, `search_rules` citing rule numbers and `effective_date`,
 `list_life_games` with `status: "active"`, `join_play_room` with
 `get_play_table`'s description as the how-to), and the pointer to the deck resources
 (`tcglense://deck/{deck_id}`) and the prompts. Everything the instructions used to spell out —

@@ -8,7 +8,8 @@ import { Bot, Cable, CircleCheck } from '@lucide/vue'
 // The exchange follows what the server actually asks of an assistant (`api/src/mcp/`'s
 // instructions and `add_cards`' description): show the exact cards — name, set, collector
 // number, quantity, foil or not — and get the user's explicit yes before any change, add by
-// delta, then report the counts the tool returned. Keep the mock to that script; it is the product's promise.
+// delta, then report the counts the tool returned. Keep the mock to that script; it is the
+// product's promise.
 
 // The cards the assistant found and proposes to add.
 const proposed = [

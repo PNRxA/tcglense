@@ -278,7 +278,7 @@ it deliberately leaves out is listed at the end of this section.
   through the assistant on every client, and nothing is written.
 - **Short instructions, the detail in the tool descriptions; lean schemas under a byte
   budget.** Every connection pays for `tools/list` and the server instructions before the user
-  says a word — they were 250,300 bytes of tool JSON plus ~17 KB of instructions, now 157,693
+  says a word — they were 250,300 bytes of tool JSON plus ~17 KB of instructions, now 157,908
   bytes (~64 KB of descriptions, ~76 KB of input schemas) plus ~2,700 characters — and the two
   are not read alike:
   - *The instructions are capped at 3,000 characters* (`INSTRUCTIONS_MAX_CHARS`, test-pinned).
@@ -326,8 +326,8 @@ it deliberately leaves out is listed at the end of this section.
     names only what the assistant needs to choose the tool or to read a non-obvious field
     honestly (null ≠ none, a floor, a count that isn't of physical cards), never every field.
     A parameter several tools share (`game`, `preview`, `handle`, `deck_id`, a printing's
-    `card_id`) is worded the same everywhere, as short as its shortest complete form — the
-    `preview` wording is pinned by test. The wording pass that set this cut the tool list by
+    `card_id`) keeps one core wording, adding only that tool's qualifier — `preview`'s
+    phrases are pinned by test. The wording pass that set this cut the tool list by
     about a third on top of the schema stripping; the cost is that an assistant reading one
     parameter in isolation may need the tool description beside it, which every client sends
     together.
