@@ -757,7 +757,9 @@ fn looks_like_production(host: &str, public_site_url: &str) -> bool {
 fn validate_web_shell_url(raw: &str) -> Result<String, String> {
     let url = Url::parse(raw).map_err(|e| format!("WEB_SHELL_URL is not a valid URL: {e}"))?;
     if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
-        return Err("WEB_SHELL_URL must be an absolute http(s) URL, e.g. http://web/index.html".into());
+        return Err(
+            "WEB_SHELL_URL must be an absolute http(s) URL, e.g. http://web/index.html".into(),
+        );
     }
     if !url.username().is_empty() || url.password().is_some() {
         return Err("WEB_SHELL_URL must not carry credentials".into());
@@ -1009,7 +1011,9 @@ impl Config {
         let web_shell_url = env_trimmed("WEB_SHELL_URL")
             .map(|raw| validate_web_shell_url(&raw).unwrap_or_else(|message| panic!("{message}")));
         if web_root.is_some() && web_shell_url.is_some() {
-            tracing::warn!("WEB_ROOT and WEB_SHELL_URL are both set; WEB_ROOT's index.html is used");
+            tracing::warn!(
+                "WEB_ROOT and WEB_SHELL_URL are both set; WEB_ROOT's index.html is used"
+            );
         }
 
         // Dataset source: a self-host reads the big provider files from the TCGLense

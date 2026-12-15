@@ -193,8 +193,9 @@ async fn assert_discovery(app: &Router, served: &[&str]) {
 async fn discovery_probes_404_when_oauth_is_off() {
     let app = app_with_web_root(Some(make_web_root("oauth-off-discovery"))).await;
     assert_discovery(&app, &[]).await;
-    // An ordinary SPA path still reaches the SPA.
-    let (status, _headers, body) = send_text(&app, get("/account")).await;
+    // An ordinary SPA route still reaches the SPA (a path the SPA has no route for is a
+    // real 404 since `handlers::spa` — see `security_tests::spa_html`).
+    let (status, _headers, body) = send_text(&app, get("/collection")).await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("id=\"app\""));
 }

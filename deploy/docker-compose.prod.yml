@@ -62,6 +62,10 @@ services:
       # IP (see deploy/edge.Caddyfile), so trusting it here is safe (not spoofable).
       TRUST_PROXY_HEADERS: "true"
       PUBLIC_SITE_URL: https://${SITE_ADDRESS:?set your production domain}
+      # Where the API fetches the SPA shell (index.html) to serve page documents with each
+      # page's own head tags and real 404s: the web container forwards documents here and
+      # falls back to its own index.html if the API can't answer (deploy/web.Caddyfile).
+      WEB_SHELL_URL: http://web/index.html
       DATABASE_URL: postgres://tcglense:${POSTGRES_PASSWORD:?set a strong Postgres password}@db:5432/tcglense
       REDIS_URL: redis://cache:6379
       # Registration is an explicit launch switch. A freshly copied production

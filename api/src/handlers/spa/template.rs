@@ -68,7 +68,9 @@ impl ShellTemplate {
         let head_close = find_ci(&raw, "</head>", 0);
         let split = split(&raw);
         if split.is_none() {
-            tracing::warn!("SPA shell has no recognisable <head>/<div id=\"app\">; serving it as is");
+            tracing::warn!(
+                "SPA shell has no recognisable <head>/<div id=\"app\">; serving it as is"
+            );
         }
         Self {
             raw,
@@ -160,17 +162,37 @@ pub(crate) fn head_tags(meta: &PageMeta, origin: &str) -> String {
         format!(r#"<meta name="robots" content="{robots}"{MANAGED}>"#),
     ];
     if let Some(url) = &canonical {
-        tags.push(format!(r#"<link rel="canonical" href="{}"{MANAGED}>"#, e(url)));
+        tags.push(format!(
+            r#"<link rel="canonical" href="{}"{MANAGED}>"#,
+            e(url)
+        ));
     }
-    tags.push(format!(r#"<meta property="og:site_name" content="{SITE_NAME}">"#));
-    tags.push(format!(r#"<meta property="og:type" content="{}">"#, e(og_type)));
-    tags.push(format!(r#"<meta property="og:title" content="{}">"#, e(short_title)));
-    tags.push(format!(r#"<meta property="og:description" content="{}">"#, e(description)));
+    tags.push(format!(
+        r#"<meta property="og:site_name" content="{SITE_NAME}">"#
+    ));
+    tags.push(format!(
+        r#"<meta property="og:type" content="{}">"#,
+        e(og_type)
+    ));
+    tags.push(format!(
+        r#"<meta property="og:title" content="{}">"#,
+        e(short_title)
+    ));
+    tags.push(format!(
+        r#"<meta property="og:description" content="{}">"#,
+        e(description)
+    ));
     if let Some(url) = &canonical {
-        tags.push(format!(r#"<meta property="og:url" content="{}"{MANAGED}>"#, e(url)));
+        tags.push(format!(
+            r#"<meta property="og:url" content="{}"{MANAGED}>"#,
+            e(url)
+        ));
     }
     if let Some(image) = &image {
-        tags.push(format!(r#"<meta property="og:image" content="{}">"#, e(image)));
+        tags.push(format!(
+            r#"<meta property="og:image" content="{}">"#,
+            e(image)
+        ));
     }
     let card = if image.is_some() {
         "summary_large_image"
@@ -178,10 +200,19 @@ pub(crate) fn head_tags(meta: &PageMeta, origin: &str) -> String {
         "summary"
     };
     tags.push(format!(r#"<meta name="twitter:card" content="{card}">"#));
-    tags.push(format!(r#"<meta name="twitter:title" content="{}">"#, e(short_title)));
-    tags.push(format!(r#"<meta name="twitter:description" content="{}">"#, e(description)));
+    tags.push(format!(
+        r#"<meta name="twitter:title" content="{}">"#,
+        e(short_title)
+    ));
+    tags.push(format!(
+        r#"<meta name="twitter:description" content="{}">"#,
+        e(description)
+    ));
     if let Some(image) = &image {
-        tags.push(format!(r#"<meta name="twitter:image" content="{}">"#, e(image)));
+        tags.push(format!(
+            r#"<meta name="twitter:image" content="{}">"#,
+            e(image)
+        ));
     }
     if let Some(ld) = &meta.json_ld {
         tags.push(format!(
@@ -221,9 +252,7 @@ fn split(raw: &str) -> Option<Split> {
             i = raw[at..].find("-->").map_or(head_close, |p| at + p + 3);
             continue;
         }
-        let Some(tag_end) = tag_end(raw, at) else {
-            return None;
-        };
+        let tag_end = tag_end(raw, at)?;
         let name = tag_name(&raw[at + 1..tag_end]);
         match name.as_str() {
             "title" => {
@@ -355,7 +384,9 @@ fn attrs(tag: &str) -> Vec<(String, String)> {
             if i < bytes.len() && (bytes[i] == b'"' || bytes[i] == b'\'') {
                 let q = bytes[i];
                 let start = i + 1;
-                let end = inner[start..].find(char::from(q)).map_or(inner.len(), |p| start + p);
+                let end = inner[start..]
+                    .find(char::from(q))
+                    .map_or(inner.len(), |p| start + p);
                 value = inner[start..end].to_string();
                 i = (end + 1).min(bytes.len());
             } else {
@@ -385,7 +416,8 @@ fn find_ci(haystack: &str, needle: &str, from: usize) -> Option<usize> {
     if from > hay.len() || needle.len() > hay.len() {
         return None;
     }
-    (from..=hay.len() - needle.len()).find(|&i| hay[i..i + needle.len()].eq_ignore_ascii_case(needle))
+    (from..=hay.len() - needle.len())
+        .find(|&i| hay[i..i + needle.len()].eq_ignore_ascii_case(needle))
 }
 
 #[cfg(test)]
@@ -402,7 +434,7 @@ mod tests {
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>TCGLense</title>
     <!--
-      Baseline tags. A <meta name="description"> inside a comment is not a tag.
+      Baseline tags. A <meta name=description> inside a comment is not a tag.
     -->
     <meta
       name="description"
@@ -416,7 +448,7 @@ mod tests {
     <meta name="twitter:card" content="summary_large_image">
     <meta name="twitter:image" content="https://tcglense.test/og-image.png">
     <script>
-      ;(function () { var s = '<meta name="description" content="x">'; })()
+      ;(function () { var s = '<meta name=description content=x>'; })()
     </script>
     <script type="module" crossorigin src="/assets/index-abc.js"></script>
     <link rel="stylesheet" crossorigin href="/assets/index-abc.css">
@@ -470,8 +502,8 @@ mod tests {
         for kept in [
             r#"<meta charset="UTF-8">"#,
             r##"<meta name="theme-color" content="#b9186d">"##,
-            "A <meta name=\"description\"> inside a comment is not a tag.",
-            "var s = '<meta name=\"description\" content=\"x\">'",
+            "A <meta name=description> inside a comment is not a tag.",
+            "var s = '<meta name=description content=x>'",
             r#"<script type="module" crossorigin src="/assets/index-abc.js"></script>"#,
             r#"<link rel="stylesheet" crossorigin href="/assets/index-abc.css">"#,
         ] {
@@ -486,7 +518,9 @@ mod tests {
             r#"content="A &quot;quoted&quot; &lt;b&gt;description&lt;/b&gt; &amp; more""#
         ));
         // The default banner stands in for a page without an image.
-        assert!(html.contains(r#"<meta property="og:image" content="https://site.test/og-image.png">"#));
+        assert!(
+            html.contains(r#"<meta property="og:image" content="https://site.test/og-image.png">"#)
+        );
         assert!(!html.contains("</script><!--"));
         assert!(!html.contains("Baseline description"));
     }

@@ -13,20 +13,14 @@
 pub(crate) fn is_js_space(c: char) -> bool {
     matches!(
         c,
-        '\t' | '\n'
-            | '\u{000B}'
-            | '\u{000C}'
-            | '\r'
-            | ' '
-            | '\u{00A0}'
-            | '\u{1680}'
-            | '\u{2000}'..='\u{200A}'
-            | '\u{2028}'
-            | '\u{2029}'
-            | '\u{202F}'
-            | '\u{205F}'
-            | '\u{3000}'
-            | '\u{FEFF}'
+        '\t' | '\n' | '\u{000B}' | '\u{000C}' | '\r' | ' ' | '\u{00A0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200A}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202F}'
+                | '\u{205F}'
+                | '\u{3000}'
+                | '\u{FEFF}'
     )
 }
 
@@ -199,8 +193,14 @@ fn round_2dp(n: f64) -> (bool, String, String) {
         }
     }
     let split = digits.len() - 2;
-    let int: String = digits[..split].iter().map(|d| char::from(b'0' + d)).collect();
-    let frac: String = digits[split..].iter().map(|d| char::from(b'0' + d)).collect();
+    let int: String = digits[..split]
+        .iter()
+        .map(|d| char::from(b'0' + d))
+        .collect();
+    let frac: String = digits[split..]
+        .iter()
+        .map(|d| char::from(b'0' + d))
+        .collect();
     let int = int.trim_start_matches('0');
     let int = if int.is_empty() { "0" } else { int };
     let is_zero = int == "0" && frac == "00";
@@ -321,7 +321,7 @@ mod tests {
         assert_eq!(en_us_dollars(1234.5), "$1,234.50");
         assert_eq!(en_us_dollars(0.1), "$0.10");
         assert_eq!(en_us_dollars(1_234_567.891), "$1,234,567.89");
-        assert_eq!(en_us_dollars(999.995), "$999.99"); // 999.994999… exactly
+        assert_eq!(en_us_dollars(999.995), "$1,000.00"); // 999.99500000000000455… exactly
         assert_eq!(en_us_dollars(0.125), "$0.13"); // an exact tie rounds away from zero
         assert_eq!(en_us_dollars(999.999), "$1,000.00");
         assert_eq!(to_fixed_2(12.0), "12.00");
@@ -335,7 +335,10 @@ mod tests {
     fn uri_component_and_percent_decoding() {
         assert_eq!(encode_uri_component("mtg"), "mtg");
         assert_eq!(encode_uri_component("a b/c&é"), "a%20b%2Fc%26%C3%A9");
-        assert_eq!(percent_decode("First%20Strike").as_deref(), Some("First Strike"));
+        assert_eq!(
+            percent_decode("First%20Strike").as_deref(),
+            Some("First Strike")
+        );
         assert_eq!(percent_decode("100%").as_deref(), Some("100%"));
         assert_eq!(percent_decode("%FF"), None);
     }

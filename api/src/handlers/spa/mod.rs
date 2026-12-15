@@ -34,6 +34,6 @@ mod wire;
 #[cfg(test)]
 mod golden_tests;
 
-pub use handler::{SpaDocuments, serve_document};
 #[cfg(test)]
 pub(crate) use handler::{DOCUMENT_CACHE, DOCUMENT_MARKER};
+pub use handler::{SpaDocuments, serve_document};

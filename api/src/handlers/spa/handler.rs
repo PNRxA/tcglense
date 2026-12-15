@@ -84,7 +84,7 @@ fn looks_like_file(path: &str) -> bool {
     match last.rsplit_once('.') {
         Some((stem, ext)) => {
             !stem.is_empty()
-                && (1..=8).contains(&ext.len())
+                && (1..=16).contains(&ext.len())
                 && ext.bytes().all(|b| b.is_ascii_alphanumeric())
         }
         None => false,
@@ -102,7 +102,10 @@ fn plain_not_found() -> Response {
     (
         StatusCode::NOT_FOUND,
         [
-            (header::CONTENT_TYPE, HeaderValue::from_static("text/plain; charset=utf-8")),
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/plain; charset=utf-8"),
+            ),
             (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
             marker(),
         ],
@@ -115,7 +118,10 @@ fn shell_unavailable() -> Response {
     (
         StatusCode::SERVICE_UNAVAILABLE,
         [
-            (header::CONTENT_TYPE, HeaderValue::from_static("text/plain; charset=utf-8")),
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/plain; charset=utf-8"),
+            ),
             (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
         ],
         "The page shell is unavailable.",
@@ -230,9 +236,7 @@ pub async fn serve_document(State(state): State<AppState>, request: Request) -> 
         Ok(Ok(Outcome::Page(meta, summary))) => {
             document(StatusCode::OK, render(&shell, &meta, &summary, origin), inm)
         }
-        Ok(Ok(Outcome::NotFound)) => {
-            document(StatusCode::NOT_FOUND, shell.render_not_found(), inm)
-        }
+        Ok(Ok(Outcome::NotFound)) => document(StatusCode::NOT_FOUND, shell.render_not_found(), inm),
         Ok(Ok(Outcome::Shell)) => document(StatusCode::OK, shell.raw().to_string(), inm),
         Ok(Err(e)) => {
             tracing::warn!(path = %path, error = %e, "page metadata lookup failed; serving the plain shell");
@@ -263,10 +267,21 @@ mod tests {
 
     #[test]
     fn file_like_paths() {
-        for path in ["/assets/index-abc.js", "/favicon.png", "/x/site.webmanifest", "/a.b"] {
+        for path in [
+            "/assets/index-abc.js",
+            "/favicon.png",
+            "/x/site.webmanifest",
+            "/a.b",
+        ] {
             assert!(looks_like_file(path), "{path}");
         }
-        for path in ["/", "/cards", "/.well-known", "/rules/mtg/702.19b.", "/a.toolongext1"] {
+        for path in [
+            "/",
+            "/cards",
+            "/.well-known",
+            "/rules/mtg/702.19b.",
+            "/a.has-dash",
+        ] {
             assert!(!looks_like_file(path), "{path}");
         }
     }

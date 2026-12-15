@@ -2,8 +2,42 @@
 # reverse-proxy /api/* to the API. The upstream defaults to the compose service
 # name `api:8080`; override it with the API_UPSTREAM env var, e.g.
 # `-e API_UPSTREAM=10.0.0.5:8080`. Terminate TLS in front of this container.
+#
+# Page documents — `/` and every path that isn't a file in the bundle, i.e. exactly the
+# requests `try_files {path} /index.html` used to answer with index.html — go to the API,
+# which serves the shell per URL: a catalog page's own title / description / canonical /
+# JSON-LD and a text summary in the HTML, and a real 404 for unknown paths (the API's
+# `handlers::spa`). The API needs WEB_SHELL_URL pointing back here for the shell
+# (`http://web/index.html` in the compose stack; index.html itself is a real file, so that
+# fetch is served from disk below, never proxied). Whenever the API's answer isn't a
+# document — it lacks the `X-Tcglense-Document` marker: an API without WEB_SHELL_URL or too
+# old to serve documents, the startup-migration 503, a missing shell — or the API is down,
+# the local index.html is served with a 200, exactly as before.
+(spa_shell) {
+	rewrite * /index.html
+	file_server {
+		status 200
+	}
+}
+
+(spa_document) {
+	# Lets handle_errors tell a document whose upstream is down from any other error.
+	vars spa_document yes
+	reverse_proxy {$API_UPSTREAM:api:8080} {
+		# The document is the same for every visitor; the API never reads these, and
+		# not forwarding them keeps credentials off a path that needs none.
+		header_up -Cookie
+		header_up -Authorization
+		@not_a_document header !X-Tcglense-Document
+		handle_response @not_a_document {
+			import spa_shell
+		}
+	}
+}
+
 :80 {
 	encode zstd gzip
+	root * /srv
 	header {
 		# TLS is terminated in front of this container, so set HSTS here too — the
 		# other deploy topologies (edge/do/Caddyfile) and the API's own middleware
@@ -50,11 +84,28 @@
 	# cached — mirror the API SPA fallback's header (file_server sends none).
 	header /tesseract/* Cache-Control "public, no-cache"
 
-	# SPA: serve the static build, falling back to index.html so client-side routes
-	# (/login, /cards, ...) resolve.
+	# SPA documents (see the top of this file): the API renders them, falling back to the
+	# local index.html. Everything else is a real file from the static build.
+	@document_root path /
+	handle @document_root {
+		import spa_document
+	}
+	@document not file {path}
+	handle @document {
+		import spa_document
+	}
 	handle {
-		root * /srv
-		try_files {path} /index.html
 		file_server
+	}
+
+	# The API unreachable for a document (connection refused, timeout): today's shell.
+	handle_errors {
+		@document_upstream_down {
+			vars spa_document yes
+			expression `{err.status_code} >= 502 && {err.status_code} <= 504`
+		}
+		handle @document_upstream_down {
+			import spa_shell
+		}
 	}
 }

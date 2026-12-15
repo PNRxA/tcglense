@@ -74,7 +74,9 @@ mod tests {
             "quote": "\"",
         });
         let out = json_for_script(&value);
-        for needle in ["</script", "<script", "<!--", "-->", "&", "<", ">", "\u{2028}", "\u{2029}"] {
+        for needle in [
+            "</script", "<script", "<!--", "-->", "&", "<", ">", "\u{2028}", "\u{2029}",
+        ] {
             assert!(!out.contains(needle), "{needle:?} survived in {out}");
         }
         // Still the same JSON.

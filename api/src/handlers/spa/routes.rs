@@ -84,7 +84,10 @@ pub(crate) const ROUTES: &[(&str, Page)] = &[
     ("/u/:handle/wishlist/:game/cards", Page::ShellOnly),
     ("/u/:handle/wishlist/:game/sets/:code", Page::ShellOnly),
     ("/u/:handle/wishlist/:game/products", Page::ShellOnly),
-    ("/u/:handle/wishlist/:game/products/sets/:code", Page::ShellOnly),
+    (
+        "/u/:handle/wishlist/:game/products/sets/:code",
+        Page::ShellOnly,
+    ),
     ("/u/:handle/decks/:id", Page::ShellOnly),
     ("/docs", Page::ShellOnly),
     ("/keywords", Page::KeywordHub),
@@ -160,9 +163,10 @@ pub(crate) fn match_path(path: &str) -> Option<RouteMatch> {
         if parts.len() != segments.len() {
             continue;
         }
-        let fits = parts.iter().zip(&segments).all(|(part, seg)| {
-            part.starts_with(':') || part.eq_ignore_ascii_case(seg)
-        });
+        let fits = parts
+            .iter()
+            .zip(&segments)
+            .all(|(part, seg)| part.starts_with(':') || part.eq_ignore_ascii_case(seg));
         if !fits {
             continue;
         }
@@ -206,7 +210,10 @@ mod tests {
     fn spa_router_paths() -> BTreeSet<String> {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../web/src/router/index.ts");
         let source = std::fs::read_to_string(path).expect("read web/src/router/index.ts");
-        let start = source.find("routes: [").expect("`routes: [` in the SPA router") + 8;
+        let start = source
+            .find("routes: [")
+            .expect("`routes: [` in the SPA router")
+            + 8;
         // Walk to the matching `]`, skipping string literals and comments (both carry
         // brackets in this file).
         let bytes = source.as_bytes();
@@ -284,7 +291,10 @@ mod tests {
         let m = match_path("/sealed/mtg/products").expect("match");
         assert_eq!(m.pattern, "/sealed/:game/products");
         let m = match_path("/sealed/mtg/12345").expect("match");
-        assert_eq!((m.page, m.params.clone()), (Page::SealedProduct, vec!["mtg".into(), "12345".into()]));
+        assert_eq!(
+            (m.page, m.params.clone()),
+            (Page::SealedProduct, vec!["mtg".into(), "12345".into()])
+        );
         let m = match_path("/decks/mtg/precons/all").expect("match");
         assert_eq!(m.page, Page::ShellOnly);
         let m = match_path("/decks/mtg/precons/turtle-power").expect("match");
@@ -301,7 +311,10 @@ mod tests {
         // Optional trailing slash, case-insensitive statics, decoded params.
         assert_eq!(match_path("/LOGIN/").map(|m| m.page), Some(Page::ShellOnly));
         let m = match_path("/keywords/mtg/First%20Strike").expect("match");
-        assert_eq!(m.params, vec!["mtg".to_string(), "First Strike".to_string()]);
+        assert_eq!(
+            m.params,
+            vec!["mtg".to_string(), "First Strike".to_string()]
+        );
         let m = match_path("/rules/mtg/702.19b").expect("match");
         assert_eq!((m.page, m.params[1].as_str()), (Page::Rule, "702.19b"));
         // Misses: unknown roots, extra or empty segments, oversize paths.
@@ -309,7 +322,10 @@ mod tests {
         assert_eq!(match_path("/cards/mtg/cards/x/y"), None);
         assert_eq!(match_path("/cards//sets"), None);
         assert_eq!(match_path("/favicon.ico"), None);
-        assert_eq!(match_path(&format!("/{}", "a".repeat(MAX_PATH_BYTES))), None);
+        assert_eq!(
+            match_path(&format!("/{}", "a".repeat(MAX_PATH_BYTES))),
+            None
+        );
         assert_eq!(match_path("relative"), None);
     }
 }

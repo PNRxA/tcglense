@@ -133,7 +133,11 @@ impl ShellSource {
         }
     }
 
-    async fn load(&self, previous: Option<&Loaded>, http: &reqwest::Client) -> Result<Fetched, String> {
+    async fn load(
+        &self,
+        previous: Option<&Loaded>,
+        http: &reqwest::Client,
+    ) -> Result<Fetched, String> {
         match &self.origin {
             ShellOrigin::Disk(path) => {
                 let meta = tokio::fs::metadata(path)
@@ -147,7 +151,10 @@ impl ShellSource {
                     return Ok(Fetched::Unchanged);
                 }
                 if meta.len() > MAX_SHELL_BYTES as u64 {
-                    return Err(format!("{} is larger than {MAX_SHELL_BYTES} bytes", path.display()));
+                    return Err(format!(
+                        "{} is larger than {MAX_SHELL_BYTES} bytes",
+                        path.display()
+                    ));
                 }
                 let raw = tokio::fs::read_to_string(path)
                     .await
@@ -170,7 +177,10 @@ impl ShellSource {
                         request = request.header(IF_MODIFIED_SINCE, lm);
                     }
                 }
-                let mut response = request.send().await.map_err(|e| format!("GET {url}: {e}"))?;
+                let mut response = request
+                    .send()
+                    .await
+                    .map_err(|e| format!("GET {url}: {e}"))?;
                 let status = response.status();
                 if status == reqwest::StatusCode::NOT_MODIFIED && previous.is_some() {
                     return Ok(Fetched::Unchanged);
@@ -182,7 +192,9 @@ impl ShellSource {
                     .content_length()
                     .is_some_and(|len| len > MAX_SHELL_BYTES as u64)
                 {
-                    return Err(format!("GET {url}: body larger than {MAX_SHELL_BYTES} bytes"));
+                    return Err(format!(
+                        "GET {url}: body larger than {MAX_SHELL_BYTES} bytes"
+                    ));
                 }
                 let header = |name| {
                     response
@@ -200,7 +212,9 @@ impl ShellSource {
                     .map_err(|e| format!("GET {url}: {e}"))?
                 {
                     if body.len() + chunk.len() > MAX_SHELL_BYTES {
-                        return Err(format!("GET {url}: body larger than {MAX_SHELL_BYTES} bytes"));
+                        return Err(format!(
+                            "GET {url}: body larger than {MAX_SHELL_BYTES} bytes"
+                        ));
                     }
                     body.extend_from_slice(&chunk);
                 }
@@ -226,8 +240,11 @@ mod tests {
         let dir = std::env::temp_dir().join("tcglense-spa-shell-disk");
         let _ = std::fs::create_dir_all(&dir);
         let file = dir.join("index.html");
-        std::fs::write(&file, "<html><head><title>A</title></head><body><div id=\"app\"></div></body></html>")
-            .expect("write shell");
+        std::fs::write(
+            &file,
+            "<html><head><title>A</title></head><body><div id=\"app\"></div></body></html>",
+        )
+        .expect("write shell");
         let source = ShellSource::new(ShellOrigin::Disk(file.clone()));
         let http = reqwest::Client::new();
         let first = source.get(&http).await.expect("loads");
@@ -237,8 +254,14 @@ mod tests {
         assert!(Arc::ptr_eq(&first, &again));
         // A failed revalidation keeps serving the last good copy.
         std::fs::remove_file(&file).expect("remove shell");
-        source.cache.write().expect("lock").loaded.as_mut().expect("loaded").checked_at =
-            Instant::now() - SHELL_TTL;
+        source
+            .cache
+            .write()
+            .expect("lock")
+            .loaded
+            .as_mut()
+            .expect("loaded")
+            .checked_at = Instant::now() - SHELL_TTL;
         let stale = source.get(&http).await.expect("stale copy");
         assert!(Arc::ptr_eq(&first, &stale));
     }

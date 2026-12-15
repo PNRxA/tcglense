@@ -8,9 +8,42 @@
 #
 # Edit the domain and the site root below to match your server. To test locally,
 # change the site address to `localhost` (Caddy issues a local-CA cert).
+#
+# Page documents — `/` and every path that isn't a file in the build, i.e. exactly the
+# requests `try_files {path} /index.html` used to answer with index.html — go to the API,
+# which serves the shell per URL: a catalog page's own title / description / canonical /
+# JSON-LD and a text summary in the HTML, and a real 404 for unknown paths (the API's
+# `handlers::spa`). Point the API at the same build on this host with
+# `WEB_ROOT=/srv/tcglense/web` in api.env (or `WEB_SHELL_URL` at any URL serving the
+# build's index.html). Whenever the API's answer isn't a document — it lacks the
+# `X-Tcglense-Document` marker: an API without either variable or too old to serve
+# documents, the startup-migration 503 — or the API is down, the local index.html is served
+# with a 200, exactly as before.
+(spa_shell) {
+	rewrite * /index.html
+	file_server {
+		status 200
+	}
+}
+
+(spa_document) {
+	# Lets handle_errors tell a document whose upstream is down from any other error.
+	vars spa_document yes
+	reverse_proxy 127.0.0.1:8080 {
+		# The document is the same for every visitor; the API never reads these, and
+		# not forwarding them keeps credentials off a path that needs none.
+		header_up -Cookie
+		header_up -Authorization
+		@not_a_document header !X-Tcglense-Document
+		handle_response @not_a_document {
+			import spa_shell
+		}
+	}
+}
 
 tcglense.example.com {
 	encode zstd gzip
+	root * /srv/tcglense/web
 	header {
 		Strict-Transport-Security "max-age=31536000"
 		Referrer-Policy "no-referrer"
@@ -53,11 +86,28 @@ tcglense.example.com {
 	# cached — mirror the API SPA fallback's header (file_server sends none).
 	header /tesseract/* Cache-Control "public, no-cache"
 
-	# SPA: serve the static build, falling back to index.html so client-side
-	# routes (/login, /register, ...) resolve.
+	# SPA documents (see the top of this file): the API renders them, falling back to the
+	# local index.html. Everything else is a real file from the static build.
+	@document_root path /
+	handle @document_root {
+		import spa_document
+	}
+	@document not file {path}
+	handle @document {
+		import spa_document
+	}
 	handle {
-		root * /srv/tcglense/web
-		try_files {path} /index.html
 		file_server
+	}
+
+	# The API unreachable for a document (connection refused, timeout): today's shell.
+	handle_errors {
+		@document_upstream_down {
+			vars spa_document yes
+			expression `{err.status_code} >= 502 && {err.status_code} <= 504`
+		}
+		handle @document_upstream_down {
+			import spa_shell
+		}
 	}
 }

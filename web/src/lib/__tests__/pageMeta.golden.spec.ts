@@ -110,10 +110,8 @@ describe('page meta golden fixture (shared with the API)', () => {
     expect(golden.cases.length).toBeGreaterThan(20)
   })
 
-  for (const c of golden.cases) {
-    it(c.name, () => {
-      expect(c.expected, 'fixture case has no expectation').toBeDefined()
-      expect(rendered(build(c))).toEqual(c.expected)
-    })
-  }
+  it.each(golden.cases)('$name', (c) => {
+    expect(c.expected, 'fixture case has no expectation').toBeDefined()
+    expect(rendered(build(c))).toEqual(c.expected)
+  })
 })

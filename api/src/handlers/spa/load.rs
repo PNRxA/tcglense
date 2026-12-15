@@ -204,18 +204,24 @@ pub(crate) async fn resolve(
                     let product: MetaProduct = view(&product_response(row, &names))?;
                     let meta_components: Vec<MetaComponent> = view(&components)?;
                     let meta = pages::sealed_product(origin, g.id, &product, &meta_components);
-                    let summary = Summary::new(product.name.clone())
-                        .para(meta.description.clone().unwrap_or_default())
-                        .items(meta_components.iter().filter(|c| !c.name.is_empty()).map(|c| {
-                            let text = format!("{}× {}", c.quantity, c.name);
-                            match (&c.product, &c.card) {
-                                (Some(p), _) => Item::link(text, format!("/sealed/{}/{}", g.id, p.id)),
-                                (None, Some(card)) => {
-                                    Item::link(text, format!("/cards/{}/cards/{}", g.id, card.id))
-                                }
-                                (None, None) => Item::text(text),
-                            }
-                        }));
+                    let summary =
+                        Summary::new(product.name.clone())
+                            .para(meta.description.clone().unwrap_or_default())
+                            .items(meta_components.iter().filter(|c| !c.name.is_empty()).map(
+                                |c| {
+                                    let text = format!("{}× {}", c.quantity, c.name);
+                                    match (&c.product, &c.card) {
+                                        (Some(p), _) => {
+                                            Item::link(text, format!("/sealed/{}/{}", g.id, p.id))
+                                        }
+                                        (None, Some(card)) => Item::link(
+                                            text,
+                                            format!("/cards/{}/cards/{}", g.id, card.id),
+                                        ),
+                                        (None, None) => Item::text(text),
+                                    }
+                                },
+                            ));
                     page(meta, summary)
                 }
             },
@@ -298,7 +304,9 @@ fn keyword_index(origin: &str, game: &Game) -> Outcome {
     let count = catalog::keywords::glossary(game.id).len();
     let summary = Summary::new(format!("{} keyword glossary", game.name))
         .para(meta.description.clone().unwrap_or_default())
-        .para(format!("{count} keywords, ability words and keyword actions."));
+        .para(format!(
+            "{count} keywords, ability words and keyword actions."
+        ));
     page(meta, summary)
 }
 

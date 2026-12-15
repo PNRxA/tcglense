@@ -9,13 +9,20 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>TCGLense</title>
     <!--
-      Baseline SEO / social-preview tags. These are what crawlers that DON'T run
-      JavaScript see (most social/link-unfurl bots). `usePageMeta` (src/lib/seo.ts)
-      overrides them per-route at runtime for JS-capable crawlers (e.g. Googlebot)
-      and the browser tab. Keep the values here in sync with SITE_DESCRIPTION and
-      DEFAULT_OG_IMAGE. The og:image/twitter:image path is rewritten to an absolute
-      URL at build/serve time by the seoDiscoveryFiles plugin (vite.config.ts), since
-      unfurlers that don't run JS need an absolute image URL.
+      Baseline SEO / social-preview tags: the site defaults. When the API serves this
+      file as a page document (WEB_ROOT, or WEB_SHELL_URL in split deploys — see
+      api/src/handlers/spa/), it REPLACES the <title>, description and every og:* /
+      twitter:* tag below with the page's own (the same values usePageMeta would set,
+      from src/lib/pageMeta.ts), adds the managed robots / canonical / og:url / JSON-LD
+      tags, and puts a text summary inside #app — so crawlers that don't run JavaScript
+      see the real page. Pages it doesn't cover, the Vite dev server, and a static-only
+      fallback serve these defaults as written; `usePageMeta` (src/lib/seo.ts) then sets
+      the per-route values at runtime, updating the server's tags in place. Keep the
+      values here in sync with SITE_DESCRIPTION and DEFAULT_OG_IMAGE. The
+      og:image/twitter:image path is rewritten to an absolute URL at build/serve time by
+      the seoDiscoveryFiles plugin (vite.config.ts), since unfurlers that don't run JS
+      need an absolute image URL. Keep each SEO tag a plain <meta>/<title> in <head>:
+      the server finds and replaces them by name/property.
     -->
     <meta
       name="description"

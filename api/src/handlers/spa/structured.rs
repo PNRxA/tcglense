@@ -9,8 +9,8 @@
 use serde_json::{Map, Value, json};
 
 use super::text::{
-    capitalize, collapse_ws, en_us_dollars, js_last_space, js_len, js_number, js_slice_to,
-    js_trim, strip_cost_braces, strip_mana_braces, to_fixed_2,
+    capitalize, collapse_ws, en_us_dollars, js_last_space, js_len, js_number, js_slice_to, js_trim,
+    strip_cost_braces, strip_mana_braces, to_fixed_2,
 };
 use super::wire::{MetaCard, MetaComponent, MetaKeyword, MetaProduct};
 
@@ -27,7 +27,10 @@ pub(crate) fn absolute_url(origin: &str, path_or_url: &str) -> Option<String> {
     if path_or_url.is_empty() {
         return None;
     }
-    let lower = path_or_url.get(..8).unwrap_or(path_or_url).to_ascii_lowercase();
+    let lower = path_or_url
+        .get(..8)
+        .unwrap_or(path_or_url)
+        .to_ascii_lowercase();
     if lower.starts_with("http://") || lower.starts_with("https://") {
         return Some(path_or_url.to_string());
     }
@@ -471,7 +474,10 @@ pub(crate) fn sealed_product_node(
         node.insert("category".into(), json!(type_label));
     }
     if !set_name.is_empty() {
-        node.insert("brand".into(), json!({ "@type": "Brand", "name": set_name }));
+        node.insert(
+            "brand".into(),
+            json!({ "@type": "Brand", "name": set_name }),
+        );
     }
     if let Some(image) = image.filter(|i| !i.is_empty()) {
         node.insert("image".into(), json!(image));
@@ -553,8 +559,7 @@ pub(crate) fn breadcrumb_list(origin: &str, crumbs: &[Crumb]) -> Value {
 /// `graph`: one `@graph` over the present nodes, `None` when there are none.
 pub(crate) fn graph(nodes: Vec<Option<Value>>) -> Option<Value> {
     let present: Vec<Value> = nodes.into_iter().flatten().collect();
-    (!present.is_empty())
-        .then(|| json!({ "@context": "https://schema.org", "@graph": present }))
+    (!present.is_empty()).then(|| json!({ "@context": "https://schema.org", "@graph": present }))
 }
 
 /// `cardCrumbs`.
@@ -562,7 +567,10 @@ pub(crate) fn card_crumbs(game: &str, c: &MetaCard) -> Vec<Crumb> {
     vec![
         Crumb::link("Home", "/"),
         Crumb::link("Cards", format!("/cards/{game}/cards")),
-        Crumb::link(c.set_name.clone(), format!("/cards/{game}/sets/{}", c.set_code)),
+        Crumb::link(
+            c.set_name.clone(),
+            format!("/cards/{game}/sets/{}", c.set_code),
+        ),
         Crumb::here(c.name.clone()),
     ]
 }
@@ -588,10 +596,7 @@ pub(crate) fn precon_crumbs(game: &str, game_name: &str, name: &str) -> Vec<Crum
 
 /// `glossaryPath` (`lib/keywords.ts`).
 pub(crate) fn glossary_path(game: &str) -> String {
-    format!(
-        "/keywords/{}",
-        super::text::encode_uri_component(game)
-    )
+    format!("/keywords/{}", super::text::encode_uri_component(game))
 }
 
 /// `keywordPath` (`lib/keywords.ts`).

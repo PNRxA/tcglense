@@ -9,8 +9,8 @@ use serde_json::Value;
 use super::structured::{
     Crumb, absolute_url, breadcrumb_list, card_crumbs, card_meta_description, card_product_node,
     defined_term_node, defined_term_set_node, glossary_path, graph, keyword_crumbs,
-    keyword_meta_description, keyword_path, precon_crumbs, product_meta_description,
-    sealed_crumbs, sealed_product_node,
+    keyword_meta_description, keyword_path, precon_crumbs, product_meta_description, sealed_crumbs,
+    sealed_product_node,
 };
 use super::text::{clip_text, encode_uri_component, strip_mana_braces};
 use super::wire::{
@@ -378,7 +378,10 @@ fn rule_meta_description(
     } else {
         format!("{} {}", entry.number, entry.text)
     };
-    clip_text(&strip_mana_braces(&body), super::structured::MAX_DESCRIPTION)
+    clip_text(
+        &strip_mana_braces(&body),
+        super::structured::MAX_DESCRIPTION,
+    )
 }
 
 /// `ruleCrumbs`.
@@ -468,7 +471,10 @@ mod tests {
             .iter()
             .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
             .collect();
-        assert_eq!(parsed, ours, "PRODUCT_TYPE_LABELS drifted from productType.ts");
+        assert_eq!(
+            parsed, ours,
+            "PRODUCT_TYPE_LABELS drifted from productType.ts"
+        );
         assert_eq!(product_type_label("mystery_thing_box"), "Mystery Thing Box");
         assert_eq!(product_type_label("__"), "");
     }
