@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::bot;
+use super::build::{AutoBuild, auto_build};
 use super::facts::FactsMap;
 
 /// One card at the table, by **internal** card id — never on the wire (the handler dresses
@@ -36,6 +37,62 @@ pub struct TableState {
     /// How many picks the user (seat 0) had when the current round's packs were opened.
     #[serde(default)]
     pub round_start: u32,
+    /// Every seat's auto-built deck, frozen the moment the draft completes (one per seat, in
+    /// seat order; empty while drafting). The build ranks cards by facts the daily sync
+    /// rewrites (EDHREC rank, price), so recomputing it later could change a finished seat's
+    /// deck — its colours, its basics — after the draft view showed it. Frozen, the view's
+    /// summary, the save and the play table's draft seat are the same deck for good.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub builds: Vec<FrozenBuild>,
+}
+
+/// A seat's [`AutoBuild`] as stored: positions into the seat's `picks`, and its basics.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FrozenBuild {
+    /// Positions in the seat's `picks` of the spells the deck plays, ascending.
+    pub main: Vec<u32>,
+    /// Basic lands per colour, WUBRG order.
+    pub basics: [u32; 5],
+}
+
+impl FrozenBuild {
+    fn freeze(picks: &[DraftCard], build: &AutoBuild) -> Self {
+        // `auto_build` keeps pick order in `main`, so one walk pairs each with its position.
+        let mut main = Vec::with_capacity(build.main.len());
+        let mut wanted = build.main.iter().peekable();
+        for (at, card) in picks.iter().enumerate() {
+            if wanted.peek() == Some(&card) {
+                wanted.next();
+                main.push(u32::try_from(at).unwrap_or(u32::MAX));
+            }
+        }
+        Self {
+            main,
+            basics: build.basics,
+        }
+    }
+
+    fn thaw(&self, picks: &[DraftCard]) -> AutoBuild {
+        let mut in_main = vec![false; picks.len()];
+        for at in &self.main {
+            if let Some(slot) = in_main.get_mut(*at as usize) {
+                *slot = true;
+            }
+        }
+        let (main, sideboard): (Vec<_>, Vec<_>) =
+            picks.iter().zip(in_main).partition(|(_, main)| *main);
+        AutoBuild {
+            colors: self
+                .basics
+                .iter()
+                .enumerate()
+                .filter(|(_, n)| **n > 0)
+                .fold(0u8, |mask, (colour, _)| mask | (1 << colour)),
+            main: main.into_iter().map(|(card, _)| *card).collect(),
+            basics: self.basics,
+            sideboard: sideboard.into_iter().map(|(card, _)| *card).collect(),
+        }
+    }
 }
 
 /// The current [`TableState::v`].
@@ -101,6 +158,7 @@ impl Table {
                 seats,
                 step: 0,
                 round_start: 0,
+                builds: Vec::new(),
             },
         };
         table.settle(facts);
@@ -121,6 +179,24 @@ impl Table {
         taken
             .saturating_sub(self.state.round_start)
             .saturating_add(1)
+    }
+
+    /// Whether every seat's build is frozen (true once complete, for any table this engine
+    /// finished).
+    pub fn builds_frozen(&self) -> bool {
+        self.complete && self.state.builds.len() == self.state.seats.len()
+    }
+
+    /// Seat `seat`'s auto-built deck: the one frozen at completion, else (a table finished
+    /// before builds were frozen) built now from `facts`. Empty for a seat the table lacks.
+    pub fn seat_build(&self, seat: usize, facts: &FactsMap) -> AutoBuild {
+        let Some(picks) = self.state.seats.get(seat).map(|s| s.picks.as_slice()) else {
+            return AutoBuild::default();
+        };
+        match self.state.builds.get(seat).filter(|_| self.builds_frozen()) {
+            Some(frozen) => frozen.thaw(picks),
+            None => auto_build(picks, facts),
+        }
     }
 
     /// The user's (seat 0's) current pack.
@@ -155,6 +231,16 @@ impl Table {
             if self.state.seats.iter().all(|s| s.pack.is_empty()) {
                 if self.round >= self.rounds {
                     self.complete = true;
+                    // The facts in hand are every card at the table's (the handler loads them
+                    // all for a pick or a deal), so this is the build the draft ended with.
+                    self.state.builds = self
+                        .state
+                        .seats
+                        .iter()
+                        .map(|seat| {
+                            FrozenBuild::freeze(&seat.picks, &auto_build(&seat.picks, facts))
+                        })
+                        .collect();
                     return;
                 }
                 self.round += 1;
@@ -399,6 +485,68 @@ mod tests {
         };
         assert_eq!(run(123), run(123));
         assert_eq!(run(123).state.seats[0].picks.len(), 42);
+    }
+
+    #[test]
+    fn the_builds_freeze_at_completion_and_ignore_later_facts() {
+        let dealt = packs(3, 2, 6);
+        let facts = facts_for(&dealt);
+        let mut table = Table::deal(17, 3, 2, dealt.clone(), &facts);
+        assert!(
+            table.state.builds.is_empty(),
+            "nothing frozen while drafting"
+        );
+        while !table.complete {
+            table.pick(0, &facts).expect("pick");
+        }
+        assert!(table.builds_frozen());
+        // What the draft ended with, read back with the facts it was built from…
+        let built: Vec<AutoBuild> = (0..3)
+            .map(|seat| auto_build(&table.state.seats[seat].picks, &facts))
+            .collect();
+        // …is what every later read answers, whatever the catalog says by then: a sync that
+        // reprices or re-ranks every card (here: every card turned another colour and rarity)
+        // or no facts at all.
+        let drifted: FactsMap = facts
+            .iter()
+            .map(|(id, f)| {
+                (
+                    *id,
+                    CardFacts {
+                        colors: f.colors.rotate_left(1) & 0b11111,
+                        rarity: Rarity::Mythic,
+                        edhrec_rank: Some(1),
+                        price_cents: Some(10_000),
+                        ..f.clone()
+                    },
+                )
+            })
+            .collect();
+        for (seat, build) in built.iter().enumerate() {
+            assert_eq!(&table.seat_build(seat, &drifted), build, "seat {seat}");
+            assert_eq!(
+                &table.seat_build(seat, &FactsMap::new()),
+                build,
+                "seat {seat}"
+            );
+        }
+        assert_ne!(
+            (0..3)
+                .map(|seat| auto_build(&table.state.seats[seat].picks, &drifted))
+                .collect::<Vec<_>>(),
+            built,
+            "the drift must change a fresh build, or this proves nothing"
+        );
+        // And the frozen builds survive the state column's round trip.
+        let json = serde_json::to_string(&table.state).expect("encode");
+        let state: TableState = serde_json::from_str(&json).expect("decode");
+        assert_eq!(state, table.state);
+        // A row written before builds were frozen still reads (and builds from facts).
+        let mut legacy = table.clone();
+        legacy.state.builds.clear();
+        assert!(!legacy.builds_frozen());
+        assert_eq!(legacy.seat_build(1, &facts), built[1]);
+        assert_eq!(table.seat_build(9, &facts), AutoBuild::default());
     }
 
     #[test]

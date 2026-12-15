@@ -73,16 +73,29 @@ pub struct CardFacts {
 
 impl CardFacts {
     pub fn from_row(row: &CardFactsRow) -> Self {
-        // A double-faced card can carry its colours on its faces only; its identity is the
-        // nearest stand-in the row always has.
+        let type_line = row.type_line.as_deref().unwrap_or_default();
+        // Colours as stated. The sync stores no `colors` for a colourless card (`[]` → NULL),
+        // so an empty column on a single-faced card **is** colourless — an Azorius Signet
+        // (identity W/U) fits any deck. Only a multi-faced card (`A // B`), whose colours can
+        // live on its faces alone, falls back: first to the pips of whatever cost the row
+        // holds, then to its identity, the nearest stand-in the row always has.
         let colors = match row.colors.as_deref() {
             Some(raw) if !raw.trim().is_empty() => color_mask(raw),
-            _ => color_mask(row.color_identity.as_deref().unwrap_or_default()),
+            _ if type_line.contains("//") => {
+                let from_cost = pips(row.mana_cost.as_deref().unwrap_or_default())
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, n)| **n > 0)
+                    .fold(0u8, |mask, (at, _)| mask | (1 << at));
+                if from_cost != 0 {
+                    from_cost
+                } else {
+                    color_mask(row.color_identity.as_deref().unwrap_or_default())
+                }
+            }
+            _ => 0,
         };
-        let front = row
-            .type_line
-            .as_deref()
-            .unwrap_or_default()
+        let front = type_line
             .split("//")
             .next()
             .unwrap_or_default()
@@ -170,8 +183,23 @@ mod tests {
         assert_eq!(facts.price_cents, Some(25));
         assert_eq!(color_letters(facts.colors), vec!["W", "U"]);
 
-        // No colours stated: the identity stands in.
-        assert_eq!(CardFacts::from_row(&row(None, "", "Land")).colors, 0b10000);
+        // No colours stated on a single-faced card: colourless, whatever its identity (a
+        // land that taps for green, a Signet) — it fits any deck.
+        assert_eq!(CardFacts::from_row(&row(None, "", "Land")).colors, 0);
+        assert_eq!(
+            CardFacts::from_row(&row(None, "{2}", "Artifact")).colors,
+            0,
+            "a colourless artifact with a coloured identity is colourless"
+        );
+        // A multi-faced card with its colours on its faces: the cost's pips, else the identity.
+        assert_eq!(
+            CardFacts::from_row(&row(None, "", "Creature — Human // Creature — Insect")).colors,
+            0b10000
+        );
+        assert_eq!(
+            CardFacts::from_row(&row(None, "{1}{R}", "Sorcery // Sorcery")).colors,
+            0b01000
+        );
         let basic = CardFacts::from_row(&row(Some(""), "", "Basic Land — Forest"));
         assert!(basic.is_land && basic.is_basic_land);
     }

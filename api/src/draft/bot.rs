@@ -2,8 +2,12 @@
 //! drafting. A card's **value** is its rarity, a weak power proxy (EDHREC rank and price,
 //! each capped so neither can dominate), and a nudge by type (creatures up, lands and
 //! six-drops down, basics never). On top of that a bot **commits to colours** as it goes:
-//! the two colours its picks weigh most are its lane, and the further into its pile it is the
-//! more an on-colour card gains and an off-colour one loses. Ties are broken by the session's
+//! the two colours its picks weigh most are its lane, and the more coloured cards it holds in
+//! that lane the more an on-colour card gains and an off-colour one loses. Commitment is the
+//! lane's own weight, never the pile's length, so lands and colourless picks commit a bot to
+//! nothing; a lane with an open slot (fewer than two colours) charges a colour that could fill
+//! it half price, and a card sharing a colour with the lane keeps half the on-colour bonus —
+//! a gold card that half fits beats one that doesn't fit at all. Ties are broken by the session's
 //! seeded stream, so two bots holding the same pack can disagree, but the same draft always
 //! replays the same way.
 
@@ -12,12 +16,14 @@ use crate::handlers::shared::rng::split_mix64;
 use super::engine::DraftCard;
 use super::facts::{CardFacts, FactsMap, Rarity};
 
-/// Picks after which colour commitment stops growing.
+/// Lane weight (coloured picks in the lane's colours) after which commitment stops growing.
 const FULL_COMMITMENT: i32 = 12;
-/// Per pick of commitment: what an on-colour card gains…
+/// Per point of commitment: what an on-colour card gains…
 const ON_COLOUR: i32 = 10;
 /// …and what each off-colour colour of a card costs it.
 const OFF_COLOUR: i32 = 12;
+/// Colours in a full lane.
+const LANE_COLOURS: u32 = 2;
 
 /// A card's colour-blind value, in points. Shared with the auto-build, which ranks a
 /// finished pile by the same measure.
@@ -87,16 +93,30 @@ pub fn score(facts: &CardFacts, picks: &[DraftCard], all: &FactsMap) -> i32 {
         // Colourless fits any lane.
         return base + 20;
     }
-    let commitment = i32::try_from(picks.len())
-        .unwrap_or(i32::MAX)
+    let weights = colour_weights(picks, all);
+    let lane = lane(&weights);
+    // How established the lane is: the weight of its own colours — so a pile of lands and
+    // colourless cards (an empty lane) is committed to nothing.
+    let commitment = (0..5)
+        .filter(|at| lane & (1 << at) != 0)
+        .map(|at| weights[at])
+        .sum::<i32>()
         .min(FULL_COMMITMENT);
-    let lane = lane(&colour_weights(picks, all));
-    let off = (facts.colors & !lane).count_ones() as i32;
+    let off = (facts.colors & !lane).count_ones();
     if off == 0 {
-        base + commitment * ON_COLOUR
-    } else {
-        base - commitment * OFF_COLOUR * off
+        return base + commitment * ON_COLOUR;
     }
+    // Off-colour colours that would fill the lane's open slots cost half; any past them the
+    // full price. A card sharing a colour with the lane keeps half the on-colour bonus.
+    let open = LANE_COLOURS.saturating_sub(lane.count_ones());
+    let fills = off.min(open) as i32;
+    let past = off.saturating_sub(open) as i32;
+    let shares = if facts.colors & lane != 0 {
+        commitment * ON_COLOUR / 2
+    } else {
+        0
+    };
+    base + shares - commitment * OFF_COLOUR * past - commitment * OFF_COLOUR * fills / 2
 }
 
 /// The index of the card a bot at `seat` takes from `pack` at `step` of a draft seeded with
@@ -161,18 +181,64 @@ mod tests {
     #[test]
     fn a_committed_bot_stays_in_its_lane() {
         let mut all = FactsMap::new();
-        // Twelve white picks: the lane is white.
-        for id in 100..112 {
+        // Six white and six blue picks: the lane is white-blue.
+        for id in 100..106 {
             all.insert(id, facts(0b00001, Rarity::Common));
+        }
+        for id in 106..112 {
+            all.insert(id, facts(0b00010, Rarity::Common));
         }
         all.insert(1, facts(0b00001, Rarity::Common));
         all.insert(2, facts(0b01000, Rarity::Rare));
         let picks: Vec<DraftCard> = (100..112).map(card).collect();
-        assert_eq!(lane(&colour_weights(&picks, &all)), 0b00001);
+        assert_eq!(lane(&colour_weights(&picks, &all)), 0b00011);
         // An on-colour common beats an off-colour rare once committed…
         assert_eq!(choose(&[card(2), card(1)], &picks, &all, 9, 3, 2), Some(1));
         // …but not before.
         assert_eq!(choose(&[card(2), card(1)], &[], &all, 9, 3, 2), Some(0));
+    }
+
+    #[test]
+    fn lands_and_colourless_picks_commit_a_bot_to_nothing() {
+        let mut all = FactsMap::new();
+        // Six colourless picks and a land: no lane, so no colour is off-colour yet.
+        for id in 100..106 {
+            all.insert(id, facts(0, Rarity::Common));
+        }
+        all.insert(
+            106,
+            CardFacts {
+                is_land: true,
+                ..CardFacts::default()
+            },
+        );
+        all.insert(1, facts(0, Rarity::Common));
+        all.insert(2, facts(0b00010, Rarity::Uncommon));
+        let picks: Vec<DraftCard> = (100..107).map(card).collect();
+        assert_eq!(lane(&colour_weights(&picks, &all)), 0);
+        assert_eq!(score(&all[&2], &picks, &all), base_value(&all[&2]));
+        // The coloured uncommon still beats the colourless common.
+        assert_eq!(choose(&[card(1), card(2)], &picks, &all, 4, 7, 1), Some(1));
+    }
+
+    #[test]
+    fn an_open_lane_slot_is_cheaper_and_a_gold_card_that_half_fits_beats_one_that_doesnt() {
+        let mut all = FactsMap::new();
+        // Six white picks: a one-colour lane with a slot open.
+        for id in 100..106 {
+            all.insert(id, facts(0b00001, Rarity::Common));
+        }
+        all.insert(1, facts(0b00011, Rarity::Common)); // W/U
+        all.insert(2, facts(0b00010, Rarity::Common)); // U
+        all.insert(3, facts(0b01100, Rarity::Common)); // B/R: one fills the slot, one past it
+        let picks: Vec<DraftCard> = (100..106).map(card).collect();
+        let gold = score(&all[&1], &picks, &all);
+        let mono = score(&all[&2], &picks, &all);
+        let two_off = score(&all[&3], &picks, &all);
+        assert!(gold > mono, "{gold} vs {mono}");
+        assert!(mono > two_off, "{mono} vs {two_off}");
+        // Half price for the open slot: 6 × 12 / 2 off a common's 100.
+        assert_eq!(mono, 100 - 36);
     }
 
     #[test]

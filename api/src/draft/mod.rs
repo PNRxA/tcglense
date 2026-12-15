@@ -23,13 +23,16 @@
 //! pack never reach the wire before the draft is complete); this module just holds it all.
 //!
 //! [`build::auto_build`] turns a finished seat's picks into a 40-card limited deck: the best
-//! two colours, ~23 playables and 17 basics split by the deck's coloured pips.
+//! two colours, ~23 playables and 17 basics split by the deck's coloured pips. It runs once,
+//! as the draft completes, and the result is frozen in the stored table
+//! ([`engine::FrozenBuild`]) — every later read is [`Table::seat_build`], never a rebuild
+//! from facts the catalog sync has since changed.
 
 pub mod bot;
 pub mod build;
 pub mod engine;
 pub mod facts;
 
-pub use build::{AutoBuild, auto_build};
+pub use build::AutoBuild;
 pub use engine::{DraftCard, PickError, Table, TableState};
 pub use facts::{CardFacts, CardFactsRow, FactsMap, color_letters};

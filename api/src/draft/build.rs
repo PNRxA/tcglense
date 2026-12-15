@@ -1,6 +1,9 @@
 //! The **auto-build**: a finished seat's picks as a 40-card limited deck. Pure and
-//! deterministic, so the deck a bot brings to the play table, the summary the draft view
-//! shows and the deck the user can save are the same build every time.
+//! deterministic over its inputs — but those include facts the daily sync rewrites (EDHREC
+//! rank, price), so the engine runs it **once**, when the draft completes, and stores the
+//! result (`engine::FrozenBuild`, read back through `Table::seat_build`). The deck a bot
+//! brings to the play table, the summary the draft view shows and the deck the user can save
+//! are therefore the same build every time.
 //!
 //! The rule is a plain one: of the ten colour pairs, take the one whose best
 //! [`TARGET_SPELLS`] playables (colourless included) are worth the most by the bots' own
