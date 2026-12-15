@@ -70,6 +70,16 @@ pub(super) const WRITE_TOOLS: &[&str] = &[
     "update_life_player",
     "remove_life_player",
     "reorder_life_players",
+    "create_league",
+    "update_league",
+    "delete_league",
+    "add_league_player",
+    "update_league_player",
+    "remove_league_player",
+    "pair_league_round",
+    "add_league_match",
+    "delete_league_match",
+    "start_league_match",
     "join_play_room",
     "load_play_deck",
     "play_action",
@@ -562,6 +572,18 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
             "update_life_player",
             "remove_life_player",
             "reorder_life_players",
+            "list_leagues",
+            "get_league",
+            "create_league",
+            "update_league",
+            "delete_league",
+            "add_league_player",
+            "update_league_player",
+            "remove_league_player",
+            "pair_league_round",
+            "add_league_match",
+            "delete_league_match",
+            "start_league_match",
             "join_play_room",
             "load_play_deck",
             "get_play_table",
@@ -616,6 +638,11 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
                         | "delete_life_game"
                         | "update_life_player"
                         | "remove_life_player"
+                        | "update_league"
+                        | "delete_league"
+                        | "update_league_player"
+                        | "remove_league_player"
+                        | "delete_league_match"
                         | "load_play_deck"
                         | "play_action"
                         | "leave_play_room"
@@ -1639,6 +1666,7 @@ async fn read_only_credentials_can_read_but_never_write() {
                 json!({ "product_id": "900002", "kind": "containers" }),
             ),
             ("list_price_alerts", json!({})),
+            ("list_leagues", json!({})),
             ("export_holdings", json!({})),
             ("export_deck", json!({ "deck_id": deck_id })),
         ];
@@ -1663,6 +1691,9 @@ async fn read_only_credentials_can_read_but_never_write() {
         // `get_play_table` needs a play room with an assistant seat, so its read-only call is
         // in `mcp_play`'s own suite (`a_read_only_credential_reads_the_table_but_never_moves`).
         covered.push("get_play_table");
+        // `get_league` needs a league, so its read-only call is in `mcp_leagues`' own suite
+        // (`a_read_only_credential_reads_leagues_but_every_league_write_is_refused`).
+        covered.push("get_league");
         covered.extend(WRITE_TOOLS);
         for name in crate::mcp::server::tool_list()
             .iter()

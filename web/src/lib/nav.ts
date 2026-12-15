@@ -9,6 +9,7 @@ import {
   Heart,
   Layers,
   Library,
+  LibraryBig,
   Package,
   Scale,
   ScanLine,
@@ -123,7 +124,7 @@ export const NAV: readonly NavRoot[] = [
           {
             id: 'precons',
             // Catalog, not "Your library": a precon is published game data anyone can read,
-            // like a card or a sealed product — the library column is the per-user surfaces.
+            // like a card or a sealed product — the library menu is the per-user surfaces.
             // Its per-game rows point into the deck section, where the browser lives, so the
             // path comes from `lib/precons` rather than the usual `perGame(base)` (the one
             // item whose landing and rows sit under different prefixes).
@@ -160,7 +161,7 @@ export const NAV: readonly NavRoot[] = [
           },
           {
             // Beside the glossary it explains: a keyword page links its rule, and the
-            // rulebook is published game data like the rest of this column.
+            // rulebook is published game data like the rest of this group.
             id: 'rules',
             label: 'Comprehensive Rules',
             icon: Scale,
@@ -169,6 +170,17 @@ export const NAV: readonly NavRoot[] = [
           },
         ],
       },
+    ],
+  },
+  {
+    // Your own stuff gets its own root rather than sharing Browse: browsing published game
+    // data and managing the per-user surfaces are different jobs. A signed-out visitor still
+    // sees it — the route does the sign-in prompting (`auth` is metadata, not visibility).
+    kind: 'menu',
+    id: 'library',
+    label: 'Your library',
+    icon: LibraryBig,
+    groups: [
       {
         id: 'library',
         label: 'Your library',
@@ -206,8 +218,8 @@ export const NAV: readonly NavRoot[] = [
     ],
   },
   {
-    // Tools keeps its own root rather than becoming a third Browse column: a play aid is not
-    // something you browse. One group, so the menu shape stays uniform for its consumers.
+    // Tools keeps its own root too: a play aid is neither catalog data nor something you own.
+    // One group, like Browse and Your library, so the menu shape stays uniform.
     kind: 'menu',
     id: 'tools',
     label: 'Tools',

@@ -14,15 +14,15 @@ import { useNav } from '@/composables/useNav'
 import { groupWarmTargets, type ResolvedItem } from '@/lib/nav'
 import { prefetchRouteChunks } from '@/lib/prefetch'
 
-// The top-bar primary nav: "Browse" (the whole catalog plus your own library, one
-// mega-panel of two columns), "Tools" (the play aids) and a bare "API" link.
+// The top-bar primary nav: "Browse" (the published catalog), "Your library" (your own
+// collection, decks and wish list), "Tools" (the play aids) and a bare "API" link.
 //
 // Nothing about the information architecture is written here: `useNav()` resolves the
 // registry in `lib/nav.ts` over the cached games query, and this file iterates whatever
 // it returns. That is the point of the registry — three surfaces used to spell the same
 // tree out by hand, which is exactly how Decks and the Keyword glossary each reached one
 // nav and not the others. So the template branches on a root's *shape* (`kind`, and how
-// many groups it has), never on a root's id: a third menu, or a fourth Browse column,
+// many groups it has), never on a root's id: another menu, or a second group in one,
 // renders correctly with no edit here.
 //
 // All roots live under ONE NavigationMenu / NavigationMenuList on purpose: reka-ui
@@ -33,7 +33,7 @@ import { prefetchRouteChunks } from '@/lib/prefetch'
 // first trigger — without it each NavigationMenuContent positions itself under its own
 // trigger (the item is `relative`, the content `top-full`), like UserMenu already does.
 //
-// Collection, decks and wish list are shown to everyone; a signed-out visitor who opens
+// Your library is shown to everyone; a signed-out visitor who opens
 // one is prompted to sign in / sign up on that page (the registry's `auth` flag mirrors
 // the router, it is not a visibility switch).
 const { roots } = useNav()
@@ -84,15 +84,17 @@ function warmRoot(value: string) {
                page content like the sealed-product image (issue #259). Same override
                UserMenu already carries — MainNav dropdowns are left-aligned, so no end-0. -->
           <NavigationMenuContent class="absolute top-full w-auto">
-            <!-- Columns come from the group count, never from the root's id: Browse's two
-                 groups become a two-column mega-panel, Tools' single group stays the ~w-60
-                 dropdown it is today, and a future second two-column menu needs no edit.
-                 34rem is two comfortable ~16.5rem columns; anchored under the first trigger
-                 (~140px in) it ends well short of the 1024px lg viewport where MainNav
-                 first appears, so the panel never pushes the window into overflow. -->
+            <!-- Columns come from the group count, never from the root's id. Every menu is
+                 one group today, so each renders as a single-column dropdown; w-64 is about
+                 the width a catalog column had in the old two-column panel, room for
+                 "Preconstructed decks" and an indented "All Magic: The Gathering tools"
+                 without wrapping. A multi-group menu would still get the two-column
+                 panel: 34rem is two comfortable ~16.5rem columns, which under an early
+                 trigger ends well short of the 1024px lg viewport where MainNav first
+                 appears. -->
             <div
               class="grid gap-x-4"
-              :class="root.groups.length > 1 ? 'w-[34rem] grid-cols-2' : 'w-60 grid-cols-1'"
+              :class="root.groups.length > 1 ? 'w-[34rem] grid-cols-2' : 'w-64 grid-cols-1'"
             >
               <ul
                 v-for="{ group, items } in root.groups"
@@ -122,7 +124,7 @@ function warmRoot(value: string) {
                         <component :is="entry.item.icon" aria-hidden="true" />
                         <!-- The item's own name, on the link to its all-games landing. It
                              used to say "Browse all games" under a separate per-item
-                             heading; with the columns grouped by Catalog / Your library
+                             heading; with the items grouped under Browse / Your library
                              that heading is gone, and three rows all reading "Browse all
                              games" told you nothing about which was Cards. Naming the row
                              is also exactly what the drawer does, so the two surfaces now
@@ -164,7 +166,7 @@ function warmRoot(value: string) {
              style doesn't override the direction, so without `flex-row` the icon stacks
              ABOVE the label and "API" sits lower than its sibling triggers. `gap-0` drops
              the leaked column gap so the icon's `mr-1.5` is the only spacing — matching
-             the Browse/Tools triggers exactly. -->
+             the menu triggers exactly. -->
         <NavigationMenuItem v-else>
           <NavigationMenuLink as-child :class="[navigationMenuTriggerStyle(), 'flex-row gap-0']">
             <RouterLink

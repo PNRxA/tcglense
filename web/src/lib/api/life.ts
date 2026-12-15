@@ -110,6 +110,9 @@ const sessionBase = (game: string, sessionId: number): string =>
 
 // ----- Sessions -----
 
+/** The most games one `getLifeSessions` page returns — the server clamps `limit` to `1..=200`. */
+export const LIFE_SESSIONS_MAX_LIMIT = 200
+
 /** The caller's tracked games for a game, newest-started first (seats included, no history). */
 export function getLifeSessions(
   token: string,

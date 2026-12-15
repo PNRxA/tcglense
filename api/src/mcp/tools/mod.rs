@@ -37,6 +37,7 @@ pub mod holdings;
 pub mod holdings_analysis;
 pub mod holdings_list;
 pub mod keywords;
+pub mod leagues;
 pub mod life;
 pub mod oracle_tags;
 pub mod play;
