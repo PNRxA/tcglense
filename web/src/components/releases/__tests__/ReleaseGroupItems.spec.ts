@@ -33,6 +33,7 @@ function dropEntry(slug: string): CalendarEntry {
       { id: `${slug}-1`, name: `${slug} Foil Edition`, product_type: 'bundle' } as Product,
     ],
     sale: SALE,
+    sale_time_unknown: false,
   }
   return { kind: 'drop', key: `drop:${slug}`, date: '2026-12-07', release }
 }

@@ -17,7 +17,8 @@ import { hasSaleStarted } from '@/lib/saleCountdown'
 // release types the reader picked. Nothing here is reactive — the view marries these
 // to a query — and nothing here invents a date: every entry's `date` is the catalog's own. (A
 // drop's `sale` — Wizards' usual sale schedule, decided by the API — only moves the tense and
-// folds same-sale drops under one countdown; the countdown lives in `lib/saleCountdown.ts`.)
+// folds same-sale drops under one countdown; the countdown lives in `lib/saleCountdown.ts`. A
+// drop the API flags `sale_time_unknown` gets one muted line instead, `saleTimeUnknownNote`.)
 
 /** Where a game's release calendar lives. The nav registry, the all-games hub and the sitemap
  *  all build it from here. */
@@ -366,7 +367,8 @@ export type MonthItem =
 /**
  * Fold a list of entries (in `calendarMonths` order — a month's, or one of its groups') into
  * what the view renders: each run of drops sharing one `sale.starts_at` that hasn't started by
- * `now` (epoch ms) becomes one sale group — a superdrop lists many drops on one Monday, and they
+ * `now` (epoch ms) becomes one sale group — a superdrop lists many drops on one sale day (a
+ * Monday, or a confirmed off-Monday online sale day such as a Wednesday Doomsdrop), and they
  * share one countdown rather than each repeating it. Same-sale drops are contiguous: one sale
  * instant is one date, entries are latest first by date, and on a shared day every set — a
  * Secret Lair set included, in the Secret Lair group — sorts before the day's drops, which then
@@ -411,6 +413,19 @@ export function isUpcoming(entry: CalendarEntry, today: Date): boolean {
     if (!Number.isNaN(start)) return today.getTime() < start
   }
   return entry.date > isoDate(today)
+}
+
+/** The muted line a drop with no usual sale schedule carries (issue #750): its sale time is not
+ *  known — never "no sale" or "no queue", which the calendar can't know either. */
+export const SALE_TIME_UNKNOWN_NOTE = "Sale time not known — not on Wizards' usual Monday schedule"
+
+/** The sale-time-unknown line for `entry` at `now` (epoch ms), or `null`: only a drop the API
+ *  flags `sale_time_unknown` (listed on its first date, no usual schedule) whose date is today
+ *  or later — on release day itself the time is still unknown, so the line stays until the
+ *  date has passed; a past drop shows nothing new. Date-only, local, like `isUpcoming`. */
+export function saleTimeUnknownNote(entry: CalendarEntry, now: number): string | null {
+  if (entry.kind !== 'drop' || !entry.release.sale_time_unknown) return null
+  return entry.date >= isoDate(new Date(now)) ? SALE_TIME_UNKNOWN_NOTE : null
 }
 
 /** Where an entry's own page is: a set's catalog page, or the Secret Lair set page filtered

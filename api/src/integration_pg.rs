@@ -1547,6 +1547,9 @@ async fn mcp_release_calendar_core_on_pg() {
         september.secret_lair_drops[0].first_released_at,
         "2026-09-25"
     );
+    // A Friday first date: no usual schedule, so the sale time is said to be unknown.
+    assert!(september.secret_lair_drops[0].sale.is_none());
+    assert!(september.secret_lair_drops[0].sale_time_unknown);
 
     db.teardown().await;
 }

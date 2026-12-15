@@ -2275,14 +2275,23 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `America/Los_Angeles`, the queue an hour earlier), Wizards' convention applied to the
   drop's **first** catalog date by `catalog::releases::secret_lair_sale_schedule` (it lives
   beside the release definition and only the calendar reads it — the heads-ups don't),
-  **Monday-gated** (any other day is `null` — declines when unsure), given only when the
+  gated to a **Monday, or a date on the curated confirmed-sale-days list**
+  (`SECRET_LAIR_OFF_MONDAY_SALE_DAYS`, issue #750 — an off-Monday date joins only when
+  Wizards' own announcement puts a regular online sale on the Secret Lair storefront that day,
+  never a convention/promo item; date-keyed, so another drop first dated that day shares the
+  schedule; any other day is `null` — declines when unsure), given only when the
   listed `released_at` is the drop's `first_released_at` (a window holding only a drop's
   later straggler cards gets `null`, never a countdown to a sale that already happened —
   so `sld_drops_releasing` reads a drop's cards up to `to` with no lower bound, judging
   membership and `released_at` on the in-window ones alone), drops only (never a set, `slz`
   included), computed without the clock, and worded as "usual" wherever shown (the SPA shows one
   countdown per sale instant over the drops sharing it — `monthItems` — and it hides at the
-  start; it never claims stock) — nothing per-user rides the read (CDN/ETag
+  start; it never claims stock). Beside it, `sale_time_unknown` (decided in the same
+  `release_calendar` spot, no clock) is `true` exactly when a drop is listed on its **first**
+  date and the schedule declined — `false` for a drop with a `sale` and for a straggler
+  listing (that sale already happened; it isn't unknown); the SPA words it as "sale time not
+  known" on an upcoming drop and MCP `list_releases` sends it only when `true` — never "no
+  sale" or "no queue" — nothing per-user rides the read (CDN/ETag
   cached in the public group; the SPA asks for a **month-aligned** window so one URL serves a
   whole month), a set nests the precons and sealed products of its whole catalog **group**
   (root + `parent_set_code` children — a Commander precon lives in the `…c` child), a drop's

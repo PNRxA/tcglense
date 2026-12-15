@@ -11,6 +11,7 @@ import {
   entryKindLabel,
   entryName,
   entryPath,
+  saleTimeUnknownNote,
   setTypeLabel,
   type CalendarEntry,
 } from '@/lib/releases'
@@ -26,7 +27,8 @@ import {
 // its sale group dissolves and remounts it. No URL, no store; the lists mount only while open,
 // so a long calendar's rows cost no DOM. A
 // drop's sale countdown is not here: drops sharing a sale share one block (`SaleGroup`),
-// which owns the clock.
+// which owns the clock. An upcoming drop with no usual schedule says its sale time is unknown
+// in one muted line (`saleTimeUnknownNote`), above the disclosure so it shows while collapsed.
 const props = defineProps<{
   game: string
   entry: CalendarEntry
@@ -50,6 +52,9 @@ const released = computed(() =>
     now: props.tenseAt ?? mountedAt,
   }),
 )
+
+// An upcoming drop the API flags `sale_time_unknown`: one muted line, judged at `tenseAt`.
+const saleNote = computed(() => saleTimeUnknownNote(props.entry, props.tenseAt ?? mountedAt))
 
 // The day-of-month block on the left — the calendar's one bit of visual grammar, read off the
 // same local-midnight parse the label uses so the two never disagree on the day.
@@ -167,6 +172,7 @@ const showIcon = computed(() => !!set.value?.icon_svg_uri && !iconFailed.value)
         </span>
       </div>
       <p v-if="meta" class="text-muted-foreground mt-0.5 text-xs">{{ meta }}</p>
+      <p v-if="saleNote" class="text-muted-foreground mt-0.5 text-xs">{{ saleNote }}</p>
       <button
         v-if="shipsSummary"
         type="button"

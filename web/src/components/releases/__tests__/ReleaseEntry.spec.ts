@@ -10,7 +10,7 @@ import type {
   SecretLairSale,
   SetRelease,
 } from '@/lib/api'
-import type { CalendarEntry } from '@/lib/releases'
+import { SALE_TIME_UNKNOWN_NOTE, type CalendarEntry } from '@/lib/releases'
 
 // A row carries no countdown and no clock of its own (drops sharing a sale share one block in
 // `SaleGroup`); its chip's tense follows `tenseAt`, and a scheduled drop flips at its sale
@@ -29,7 +29,11 @@ const SALE: SecretLairSale = {
   starts_at: '2026-12-07T17:00:00Z',
 }
 
-function dropEntry(sale: SecretLairSale | null, date = '2026-12-07'): CalendarEntry {
+function dropEntry(
+  sale: SecretLairSale | null,
+  date = '2026-12-07',
+  sale_time_unknown = false,
+): CalendarEntry {
   const release: SecretLairDropRelease = {
     slug: 'monday-drop',
     title: 'Monday Drop',
@@ -37,6 +41,7 @@ function dropEntry(sale: SecretLairSale | null, date = '2026-12-07'): CalendarEn
     released_at: date,
     products: [],
     sale,
+    sale_time_unknown,
   }
   return { kind: 'drop', key: 'drop:monday-drop', date, release }
 }
@@ -103,6 +108,25 @@ describe('ReleaseEntry', () => {
     const ahead = mountEntry(dropEntry(null, '2026-12-11'))
     expect(ahead.text()).toContain('Releases')
     expect(ahead.text()).not.toContain('Queue')
+  })
+
+  it("says an upcoming unscheduled drop's sale time is unknown, and nothing more", () => {
+    const ahead = mountEntry(dropEntry(null, '2026-12-11', true))
+    expect(ahead.text()).toContain(SALE_TIME_UNKNOWN_NOTE)
+    expect(ahead.text()).not.toMatch(/no (sale|queue)/i)
+    // Release day itself: the time is still unknown. Judged at local noon on that day — the
+    // note compares local calendar days, so the frozen UTC instant would be the 8th east of
+    // UTC+7.
+    const releaseDay = new Date(2026, 11, 7, 12).getTime()
+    expect(mountEntry(dropEntry(null, '2026-12-07', true), releaseDay).text()).toContain(
+      SALE_TIME_UNKNOWN_NOTE,
+    )
+  })
+
+  it('adds no note to a past unknown drop, a scheduled drop or a straggler', () => {
+    expect(mountEntry(dropEntry(null, '2026-12-01', true)).text()).not.toContain('Sale time')
+    expect(mountEntry(dropEntry(SALE)).text()).not.toContain('Sale time')
+    expect(mountEntry(dropEntry(null, '2026-12-11')).text()).not.toContain('Sale time')
   })
 
   describe('what the entry ships', () => {

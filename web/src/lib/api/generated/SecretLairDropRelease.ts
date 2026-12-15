@@ -32,9 +32,19 @@ products: Array<Product>,
 /**
  * The drop's **usual** online sale schedule — when the pre-queue opens and when the sale
  * starts (9:00 a.m. Pacific on the sale day, the queue an hour earlier) — or `null` when
- * the convention can't be trusted to apply: a drop not dated on a Monday (e.g. a
- * convention item), or one whose `released_at` here isn't its first date (only later
- * cards fall in the window — the sale was earlier). Computed by `catalog::releases`; a
- * convention, not a promise.
+ * the convention can't be trusted to apply: a drop dated neither on a Monday nor on a
+ * confirmed off-Monday online sale day (e.g. a convention item), or one whose
+ * `released_at` here isn't its first date (only later cards fall in the window — the
+ * sale was earlier). Computed by `catalog::releases`; a convention, not a promise.
  */
-sale: SecretLairSale | null, };
+sale: SecretLairSale | null, 
+/**
+ * `true` exactly when this listing is the drop's **first** date and no usual schedule
+ * applies to it (`sale` is `null` because the date is neither a Monday nor a confirmed
+ * off-Monday online sale day — often a convention or promo item sold on its own terms):
+ * the sale time is not known, which is not the same as "no sale" or "no queue". `false`
+ * when `sale` is present, and for a straggler listing (a later date of a drop that began
+ * earlier — that sale already happened). Independent of the clock, like the rest of the
+ * response.
+ */
+sale_time_unknown: boolean, };
