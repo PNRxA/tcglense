@@ -1,0 +1,144 @@
+import { request } from './client'
+import type {
+  Binder,
+  BinderDetail,
+  CardBinderRef,
+  CreateBinderRequest,
+  PlaceBinderCardItem,
+  PlaceBinderCardsResponse,
+  UpdateBinderRequest,
+} from './generated'
+
+// ---------- Binders (per-user, authenticated) ----------
+//
+// A binder is a named, coloured grid of card slots — `rows` × `cols` per page — filled one
+// physical copy per slot. Like decks it is a *container* surface (many per game, CRUD verbs
+// the `makeHoldingApi` factory can't express), so it lives beside that factory rather than in
+// it. A **linked** binder's slots are copies of the collection: a placement the collection
+// can't cover answers `422` with `code: "not_in_collection"` (`BINDER_NOT_IN_COLLECTION`),
+// and the caller resends with `addToCollection` once the user agrees. Every authed call takes
+// an access `token`; the public (handle-addressed) reads take none.
+
+export type {
+  Binder,
+  BinderDetail,
+  BinderPreviewCard,
+  BinderSlot,
+  BinderSummary,
+  CardBinderRef,
+  CreateBinderRequest,
+  MoveBinderCardRequest,
+  PlaceBinderCardItem,
+  PlaceBinderCardsRequest,
+  PlaceBinderCardsResponse,
+  UpdateBinderRequest,
+} from './generated'
+
+/** The stable `ApiError.code` of a linked-binder placement the collection can't cover. */
+export const BINDER_NOT_IN_COLLECTION = 'not_in_collection'
+
+const base = (game: string): string => `/api/binders/${encodeURIComponent(game)}`
+const binderBase = (game: string, binderId: number): string => `${base(game)}/${binderId}`
+
+/** The signed-in user's binders for a game, most-recently-updated first. */
+export function getBinders(token: string, game: string): Promise<{ data: Binder[] }> {
+  return request<{ data: Binder[] }>(base(game), { token })
+}
+
+/** One binder: header, summary and every filled slot by position. */
+export function getBinder(token: string, game: string, binderId: number): Promise<BinderDetail> {
+  return request<BinderDetail>(binderBase(game, binderId), { token })
+}
+
+/** Create a binder (`linked` is fixed from here on). Returns the new, empty detail. */
+export function createBinder(
+  token: string,
+  game: string,
+  body: CreateBinderRequest,
+): Promise<BinderDetail> {
+  return request<BinderDetail>(base(game), { method: 'POST', body, token })
+}
+
+/** Patch a binder's name/description/colour/shape/sharing (absent = unchanged). */
+export function updateBinder(
+  token: string,
+  game: string,
+  binderId: number,
+  body: UpdateBinderRequest,
+): Promise<BinderDetail> {
+  return request<BinderDetail>(binderBase(game, binderId), { method: 'PATCH', body, token })
+}
+
+/** Delete a binder and its slots (the collection is never touched). */
+export function deleteBinder(token: string, game: string, binderId: number): Promise<void> {
+  return request<void>(binderBase(game, binderId), { method: 'DELETE', token })
+}
+
+/** Place copies into slots, all or nothing. `addToCollection` (linked binders only) adds the
+ * copies the collection can't cover instead of refusing with `not_in_collection`. */
+export function placeBinderCards(
+  token: string,
+  game: string,
+  binderId: number,
+  items: PlaceBinderCardItem[],
+  addToCollection = false,
+): Promise<PlaceBinderCardsResponse> {
+  return request<PlaceBinderCardsResponse>(`${binderBase(game, binderId)}/cards`, {
+    method: 'POST',
+    body: addToCollection ? { items, add_to_collection: true } : { items },
+    token,
+  })
+}
+
+/** Empty one slot. */
+export function removeBinderCard(
+  token: string,
+  game: string,
+  binderId: number,
+  position: number,
+): Promise<BinderDetail> {
+  return request<BinderDetail>(`${binderBase(game, binderId)}/cards/${position}`, {
+    method: 'DELETE',
+    token,
+  })
+}
+
+/** Move the copy at `from` to `to`, swapping with the copy already there, if any. */
+export function moveBinderCard(
+  token: string,
+  game: string,
+  binderId: number,
+  from: number,
+  to: number,
+): Promise<BinderDetail> {
+  return request<BinderDetail>(`${binderBase(game, binderId)}/cards/move`, {
+    method: 'POST',
+    body: { from, to },
+    token,
+  })
+}
+
+/** The caller's binders holding this exact printing, for the card page. */
+export function getBindersContaining(
+  token: string,
+  game: string,
+  id: string,
+): Promise<{ data: CardBinderRef[] }> {
+  return request<{ data: CardBinderRef[] }>(`${base(game)}/containing/${encodeURIComponent(id)}`, {
+    token,
+  })
+}
+
+// ----- Public (handle-addressed, token-less) -----
+
+const publicBase = (handle: string): string => `/api/u/${encodeURIComponent(handle)}/binders`
+
+/** A user's public binders, across games. */
+export function getPublicBinders(handle: string): Promise<{ data: Binder[] }> {
+  return request<{ data: Binder[] }>(publicBase(handle))
+}
+
+/** One public binder — collection-derived fields are `null`. */
+export function getPublicBinder(handle: string, binderId: number): Promise<BinderDetail> {
+  return request<BinderDetail>(`${publicBase(handle)}/${binderId}`)
+}

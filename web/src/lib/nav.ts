@@ -10,6 +10,7 @@ import {
   Layers,
   Library,
   LibraryBig,
+  NotebookTabs,
   Package,
   Scale,
   ScanLine,
@@ -187,6 +188,13 @@ export const NAV: readonly NavRoot[] = [
             icon: BookCopy,
             landing: '/decks',
             gameLinks: perGame('/decks'),
+          },
+          {
+            id: 'binders',
+            label: 'Binders',
+            icon: NotebookTabs,
+            landing: '/binders',
+            gameLinks: perGame('/binders'),
           },
           {
             id: 'wishlist',

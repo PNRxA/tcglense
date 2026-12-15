@@ -51,6 +51,15 @@ server-supplied MTG mana hexes (`DeckStatBars`), camera-overlay chrome
 (`ScanCameraSurface` — composited over live video, theme-independent), the footer's rose
 heart, and `KeywordKindChip`'s taxonomy hues (a candidate for `info`-family tokens later).
 
+**A binder's cover colour is data, not design** — the one colour applied through an inline
+`style` rather than a class: the owner picks any `#rrggbb`, so `BinderCover`, `BinderSpread`'s
+frame and the colour dots paint it via `lib/binderColor.ts` (`binderCoverStyle` /
+`normalizeBinderColor`). Anything drawn **on** a cover takes the ink `binderInk` derives from
+it (white or near-black, whichever has the higher WCAG contrast — every preset clears 3:1,
+pinned by `binderColor.spec.ts`) and tints by `color-mix(… currentColor …)`, never a token or
+palette class, so it reads on any cover in either theme. Everything around the cover (slots,
+chips off the cover, the "Not in collection" `warning` badge, the `foil` sheen) stays tokens.
+
 ## Accent presets
 
 The brand hue is a **server-side account setting** limited to a validated preset list —

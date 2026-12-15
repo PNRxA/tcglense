@@ -275,6 +275,27 @@ const router = createRouter({
       component: () => import('@/views/DeckView.vue'),
       props: true,
     },
+    // Per-user binders: pages of card pockets, linked to the collection or standalone, with
+    // per-binder public sharing. The decks' route pattern — the hub and a game's shelf prompt a
+    // signed-out visitor in place; a single binder needs a session.
+    {
+      path: '/binders',
+      name: 'binders',
+      component: () => import('@/views/BindersView.vue'),
+    },
+    {
+      path: '/binders/:game',
+      name: 'game-binders',
+      component: () => import('@/views/GameBindersView.vue'),
+      props: true,
+    },
+    {
+      path: '/binders/:game/:id',
+      name: 'binder',
+      component: () => import('@/views/BinderView.vue'),
+      props: true,
+      meta: { requiresAuth: true },
+    },
     // Public, shareable collections (issues #361/#362): a user's profile and the read-only
     // view of a game collection they've made public, addressed by their handle
     // (`{username}-{discriminator}`). No requiresAuth — anyone can view — and indexable, so
@@ -371,6 +392,14 @@ const router = createRouter({
       path: '/u/:handle/decks/:id',
       name: 'public-deck',
       component: () => import('@/views/PublicDeckView.vue'),
+      props: true,
+    },
+    // A shared public binder — the static `binders` segment outranks `/u/:handle/:game` the
+    // same way `decks` does.
+    {
+      path: '/u/:handle/binders/:id',
+      name: 'public-binder',
+      component: () => import('@/views/PublicBinderView.vue'),
       props: true,
     },
     // Interactive public-API reference (issue #284). Public and indexable; linked from

@@ -1,0 +1,92 @@
+// A binder's page maths, pure. The server stores only a linear 0-based slot `position`; a
+// page is `floor(position / (rows * cols))`, derived here, so re-shaping a binder reflows its
+// pages without moving a card (`docs/invariants.md` § Binders).
+
+import type { Card } from '@/lib/api'
+
+/** Slots per binder (`MAX_BINDER_SLOTS`): positions are `0..BINDER_MAX_SLOTS`. */
+export const BINDER_MAX_SLOTS = 1080
+/** Rows/cols bounds, both dimensions. */
+export const BINDER_MIN_DIM = 1
+export const BINDER_MAX_DIM = 6
+export const BINDER_DEFAULT_DIM = 3
+/** Copies one placement request may carry. */
+export const BINDER_MAX_PLACE_ITEMS = 100
+export const BINDER_MAX_NAME = 200
+export const BINDER_MAX_DESCRIPTION = 2000
+
+/** Slots on one page. */
+export function pageSize(rows: number, cols: number): number {
+  return Math.max(1, rows) * Math.max(1, cols)
+}
+
+/** The 0-based page a slot sits on. */
+export function pageOf(position: number, rows: number, cols: number): number {
+  return Math.floor(position / pageSize(rows, cols))
+}
+
+/** How many pages the binder could ever have at this shape (the slot cap, rounded up). */
+export function maxPages(rows: number, cols: number): number {
+  return Math.ceil(BINDER_MAX_SLOTS / pageSize(rows, cols))
+}
+
+/** The pages to offer: every page up to the last filled one, plus one empty page after it
+ * (so there is always somewhere to add a card), never past the slot cap. An empty binder has
+ * one page. */
+export function pageCount(positions: readonly number[], rows: number, cols: number): number {
+  const last = positions.reduce((max, p) => Math.max(max, p), -1)
+  const wanted = last < 0 ? 1 : pageOf(last, rows, cols) + 2
+  return Math.min(wanted, maxPages(rows, cols))
+}
+
+/** The slot positions on a page, in reading order; slots past the cap are dropped. */
+export function pagePositions(page: number, rows: number, cols: number): number[] {
+  const size = pageSize(rows, cols)
+  const start = page * size
+  const out: number[] = []
+  for (let i = 0; i < size && start + i < BINDER_MAX_SLOTS; i++) out.push(start + i)
+  return out
+}
+
+/** The first page of the spread a page sits in, when `perView` pages show at once (an open
+ * binder shows pages 0–1, 2–3, …). */
+export function spreadStart(page: number, perView: number): number {
+  const n = Math.max(1, perView)
+  return page - (page % n)
+}
+
+/** Clamp a page index into `0..count`. */
+export function clampPage(page: number, count: number): number {
+  if (!Number.isFinite(page)) return 0
+  return Math.min(Math.max(0, Math.trunc(page)), Math.max(0, count - 1))
+}
+
+/** Read a human (1-based) `?page=` value into a 0-based page, or 0. */
+export function pageFromQuery(raw: unknown): number {
+  const value = Array.isArray(raw) ? raw[0] : raw
+  if (typeof value !== 'string' || !/^\d+$/.test(value)) return 0
+  return Math.max(0, Number(value) - 1)
+}
+
+/** The lowest free slot at or after `from`, or `null` when the binder is full from there.
+ * Wraps to the start when nothing is free after `from`. */
+export function nextFreeSlot(occupied: ReadonlySet<number>, from = 0): number | null {
+  for (let p = Math.max(0, from); p < BINDER_MAX_SLOTS; p++) if (!occupied.has(p)) return p
+  for (let p = 0; p < Math.min(from, BINDER_MAX_SLOTS); p++) if (!occupied.has(p)) return p
+  return null
+}
+
+/** The distinct 1-based page numbers a set of positions spans, ascending — the card page's
+ * "page 3, 5" wording. */
+export function pagesLabel(positions: readonly number[], rows: number, cols: number): number[] {
+  return [...new Set(positions.map((p) => pageOf(p, rows, cols) + 1))].sort((a, b) => a - b)
+}
+
+/** Which finishes a printing can be placed in, read off its prices (the shared `Card` carries
+ * no finish list): a finish with a price exists; an entirely unpriced printing offers both,
+ * since nothing says otherwise. */
+export function placeableFinishes(card: Pick<Card, 'prices'>): { regular: boolean; foil: boolean } {
+  const { usd, usd_foil, usd_etched } = card.prices
+  if (!usd && !usd_foil && !usd_etched) return { regular: true, foil: true }
+  return { regular: !!usd, foil: !!usd_foil || !!usd_etched }
+}

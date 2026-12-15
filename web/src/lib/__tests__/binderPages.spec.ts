@@ -1,0 +1,93 @@
+import { describe, expect, it } from 'vitest'
+import {
+  BINDER_MAX_SLOTS,
+  clampPage,
+  maxPages,
+  nextFreeSlot,
+  pageCount,
+  pageFromQuery,
+  pageOf,
+  pagePositions,
+  pageSize,
+  pagesLabel,
+  placeableFinishes,
+  spreadStart,
+} from '@/lib/binderPages'
+import { makeCard } from '@/test/fixtures'
+
+// A page is derived from the stored linear position, never stored: re-shaping reflows.
+describe('binderPages', () => {
+  it('derives a page from the position and shape', () => {
+    expect(pageSize(3, 3)).toBe(9)
+    expect(pageOf(0, 3, 3)).toBe(0)
+    expect(pageOf(8, 3, 3)).toBe(0)
+    expect(pageOf(9, 3, 3)).toBe(1)
+    // The same slot reflows onto another page when the shape changes.
+    expect(pageOf(9, 2, 2)).toBe(2)
+    expect(pageOf(9, 6, 6)).toBe(0)
+  })
+
+  it('offers every filled page plus one empty page, within the cap', () => {
+    expect(pageCount([], 3, 3)).toBe(1)
+    expect(pageCount([0], 3, 3)).toBe(2)
+    expect(pageCount([0, 20], 3, 3)).toBe(4)
+    expect(maxPages(6, 6)).toBe(30)
+    expect(maxPages(3, 3)).toBe(120)
+    expect(pageCount([BINDER_MAX_SLOTS - 1], 6, 6)).toBe(30)
+  })
+
+  it('lists a page positions in reading order, never past the cap', () => {
+    expect(pagePositions(1, 2, 2)).toEqual([4, 5, 6, 7])
+    // 1080 / 7 slots is not whole: the last page is cut at the cap.
+    const last = maxPages(1, 7) - 1
+    const positions = pagePositions(last, 1, 7)
+    expect(positions[positions.length - 1]).toBe(BINDER_MAX_SLOTS - 1)
+  })
+
+  it('aligns spreads and clamps pages', () => {
+    expect(spreadStart(3, 2)).toBe(2)
+    expect(spreadStart(4, 2)).toBe(4)
+    expect(spreadStart(3, 1)).toBe(3)
+    expect(clampPage(9, 3)).toBe(2)
+    expect(clampPage(-1, 3)).toBe(0)
+    expect(clampPage(Number.NaN, 3)).toBe(0)
+  })
+
+  it('reads a 1-based ?page=', () => {
+    expect(pageFromQuery('3')).toBe(2)
+    expect(pageFromQuery(['2'])).toBe(1)
+    expect(pageFromQuery('0')).toBe(0)
+    expect(pageFromQuery('x')).toBe(0)
+    expect(pageFromQuery(undefined)).toBe(0)
+  })
+
+  it('finds the next free slot, wrapping to the start', () => {
+    expect(nextFreeSlot(new Set([0, 1, 3]))).toBe(2)
+    expect(nextFreeSlot(new Set([0, 1, 3]), 3)).toBe(4)
+    const nearlyFull = new Set(Array.from({ length: BINDER_MAX_SLOTS }, (_, i) => i))
+    nearlyFull.delete(5)
+    expect(nextFreeSlot(nearlyFull, 100)).toBe(5)
+    nearlyFull.add(5)
+    expect(nextFreeSlot(nearlyFull)).toBeNull()
+  })
+
+  it('words the pages a card sits on', () => {
+    expect(pagesLabel([12, 0, 3], 2, 2)).toEqual([1, 4])
+  })
+
+  it('reads placeable finishes off the prices', () => {
+    const priced = (
+      usd: string | null,
+      usd_foil: string | null,
+      usd_etched: string | null = null,
+    ) =>
+      makeCard('c', {
+        prices: { usd, usd_foil, usd_etched, eur: null, tix: null },
+      })
+    expect(placeableFinishes(priced('1.00', '2.00'))).toEqual({ regular: true, foil: true })
+    expect(placeableFinishes(priced('1.00', null))).toEqual({ regular: true, foil: false })
+    expect(placeableFinishes(priced(null, '2.00'))).toEqual({ regular: false, foil: true })
+    expect(placeableFinishes(priced(null, null, '3.00'))).toEqual({ regular: false, foil: true })
+    expect(placeableFinishes(priced(null, null))).toEqual({ regular: true, foil: true })
+  })
+})

@@ -1,0 +1,129 @@
+import { onBeforeUnmount, onMounted, ref, type Ref } from 'vue'
+import { useRouter } from 'vue-router'
+import type { BinderFormValues } from '@/components/binders/BinderFormDialog.vue'
+import {
+  useDeleteBinderMutation,
+  useMoveBinderCardMutation,
+  useRemoveBinderCardMutation,
+  useUpdateBinderMutation,
+} from '@/composables/binderQueries'
+import { ApiError, type BinderDetail } from '@/lib/api'
+
+// The owner's binder page engine, minus placement (`useBinderPlacement`, in the picker) and
+// page turning (`useBinderPages`, in the spread): moving a card (pick up → land, by click or
+// drag; a filled landing spot swaps), removing one, editing the header and deleting the binder.
+
+export function useBinderEditor(game: Ref<string>, binder: Ref<BinderDetail | undefined>) {
+  const router = useRouter()
+  const move = useMoveBinderCardMutation()
+  const remove = useRemoveBinderCardMutation()
+  const update = useUpdateBinderMutation()
+  const destroy = useDeleteBinderMutation()
+
+  /** A short failure line for the slot actions. */
+  const slotError = ref('')
+
+  // ----- Move -----
+  /** The position of the card picked up, or null. */
+  const moving = ref<number | null>(null)
+  function pickUp(position: number) {
+    slotError.value = ''
+    moving.value = moving.value === position ? null : position
+  }
+  function cancelMove() {
+    moving.value = null
+  }
+  async function drop(to: number) {
+    const from = moving.value
+    const current = binder.value
+    moving.value = null
+    if (from == null || !current || from === to) return
+    try {
+      await move.mutateAsync({ game: game.value, binderId: current.id, from, to })
+    } catch (e) {
+      slotError.value = e instanceof ApiError ? e.message : 'Could not move the card.'
+    }
+  }
+  function onKey(event: KeyboardEvent) {
+    if (event.key === 'Escape' && moving.value != null) cancelMove()
+  }
+  onMounted(() => window.addEventListener('keydown', onKey))
+  onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
+
+  // ----- Remove -----
+  async function removeAt(position: number) {
+    const current = binder.value
+    if (!current) return
+    slotError.value = ''
+    try {
+      await remove.mutateAsync({ game: game.value, binderId: current.id, position })
+    } catch (e) {
+      slotError.value = e instanceof ApiError ? e.message : 'Could not remove the card.'
+    }
+  }
+
+  // ----- Edit -----
+  const editOpen = ref(false)
+  const editError = ref('')
+  function openEdit() {
+    editError.value = ''
+    editOpen.value = true
+  }
+  async function submitEdit(values: BinderFormValues) {
+    const current = binder.value
+    if (!current) return
+    editError.value = ''
+    try {
+      await update.mutateAsync({
+        game: game.value,
+        binderId: current.id,
+        body: {
+          name: values.name,
+          // A blank description clears it server-side.
+          description: values.description,
+          color: values.color,
+          rows: values.rows,
+          cols: values.cols,
+        },
+      })
+      editOpen.value = false
+    } catch (e) {
+      editError.value = e instanceof ApiError ? e.message : 'Could not save. Please retry.'
+    }
+  }
+
+  // ----- Delete -----
+  const deleteOpen = ref(false)
+  const deleteError = ref('')
+  async function confirmDelete() {
+    const current = binder.value
+    if (!current || destroy.isPending.value) return
+    deleteError.value = ''
+    try {
+      await destroy.mutateAsync({ game: game.value, binderId: current.id })
+      deleteOpen.value = false
+      void router.push(`/binders/${game.value}`)
+    } catch (e) {
+      deleteError.value = e instanceof ApiError ? e.message : 'Could not delete this binder.'
+    }
+  }
+
+  return {
+    slotError,
+    moving,
+    pickUp,
+    cancelMove,
+    drop,
+    removeAt,
+    slotBusy: move.isPending,
+    editOpen,
+    editError,
+    editPending: update.isPending,
+    openEdit,
+    submitEdit,
+    deleteOpen,
+    deleteError,
+    deletePending: destroy.isPending,
+    confirmDelete,
+  }
+}

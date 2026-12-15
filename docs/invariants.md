@@ -2234,6 +2234,14 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   the profile resolve (`user_has_public_binder`), shape unchanged.
 - **The containing lookup** (`…/containing/{id}`) matches the **exact printing** (a slot is a
   physical copy), not gameplay identity as the deck lookup does.
+- **The SPA never adds to the collection on its own** (`web/src/composables/useBinderPlacement.ts`):
+  a linked placement is sent without `add_to_collection`; a `not_in_collection` refusal (read
+  off `ApiError.code`, never the message) parks the request and the picker asks "add it to
+  this binder **and** to your collection?" — only that explicit yes resends it with the flag.
+  Pages are derived client-side only (`lib/binderPages.ts`); a placement or removal marks every
+  other binder's detail stale (the missing flags span all linked binders) and a placement that
+  added copies runs the collection's own invalidation (`composables/binderQueries.ts`). The
+  cover colour is the one inline-style colour (`docs/design-system.md`).
 - **No MCP tool reads or writes binders yet** — adding one means the MCP rules (§ MCP server:
   counts, budgets, consent wording) and the allocation seam, never a second write path.
 
