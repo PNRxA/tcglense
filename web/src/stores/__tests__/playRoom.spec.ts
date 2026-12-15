@@ -8,7 +8,7 @@ import type {
   PlaySnapshot,
 } from '@/lib/api/play'
 import type { SocketLike } from '@/lib/playSocket'
-import { PLAY_ERROR_TTL_MS, usePlayRoomStore } from '@/stores/playRoom'
+import { PLAY_ERROR_TTL_MS, RESYNC_RETRY_MS, usePlayRoomStore } from '@/stores/playRoom'
 
 // The store is where "what the server said" becomes "what's on screen", and the failure modes
 // are all silent ones: a dropped frame leaving the table one action behind forever, a token
@@ -300,6 +300,70 @@ describe('snapshot then patches', () => {
 
     expect(store.version).toBe(8)
     expect(store.cards.size).toBe(1)
+  })
+})
+
+describe('a resync the server throttles', () => {
+  // The server answers a second resync inside its 2 s window with `error { too_fast }` (no
+  // id: only actions carry one) and no snapshot. Left latched, every later patch would be
+  // dropped in silence and the table would freeze; so the store asks again once, after the
+  // window — never a storm, and never a "slow down" banner for a frame the player didn't send.
+  const resyncs = () =>
+    socket.frames().filter((f) => JSON.stringify(f) === '{"type":"resync"}').length
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('retries the refused resync once the window has passed, then recovers', () => {
+    vi.useFakeTimers()
+    const store = connectedStore()
+    store.handleMessage({ type: 'snapshot', snapshot: snapshot() })
+    store.handleMessage({ type: 'patch', patch: patch({ version: 8 }) })
+    expect(resyncs()).toBe(1)
+
+    store.handleMessage({ type: 'error', id: null, code: 'too_fast', message: 'slow down' })
+    expect(store.lastError).toBeNull()
+    // More of the burst arrives: still one question outstanding, nothing sent at once.
+    store.handleMessage({ type: 'patch', patch: patch({ version: 9 }) })
+    store.handleMessage({ type: 'error', id: null, code: 'too_fast', message: 'slow down' })
+    expect(resyncs()).toBe(1)
+
+    vi.advanceTimersByTime(RESYNC_RETRY_MS)
+    expect(resyncs()).toBe(2)
+    vi.advanceTimersByTime(RESYNC_RETRY_MS * 5)
+    expect(resyncs()).toBe(2)
+
+    store.handleMessage({ type: 'snapshot', snapshot: snapshot({ version: 9 }) })
+    store.handleMessage({ type: 'patch', patch: patch({ version: 10, removed: [10] }) })
+    expect(store.version).toBe(10)
+    expect(store.card(10)).toBeUndefined()
+  })
+
+  it('drops the retry when the snapshot lands first, or the room is left', () => {
+    vi.useFakeTimers()
+    const store = connectedStore()
+    store.handleMessage({ type: 'snapshot', snapshot: snapshot() })
+    store.handleMessage({ type: 'patch', patch: patch({ version: 8 }) })
+    store.handleMessage({ type: 'error', id: null, code: 'too_fast', message: 'slow down' })
+    store.handleMessage({ type: 'snapshot', snapshot: snapshot({ version: 8 }) })
+    vi.advanceTimersByTime(RESYNC_RETRY_MS * 2)
+    expect(resyncs()).toBe(1)
+
+    store.handleMessage({ type: 'patch', patch: patch({ version: 12 }) })
+    store.handleMessage({ type: 'error', id: null, code: 'too_fast', message: 'slow down' })
+    expect(resyncs()).toBe(2)
+    store.reset()
+    vi.advanceTimersByTime(RESYNC_RETRY_MS * 2)
+    expect(resyncs()).toBe(2)
+  })
+
+  it('still shows an action’s own too_fast', () => {
+    const store = connectedStore()
+    store.handleMessage({ type: 'snapshot', snapshot: snapshot() })
+    store.handleMessage({ type: 'patch', patch: patch({ version: 8 }) })
+    store.handleMessage({ type: 'error', id: 3, code: 'too_fast', message: 'slow down' })
+    expect(store.lastError?.code).toBe('too_fast')
   })
 })
 

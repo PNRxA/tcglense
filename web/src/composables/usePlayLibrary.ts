@@ -1,11 +1,6 @@
 import { computed, watch, type ComputedRef, type Ref } from 'vue'
 import type { usePlayRoomStore } from '@/stores/playRoom'
-import {
-  PLAY_LIBRARY_COUNT_MAX,
-  parseCount,
-  parseFromTop,
-  parseLibraryCount,
-} from '@/lib/playTable'
+import { PLAY_LIBRARY_COUNT_MAX, parseCount, parseFromTop, parseStrictCount } from '@/lib/playTable'
 import type { PlayViewerState } from '@/composables/usePlayTable'
 import type { PlayAction, PlayCardView, PlayPlacement } from '@/lib/api/play'
 
@@ -83,8 +78,31 @@ function askLookCount(question: string): number | null {
   return parseCount(window.prompt(question, '1'), 1, PLAY_LIBRARY_COUNT_MAX)
 }
 
-/** What the table says when a mill / exile / reveal count isn't one it will send. */
-export const PLAY_LIBRARY_COUNT_HINT = `Enter a number from 1 to ${PLAY_LIBRARY_COUNT_MAX}`
+/**
+ * Prompt for a count in `min..=max`, strictly ({@link parseStrictCount}): a cancel sends
+ * nothing in silence, any other answer outside the range sends nothing and says why through
+ * the table's refusal banner (`invalid_count`). Shared by every verb that moves cards in front
+ * of the table — the library's mill / exile / reveal, a random discard / exile, a mulligan.
+ */
+export function askStrictCount(
+  store: ReturnType<typeof usePlayRoomStore>,
+  question: string,
+  initial: string,
+  min: number,
+  max: number,
+): number | null {
+  const raw = window.prompt(question, initial)
+  if (raw === null) return null
+  const n = parseStrictCount(raw, min, max)
+  if (n === null) {
+    store.showError({
+      id: null,
+      code: 'invalid_count',
+      message: `Enter a number from ${min} to ${max}`,
+    })
+  }
+  return n
+}
 
 export function usePlayLibrary({ store, canAct, send, viewer }: PlayLibraryDeps): PlayLibraryApi {
   const myLibraryTop = computed(() =>
@@ -108,13 +126,7 @@ export function usePlayLibrary({ store, canAct, send, viewer }: PlayLibraryDeps)
    * moving a clamped number of cards nobody asked for.
    */
   function askMoveCount(question: string): number | null {
-    const raw = window.prompt(question, '1')
-    if (raw === null) return null
-    const n = parseLibraryCount(raw)
-    if (n === null) {
-      store.showError({ id: null, code: 'invalid_count', message: PLAY_LIBRARY_COUNT_HINT })
-    }
-    return n
+    return askStrictCount(store, question, '1', 1, PLAY_LIBRARY_COUNT_MAX)
   }
 
   function moveFromLibrary(

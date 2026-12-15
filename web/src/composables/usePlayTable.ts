@@ -12,7 +12,7 @@ import {
 } from 'vue'
 import { usePlayRoomStore } from '@/stores/playRoom'
 import { useWakeLock, type WakeLock } from '@/composables/useWakeLock'
-import { usePlayLibrary, type PlayLibraryApi } from '@/composables/usePlayLibrary'
+import { askStrictCount, usePlayLibrary, type PlayLibraryApi } from '@/composables/usePlayLibrary'
 import {
   promptCounterName,
   usePlaySelection,
@@ -31,7 +31,7 @@ import {
   isFaceDownExile,
   mayActOn as mayActOnCard,
   menuActionsFor,
-  parseCount,
+  PLAY_HAND_SIZE_MAX,
   pointToFraction,
   rollAction,
   type PlayMenuAction,
@@ -748,7 +748,9 @@ export function usePlayTable(): PlayTableApi {
 
   function mulligan() {
     if (!canAct.value) return
-    const size = parseCount(window.prompt('Mulligan to how many cards?', '7'), 0, 20)
+    // Strict, like every count that moves cards in front of the table: "70" typed for "7" is
+    // refused, never clamped to a hand nobody asked for.
+    const size = askStrictCount(store, 'Mulligan to how many cards?', '7', 0, PLAY_HAND_SIZE_MAX)
     if (size === null) return
     send({ type: 'mulligan', hand_size: size })
   }
@@ -787,7 +789,9 @@ export function usePlayTable(): PlayTableApi {
     const max = handRandomLimit.value
     if (!canAct.value || max === 0) return
     const entry = PLAY_HAND_RANDOM.find((item) => item.outcome === outcome)
-    const count = parseCount(window.prompt(entry?.prompt ?? 'How many cards?', '1'), 1, max)
+    // Strict: a random discard / exile is public and irreversible, so "10" typed for "1"
+    // (or a "0") sends nothing rather than a clamped count of cards nobody asked to lose.
+    const count = askStrictCount(store, entry?.prompt ?? 'How many cards?', '1', 1, max)
     if (count === null) return
     send({ type: 'random_from_hand', count, outcome })
   }

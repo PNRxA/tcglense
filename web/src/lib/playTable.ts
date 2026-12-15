@@ -412,6 +412,16 @@ export function faceDownLookLabel(
 const PUBLIC_ZONES: readonly PlayZone[] = ['battlefield', 'graveyard', 'exile', 'command']
 
 /**
+ * Is this one of {@link PUBLIC_ZONES} — a zone whose cards may take counters and commander
+ * casts? Never a hand, a library (a revealed top included) or a sideboard: the engine's
+ * `tracked_card` answers `wrong_zone` there. The zone viewer's steppers ask this too, so they
+ * and the card menu can't drift apart.
+ */
+export function isPublicZone(zone: PlayZone): boolean {
+  return PUBLIC_ZONES.includes(zone)
+}
+
+/**
  * May this viewer make a token copy of this card? Mirrors the engine's `clone_card` gate
  * (`view::sees_def` plus "not from a hand, a library or a sideboard" — a card shown on top of a
  * library is readable, but never copied): a seat still in the game
@@ -1106,6 +1116,9 @@ export function rollAction(sides: number, count = 1): PlayAction {
     : { type: 'roll', sides: clamped.sides, count: clamped.count }
 }
 
+/** The engine's `MAX_HAND_SIZE` (`api/src/play/types.rs`): the most a `mulligan` redraws. */
+export const PLAY_HAND_SIZE_MAX = 30
+
 /** The engine's `MAX_RANDOM_CARDS`: cards one `random_from_hand` may pick. */
 export const PLAY_RANDOM_PICK_MAX = 20
 /** The engine's `MAX_RANDOM_CANDIDATES`: ids one `random_card` may propose. */
@@ -1254,11 +1267,21 @@ export function parseFromTop(raw: string | null): number | null {
  * and a clamped "50" thirty, cards the player never asked to move, in front of the table.
  */
 export function parseLibraryCount(raw: string | null): number | null {
+  return parseStrictCount(raw, 1, PLAY_LIBRARY_COUNT_MAX)
+}
+
+/**
+ * A whole number in `min..=max`, or null for anything else (a cancel, text, a fraction, a
+ * sign, out of range) — never clamped. The rule behind {@link parseLibraryCount}, and behind
+ * every other count that moves cards in front of the table (a random discard / exile, a
+ * mulligan), where a clamped typo would move cards nobody asked to move.
+ */
+export function parseStrictCount(raw: string | null, min: number, max: number): number | null {
   if (raw === null) return null
   const match = /^\s*(\d+)\s*$/.exec(raw)
   if (!match?.[1]) return null
   const value = Number.parseInt(match[1], 10)
-  if (value < 1 || value > PLAY_LIBRARY_COUNT_MAX) return null
+  if (value < min || value > max) return null
   return value
 }
 

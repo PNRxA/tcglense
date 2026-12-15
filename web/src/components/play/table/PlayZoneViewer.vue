@@ -18,7 +18,13 @@ import PlayCardCounterControls from '@/components/play/table/PlayCardCounterCont
 import PlayZoneRandomPick from '@/components/play/table/PlayZoneRandomPick.vue'
 import { usePlayTableContext } from '@/composables/usePlayTable'
 import { usePlayPeek } from '@/composables/usePlayPeek'
-import { cardName, faceDownLookLabel, isFaceDownExile, zoneLabel } from '@/lib/playTable'
+import {
+  cardName,
+  faceDownLookLabel,
+  isFaceDownExile,
+  isPublicZone,
+  zoneLabel,
+} from '@/lib/playTable'
 import type { PlayCardView, PlayPlacement, PlayZone } from '@/lib/api/play'
 
 // Looking through a pile — four jobs that are the same dialog.
@@ -357,10 +363,11 @@ function onOpenChange(value: boolean) {
             </p>
 
             <!-- My own public pile: its counters and a commander's casts, as steppers — never
-                 on a face-down exiled card, which takes neither (the engine refuses both for
-                 every seat, its looker included). -->
+                 in my hand, sideboard or revealed library top (the engine answers
+                 `wrong_zone`), and never on a face-down exiled card, which takes neither (the
+                 engine refuses both for every seat, its looker included). -->
             <PlayCardCounterControls
-              v-if="ownZone && !isPeek && viewerZone !== 'hand' && !isFaceDownExile(card)"
+              v-if="ownZone && !isPeek && isPublicZone(viewerZone) && !isFaceDownExile(card)"
               :card="card"
             />
 
