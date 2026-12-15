@@ -43,6 +43,21 @@ describe('router catch-all (404)', () => {
     expect(room.matched[room.matched.length - 1]?.meta.requiresAuth).toBeUndefined()
   })
 
+  it('routes the binders beside their siblings, the static `binder` segment never a game', async () => {
+    const router = (await import('@/router')).default
+    expect(router.resolve('/collection/mtg/binder').name).toBe('game-collection-binder')
+    expect(router.resolve('/collection/mtg/cards').name).toBe('game-collection-cards')
+    const shared = router.resolve('/u/alice-0001/mtg/binder')
+    expect(shared.name).toBe('public-collection-binder')
+    expect(shared.params).toEqual({ handle: 'alice-0001', game: 'mtg' })
+    expect(router.resolve('/u/alice-0001/mtg').name).toBe('public-collection')
+    expect(router.resolve('/u/alice-0001/mtg/cards').name).toBe('public-collection-cards')
+    // The wish list's static segment still outranks the collection routes.
+    expect(router.resolve('/u/alice-0001/wishlist/mtg').name).toBe('public-wishlist')
+    // Public like the rest of the collection (the views handle signed-out visitors).
+    expect(shared.matched[shared.matched.length - 1]?.meta.requiresAuth).toBeUndefined()
+  })
+
   it('keeps every SPA path off the `/api` prefix the dev/preview proxy sends to the backend', async () => {
     const router = (await import('@/router')).default
     expect(router.getRoutes().filter((r) => r.path.startsWith('/api'))).toEqual([])

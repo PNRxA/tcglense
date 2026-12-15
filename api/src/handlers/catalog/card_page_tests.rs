@@ -17,7 +17,7 @@ use crate::handlers::shared::{SortDir, SortField, apply_card_sort};
 use crate::scryfall::search::UniqueMode;
 
 /// Every sort key the listings accept.
-const SORTS: [SortField; 14] = [
+const SORTS: [SortField; 15] = [
     SortField::Number,
     SortField::Name,
     SortField::Rarity,
@@ -26,6 +26,7 @@ const SORTS: [SortField; 14] = [
     SortField::Price,
     SortField::Set,
     SortField::Color,
+    SortField::Wubrg,
     SortField::Power,
     SortField::Toughness,
     SortField::Edhrec,

@@ -129,6 +129,15 @@ const router = createRouter({
       component: () => import('@/views/CollectionBrowseView.vue'),
       props: true,
     },
+    // The collection as a virtual binder (9-pocket pages, set or colour order; `?sort=` and
+    // `?page=` in the URL). Same public route pattern as the rest of the collection: the view
+    // prompts a signed-out visitor to sign in rather than bouncing to /login.
+    {
+      path: '/collection/:game/binder',
+      name: 'game-collection-binder',
+      component: () => import('@/views/CollectionBinderView.vue'),
+      props: true,
+    },
     // The owned sealed products in a game, or scoped to one set — the sealed mirror of the
     // collection's card browse grids, clicked into from the landing's set tiles. Same public
     // route pattern (no requiresAuth; the view prompts a signed-out visitor to sign in).
@@ -303,6 +312,16 @@ const router = createRouter({
       path: '/u/:handle/:game/sets/:code',
       name: 'public-collection-set',
       component: () => import('@/views/PublicCollectionBrowseView.vue'),
+      props: true,
+    },
+    // A public collection as a virtual binder — the link the owner's binder Share menu copies.
+    // `binder` is a static 3rd segment beside `cards`/`products` (a static segment outranks a
+    // param, so no game slug is read as it, and `/u/:handle/wishlist/:game` still wins for the
+    // wish list). Works exactly while the collection is public; indexable like its siblings.
+    {
+      path: '/u/:handle/:game/binder',
+      name: 'public-collection-binder',
+      component: () => import('@/views/PublicCollectionBinderView.vue'),
       props: true,
     },
     // The read-only sealed-product grids for a public collection — every owned product, or

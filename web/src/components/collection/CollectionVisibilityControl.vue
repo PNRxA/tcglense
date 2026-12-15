@@ -17,7 +17,15 @@ import { ApiError } from '@/lib/api'
 // Making a collection public requires a username first: if the user has none, the toggle
 // opens the "choose a username" dialog and only enables sharing once it's saved. Per-game:
 // sharing MTG doesn't share any other game's collection.
-const props = defineProps<{ game: string }>()
+//
+// `sharePath` points the share link at a page *under* the public collection instead of its
+// landing — the binder passes `/binder?sort=…`, so its Share menu reuses this one control (the
+// same switch, username prompt and copy button) rather than a second sharing UI. `linkLabel`
+// names that page in the "View …" link.
+const props = withDefaults(
+  defineProps<{ game: string; sharePath?: string; linkLabel?: string }>(),
+  { sharePath: '', linkLabel: 'public page' },
+)
 const game = toRef(props, 'game')
 
 const auth = useAuthStore()
@@ -28,8 +36,11 @@ const isPublic = computed(() => visibilityQuery.data.value?.public ?? false)
 // Prefer the fresh handle from the auth store (updated the moment a username is set); fall
 // back to the visibility response's handle.
 const handle = computed(() => auth.user?.handle ?? visibilityQuery.data.value?.handle ?? null)
+const sharePath = computed(() =>
+  handle.value ? `/u/${handle.value}/${game.value}${props.sharePath}` : '',
+)
 const shareUrl = computed(() =>
-  handle.value ? `${window.location.origin}/u/${handle.value}/${game.value}` : '',
+  sharePath.value ? `${window.location.origin}${sharePath.value}` : '',
 )
 
 const usernameDialogOpen = ref(false)
@@ -121,10 +132,10 @@ async function copyShareUrl() {
         </Button>
       </div>
       <RouterLink
-        :to="`/u/${handle}/${game}`"
+        :to="sharePath"
         class="text-primary inline-block text-xs underline underline-offset-2"
       >
-        View public page →
+        View {{ linkLabel }} →
       </RouterLink>
     </template>
 

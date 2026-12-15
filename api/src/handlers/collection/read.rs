@@ -45,7 +45,7 @@ use super::{
         ("q" = Option<String>, Query, description = "Optional Scryfall-style search filter"),
         ("set" = Option<String>, Query, description = "Optional set-code scope"),
         ("include_related" = Option<bool>, Query, description = "With `set`, span the set's whole group"),
-        ("sort" = Option<String>, Query, description = "Sort key (`updated`/`quantity`/`name`/`rarity`/`released`/`cmc`/`price`)"),
+        ("sort" = Option<String>, Query, description = "Sort key (`updated`/`quantity`/`name`/`rarity`/`released`/`cmc`/`price`/`set`/`wubrg`/…; `wubrg` = a binder's colour order: W, U, B, R, G, multicoloured, colourless, lands)"),
         ("dir" = Option<String>, Query, description = "Sort direction (`asc`/`desc`)"),
         ("min_copies" = Option<i32>, Query, description = "Keep only cards held in at least this many copies (of the `finish` counter)"),
         ("max_copies" = Option<i32>, Query, description = "Keep only cards held in at most this many copies (of the `finish` counter)"),

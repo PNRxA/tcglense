@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { LayoutGrid, ScanLine } from '@lucide/vue'
+import { BookOpen, LayoutGrid, ScanLine } from '@lucide/vue'
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import PageBreadcrumbs from '@/components/PageBreadcrumbs.vue'
@@ -352,6 +352,14 @@ function fetchValueHistory(range: PriceRange) {
         >
           <LayoutGrid />
           View all cards
+        </RouterLink>
+        <RouterLink
+          :to="`/collection/${game}/binder`"
+          :class="buttonVariants({ variant: 'outline' })"
+          class="shrink-0"
+        >
+          <BookOpen />
+          Binder
         </RouterLink>
       </StickySearchBar>
 

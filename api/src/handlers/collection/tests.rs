@@ -540,6 +540,114 @@ async fn collection_query_orders_by_total_copies() {
     );
 }
 
+/// The binder's colour order (`sort=wubrg`) runs over the joined holdings query unchanged:
+/// its band expression reads only cards-only columns, so it stays unambiguous under the
+/// holdings join, and the user's holdings come back W, U, B, R, G, multicoloured,
+/// colourless, then lands — each band by name.
+#[tokio::test]
+async fn collection_query_orders_by_binder_colour() {
+    use sea_orm::{IntoActiveModel, prelude::DateTimeUtc};
+
+    let db = crate::test_support::migrated_memory_db().await;
+    let at = |s: &str| s.parse::<DateTimeUtc>().unwrap();
+
+    crate::entities::user::ActiveModel {
+        id: Set(1),
+        email: Set("u1@example.test".into()),
+        password_hash: Set(Some("x".into())),
+        created_at: Set(at("2024-01-01T00:00:00Z")),
+        updated_at: Set(at("2024-01-01T00:00:00Z")),
+        email_verified_at: Set(None),
+        session_version: Set(0),
+        username: Set(None),
+        discriminator: Set(None),
+        currency: Set("USD".into()),
+        accent: Set("pink".into()),
+    }
+    .insert(&db)
+    .await
+    .expect("insert user");
+
+    let coloured = |id: i32, name: &str, colors: Option<&str>, type_line: &str| card::Model {
+        colors: colors.map(str::to_string),
+        color_identity: colors.map(str::to_string),
+        ..seed_card(id, name, type_line, None)
+    };
+    for c in [
+        coloured(1, "Island", None, "Basic Land — Island"),
+        coloured(2, "Mind Stone", None, "Artifact"),
+        coloured(3, "Boros Charm", Some("R,W"), "Instant"),
+        coloured(4, "Giant Growth", Some("G"), "Instant"),
+        coloured(5, "Shock", Some("R"), "Instant"),
+        coloured(6, "Duress", Some("B"), "Sorcery"),
+        coloured(7, "Opt", Some("U"), "Instant"),
+        coloured(8, "Ajani's Pridemate", Some("W"), "Creature — Cat Soldier"),
+        coloured(9, "Brainstorm", Some("U"), "Instant"),
+    ] {
+        c.into_active_model()
+            .insert(&db)
+            .await
+            .expect("insert card");
+    }
+    for id in 1..=9 {
+        collection_item::ActiveModel {
+            id: Set(id),
+            user_id: Set(1),
+            game: Set("mtg".into()),
+            card_id: Set(id),
+            quantity: Set(1),
+            foil_quantity: Set(0),
+            created_at: Set(at("2024-01-01T00:00:00Z")),
+            updated_at: Set(at("2024-01-01T00:00:00Z")),
+        }
+        .insert(&db)
+        .await
+        .expect("insert holding");
+    }
+
+    let (sort, dir) = ListParams {
+        sort: Some("wubrg".into()),
+        ..params(None, None)
+    }
+    .sort_spec()
+    .unwrap();
+    assert_eq!(
+        (sort, dir),
+        (CollectionSort::Card(SortField::Wubrg), SortDir::Asc)
+    );
+
+    let names: Vec<String> = collection_query(
+        1,
+        "mtg",
+        None,
+        None,
+        CopyFilter::default(),
+        sort,
+        dir,
+        Dialect::Sqlite,
+    )
+    .all(&db)
+    .await
+    .expect("run collection query")
+    .into_iter()
+    .filter_map(|(_, card)| card.map(|c| c.name))
+    .collect();
+    assert_eq!(
+        names,
+        [
+            "Ajani's Pridemate",
+            "Brainstorm",
+            "Opt",
+            "Duress",
+            "Shock",
+            "Giant Growth",
+            "Boros Charm",
+            "Mind Stone",
+            "Island",
+        ]
+    );
+}
+
 /// `summary` left-joins each holding to its card, so a holding whose card row is gone
 /// (a catalog re-import dropped it) is excluded from **all three** stats — matching the
 /// collection list. Pins the unified behavior (the old whole-collection path counted

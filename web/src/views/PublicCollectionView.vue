@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, toRef } from 'vue'
 import { RouterLink } from 'vue-router'
-import { LayoutGrid } from '@lucide/vue'
+import { BookOpen, LayoutGrid } from '@lucide/vue'
 import PageBreadcrumbs from '@/components/PageBreadcrumbs.vue'
 import { buttonVariants } from '@/components/ui/button'
 import CardSearchBox from '@/components/cards/CardSearchBox.vue'
@@ -156,6 +156,14 @@ usePageMeta({
         >
           <LayoutGrid />
           View all cards
+        </RouterLink>
+        <RouterLink
+          :to="`/u/${handle}/${game}/binder`"
+          :class="buttonVariants({ variant: 'outline' })"
+          class="shrink-0"
+        >
+          <BookOpen />
+          Binder
         </RouterLink>
       </StickySearchBar>
 
