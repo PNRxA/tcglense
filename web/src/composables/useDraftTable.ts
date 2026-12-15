@@ -15,7 +15,11 @@ export function useDraftTable(game: Ref<string>, id: Ref<number>) {
   const pick = usePickDraftCard()
 
   const selected = ref<number | null>(null)
-  /** "You picked X." — read out by the page's polite live region after each pick. */
+  /**
+   * "Pick 4: you picked X." — read out by the page's polite live region after each pick. The
+   * pick number keeps two picks of the same card from being the same text (a live region
+   * announces only a change).
+   */
   const announcement = ref('')
   const error = ref<string | null>(null)
 
@@ -49,7 +53,7 @@ export function useDraftTable(game: Ref<string>, id: Ref<number>) {
         pickNumber: current.pick_number,
         index,
       })
-      announcement.value = `You picked ${card.card.name}.`
+      announcement.value = `Pick ${current.pick_number}: you picked ${card.card.name}.`
     } catch (failure) {
       if (failure instanceof ApiError && failure.status === 409) {
         // The table moved on without this tab (or the draft finished); it has been refetched.

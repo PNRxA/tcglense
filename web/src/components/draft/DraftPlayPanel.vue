@@ -13,8 +13,9 @@ import { CONNECTED_APPS_PATH } from '@/lib/oauthConsent'
 // "Play against the bots". There is no server-side play bot: the opponent at the table is the
 // user's own AI assistant, which joins the room over MCP and sits down with a bot's drafted
 // deck (`load_play_deck`'s `draft_id` + `draft_seat`). So this panel opens a two-seat room with
-// the saved deck at your seat, and tells you what to ask the assistant — or, on a deployment
-// without MCP, says plainly that the room is still there for a friend.
+// your drafted deck at your seat — the saved deck if it has a main deck, else the auto-built 40
+// (`useDraftPlayRoom`) — and tells you what to ask the assistant, or, on a deployment without
+// MCP, says plainly that the room is still there for a friend.
 const props = defineProps<{
   game: string
   draftId: number
@@ -31,7 +32,6 @@ const sentence = computed(() =>
 const room = useDraftPlayRoom()
 
 function play() {
-  if (props.deckId === null) return
   void room.open({
     game: props.game,
     draftId: props.draftId,
@@ -63,7 +63,7 @@ function play() {
     <Button
       type="button"
       class="w-full"
-      :disabled="deckId === null || room.busy.value"
+      :disabled="room.busy.value"
       data-testid="draft-play-button"
       @click="play"
     >
@@ -72,10 +72,12 @@ function play() {
       {{ room.busy.value ? 'Opening a room…' : 'Play against the bots' }}
     </Button>
     <p v-if="deckId === null" class="text-muted-foreground text-xs">
-      Save your draft as a deck first — that deck is what you sit down with.
+      Opens a two-player table with your auto-built 40 at your seat. Save the draft as a deck to
+      play your own build instead.
     </p>
     <p v-else class="text-muted-foreground text-xs">
-      Opens a two-player table with your saved deck at your seat.
+      Opens a two-player table with your saved deck at your seat — or, if it has no main deck yet
+      (saved without the auto-build), your auto-built 40.
     </p>
     <div v-if="room.error.value" class="text-destructive space-y-1 text-sm" role="alert">
       <p>{{ room.error.value }}</p>

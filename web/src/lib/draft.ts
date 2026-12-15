@@ -16,12 +16,19 @@ import {
 // ---------- Table size ----------
 
 /**
- * Why a `players × packs` table can't be dealt, or null when it can (as far as the client
- * can tell). The deal is that many packs off the pack opener, whose ceiling is
- * `MAX_OPENING_PACKS` per opening; the server also rounds up to whole copies of the product
- * (a box of 36 opens all 36), so a 422 naming that is still possible and is shown verbatim.
+ * Why a `players × packs` table can't be dealt, or null when it can — the server's rule
+ * (`product_draft_packs`). The deal is that many packs off the pack opener, which opens
+ * **whole copies** of the product: `ceil(needed / packsPerCopy) × packsPerCopy` packs, at most
+ * `MAX_OPENING_PACKS` (a 24-pack box deals a 24-pack table, but 30 packs is two boxes, 48).
+ * Without `packsPerCopy` (the product's booster data not loaded yet) only the plain
+ * `needed ≤ MAX_OPENING_PACKS` half can be checked; the server checks it all again and its 422
+ * is shown verbatim.
  */
-export function draftTableProblem(players: number, packs: number): string | null {
+export function draftTableProblem(
+  players: number,
+  packs: number,
+  packsPerCopy?: number | null,
+): string | null {
   if (!Number.isInteger(players) || players < DRAFT_MIN_PLAYERS || players > DRAFT_MAX_PLAYERS) {
     return `A table seats ${DRAFT_MIN_PLAYERS} to ${DRAFT_MAX_PLAYERS} players, you included.`
   }
@@ -35,7 +42,26 @@ export function draftTableProblem(players: number, packs: number): string | null
       `most ${MAX_OPENING_PACKS} at once. Seat fewer players or open fewer packs each.`
     )
   }
+  if (packsPerCopy && Number.isInteger(packsPerCopy) && packsPerCopy > 0) {
+    const copies = Math.ceil(total / packsPerCopy)
+    const opened = copies * packsPerCopy
+    if (opened > MAX_OPENING_PACKS) {
+      return (
+        `${total} packs means opening ${copies} of this product (${opened} packs — it opens ` +
+        `${packsPerCopy} a copy), and the pack opener deals at most ${MAX_OPENING_PACKS} at ` +
+        `once. Seat fewer players or open fewer packs each.`
+      )
+    }
+  }
   return null
+}
+
+/** How many packs one copy of a product opens, from its EV answer's packs (null if unknown). */
+export function packsPerCopy(
+  packs: readonly Pick<PackEv, 'quantity'>[] | null | undefined,
+): number | null {
+  if (!packs?.length) return null
+  return packs.reduce((sum, pack) => sum + Math.max(0, pack.quantity), 0)
 }
 
 // ---------- Which products can be drafted ----------
@@ -44,13 +70,21 @@ export function draftTableProblem(players: number, packs: number): string | null
 export const DRAFT_BOOSTER_CODES: readonly string[] = ['play', 'draft', 'default']
 
 /**
- * Whether a product's booster data says it can be drafted: it opens at least one booster and
- * every one is draft-style — the same rule the server's draftable list filters on, read off
- * the EV answer the product page already fetched.
+ * Whether a product's booster data says it can be drafted: it opens at least one booster,
+ * every one is draft-style, and one copy opens no more than `MAX_OPENING_PACKS` (a case of
+ * boxes can't deal even a two-seat table) — the same rule the server's draftable list filters
+ * on (`draftable_product_condition`), read off the EV answer the product page already fetched.
  */
-export function isDraftable(packs: readonly Pick<PackEv, 'booster_code'>[] | null | undefined) {
+export function isDraftable(
+  packs: readonly Pick<PackEv, 'booster_code' | 'quantity'>[] | null | undefined,
+) {
   if (!packs?.length) return false
-  return packs.every((pack) => DRAFT_BOOSTER_CODES.includes(pack.booster_code))
+  const perCopy = packsPerCopy(packs) ?? 0
+  return (
+    perCopy > 0 &&
+    perCopy <= MAX_OPENING_PACKS &&
+    packs.every((pack) => DRAFT_BOOSTER_CODES.includes(pack.booster_code))
+  )
 }
 
 // ---------- Progress ----------

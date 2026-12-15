@@ -68,7 +68,18 @@ describe('useDraftTable', () => {
       pickNumber: 3,
       index: 1,
     })
-    expect(table.announcement.value).toBe('You picked Counterspell.')
+    expect(table.announcement.value).toBe('Pick 3: you picked Counterspell.')
+  })
+
+  it('announces a second pick of the same card as new text', async () => {
+    const table = useDraftTable(ref('mtg'), ref(7))
+    await table.confirm(1)
+    const first = table.announcement.value
+    state.view.value = session({ pick_number: 4 })
+    await nextTick()
+    await table.confirm(1)
+    expect(table.announcement.value).toBe('Pick 4: you picked Counterspell.')
+    expect(table.announcement.value).not.toBe(first)
   })
 
   it('drops the selection when the next pack lands', async () => {

@@ -11,8 +11,9 @@ import PageBreadcrumbs from '@/components/PageBreadcrumbs.vue'
 import ToolStageChip from '@/components/tools/ToolStageChip.vue'
 import { useGameName } from '@/composables/useCatalog'
 import { useDeleteDraft, useDraftSessionsQuery, useStartDraft } from '@/composables/useDraft'
-import { useProductQuery } from '@/composables/useProducts'
+import { useProductEvQuery, useProductQuery } from '@/composables/useProducts'
 import { ApiError, type Product } from '@/lib/api'
+import { packsPerCopy } from '@/lib/draft'
 import { draftPath, draftSessionPath, toolsFor, toolsPath } from '@/lib/tools'
 import { usePageMeta } from '@/lib/seo'
 
@@ -50,6 +51,12 @@ const preselectError = computed(() =>
     ? "Couldn't find that product — choose one below."
     : null,
 )
+
+// The chosen product's booster data (the product page's own EV read, cached alike): how many
+// packs one copy opens, so the setup form can apply the server's whole-copies rule.
+const productId = computed(() => product.value?.id ?? '')
+const ev = useProductEvQuery(game, productId, () => productId.value !== '')
+const perCopy = computed(() => (productId.value ? packsPerCopy(ev.data.value?.data?.packs) : null))
 
 const sessions = useDraftSessionsQuery(game)
 const drafts = computed(() => sessions.data.value?.data ?? [])
@@ -138,6 +145,7 @@ usePageMeta({
       <aside class="lg:sticky lg:top-4 lg:self-start">
         <DraftSetupForm
           :product="product"
+          :packs-per-copy="perCopy"
           :busy="start.isPending.value"
           :error="startError"
           @start="begin"

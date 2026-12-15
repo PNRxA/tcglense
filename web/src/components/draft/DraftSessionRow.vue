@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import { ChevronRight, Layers, Trash2 } from '@lucide/vue'
 import { RouterLink } from 'vue-router'
 import { Button } from '@/components/ui/button'
@@ -17,19 +17,41 @@ const chip = computed(() =>
     ? { label: 'Complete', classes: 'bg-success/15 text-success' }
     : { label: 'Drafting', classes: 'bg-info/15 text-info' },
 )
+// The same "Pack R of N · pick P" as the session's own header (`pick_in_round`, the pick within
+// the pack — never the draft-wide `pick_number`).
 const progress = computed(() =>
   complete.value
-    ? `${props.draft.players} players · ${props.draft.packs_per_player} packs each`
+    ? `${props.draft.players} players · ${props.draft.packs_per_player} ` +
+      `${props.draft.packs_per_player === 1 ? 'pack' : 'packs'} each`
     : `Pack ${props.draft.round} of ${props.draft.packs_per_player} · ` +
-      `pick ${props.draft.pick_number} · ${props.draft.players} players`,
+      `pick ${props.draft.pick_in_round} · ${props.draft.players} players`,
 )
 const started = computed(() => new Date(props.draft.created_at).toLocaleDateString())
 
+// The delete confirmation swaps the trash button out, so focus is moved by hand: into the
+// confirmation (its Cancel) on the way in, back to the trash button on Cancel.
 const confirming = ref(false)
+const row = ref<HTMLElement | null>(null)
+const promptId = computed(() => `draft-delete-${props.draft.id}`)
+
+async function focusIn(selector: string) {
+  await nextTick()
+  row.value?.querySelector<HTMLElement>(selector)?.focus()
+}
+
+function askToDelete() {
+  confirming.value = true
+  void focusIn('[data-delete-cancel]')
+}
+
+function cancelDelete() {
+  confirming.value = false
+  void focusIn('[data-delete-ask]')
+}
 </script>
 
 <template>
-  <div class="bg-card flex flex-wrap items-center gap-3 rounded-xl border p-4">
+  <div ref="row" class="bg-card flex flex-wrap items-center gap-3 rounded-xl border p-4">
     <div class="min-w-0 flex-1">
       <p class="flex flex-wrap items-center gap-2 font-medium">
         <span class="truncate">{{ draft.product_name }}</span>
@@ -43,16 +65,27 @@ const confirming = ref(false)
     </div>
 
     <template v-if="confirming">
-      <p class="text-sm">Delete this draft? A deck saved from it stays.</p>
+      <p :id="promptId" class="text-sm" role="status">
+        Delete this draft? A deck saved from it stays.
+      </p>
       <Button
         variant="destructive"
         size="sm"
         :disabled="deleting"
+        :aria-describedby="promptId"
         @click="emit('delete', draft.id)"
       >
         Delete
       </Button>
-      <Button variant="outline" size="sm" @click="confirming = false">Cancel</Button>
+      <Button
+        variant="outline"
+        size="sm"
+        data-delete-cancel
+        :aria-describedby="promptId"
+        @click="cancelDelete"
+      >
+        Cancel
+      </Button>
     </template>
     <template v-else>
       <Button v-if="draft.deck_id !== null" as-child variant="ghost" size="sm">
@@ -69,7 +102,8 @@ const confirming = ref(false)
         variant="ghost"
         size="icon-sm"
         :aria-label="`Delete the ${draft.product_name} draft`"
-        @click="confirming = true"
+        data-delete-ask
+        @click="askToDelete"
       >
         <Trash2 class="size-4" aria-hidden="true" />
       </Button>

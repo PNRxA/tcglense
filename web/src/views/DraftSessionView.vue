@@ -26,7 +26,10 @@ const gameName = useGameName(game)
 
 const table = useDraftTable(game, draftId)
 const view = table.view
-const notFound = computed(() => table.session.error.value?.status === 404)
+// A hand-edited id (`abc`, `0`, `1.5`) never reaches the server — the query stays disabled,
+// and a disabled query is forever "pending" — so it is the not-found state at once.
+const invalidId = computed(() => !Number.isInteger(draftId.value) || draftId.value <= 0)
+const notFound = computed(() => invalidId.value || table.session.error.value?.status === 404)
 
 const crumbs = computed(() => [
   { label: 'Tools', to: '/tools' },

@@ -56,5 +56,33 @@ describe('DraftPackGrid', () => {
     expect(wrapper.emitted('pick')).toBeUndefined()
     expect(wrapper.emitted('select')).toBeUndefined()
     expect(wrapper.text()).toContain('Picking…')
+    // Inert without the native `disabled`, which would blur the focused card.
+    const card = wrapper.get('[data-testid="draft-pack-card-0"]')
+    expect(card.attributes('disabled')).toBeUndefined()
+    expect(card.attributes('aria-disabled')).toBe('true')
+  })
+
+  it('puts focus on the next pack after a pick made from the keyboard', async () => {
+    const wrapper = mount(DraftPackGrid, {
+      props: { game: 'mtg', pack, selected: 1 },
+      global: { stubs: { CardImage: true } },
+      attachTo: document.body,
+    })
+    const chosen = wrapper.get('[data-testid="draft-pack-card-1"]')
+    ;(chosen.element as HTMLElement).focus()
+    await chosen.trigger('click')
+    expect(wrapper.emitted('pick')).toEqual([[1]])
+    // The next pack arrives as new buttons; focus lands on its first card, not <body>.
+    await wrapper.setProps({ pack: [view('Shock'), view('Opt')], selected: null })
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(document.activeElement).toBe(wrapper.get('[data-testid="draft-pack-card-0"]').element)
+    // An empty pack (the draft just finished) focuses the heading instead.
+    ;(wrapper.get('[data-testid="draft-pack-card-0"]').element as HTMLElement).focus()
+    await wrapper.setProps({ selected: 0 })
+    await wrapper.get('[data-testid="draft-pick-button"]').trigger('click')
+    await wrapper.setProps({ pack: [], selected: null })
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(document.activeElement?.id).toBe('draft-pack-heading')
+    wrapper.unmount()
   })
 })

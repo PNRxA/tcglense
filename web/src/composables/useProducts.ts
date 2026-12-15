@@ -195,10 +195,15 @@ export function useProductFacetsQuery(game: Ref<string>) {
  * knows to render nothing. Public read, so a plain `useQuery`; the refs go in the key so a
  * product-to-product navigation refetches. The payload is priced off the same daily card
  * prices every other catalog read carries, so it shares their staleness (#413). */
-export function useProductEvQuery(game: Ref<string>, id: Ref<string>) {
+export function useProductEvQuery(
+  game: Ref<string>,
+  id: Ref<string>,
+  enabled?: MaybeRefOrGetter<boolean>,
+) {
   return useQuery({
     queryKey: ['product-ev', game, id],
     queryFn: ({ signal }) => getProductEv(game.value, id.value, signal),
+    enabled: computed(() => toValue(enabled ?? true)),
     staleTime: PRICED_CATALOG_STALE_MS,
   })
 }

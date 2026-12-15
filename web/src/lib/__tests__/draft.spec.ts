@@ -10,6 +10,7 @@ import {
   draftTableProblem,
   groupPicks,
   isDraftable,
+  packsPerCopy,
   splitByDeck,
 } from '@/lib/draft'
 
@@ -40,6 +41,17 @@ describe('draftTableProblem', () => {
     expect(problem).toContain('36')
   })
 
+  it('applies the whole-copies rule once the packs per copy are known', () => {
+    // A 24-pack box: 24 packs is one box, 30 is two (48), past the opener's 36.
+    expect(draftTableProblem(8, 3, 24)).toBeNull()
+    expect(draftTableProblem(6, 5, 24)).toMatch(/opening 2 of this product \(48 packs/)
+    // A 36-pack box and a single booster deal any table under the plain bound.
+    expect(draftTableProblem(6, 6, 36)).toBeNull()
+    expect(draftTableProblem(8, 4, 1)).toBeNull()
+    // Unknown (still loading): only the plain half.
+    expect(draftTableProblem(6, 5, null)).toBeNull()
+  })
+
   it('refuses seats and packs outside the server bounds', () => {
     expect(draftTableProblem(1, 3)).toMatch(/2 to 8 players/)
     expect(draftTableProblem(9, 1)).toMatch(/2 to 8 players/)
@@ -50,11 +62,28 @@ describe('draftTableProblem', () => {
 
 describe('isDraftable', () => {
   it('needs at least one booster, every one draft-style', () => {
-    expect(isDraftable([{ booster_code: 'play' }])).toBe(true)
-    expect(isDraftable([{ booster_code: 'draft' }, { booster_code: 'default' }])).toBe(true)
-    expect(isDraftable([{ booster_code: 'play' }, { booster_code: 'collector' }])).toBe(false)
+    expect(isDraftable([{ booster_code: 'play', quantity: 1 }])).toBe(true)
+    expect(
+      isDraftable([
+        { booster_code: 'draft', quantity: 24 },
+        { booster_code: 'default', quantity: 12 },
+      ]),
+    ).toBe(true)
+    expect(
+      isDraftable([
+        { booster_code: 'play', quantity: 1 },
+        { booster_code: 'collector', quantity: 1 },
+      ]),
+    ).toBe(false)
     expect(isDraftable([])).toBe(false)
     expect(isDraftable(null)).toBe(false)
+  })
+
+  it('leaves out a product whose one copy is past the opener bound (a case of boxes)', () => {
+    expect(isDraftable([{ booster_code: 'play', quantity: 36 }])).toBe(true)
+    expect(isDraftable([{ booster_code: 'play', quantity: 216 }])).toBe(false)
+    expect(packsPerCopy([{ quantity: 24 }, { quantity: 12 }])).toBe(36)
+    expect(packsPerCopy(null)).toBeNull()
   })
 })
 
