@@ -11,6 +11,7 @@ import {
   entryKindLabel,
   entryName,
   entryPath,
+  saleTimeUnknownNote,
   setTypeLabel,
   type CalendarEntry,
 } from '@/lib/releases'
@@ -20,7 +21,8 @@ import {
 // entry's own page, the date reads "Releases …" / "Released …" by tense, and what ships is a
 // list of links to pages that already exist; nothing here words a preview or a spoiler,
 // because the catalog holds none. A drop's sale countdown is not here: drops sharing a sale
-// share one block (`SaleGroup`), which owns the clock.
+// share one block (`SaleGroup`), which owns the clock. An upcoming drop with no usual schedule
+// says its sale time is unknown in one muted line (`saleTimeUnknownNote`).
 const props = defineProps<{
   game: string
   entry: CalendarEntry
@@ -44,6 +46,9 @@ const released = computed(() =>
     now: props.tenseAt ?? mountedAt,
   }),
 )
+
+// An upcoming drop the API flags `sale_time_unknown`: one muted line, judged at `tenseAt`.
+const saleNote = computed(() => saleTimeUnknownNote(props.entry, props.tenseAt ?? mountedAt))
 
 // The day-of-month block on the left — the calendar's one bit of visual grammar, read off the
 // same local-midnight parse the label uses so the two never disagree on the day.
@@ -147,6 +152,7 @@ const showIcon = computed(() => !!set.value?.icon_svg_uri && !iconFailed.value)
         </span>
       </div>
       <p v-if="meta" class="text-muted-foreground mt-0.5 text-xs">{{ meta }}</p>
+      <p v-if="saleNote" class="text-muted-foreground mt-0.5 text-xs">{{ saleNote }}</p>
       <div v-if="precons.length" class="mt-3">
         <p class="text-muted-foreground flex items-center gap-1.5 text-xs font-medium">
           <Boxes class="size-3.5" />

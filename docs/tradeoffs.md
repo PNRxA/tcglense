@@ -391,8 +391,9 @@ it deliberately leaves out is listed at the end of this section.
     in the next answer; the description says so. The window rules stay the core's — the tool
     never re-decides a default or a cap.
   - **A drop's first date rides a `serde(skip)` field.** The REST payload signals a straggler
-    listing (a drop that began before the window) only by `sale: null`, which also means "not
-    a Monday". The tool reports the real first date in words, so `release_calendar` carries
+    listing (a drop that began before the window) by `sale: null` with `sale_time_unknown:
+    false` (issue #750 split the two: `sale: null` alone used to mean "not a Monday" as well).
+    The tool reports the real first date in words, so `release_calendar` carries
     `first_released_at` on the drop DTO with `#[serde(skip)]`: the JSON, the OpenAPI schema
     and the ts-rs type are unchanged (verified identical), and no second query or core is
     needed.
@@ -2453,20 +2454,36 @@ page of its own). Two choices to keep:
   sale but holds a straggler card would schedule a phantom sale; `sld_drops_releasing` also
   reports `first_released_at` (earliest card up to `to`, no lower bound) and the handler
   gives a `sale` only when the two agree. **`America/Los_Angeles` via `chrono-tz`**, not a fixed UTC−8: the
-  sale is 9 a.m. *local* Pacific, 17:00Z in winter and 16:00Z in summer. **Monday-gated:**
-  Scryfall's `released_at` on `sld` cards matched the sale day for every 2026 online
-  drop/superdrop checked, all Mondays; the off-Monday dates (MagicCon Fridays, e.g.
-  2026-07-17, sold at the event from 10:00 CEST) are convention/promo items that don't follow
-  the pattern, so the function declines (`sale: null`) rather than count down to a wrong
-  instant. **Never sets:** The Zeta Set (`slz`) sold from Tue 2026-09-01 9 a.m. PT but is
+  sale is 9 a.m. *local* Pacific, 17:00Z in winter and 16:00Z in summer. **Monday-gated, plus
+  a curated list of confirmed off-Monday sale days:** Scryfall's `released_at` on `sld` cards
+  matched the sale day for every 2026 online drop/superdrop checked, nearly all Mondays; the
+  other off-Monday dates (MagicCon Fridays, e.g. 2026-07-17, sold at the event from 10:00
+  CEST; the 2026-05-01 "Handsome Humans", the 2026-08-04 Hatsune Miku commander deck, the
+  2026-11-13 Extra Life drop) are convention/promo items or one-offs that don't follow the
+  pattern, so the function declines (`sale: null`) rather than count down to a wrong instant.
+  But Wizards does sometimes run a regular storefront sale off a Monday — the Wednesday
+  2026-12-16 Doomsdrop (issue #750: three Marvel drops "arrive in the Secret Lair storefront
+  on December 16, 2026") — so `SECRET_LAIR_OFF_MONDAY_SALE_DAYS` admits the dates Wizards' own
+  announcement confirms as online storefront sales. *Why a hand-curated date list:* dropping
+  the gate would put a confident 9 a.m. PT countdown on every convention item, and nothing in
+  the catalog (cards or products) tells a promo apart from an online sale, so it can't be
+  inferred either — a wrong countdown is still worse than none. *Why date-keyed:* drop slugs
+  come from the runtime-scraped drop table and can shift, while the date is what the function
+  already takes; the cost is that another drop first dated the same day shares the schedule.
+  A pin test keeps the list sorted, unique and free of Mondays (dead weight). **Unknown is
+  said out loud:** a drop listed on its first date whose schedule was declined carries
+  `sale_time_unknown: true` (a straggler and a scheduled drop `false`), and the SPA (on an
+  upcoming drop) and MCP word it as "sale time not known" — silently omitting the countdown
+  read as "no sale" or "no queue", which the catalog doesn't know either. **Never sets:** The Zeta Set (`slz`) sold from Tue 2026-09-01 9 a.m. PT but is
   dated 2026-09-02 — a Secret Lair set's date is not its sale day. **Worded as a convention**
   ("usual", the FAQ's own times shown beside the local ones) because sales have been paused or
   delayed after opening; the countdown also hides at the start instead of claiming stock.
   The SPA shows the countdown **once per sale instant**, heading a framed group of the drops
-  that share it (`lib/releases.ts` `monthItems`): a superdrop lists many drops on one Monday,
+  that share it (`lib/releases.ts` `monthItems`): a superdrop lists many drops on one sale day,
   and a countdown repeated on every row is noise. The rows carry no clock — the view owns the
   "started" moment (`tenseAt`) and the chips' tense follows it.
-  If Wizards moves the hour or the weekday, change the named constants beside the function.
+  If Wizards moves the hour or the weekday, change the named constants beside the function;
+  a newly announced off-Monday storefront sale is one line on the confirmed-days list.
 - **Empty months hidden by default (release calendar):** a month with nothing to show — no
   release at all, or none matching `?type=` — is dropped, section and chip, rather than
   rendered as "nothing in the catalog yet": most windows paged back through history are

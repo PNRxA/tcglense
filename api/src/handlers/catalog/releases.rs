@@ -42,10 +42,12 @@
 //! here (or in the SPA) words one. Every date is the catalog's own, with one qualified
 //! exception: a drop's `sale` — the *usual* Secret Lair pre-queue and sale-start times —
 //! is Wizards' sale convention applied to the drop's **first** catalog date, by
-//! [`crate::catalog::releases::secret_lair_sale_schedule`] (Monday-dated drops only, never
-//! sets), and worded as "usual" wherever it is shown. A drop listed on a later date — its
-//! window holds only straggler cards, its `first_released_at` lies before — gets no `sale`:
-//! that sale already happened.
+//! [`crate::catalog::releases::secret_lair_sale_schedule`] (drops dated on a Monday or on a
+//! curated confirmed off-Monday online sale day only, never sets), and worded as "usual"
+//! wherever it is shown. A drop listed on a later date — its window holds only straggler
+//! cards, its `first_released_at` lies before — gets no `sale`: that sale already happened. A
+//! drop listed on its first date whose schedule was declined says so out loud with
+//! `sale_time_unknown` (issue #750), so "no usual schedule" never reads as "no sale".
 
 use std::collections::{HashMap, HashSet};
 
@@ -143,8 +145,9 @@ pub struct SecretLairDropReleaseResponse {
     /// The drop's first date (`YYYY-MM-DD`), before the window as well as inside it
     /// ([`SldDropRelease::first_released_at`]). **Not on the wire** (`serde(skip)`, so neither
     /// the JSON, the OpenAPI schema nor the generated TS type carries it): the REST payload
-    /// says the same thing through `sale` being `null`, while the MCP tool, which projects
-    /// this response, reports a straggler listing's real first date in words.
+    /// says the same thing through `sale` being `null` with `sale_time_unknown` `false`, while
+    /// the MCP tool, which projects this response, reports a straggler listing's real first
+    /// date in words.
     #[serde(skip)]
     pub first_released_at: String,
     /// The sealed products that *are* this drop (its foil / non-foil editions, a bundle that
@@ -153,11 +156,19 @@ pub struct SecretLairDropReleaseResponse {
     pub products: Vec<ProductResponse>,
     /// The drop's **usual** online sale schedule — when the pre-queue opens and when the sale
     /// starts (9:00 a.m. Pacific on the sale day, the queue an hour earlier) — or `null` when
-    /// the convention can't be trusted to apply: a drop not dated on a Monday (e.g. a
-    /// convention item), or one whose `released_at` here isn't its first date (only later
-    /// cards fall in the window — the sale was earlier). Computed by `catalog::releases`; a
-    /// convention, not a promise.
+    /// the convention can't be trusted to apply: a drop dated neither on a Monday nor on a
+    /// confirmed off-Monday online sale day (e.g. a convention item), or one whose
+    /// `released_at` here isn't its first date (only later cards fall in the window — the
+    /// sale was earlier). Computed by `catalog::releases`; a convention, not a promise.
     pub sale: Option<SecretLairSaleResponse>,
+    /// `true` exactly when this listing is the drop's **first** date and no usual schedule
+    /// applies to it (`sale` is `null` because the date is neither a Monday nor a confirmed
+    /// off-Monday online sale day — often a convention or promo item sold on its own terms):
+    /// the sale time is not known, which is not the same as "no sale" or "no queue". `false`
+    /// when `sale` is present, and for a straggler listing (a later date of a drop that began
+    /// earlier — that sale already happened). Independent of the clock, like the rest of the
+    /// response.
+    pub sale_time_unknown: bool,
 }
 
 /// A Secret Lair drop's usual online sale schedule, as UTC instants (RFC 3339).
@@ -400,19 +411,24 @@ async fn drop_releases(
     let mut products = drop_products(state, from, to).await?;
     Ok(drops
         .into_iter()
-        .map(|drop: SldDropRelease| SecretLairDropReleaseResponse {
-            products: products.remove(&drop.slug).unwrap_or_default(),
+        .map(|drop: SldDropRelease| {
             // Only when the window holds the drop's real first date: a later straggler card
             // dates the listing, never a sale (that one already happened).
-            sale: (drop.first_released_at == drop.released_at)
+            let first_date = drop.first_released_at == drop.released_at;
+            let sale = first_date
                 .then(|| releases::secret_lair_sale_schedule(&drop.released_at))
-                .flatten()
-                .map(Into::into),
-            slug: drop.slug,
-            title: drop.title,
-            set_code: SLD_SET_CODE.to_string(),
-            released_at: drop.released_at,
-            first_released_at: drop.first_released_at,
+                .flatten();
+            SecretLairDropReleaseResponse {
+                products: products.remove(&drop.slug).unwrap_or_default(),
+                // The first date with no usual schedule: say the time is unknown, out loud.
+                sale_time_unknown: first_date && sale.is_none(),
+                sale: sale.map(Into::into),
+                slug: drop.slug,
+                title: drop.title,
+                set_code: SLD_SET_CODE.to_string(),
+                released_at: drop.released_at,
+                first_released_at: drop.first_released_at,
+            }
         })
         .collect())
 }

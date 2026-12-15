@@ -5,6 +5,7 @@ import {
   RELEASE_HEADS_UP_ANCHOR,
   RELEASE_HEADS_UP_PATH,
   RELEASE_TYPE_ORDER,
+  SALE_TIME_UNKNOWN_NOTE,
   SECRET_LAIR_TYPE,
   WINDOW_MONTHS,
   addMonths,
@@ -37,6 +38,7 @@ import {
   releaseTypeOptions,
   releasesPath,
   resolveTopMonth,
+  saleTimeUnknownNote,
   selectedReleaseTypes,
   serialiseTypeParam,
   windowSteps,
@@ -59,8 +61,17 @@ function drop(
   slug: string,
   released_at: string,
   sale: SecretLairDropRelease['sale'] = null,
+  sale_time_unknown = false,
 ): SecretLairDropRelease {
-  return { slug, title: `Drop ${slug}`, set_code: 'sld', released_at, products: [], sale }
+  return {
+    slug,
+    title: `Drop ${slug}`,
+    set_code: 'sld',
+    released_at,
+    products: [],
+    sale,
+    sale_time_unknown,
+  }
 }
 
 function calendar(
@@ -740,5 +751,66 @@ describe('monthItems', () => {
     expect(monthCountLabel(month!)).toBe('1 set · 4 Secret Lair')
     const filtered = filterCalendarMonths([month!], [SECRET_LAIR_TYPE])[0]!
     expect(monthItems(filtered.entries, Date.parse('2026-12-01T00:00:00Z'))).toHaveLength(3)
+  })
+
+  it('groups the drops of a confirmed off-Monday sale day under one countdown', () => {
+    // The Wednesday Doomsdrop (issue #750): three drops dated 2026-12-16, each with a sale.
+    const sale16 = { queue_opens_at: '2026-12-16T16:00:00Z', starts_at: '2026-12-16T17:00:00Z' }
+    const wednesday = calendarMonths(
+      calendar(
+        '2026-12-01',
+        '2026-12-31',
+        [],
+        [
+          drop('bound-by-fate', '2026-12-16', sale16),
+          drop('squirrel-girl', '2026-12-16', sale16),
+          drop('will-of-doom', '2026-12-16', sale16),
+        ],
+      ),
+      new Date(2026, 11, 15),
+    )[0]!.entries
+    const items = monthItems(wednesday, Date.parse('2026-12-15T12:00:00Z'))
+    expect(items).toHaveLength(1)
+    expect(items[0]!.kind).toBe('sale')
+    expect(items[0]!.kind === 'sale' && items[0]!.entries).toHaveLength(3)
+  })
+})
+
+describe('saleTimeUnknownNote', () => {
+  const entryOf = (release: SecretLairDropRelease) =>
+    calendarMonths(calendar('2026-12-01', '2026-12-31', [], [release]), new Date(2026, 11, 1))[0]!
+      .entries[0]!
+  // Local noon on Tue 2026-12-15, so the local calendar day is the 15th in every zone.
+  const now = new Date(2026, 11, 15, 12).getTime()
+  const sale = { queue_opens_at: '2026-12-21T16:00:00Z', starts_at: '2026-12-21T17:00:00Z' }
+
+  it('says the sale time is unknown for an upcoming unscheduled drop, release day included', () => {
+    expect(saleTimeUnknownNote(entryOf(drop('con', '2026-12-18', null, true)), now)).toBe(
+      SALE_TIME_UNKNOWN_NOTE,
+    )
+    expect(saleTimeUnknownNote(entryOf(drop('today', '2026-12-15', null, true)), now)).toBe(
+      SALE_TIME_UNKNOWN_NOTE,
+    )
+    // Never claims there is no sale or no queue.
+    expect(SALE_TIME_UNKNOWN_NOTE).toMatch(/not known/)
+    expect(SALE_TIME_UNKNOWN_NOTE).not.toMatch(/no (sale|queue)/i)
+  })
+
+  it('adds nothing to a past drop', () => {
+    expect(saleTimeUnknownNote(entryOf(drop('old', '2026-12-04', null, true)), now)).toBeNull()
+  })
+
+  it('adds nothing to a drop with a sale, or to a straggler listing', () => {
+    expect(saleTimeUnknownNote(entryOf(drop('monday', '2026-12-21', sale)), now)).toBeNull()
+    // A straggler (a later date of a drop that already sold): no sale, but not unknown either.
+    expect(saleTimeUnknownNote(entryOf(drop('late', '2026-12-28')), now)).toBeNull()
+  })
+
+  it('adds nothing to a set', () => {
+    const setEntry = calendarMonths(
+      calendar('2026-12-01', '2026-12-31', [set('xyz', '2026-12-18')]),
+      new Date(2026, 11, 1),
+    )[0]!.entries[0]!
+    expect(saleTimeUnknownNote(setEntry, now)).toBeNull()
   })
 })

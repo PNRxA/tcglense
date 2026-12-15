@@ -131,6 +131,12 @@ pub struct DropRelease {
     /// time); absent when it can't be trusted to apply.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usual_sale: Option<UsualSale>,
+    /// The catalog has no usual schedule for this drop on its first date (neither a Monday nor
+    /// a confirmed online sale day — often a convention or promo item sold on its own terms):
+    /// its sale time is not known. Absent otherwise (a drop with a `usual_sale`, or a
+    /// straggler listing whose sale already happened).
+    #[serde(skip_serializing_if = "is_false")]
+    pub sale_time_unknown: bool,
     /// Sealed products that are this drop: the exact count, and up to
     /// [`MAX_PRODUCT_NAMES`] names. Both absent when the catalog holds none yet.
     #[serde(skip_serializing_if = "is_zero")]
@@ -171,7 +177,11 @@ pub fn tool() -> Tool {
          its own. A drop's `released_at` is its earliest card date in the window \
          (`first_released_at` appears when the drop actually began earlier); `usual_sale` is \
          when Wizards' online sale usually opens (queue, then start) — a convention, not an \
-         announced time, so call it the usual schedule. At most 100 sets and 100 drops: \
+         announced time, so call it the usual schedule. `sale_time_unknown: true` means the \
+         catalog has no usual schedule for the drop (its date is neither a Monday nor a \
+         confirmed online sale day — often a convention or promo item sold on its own terms): \
+         say its sale time is not known, rather than assume there is no queue or invent a \
+         time. At most 100 sets and 100 drops: \
          `sets_omitted` / `secret_lair_drops_omitted` count the latest ones left out, and \
          `sets_next_from` / `secret_lair_drops_next_from` give the first left-out entry's \
          date — to continue, call again with `from` set to that date (entries already listed \
@@ -265,6 +275,7 @@ fn drop_release(links: &Links, game: &str, release: SecretLairDropReleaseRespons
                 .to_rfc3339_opts(SecondsFormat::Secs, true),
             starts_at: sale.starts_at.to_rfc3339_opts(SecondsFormat::Secs, true),
         }),
+        sale_time_unknown: release.sale_time_unknown,
         title: release.title,
         released_at: release.released_at,
         product_count,
@@ -375,6 +386,7 @@ mod tests {
             first_released_at: released_at.into(),
             products: Vec::new(),
             sale: None,
+            sale_time_unknown: false,
         }
     }
 
@@ -483,6 +495,7 @@ mod tests {
             first_released_at: first.into(),
             products: Vec::new(),
             sale: None,
+            sale_time_unknown: false,
         };
         let straggler = drop_release(&links, "mtg", drop("2026-03-02", "2026-01-05"));
         assert_eq!(straggler.first_released_at.as_deref(), Some("2026-01-05"));
@@ -495,6 +508,33 @@ mod tests {
         let json = serde_json::to_value(&first).expect("serializes");
         assert!(json.get("first_released_at").is_none());
         assert!(json.get("usual_sale").is_none());
+        assert!(
+            json.get("sale_time_unknown").is_none(),
+            "only a true flag is sent"
+        );
         assert!(json.get("product_count").is_none());
+    }
+
+    /// `sale_time_unknown` is projected as `true` on the drop and absent when false — the same
+    /// idiom as a set's `secret_lair`; a drop with a sale carries `usual_sale` and no flag.
+    #[test]
+    fn a_projected_drop_says_when_its_sale_time_is_unknown() {
+        let links = Links::new("https://cards.example");
+        let mut unknown = sld_drop("Handsome Humans".into(), "2026-05-01");
+        unknown.sale_time_unknown = true;
+        let json = serde_json::to_value(drop_release(&links, "mtg", unknown)).expect("json");
+        assert_eq!(json["sale_time_unknown"], true, "{json}");
+        assert!(json.get("usual_sale").is_none(), "{json}");
+
+        let mut scheduled = sld_drop("Marvel: Squirrel Girl".into(), "2026-12-16");
+        scheduled.sale =
+            crate::catalog::releases::secret_lair_sale_schedule("2026-12-16").map(Into::into);
+        let json = serde_json::to_value(drop_release(&links, "mtg", scheduled)).expect("json");
+        assert_eq!(
+            json["usual_sale"]["starts_at"], "2026-12-16T17:00:00Z",
+            "{json}"
+        );
+        assert_eq!(json["usual_sale"]["queue_opens_at"], "2026-12-16T16:00:00Z");
+        assert!(json.get("sale_time_unknown").is_none(), "{json}");
     }
 }
