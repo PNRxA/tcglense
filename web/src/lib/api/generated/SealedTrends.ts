@@ -4,6 +4,8 @@ import type { TrendStats } from "./TrendStats";
 
 /**
  * The sealed-product side, with its own snapshot dates (the sealed feed has its own cadence).
+ * A product released after `baseline` and an implausible price pair are not compared, as for
+ * singles.
  */
 export type SealedTrends = { latest: string | null, as_of: string | null, baseline: string | null, gainers: Array<TrendProductMover>, losers: Array<TrendProductMover>, pct_gainers: Array<TrendProductMover>, pct_losers: Array<TrendProductMover>, 
 /**

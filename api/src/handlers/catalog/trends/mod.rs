@@ -17,7 +17,10 @@
 //! whole-day slices of the history table, each one contiguous range of `m…050`'s
 //! `(game, as_of_date, id)` index ([`load`]). The ranking and every aggregate are a merge-join
 //! of those slices in Rust, in integer cents ([`rank`]); only the final top-N rows are hydrated
-//! into full card/product payloads. An item not captured on both dates simply isn't compared.
+//! into full card/product payloads. An item not captured on both dates simply isn't compared,
+//! nor is one released after the baseline date (preorder pricing) or a finish whose two prices
+//! are an implausible pair (an upstream placeholder) — both guards sit where [`rank`] forms
+//! pairs, so the item is absent from every list and aggregate.
 //! The `day` window keeps the collection movers' fallback: when the latest capture moved
 //! nothing (an unchanged upstream feed), it compares the previous capture instead and says so
 //! in `as_of`.
@@ -69,7 +72,10 @@ pub use dto::{
 
 use cache::TrendBodies;
 use load::{History, load_slice, snapshot_date};
-use rank::{CardMeta, MIN_SET_PRICED, Move, PCT_FLOORS_USD, SeriesRank, Stats, rank_series};
+use rank::{
+    CardMeta, Catalog, MIN_SET_PRICED, Move, PCT_FLOORS_USD, ReleaseDays, SeriesRank, Stats,
+    parse_day, rank_series,
+};
 use reference::Reference;
 
 /// The window answered when the caller names none.
@@ -183,6 +189,12 @@ fn days_before(date: &str, days: i64) -> Result<String, AppError> {
     Ok(format_date(parsed - Duration::days(days)))
 }
 
+/// A snapshot date as a [`rank::Day`] (the release guard's baseline).
+fn day_of(date: &str) -> Result<rank::Day, AppError> {
+    parse_day(Some(date))
+        .ok_or_else(|| AppError::Internal(format!("unparseable snapshot date {date:?}")))
+}
+
 /// Compare one history table over `window`: the reference (latest complete) capture against the
 /// newest at or before it minus the window, with the `day` fallback. The latest slice and the
 /// singles catalog side come from the game's shared `reference` (read once per epoch, and only
@@ -196,13 +208,16 @@ async fn compare(
 ) -> Result<SeriesOutcome, AppError> {
     let db = &state.db;
     let empty_meta = CardMeta::default();
-    let empty = |latest: Option<String>, meta: Option<&CardMeta>| SeriesOutcome {
+    let empty = |latest: Option<String>, catalog: Catalog<'_>| SeriesOutcome {
         as_of: latest.clone(),
         latest,
         baseline: None,
-        rank: rank_series(&[], &[], meta),
+        rank: rank_series(&[], &[], catalog, 0),
     };
-    let meta_for_empty = (table == History::Cards).then_some(&empty_meta);
+    let meta_for_empty = match table {
+        History::Cards => Catalog::Singles(&empty_meta),
+        History::Products => Catalog::Sealed(&ReleaseDays::EMPTY),
+    };
 
     let Some(latest) = reference.date(table).map(str::to_string) else {
         return Ok(empty(None, meta_for_empty));
@@ -213,13 +228,13 @@ async fn compare(
         return Ok(empty(Some(latest), meta_for_empty));
     };
 
-    let meta = match table {
-        History::Cards => Some(reference.card_meta(db, game).await?),
-        History::Products => None,
+    let catalog = match table {
+        History::Cards => Catalog::Singles(reference.card_meta(db, game).await?),
+        History::Products => Catalog::Sealed(reference.product_releases(db, game).await?),
     };
     let now = reference.slice(db, table, game).await?.unwrap_or_default();
     let prev = load_slice(db, table, game, &baseline).await?;
-    let rank = rank_series(&prev, now, meta);
+    let rank = rank_series(&prev, now, catalog, day_of(&baseline)?);
 
     // An unchanged latest capture moves nothing: for `day`, compare the previous capture (the
     // current baseline) against its own predecessor instead, reusing the slice in hand.
@@ -227,7 +242,7 @@ async fn compare(
         let earlier_target = days_before(&baseline, days)?;
         if let Some(earlier) = snapshot_date(db, table, game, Some(&earlier_target)).await? {
             let earlier_slice = load_slice(db, table, game, &earlier).await?;
-            let retried = rank_series(&earlier_slice, &prev, meta);
+            let retried = rank_series(&earlier_slice, &prev, catalog, day_of(&earlier)?);
             if !retried.has_no_movers() {
                 return Ok(SeriesOutcome {
                     latest: Some(latest),

@@ -15,20 +15,25 @@
 //!   BY id LIMIT n`), so no statement materialises a whole day and no connection is held across
 //!   an await of anything but the next page. Each row is cut to a compact [`SliceRow`] (id +
 //!   two cent values) as it arrives; the decimal strings never accumulate.
-//! - **The catalog side** is the listed printings' `(id, set_code, rarity)` through
-//!   [`crate::handlers::catalog::catalog_cards`] — the one base query every grid starts from,
-//!   so a folded foil-★ variant is absent by construction — keyset-paged by id the same way.
+//! - **The catalog side** is the listed printings' `(id, set_code, rarity, released_at)`
+//!   through [`crate::handlers::catalog::catalog_cards`] — the one base query every grid starts
+//!   from, so a folded foil-★ variant is absent by construction — keyset-paged by id the same
+//!   way, and the products' `(id, released_at)` likewise. A missing release date falls back to
+//!   its set's (`card_sets`, one small read of the game's sets per load). Both are read once
+//!   per epoch into the shared reference (`reference.rs`), never per window or per row.
 
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 
 use crate::catalog::capture_state;
-use crate::entities::prelude::{CardPriceHistory, ProductPriceHistory};
-use crate::entities::{card, card_price_history, product_price_history};
+use std::collections::HashMap;
+
+use crate::entities::prelude::{CardPriceHistory, CardSet, Product, ProductPriceHistory};
+use crate::entities::{card, card_price_history, card_set, product, product_price_history};
 use crate::error::AppError;
 use crate::handlers::catalog::catalog_cards;
 use crate::handlers::shared::valuation::price_cents;
 
-use super::rank::{CardMeta, CardMetaBuilder, SliceCents, SliceRow};
+use super::rank::{CardMeta, CardMetaBuilder, Day, ReleaseDays, SliceCents, SliceRow, parse_day};
 
 /// Rows per keyset page.
 const PAGE: u64 = 20_000;
@@ -156,12 +161,34 @@ pub(super) async fn load_slice(
     Ok(slice)
 }
 
-/// The listed printings of `game` (folded foil-★ variants excluded) with their set and rarity.
+/// Each of `game`'s sets' release day, by set code — the fallback for a printing or product
+/// with no release date of its own. One read of the game's few hundred set rows.
+async fn set_release_days(
+    db: &DatabaseConnection,
+    game: &str,
+) -> Result<HashMap<String, Day>, AppError> {
+    let rows: Vec<(String, Option<String>)> = CardSet::find()
+        .select_only()
+        .column(card_set::Column::Code)
+        .column(card_set::Column::ReleasedAt)
+        .filter(card_set::Column::Game.eq(game))
+        .into_tuple()
+        .all(db)
+        .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(code, released)| Some((code, parse_day(released.as_deref())?)))
+        .collect())
+}
+
+/// The listed printings of `game` (folded foil-★ variants excluded) with their set, rarity and
+/// release date (the printing's own, else its set's).
 pub(super) async fn load_card_meta(
     db: &DatabaseConnection,
     game: &str,
 ) -> Result<CardMeta, AppError> {
-    type Raw = (i32, String, Option<String>);
+    type Raw = (i32, String, Option<String>, Option<String>);
+    let set_days = set_release_days(db, game).await?;
     let mut meta = CardMetaBuilder::default();
     let mut after = i32::MIN;
     loop {
@@ -170,6 +197,7 @@ pub(super) async fn load_card_meta(
             .column(card::Column::Id)
             .column(card::Column::SetCode)
             .column(card::Column::Rarity)
+            .column(card::Column::ReleasedAt)
             .filter(card::Column::Id.gt(after))
             .order_by_asc(card::Column::Id)
             .limit(PAGE)
@@ -180,12 +208,52 @@ pub(super) async fn load_card_meta(
         if let Some(last) = page.last() {
             after = last.0;
         }
-        for (id, set_code, rarity) in page {
-            meta.push(id, set_code, rarity);
+        for (id, set_code, rarity, released) in page {
+            let released =
+                parse_day(released.as_deref()).or_else(|| set_days.get(&set_code).copied());
+            meta.push(id, set_code, rarity, released);
         }
         if !full {
             break;
         }
     }
     Ok(meta.finish())
+}
+
+/// `game`'s products' release dates (the product's own, else its set's); a product with
+/// neither is left out (compared as if released long ago).
+pub(super) async fn load_product_releases(
+    db: &DatabaseConnection,
+    game: &str,
+) -> Result<ReleaseDays, AppError> {
+    type Raw = (i32, Option<String>, String);
+    let set_days = set_release_days(db, game).await?;
+    let mut rows: Vec<(i32, Day)> = Vec::new();
+    let mut after = i32::MIN;
+    loop {
+        let page: Vec<Raw> = Product::find()
+            .select_only()
+            .column(product::Column::Id)
+            .column(product::Column::ReleasedAt)
+            .column(product::Column::SetCode)
+            .filter(product::Column::Game.eq(game))
+            .filter(product::Column::Id.gt(after))
+            .order_by_asc(product::Column::Id)
+            .limit(PAGE)
+            .into_tuple()
+            .all(db)
+            .await?;
+        let full = page.len() as u64 == PAGE;
+        if let Some(last) = page.last() {
+            after = last.0;
+        }
+        rows.extend(page.into_iter().filter_map(|(id, released, set_code)| {
+            let day = parse_day(released.as_deref()).or_else(|| set_days.get(&set_code).copied());
+            Some((id, day?))
+        }));
+        if !full {
+            break;
+        }
+    }
+    Ok(ReleaseDays::from_rows(rows))
 }

@@ -355,3 +355,83 @@ async fn a_partially_captured_day_is_never_the_latest() {
     assert_eq!(body["sealed"]["latest"], day(0));
     assert_eq!(body["sealed"]["market"]["total_now"], "1000.00");
 }
+
+/// Two guards drop a pair before it is compared, so it is absent from every list and every
+/// count: an item released after the baseline (its baseline price was preorder pricing — the
+/// printing's own date, else its set's; a product's own date) and an implausible pair (a
+/// sub-dime price against one ≥ 500× it — an upstream placeholder, not a market move).
+#[tokio::test]
+async fn pre_release_baselines_and_implausible_pairs_are_not_compared() {
+    use crate::test_support::insert_card_set;
+
+    let app = test_app().await;
+    let db = &app.state.db;
+    insert_card_set(db, "new", "New Set", Some(&day(3))).await;
+    let dated = |id: i32, released: Option<String>, set: Option<&'static str>| async move {
+        let mut model: card::ActiveModel = card::Entity::find_by_id(id)
+            .one(db)
+            .await
+            .unwrap()
+            .unwrap()
+            .into();
+        model.released_at = Set(released);
+        if let Some(set) = set {
+            model.set_code = Set(set.to_string());
+        }
+        model.update(db).await.unwrap();
+    };
+    // `old` $10 -> $12 (no release date: compared). `fresh` released 3 days ago, $50 -> $10.
+    // `inset` has no date of its own but sits in a set released 3 days ago, $40 -> $8.
+    // `edge` released on the baseline itself, $20 -> $18 (compared). `mox` $0.03 -> $3,669.99.
+    let old = insert_card(db, "old").await;
+    let fresh = insert_card(db, "fresh").await;
+    let inset = insert_card(db, "inset").await;
+    let edge = insert_card(db, "edge").await;
+    let mox = insert_card(db, "mox").await;
+    dated(fresh, Some(day(3)), None).await;
+    dated(inset, None, Some("new")).await;
+    dated(edge, Some(day(8)), None).await;
+    for (id, then, now) in [
+        (old, "10.00", "12.00"),
+        (fresh, "50.00", "10.00"),
+        (inset, "40.00", "8.00"),
+        (edge, "20.00", "18.00"),
+        (mox, "0.03", "3669.99"),
+    ] {
+        card_history(&app, id, 8, Some(then), None).await;
+        card_history(&app, id, 0, Some(now), None).await;
+    }
+    // A product released 3 days ago (preorder $200 -> $120) and one long out ($100 -> $110).
+    let pre = insert_product(db, "pre", "New Box", "tst", "Booster Box", None).await;
+    let mut model: crate::entities::product::ActiveModel =
+        crate::entities::product::Entity::find_by_id(pre)
+            .one(db)
+            .await
+            .unwrap()
+            .unwrap()
+            .into();
+    model.released_at = Set(Some(day(3)));
+    model.update(db).await.unwrap();
+    let box_ = insert_product(db, "box", "Old Box", "tst", "Booster Box", None).await;
+    for (id, then, now) in [(pre, "200.00", "120.00"), (box_, "100.00", "110.00")] {
+        product_history(&app, id, 8, then).await;
+        product_history(&app, id, 0, now).await;
+    }
+
+    let (status, _, body) = send(&app, get("/api/games/mtg/trends?window=week")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let singles = &body["singles"];
+    assert_eq!(singles["baseline"], day(8));
+    assert_eq!(ids(&singles["gainers"]), vec!["old"]);
+    assert_eq!(ids(&singles["losers"]), vec!["edge"]);
+    assert_eq!(ids(&singles["pct_gainers"]), vec!["old"]);
+    assert_eq!(ids(&singles["pct_losers"]), vec!["edge"]);
+    let market = &singles["market"];
+    assert_eq!(market["priced"], 2, "{market}");
+    assert_eq!(market["total_prev"], "30.00");
+    assert_eq!(market["total_now"], "30.00");
+    let sealed = &body["sealed"];
+    assert_eq!(ids(&sealed["gainers"]), vec!["box"]);
+    assert!(sealed["losers"].as_array().unwrap().is_empty(), "{sealed}");
+    assert_eq!(sealed["market"]["priced"], 1);
+}

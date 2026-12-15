@@ -6,7 +6,10 @@ import type { TrendStats } from "./TrendStats";
 
 /**
  * The singles (card printings) side. A folded foil-★ variant never appears on its own (its
- * base printing carries its foil price); etched prices take no part.
+ * base printing carries its foil price); etched prices take no part. A printing released
+ * after `baseline` (the printing's date, else its set's) is not compared, nor is a finish
+ * whose two prices are implausible (the lower under $0.10 and the higher at least 500× it) —
+ * absent from every list and count below.
  */
 export type SinglesTrends = { 
 /**
@@ -44,7 +47,7 @@ pct_gainers: Array<TrendCardMover>,
 pct_losers: Array<TrendCardMover>, 
 /**
  * The whole market: every listed printing priced at both dates, each counted once at its
- * primary finish (regular when priced at both dates, else foil).
+ * primary finish (regular when compared at both dates, else foil).
  */
 market: TrendStats, 
 /**

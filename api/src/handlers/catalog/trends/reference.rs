@@ -1,16 +1,17 @@
 //! The **reference side** of one game's trends, shared by every window computed in one price
 //! epoch: each series' latest complete capture date and that date's slice, plus the singles
-//! catalog metadata. Every window compares *against* the same latest slice — only its baseline
+//! catalog metadata (set, rarity, release date) and the products' release dates. Every window compares *against* the same latest slice — only its baseline
 //! date differs — so the six windows of a game read the latest slice and the `catalog_cards`
 //! metadata once per epoch, not once each: a further window costs one baseline-date seek and
 //! one baseline slice.
 //!
 //! The dates are read when the reference is built ([`Reference::load`]); each slice and the
 //! metadata only on first need (a window with no baseline never reads them, and sealed never
-//! reads the metadata). Held by [`super::cache::MarketTrendsCache`], one per game, replaced
-//! when the epoch moves (or the memo ages out) — so memory is bounded to one reference per
-//! game: about 20 bytes per latest-slice row (cards and products) plus 12 per listed printing
-//! (~3.7 MB for Magic's ~110k printings and ~10k products), next to the transient baseline
+//! reads the card metadata, singles never the product dates). Held by
+//! [`super::cache::MarketTrendsCache`], one per game, replaced when the epoch moves (or the
+//! memo ages out) — so memory is bounded to one reference per game: about 20 bytes per
+//! latest-slice row (cards and products) plus 16 per listed printing and 8 per dated product
+//! (~4.2 MB for Magic's ~110k printings and ~10k products), next to the transient baseline
 //! slice a computation reads.
 
 use sea_orm::DatabaseConnection;
@@ -18,8 +19,8 @@ use tokio::sync::OnceCell;
 
 use crate::error::AppError;
 
-use super::load::{History, load_card_meta, load_slice, reference_date};
-use super::rank::{CardMeta, SliceRow};
+use super::load::{History, load_card_meta, load_product_releases, load_slice, reference_date};
+use super::rank::{CardMeta, ReleaseDays, SliceRow};
 
 /// One series' latest complete capture: its date and, once read, its slice.
 #[derive(Debug, Default)]
@@ -35,6 +36,7 @@ pub(crate) struct Reference {
     cards: SeriesReference,
     products: SeriesReference,
     meta: OnceCell<CardMeta>,
+    product_releases: OnceCell<ReleaseDays>,
 }
 
 impl Reference {
@@ -50,6 +52,7 @@ impl Reference {
                 slice: OnceCell::new(),
             },
             meta: OnceCell::new(),
+            product_releases: OnceCell::new(),
         })
     }
 
@@ -83,7 +86,18 @@ impl Reference {
         Ok(Some(slice.as_slice()))
     }
 
-    /// The listed printings' set and rarity, read on first use.
+    /// The products' release dates, read on first use.
+    pub(super) async fn product_releases(
+        &self,
+        db: &DatabaseConnection,
+        game: &str,
+    ) -> Result<&ReleaseDays, AppError> {
+        self.product_releases
+            .get_or_try_init(|| load_product_releases(db, game))
+            .await
+    }
+
+    /// The listed printings' set, rarity and release date, read on first use.
     pub(super) async fn card_meta(
         &self,
         db: &DatabaseConnection,

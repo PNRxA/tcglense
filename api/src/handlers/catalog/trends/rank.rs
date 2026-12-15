@@ -15,6 +15,19 @@
 //!   counted nowhere. Choosing the finish that moved most would bias the index and the breadth
 //!   toward movement; a fixed rule keeps "the market moved X%" honest.
 //!
+//! Two guards decide which pairs are compared at all, both applied where a pair is formed (so
+//! an excluded item or finish is absent from every list **and** every aggregate):
+//!
+//! - **Released after the baseline**: an entity whose release date is strictly after the
+//!   baseline date is skipped whole — its baseline price is preorder/pre-release pricing, not a
+//!   market the window moved (a set released mid-window would otherwise read as a crash).
+//!   An unknown release date is compared.
+//! - **Implausible pair**: a finish whose lower price is under [`IMPLAUSIBLE_BELOW_CENTS`] and
+//!   whose higher is at least [`IMPLAUSIBLE_RATIO`]× it is skipped — per finish, so a glitched
+//!   foil pair leaves a sane regular pair compared (and vice versa), and symmetric, so a glitch
+//!   on either date is caught. Both finish rules above read the surviving finishes, so the
+//!   primary finish is "regular when comparable, else foil".
+//!
 //! Etched is a price, not a holding (`docs/invariants.md` §Cards), and the history slices do
 //! not read it, so it takes no part here. All money math is integer cents; `f64` appears only
 //! in the reported percentage.
@@ -50,6 +63,45 @@ pub(super) const PRICE_TIERS: [(&str, Option<Cents>); 5] = [
     ("100_plus", None),
 ];
 
+/// A pair whose **lower** price is under this many cents … (see [`IMPLAUSIBLE_RATIO`]).
+///
+/// Why: the upstream archive behind the price history carries the odd placeholder price for a
+/// long stretch — e.g. $0.03 for Mox Pearl for 167 days — which, compared against a real price,
+/// reads as "+12,233,200%" and tops every gainer list. Real markets do produce cheap cards that
+/// spike (a bulk rare to $5 is 100×), but not a sub-dime price to 500× in one window; a pair
+/// that does is a data glitch on one of its two dates.
+pub(super) const IMPLAUSIBLE_BELOW_CENTS: Cents = 10;
+
+/// … and whose **higher** price is at least this multiple of the lower is not compared (an
+/// implausible pair — see [`IMPLAUSIBLE_BELOW_CENTS`] for why). Symmetric: a glitch on the
+/// latest date (a real price collapsing to pennies) is caught as well as one on the baseline.
+pub(super) const IMPLAUSIBLE_RATIO: Cents = 500;
+
+/// A calendar date as days since 0001-01-01 (`chrono`'s `num_days_from_ce`): a 4-byte release
+/// date the shared reference can hold per printing.
+pub(super) type Day = i32;
+
+/// Stands for an unknown release date in [`CardMeta`]: before every baseline, so compared.
+const UNKNOWN_DAY: Day = Day::MIN;
+
+/// An ISO `YYYY-MM-DD` date (or a datetime's leading date) as a [`Day`]; `None` when absent or
+/// unparseable — an unknown release date, which is compared.
+pub(super) fn parse_day(date: Option<&str>) -> Option<Day> {
+    let date = date?.trim();
+    let date = date.get(..10).unwrap_or(date);
+    chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
+        .ok()
+        .map(|d| chrono::Datelike::num_days_from_ce(&d))
+}
+
+/// Whether one finish's `(prev, now)` pair is a data glitch rather than a market move: the
+/// lower price under [`IMPLAUSIBLE_BELOW_CENTS`] and the higher at least
+/// [`IMPLAUSIBLE_RATIO`]× it. A flat pair is never implausible (it claims no move).
+fn implausible(prev: Cents, now: Cents) -> bool {
+    let (lo, hi) = (prev.min(now), prev.max(now));
+    hi > lo && lo < IMPLAUSIBLE_BELOW_CENTS && hi >= lo.saturating_mul(IMPLAUSIBLE_RATIO)
+}
+
 /// The rarities in display order; any other rarity string sorts after these, alphabetically.
 const RARITY_ORDER: [&str; 6] = ["common", "uncommon", "rare", "mythic", "special", "bonus"];
 
@@ -67,32 +119,45 @@ pub(super) struct SliceRow {
 }
 
 /// The catalog side a singles comparison is grouped by: each **listed** printing's set and
-/// rarity, interned. A printing absent from it — a folded foil-★ variant, or a row gone since
-/// the snapshot — takes no part in the comparison at all.
+/// rarity, interned, and its release date. A printing absent from it — a folded foil-★
+/// variant, or a row gone since the snapshot — takes no part in the comparison at all.
 #[derive(Debug, Default)]
 pub(super) struct CardMeta {
-    /// `(card id, set index, rarity index)`, sorted by card id for a binary search.
-    rows: Vec<(i32, u32, u32)>,
+    /// `(card id, set index, rarity index, release day)`, sorted by card id for a binary
+    /// search; an unknown release date is [`UNKNOWN_DAY`].
+    rows: Vec<(i32, u32, u32, Day)>,
     sets: Vec<String>,
     rarities: Vec<String>,
 }
 
 impl CardMeta {
-    /// Build from `(card id, set code, rarity)` rows in any order.
+    /// Build from `(card id, set code, rarity)` rows in any order, release dates unknown.
     #[cfg(test)]
     pub(super) fn from_rows(rows: impl IntoIterator<Item = (i32, String, Option<String>)>) -> Self {
+        Self::from_dated_rows(
+            rows.into_iter()
+                .map(|(id, set_code, rarity)| (id, set_code, rarity, None)),
+        )
+    }
+
+    /// Build from `(card id, set code, rarity, release day)` rows in any order.
+    #[cfg(test)]
+    pub(super) fn from_dated_rows(
+        rows: impl IntoIterator<Item = (i32, String, Option<String>, Option<Day>)>,
+    ) -> Self {
         let mut builder = CardMetaBuilder::default();
-        for (id, set_code, rarity) in rows {
-            builder.push(id, set_code, rarity);
+        for (id, set_code, rarity, released) in rows {
+            builder.push(id, set_code, rarity, released);
         }
         builder.finish()
     }
 
-    fn lookup(&self, id: i32) -> Option<(u32, u32)> {
+    /// `(set index, rarity index, release day)` of a listed printing.
+    fn lookup(&self, id: i32) -> Option<(u32, u32, Day)> {
         self.rows
             .binary_search_by_key(&id, |row| row.0)
             .ok()
-            .map(|at| (self.rows[at].1, self.rows[at].2))
+            .map(|at| (self.rows[at].1, self.rows[at].2, self.rows[at].3))
     }
 }
 
@@ -106,7 +171,13 @@ pub(super) struct CardMetaBuilder {
 }
 
 impl CardMetaBuilder {
-    pub(super) fn push(&mut self, id: i32, set_code: String, rarity: Option<String>) {
+    pub(super) fn push(
+        &mut self,
+        id: i32,
+        set_code: String,
+        rarity: Option<String>,
+        released: Option<Day>,
+    ) {
         let sets = &mut self.meta.sets;
         let set = *self.set_index.entry(set_code).or_insert_with_key(|code| {
             sets.push(code.clone());
@@ -120,7 +191,9 @@ impl CardMetaBuilder {
                 rarities.push(name.clone());
                 (rarities.len() - 1) as u32
             });
-        self.meta.rows.push((id, set, rarity));
+        self.meta
+            .rows
+            .push((id, set, rarity, released.unwrap_or(UNKNOWN_DAY)));
     }
 
     pub(super) fn finish(mut self) -> CardMeta {
@@ -129,6 +202,42 @@ impl CardMetaBuilder {
         self.meta.rows.shrink_to_fit();
         self.meta
     }
+}
+
+/// The sealed side's release dates: `(product id, release day)` for every product whose date
+/// is known, sorted by id. A product absent from it has no known date and is compared.
+#[derive(Debug, Default)]
+pub(super) struct ReleaseDays {
+    rows: Vec<(i32, Day)>,
+}
+
+impl ReleaseDays {
+    /// No known release dates (nothing is excluded by date).
+    pub(super) const EMPTY: Self = Self { rows: Vec::new() };
+
+    /// Build from `(id, release day)` rows in any order (a repeated id keeps its first).
+    pub(super) fn from_rows(rows: impl IntoIterator<Item = (i32, Day)>) -> Self {
+        let mut rows: Vec<_> = rows.into_iter().collect();
+        rows.sort_by_key(|row| row.0);
+        rows.dedup_by_key(|row| row.0);
+        rows.shrink_to_fit();
+        Self { rows }
+    }
+
+    fn get(&self, id: i32) -> Option<Day> {
+        self.rows
+            .binary_search_by_key(&id, |row| row.0)
+            .ok()
+            .map(|at| self.rows[at].1)
+    }
+}
+
+/// The catalog side of one comparison: singles (grouping + release dates) or sealed (release
+/// dates only).
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Catalog<'a> {
+    Singles(&'a CardMeta),
+    Sealed(&'a ReleaseDays),
 }
 
 /// One entity's movement in one finish between the two anchors.
@@ -244,14 +353,18 @@ fn for_each_pair(prev: &[SliceRow], now: &[SliceRow], mut f: impl FnMut(&SliceRo
     }
 }
 
-/// The finishes priced at both anchors, regular first: `(foil, prev, now)`.
+/// The finishes priced at both anchors whose pair is plausible ([`implausible`]), regular
+/// first: `(foil, prev, now)`. Every list and aggregate reads finishes through this, so a
+/// glitched pair is dropped everywhere at once — and only that finish.
 fn finishes(prev: &SliceRow, now: &SliceRow) -> impl Iterator<Item = (bool, Cents, Cents)> {
     [(false, prev.usd, now.usd), (true, prev.foil, now.foil)]
         .into_iter()
         .filter_map(|(foil, p, n)| Some((foil, Cents::from(p?), Cents::from(n?))))
+        .filter(|&(_, p, n)| !implausible(p, n))
 }
 
-/// The aggregate (primary) finish: regular when priced at both anchors, else foil.
+/// The aggregate (primary) finish: regular when priced at both anchors (and plausible), else
+/// foil.
 fn primary(prev: &SliceRow, now: &SliceRow) -> Option<(Cents, Cents)> {
     finishes(prev, now).next().map(|(_, p, n)| (p, n))
 }
@@ -376,14 +489,21 @@ fn pct_loser_order(a: &Move, b: &Move) -> Ordering {
 }
 
 /// Compare two slices of one price-history table. `prev` and `now` must each be sorted by id
-/// (the loader's keyset order). `meta` is the singles catalog side: `Some` restricts the
-/// comparison to the printings it lists (folding out foil-★ variants) and fills the rarity,
-/// tier and set breakdowns; `None` (sealed) compares every entity and leaves them empty.
+/// (the loader's keyset order). `catalog` is the catalog side: [`Catalog::Singles`] restricts
+/// the comparison to the printings it lists (folding out foil-★ variants) and fills the
+/// rarity, tier and set breakdowns; [`Catalog::Sealed`] compares every entity and leaves them
+/// empty. Either way an entity released strictly after `baseline` (the `prev` slice's date) is
+/// not compared at all.
 pub(super) fn rank_series(
     prev: &[SliceRow],
     now: &[SliceRow],
-    meta: Option<&CardMeta>,
+    catalog: Catalog<'_>,
+    baseline: Day,
 ) -> SeriesRank {
+    let meta = match catalog {
+        Catalog::Singles(meta) => Some(meta),
+        Catalog::Sealed(_) => None,
+    };
     let mut gainers = TopN::new(TOP_N, gainer_order);
     let mut losers = TopN::new(TOP_N, loser_order);
     let mut pct_lists: Vec<_> = PCT_FLOORS_USD
@@ -402,14 +522,18 @@ pub(super) fn rank_series(
     let mut sets: HashMap<u32, Stats> = HashMap::new();
 
     for_each_pair(prev, now, |p, n| {
-        let grouping = match meta {
-            Some(meta) => match meta.lookup(p.id) {
-                Some(found) => Some(found),
+        let (grouping, released) = match catalog {
+            Catalog::Singles(meta) => match meta.lookup(p.id) {
+                Some((set, rarity, released)) => (Some((set, rarity)), Some(released)),
                 // Not a listed printing (a folded foil-★ variant, or gone): skip it whole.
                 None => return,
             },
-            None => None,
+            Catalog::Sealed(releases) => (None, releases.get(p.id)),
         };
+        // Released after the baseline: its baseline price was preorder pricing. Skip it whole.
+        if released.is_some_and(|day| day > baseline) {
+            return;
+        }
 
         if let Some(m) = best_abs(p.id, p, n) {
             if m.change > 0 {
@@ -525,6 +649,12 @@ fn rank_sets(sets: impl Iterator<Item = (String, Stats)>) -> (Vec<RankedSet>, Ve
 mod tests {
     use super::*;
 
+    /// No sealed release dates: nothing excluded by date.
+    const SEALED: Catalog<'static> = Catalog::Sealed(&ReleaseDays::EMPTY);
+
+    /// A baseline date for the tests that don't exercise the release guard.
+    const BASE: Day = 739_000;
+
     fn row(id: i32, usd: Option<SliceCents>, foil: Option<SliceCents>) -> SliceRow {
         SliceRow { id, usd, foil }
     }
@@ -539,7 +669,7 @@ mod tests {
 
     #[test]
     fn empty_slices_rank_to_an_empty_but_well_formed_series() {
-        let rank = rank_series(&[], &[], None);
+        let rank = rank_series(&[], &[], SEALED, BASE);
         assert!(rank.has_no_movers());
         assert_eq!(rank.pct.len(), PCT_FLOORS_USD.len());
         assert!(
@@ -552,7 +682,12 @@ mod tests {
 
         // With catalog metadata every price tier is still present, all zero.
         let meta = CardMeta::default();
-        let rank = rank_series(&[], &[row(1, Some(100), None)], Some(&meta));
+        let rank = rank_series(
+            &[],
+            &[row(1, Some(100), None)],
+            Catalog::Singles(&meta),
+            BASE,
+        );
         assert_eq!(rank.by_tier.len(), PRICE_TIERS.len());
         assert!(rank.by_tier.iter().all(|(_, s)| s.priced == 0));
     }
@@ -575,7 +710,7 @@ mod tests {
             row(5, Some(150), Some(150)),
             row(7, Some(10), None), // missing from `prev`
         ];
-        let rank = rank_series(&prev, &now, None);
+        let rank = rank_series(&prev, &now, SEALED, BASE);
         assert_eq!(ids(&rank.gainers), vec![1, 5]);
         assert!(rank.gainers[0].foil);
         assert_eq!(rank.gainers[0].change, 900);
@@ -602,7 +737,7 @@ mod tests {
             row(3, Some(3_000), None),
             row(4, Some(300), None),
         ];
-        let rank = rank_series(&prev, &now, None);
+        let rank = rank_series(&prev, &now, SEALED, BASE);
         assert_eq!(ids(&floor(&rank, 1).gainers), vec![2, 3]);
         assert_eq!(ids(&floor(&rank, 1).losers), vec![4]);
         assert_eq!(ids(&floor(&rank, 5).gainers), vec![3]);
@@ -620,7 +755,7 @@ mod tests {
         // Regular $2 -> $4 (+100%), foil $50 -> $60 (+20%, but the bigger cent move).
         let prev = [row(1, Some(200), Some(5_000))];
         let now = [row(1, Some(400), Some(6_000))];
-        let rank = rank_series(&prev, &now, None);
+        let rank = rank_series(&prev, &now, SEALED, BASE);
         assert!(
             rank.gainers[0].foil,
             "the $ list takes the biggest cent move"
@@ -647,7 +782,7 @@ mod tests {
             row(3, Some(333), None),
             row(4, None, None),
         ];
-        let rank = rank_series(&prev, &now, None);
+        let rank = rank_series(&prev, &now, SEALED, BASE);
         assert_eq!(
             rank.market,
             Stats {
@@ -679,7 +814,7 @@ mod tests {
             row(2, None, Some(10_000)),
             row(3, Some(9), None),
         ];
-        let rank = rank_series(&prev, &now, Some(&meta));
+        let rank = rank_series(&prev, &now, Catalog::Singles(&meta), BASE);
         assert_eq!(ids(&rank.gainers), vec![1]);
         assert_eq!(ids(&rank.losers), vec![3]);
         assert_eq!(rank.market.priced, 2);
@@ -727,7 +862,7 @@ mod tests {
             }
         }
         let meta = CardMeta::from_rows(rows);
-        let rank = rank_series(&prev, &now, Some(&meta));
+        let rank = rank_series(&prev, &now, Catalog::Singles(&meta), BASE);
         let up: Vec<&str> = rank.sets_up.iter().map(|(c, _)| c.as_str()).collect();
         assert_eq!(up, vec!["big", "huge"], "tiny is under the minimum");
         let down: Vec<&str> = rank.sets_down.iter().map(|(c, _)| c.as_str()).collect();
@@ -740,8 +875,167 @@ mod tests {
         let prev: Vec<SliceRow> = (1..=50).map(|id| row(id, Some(1_000), None)).collect();
         // Every card gains the same 100 cents: ties break on the dearer price, then the id.
         let now: Vec<SliceRow> = (1..=50).map(|id| row(id, Some(1_100), None)).collect();
-        let rank = rank_series(&prev, &now, None);
+        let rank = rank_series(&prev, &now, SEALED, BASE);
         assert_eq!(rank.gainers.len(), TOP_N);
         assert_eq!(ids(&rank.gainers), (1..=TOP_N as i32).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn parse_day_reads_iso_dates_and_treats_anything_else_as_unknown() {
+        let d = parse_day(Some("2026-01-23")).unwrap();
+        assert_eq!(parse_day(Some("2026-01-24")), Some(d + 1));
+        assert_eq!(parse_day(Some("2026-01-23T00:00:00")), Some(d));
+        assert_eq!(parse_day(None), None);
+        assert_eq!(parse_day(Some("")), None);
+        assert_eq!(parse_day(Some("soon")), None);
+    }
+
+    #[test]
+    fn implausible_pairs_need_both_a_sub_dime_low_and_a_500x_ratio() {
+        assert!(
+            implausible(9, 4_500),
+            "exactly 500x from 9 cents is a glitch"
+        );
+        assert!(
+            implausible(4_500, 9),
+            "symmetric: a glitch on the latest date too"
+        );
+        assert!(!implausible(10, 5_000), "10 cents is not under the floor");
+        assert!(!implausible(9, 4_499), "under 500x is a (wild) market move");
+        assert!(implausible(3, 366_999), "the Mox Pearl case");
+        assert!(
+            implausible(0, 1),
+            "a zero price against anything that moved"
+        );
+        assert!(
+            !implausible(5, 5) && !implausible(0, 0),
+            "a flat pair claims no move"
+        );
+    }
+
+    #[test]
+    fn an_implausible_pair_is_absent_from_every_list_and_aggregate() {
+        let prev = [
+            row(1, Some(3), None),     // $0.03 -> $3,669.99: dropped
+            row(2, Some(4_500), None), // $45.00 -> $0.09 (glitch on today's side): dropped
+            row(3, Some(10), None),    // $0.10 -> $50.00: exactly 500x but not sub-dime: kept
+            row(4, Some(200), None),   // $2 -> $3: a sane move
+        ];
+        let now = [
+            row(1, Some(366_999), None),
+            row(2, Some(9), None),
+            row(3, Some(5_000), None),
+            row(4, Some(300), None),
+        ];
+        let rank = rank_series(&prev, &now, SEALED, BASE);
+        assert_eq!(ids(&rank.gainers), vec![3, 4]);
+        assert!(rank.losers.is_empty());
+        assert_eq!(ids(&floor(&rank, 1).gainers), vec![4]);
+        assert!(floor(&rank, 1).losers.is_empty());
+        assert_eq!(rank.market.priced, 2);
+        assert_eq!(rank.market.prev_total, 10 + 200);
+        assert_eq!(rank.market.now_total, 5_000 + 300);
+    }
+
+    #[test]
+    fn the_implausible_guard_is_per_finish() {
+        let prev = [
+            // A glitched foil pair next to a sane regular one: regular represents and counts.
+            row(1, Some(1_000), Some(4)),
+            // A glitched regular pair next to a sane foil one: foil represents and counts.
+            row(2, Some(5), Some(2_000)),
+        ];
+        let now = [
+            row(1, Some(1_200), Some(90_000)),
+            row(2, Some(9_000), Some(2_500)),
+        ];
+        let rank = rank_series(&prev, &now, SEALED, BASE);
+        assert_eq!(ids(&rank.gainers), vec![2, 1]);
+        let by_id = |id| rank.gainers.iter().find(|m| m.id == id).unwrap();
+        assert!(!by_id(1).foil, "the glitched foil can't represent card 1");
+        assert_eq!(by_id(1).change, 200);
+        assert!(by_id(2).foil, "the glitched regular can't represent card 2");
+        assert_eq!(by_id(2).change, 500);
+        assert_eq!(ids(&floor(&rank, 1).gainers), vec![2, 1]);
+        assert!(floor(&rank, 1).gainers.iter().all(|m| m.change < 1_000));
+        // The aggregates' primary finish is the comparable one: regular 10.00 -> 12.00 for
+        // card 1, foil 20.00 -> 25.00 for card 2.
+        assert_eq!(rank.market.priced, 2);
+        assert_eq!(rank.market.prev_total, 1_000 + 2_000);
+        assert_eq!(rank.market.now_total, 1_200 + 2_500);
+    }
+
+    #[test]
+    fn singles_released_after_the_baseline_are_absent_from_everything() {
+        let baseline = parse_day(Some("2025-12-15")).unwrap();
+        let mut rows = Vec::new();
+        let (mut prev, mut now) = (Vec::new(), Vec::new());
+        // "old": 20 printings released long before, +10%. "new": 20 printings released after
+        // the baseline, -80% (preorder pricing). "edge": 20 released ON the baseline, -10%.
+        // "nodate": 20 with no release date, +10%.
+        let mut id = 0;
+        for (set, released, from, to) in [
+            ("old", Some("2024-01-01"), 100, 110),
+            ("new", Some("2026-01-23"), 1_000, 200),
+            ("edge", Some("2025-12-15"), 500, 450),
+            ("nodate", None, 100, 110),
+        ] {
+            for _ in 0..20 {
+                id += 1;
+                rows.push((
+                    id,
+                    set.to_string(),
+                    Some("rare".to_string()),
+                    parse_day(released),
+                ));
+                prev.push(row(id, Some(from), None));
+                now.push(row(id, Some(to), None));
+            }
+        }
+        let meta = CardMeta::from_dated_rows(rows);
+        let rank = rank_series(&prev, &now, Catalog::Singles(&meta), baseline);
+
+        let all: Vec<i32> = rank.mover_ids().collect();
+        assert!(all.iter().all(|id| !(21..=40).contains(id)), "{all:?}");
+        assert!(rank.losers.iter().all(|m| (41..=60).contains(&m.id)));
+        assert_eq!(rank.market.priced, 60, "old + edge + nodate");
+        assert_eq!(rank.market.down, 20, "only the on-the-baseline set fell");
+        let rare = &rank.by_rarity[0].1;
+        assert_eq!(rare.priced, 60);
+        assert_eq!(rank.by_tier.iter().map(|(_, s)| s.priced).sum::<u32>(), 60);
+        let codes = |sets: &[RankedSet]| sets.iter().map(|(c, _)| c.clone()).collect::<Vec<_>>();
+        assert_eq!(codes(&rank.sets_up), vec!["nodate", "old"]);
+        assert_eq!(
+            codes(&rank.sets_down),
+            vec!["edge"],
+            "the new set never counts"
+        );
+    }
+
+    #[test]
+    fn sealed_released_after_the_baseline_is_not_compared() {
+        let baseline = parse_day(Some("2025-12-15")).unwrap();
+        let releases = ReleaseDays::from_rows([
+            (1, parse_day(Some("2026-01-23")).unwrap()), // after: dropped
+            (2, baseline),                               // on the baseline: compared
+        ]);
+        // Product 3 has no known date: compared.
+        let prev = [
+            row(1, Some(50_000), None),
+            row(2, Some(10_000), None),
+            row(3, Some(10_000), None),
+        ];
+        let now = [
+            row(1, Some(10_000), None),
+            row(2, Some(9_000), None),
+            row(3, Some(11_000), None),
+        ];
+        let rank = rank_series(&prev, &now, Catalog::Sealed(&releases), baseline);
+        assert_eq!(ids(&rank.losers), vec![2]);
+        assert_eq!(ids(&rank.gainers), vec![3]);
+        assert_eq!(rank.market.priced, 2);
+        // The same product, one day later baseline: now compared.
+        let rank = rank_series(&prev, &now, Catalog::Sealed(&releases), baseline + 39);
+        assert_eq!(ids(&rank.losers), vec![1, 2]);
     }
 }

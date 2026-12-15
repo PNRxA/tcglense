@@ -3249,9 +3249,9 @@ interesting decisions are the ones *not* taken:
   tick's end turns it over.
 - **One reference per game per epoch, and the TTL kept.** Every window of a game compares
   against the same latest slice, so `trends/reference.rs` reads it (and the `catalog_cards`
-  metadata) once per epoch and every later window reads only its baseline — about 3.7 MB held
-  per game for Magic (20 bytes per slice row, 12 per listed printing), dropped when the epoch
-  moves. The `BODY_TTL` age-out was reconsidered and kept as a backstop rather than only for a
+  metadata, release dates included) once per epoch and every later window reads only its
+  baseline — about 4.2 MB held per game for Magic (20 bytes per slice row, 16 per listed
+  printing, 8 per dated product), dropped when the epoch moves. The `BODY_TTL` age-out was reconsidered and kept as a backstop rather than only for a
   degraded epoch: the in-memory analytics backend's epoch moves only on the process that ran
   the pass (a follower of a Redis-less multi-instance deploy never sees a bump), a failed Redis
   bump is only logged, and the backfill and foil enrichment move prices without a capture
@@ -3282,6 +3282,30 @@ interesting decisions are the ones *not* taken:
   foil) so the market index and the breadth aren't biased toward whichever finish happened to
   move. Percent lists need a baseline floor or $0.02 → $0.20 cards fill them; the floor is a
   four-value allow-list rather than free input because it is part of the memo and CDN keys.
+- **Pre-release baselines aren't compared.** A benchmark on real data showed a set released
+  2026-01-23 reading as −80% against a 2025-12-15 baseline: the history holds preorder prices
+  from before release, and preorders settle hard once boxes open. That is not "the market moved
+  this window", so an item released strictly after the baseline date sits the window out
+  entirely (lists *and* aggregates — otherwise the set list and the index would still report
+  the crash). The printing's own release date is used (a reprint in a later set has its own),
+  falling back to its set's; sealed uses the product's (TCGCSV's group `publishedOn`), falling
+  back to its set's. An unknown date is compared — excluding it would silently empty a game
+  whose provider carries no dates. The dates are a 4-byte day per printing in the per-epoch
+  reference's card metadata (+4 bytes on each 12-byte row, ~0.4 MB for Magic) and a separate
+  lazily read `(id, day)` list for products, so no window pays a query for them.
+- **Implausible pairs are dropped, per finish.** The upstream archive behind the history
+  carried $0.03 for Mox Pearl for 167 days, so the two-year window ranked "$0.03 → $3,669.99,
+  +12,233,200%" first. The rule is a sub-dime lower price **and** a ≥ 500× ratio: the floor
+  alone would drop real bulk spikes, the ratio alone real $1 → $500 reserved-list moves (rare,
+  but real); both together are what a placeholder or a dropped decimal looks like, and nothing
+  a real market does in one window. Symmetric, because a real price collapsing to pennies on
+  the latest day is the same glitch on the other side. Per finish, not per item, so a glitched
+  foil price doesn't hide a sane regular move (and vice versa); both finish rules then read the
+  surviving finishes, which makes the primary finish "regular when comparable, else foil" — a
+  printing whose regular pair is a glitch counts its foil pair in the index rather than
+  dropping out. The `%` lists' `min_price` floor already kept most such rows off the `%` lists;
+  the guard is for the `$` lists and the aggregates, which have no floor. A flat pair (e.g.
+  $0.00 both days) is never implausible: it claims no move.
 - **No sparkline (yet).** A market-index time series needs one aggregate per day over the whole
   history — exactly the full-history scan this design avoids. If wanted, it belongs in a
   per-day rollup written by the tick, not in a read.

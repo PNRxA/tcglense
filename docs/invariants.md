@@ -3526,7 +3526,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   aggregate are a merge-join of the two slices in Rust, in integer cents (`trends/rank.rs`,
   pure and unit-tested), and only the final top-N rows (25 per mover list, 10 sets each way)
   are hydrated. Memory stays at about two slices of 20-byte `(id, cents, cents)` rows plus the
-  listed printings' 12-byte `(id, set, rarity)`.
+  listed printings' 16-byte `(id, set, rarity, release day)` and 8 bytes per dated product.
 - **The reference date is the latest *completely captured* day, never the raw newest date.**
   The daily capture (`catalog::capture_snapshots`) upserts a day in autocommitted 2000-row
   batches, so while the first capture of a new day runs, `MAX(as_of_date)` is a partial slice.
@@ -3563,8 +3563,24 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   mover, nor in any count); a mover is the finish (regular/foil) that moved most by its list's
   measure, priced at **both** dates (the collection movers' rule), while every aggregate —
   market index, breadth, rarity/price-tier buckets, sets — counts one **primary** finish
-  (regular when priced at both dates, else foil). Etched takes no part. Zero change is not a
+  (regular when compared at both dates, else foil). Etched takes no part. Zero change is not a
   mover; an item missing from either slice is not compared.
+- **Two guards decide what is compared, both where a pair is formed** (`rank::rank_series`'s
+  merge-join and its one `finishes` filter), so an excluded item or finish is absent from
+  **everything** — mover lists, `market` (`priced` included), rarity/tier buckets and the sets
+  up/down: (1) an item **released strictly after the window's baseline date** is skipped whole
+  (its baseline price is preorder pricing) — a printing's own `cards.released_at`, else its
+  set's `card_sets.released_at`; a product's `products.released_at`, else its set's; an unknown
+  date is compared, a date equal to the baseline is compared, and the `day` fallback judges
+  against its own (earlier) baseline; (2) an **implausible pair** — the lower price under
+  `IMPLAUSIBLE_BELOW_CENTS` (10¢) and the higher ≥ `IMPLAUSIBLE_RATIO` (500)× it, either
+  direction; a flat pair never — is dropped **per finish**, so the primary finish is regular
+  when *comparable*, else foil, and a mover is chosen among the comparable finishes. The
+  release dates ride the shared per-epoch reference (`trends/reference.rs`: a day number per
+  listed printing in the card metadata, the dated products in their own lazily read
+  `ReleaseDays`, the game's set dates read once per load as the fallback) — never a
+  per-request or per-row query. Pinned by `rank.rs`'s unit tests and
+  `security_tests::market_trends::pre_release_baselines_and_implausible_pairs_are_not_compared`.
 - **The same answer for every visitor:** public catalog cache group (CDN + `ETag`), per-IP
   `PublicCatalog` limited; an empty or too-short history is a well-formed `200` (`baseline:
   null`, empty lists), never a `404`/`500`. Not an MCP tool.

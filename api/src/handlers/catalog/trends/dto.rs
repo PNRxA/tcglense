@@ -24,7 +24,10 @@ pub struct MarketTrends {
 }
 
 /// The singles (card printings) side. A folded foil-★ variant never appears on its own (its
-/// base printing carries its foil price); etched prices take no part.
+/// base printing carries its foil price); etched prices take no part. A printing released
+/// after `baseline` (the printing's date, else its set's) is not compared, nor is a finish
+/// whose two prices are implausible (the lower under $0.10 and the higher at least 500× it) —
+/// absent from every list and count below.
 #[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct SinglesTrends {
@@ -48,7 +51,7 @@ pub struct SinglesTrends {
     /// Top losers by percent change, same floor.
     pub pct_losers: Vec<TrendCardMover>,
     /// The whole market: every listed printing priced at both dates, each counted once at its
-    /// primary finish (regular when priced at both dates, else foil).
+    /// primary finish (regular when compared at both dates, else foil).
     pub market: TrendStats,
     /// `market` split by rarity, known rarities first (common, uncommon, rare, mythic,
     /// special, bonus), only those present.
@@ -66,6 +69,8 @@ pub struct SinglesTrends {
 }
 
 /// The sealed-product side, with its own snapshot dates (the sealed feed has its own cadence).
+/// A product released after `baseline` and an implausible price pair are not compared, as for
+/// singles.
 #[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct SealedTrends {
