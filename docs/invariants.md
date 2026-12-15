@@ -101,7 +101,7 @@ handlers `api/src/handlers/oauth/`, wire shapes in
 - **The consent wording covers everything the grant can do.** The consent page's text for
   each resource kind (`web/src/lib/oauthConsent.ts` `OAUTH_ACCESS_DESCRIPTIONS`) is the
   user's informed consent, so it must describe every power the token gets: for `mcp`, what
-  the eighty-eight MCP tools can read and write (read — the collection and wish list, cards and
+  the one hundred MCP tools can read and write (read — the collection and wish list, cards and
   sealed products both, with their analytics and value history and how much of each precon the
   collection already holds, exports of them and of any
   deck, the status of an import, the user's decks, deck folders, deck snapshots (saved
@@ -111,7 +111,8 @@ handlers `api/src/handlers/oauth/`, wire shapes in
   detail, sets, its keyword glossary, Comprehensive Rules and release calendar, the format / product-type /
   precon-type vocabularies and data freshness included), precons and sealed
   products with their price history and expected value, the life counter's tracked games and
-  per-deck win/loss records, the online play tables the user seated their assistant at — at
+  per-deck win/loss records, the user's leagues (roster, standings, tables, per-deck records),
+  the online play tables the user seated their assistant at — at
   the table only what the assistant's own seat may see, and while it sits at a table that has
   not finished, no deck loaded at another seat there (the deck seal, § MCP server) — and the
   user's price alerts with whether a notification channel
@@ -123,7 +124,9 @@ handlers `api/src/handlers/oauth/`, wire shapes in
   sections)** and deleting deck snapshots, creating, renaming and deleting deck folders and moving
   decks between them, **making the collection, wish list or a deck public or private**,
   starting, updating, finishing and deleting life-counter games and adding, editing, removing
-  and reordering their players, **taking an assistant seat of its own at the user's online play
+  and reordering their players, creating, editing (finishing / reopening), running and deleting
+  leagues — their players, server-drawn pairings, tables (attaching a tracked game links its
+  seats to the roster) and starting a table's life-counter game — **taking an assistant seat of its own at the user's online play
   tables and playing it against them**, and creating, changing and deleting price alerts); for `api`, **every `AuthUser` route** (read — the
   account details including the email address, the collection / wish list / sealed
   products, decks, the life counter, catalog search) and **every `WritableUser` route**
@@ -285,7 +288,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   the extractor. `mcp/server.rs`'s dispatch refuses every write tool (`is_write_tool`) for a
   read-only credential (a `read` key or `read` grant) **before** its arguments are read,
   answering `isError: true` with a message that names the fix — nothing is written. Of the
-  eighty-eight tools, forty-three read and forty-five write: `add_cards`, `remove_cards`,
+  one hundred tools, forty-five read and fifty-five write: `add_cards`, `remove_cards`,
   `change_card_printings`, `add_products`, `remove_products`, `import_collection`, `import_deck`, `create_deck`,
   `update_deck`, `delete_deck`, `copy_deck`, `add_deck_cards`, `remove_deck_cards`,
   `move_deck_cards`, `change_deck_card_printings`, `create_deck_section`,
@@ -293,11 +296,14 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `restore_deck_snapshot`, `delete_deck_snapshot`, `create_deck_folder`, `rename_deck_folder`, `delete_deck_folder`, `move_deck_to_folder`, `add_deck_to_collection`,
   `set_sharing`, `start_life_game`, `change_life`, `undo_life_change`, `finish_life_game`,
   `update_life_game`, `delete_life_game`, `add_life_player`, `update_life_player`,
-  `remove_life_player`, `reorder_life_players`, `join_play_room`, `load_play_deck`,
+  `remove_life_player`, `reorder_life_players`, `create_league`, `update_league`,
+  `delete_league`, `add_league_player`, `update_league_player`, `remove_league_player`,
+  `pair_league_round`, `add_league_match`, `delete_league_match`, `start_league_match`,
+  `join_play_room`, `load_play_deck`,
   `play_action`, `leave_play_room`, `create_price_alert`, `update_price_alert` and
   `delete_price_alert`; a new write tool must be added to `is_write_tool` (a test pins every
   tool's `readOnlyHint` to that predicate, the write list and its count — a deliberate
-  tripwire at 45 — and which twenty-five writes are destructive, i.e. delete, overwrite or clear
+  tripwire at 55 — and which thirty writes are destructive, i.e. delete, overwrite or clear
   something stored: `remove_cards`, `change_card_printings` (it removes copies of one printing
   and can delete its row), `remove_products`, `import_collection` (replace mode
   deletes every card the import lacks), `update_deck`, `delete_deck`, `remove_deck_cards`,
@@ -306,7 +312,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `rename_deck_folder`, `delete_deck_folder`, `set_sharing` (it overwrites a stored flag, and
   a publish cannot be taken back from whoever saw it), `undo_life_change` (it removes a
   recorded change), `update_life_game`, `delete_life_game`, `update_life_player`,
-  `remove_life_player`, `load_play_deck` (it replaces the seat's loaded deck), `play_action`
+  `remove_life_player`, `update_league` (it overwrites stored settings), `delete_league`,
+  `update_league_player`, `remove_league_player`, `delete_league_match`, `load_play_deck` (it
+  replaces the seat's loaded deck), `play_action`
   (a move — a concession above all — cannot be taken back), `leave_play_room`,
   `update_price_alert` and `delete_price_alert`; `security_tests::mcp`
   pins the same lists over the wire). Right after that check — so a read-only credential still
@@ -316,7 +324,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (`server.rs` `refuse_undeclared_arguments`, the allowed keys read once off `tool_list()`'s
   schemas into `WRITE_TOOL_ARGUMENTS` — never a hand-kept list); the deck seal's argument check
   runs after it. Serde alone ignores an unknown
-  key and reads `null` as absent, so `preview: true` on one of the thirty-one write tools that
+  key and reads `null` as absent, so `preview: true` on one of the forty-one write tools that
   have no preview (the four play-table writes among them), a misspelled `previw`, or
   `preview: null` would otherwise run as the **real**
   write the assistant meant to dry-run before asking for confirmation; `preview` on a tool
@@ -388,7 +396,14 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (`GAME_DELETE_CONFIRMATION`), `add_life_player` / `update_life_player` /
   `reorder_life_players` which game, which player and what changes (`PLAYER_CONFIRMATION`),
   `remove_life_player` which player, that their recorded changes go with them and that it
-  cannot be undone (`PLAYER_REMOVE_CONFIRMATION`); `snapshot_deck` / `delete_deck_snapshot`
+  cannot be undone (`PLAYER_REMOVE_CONFIRMATION`); the league writes `tools::leagues`'
+  `LEAGUE_CONFIRMATION` (`create_league` / `update_league`: which league and each setting's new
+  value), `LEAGUE_DELETE_CONFIRMATION` (which league, that its players, rounds and standings go
+  with it and it cannot be undone), `LEAGUE_PLAYER_CONFIRMATION` (the three roster tools: which
+  league and player, and what changes) and `LEAGUE_MATCH_CONFIRMATION` (`pair_league_round`,
+  `add_league_match`, `delete_league_match`, `start_league_match`: which league and what — the
+  round's method and pod size, a table's players or game and round, which table) — none
+  previewable, none a carve-out; `snapshot_deck` / `delete_deck_snapshot`
   which deck and which snapshot and what the call does
   (`tools::deck_snapshots::SNAPSHOT_CONFIRMATION`) — a snapshot taken as the first step of a
   deck edit is shown as part of that edit's plan and confirmed **with** it (one confirmation
@@ -417,7 +432,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   exactly the six carved out, the instructions must hold the generic rule, the preview rule and
   both carve-outs' scope sentences in that order before anything else, within
   `INSTRUCTIONS_MAX_CHARS` (3,000 — clients truncate instructions; `tradeoffs.md`), exactly
-  thirty-nine write tools' descriptions must ask for explicit confirmation, and every write tool's
+  forty-nine write tools' descriptions must ask for explicit confirmation, and every write tool's
   description must end with the sentence its row
   of the test's tool → sentence table (`closing_sentence_of`) gives (a new write tool with no
   row fails it); every sentence but `STATED_CHANGE` and `PLAY_CARVE_OUT` contains "explicit
@@ -455,7 +470,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (`the_tool_list_stays_under_its_byte_budget`); `print_tool_sizes` (`#[ignore]`d: `cargo test
   --bin tcglense-api print_tool_sizes -- --ignored --nocapture`) shows where the bytes are. A new
   tool or a longer description that trips the budget trims first and raises it deliberately
-  (250,300 bytes before the diet, 157,908 after, 160,279 with `play_action`'s closed moves; the budget is that rounded up to 157 KiB).
+  (250,300 bytes before the diet, 157,908 after, 160,279 with `play_action`'s closed moves — rounded up to 157 KiB — and 172,267 with the twelve league tools, so the budget was raised deliberately to 169 KiB).
 - **A tool definition is prompt text: model-facing words only, each fact once.** The `///` doc
   comments on an MCP input type — its fields, the type and its enum variants — become the
   schema's descriptions, served to the model on every connection: implementer notes (a REST
@@ -681,6 +696,32 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `reorder_players_for` — `update_life_player` is a **patch** over that full-replace core, so it
   reads the seat first and always resends its stored rotation (REST's absent rotation means
   upright; an MCP edit must never re-seat a player), and no management tool writes `life`.
+  The life answers (`tools::life::view`) carry the detail's `league` link (absent for a game in
+  no league table). The league tools ride the leagues' own cores (`handlers::tools::leagues`):
+  `list_leagues` = `list_leagues_for` (paged in the tool, 25 a page — at most 200 exist),
+  `get_league` = `get_league_for`, `create_league` / `update_league` / `delete_league` =
+  `create_league_for` / `update_league_for` (finishing and reopening are its `status`) /
+  `get_league_for` (the answer) then `delete_league_for`, `add_league_player` /
+  `update_league_player` / `remove_league_player` = `add_league_player_for` /
+  `update_league_player_for` (a patch: `clear_link` sends both links `null`, at most one of
+  `deck_id` / `commander_card_id` / `clear_link`) / `remove_league_player_for`,
+  `pair_league_round` = `create_round_for`, `add_league_match` = `create_match_for`
+  (`player_ids`) **or** `attach_match_for` (`game_id`, a tracked game) — exactly one per call,
+  `delete_league_match` = `delete_match_for`, `start_league_match` = `start_match_for`,
+  answering the new game in `get_life_game`'s shape (with its `league` link) so the life tools
+  take over. So every league invariant holds there unchanged (§ Tools: leagues): the league row
+  locked first, a foreign or unknown league / member / match the cores' one not-found, a
+  finished league the 409. All General class (as on REST); none takes `preview` (the cores open
+  their own transaction on the pool through `begin_league_write`, so a rolled-back run would be
+  a second copy of them). Every league answer (`tools::leagues::view`) is bounded: the roster
+  and standings whole (≤ 64), the latest three rounds or the one `round` asked for, at most
+  100 tables (newest round first, a cut round's newest tables kept — a table just added to
+  the latest round is always shown; `rounds_omitted` / `matches_omitted` count the rest, `round` + `table_page`
+  page back through a round's older tables) and 100
+  per-deck records (`deck_records_total` exact). A default deck is a `deck_id` from
+  `list_decks` — the key the deck seal reads, so a sealed deck is refused like any other;
+  `get_league` names a deck by id and name with its league record, as `get_life_game` /
+  `get_deck_records` do, never its cards.
   The newer families, each over the REST body split out as a `pub(crate)` core (the same pure
   move): `get_card` = `catalog::card_detail` plus `card_ruling_list`, `card_price_history`,
   `card_combo_list` (with `shared::combos::combo_data_available`, the probe `analyse_combos`
@@ -1317,7 +1358,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   write that answers with a game returns the newest page only; `get_deck_records` 50 a page,
   `page` 1–1000 (exact `total`, `has_more`); `start_life_game` at most 12 players; `change_life` 1–20 changes,
   `delta` −1000…1000, `set_to` within the counter's own range; `add_life_player` the core's
-  12 seats, `reorder_life_players` 1–12 ids; every `handle` ≤ 25 (the one handle cap);
+  12 seats, `reorder_life_players` 1–12 ids; `list_leagues` 25 a page, `page` 1–8; `get_league`
+  `round` 1–100, 100 tables and 100 deck records an answer; `create_league` ≤ 64 `players`;
+  `add_league_match` 1–12 `player_ids`; every `handle` ≤ 25 (the one handle cap);
   `get_card` 25 combos (text ≤ 400), 50 products, 25 precons a page (`precons_page` 1–1000),
   120 price points (newest kept — also `get_product_analysis`); `list_sets` `limit` 1–100
   (default 25), `page` 1–1000; `get_set` 10 drops a page, 30 cards per drop;
@@ -2453,7 +2496,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   the same transaction and keeps the game; deleting a league clears every link to its
   roster (`league_player_id IN` the members) and cascades its own rows. The life side needs
   no change on delete (orphan tolerance). Every `LifeSessionDetail` — the detail read and each
-  write's echo, all built by `life::session_detail` (the MCP life tools' projection drops it) —
+  write's echo, all built by `life::session_detail` (the MCP life tools' projection carries it
+  as `league`, absent when null) —
   carries `league` (the match's league id/name, match id, round, table, or `null`) from one
   indexed lookup on the unique `session_id` (`leagues::league_ref_for_session`), so a client's
   cached detail stays coherent.
@@ -2505,9 +2549,17 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   life-session queries, whose `league` ref it changed. A new life write that can change a result
   (or a new league write that links a game) joins the matching side. League keys start with
   `league`, which `useAuthCacheReset` treats as per-user.
-- **No MCP tools ride leagues yet.** The `*_for` cores are `pub(crate)` for when they do; adding
-  one means the MCP rules (write scope in the dispatch seam, the confirmation sentence, the
-  OAuth consent wording) apply then.
+- **The MCP league tools ride the same cores** (`api/src/mcp/tools/leagues/`, see
+  [MCP server](#mcp-server)): `list_leagues` / `get_league` and ten writes over the `*_for`
+  cores above — `add_league_match` is `create_match_for` (`player_ids`) or `attach_match_for`
+  (`game_id`), exactly one; `start_league_match` answers the new life game in the life tools'
+  shape, which then record and finish it. So every rule here holds there unchanged (the league
+  row locked first, the one not-found, the finished league's 409, derived standings, no life
+  session ever deleted). They are write-scoped in the dispatch seam, each write ends with its
+  confirmation sentence (no carve-out, no preview), the OAuth consent wording names leagues, a
+  default deck is a `deck_id` the deck seal reads, and the answers are bounded (latest rounds,
+  100 tables, 100 deck records). A life write that changes a result needs no league-side step
+  over MCP — the standings are derived on every read. Extend a core, never a tool.
 
 ## Tools: the online table (play)
 

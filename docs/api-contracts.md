@@ -651,7 +651,7 @@ format/type strings and freshness); then where to start per area (`search_cards`
 `search_art_tags` / `search_oracle_tags`, `add_cards`, `list_holdings` / `get_holdings_analysis`,
 `list_decks` / `get_deck` / `get_deck_analysis`, `snapshot_deck` before a multi-step deck edit
 and `restore_deck_snapshot` to undo, `search_rules` citing rule numbers and `effective_date`,
-`list_life_games` with `status: "active"`, `join_play_room` with
+`list_life_games` with `status: "active"`, `list_leagues`, `join_play_room` with
 `get_play_table`'s description as the how-to), and the pointer to the deck resources
 (`tcglense://deck/{deck_id}`) and the prompts. Everything the instructions used to spell out —
 what to show for each kind of change, the snapshot workflow, the search idioms, the analysis
@@ -723,7 +723,7 @@ Show the user the link and the mode instead, or paste the collection's export as
 preview it."; `import_deck`: "preview is not available for a link import: nothing was fetched
 or created. Show the user the link and the provider instead, or paste the deck's export as
 content to preview it". **An undeclared argument on a write tool is refused, never ignored:**
-`preview` (any value) on one of the other thirty-one write tools (the four play-table writes included) is `isError` — "<tool> has no
+`preview` (any value) on one of the other forty-one write tools (the four play-table writes and the ten league writes included) is `isError` — "<tool> has no
 preview (it does not take `preview`), so nothing was changed. Show the user exactly what the
 call will change, get their explicit confirmation, then call <tool> again without `preview`."
 — any other key a write tool's input schema does not list (a misspelled `previw`) is `isError`
@@ -769,17 +769,22 @@ analysed (`list_decks`, `get_deck`, `get_deck_analysis`, `compare_decks`, `get_n
 (`get_account`, `get_sharing`, `set_sharing`, `get_public_profile`), the life counter (`list_life_games`,
 `get_life_game`, `get_deck_records`, `start_life_game`, `change_life`, `undo_life_change`,
 `finish_life_game`, `update_life_game`, `delete_life_game`, `add_life_player`,
-`update_life_player`, `remove_life_player`, `reorder_life_players`), the online play table
+`update_life_player`, `remove_life_player`, `reorder_life_players`), leagues over it
+(`list_leagues`, `get_league`, `create_league`, `update_league`, `delete_league`,
+`add_league_player`, `update_league_player`, `remove_league_player`, `pair_league_round`,
+`add_league_match`, `delete_league_match`, `start_league_match`), the online play table
 (`join_play_room`, `load_play_deck`, `get_play_table`, `play_action`, `leave_play_room`), and
 last price alerts (`list_price_alerts`, `create_price_alert`, `update_price_alert`,
-`delete_price_alert`) — eighty-eight tools, forty-three read and forty-five write. The
-twenty-five **destructive** writes
+`delete_price_alert`) — one hundred tools, forty-five read and fifty-five write. The
+thirty **destructive** writes
 are `remove_cards`, `change_card_printings` (it removes copies and can delete a row), `remove_products`, `import_collection` (replace mode deletes),
 `update_deck`, `delete_deck`, `remove_deck_cards`, `change_deck_card_printings`,
 `update_deck_section`, `delete_deck_section`, `restore_deck_snapshot` (it replaces the deck's
 cards and sections), `delete_deck_snapshot`, `rename_deck_folder`, `delete_deck_folder`,
 `set_sharing` (publishing cannot be taken back), `undo_life_change`, `update_life_game`,
-`delete_life_game`, `update_life_player`, `remove_life_player`, `load_play_deck` (it replaces
+`delete_life_game`, `update_life_player`, `remove_life_player`, `update_league`,
+`delete_league`, `update_league_player`, `remove_league_player`, `delete_league_match`,
+`load_play_deck` (it replaces
 the seat's deck), `play_action` (a move, a concession above all, cannot be taken back),
 `leave_play_room`, `update_price_alert` and `delete_price_alert`.
 
@@ -1086,7 +1091,7 @@ import will be removed from the collection, the preview's `removed_cards`), `imp
 `DECK_IMPORT_CONFIRMATION` (for pasted content a preview first and the deck it returned — name,
 card count, the cards left out; for a link the source and that the deck keeps the provider's
 name — and that calling it again creates a second deck). The two imports are
-the only tools of the eighty-eight marked `openWorldHint: true` (`tools::write_open_world`):
+the only tools of the one hundred marked `openWorldHint: true` (`tools::write_open_world`):
 with a `url` the server fetches the deck or collection from the third-party site the user
 names; every other tool reads and writes this server's own data only (pinned by the
 annotation tests in `mcp/server.rs` and `security_tests/mcp.rs`).
@@ -1175,7 +1180,25 @@ records — `PLAYER_CONFIRMATION` for add / update / reorder, `PLAYER_REMOVE_CON
 `remove_life_player`): they are structural edits, never a stated life change. `change_life` and
 `undo_life_change` are the one carve-out — their descriptions carry `tools::life::STATED_CHANGE`
 (call only for a change the user explicitly stated) and never claim confirmation. No tool takes
-a layout or a rotation, and none of the management tools writes a seat's life.
+a layout or a rotation, and none of the management tools writes a seat's life. Every answer
+that is one game (`get_life_game` and every write that returns a game) carries `league` — the
+league table it is (`{ league_id, league_name, match_id, round, table_number }`), absent when
+none.
+
+**Leagues.** Twelve tools (two read, ten write), after the life counter's, over the leagues'
+REST cores (`handlers::tools::leagues`, `docs/invariants.md` § Tools: leagues): a league by its
+`league_id` (`list_leagues`), a roster player by its `player_id` (`get_league`'s `players[].id`),
+a table by its `match_id` (`rounds[].matches[].id`). Every write ends with its confirmation
+sentence (`tools::leagues::LEAGUE_CONFIRMATION` for create / update, `LEAGUE_DELETE_CONFIRMATION`,
+`LEAGUE_PLAYER_CONFIRMATION` for the roster tools, `LEAGUE_MATCH_CONFIRMATION` for the table
+tools); none takes `preview`; all are the General class. `LeagueView` (what `get_league` and
+every write but `delete_league` and `start_league_match` answer) is the REST `LeagueDetail`
+bounded: the `League` header flattened with `url`, `players`, `standings`, `rounds` (the latest
+three, or the one `round` asked for; at most 100 tables, newest round first and a cut round's
+newest tables kept — so a table just added to the latest round is always in the answer),
+`rounds_omitted` / `matches_omitted` (absent when 0; `round` + `table_page` reach a round's older
+tables), `deck_records` (≤ 100) and `deck_records_total` (exact). A
+foreign or unknown league, player or table is the cores' not-found; a finished league the 409.
 
 | Tool | Annotations | Input | Output |
 |------|-------------|-------|--------|
@@ -1192,6 +1215,18 @@ a layout or a rotation, and none of the management tools writes a seat's life.
 | `update_life_player` | not read-only, **destructive**, not idempotent | `game_id`, `player_id`, at least one of `name?` (1–60), `deck_id?`, `commander_card_id?`, `clear_link?: true` — at most one of the last three ("a player has a deck or a commander, not both") | `LifeGameDetail` after the edit. A **patch** over the REST seat `PUT`'s full replace: the tool reads the game (`get_session_for`), merges the edit onto the seat as it stands (absent name / link kept, a new link replaces the old one, `clear_link` unlinks) and always resends the seat's stored rotation, then calls `update_player_for`. Never writes life or starting life. A finished game is a conflict; a player not in the game is "player not found" |
 | `remove_life_player` | not read-only, **destructive**, not idempotent | `game_id`, `player_id` | `LifeGameDetail` after the removal (`remove_player_for`): the seat's own recorded changes cascade away with it, commander damage it dealt stays (`from_player_name: null`), the remaining seats are renumbered. The last seat is refused ("delete the game instead"); a finished game is a conflict |
 | `reorder_life_players` | not read-only, not destructive, not idempotent | `game_id`, `player_ids: int[]` (1–12, checked before any read) | `LifeGameDetail` in the new order (`reorder_players_for`): exactly the game's seats, each once (else the core's `422` — partial, repeated, or another game's seat). Life and history unchanged; a finished game is a conflict |
+| `list_leagues` | read-only | `page?: 1–8` (default 1) | `{ leagues: [League & { url }], page, total, has_more }` — `list_leagues_for`, newest first, 25 a page (at most 200 exist) |
+| `get_league` | read-only | `league_id`, `round?: 1–100`, `table_page?: 1–10` (only with `round`, else an argument error; default 1 = the round's newest 100 tables, each later page the 100 before) | `LeagueView` (`get_league_for`) |
+| `create_league` | not read-only, not destructive, not idempotent | `name` (1–200), `format?` (≤ 50), `pod_size?: 2–12` (default 4), `starting_life?: 1–9999` (default 40), `win_points?` / `draw_points?` / `loss_points?: 0–100` (default 3 / 1 / 0), `players?: string[]` (≤ 64) | `LeagueView` of the new league (`create_league_for`) |
+| `update_league` | not read-only, **destructive**, not idempotent | `league_id`, at least one of `create_league`'s settings (`format: ""` clears) or `status?: "active" \| "finished"` (finish / reopen) | `LeagueView` (`update_league_for`; works on a finished league) |
+| `delete_league` | not read-only, **destructive**, not idempotent | `league_id` | `{ deleted: true, league_id, name, player_count, round_count, match_count }` — read first, then `delete_league_for` (its life-counter games are kept) |
+| `add_league_player` | not read-only, not destructive, not idempotent | `league_id`, `name` (1–60), at most one of `deck_id?` (from `list_decks`) / `commander_card_id?` | `LeagueView` (`add_league_player_for`) |
+| `update_league_player` | not read-only, **destructive**, not idempotent | `league_id`, `player_id`, at least one of `name?`, `dropped?`, and at most one of `deck_id?` / `commander_card_id?` / `clear_link?: true` | `LeagueView` (`update_league_player_for`, a patch: a new link replaces the other) |
+| `remove_league_player` | not read-only, **destructive**, not idempotent | `league_id`, `player_id` | `LeagueView` (`remove_league_player_for`; a player at any table is the 409 — drop them) |
+| `pair_league_round` | not read-only, not destructive, not idempotent | `league_id`, `method?: "swiss" \| "random"` (default swiss), `pod_size?: 2–12` (this round only) | `LeagueView` with the new round (`create_round_for`; the latest round unfinished is the 409) |
+| `add_league_match` | not read-only, not destructive, not idempotent | `league_id`, exactly one of `player_ids: int[]` (1–12, seat order; one = a bye) / `game_id` (a tracked game, attached), `round?: 1–100` (default the latest, else 1) | `LeagueView` (`create_match_for` / `attach_match_for`) |
+| `delete_league_match` | not read-only, **destructive**, not idempotent | `league_id`, `match_id` | `LeagueView` (`delete_match_for`; the table's game is kept) |
+| `start_league_match` | not read-only, not destructive, not idempotent | `league_id`, `match_id` | `LifeGameDetail` of the new game, with its `league` link (`start_match_for`); a bye or a table with a game is the 409 |
 | `join_play_room` | not read-only, not destructive, not idempotent | `room_code` (≤ 16 chars), `name?` (1–32, default "Assistant") | `{ joined, room: PlayLobby }` — `assistant::join_as_assistant_for`: the caller's **assistant seat** at that table (its own chair, `user_id` NULL, never the caller's seat, whose token is never rotated). The caller must host the room or hold a seat in it — anyone else, and an unknown code, is the same `room not found`. A repeat answers the existing seat (`joined: false`); a new one needs a lobby (`this game has already started`) and a free chair (`this table is full`). `PlayLobby = { room_code, label, format, status, starting_life, max_players, your_seat_id, seats: [{ seat_id, name, is_you?, is_host?, is_assistant?, ready, deck_name?, deck_card_count?, commanders?, sideboard_count? (absent at 0), companions? }], url }` |
 | `load_play_deck` | not read-only, destructive, not idempotent | `room_code`, exactly one of `deck_id` (the user's, from `list_decks`) / `precon` (slug), `ready?` (default true) | `{ room_code, seat }` — `seats::load_seat_deck_for` (the REST deck load's own body: command zone, a companion to the command zone and the sideboard to the seat's own hidden sideboard, the maybeboard skipped, the 400-card cap over all of it, unresolved names → 422; `seat` carries `sideboard_count` / `companions` — the sideboard's table ids exist only once the game starts, in `get_play_table`) then `set_seat_ready_for`. Lobby only (409 → `isError`) |
 | `get_play_table` | read-only | `room_code`, `since_version?`, `wait_seconds?: 0–45` (default 0; over is refused), `wait_until?: "change" \| "your_turn"` (default `change`), `settle_seconds?: 0–15` (default 0; over is refused — inside a wait, keep waiting once it would answer until the version has stood that long, each change restarting it, never past `wait_seconds`; never for a wait begun in the lobby — the start answers at once — nor a `your_turn` wait on a table it named no `since_version`/`after_log_id` of, nor once the game is over or the seat out; for the own-turn `change` wait pass `since_version`, or it is met at once and only sleeps the settle), `detail?: "full" \| "summary"` (default `full`), `card_text?: bool` (default true; false = the full table with no rules text, no `omitted` note; no effect on a summary), `after_log_id?` (only log lines with a greater id), `log_entries?: 0–50` (default 15) | `{ lobby: PlayLobby }` before the game starts (either detail), else `{ table: PlayTable }` — or, with `detail: "summary"`, `{ summary: PlayTableSummary }`: `{ version, status, your_seat_id, turn, monarch?, initiative?, day_night?, winner?, seats: [{ seat_id, name, is_you?, life, hand_count, visible_hand_count? (another seat's hand cards revealed to the table or shown to the assistant's seat — named in the full table; absent at 0), library_count, library_top?: [card id], keeps_top_revealed?, sideboard_count? (absent at 0 — a count for every seat, the assistant's own too), counters?, flags?, out? }], log, omitted? }` from the same snapshot, hard-capped at 8 KiB (`MAX_SUMMARY_BYTES`; the oldest log lines shed first, counted). Both are `view::snapshot_for` with the **assistant seat** as viewer; the table: `{ version, status, format, your_seat_id, turn: { number, active_seat_id, yours, phase }, monarch?, initiative?, day_night?, winner?, seats: [{ seat_id, name, is_you?, is_host?, is_assistant?, deck_name?, life, counters?, commander_damage?, flags?, out?, library_count, library_top?, keeps_top_revealed?, hand_count, hand, battlefield, command?, graveyard?, graveyard_count, exile?, exile_count, sideboard_count? (absent at 0), sideboard? (the assistant's **own** seat only — its cards outside the game, with the ids `move_card` takes; no rules text) }], log: [{ id, kind (`action` / `chat` / `system` / `random`), seat_id?, text }], omitted? }` (`monarch` / `initiative` a seat id, `day_night` `day` / `night`, each absent when unset; `flags` e.g. `["citys_blessing"]`); a card is `{ id (the table's), name ("face-down card" when hidden), card_id?, mana_cost?, type_line?, stats?, text?, tapped?, face_down?, face?, revealed? (a hand card revealed to the table, or a shown library top — told apart by where it is listed), shown_to? (a hand card shown to particular seats: every seat on the assistant's own card, just its own seat id on another seat's; never on a card outside a hand), token?, commander?, companion?, counters?, commander_casts?, attached_to?, controller?, visible_to? }` (counters on graveyard / exile / command cards too; `visible_to`: on a face-down exiled card, the one seat that may look — absent = nobody; it is named, and shows its `commander_casts`, only when that is the assistant seat). A card's `text` is given once per distinct card face per table (catalog `card_id` + `face`, a name without one — the first copy in reading order carries it; a peek is separate and carries each card's text) and never for a basic land. Another seat's `hand` lists only what it revealed to the table or showed to the assistant's seat (`show_hand`) and its sideboard is only `sideboard_count`; no library is ever listed but its **shown top** — `library_top` (absent when empty), the cards a seat shows the whole table by `reveal_top` / `keep_top_revealed`, top first, the same for every viewer (the summary carries their ids, dropped with `"the seats' revealed library tops …"` only after its whole log) — (and while the assistant sits there, the decks loaded at the other seats are sealed from every tool — **The deck seal** below). Hard-capped at 48 KiB: sheds rules text, then older log lines, then graveyard/exile contents (counts stay), then every card's `mana_cost` / `type_line` / `stats`, then — last resort — whole cards from the end of the longest lists (other seats' battlefields first, then its own, then the command zones, revealed library tops — cut from their bottom —, the other seats' revealed or shown hand cards and the assistant's own sideboard — its `sideboard_count` stays — the assistant's own hand last), naming each step in `omitted` and each cut list as `"seat N's battlefield: K of M cards shown"`. With `after_log_id`, lines newer than it that `log_entries` cut (or the table no longer keeps) are counted in `omitted` (`"log lines after id N: K of M shown …"`). With `wait_seconds` it returns, for `wait_until: "change"`, once the version passes `since_version`; for `"your_turn"` (at once if it already holds, and at once on a table when neither `after_log_id` nor `since_version` is given — the caller hasn't read it; once finished or out it answers at once every time, so stop waiting), once the assistant's seat is active, the game is no longer `playing`, its seat is out, or another seat chats after `after_log_id` (else after the newest line when the wait began) — not on its own chat or the opponent's ordinary moves (a `random` line — a roll, a pick — included); in a lobby either mode returns on any lobby change (a removed seat included) and on the start; and in every mode when the room is closed (then "room not found") or leaves memory, when a newer wait by the same seat supersedes it (one wait per seat), or when the time is up — no DB connection held. A write-capable call marks the seat present on its first read |

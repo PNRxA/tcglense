@@ -63,18 +63,15 @@ pub use players::{add_league_player, remove_league_player, update_league_player}
 pub use read::{get_league, list_leagues};
 pub use write::{create_league, delete_league, update_league};
 
-// The in-process cores behind the REST handlers (no MCP tools ride them yet).
-#[allow(unused_imports)]
+// The in-process cores behind the REST handlers, which the MCP league tools
+// (`mcp/tools/leagues/`) ride too.
 pub(crate) use matches::{
     attach_match_for, create_match_for, create_round_for, delete_match_for, start_match_for,
 };
-#[allow(unused_imports)]
 pub(crate) use players::{
     add_league_player_for, remove_league_player_for, update_league_player_for,
 };
-#[allow(unused_imports)]
 pub(crate) use read::{get_league_for, list_leagues_for};
-#[allow(unused_imports)]
 pub(crate) use write::{create_league_for, delete_league_for, update_league_for};
 
 // The `#[utoipa::path]`-generated route metadata structs, re-exported so

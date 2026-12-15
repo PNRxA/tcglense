@@ -13,7 +13,7 @@ use crate::handlers::tools::life::counters::{
     COUNTER_COMMANDER_DAMAGE, COUNTER_ENERGY, COUNTER_EXPERIENCE, COUNTER_POISON,
 };
 use crate::handlers::tools::life::{
-    LifeCounterResponse, LifeEventResponse, LifeSeatResponse, LifeSessionDetail,
+    LifeCounterResponse, LifeEventResponse, LifeLeagueRef, LifeSeatResponse, LifeSessionDetail,
     LifeSessionResponse,
 };
 
@@ -105,6 +105,10 @@ pub struct LifeGameDetail {
     pub history_total: usize,
     /// Whether older changes exist before `history` — ask for the next `history_page`.
     pub history_truncated: bool,
+    /// The league table this game is played for (get_league); absent when none. Its result
+    /// counts in that league's standings once it is finished.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub league: Option<LifeLeagueRef>,
 }
 
 /// One recorded change.
@@ -264,13 +268,11 @@ fn history_window(total: usize, page: u32) -> (usize, usize) {
 /// [`detail`] with history page `page` (1 = the newest [`MAX_HISTORY`] changes, 2 the ones
 /// before those, …) — `get_life_game`'s shape.
 pub fn detail_page(links: &Links, detail: LifeSessionDetail, page: u32) -> LifeGameDetail {
-    // `league` (the detail read's link back to a league match) is a SPA affordance; the tool's
-    // own shape doesn't carry it.
     let LifeSessionDetail {
         session,
         events,
         counters,
-        league: _,
+        league,
     } = detail;
     let names: HashMap<i32, String> = session
         .players
@@ -301,6 +303,7 @@ pub fn detail_page(links: &Links, detail: LifeSessionDetail, page: u32) -> LifeG
         history_page: page,
         history_total,
         history_truncated: start > 0,
+        league,
     }
 }
 

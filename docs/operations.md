@@ -436,7 +436,8 @@ make the collection, wish list or a deck public or private, and create, change a
 price alerts (never their Discord / Telegram / email delivery settings, which stay in the
 app). It can also keep a game on the life counter — start it, manage its players and record
 the result after the user confirms, change and undo life and counters as the user states
-them — and play a game against the user at the online table: the user opens a room in the
+them — run the user's leagues and pods after they confirm (create and edit them, manage the
+roster, draw a round, add, start or delete a table, read the standings) — and play a game against the user at the online table: the user opens a room in the
 app and asks the assistant to join it by its invite code; the assistant takes a seat of its
 own (never the user's), loads one of the user's decks or a precon, and plays its seat, waiting
 for the user's moves with a bounded read — and until that game ends, the room is closed or the

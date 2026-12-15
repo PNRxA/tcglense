@@ -144,8 +144,9 @@ describe('resource-kind wording', () => {
     // export_holdings / export_deck and get_import_job.
     expect(read).toContain('Exports of your collection, wish list and decks')
     expect(read).toContain('the progress of your imports')
-    // list_life_games / get_life_game and get_deck_records.
+    // list_life_games / get_life_game, get_deck_records, list_leagues / get_league.
     expect(read).toContain('life-counter games')
+    expect(read).toContain('leagues and standings')
     expect(read).toContain('win/loss records')
     // get_account (username, handle, display currency), get_sharing and list_price_alerts.
     expect(read).toContain(
@@ -181,6 +182,10 @@ describe('resource-kind wording', () => {
     expect(write).toContain('visible to anyone on the internet')
     // delete_life_game and the player tools,
     expect(write).toContain('Record, edit and delete life-counter games and their players')
+    // the league tools — create / update (finish, reopen) / delete_league, the roster tools,
+    // pair_league_round, add_league_match (attach included), delete_ / start_league_match,
+    expect(write).toContain('create, run and delete leagues')
+    expect(write).toContain('their players, pairings and tables, starting a table’s game')
     // create_price_alert / update_price_alert / delete_price_alert.
     expect(write).toContain('Create, change and delete price alerts')
     // join_play_room / load_play_deck / play_action / leave_play_room: a seat of its own.
