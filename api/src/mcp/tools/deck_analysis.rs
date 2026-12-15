@@ -284,8 +284,8 @@ pub fn tool() -> Tool {
              against sources per colour, judged by Frank Karsten's tables — read its caveats. \
              \"roles\": per-role counts (ramp, draw, removal, …) read off rules text (a card \
              the grammar is unsure of is left out; a card may fill several). \"bracket\": the \
-             estimated Commander bracket — a floor (2, 3 or 4), not a verdict; null unless the \
-             format is Commander. \"tokens\": \
+             estimated Commander bracket — a floor (2–5), not a verdict, under the bracket \
+             rules dated `rules_as_of`; null unless the format is Commander. \"tokens\": \
              tokens and emblems the cards make (no quantities). \"combos\": Commander \
              Spellbook combos the deck can assemble or is one card short of; `available: \
              false` means no combo data — unknown, not \"no combos\". \"pricing\": \

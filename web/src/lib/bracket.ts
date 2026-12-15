@@ -30,11 +30,13 @@ export const BRACKET_BAR: Record<number, string> = {
 }
 
 /**
- * The rungs the estimate can actually land on. Brackets 1 (Exhibition) and 5 (cEDH) are
- * claims about intent — the server never estimates them — so the ladder marks them as the
- * player's own call rather than pretending they were ruled out.
+ * The rungs the estimate can actually land on. Bracket 1 (Exhibition) shares bracket 2's card
+ * restrictions and differs only in intent — the server never estimates it — so the ladder
+ * marks it as the player's own call rather than pretending it was ruled out. Bracket 5
+ * (Unlimited) is "no restrictions", which a list *can* establish (mass land denial, more than
+ * six Game Changers).
  */
-export const ESTIMATABLE_BRACKETS: readonly number[] = [2, 3, 4]
+export const ESTIMATABLE_BRACKETS: readonly number[] = [2, 3, 4, 5]
 
 /** Tone for a bracket, falling back to the neutral muted chip for anything unexpected. */
 export function bracketTone(bracket: number): string {

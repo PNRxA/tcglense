@@ -15,8 +15,9 @@ format_key: string,
  */
 format_label: string, 
 /**
- * The lowest bracket the deck's cards don't rule out: 2, 3, or 4. Never 1 or 5 —
- * both are claims about intent, which a decklist can't settle.
+ * The lowest bracket the deck's cards don't rule out: 2, 3, 4 or 5. Never 1 — bracket 1
+ * shares bracket 2's card restrictions and differs only in intent, which a decklist
+ * can't settle.
  */
 bracket: number, 
 /**
@@ -45,8 +46,16 @@ caveats: Array<string>,
  */
 categories: Array<DeckBracketCategory>, 
 /**
- * Whether the deck also clears the extra bar bracket 1 sets (no Game Changers, no
- * mass land denial, no extra turns). Whether it *is* an Exhibition deck is still the
- * builder's call.
+ * Whether nothing in the list rules out bracket 1 — true exactly when the estimate is
+ * bracket 2, since brackets 1 and 2 share the same card restrictions. Whether the deck
+ * *is* an Exhibition deck is intent, and still the builder's call.
  */
-exhibition_possible: boolean, };
+exhibition_possible: boolean, 
+/**
+ * The date (`YYYY-MM-DD`) of the bracket definitions this estimate applies.
+ */
+rules_as_of: string, 
+/**
+ * The Wizards article those bracket definitions were published in.
+ */
+rules_source: string, };

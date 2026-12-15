@@ -27,6 +27,7 @@ import {
   type PlayBatchActionId,
   type PlayZoneVerbId,
 } from '@/lib/playBatch'
+import { MAX_COUNTER_NAME, counterNameFits } from '@/lib/playCounters'
 
 /**
  * Multi-select on the play table, and every verb that acts on many cards at once.
@@ -102,8 +103,31 @@ export interface PlaySelection {
 export function promptCounterName(question = 'Counter name'): string | null {
   const answer = window.prompt(question, 'charge')?.trim()
   if (!answer) return null
-  const name = answer.slice(0, PLAY_COUNTER_NAME_MAX).trimEnd()
+  // By characters, as the engine counts them — never half an emoji's surrogate pair.
+  const name = [...answer].slice(0, PLAY_COUNTER_NAME_MAX).join('').trimEnd()
   return name || null
+}
+
+/**
+ * Ask for a counter name to put **new** on cards: {@link promptCounterName}, then the engine's
+ * `counter_name_fits` ({@link counterNameFits} — at most 48 bytes, no control character; the
+ * name is sent as typed, its case kept). A name it would refuse sends nothing and says why
+ * through the table's refusal banner (`invalid_counter_name`), as a server refusal would.
+ */
+export function promptNewCounterName(
+  store: PlayRoomStore,
+  question = 'Counter name',
+): string | null {
+  const name = promptCounterName(question)
+  if (name === null || counterNameFits(name)) return name
+  store.showError({
+    id: null,
+    code: 'invalid_counter_name',
+    message:
+      `A counter name is at most ${MAX_COUNTER_NAME} characters (fewer for emoji), ` +
+      'with no control characters',
+  })
+  return null
 }
 
 /**
@@ -280,9 +304,14 @@ export function usePlaySelection(
         return
       case 'counter_add':
       case 'counter_remove': {
-        const name = promptCounterName(
-          id === 'counter_add' ? 'Counter name' : 'Remove which counter?',
-        )
+        // A new name is held to the engine's bounds; removing one only needs it found (a name
+        // a card already carries always moves). The bar offers a new name only while every
+        // card is under its cap of names (`batchActionsFor`); should one fill up meanwhile, the
+        // engine refuses the whole batch, and its message says why.
+        const name =
+          id === 'counter_add'
+            ? promptNewCounterName(store, 'Counter name')
+            : promptCounterName('Remove which counter?')
         if (name) counters(name, id === 'counter_add' ? 1 : -1)
         return
       }

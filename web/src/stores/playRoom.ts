@@ -63,6 +63,13 @@ function emptyTable(): PlayTableState {
  */
 export const PLAY_ERROR_TTL_MS = 6000
 
+/**
+ * How long to wait before asking again for a `resync` the server refused as `too_fast`: its
+ * throttle (`RESYNC_INTERVAL` in `handlers/tools/play/ws.rs`) is one snapshot per 2 s, plus a
+ * margin so the retry doesn't land a hair inside the same window.
+ */
+export const RESYNC_RETRY_MS = 2500
+
 export const usePlayRoomStore = defineStore('playRoom', () => {
   // ---- identity ----
   const game = ref('')
@@ -124,6 +131,12 @@ export const usePlayRoomStore = defineStore('playRoom', () => {
    * the snapshot that lands is the whole truth anyway.
    */
   let resyncPending = false
+  /**
+   * The one scheduled re-ask after the server refused our `resync` as `too_fast` (see
+   * {@link onResyncRefused}). `resyncPending` stays latched meanwhile, so the burst is still
+   * dropped and nothing else asks; cleared by the snapshot, a new socket, or leaving.
+   */
+  let resyncRetryTimer: ReturnType<typeof setTimeout> | undefined
 
   const status = computed<PlayRoomStatus | null>(
     () => tableStatus.value ?? room.value?.status ?? null,
@@ -208,6 +221,10 @@ export const usePlayRoomStore = defineStore('playRoom', () => {
         peek.value = message.peek
         return
       case 'error':
+        if (message.code === 'too_fast' && message.id === null && resyncPending) {
+          onResyncRefused()
+          return
+        }
         showError({ id: message.id, code: message.code, message: message.message })
         return
       case 'pong':
@@ -229,9 +246,30 @@ export const usePlayRoomStore = defineStore('playRoom', () => {
     }, PLAY_ERROR_TTL_MS)
   }
 
+  /**
+   * A `too_fast` with no action id while our `resync` is outstanding: the server refused it
+   * (its resync throttle, or the frame bucket) and sends no snapshot. Ask again once, after
+   * the throttle window, rather than stay latched — which would drop every later patch and
+   * freeze the table. Not shown as a "slow down" banner: the player sent nothing. If the
+   * refusal was of some other id-less frame and the snapshot does arrive, it cancels the retry.
+   */
+  function onResyncRefused(): void {
+    if (resyncRetryTimer !== undefined) return
+    resyncRetryTimer = setTimeout(() => {
+      resyncRetryTimer = undefined
+      if (!socket?.send({ type: 'resync' })) resyncPending = false
+    }, RESYNC_RETRY_MS)
+  }
+
+  function stopResyncRetry(): void {
+    if (resyncRetryTimer !== undefined) clearTimeout(resyncRetryTimer)
+    resyncRetryTimer = undefined
+  }
+
   function applySnapshot(snapshot: PlaySnapshot): void {
     // Whatever gap we were waiting on, this is the answer to it.
     resyncPending = false
+    stopResyncRetry()
     version.value = snapshot.version
     tableStatus.value = snapshot.status
     format.value = snapshot.format
@@ -297,6 +335,7 @@ export const usePlayRoomStore = defineStore('playRoom', () => {
     // A new socket is a new patch stream: whatever gap the old one had is moot, and the
     // `hello` this one sends answers with a snapshot regardless.
     resyncPending = false
+    stopResyncRetry()
     socket?.disconnect()
     socket = new PlaySocket(
       {
@@ -317,6 +356,7 @@ export const usePlayRoomStore = defineStore('playRoom', () => {
   function disconnect(): void {
     socket?.disconnect()
     socket = null
+    stopResyncRetry()
     connection.value = 'idle'
     // A refusal is about a button just pressed on *this* connection; it means nothing once
     // the connection is gone, and its timer must not outlive the page.

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, watchEffect } from 'vue'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import PlayCard from '@/components/play/table/PlayCard.vue'
@@ -17,9 +17,19 @@ import type { PlayCardView } from '@/lib/api/play'
 // normal (my Pacifism on their creature), so opponents' boards are included.
 const table = usePlayTableContext()
 
+// Only while the card is still mine to attach — on the battlefield under my control, the
+// engine's own rule (`attach` answers anything else with a refusal). One that left or changed
+// controller while the picker was open closes it, and is forgotten, so the picker never pops
+// open uninvited when the card comes back (the same guard as "Give control to…").
 const card = computed<PlayCardView | null>(() => {
   const id = table.attachFor.value
-  return id === null ? null : (table.store.card(id) ?? null)
+  const found = id === null ? null : (table.store.card(id) ?? null)
+  if (!found || found.zone !== 'battlefield') return null
+  return found.controller === table.store.mySeat?.id ? found : null
+})
+
+watchEffect(() => {
+  if (table.attachFor.value !== null && card.value === null) table.attachFor.value = null
 })
 
 const candidates = computed<PlayCardView[]>(() => {

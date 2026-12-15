@@ -25,7 +25,8 @@ impl PlayRng {
         }
     }
 
-    /// Deterministic — for tests, and for anyone who wants a reproducible table.
+    /// Deterministic, from a fixed seed — for tests only: a live table is always seeded from
+    /// OS entropy ([`Self::from_entropy`]), never reproducibly.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn seeded(seed: u64) -> Self {
         Self {

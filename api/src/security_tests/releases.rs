@@ -146,6 +146,8 @@ async fn release_calendar_classifies_secret_lair_sets_and_drops() {
     // sale schedule: the key is present and `null`, never guessed. A set never has one.
     assert!(drops[0]["sale"].is_null(), "{:?}", drops[0]);
     assert!(drops[0].as_object().unwrap().contains_key("sale"));
+    // Listed on its first date with no usual schedule: the time is said to be unknown.
+    assert_eq!(drops[0]["sale_time_unknown"], true, "{:?}", drops[0]);
     assert!(
         sets[0].get("sale").is_none(),
         "a set never carries a sale schedule"
@@ -181,6 +183,37 @@ async fn release_calendar_gives_a_monday_drop_its_sale_schedule() {
     assert_eq!(drops[0]["released_at"], "2026-09-28");
     assert_eq!(drops[0]["sale"]["starts_at"], "2026-09-28T16:00:00Z");
     assert_eq!(drops[0]["sale"]["queue_opens_at"], "2026-09-28T15:00:00Z");
+    assert_eq!(drops[0]["sale_time_unknown"], false, "{:?}", drops[0]);
+}
+
+/// A drop dated on a confirmed off-Monday online sale day (Wed 2026-12-16, the Doomsdrop —
+/// issue #750) carries the usual schedule too: 9:00 a.m. PST, so 17:00Z, queue 16:00Z.
+#[tokio::test]
+async fn release_calendar_gives_a_confirmed_off_monday_drop_its_sale_schedule() {
+    let app = test_app_with_catalog().await;
+    crate::entities::prelude::Card::update_many()
+        .col_expr(
+            card::Column::ReleasedAt,
+            sea_orm::sea_query::Expr::value(Some("2026-12-16".to_string())),
+        )
+        .filter(card::Column::SetCode.eq("sld"))
+        .filter(card::Column::CollectorNumber.is_in(["1", "2", "3", "4", "5"]))
+        .exec(&app.state.db)
+        .await
+        .unwrap();
+
+    let (status, _, body) = send(
+        &app,
+        get("/api/games/mtg/releases?from=2026-12-01&to=2026-12-31"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let drops = body["secret_lair_drops"].as_array().expect("drops");
+    assert_eq!(drops.len(), 1, "{drops:?}");
+    assert_eq!(drops[0]["released_at"], "2026-12-16");
+    assert_eq!(drops[0]["sale"]["starts_at"], "2026-12-16T17:00:00Z");
+    assert_eq!(drops[0]["sale"]["queue_opens_at"], "2026-12-16T16:00:00Z");
+    assert_eq!(drops[0]["sale_time_unknown"], false, "{:?}", drops[0]);
 }
 
 /// A drop's sale is scheduled only on its **first** date. A drop that sold on Monday 2026-09-28
@@ -218,6 +251,11 @@ async fn release_calendar_schedules_a_drop_only_on_its_first_date() {
     assert!(
         drops[0]["sale"].is_null(),
         "a straggler date never gets a sale: {:?}",
+        drops[0]
+    );
+    assert_eq!(
+        drops[0]["sale_time_unknown"], false,
+        "a straggler's sale already happened — it isn't unknown: {:?}",
         drops[0]
     );
 

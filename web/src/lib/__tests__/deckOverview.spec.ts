@@ -144,16 +144,18 @@ describe('bracketGlance', () => {
       format_key: 'commander',
       format_label: 'Commander',
       bracket: 3,
-      label: 'Upgraded',
+      label: 'Clash',
       description: '',
       ladder: [1, 2, 3, 4, 5].map((bracket) => ({ bracket, label: '', description: '' })),
       reasons: [],
       caveats: [],
       categories: [],
       exhibition_possible: false,
+      rules_as_of: '2026-12-14',
+      rules_source: 'https://magic.wizards.com/',
     }
     expect(bracketGlance(estimate)).toMatchObject({
-      label: 'Bracket 3 · Upgraded',
+      label: 'Bracket 3 · Clash',
       title: 'Estimated bracket · 3 of 5',
     })
   })

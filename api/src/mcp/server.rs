@@ -1945,8 +1945,11 @@ mod tests {
     /// connection. A new tool or a longer description that trips it should trim first (see
     /// `print_tool_sizes` for where the bytes are) and raise this number deliberately; a
     /// wording pass that saves bytes lowers it. Set at the tool-definition diet: the list was
-    /// 250,300 bytes before it and 157,908 after, rounded up here to the next whole KiB.
-    const TOOL_LIST_BUDGET_BYTES: usize = 155 * 1024;
+    /// 250,300 bytes before it and 157,908 after; 160,279 once `play_action`'s moves were
+    /// closed (`additionalProperties: false` on each) and the bracket ladder, the off-Monday
+    /// sale days and the table's counter and token caps were described — rounded up here to
+    /// the next whole KiB.
+    const TOOL_LIST_BUDGET_BYTES: usize = 157 * 1024;
 
     #[test]
     fn the_tool_list_stays_under_its_byte_budget() {

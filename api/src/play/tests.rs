@@ -14,6 +14,7 @@ use super::types::{
 use super::view;
 
 mod face_down_exile;
+mod refusal_oracle;
 
 pub(super) const ALICE: SeatId = 10;
 pub(super) const BOB: SeatId = 11;
@@ -681,13 +682,21 @@ fn a_card_leaving_the_battlefield_detaches_what_was_on_it() {
 #[test]
 fn move_card_refuses_a_card_another_seat_controls() {
     let (mut state, mut rng) = started(2);
-    let bobs = seat_of(&state, BOB).hand[0];
+    let bobs = play_from_hand(&mut state, &mut rng, BOB, 0);
+    let version = state.version;
     assert_eq!(
         fails(&mut state, &mut rng, ALICE, mv(bobs, Zone::Graveyard)),
         ActionError::NotYourCard
     );
-    assert_eq!(card_of(&state, bobs).zone, Zone::Hand);
-    assert_eq!(state.version, 1, "a refusal leaves the version alone");
+    assert_eq!(card_of(&state, bobs).zone, Zone::Battlefield);
+    // A card in Bob's hand is not even in Alice's view: no such card, like a made-up id.
+    let in_hand = seat_of(&state, BOB).hand[0];
+    assert_eq!(
+        fails(&mut state, &mut rng, ALICE, mv(in_hand, Zone::Graveyard)),
+        ActionError::NoSuchCard
+    );
+    assert_eq!(card_of(&state, in_hand).zone, Zone::Hand);
+    assert_eq!(state.version, version, "a refusal leaves the version alone");
 }
 
 #[test]
@@ -1369,16 +1378,43 @@ fn toggle_face_only_flips_a_card_with_two_faces() {
 fn toggle_face_never_names_a_card_the_view_hides() {
     let (mut state, mut rng) = started(2);
     // Reading the back of an MDFC in hand is allowed — naming it in the public log is not.
+    // Nor saying anything at all: "transformed a card" would tell the table that hidden card
+    // is double-faced, so a card the table can't read turns without a line — the version
+    // moves, and only the viewers who may read it hear the id.
     let dfc = seat_of(&state, ALICE).hand[0];
     state.cards.get_mut(&dfc).unwrap().def = double_faced("Delver");
-    act(
+    let lines = state.log.len();
+    let version = state.version;
+    let out = act(
         &mut state,
         &mut rng,
         ALICE,
         Action::ToggleFace { card: dfc },
     );
     assert_eq!(card_of(&state, dfc).face_index, 1);
-    assert_eq!(last_log(&state), "Alice transformed a card");
+    assert_eq!(state.log.len(), lines, "no line for a private turn");
+    assert_eq!(state.version, version + 1, "still one version");
+    assert_eq!(out.changes.log_from, state.log.len());
+    let mine = view::patch_for(&state, &out.changes, Some(ALICE));
+    assert_eq!(mine.cards.len(), 1);
+    assert_eq!(mine.cards[0].face_index, 1);
+    for viewer in [Some(BOB), None] {
+        let theirs = view::patch_for(&state, &out.changes, viewer);
+        assert!(
+            theirs.cards.is_empty() && theirs.removed.is_empty(),
+            "{viewer:?}"
+        );
+        assert!(theirs.log.is_empty());
+    }
+    // A single-faced hidden card reads the same: no line either.
+    let plain = seat_of(&state, ALICE).hand[1];
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::ToggleFace { card: plain },
+    );
+    assert_eq!(state.log.len(), lines);
 
     // Revealed, it is public, so it is named.
     act(
@@ -1417,14 +1453,180 @@ fn toggle_face_never_names_a_card_the_view_hides() {
         },
     );
     let hidden = landed(&out, hidden);
-    act(
+    state.cards.get_mut(&hidden).unwrap().def = double_faced(&name);
+    let lines = state.log.len();
+    let out = act(
         &mut state,
         &mut rng,
         ALICE,
         Action::ToggleFace { card: hidden },
     );
-    assert_eq!(last_log(&state), "Alice turned a face-down card over");
+    assert_eq!(
+        state.log.len(),
+        lines,
+        "a face-down permanent turns silently"
+    );
     assert!(!last_log(&state).contains(&name));
+    // Its controller reads the new face; everyone else would get the same scrubbed id as
+    // before — which, sent at all, would say *which* face-down permanent was turned (and so
+    // that it is double-faced). They hear nothing about it.
+    let mine = view::patch_for(&state, &out.changes, Some(ALICE));
+    assert_eq!(mine.cards.len(), 1);
+    assert_eq!(mine.cards[0].id, hidden);
+    assert_eq!(mine.cards[0].face_index, 1);
+    for viewer in [Some(BOB), None] {
+        let theirs = view::patch_for(&state, &out.changes, viewer);
+        assert!(
+            theirs.cards.is_empty() && theirs.removed.is_empty(),
+            "{viewer:?}"
+        );
+        assert!(theirs.log.is_empty());
+        // And their snapshot of the table is the one they already had.
+        let snap = view::snapshot_for(&state, viewer);
+        let seen = snap.cards.iter().find(|c| c.id == hidden).unwrap();
+        assert!(seen.def.is_none() && seen.face_index == 0, "{viewer:?}");
+    }
+
+    // A face-up permanent is public: its line stays.
+    let public = play_from_hand(&mut state, &mut rng, ALICE, 2);
+    let name = card_of(&state, public).def.name.clone();
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::ToggleFace { card: public },
+    );
+    assert_eq!(last_log(&state), format!("Alice turned {name} over"));
+}
+
+#[test]
+fn a_card_turned_over_in_hand_lands_on_its_front_in_every_other_zone() {
+    let (mut state, mut rng) = started(2);
+    let flip = |state: &mut RoomState, rng: &mut PlayRng, id: CardId| {
+        state.cards.get_mut(&id).unwrap().def = double_faced(&name_of(state, id));
+        act(state, rng, ALICE, Action::ToggleFace { card: id });
+        assert_eq!(card_of(state, id).face_index, 1);
+    };
+    for zone in [Zone::Graveyard, Zone::Exile, Zone::Command, Zone::Library] {
+        let id = seat_of(&state, ALICE).hand[0];
+        flip(&mut state, &mut rng, id);
+        act(&mut state, &mut rng, ALICE, mv(id, zone));
+        assert_eq!(card_of(&state, id).face_index, 0, "{zone:?}");
+    }
+    // Put back on top, it is drawn on its front too.
+    let top = seat_of(&state, ALICE).library[0];
+    act(&mut state, &mut rng, ALICE, Action::Draw { n: 1 });
+    assert_eq!(card_of(&state, top).zone, Zone::Hand);
+    assert_eq!(card_of(&state, top).face_index, 0);
+
+    // A move within one zone keeps the face it shows.
+    let dead = seat_of(&state, ALICE).graveyard[0];
+    flip(&mut state, &mut rng, dead);
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::MoveCard {
+            card: dead,
+            zone: Zone::Graveyard,
+            placement: Some(Placement::Bottom),
+            x: None,
+            y: None,
+            face_down: None,
+            face: None,
+        },
+    );
+    assert_eq!(card_of(&state, dead).face_index, 1);
+
+    // A mulligan puts a turned hand back on its front, and deals the new one on its front.
+    let id = seat_of(&state, ALICE).hand[0];
+    flip(&mut state, &mut rng, id);
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::Mulligan { hand_size: 7 },
+    );
+    let seat = seat_of(&state, ALICE);
+    for id in seat.hand.iter().chain(&seat.library) {
+        assert_eq!(
+            card_of(&state, *id).face_index,
+            0,
+            "{}",
+            name_of(&state, *id)
+        );
+    }
+    // A draw lands a card on its front even off a library a v0.28 table left turned.
+    let top = seat_of(&state, ALICE).library[0];
+    state.cards.get_mut(&top).unwrap().face_index = 1;
+    act(&mut state, &mut rng, ALICE, Action::Draw { n: 1 });
+    assert_eq!(card_of(&state, top).face_index, 0);
+}
+
+#[test]
+fn a_card_leaving_the_battlefield_forgets_where_it_stood() {
+    let (mut state, mut rng) = started(2);
+    // A morph dragged to a telling spot, bounced (re-minted so it can't be followed), then
+    // discarded: nothing on it says where the face-down card stood.
+    let id = seat_of(&state, ALICE).hand[0];
+    let out = act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::MoveCard {
+            card: id,
+            zone: Zone::Battlefield,
+            placement: None,
+            x: Some(0.4137),
+            y: Some(0.2219),
+            face_down: Some(true),
+            face: None,
+        },
+    );
+    let morph = landed(&out, id);
+    assert_eq!(card_of(&state, morph).x, 0.4137);
+    let out = act(&mut state, &mut rng, ALICE, mv(morph, Zone::Hand));
+    let back = landed(&out, morph);
+    assert_ne!(back, morph, "re-minted on its way back into hiding");
+    let card = card_of(&state, back);
+    assert_eq!((card.x, card.y), (0.5, 0.5));
+    act(&mut state, &mut rng, ALICE, mv(back, Zone::Graveyard));
+    let seen = view::snapshot_for(&state, Some(BOB))
+        .cards
+        .into_iter()
+        .find(|c| c.id == back)
+        .expect("public in the graveyard");
+    assert_eq!((seen.x, seen.y), (0.5, 0.5));
+
+    // Every way off the battlefield, face up too; a move within it keeps the place given.
+    let id = seat_of(&state, ALICE).hand[0];
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::MoveCard {
+            card: id,
+            zone: Zone::Battlefield,
+            placement: None,
+            x: Some(0.9),
+            y: Some(0.1),
+            face_down: None,
+            face: None,
+        },
+    );
+    act(
+        &mut state,
+        &mut rng,
+        ALICE,
+        Action::SetPosition {
+            card: id,
+            x: 0.8,
+            y: 0.2,
+        },
+    );
+    assert_eq!((card_of(&state, id).x, card_of(&state, id).y), (0.8, 0.2));
+    act(&mut state, &mut rng, ALICE, mv(id, Zone::Exile));
+    assert_eq!((card_of(&state, id).x, card_of(&state, id).y), (0.5, 0.5));
 }
 
 #[test]

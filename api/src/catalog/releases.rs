@@ -29,9 +29,11 @@
 //! One more thing is decided here, once: the **usual online sale schedule** of a Secret Lair
 //! drop ([`secret_lair_sale_schedule`]) — when the pre-queue opens and when the sale starts.
 //! It is a convention Wizards follows, not a catalog fact, so it is gated to the dates it is
-//! known to describe and every surface words it as "usual". It sits beside the release
-//! definition, not inside it: only the calendar reads it (the heads-ups don't), and only for a
-//! drop's **first** date ([`SldDropRelease::first_released_at`]).
+//! known to describe — a Monday, or a date on the curated list of confirmed off-Monday online
+//! sale days ([`SECRET_LAIR_OFF_MONDAY_SALE_DAYS`], issue #750) — and every surface words it as
+//! "usual". It sits beside the release definition, not inside it: only the calendar reads it
+//! (the heads-ups don't), and only for a drop's **first** date
+//! ([`SldDropRelease::first_released_at`]).
 
 use std::collections::HashMap;
 
@@ -229,10 +231,49 @@ pub const SECRET_LAIR_SALE_HOUR_PT: u32 = 9;
 pub const SECRET_LAIR_PRE_QUEUE_LEAD_HOURS: i64 = 1;
 
 /// The weekday the regular online drops and superdrops go on sale. Scryfall's `released_at`
-/// on those `sld` cards is the sale day, and every such sale has fallen on a Monday. An `sld`
-/// date on any other day (a Friday lining up with a MagicCon, say) is a convention or promo
-/// item sold on its own terms, so [`secret_lair_sale_schedule`] declines it.
+/// on those `sld` cards is the sale day, and the regular sales fall on a Monday. An `sld` date
+/// on any other day (a Friday lining up with a MagicCon, say) is usually a convention or promo
+/// item sold on its own terms, so [`secret_lair_sale_schedule`] declines it — unless the date
+/// is on [`SECRET_LAIR_OFF_MONDAY_SALE_DAYS`], the few confirmed exceptions.
 pub const SECRET_LAIR_SALE_WEEKDAY: Weekday = Weekday::Mon;
+
+/// The confirmed **off-Monday** online sale days (ISO `YYYY-MM-DD`, sorted, unique): dates on
+/// which a regular Secret Lair storefront sale runs although the day isn't a
+/// [`SECRET_LAIR_SALE_WEEKDAY`], so [`secret_lair_sale_schedule`] gives them the usual schedule
+/// too (issue #750).
+///
+/// **Admission rule:** a date joins only when Wizards' own announcement puts a regular online
+/// sale on the Secret Lair storefront (MagicSecretLair.com) that day. A convention or promo
+/// item (a MagicCon Friday, an Extra Life charity drop, a one-off commander deck) never does —
+/// nothing in the catalog tells those apart from an online sale, which is why the weekday gate
+/// exists and why this list is curated by hand rather than inferred. An announcement that
+/// gives no time still qualifies: the schedule is the *usual* 9 a.m. PT one, worded as such.
+///
+/// **Date-keyed, not slug-keyed:** drop slugs derive from the runtime-scraped drop table
+/// ([`crate::scryfall::drops`]), so a slug key could silently stop matching, while the date is
+/// what [`secret_lair_sale_schedule`] already takes. The cost of that coarseness: any other
+/// drop first dated the same day shares the schedule — accepted, since a regular storefront
+/// sale day is the drop's sale day for everything Wizards lists on it.
+///
+/// A Monday entry would be dead weight (the weekday already admits it); a test pins that, the
+/// order and the format.
+pub const SECRET_LAIR_OFF_MONDAY_SALE_DAYS: &[&str] = &[
+    // Wed: "Secret Lair Announces: Doomsdrop" (magic.wizards.com, 2026-12-14) — "Marvel: Bound
+    // by Fate", "Marvel: Squirrel Girl" and "Marvel: The Will of Doom" "arrive in the Secret
+    // Lair storefront on December 16, 2026". No time is stated; the usual 9 a.m. PT applies.
+    "2026-12-16",
+];
+
+/// Whether `day` is a Secret Lair online sale day: a [`SECRET_LAIR_SALE_WEEKDAY`], or a date on
+/// [`SECRET_LAIR_OFF_MONDAY_SALE_DAYS`].
+fn is_secret_lair_sale_day(day: NaiveDate) -> bool {
+    day.weekday() == SECRET_LAIR_SALE_WEEKDAY
+        || SECRET_LAIR_OFF_MONDAY_SALE_DAYS.iter().any(|listed| {
+            listed
+                .parse::<NaiveDate>()
+                .is_ok_and(|listed| listed == day)
+        })
+}
 
 /// The usual online sale schedule of one Secret Lair drop, as UTC instants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -250,8 +291,10 @@ pub struct SecretLairSale {
 /// It **declines when unsure** — a wrong countdown is worse than none:
 ///
 /// - not a `YYYY-MM-DD` date → `None`;
-/// - not a [`SECRET_LAIR_SALE_WEEKDAY`] (Monday) → `None`: the online drops sell on Mondays,
-///   and an off-day date is a convention/promo item that doesn't follow the 9 a.m. PT pattern.
+/// - neither a [`SECRET_LAIR_SALE_WEEKDAY`] (Monday) nor a confirmed online sale day on
+///   [`SECRET_LAIR_OFF_MONDAY_SALE_DAYS`] → `None`: the online drops sell on Mondays bar those
+///   listed exceptions, and any other off-day date is usually a convention/promo item that
+///   doesn't follow the 9 a.m. PT pattern.
 ///
 /// Drops only, never sets: a Secret Lair *set* (`slz`) is dated by Scryfall on a day that
 /// isn't its sale day (The Zeta Set sold from Tue 2026-09-01 9 a.m. PT, dated 2026-09-02), so
@@ -260,7 +303,7 @@ pub struct SecretLairSale {
 /// Pure (no clock), so the calendar response stays the same for every visitor.
 pub fn secret_lair_sale_schedule(released_at: &str) -> Option<SecretLairSale> {
     let day: NaiveDate = released_at.trim().parse().ok()?;
-    if day.weekday() != SECRET_LAIR_SALE_WEEKDAY {
+    if !is_secret_lair_sale_day(day) {
         return None;
     }
     let local = day.and_time(NaiveTime::from_hms_opt(SECRET_LAIR_SALE_HOUR_PT, 0, 0)?);
@@ -319,8 +362,40 @@ mod tests {
         assert_eq!(sale.queue_opens_at, instant("2026-08-31T15:00:00Z"));
     }
 
-    /// Off-Monday dates (convention items, e.g. MagicCon Amsterdam's Friday) and garbage
-    /// decline rather than guess.
+    /// A confirmed off-Monday online sale day (Wed 2026-12-16, the Doomsdrop — issue #750)
+    /// gets the usual schedule: 9 a.m. PST, so sale 17:00Z, queue 16:00Z.
+    #[test]
+    fn sale_schedule_admits_a_confirmed_off_monday_sale_day() {
+        let sale = secret_lair_sale_schedule("2026-12-16").unwrap();
+        assert_eq!(sale.starts_at, instant("2026-12-16T17:00:00Z"));
+        assert_eq!(sale.queue_opens_at, instant("2026-12-16T16:00:00Z"));
+    }
+
+    /// The curated list itself: every entry a real date that is **not** a Monday (a Monday
+    /// would be dead weight — the weekday already admits it), sorted and unique.
+    #[test]
+    fn off_monday_sale_days_are_dated_off_monday_sorted_and_unique() {
+        for listed in SECRET_LAIR_OFF_MONDAY_SALE_DAYS {
+            let day: NaiveDate = listed
+                .parse()
+                .unwrap_or_else(|_| panic!("{listed} is not a YYYY-MM-DD date"));
+            assert_eq!(day.to_string(), *listed, "{listed} is not canonical ISO");
+            assert_ne!(
+                day.weekday(),
+                SECRET_LAIR_SALE_WEEKDAY,
+                "{listed} is a Monday: the weekday already admits it"
+            );
+        }
+        assert!(
+            SECRET_LAIR_OFF_MONDAY_SALE_DAYS
+                .windows(2)
+                .all(|pair| pair[0] < pair[1]),
+            "the list must be sorted and unique: {SECRET_LAIR_OFF_MONDAY_SALE_DAYS:?}"
+        );
+    }
+
+    /// Off-Monday dates not on the confirmed list (convention items, e.g. MagicCon Amsterdam's
+    /// Friday) and garbage decline rather than guess.
     #[test]
     fn sale_schedule_declines_off_monday_and_garbage() {
         assert_eq!(secret_lair_sale_schedule("2026-07-17"), None);

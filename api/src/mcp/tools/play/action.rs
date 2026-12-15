@@ -11,9 +11,11 @@
 //! assistant and keep the pure engine free of the MCP SDK. It cannot drift: the conversion into
 //! `Action` is an exhaustive `match` (a mirror variant with no engine twin does not compile),
 //! [`offered`] is an exhaustive `match` over `Action` (an engine variant nobody decided about
-//! does not compile), and a test pins every offered tag through serde both ways (thirty-two —
+//! does not compile), and a test pins every offered tag through serde both ways (forty-six —
 //! the batch moves `move_cards` / `tap_cards` / `counter_cards` and `redraw_hand` included,
-//! each still **one** move: one version, one log line, all or nothing). Three engine
+//! each still **one** move: one version, one log line) and checks the offered tags against
+//! the engine's own derived declaration, so an offered action with no twin fails it. A key a
+//! move does not list is refused (`deny_unknown_fields`), never dropped. Three engine
 //! actions are deliberately not offered: `set_active` and `end_game` are the host's (an
 //! assistant seat is never the host), and `set_position` only drags a card around the user's
 //! screen.
@@ -229,6 +231,14 @@ impl From<PlaySeatFlag> for SeatFlag {
 // The rules every variant shares are stated once, on the enum; a variant's own doc says only
 // what is specific to it (the re-minted ids are in the tool description, beside
 // `removed_card_ids`). Variants whose name and fields say it all carry no doc.
+// `deny_unknown_fields`: an optional field's absence means a *different* move (no `cards` =
+// the whole hand shown, no `face_down` = exiled face up), so a misspelled key must refuse the
+// call, never be dropped (the schema says so: every variant is `additionalProperties: false`).
+// The dispatch seam's `refuse_undeclared_arguments` checks top-level keys only; this is the
+// same rule inside a move. The field-less moves are empty struct variants (`Shuffle {}`), never
+// unit ones: serde's internally tagged unit variant ignores extra keys whatever
+// `deny_unknown_fields` says, an empty struct variant refuses them — and both are the same
+// `{"type": …}` on the wire.
 /// One move at your seat, by `type`. `card` / `cards` are the table's ids from get_play_table,
 /// never catalog ids; seat ids come from its seats; n is at most 30. Omit x and y: a card
 /// arriving on a battlefield joins the row for its type beside what is there (give
@@ -239,12 +249,12 @@ impl From<PlaySeatFlag> for SeatFlag {
 /// turn it up or pass the look with let_look; it carries no counters.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PlayAction {
     Draw {
         n: u32,
     },
-    Shuffle,
+    Shuffle {},
     /// Shuffle your hand into your library and draw hand_size.
     Mulligan {
         hand_size: u32,
@@ -330,8 +340,9 @@ pub enum PlayAction {
         card: CardId,
         tapped: bool,
     },
-    UntapAll,
-    /// Transform / flip a double-faced card.
+    UntapAll {},
+    /// Transform / flip a double-faced card. On a card the table can't see (unrevealed in your
+    /// hand, a face-down permanent) it turns silently, with no log line.
     ToggleFace {
         card: CardId,
     },
@@ -353,7 +364,9 @@ pub enum PlayAction {
     /// Add delta (negative removes) to a named counter ("+1/+1", "loyalty", "time", …) on a
     /// card you control on the battlefield, or your own in your graveyard, exile or command
     /// zone (suspend: exile it first) — never in a hand, library or sideboard. A change that
-    /// leaves the count as it was (removing at zero) is refused.
+    /// leaves the count as it was (removing at zero) is refused. A card carries at most
+    /// 12 different counters; a name new on it is ≤ 24 characters, 48 bytes (one it already
+    /// carries always moves).
     Counter {
         card: CardId,
         name: String,
@@ -410,7 +423,8 @@ pub enum PlayAction {
         to: SeatId,
     },
     /// Create count (1–20) identical tokens on your battlefield, side by side; optional
-    /// type_line, power_toughness ("2/2"), colors (W U B R G).
+    /// type_line, power_toughness ("2/2"), colors (W U B R G). You may have at most 400 tokens
+    /// on the table (copies included): past that it is refused whole, none made.
     CreateToken {
         name: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -435,7 +449,7 @@ pub enum PlayAction {
     },
     /// Token copy, on your battlefield (beside the original if yours), of a card you can see
     /// on any seat's battlefield, graveyard, exile or command zone — never a hand, library or
-    /// sideboard. No counters: add them yourself.
+    /// sideboard. No counters: add them yourself. It counts toward your 400 tokens.
     CloneCard {
         card: CardId,
     },
@@ -474,7 +488,7 @@ pub enum PlayAction {
         value: Option<PlayDayNight>,
     },
     /// End your turn: the next seat still in the game becomes active.
-    PassTurn,
+    PassTurn {},
     /// Move the turn's phase pointer (shared, enforces nothing).
     SetPhase {
         phase: PlayPhase,
@@ -486,7 +500,7 @@ pub enum PlayAction {
         #[schemars(with = "u32")]
         count: Option<u32>,
     },
-    FlipCoin,
+    FlipCoin {},
     /// The table picks count (1–20; more than your hand = all of it) cards at random from
     /// YOUR hand — every card equally, revealed, shown or not — and discards, exiles or
     /// reveals them (they stay in hand, revealed as by reveal_hand). A card leaving your hand
@@ -523,14 +537,15 @@ pub enum PlayAction {
         n: u32,
     },
     /// Look through your library, in `peek` (to you alone).
-    SearchLibrary,
+    SearchLibrary {},
     /// You are out of the game (the last seat standing wins).
-    Concede,
+    Concede {},
     /// Move 1–400 distinct cards you control (none from a library) to one zone in ONE move,
-    /// all or nothing; battlefield arrivals enter front face up (face_down: all face down).
-    /// Into the library, graveyard, exile or command zone the list is the final top-to-bottom
-    /// order: top (default) puts the first on top, bottom the last at the very bottom,
-    /// from_top n the first n-th from the top.
+    /// all or nothing; battlefield arrivals enter front face up. face_down: all onto the
+    /// battlefield face down, or with zone exile into
+    /// exile face down with only you allowed to look. Into the library, graveyard, exile or
+    /// command zone the list is the final top-to-bottom order: top (default) puts the first on
+    /// top, bottom the last at the very bottom, from_top n the first n-th from the top.
     MoveCards {
         cards: Vec<CardId>,
         zone: PlayZone,
@@ -546,8 +561,10 @@ pub enum PlayAction {
         cards: Vec<CardId>,
         tapped: bool,
     },
-    /// Add delta to a named counter on 1–400 distinct permanents you control as one move,
-    /// all or nothing.
+    /// Add delta to a named counter on 1–400 distinct cards as one move, each one counter
+    /// takes. A card counter would refuse refuses the whole move; one the step would not
+    /// change (removing one it lacks) is skipped, and the move is refused only when none
+    /// would change. A new name on a card already at 12 counters refuses the whole move.
     CounterCards {
         cards: Vec<CardId>,
         name: String,
@@ -570,7 +587,7 @@ impl From<PlayAction> for Action {
     fn from(action: PlayAction) -> Self {
         match action {
             PlayAction::Draw { n } => Action::Draw { n },
-            PlayAction::Shuffle => Action::Shuffle,
+            PlayAction::Shuffle {} => Action::Shuffle,
             PlayAction::Mulligan { hand_size } => Action::Mulligan { hand_size },
             PlayAction::MoveCard {
                 card,
@@ -620,7 +637,7 @@ impl From<PlayAction> for Action {
             PlayAction::RevealTop { n } => Action::RevealTop { n },
             PlayAction::KeepTopRevealed { on } => Action::KeepTopRevealed { on },
             PlayAction::Tap { card, tapped } => Action::Tap { card, tapped },
-            PlayAction::UntapAll => Action::UntapAll,
+            PlayAction::UntapAll {} => Action::UntapAll,
             PlayAction::ToggleFace { card } => Action::ToggleFace { card },
             PlayAction::SetFaceDown { card, face_down } => Action::SetFaceDown { card, face_down },
             PlayAction::LetLook { card, seat } => Action::LetLook { card, seat },
@@ -668,12 +685,12 @@ impl From<PlayAction> for Action {
             PlayAction::SetDayNight { value } => Action::SetDayNight {
                 value: value.map(Into::into),
             },
-            PlayAction::PassTurn => Action::PassTurn,
+            PlayAction::PassTurn {} => Action::PassTurn,
             PlayAction::SetPhase { phase } => Action::SetPhase {
                 phase: phase.into(),
             },
             PlayAction::Roll { sides, count } => Action::Roll { sides, count },
-            PlayAction::FlipCoin => Action::FlipCoin,
+            PlayAction::FlipCoin {} => Action::FlipCoin,
             PlayAction::RandomFromHand { count, outcome } => Action::RandomFromHand {
                 count,
                 outcome: outcome.into(),
@@ -686,8 +703,8 @@ impl From<PlayAction> for Action {
             PlayAction::RandomPlayer { opponent } => Action::RandomPlayer { opponent },
             PlayAction::Chat { text } => Action::Chat { text },
             PlayAction::LookTop { n } => Action::LookTop { n },
-            PlayAction::SearchLibrary => Action::SearchLibrary,
-            PlayAction::Concede => Action::Concede,
+            PlayAction::SearchLibrary {} => Action::SearchLibrary,
+            PlayAction::Concede {} => Action::Concede,
             PlayAction::MoveCards {
                 cards,
                 zone,
@@ -869,8 +886,8 @@ pub fn tool() -> Tool {
              `removed_card_ids` (cards now out of your sight or off the table, and the old id of a \
              card given a new one): use it for your moves, and get_play_table when you need the \
              whole board. A card gets a new id on a shuffle, mulligan or redraw_hand (library and \
-             hand), on bottom_random, going face down out of a library, an unrevealed hand or your \
-             sideboard, and when a face-down card returns to a hand, library or sideboard: read \
+             hand), on bottom_random, going face down out of a library (one on your revealed \
+             library_top keeps its id), an unrevealed hand or your sideboard, and when a face-down card returns to a hand, library or sideboard: read \
              the new id from the answer; a later move in the same batch naming the old id is \
              refused as an unknown card, so end the batch there. Pass after_log_id on your moves \
              too, or chat between them can go unseen. {PLAY_CARVE_OUT}"
@@ -913,7 +930,7 @@ fn requested_moves(
     let last = moves.len() - 1;
     if moves[..last]
         .iter()
-        .any(|m| matches!(m, PlayAction::LookTop { .. } | PlayAction::SearchLibrary))
+        .any(|m| matches!(m, PlayAction::LookTop { .. } | PlayAction::SearchLibrary {}))
     {
         return Err(ToolFailure::new(
             "look_top and search_library can only be the last move of `actions` (what you do \
@@ -1017,7 +1034,7 @@ mod tests {
     fn every_offered_move() -> Vec<PlayAction> {
         vec![
             PlayAction::Draw { n: 1 },
-            PlayAction::Shuffle,
+            PlayAction::Shuffle {},
             PlayAction::Mulligan { hand_size: 6 },
             PlayAction::MoveCard {
                 card: 1,
@@ -1058,7 +1075,7 @@ mod tests {
                 card: 1,
                 tapped: true,
             },
-            PlayAction::UntapAll,
+            PlayAction::UntapAll {},
             PlayAction::ToggleFace { card: 1 },
             PlayAction::SetFaceDown {
                 card: 1,
@@ -1125,7 +1142,7 @@ mod tests {
             PlayAction::SetDayNight {
                 value: Some(PlayDayNight::Night),
             },
-            PlayAction::PassTurn,
+            PlayAction::PassTurn {},
             PlayAction::SetPhase {
                 phase: PlayPhase::Combat,
             },
@@ -1133,7 +1150,7 @@ mod tests {
                 sides: 20,
                 count: Some(3),
             },
-            PlayAction::FlipCoin,
+            PlayAction::FlipCoin {},
             PlayAction::RandomFromHand {
                 count: 2,
                 outcome: PlayRandomHandOutcome::Discard,
@@ -1148,8 +1165,8 @@ mod tests {
                 text: "hi".to_string(),
             },
             PlayAction::LookTop { n: 3 },
-            PlayAction::SearchLibrary,
-            PlayAction::Concede,
+            PlayAction::SearchLibrary {},
+            PlayAction::Concede {},
             PlayAction::MoveCards {
                 cards: vec![1, 2],
                 zone: PlayZone::Graveyard,
@@ -1221,6 +1238,113 @@ mod tests {
             x: 0.5,
             y: 0.5
         }));
+    }
+
+    /// The engine's own tag for an action. Exhaustive on purpose — no wildcard — so a new
+    /// `Action` variant fails to compile here too; each string is checked against serde below.
+    fn engine_tag(action: &Action) -> &'static str {
+        match action {
+            Action::Draw { .. } => "draw",
+            Action::Shuffle => "shuffle",
+            Action::Mulligan { .. } => "mulligan",
+            Action::MoveCard { .. } => "move_card",
+            Action::MoveLibraryCard { .. } => "move_library_card",
+            Action::ReorderTop { .. } => "reorder_top",
+            Action::BottomRandom { .. } => "bottom_random",
+            Action::MoveFromLibrary { .. } => "move_from_library",
+            Action::RevealTop { .. } => "reveal_top",
+            Action::KeepTopRevealed { .. } => "keep_top_revealed",
+            Action::SetPosition { .. } => "set_position",
+            Action::Tap { .. } => "tap",
+            Action::UntapAll => "untap_all",
+            Action::ToggleFace { .. } => "toggle_face",
+            Action::SetFaceDown { .. } => "set_face_down",
+            Action::LetLook { .. } => "let_look",
+            Action::Counter { .. } => "counter",
+            Action::CommanderCast { .. } => "commander_cast",
+            Action::Reveal { .. } => "reveal",
+            Action::RevealHand { .. } => "reveal_hand",
+            Action::ShowHand { .. } => "show_hand",
+            Action::Attach { .. } => "attach",
+            Action::TakeControl { .. } => "take_control",
+            Action::GiveControl { .. } => "give_control",
+            Action::CreateToken { .. } => "create_token",
+            Action::CloneCard { .. } => "clone_card",
+            Action::Life { .. } => "life",
+            Action::PlayerCounter { .. } => "player_counter",
+            Action::CommanderDamage { .. } => "commander_damage",
+            Action::SetDesignation { .. } => "set_designation",
+            Action::SetSeatFlag { .. } => "set_seat_flag",
+            Action::SetDayNight { .. } => "set_day_night",
+            Action::PassTurn => "pass_turn",
+            Action::SetPhase { .. } => "set_phase",
+            Action::SetActive { .. } => "set_active",
+            Action::Roll { .. } => "roll",
+            Action::FlipCoin => "flip_coin",
+            Action::RandomFromHand { .. } => "random_from_hand",
+            Action::RandomCard { .. } => "random_card",
+            Action::RandomPlayer { .. } => "random_player",
+            Action::Chat { .. } => "chat",
+            Action::LookTop { .. } => "look_top",
+            Action::SearchLibrary => "search_library",
+            Action::Concede => "concede",
+            Action::EndGame { .. } => "end_game",
+            Action::MoveCards { .. } => "move_cards",
+            Action::TapCards { .. } => "tap_cards",
+            Action::CounterCards { .. } => "counter_cards",
+            Action::RedrawHand { .. } => "redraw_hand",
+        }
+    }
+
+    #[test]
+    fn every_offered_engine_action_has_a_twin_in_the_mirror() {
+        use std::collections::BTreeSet;
+        // One of every engine action: the mirror's samples plus the three never offered.
+        let mut engine: Vec<Action> = every_offered_move().into_iter().map(Action::from).collect();
+        engine.extend([
+            Action::SetActive { seat: 1 },
+            Action::EndGame { winner: None },
+            Action::SetPosition {
+                card: 1,
+                x: 0.5,
+                y: 0.5,
+            },
+        ]);
+        for action in &engine {
+            assert_eq!(
+                engine_tag(action),
+                tag(&serde_json::to_value(action).unwrap()),
+                "{action:?}"
+            );
+        }
+        // Every engine tag, read off the engine's own derived declaration (not a list kept by
+        // hand): an engine action with no sample above — an offered one nobody mirrored — is
+        // missing from `engine` and fails here.
+        let decl = <Action as ts_rs::TS>::decl(&ts_rs::Config::new());
+        let declared: BTreeSet<String> = decl
+            .split("\"type\": \"")
+            .skip(1)
+            .filter_map(|rest| rest.split('"').next())
+            .map(str::to_string)
+            .collect();
+        let sampled: BTreeSet<String> = engine.iter().map(|a| engine_tag(a).to_string()).collect();
+        assert_eq!(sampled, declared);
+        // The offered ones are exactly the mirror's, each read as a `PlayAction`.
+        let offered_tags: BTreeSet<String> = engine
+            .iter()
+            .filter(|a| offered(a))
+            .map(|a| engine_tag(a).to_string())
+            .collect();
+        let mirrored: BTreeSet<String> = every_offered_move()
+            .iter()
+            .map(|m| tag(&serde_json::to_value(m).unwrap()))
+            .collect();
+        assert_eq!(offered_tags, mirrored);
+        for action in engine.iter().filter(|a| offered(a)) {
+            let json = serde_json::to_value(action).unwrap();
+            serde_json::from_value::<PlayAction>(json.clone())
+                .unwrap_or_else(|e| panic!("{json}: {e}"));
+        }
     }
 
     #[test]
@@ -1422,9 +1546,28 @@ mod tests {
             "exile",
             "commander tax",
             "citys_blessing",
+            // The many-card moves say what the engine does: counter_cards skips a no-op card,
+            // move_cards exiles face down too.
+            "is skipped",
+            "exile face down with only you allowed to look",
+            // The engine's caps: per-card counter names, a seat's live tokens.
+            "12 different counters",
+            "refuses the whole move",
+            "at most 400 tokens",
+            "your 400 tokens",
+            "turns silently",
         ] {
             assert!(text.contains(needle), "{needle}: {text}");
         }
+        // The re-mint rules live in the tool description, beside `removed_card_ids`: a shown
+        // top keeps its id going face down off the library.
+        let description = tool().description.unwrap_or_default();
+        assert!(description.contains("keeps its id"), "{description}");
+        // The numbers those descriptions spell out are the engine's.
+        assert_eq!(crate::play::types::MAX_CARD_COUNTERS, 12);
+        assert_eq!(crate::play::types::MAX_COUNTER_NAME, 24);
+        assert_eq!(crate::play::types::MAX_PLAYER_COUNTER_NAME_BYTES, 48);
+        assert_eq!(crate::play::engine::MAX_SEAT_TOKENS, 400);
     }
 
     #[test]
@@ -1555,23 +1698,122 @@ mod tests {
         let (moves, batch) = requested_moves(Some(draw()), None).unwrap();
         assert_eq!((moves.len(), batch), (1, false));
         let (moves, batch) =
-            requested_moves(None, Some(vec![draw(), PlayAction::UntapAll])).unwrap();
+            requested_moves(None, Some(vec![draw(), PlayAction::UntapAll {}])).unwrap();
         assert_eq!((moves.len(), batch), (2, true));
         // Both, neither, none, too many: refused before anything is applied.
         assert!(refused(Some(draw()), Some(vec![draw()])).contains("not both"));
         assert!(refused(None, None).contains("give `action`"));
         assert!(refused(None, Some(Vec::new())).contains("1 to 20"));
-        let full = vec![PlayAction::Shuffle; MAX_BATCH_ACTIONS];
+        let full = vec![PlayAction::Shuffle {}; MAX_BATCH_ACTIONS];
         assert!(requested_moves(None, Some(full.clone())).is_ok());
         let mut over = full;
-        over.push(PlayAction::Shuffle);
+        over.push(PlayAction::Shuffle {});
         assert!(refused(None, Some(over)).contains("1 to 20"));
         // A peek may end a batch, never sit inside one.
         assert!(requested_moves(None, Some(vec![draw(), PlayAction::LookTop { n: 2 }])).is_ok());
-        for peek in [PlayAction::LookTop { n: 2 }, PlayAction::SearchLibrary] {
+        for peek in [PlayAction::LookTop { n: 2 }, PlayAction::SearchLibrary {}] {
             let message = refused(None, Some(vec![peek, draw()]));
             assert!(message.contains("only be the last move"), "{message}");
             assert!(message.contains("nothing was changed"), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_move_with_a_key_it_does_not_take_is_refused_not_made_another_way() {
+        // An optional field's absence means a different move, so a misspelled one must never
+        // be dropped: each of these would otherwise be a logged, broadcast, non-undoable move
+        // other than the one asked for (the whole hand shown, an exile face up, a look to
+        // nobody, day/night cleared, a pick from the whole zone).
+        for (stray, misspelled) in [
+            (
+                serde_json::json!({ "type": "show_hand", "seat": 1, "card_ids": [42], "shown": true }),
+                "card_ids",
+            ),
+            (
+                serde_json::json!({ "type": "move_card", "card": 5, "zone": "exile", "facedown": true }),
+                "facedown",
+            ),
+            (
+                serde_json::json!({ "type": "let_look", "card": 9, "to": 1 }),
+                "to",
+            ),
+            (
+                serde_json::json!({ "type": "set_day_night", "day_night": "night" }),
+                "day_night",
+            ),
+            (
+                serde_json::json!({ "type": "random_card", "seat": 1, "zone": "graveyard", "card": [3] }),
+                "card",
+            ),
+            (
+                serde_json::json!({ "type": "move_cards", "cards": [1], "zone": "exile", "facedown": true }),
+                "facedown",
+            ),
+            // A move without fields takes no stray key either.
+            (
+                serde_json::json!({ "type": "untap_all", "oops": 1 }),
+                "oops",
+            ),
+            (serde_json::json!({ "type": "concede", "seat": 2 }), "seat"),
+        ] {
+            let err = serde_json::from_value::<PlayAction>(stray.clone())
+                .expect_err(&stray.to_string())
+                .to_string();
+            assert!(err.contains(&format!("`{misspelled}`")), "{stray}: {err}");
+        }
+        // The placement's object form takes its one key only.
+        let stray = serde_json::json!({ "type": "move_card", "card": 5, "zone": "library",
+            "placement": { "from_top": 2, "face_down": true } });
+        assert!(serde_json::from_value::<PlayAction>(stray).is_err());
+        // A stray key in any move of a batch refuses the whole call's arguments — they are
+        // read before anything is applied.
+        let batch = serde_json::json!({ "room_code": "ABCD", "actions": [
+            { "type": "untap_all" },
+            { "type": "move_card", "card": 5, "zone": "exile", "facedown": true },
+        ] });
+        assert!(serde_json::from_value::<PlayActionInput>(batch).is_err());
+        // `null` for an optional field is still absent, and every move without fields parses
+        // bare.
+        let parsed: PlayAction = serde_json::from_value(
+            serde_json::json!({ "type": "show_hand", "seat": 1, "cards": null, "shown": true }),
+        )
+        .unwrap();
+        assert_eq!(
+            Action::from(parsed),
+            Action::ShowHand {
+                seat: 1,
+                cards: None,
+                shown: true
+            }
+        );
+        for bare in [
+            "shuffle",
+            "untap_all",
+            "pass_turn",
+            "flip_coin",
+            "search_library",
+            "concede",
+            "random_player",
+            "redraw_hand",
+            "set_day_night",
+        ] {
+            serde_json::from_value::<PlayAction>(serde_json::json!({ "type": bare }))
+                .unwrap_or_else(|e| panic!("{bare}: {e}"));
+        }
+    }
+
+    #[test]
+    fn the_schema_closes_every_move_to_the_keys_it_shows() {
+        // The advertised schema says what serde enforces: no move takes a key it doesn't list.
+        let schema = serde_json::Value::Object((*input_schema::<PlayActionInput>()).clone());
+        for mirrored in every_offered_move() {
+            let tag = tag(&serde_json::to_value(&mirrored).unwrap());
+            let variant = variant_schema(&schema, &tag).expect("in the schema");
+            assert_eq!(
+                variant.get("additionalProperties"),
+                Some(&serde_json::Value::Bool(false)),
+                "{tag}: {variant:?}"
+            );
         }
     }
 

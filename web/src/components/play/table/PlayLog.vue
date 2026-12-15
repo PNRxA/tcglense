@@ -38,14 +38,25 @@ function colorFor(entry: PlayLogEntry): string | undefined {
   return seat ? seatColor(seat.seat_index) : undefined
 }
 
-// A log you have to scroll to read is a log nobody reads: follow the tail.
+// A log you have to scroll to read is a log nobody reads: follow the tail. Keyed on the
+// newest entry's id, not the length — the store keeps the newest 300, so past that every new
+// line also drops the oldest and the length stops changing.
 watch(
-  () => entries.value.length,
+  () => entries.value[entries.value.length - 1]?.id,
   async () => {
     await nextTick()
     const el = list.value
     if (el) el.scrollTop = el.scrollHeight
   },
+)
+// …and open on it: the list is a fresh element whenever it appears (a sheet mounts the log
+// as it opens; the desktop panel re-creates it on expanding), which starts at the top.
+watch(
+  list,
+  (el) => {
+    if (el) el.scrollTop = el.scrollHeight
+  },
+  { flush: 'post' },
 )
 
 /**

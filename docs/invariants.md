@@ -134,8 +134,9 @@ handlers `api/src/handlers/oauth/`, wire shapes in
   a short lead plus a compact list the card shows on a phone. The `mcp` entry also states what
   the grant can **never** do (`notGranted`: the email address, changing account settings
   (the username and display currency are read, never written) and the password,
-  API keys and connected apps, where alerts are sent, the user's own play seat or any seat's
-  hidden cards, photo scanning) —
+  API keys and connected apps, where alerts are sent, the user's own play seat, any other
+  seat's hidden cards except those shown to the assistant's seat or that it controls, photo
+  scanning) —
   a new tool that reaches any of those must change that line too. The MCP grant's prompts
   (static text) and deck resources (the read `get_deck` / `list_decks` already perform) add
   no power, so they need no wording of their own — a prompt or resource that did would.
@@ -323,8 +324,15 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   schema's property names to be exactly the keys serde accepts: a write tool's input struct
   takes no `#[serde(alias)]` (serde would accept a key the schema does not show, and the seam
   would refuse it). The check is **top-level only**: a stray key inside an item of a list
-  argument (`items: [{…, preview: true}]`) or inside `play_action`'s tagged `action` is still
-  dropped by serde, as it always was.
+  argument (`items: [{…, preview: true}]`) is still dropped by serde, as it always was. A
+  `play_action` move (`action`, or any item of `actions`) is the exception, closed by serde
+  itself: `PlayAction` is `deny_unknown_fields` (its field-less moves are empty struct
+  variants — serde ignores extra keys on an internally tagged *unit* variant), because an
+  optional field's absence there is a *different* move (no `cards` = the whole hand shown, no
+  `face_down` = exiled face up), so a misspelled key is the JSON-RPC `-32602` naming it, read
+  before any move of the call is made; `null` still means absent (`action.rs`
+  `a_move_with_a_key_it_does_not_take_is_refused_not_made_another_way`,
+  `security_tests::mcp_play` `a_move_with_a_key_it_does_not_take_is_refused_and_nothing_moves`).
   Read tools are not guarded — an ignored argument on a read changes nothing.
   Pinned by `server.rs` `a_write_tool_refuses_an_argument_its_schema_does_not_declare` and
   `security_tests::mcp_preview_refusals` (every preview-less write tool, the database — and the
@@ -447,7 +455,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (`the_tool_list_stays_under_its_byte_budget`); `print_tool_sizes` (`#[ignore]`d: `cargo test
   --bin tcglense-api print_tool_sizes -- --ignored --nocapture`) shows where the bytes are. A new
   tool or a longer description that trips the budget trims first and raises it deliberately
-  (250,300 bytes before the diet, 157,908 after; the budget is that rounded up to 155 KiB).
+  (250,300 bytes before the diet, 157,908 after, 160,279 with `play_action`'s closed moves; the budget is that rounded up to 157 KiB).
 - **A tool definition is prompt text: model-facing words only, each fact once.** The `///` doc
   comments on an MCP input type — its fields, the type and its enum variants — become the
   schema's descriptions, served to the model on every connection: implementer notes (a REST
@@ -885,7 +893,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `{ deck_id?, handle?, precon?, kind, <kind>: … }`, a compact projection (`tools/deck_analysis/`) of the REST
   DTO that drops presentation-only fields and full card payloads (cards become `CardLine`s)
   but never a caveat: a `null` stays `null` (unknown, never zero or `[]`), the bracket stays
-  a floor (2, 3 or 4) with a static note and is `null` off Commander, `odds` keeps `is_floor`
+  a floor (2, 3, 4 or 5) with a static note, carries `rules_as_of`/`rules_source`, and is `null` off Commander, `odds` keeps `is_floor`
   (per condition and overall) and its `caveats` (the role floor, the command zone), combos keep
   `available: false` ≠ "no combos", mana keeps its `caveats` and `unchecked_count`, pricing's
   `total_usd` is the deck's value, the goldfish echoes its seed, and every capped list keeps
@@ -1143,7 +1151,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   only be the **last** move, both before anything is applied (what follows a peek depends on
   what it shows, and an answer carries one peek under one cap); the answer's log window grows
   by one line per move beyond the first. **The rate is the socket's.** The HTTP limiters charge a
-  call, not a move, so each assistant seat carries the socket's own bucket (`play/bucket.rs`,
+  call, not a move, so each assistant seat carries the socket's own bucket (`handlers/tools/play/bucket.rs`,
   20/s, burst 40; one per seat on the live `Room`, in memory only — a room back from eviction
   starts it full): under the table lock, after `adopt` and before anything is applied, the call
   takes one token per move for the whole batch (`take_n`, all or nothing) — a single move is a
@@ -1160,11 +1168,12 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (never a made-up centre) so the engine's auto-layout files the card into its type's row —
   the descriptions tell the assistant to omit them; the conversion is an exhaustive
   `match`, `action::offered` is an exhaustive `match` over `Action` (checked at run time
-  too), and a test pins every offered tag through serde both ways (42 of them, the no-look
-  `move_from_library`, `reveal_top` and `keep_top_revealed`, the hand's `reveal_hand` and
-  `show_hand`, `let_look`, `commander_cast`, `set_designation`, `set_seat_flag`,
-  `set_day_night`, the at-random `random_from_hand` / `random_card` / `random_player` and the
-  `{ from_top: n }` placement included) — `set_active` / `end_game`
+  too), and a test pins every offered tag through serde both ways (46 of them — every engine
+  tag but the three below, the many-card `move_cards` / `tap_cards` / `counter_cards`,
+  `redraw_hand` and `give_control` included — and the `{ from_top: n }` placement), checking
+  them against the tags of the engine's own derived declaration so an offered action with no
+  twin fails it (`every_offered_engine_action_has_a_twin_in_the_mirror`); a key a move does
+  not list is refused (`deny_unknown_fields`, § dispatch seam above) — `set_active` / `end_game`
   (the host's; an assistant seat never is) and `set_position` (a screen drag) are never
   offered. A seat's revealed library top is public, so the table answer carries it as cards
   (`PlaySeat::library_top`, top first, shed like the other cards and, as a last resort, cut
@@ -1221,8 +1230,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   effect on `detail: "summary"`). `tools/play/view.rs` then sheds in a
   fixed order — rules text, older log, graveyard/exile contents, then every card's cost, type
   line and stats — and as a last resort cuts whole cards from the end of the longest lists
-  (other seats' battlefields, then the assistant's, then command zones, revealed library tops
-  and revealed cards, the assistant's own hand last), each cut list named in `omitted` with "N
+  (other seats' battlefields, then the assistant's, then command zones, revealed library tops,
+  the other seats' revealed or shown hand cards and the assistant's own sideboard — its
+  `sideboard_count` stays — the assistant's own hand last), each cut list named in `omitted` with "N
   of M cards shown" (at a budget barely above the seats themselves, those notes fold into one
   with the summed counts — still counted): a table read never exceeds `MAX_TABLE_BYTES` whatever
   the board — the table and the summary both carry the shared state (the monarch, the
@@ -1902,18 +1912,29 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   partition of the deck — and it holds **every** row, maybeboards included, because the list a
   page narrows by it shows them (the counts don't). Three route mirrors, like every analysis read.
   **The bracket estimate is a floor, not a verdict** (`analysis::bracket`): it reports the
-  lowest of Wizards' rungs the deck's cards don't rule out and is **only ever 2, 3 or 4** —
-  1 (Exhibition) and 5 (cEDH) are claims about *intent*, so asserting either from a list would
-  be inventing a fact. It answers `null` for every format but `commander`, the one the ladder
-  is defined for. Only two categories decide the number (any mass land denial, or more than
-  three Game Changers, is bracket 4; one to three Game Changers is 3); extra turns and tutors
-  are **reported and never decisive**, because what brackets 2 and 3 actually forbid —
-  *chaining* extra turns — isn't in the list, and a caveat saying so ships with every response.
+  lowest of Wizards' rungs the deck's cards don't rule out and is **only ever 2, 3, 4 or 5,
+  never 1** — bracket 1 (Exhibition) shares bracket 2's card restrictions and differs only in
+  *intent*, so asserting it from a list would be inventing a fact, while bracket 5 (Unlimited)
+  is "no restrictions" and a list *can* establish it. It answers `null` for every format but
+  `commander`, the one the ladder is defined for. Only two categories decide the number: any
+  mass land denial or more than six Game Changers is bracket 5, four to six Game Changers is
+  4, one to three is 3, none of either is 2 (`exhibition_possible` is exactly `bracket == 2`).
+  Extra turns and tutors are **reported and never decisive** — the extra-turn rule is about
+  *intent* to take more than one (a caveat flags more than one such card), and no bracket
+  limits tutors. **Fast mana is not modelled**: brackets 3 and 4 cap fast-mana Game Changers,
+  but `game_changer` is a plain boolean and a hard-coded name list would reproduce Wizards'
+  curation, so a caveat says so instead — unseen fast mana can only push a deck higher, so the
+  floor holds. The rules version is on the wire: `BRACKET_RULES_AS_OF` + `BRACKET_RULES_SOURCE`
+  ride every estimate as `rules_as_of`/`rules_source` — the date and URL of the Wizards
+  announcement the encoded rules come from — and **are bumped together with the encoded rules
+  whenever Wizards publishes a revision**; a pure rewording of our own descriptions or caveats
+  with no upstream change does not bump them (`docs/operations.md` § Updating the Commander
+  bracket rules).
   Game Changers are read off the catalog's `game_changer` column (Wizards' curated list,
   published on the card); the other three are a **grammar over oracle text**
   (`analysis/signals/bracket.rs`) built on `rules`'s `ability_lines`/`has_word` rather than a second
-  copy of them — same stance as the construction rules, since a false positive costs a player
-  two brackets: every predicate declines when unsure, and every counted card rides the
+  copy of them — same stance as the construction rules, since a false positive can cost a player
+  three brackets (one mass land denial card is 2 → 5): every predicate declines when unsure, and every counted card rides the
   response so the number can be audited. The ladder's labels **ship in the payload** instead
   of being mirrored client-side like the format table above: the panel that draws them doesn't
   exist until the response lands, so a mirror would buy nothing and could drift.
@@ -2299,14 +2320,23 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `America/Los_Angeles`, the queue an hour earlier), Wizards' convention applied to the
   drop's **first** catalog date by `catalog::releases::secret_lair_sale_schedule` (it lives
   beside the release definition and only the calendar reads it — the heads-ups don't),
-  **Monday-gated** (any other day is `null` — declines when unsure), given only when the
+  gated to a **Monday, or a date on the curated confirmed-sale-days list**
+  (`SECRET_LAIR_OFF_MONDAY_SALE_DAYS`, issue #750 — an off-Monday date joins only when
+  Wizards' own announcement puts a regular online sale on the Secret Lair storefront that day,
+  never a convention/promo item; date-keyed, so another drop first dated that day shares the
+  schedule; any other day is `null` — declines when unsure), given only when the
   listed `released_at` is the drop's `first_released_at` (a window holding only a drop's
   later straggler cards gets `null`, never a countdown to a sale that already happened —
   so `sld_drops_releasing` reads a drop's cards up to `to` with no lower bound, judging
   membership and `released_at` on the in-window ones alone), drops only (never a set, `slz`
   included), computed without the clock, and worded as "usual" wherever shown (the SPA shows one
   countdown per sale instant over the drops sharing it — `monthItems` — and it hides at the
-  start; it never claims stock) — nothing per-user rides the read (CDN/ETag
+  start; it never claims stock). Beside it, `sale_time_unknown` (decided in the same
+  `release_calendar` spot, no clock) is `true` exactly when a drop is listed on its **first**
+  date and the schedule declined — `false` for a drop with a `sale` and for a straggler
+  listing (that sale already happened; it isn't unknown); the SPA words it as "sale time not
+  known" on an upcoming drop and MCP `list_releases` sends it only when `true` — never "no
+  sale" or "no queue" — nothing per-user rides the read (CDN/ETag
   cached in the public group; the SPA asks for a **month-aligned** window so one URL serves a
   whole month), a set nests the precons and sealed products of its whole catalog **group**
   (root + `parent_set_code` children — a Commander precon lives in the `…c` child), a drop's
@@ -2383,7 +2413,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `engine::apply` (one seat's `Action`), `engine::start_game` (lobby → playing) and
   `engine::set_connected` (presence) — and each of them, on success, bumps `state.version` by
   **exactly one**, appends **at most one** log line (`SetPosition` appends none; a dragged
-  card must not narrate itself 40 times) and reports what it touched in `Changes`. That
+  card must not narrate itself 40 times — nor does a `ToggleFace` of a card the table can't
+  read, a private read whose every line would say the hidden card is double-faced) and reports what it touched in `Changes`. That
   one-version-one-step rule *is* the socket's ordering contract, so nothing may write
   `version`, `log` or a zone list from outside. `Changes::log_from` is computed **after** the
   `MAX_LOG` (300) trim, by `log::settle_log`, so `state.log[log_from..]` is exactly the
@@ -2461,11 +2492,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (a shown library top never makes a sideboard card visible: `shown` only ever matches a
   `Zone::Library` card), and an
   action naming another seat's sideboard card answers `NoSuchCard` **before** any zone or
-  ownership answer (`table::unseen_sideboard`, in `controlled` and the paths that look a
-  card up without it: `take_control`, an `attach` target, `clone_card`; `move_library_card`
-  answers `NoSuchCard` for **any** card the actor does not own before its zone check, which
-  covers another seat's sideboard too) — exactly a
-  made-up id, no existence oracle; `CardDef.is_sideboard` is load-time only — `start_game`
+  ownership answer — exactly a made-up id, no existence oracle; `CardDef.is_sideboard` is load-time only — `start_game`
   reads it off `SeatState.deck` and clears it on the seated instance, so no table card ever
   says it came from a sideboard (a revealed or played one has a main-deck copy's def); a **face-down battlefield card** is a `CardView`
   with `def: None` for everyone but its controller — an id with no identity, which is why
@@ -2528,7 +2555,13 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `removed`, which would hand that viewer the new id. Either leak would link a public id to a
   face-down card. The old id also leaves `peeked` and `Changes::cards`. `toggle_face`
   refuses a face-down exiled card (`WrongZone`: "transformed" vs "turned over" would say
-  whether it is double-faced), and `move_card` ignores — never refuses — a `face` for a card
+  whether it is double-faced), and on any other card the table can't read (an unrevealed hand
+  card — shown to a seat or not — or a face-down permanent, `log::public_name` `None`) it is a
+  **private read**: the face flips and the version moves, but **no log line** (any line would
+  say the card has a back — the SPA offers "Transform" only then) and the card goes only to the
+  viewers who may read it (`Changes::readers_only`: `patch_for` tells anyone `sees_def` says
+  no to nothing — no id in `removed`, and no unchanged scrubbed view of a face-down permanent
+  in `cards`; only the version moves for them), and `move_card` ignores — never refuses — a `face` for a card
   the actor can't read, so accept-or-refuse can't say whether it has a back. `patch_for` puts a
   card that changed *into* a zone this viewer may not see into `removed` alongside cards that
   actually left the table — indistinguishable on the wire on purpose. The log is the same
@@ -2556,7 +2589,13 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   face's type (for `move_card`'s optional `face`, the face it enters showing), and a card going on **face down** always takes the
   creature row (a face-down permanent is a 2/2 creature) — filing it by its real type would
   tell every viewer whether the morph is a land, a leak no view filter could catch because
-  `x`/`y` are public (`engine/layout_tests.rs` pins it). The library is addressable only through a **peek**:
+  `x`/`y` are public (`engine/layout_tests.rs` pins it). Nor does a card keep a position
+  off the battlefield: `moves::relocate` puts `x`/`y` back to `0.5` (where every card
+  starts) on every move off it, so a morph dragged to a telling spot, bounced (re-minted) and
+  later discarded carries nothing that links it to the face-down card; and **every** zone
+  change to a zone other than the battlefield lands a card on face `0` (`draw` and the
+  mulligan's hand → library → hand too), so a card turned over in hand never shows its back
+  in a graveyard, on a shown top, or drawn back — a move within one zone keeps its face. The library is addressable only through a **peek**:
   `move_library_card` / `reorder_top` / `bottom_random` accept only ids the seat was shown
   (`SeatState::peeked` — cleared by a shuffle, a mulligan or `redraw_hand`, a draw or a card entering the
   library from another zone, wherever it lands, a `from_top` placement and a batch's included; a peeked card
@@ -2593,12 +2632,34 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   the ordered zones — library, graveyard, exile, command — and is **ignored** by the sideboard,
   which (like a hand) keeps the order cards arrive in (still validated: a `from_top: 0` into
   the sideboard is refused like any other).
+- **A refusal is no oracle: one predicate decides `NoSuchCard` for every card-addressing
+  action.** A card the actor's view does not hold — `view::knows_of(card, Some(actor),
+  &shown_library_cards(state))` is false: an unshown library card, another seat's
+  unrevealed hand card (one not shown to the actor), another seat's sideboard card — answers
+  `NoSuchCard`, the code **and** the message a made-up id gets, **before** any zone or
+  ownership answer, at every door: `table::controlled` (every action on a card the actor
+  must hold — `tap`, `set_position`, `toggle_face`, `set_face_down`, `let_look`, `reveal`,
+  `attach`'s card, `give_control`, a `show_hand` list, `move_card` / `move_cards` via
+  `moves::check_move`, `tap_cards`; it refuses **any** library card first, a shown top
+  included — the library doors are the peek-driven ones), `table::known_card` (the reaches
+  that insist on a zone themselves: `take_control`, an `attach` target), `table::tracked_card`
+  (`counter`, `commander_cast`, `counter_cards`), `clone_card` (`sees_def`, stricter), and
+  `random_card`'s `cards`; the library doors keep their own stricter rule (`was_peeked`;
+  `move_library_card` refuses any card the actor does not own first). `NotYourCard` and
+  `WrongZone` only ever describe a card the actor can see (a public one, a hand card
+  revealed or shown to it, a shown library top). Opponents legitimately remember hidden ids —
+  a draw puts every drawn id in everyone else's `removed`, a bounced permanent keeps its
+  public id — so "`NotYourCard` = still in that hand, `NoSuchCard` = gone" would undo the
+  face-down re-mint (probe the ids you know right after a morph: the one that vanished is the
+  morph). Refusals are free, unlogged and version-neutral, so this has to hold for every
+  door; a new card-addressing action goes through one of these lookups, never
+  `state.cards.get` alone (`play/tests/refusal_oracle.rs` probes every door).
 - **A batch is one action over the single actions' own checks and bodies — validate all, then
   mutate.** `move_cards`, `tap_cards` and `counter_cards` (`engine::batch`) act on
   1..=`MAX_BATCH_CARDS` (400, = `MAX_DECK_CARDS`) **distinct** ids; an empty list, a repeat or
   one over the bound is `invalid`. Every id is checked by the very check its single twin makes —
   `moves::check_move` for a move (`controlled` → `answers_to`, so a library card and another
-  seat's sideboard card are `NoSuchCard` — the library stays peek-only — and a face-down exiled
+  seat's sideboard or unrevealed hand card are `NoSuchCard` — the library stays peek-only — and a face-down exiled
   card answers to its owner and its `visible_to` seat; plus the sideboard's `may_enter`, the
   `sees_def` face rule, and `check_placement` once for the batch), `cards::on_own_battlefield`
   for a tap, `cards::countable` (`table::tracked_card`, then the holder) for a counter in any
@@ -2632,7 +2693,12 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   takes no position and no `face` (front face): battlefield arrivals go through `auto_slot` one
   at a time (each placed before the next is slotted, so none share a slot); for an ordered zone
   the list is the moved block's final top-to-bottom order (`from_top: n` = the first listed
-  n-th from the top, the i-th at depth n + i, so a clamped block still keeps list order).
+  n-th from the top of the zone **as it stands without the batch's own cards**, the block
+  contiguous in list order — each card is moved to the bottom by `relocate`, then
+  `batch::place_block` lifts each destination list's cards, as their own run, into place; a
+  borrowed permanent goes to its owner's library and starts that owner's run, never pushing
+  the actor's cards deeper — so a clamped block still keeps list order, a card already in the
+  zone doesn't shift the block, and a batch of one lands where `move_card` puts it).
   **No-ops follow the single action**: `tap` refuses no card already in the requested state,
   so neither does `tap_cards`; `counter` refuses a step that changes nothing, so
   `counter_cards` skips such a card and is refused with `counter`'s own message only when
@@ -2693,10 +2759,11 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   put a hidden id in everyone else's patch). Draws, shuffles, mulligans and the two library
   reads never touch it, and a card put into the library from it clears the peek like any other.
   Nor is it a public zone for the reaches across the table: `view::sees_def` is true there
-  for the owner alone, `clone_card` checks `unseen_sideboard` first (another seat's =
-  `NoSuchCard`) and refuses the actor's own as `WrongZone` (a token copy would show the table
+  for the owner alone, `clone_card` answers another seat's `NoSuchCard` first (`sees_def`)
+  and refuses the actor's own as `WrongZone` (a token copy would show the table
   a hidden card), `TakeControl`/`GiveControl` answer the same pair — and so does
-  `CommanderCast`, which checks `unseen_sideboard` before ownership —, every token (the token
+  `CommanderCast`, through `tracked_card` before ownership (the one `knows_of` rule
+  above) —, every token (the token
   dialog's emblems, dungeons and helper cards, every copy) is `NotSideboardable`, a `MoveCard`
   out of it honours `face` exactly as from a hand, and one into it lands on face `0`. A
   companion is a public command-zone card like any other there: its owner may put counters on
@@ -2714,7 +2781,12 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   clamp swallows whole (life at its floor/ceiling, a player counter / commander damage / card
   counter decremented at zero or incremented at `MAX_TOTAL`) is refused `Invalid` before
   anything is written — never a logged no-op — each arm with its own "already …" message (point
-  (5) of the next rule). A **token** (`def.is_token`) leaving the battlefield is deleted, not moved
+  (5) of the next rule). A seat owns at most `MAX_SEAT_TOKENS` (400, = `MAX_DECK_CARDS`) **live tokens** — those it
+  owns on the battlefield, `clone_card` copies included — so `create_token` (≤ 20 a call) and
+  `clone_card` are refused `Invalid` ("a seat can have at most 400 tokens on the table",
+  nothing made, never cut short) past it (`cards::check_token_room`): a token rides every
+  snapshot to every viewer, and 20 a frame at the socket's rate would otherwise grow the table
+  without end. A **token** (`def.is_token`) leaving the battlefield is deleted, not moved
   (`Changes::removed`) — including a token *printing* loaded from a decklist, which is what
   `is_token` on the `CardDef` is for. Everything else about Magic — priority, timing, the
   stack (not modelled), legality, whether that creature could really attack — is **not
@@ -2784,7 +2856,16 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   the owner, so only the owner counts on it (`controlled`, unchanged). A new path that moves a
   card between zones must clear them too. A **face-down card in exile** takes none (refused in
   `tracked_card`, by who asks alone — see the hidden-information rule) and turning one face
-  down there clears them. (2) **`commander_casts` is a per-card field, not a
+  down there clears them. **A card carries at most `MAX_CARD_COUNTERS` (12, =
+  `MAX_PLAYER_COUNTERS`) names**, checked in the one per-card step both doors share
+  (`cards::counter_change`): a step putting a **new** name on a card past that is refused
+  (`Invalid` "a card can carry at most 12 kinds of counter"), and a new name is held to
+  `players::counter_name_fits` — the player counters' bounds (no control character, ≤ 48
+  bytes) — while a name the card already carries always moves (a table saved before the bounds
+  keeps working; card names are stored as typed, trimmed, never normalised). A batch never
+  skips such a card (it would change): it refuses whole — every patch resends a changed card's
+  whole `counters` map, and the MCP caps' worst case is pinned at 12 names a card.
+  (2) **`commander_casts` is a per-card field, not a
   counter**: it survives every zone change (a commander parked in a sideboard keeps it — seen
   by its owner alone while there, since nobody else gets that card's view) and a library
   re-mint (`library::remint` moves the whole instance under its fresh id, so shuffling a
@@ -2980,7 +3061,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   of it.
 - **The socket bypasses both HTTP limiters, so it has its own.** The per-IP and per-user
   middlewares run on requests; after the upgrade there are none, so `ws.rs` carries a
-  per-connection token bucket (`FRAME_RATE` 20/s, `FRAME_BURST` 40; `play/bucket.rs`, the same
+  per-connection token bucket (`FRAME_RATE` 20/s, `FRAME_BURST` 40; `handlers/tools/play/bucket.rs`, the same
   meter an assistant seat's MCP moves are charged to, per move — § MCP server) that answers an over-rate
   frame with `error { code: "too_fast" }` rather than dropping it silently — not the shared
   `governor` limiter, which is keyed by IP or user and outlives the request. It meters **every

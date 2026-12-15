@@ -114,8 +114,12 @@ export type OAuthAccessDescriptions = {
  *      `get_shared_cards` (owned cards several decks run in more copies than are held);
  *   4. life counter and play table — `list_life_games` / `get_life_game`, `get_deck_records`,
  *      `get_play_table` (a table the user seated their assistant at, as the assistant's own
- *      seat sees it — never the user's hand or any library; and while it sits there, the deck
- *      seal withholds every deck loaded at another seat from every tool until the game ends);
+ *      seat sees it — that seat's own hand and sideboard, and its own library only when it
+ *      looks (`look_top` / `search_library`, answered to it alone); of the other seats' hidden
+ *      cards none (no other hand, no other library) but one shown to that seat (a hand card
+ *      revealed or shown to it, a revealed library top, a face-down exiled card it may look
+ *      at) or a face-down permanent it controls; and while it sits there, the deck seal
+ *      withholds every deck loaded at another seat from every tool until the game ends);
  *   5. account, sharing and alerts — `get_account` (the username, handle and display
  *      currency — never the email), `get_sharing` (what is public, the handle and profile
  *      link), `list_price_alerts` (the alerts, and only *whether* a delivery channel is on —
@@ -157,8 +161,8 @@ export type OAuthAccessDescriptions = {
  *   6. `create_price_alert` / `update_price_alert` / `delete_price_alert`.
  *   `notGranted` names the rest: no tool reads the email or changes account settings (the
  *   username and display currency are read, never written), and none touches API keys,
- *   connected apps, alert delivery channels, the user's own play seat (or any seat's hidden
- *   cards) or photo scanning.
+ *   connected apps, alert delivery channels, the user's own play seat (or another seat's hidden
+ *   cards, except those shown to the assistant's seat or that it controls) or photo scanning.
  *   The grant also serves the server's prompts (`api/src/mcp/prompts/` — static text that
  *   reads nothing) and the user's decks as resources (`api/src/mcp/resources.rs` — the same
  *   read as `get_deck` / `list_decks`), so neither needs wording of its own.
@@ -216,8 +220,8 @@ export const OAUTH_ACCESS_DESCRIPTIONS = {
     notGranted:
       'It can never see your email address, change your account settings or password, ' +
       'manage API keys or connected apps, see or change where your alerts are sent ' +
-      '(Discord, Telegram, email), play your own seat at a play table or see any player’s ' +
-      'hidden cards, or use photo scanning.',
+      '(Discord, Telegram, email), play your own seat at a play table or see another player’s ' +
+      'hidden cards except those shown to its seat or that it controls, or use photo scanning.',
   },
   api: {
     read: {

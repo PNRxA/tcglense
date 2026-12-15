@@ -52,10 +52,10 @@ vi.mock('@/composables/useDetailModalLink', () => ({
 
 const LADDER = [
   { bracket: 1, label: 'Exhibition', description: 'Ultra-casual.' },
-  { bracket: 2, label: 'Core', description: 'Precon level.' },
-  { bracket: 3, label: 'Upgraded', description: 'Above precon.' },
-  { bracket: 4, label: 'Optimized', description: 'High power.' },
-  { bracket: 5, label: 'cEDH', description: 'Tournament Commander.' },
+  { bracket: 2, label: 'Battlecruiser', description: 'Slower games.' },
+  { bracket: 3, label: 'Clash', description: 'Up to three Game Changers.' },
+  { bracket: 4, label: 'High-Power', description: 'Up to six Game Changers.' },
+  { bracket: 5, label: 'Unlimited', description: 'No restrictions at all.' },
 ]
 
 function makeEstimate(over: Partial<DeckBracketEstimate> = {}): DeckBracketEstimate {
@@ -63,14 +63,15 @@ function makeEstimate(over: Partial<DeckBracketEstimate> = {}): DeckBracketEstim
     format_key: 'commander',
     format_label: 'Commander',
     bracket: 3,
-    label: 'Upgraded',
-    description: 'Above precon.',
+    label: 'Clash',
+    description: 'Up to three Game Changers.',
     ladder: LADDER,
     reasons: ['2 Game Changers — Rhystic Study and Smothering Tithe.'],
     caveats: [
+      "This estimate can't tell which Game Changers are fast mana.",
       "Combos aren't counted here — the deck's combos read lists the ones it can assemble. " +
-        'A deck with a two-card infinite is bracket 4, or bracket 3 if it can only do it late.',
-      'Bracket 5 (cEDH) describes intent.',
+        'Brackets 1 to 3 allow no two-card combos, so a deck with one is at least bracket 4.',
+      'The brackets are also about intent.',
     ],
     categories: [
       {
@@ -87,7 +88,7 @@ function makeEstimate(over: Partial<DeckBracketEstimate> = {}): DeckBracketEstim
       {
         signal: 'mass_land_denial',
         label: 'Mass land denial',
-        description: "Brackets 1 to 3 don't allow it.",
+        description: 'Only bracket 5 allows it.',
         count: 0,
         decisive: false,
         cards: [],
@@ -95,7 +96,7 @@ function makeEstimate(over: Partial<DeckBracketEstimate> = {}): DeckBracketEstim
       {
         signal: 'extra_turn',
         label: 'Extra turns',
-        description: 'Not chained.',
+        description: 'At most one in brackets 1 to 3.',
         count: 0,
         decisive: false,
         cards: [],
@@ -103,13 +104,16 @@ function makeEstimate(over: Partial<DeckBracketEstimate> = {}): DeckBracketEstim
       {
         signal: 'tutor',
         label: 'Tutors',
-        description: 'Sparse in brackets 1 and 2.',
+        description: 'No bracket limits them.',
         count: 0,
         decisive: false,
         cards: [],
       },
     ],
     exhibition_possible: false,
+    rules_as_of: '2026-12-14',
+    rules_source:
+      'https://magic.wizards.com/en/news/announcements/commander-brackets-beta-update-december-14-2026',
     ...over,
   }
 }
@@ -138,12 +142,12 @@ describe('DeckBracket', () => {
   it('rests on two rows: the rung and its position on the ladder', () => {
     const wrapper = mountPanel()
 
-    expect(wrapper.text()).toContain('Upgraded')
+    expect(wrapper.text()).toContain('Clash')
     // The ladder's position without the ladder — the strip itself is a detail.
     expect(wrapper.text()).toContain('Estimated bracket · 3 of 5')
     expect(wrapper.find('ol').exists()).toBe(false)
     // The bracket's own description is explanation, not a number to scan.
-    expect(wrapper.text()).not.toContain('Above precon.')
+    expect(wrapper.text()).not.toContain('Up to three Game Changers.')
   })
 
   it('draws the whole ladder once expanded, with only the estimated rung filled', async () => {
@@ -153,14 +157,14 @@ describe('DeckBracket', () => {
     expect(rungs).toHaveLength(5)
     expect(rungs.map((rung) => rung.text())).toEqual([
       '1 · Exhibition',
-      '2 · Core',
-      '3 · Upgraded',
-      '4 · Optimized',
-      '5 · cEDH',
+      '2 · Battlecruiser',
+      '3 · Clash',
+      '4 · High-Power',
+      '5 · Unlimited',
     ])
     const filled = rungs.filter((rung) => rung.find('div').classes().includes(BRACKET_BAR[3]!))
     expect(filled).toHaveLength(1)
-    expect(filled[0]!.text()).toBe('3 · Upgraded')
+    expect(filled[0]!.text()).toBe('3 · Clash')
     // …and the sentence that says the number is a floor, not a verdict.
     expect(wrapper.text()).toContain("don't rule out")
   })
@@ -220,7 +224,7 @@ describe('DeckBracket', () => {
 
   it('links each counted card so the number can be checked', async () => {
     const wrapper = await mountExpanded()
-    const links = wrapper.findAll('a')
+    const links = wrapper.findAll('a[href^="/cards/"]')
 
     expect(links).toHaveLength(2)
     expect(links[0]!.attributes('href')).toBe('/cards/mtg/cards/rs')
@@ -242,6 +246,61 @@ describe('DeckBracket', () => {
 
     expect(wrapper.text()).toContain("What this can't see")
     expect(wrapper.text()).toContain("Combos aren't counted here")
+  })
+
+  it('says which revision of the bracket rules it applies, linked to the source', async () => {
+    const collapsed = mountPanel()
+    expect(collapsed.find('[data-testid="bracket-rules-as-of"]').exists()).toBe(false)
+
+    const wrapper = await mountExpanded()
+    const line = wrapper.get('[data-testid="bracket-rules-as-of"]')
+    expect(line.text()).toContain('Bracket rules as of')
+    expect(line.get('time').attributes('datetime')).toBe('2026-12-14')
+    // Formatted from the wire date the way the Comprehensive Rules' date is.
+    expect(line.get('time').text()).toBe(
+      new Date(2026, 11, 14).toLocaleDateString(undefined, {
+        year: 'numeric',
+        month: 'long',
+        day: 'numeric',
+      }),
+    )
+    const link = line.get('a')
+    expect(link.attributes('href')).toBe(
+      'https://magic.wizards.com/en/news/announcements/commander-brackets-beta-update-december-14-2026',
+    )
+    expect(link.attributes('target')).toBe('_blank')
+    expect(link.attributes('rel')).toBe('noopener noreferrer')
+  })
+
+  it('hides the rules line for a cached body from before the fields existed', async () => {
+    // The precon route is CDN-cached, so a fresh SPA can be handed an older body.
+    const { rules_as_of: _asOf, rules_source: _source, ...stale } = makeEstimate()
+    query.estimate = stale as DeckBracketEstimate
+
+    const wrapper = await mountExpanded()
+    expect(wrapper.text()).toContain("What this can't see")
+    expect(wrapper.find('[data-testid="bracket-rules-as-of"]').exists()).toBe(false)
+  })
+
+  it('renders an estimated bracket 5 as a filled rung, leaving only bracket 1 greyed', async () => {
+    query.estimate = makeEstimate({
+      bracket: 5,
+      label: 'Unlimited',
+      description: 'No restrictions at all.',
+      caveats: ['Bracket 5 (Unlimited) has no restrictions.'],
+    })
+    const wrapper = await mountExpanded()
+
+    expect(wrapper.text()).toContain('Estimated bracket · 5 of 5')
+    expect(wrapper.get('span.size-9').classes()).toContain('bg-rose-500/15')
+    const rungs = wrapper.findAll('ol > li')
+    const filled = rungs.filter((rung) => rung.find('div').classes().includes(BRACKET_BAR[5]!))
+    expect(filled.map((rung) => rung.text())).toEqual(['5 · Unlimited'])
+    // Only the rung a list can't establish is dimmed.
+    const dimmed = rungs.filter((rung) =>
+      rung.find('p').classes().includes('text-muted-foreground/60'),
+    )
+    expect(dimmed.map((rung) => rung.text())).toEqual(['1 · Exhibition'])
   })
 
   it('renders nothing for a deck the ladder does not describe', () => {

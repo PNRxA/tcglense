@@ -30,8 +30,8 @@ describe('bracket presentation', () => {
   })
 
   it('marks only the brackets a decklist can establish', () => {
-    // 1 (Exhibition) and 5 (cEDH) are claims about intent — `analyse_bracket` never returns
-    // either, so the ladder must not present them as ruled out.
-    expect([...ESTIMATABLE_BRACKETS]).toEqual([2, 3, 4])
+    // 1 (Exhibition) differs from 2 only in intent — `analyse_bracket` never returns it, so
+    // the ladder must not present it as ruled out. 5 (Unlimited) is reachable from a list.
+    expect([...ESTIMATABLE_BRACKETS]).toEqual([2, 3, 4, 5])
   })
 })

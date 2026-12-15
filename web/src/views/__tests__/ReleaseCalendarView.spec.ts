@@ -4,7 +4,7 @@ import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/t
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import { createPinia } from 'pinia'
 import type { CardSet, PreconDeck, Product, ReleaseCalendar, ReleaseWindow } from '@/lib/api'
-import { RELEASE_HEADS_UP_PATH } from '@/lib/releases'
+import { RELEASE_HEADS_UP_PATH, SALE_TIME_UNKNOWN_NOTE } from '@/lib/releases'
 import { Select } from '@/components/ui/select'
 
 // The month sections, the entries inside them and the links they carry are what the page is
@@ -184,6 +184,7 @@ describe('ReleaseCalendarView', () => {
           released_at: '2026-09-25',
           products: [],
           sale: null,
+          sale_time_unknown: false,
         },
       ],
     }
@@ -226,7 +227,11 @@ describe('ReleaseCalendarView', () => {
     )
     expect(sections[1]!.text()).toContain('Secret Lair drop')
 
-    // What the set ships, nested and linked.
+    // What the set ships, nested and linked — collapsed behind its count until opened.
+    const ships = august.get('button[aria-expanded="false"]')
+    expect(ships.text()).toContain('1 preconstructed deck · 1 sealed product')
+    expect(wrapper.find('a[href="/sealed/mtg/5551"]').exists()).toBe(false)
+    await ships.trigger('click')
     expect(wrapper.find('a[href="/decks/mtg/precons/squirreled-away-blc"]').text()).toContain(
       'Squirreled Away',
     )
@@ -512,6 +517,7 @@ describe('ReleaseCalendarView', () => {
             released_at: '2023-11-03',
             products: [],
             sale: null,
+            sale_time_unknown: false,
           },
         ],
       }
@@ -693,6 +699,7 @@ describe('ReleaseCalendarView', () => {
             released_at: '2023-10-03',
             products: [],
             sale: null,
+            sale_time_unknown: false,
           },
         ],
       }
@@ -824,13 +831,19 @@ describe('ReleaseCalendarView Secret Lair sales', () => {
   // a single-drop sale a week later: one countdown block per sale, none for the rest.
   const sale7 = { queue_opens_at: '2026-12-07T16:00:00Z', starts_at: '2026-12-07T17:00:00Z' }
   const sale14 = { queue_opens_at: '2026-12-14T16:00:00Z', starts_at: '2026-12-14T17:00:00Z' }
-  const drop = (slug: string, released_at: string, sale: typeof sale7 | null) => ({
+  const drop = (
+    slug: string,
+    released_at: string,
+    sale: typeof sale7 | null,
+    sale_time_unknown = false,
+  ) => ({
     slug,
     title: `Drop ${slug}`,
     set_code: 'sld',
     released_at,
     products: [] as Product[],
     sale,
+    sale_time_unknown,
   })
 
   // The sale blocks, not the type filter's own `role="group"` row.
@@ -863,7 +876,7 @@ describe('ReleaseCalendarView Secret Lair sales', () => {
       secret_lair_drops: [
         drop('super-a', '2026-12-07', sale7),
         drop('super-b', '2026-12-07', sale7),
-        drop('con', '2026-12-11', null),
+        drop('con', '2026-12-11', null, true),
         drop('next', '2026-12-14', sale14),
       ],
     }
@@ -928,6 +941,47 @@ describe('ReleaseCalendarView Secret Lair sales', () => {
     expect(vi.getTimerCount()).toBe(1)
     wrapper.unmount()
     expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('says only an upcoming unscheduled drop has an unknown sale time', async () => {
+    state.calendar!.secret_lair_drops.push(
+      drop('old-con', '2026-12-04', null, true),
+      // A straggler listing: no sale, but not unknown — that sale already happened.
+      drop('straggler', '2026-12-21', null),
+    )
+    const wrapper = await mountView()
+    const row = (title: string) => wrapper.findAll('article').find((a) => a.text().includes(title))!
+    expect(row('Drop con').text()).toContain(SALE_TIME_UNKNOWN_NOTE)
+    expect(row('Drop old-con').text()).not.toContain('Sale time')
+    expect(row('Drop straggler').text()).not.toContain('Sale time')
+    expect(row('Drop super-a').text()).not.toContain('Sale time')
+    expect(row('Drop next').text()).not.toContain('Sale time')
+    expect(wrapper.text()).not.toMatch(/no (sale|queue)/i)
+  })
+
+  it('gives a drop dated on a confirmed off-Monday sale day its countdown', async () => {
+    // The Wednesday Doomsdrop (issue #750): three drops, one sale, one countdown.
+    const sale16 = { queue_opens_at: '2026-12-16T16:00:00Z', starts_at: '2026-12-16T17:00:00Z' }
+    state.calendar = {
+      from: '2026-12-01',
+      to: '2026-12-31',
+      sets: [],
+      secret_lair_drops: [
+        drop('bound-by-fate', '2026-12-16', sale16),
+        drop('squirrel-girl', '2026-12-16', sale16),
+        drop('will-of-doom', '2026-12-16', sale16),
+      ],
+    }
+    const wrapper = await mountView()
+    const groups = wrapper.findAll(SALE_GROUP)
+    expect(groups).toHaveLength(1)
+    expect(groups[0]!.text()).toContain('Secret Lair sale · 3 drops')
+    expect(groups[0]!.findAll('time').map((t) => t.attributes('datetime'))).toEqual([
+      sale16.queue_opens_at,
+      sale16.starts_at,
+    ])
+    expect(wrapper.findAll('[role="timer"]')).toHaveLength(1)
+    expect(wrapper.text()).not.toContain('Sale time')
   })
 
   it("renders a sale group inside its month's Secret Lair group, and follows ?type=", async () => {

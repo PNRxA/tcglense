@@ -1,10 +1,11 @@
 import type { SecretLairSale } from '@/lib/api'
 
 // The Secret Lair sale countdown's pure half. The API decides the schedule once
-// (`catalog::releases::secret_lair_sale_schedule`: 9 a.m. Pacific on a Monday-dated drop, the
-// pre-queue an hour earlier) and ships it as two UTC instants; this file only says where `now`
-// sits between them and how to word the gap. Nothing here reads the clock — the caller passes
-// `now`, so the phases are testable with fixed dates.
+// (`catalog::releases::secret_lair_sale_schedule`: 9 a.m. Pacific on a drop dated on a Monday or
+// on a confirmed off-Monday online sale day, the pre-queue an hour earlier) and ships it as two
+// UTC instants; this file only says where `now` sits between them and how to word the gap.
+// Nothing here reads the clock — the caller passes `now`, so the phases are testable with fixed
+// dates.
 
 /** Where a sale stands relative to `now`. */
 export type SalePhase =

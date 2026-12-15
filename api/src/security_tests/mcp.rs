@@ -1191,9 +1191,11 @@ async fn list_releases_projects_the_release_calendar() {
         drops[0]["url"],
         "https://sitemap.test/cards/mtg/sets/sld?drop=Eldraine%20Wonderland"
     );
-    // A Friday: no usual sale; the window holds its first date, so no `first_released_at`.
+    // A Friday: no usual sale; the window holds its first date, so no `first_released_at`,
+    // and the sale time is said to be unknown.
     assert!(drops[0].get("usual_sale").is_none(), "{:?}", drops[0]);
     assert!(drops[0].get("first_released_at").is_none());
+    assert_eq!(drops[0]["sale_time_unknown"], true, "{:?}", drops[0]);
 
     // The drop sells on Monday 09-28, with straggler cards on Monday 10-05.
     for (numbers, date) in [
@@ -1216,6 +1218,7 @@ async fn list_releases_projects_the_release_calendar() {
     assert_eq!(drop["released_at"], "2026-09-28");
     assert_eq!(drop["usual_sale"]["starts_at"], "2026-09-28T16:00:00Z");
     assert_eq!(drop["usual_sale"]["queue_opens_at"], "2026-09-28T15:00:00Z");
+    assert!(drop.get("sale_time_unknown").is_none(), "{drop:?}");
     let out = releases(json!({ "from": "2026-10-01", "to": "2026-10-31" })).await;
     let drop = &out["secret_lair_drops"][0];
     assert_eq!(drop["released_at"], "2026-10-05");
@@ -1223,6 +1226,10 @@ async fn list_releases_projects_the_release_calendar() {
     assert!(
         drop.get("usual_sale").is_none(),
         "that sale already happened"
+    );
+    assert!(
+        drop.get("sale_time_unknown").is_none(),
+        "a straggler's sale isn't unknown: {drop:?}"
     );
 
     // No bounds: the core's default window, today through today + 90 days, echoed.

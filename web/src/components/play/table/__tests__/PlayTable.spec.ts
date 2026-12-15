@@ -814,6 +814,75 @@ describe('PlayTable card menus: copy, give control, play a back face', () => {
     expect(document.body.querySelector('[data-play-give-to]')).toBeNull()
   })
 
+  /** The Elves (111) change hands by a patch, the seats' battlefields with them. */
+  function moveElves(store: ReturnType<typeof usePlayRoomStore>, to: number) {
+    const from = to === MINE ? THEIRS : MINE
+    const giver = store.seatById(from)!
+    const taker = store.seatById(to)!
+    store.handleMessage({
+      type: 'patch',
+      patch: {
+        version: store.version + 1,
+        status: 'playing',
+        seats: [
+          { ...giver, battlefield: giver.battlefield.filter((id) => id !== 111) },
+          { ...taker, battlefield: [...taker.battlefield, 111] },
+        ],
+        cards: [{ ...store.card(111)!, controller: to }],
+        removed: [],
+        turn: store.turn!,
+        table: { monarch: null, initiative: null, day_night: null },
+        log: [],
+        winner: null,
+      },
+    })
+  }
+
+  // A picker whose card stops being mine to act on (taken by another seat while it was open)
+  // closes — and stays closed: it must not pop open uninvited when the card comes back.
+  it('closes the give-control picker for good when the card is taken from me', async () => {
+    const base = snapshot()
+    const { wrapper, store } = mountTable(
+      snapshot({ seats: [...base.seats, seat({ id: THIRD, seat_index: 2, name: 'Cy' })] }),
+    )
+    await openMenu(wrapper.get('[aria-label="Llanowar Elves"]').element)
+    await choose('Give control to…')
+    expect(document.body.querySelector('[data-play-give-to]')).not.toBeNull()
+
+    moveElves(store, THEIRS)
+    await nextTick()
+    await nextTick()
+    expect(document.body.querySelector('[data-play-give-to]')).toBeNull()
+
+    moveElves(store, MINE)
+    await nextTick()
+    await nextTick()
+    expect(document.body.querySelector('[data-play-give-to]')).toBeNull()
+  })
+
+  it('closes the attach picker for good when the card is taken from me', async () => {
+    const { wrapper, store, send } = mountTable()
+    await openMenu(wrapper.get('[aria-label="Llanowar Elves"]').element)
+    await choose('Attach to…')
+    const title = () =>
+      [...document.body.querySelectorAll('[role="dialog"]')].some((d) =>
+        d.textContent?.includes('Attach Llanowar Elves'),
+      )
+    expect(title()).toBe(true)
+
+    // The engine answers `attach` only for a card I control on the battlefield.
+    moveElves(store, THEIRS)
+    await nextTick()
+    await nextTick()
+    expect(title()).toBe(false)
+
+    moveElves(store, MINE)
+    await nextTick()
+    await nextTick()
+    expect(title()).toBe(false)
+    expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'attach' }))
+  })
+
   it('plays a double-faced card from hand as its back face, with no position', async () => {
     const base = snapshot()
     const { wrapper, send } = mountTable(
@@ -1532,6 +1601,27 @@ describe('PlayTable, the library without looking', () => {
     expect(document.body.querySelector('[data-play-error]')?.textContent).toContain(
       'Enter a number from 1 to 30',
     )
+  })
+
+  // A mulligan shuffles the hand away in front of the table: a typo ("70" for "7") is refused
+  // rather than clamped to a hand nobody asked for. 0..=30 is the engine's own bound.
+  it('mulligans to the typed size, and refuses one out of range', async () => {
+    const { wrapper, store, send } = mountTable()
+    const prompt = vi.spyOn(window, 'prompt')
+    for (const bad of ['70', '31', '-1', '6.5', 'seven']) {
+      prompt.mockReturnValueOnce(bad)
+      await pickLibrary(wrapper, 'Mulligan…')
+      expect(send).not.toHaveBeenCalled()
+      expect(store.lastError).toMatchObject({ id: null, code: 'invalid_count' })
+      expect(store.lastError?.message).toBe('Enter a number from 0 to 30')
+    }
+
+    prompt.mockReturnValueOnce('6')
+    await pickLibrary(wrapper, 'Mulligan…')
+    expect(send).toHaveBeenLastCalledWith({ type: 'mulligan', hand_size: 6 })
+    prompt.mockReturnValueOnce('0')
+    await pickLibrary(wrapper, 'Mulligan…')
+    expect(send).toHaveBeenLastCalledWith({ type: 'mulligan', hand_size: 0 })
   })
 
   it('offers "stop revealing" and the revealed view only while my top is showing', async () => {

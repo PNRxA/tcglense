@@ -326,9 +326,9 @@ describe('the dice menu', () => {
 })
 
 describe('random from hand', () => {
-  it('sends the outcome and a count clamped to the hand, from the hand menu', async () => {
+  it('sends the outcome and the typed count, from the hand menu', async () => {
     const { send } = mountTable()
-    const prompt = vi.spyOn(window, 'prompt').mockReturnValue('5')
+    const prompt = vi.spyOn(window, 'prompt').mockReturnValue('2')
     await pick(handTrigger(), 'Discard at random')
     expect(prompt).toHaveBeenCalled()
     expect(send).toHaveBeenLastCalledWith({
@@ -340,6 +340,26 @@ describe('random from hand', () => {
     prompt.mockReturnValue('1')
     await pick(handTrigger(), 'Reveal at random')
     expect(send).toHaveBeenLastCalledWith({ type: 'random_from_hand', count: 1, outcome: 'reveal' })
+  })
+
+  // A random discard or exile is public and irreversible: "10" typed for "1" from a hand of
+  // two must not throw the whole hand away, nor "0" one card — the library verbs' strict rule.
+  it('sends nothing for a count the hand can’t meet, and says so on the table', async () => {
+    const { store, send } = mountTable()
+    const prompt = vi.spyOn(window, 'prompt')
+    for (const bad of ['5', '0', '-1', '1.5', 'one']) {
+      prompt.mockReturnValueOnce(bad)
+      await pick(handTrigger(), 'Discard at random')
+      expect(send).not.toHaveBeenCalled()
+      expect(store.lastError).toMatchObject({ id: null, code: 'invalid_count' })
+      expect(store.lastError?.message).toBe('Enter a number from 1 to 2')
+    }
+    // A cancel is no answer at all: nothing sent, nothing said.
+    store.clearError()
+    prompt.mockReturnValueOnce(null)
+    await pick(handTrigger(), 'Exile at random')
+    expect(send).not.toHaveBeenCalled()
+    expect(store.lastError).toBeNull()
   })
 
   it('sits beside reveal / show in the hand menu, not in the library menu', async () => {
