@@ -29,6 +29,7 @@ face?: number | null, } | { "type": "move_library_card", card: number, zone: Pla
  */
 x: number | null, y: number | null, 
 /**
- * How many identical tokens (1..=20).
+ * How many identical tokens (1..=20; a seat owns at most 400 live tokens, copies
+ * included — a request past that is refused whole).
  */
 count: number, } | { "type": "clone_card", card: number, } | { "type": "life", delta: number, } | { "type": "player_counter", name: string, delta: number, } | { "type": "commander_damage", from_seat: number, delta: number, } | { "type": "set_designation", designation: PlayDesignation, held: boolean, } | { "type": "set_seat_flag", flag: PlaySeatFlag, on: boolean, } | { "type": "set_day_night", value: PlayDayNight | null, } | { "type": "pass_turn" } | { "type": "set_phase", phase: PlayPhase, } | { "type": "set_active", seat: number, } | { "type": "roll", sides: number, count?: number, } | { "type": "flip_coin" } | { "type": "random_from_hand", count: number, outcome: PlayRandomHandOutcome, } | { "type": "random_card", seat: number, zone: PlayZone, cards?: Array<number>, } | { "type": "random_player", opponent: boolean, } | { "type": "chat", text: string, } | { "type": "look_top", n: number, } | { "type": "search_library" } | { "type": "concede" } | { "type": "end_game", winner: number | null, } | { "type": "move_cards", cards: Array<number>, zone: PlayZone, placement: PlayPlacement | null, face_down: boolean | null, } | { "type": "tap_cards", cards: Array<number>, tapped: boolean, } | { "type": "counter_cards", cards: Array<number>, name: string, delta: number, } | { "type": "redraw_hand", n: number | null, };

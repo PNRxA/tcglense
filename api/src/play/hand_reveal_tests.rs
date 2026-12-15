@@ -767,7 +767,8 @@ fn show_hand_refusals_change_nothing() {
     let h = hand(&state, ALICE);
 
     let cases: Vec<(Action, ActionError)> = vec![
-        (show(BOB, Some(vec![bobs]), true), ActionError::NotYourCard),
+        // Bob's unrevealed hand card is not in Alice's view: a made-up id's answer.
+        (show(BOB, Some(vec![bobs]), true), ActionError::NoSuchCard),
         (
             show(BOB, Some(vec![commander]), true),
             ActionError::WrongZone,
@@ -808,7 +809,7 @@ fn show_hand_refusals_change_nothing() {
         // A good card beside a bad one: nothing at all is shown.
         (
             show(BOB, Some(vec![h[0], bobs]), true),
-            ActionError::NotYourCard,
+            ActionError::NoSuchCard,
         ),
         (
             show(BOB, None, false),
@@ -873,15 +874,22 @@ fn show_hand_never_names_a_card_and_the_log_keeps_shown_cards_hidden() {
         show(CARA, Some(vec![h[2]]), false),
     );
     lines.push(last_log(&state));
-    // A line that names the card where it sits (`hidden_label`) still calls a card shown
-    // to one seat "a card": the log is public.
-    step(
+    // A card shown to one seat is still hidden from the table (the log is public): turning
+    // it over is a private read — no line at all, one version — and the seat it is shown to
+    // follows it while everyone else hears nothing.
+    let version = state.version;
+    let log_len = state.log.len();
+    let out = engine::apply(
         &mut state,
-        &mut rng,
         ALICE,
         Action::ToggleFace { card: h[0] },
-    );
-    assert_eq!(last_log(&state), "Alice turned a card over");
+        &mut rng,
+        now(),
+    )
+    .expect("a private turn");
+    assert_eq!(state.version, version + 1);
+    assert_eq!(state.log.len(), log_len);
+    assert_no_leak(&state, &out.changes);
     // A hand → library move of a shown card is "a card" too (`move_label`).
     step(&mut state, &mut rng, ALICE, mv(h[1], Zone::Library));
     assert_eq!(last_log(&state), "Alice put a card on top of their library");

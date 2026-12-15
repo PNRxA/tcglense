@@ -2011,6 +2011,57 @@ async fn a_batch_exiles_face_down_lets_the_user_look_and_stops_on_the_old_id() {
 }
 
 #[tokio::test]
+async fn a_move_with_a_key_it_does_not_take_is_refused_and_nothing_moves() {
+    // A misspelled optional field (`facedown`) would otherwise be dropped, and the card exiled
+    // face UP — a different, public, non-undoable move. Refused instead, alone or as the
+    // second move of a batch (the first never runs: every move is read before any is made).
+    let app = mcp_app().await;
+    let (code, _, human, assistant, _, key) =
+        started_duel(&app, "mcp-play-stray-key@example.com").await;
+    make_it_the_turn_of(&app, &code, assistant, human).await;
+    call(&app, &key, "get_play_table", json!({ "room_code": code })).await;
+    let card = hand_in_the_clear(&app, &code, assistant).await[0];
+    let before = version_in_the_clear(&app, &code).await;
+    let stray = json!({ "type": "move_card", "card": card, "zone": "exile", "facedown": true });
+    for arguments in [
+        json!({ "room_code": code, "action": stray }),
+        json!({ "room_code": code, "actions": [
+            { "type": "chat", "text": "never" },
+            stray,
+        ] }),
+        json!({ "room_code": code, "action": { "type": "untap_all", "oops": 1 } }),
+    ] {
+        let (status, _, body) = send(
+            &app,
+            super::mcp::legacy(
+                &key,
+                "tools/call",
+                json!({ "name": "play_action", "arguments": arguments }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["error"]["code"], -32602, "{body:?}");
+        let message = body["error"]["message"].as_str().unwrap();
+        assert!(
+            message.contains("`facedown`") || message.contains("`oops`"),
+            "{message}"
+        );
+    }
+    assert_eq!(version_in_the_clear(&app, &code).await, before);
+    assert_eq!(hand_in_the_clear(&app, &code, assistant).await[0], card);
+    let row = room_row(&app, &code).await;
+    let state = app
+        .state
+        .play
+        .room_for(&row)
+        .state_in_the_clear()
+        .await
+        .unwrap();
+    assert!(!state.log.iter().any(|l| l.text == "never"));
+}
+
+#[tokio::test]
 async fn a_read_only_credential_is_refused_a_batch_too() {
     let app = mcp_app().await;
     let (code, _, _, _, session, _) = started_duel(&app, "mcp-play-ro-batch@example.com").await;

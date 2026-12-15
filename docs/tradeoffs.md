@@ -726,7 +726,10 @@ page of its own). Two choices to keep:
     undeclared key on a write (`server.rs` `refuse_undeclared_arguments`, keyed off the
     advertised schemas) costs a client that pads its calls an error it can read and fix; on a
     read the same stray key changes nothing, so reads stay lenient rather than break a sloppy
-    but harmless client.
+    but harmless client. The check stays top-level, except inside a `play_action` move, which
+    serde closes (`deny_unknown_fields`): there an optional field's absence is a *different*
+    table move — a misspelled `facedown` exiles the card face up, for everyone to see, with no
+    undo — so the stray key costs a `-32602` instead.
   - *`change_card_printings` is previewable beyond the issue's list,* because it shares
     `CARD_CONFIRMATION` with `add_cards` / `remove_cards` — one sentence cannot say "preview
     first" for two of the three tools it closes.
@@ -3723,6 +3726,42 @@ worth knowing before changing anything:
   face down keeps its id: the table watched it go. The old id goes only to the viewers who held
   it (`HeldBy`), and a new id is never in `removed` — telling a viewer who can't see the card
   its new id would link the two as surely as keeping the old one.
+- **Every card-addressing refusal answers an unseen card like a made-up id — the hand
+  included.** The engine used to answer another seat's hand card `not_your_card` (only the
+  sideboard got `no_such_card`), on the reasoning that a hand id is one the table already
+  knows. It is — every draw puts the drawn ids in everyone else's `removed`, a bounced
+  permanent keeps its public id — and that is exactly the problem once a hand card can be
+  **re-minted** on its way face down: Bob probes the Alice-hand ids he remembers right after
+  her morph, and the one that answers `no_such_card` instead of `not_your_card` is the morph.
+  Refusals are free, unlogged and version-neutral, so any door that tells "a card you can't
+  see, still there" from "no such card" undoes the re-mint; `take_control` and an `attach`
+  target answering `wrong_zone` for an unshown library card did the same for a library card
+  exiled face down. So one predicate — `view::knows_of`, the view's own "is it in your view at
+  all" — decides `no_such_card` before any zone or ownership answer at every door
+  (`table::controlled`, `table::known_card`, `table::tracked_card`; `clone_card` asks the
+  stricter `sees_def`). The cost: a client that names a card it can't see learns nothing
+  about why — which is the point. A hand card revealed or shown to the actor is in its view,
+  so it keeps its old answers.
+- **A hidden card's face is turned in silence.** `toggle_face` on an unrevealed hand card or a
+  face-down permanent writes no log line and sends its id to nobody who can't read it. Any
+  line — "transformed a card" or a neutral "turned a card over" — would tell the table that
+  hidden card is double-faced (the SPA offers the verb only for a card with a back), the
+  very tell `toggle_face` refusing a face-down exiled card was added to avoid. The version
+  still moves (one version per accepted action is the socket's ordering contract), so the
+  table can tell *something* private happened, as it can for a drag; not what, nor to which
+  card.
+- **Card counters are capped and new names bounded — but never retroactively.** Card counter
+  names were 1–24 characters of anything, any number per card, while player counters had a
+  cap, a byte bound and no control characters; a 400-card `counter_cards` frame could add a
+  new name to every card at once, and every patch resends a changed card's whole map. A card
+  now carries at most 12 names (`MAX_CARD_COUNTERS`, the player counters' bound, which the MCP
+  answer caps already assumed) and a **new** name obeys the player bounds. A name already on
+  a card always moves — a table persisted before the bounds still loads and plays, its
+  oversized maps shrinking only as names come off. Names are not normalised (unlike player
+  counters): "+1/+1" and "Loyalty" are what a player typed, and folding them would split a
+  stored counter from its next step. Tokens got the same treatment: a seat's live tokens are
+  capped at `MAX_DECK_CARDS` — at most double what it brought — since 20 a frame at the
+  socket's rate was otherwise unbounded.
 - **A face-down exiled card takes no counters and no casts — refused by who asks, never by
   what it is.** Counters and a commander's cast count are public trackers on public cards;
   a face-down exiled card is public only as an id. Letting its looker count on it would make
@@ -3926,10 +3965,9 @@ worth knowing before changing anything:
   - **The sideboard is a zone of its own, hidden like a hand but never revealed.** Its owner
     sees it whole (no peek — "move a card out" is plain `MoveCard`); everyone else, an
     assistant seat included, sees only `sideboard_count`, as across a real table. Another
-    seat's sideboard id is `NoSuchCard` to every action, *before* any zone answer — tighter than
-    the hand (whose foreign ids still answer `NotYourCard`), deliberately: other seats only
-    ever learn such an id as a `removed` entry in a patch (a card moving into the sideboard),
-    never with a view, and every action on it answers like a made-up id. Only an owned, non-token card may go in, so a borrowed permanent goes home
+    seat's sideboard id is `NoSuchCard` to every action, *before* any zone answer — as is
+    another seat's unrevealed hand id (the hand used to answer `NotYourCard`; see the next
+    entry). Only an owned, non-token card may go in, so a borrowed permanent goes home
     and a token is never parked outside the game.
   - **The cap counts everything a seat brings** (deck, command zone, companion, sideboard):
     `MAX_DECK_CARDS` bounds the memory and the snapshot a seat puts on the table, and a

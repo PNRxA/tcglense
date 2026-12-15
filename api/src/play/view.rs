@@ -99,9 +99,10 @@ pub fn full_card_view(card: &CardInstance) -> CardView {
 }
 
 /// A face-down exiled card for anyone but its `visible_to` seat: the id, its owner and zone,
-/// that it is face down and who may look — and nothing else, not even a stale field (a card
-/// bounced from the battlefield and later exiled face down would otherwise carry its old
-/// coordinates, a fingerprint of what it was). Built field by field (no `..` spread), so a
+/// that it is face down and who may look — and nothing else, not even a stale field (any field
+/// that outlived the card's last public moment would be a fingerprint of what it was —
+/// `moves::relocate` already resets a position on leaving the battlefield, but this view does
+/// not rely on it). Built field by field (no `..` spread), so a
 /// new `CardView` field is a compile error here until it is decided: `commander_casts` is 0
 /// (a cast count says "this is a commander"; the instance keeps it), `counters` empty (none
 /// can be put on it while it is face down, and turning one face down clears them),

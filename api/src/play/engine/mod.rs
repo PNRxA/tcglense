@@ -33,14 +33,19 @@
 //!   maximum", "that counter is already at zero", "it is already day", …) rather than logged
 //!   as a change that didn't happen.
 //! - Every successful call bumps `state.version` by exactly one and (except
-//!   `set_position`) appends one log line, so the socket's patch stream is a total order.
+//!   `set_position`, and `toggle_face` on a card the table can't read — a private read whose
+//!   every line would say the hidden card is double-faced) appends one log line, so the
+//!   socket's patch stream is a total order.
 //!   A batch (`move_cards`, `tap_cards`, `counter_cards`) is one call: every id validated
 //!   before anything changes, one version, one log line.
 //! - A token (`def.is_token`) leaving the battlefield is deleted (`Changes::removed`).
 //! - Moving a card onto the battlefield untaps it, clears `attached_to` on it and on
 //!   anything attached to it, and (unless `face_down` says otherwise) turns it face up on
 //!   face 0 (or the `face` a `move_card` names); moving it off the battlefield does the
-//!   same reset. Cards attached to a card
+//!   same reset and puts its `x`/`y` back to the centre (0.5 — a stale position would
+//!   fingerprint the card wherever it goes next). Every other zone change lands a card on
+//!   face 0 too (a card turned over in hand doesn't show its back in a graveyard, or get
+//!   drawn on it). Cards attached to a card
 //!   that leaves the battlefield are detached (they stay where they are).
 //! - Ordered zones: `placement` `Top` (default) inserts at index 0, `Bottom` pushes,
 //!   `FromTop(n)` inserts at `n - 1` (1-based; clamped to the bottom; 0 or past
@@ -51,8 +56,11 @@
 //!   ≤ `MAX_HAND_SIZE`, `Roll.sides` in 2..=1000 and `Roll.count` 1..=[`MAX_DICE`],
 //!   `RandomFromHand.count` 1..=[`MAX_RANDOM_CARDS`], `RandomCard.cards` ≤
 //!   [`MAX_RANDOM_CANDIDATES`], `Chat.text` 1..=`MAX_CHAT` chars after
-//!   trim, `Counter.name` 1..=`MAX_COUNTER_NAME`, `CreateToken.count` 1..=20 (its text
-//!   fields and colour letters bounded in `cards::create_token`), `x`/`y` clamped into
+//!   trim, `Counter.name` 1..=`MAX_COUNTER_NAME` (a name new on the card also no control
+//!   character, ≤ 48 bytes, and at most `MAX_CARD_COUNTERS` names a card),
+//!   `CreateToken.count` 1..=20 (its text fields and colour letters bounded in
+//!   `cards::create_token`; a seat's live tokens, copies included, ≤ [`MAX_SEAT_TOKENS`]),
+//!   `x`/`y` clamped into
 //!   0.0..=1.0. **Every `delta`** — `Life`, `PlayerCounter`, `CommanderDamage`, `Counter`,
 //!   `CommanderCast` — is non-zero and ±[`MAX_LIFE_DELTA`], checked by [`valid_delta`]
 //!   *before* any arithmetic; totals then saturate and clamp (life into `MIN_LIFE..=MAX_LIFE`,
@@ -159,6 +167,12 @@ use crate::play::types::{
 pub const STARTING_HAND: u32 = 7;
 /// How many copies one `create_token` may mint.
 pub const MAX_TOKEN_COUNT: u32 = 20;
+/// How many live tokens (copies included) one seat may own on the table at once — the deck
+/// cap, so a seat can at most double what it brought: tokens are deleted when they leave the
+/// battlefield, so this bounds what a seat can *create* over a game, which the per-action
+/// [`MAX_TOKEN_COUNT`] alone does not. (A battlefield past `MAX_BATCH_CARDS` is still possible
+/// — deck cards and tokens together — which is why the SPA chunks whole-zone verbs.)
+pub const MAX_SEAT_TOKENS: usize = crate::play::types::MAX_DECK_CARDS;
 /// Bounds on a seat's life total and on one `life` step.
 pub const MIN_LIFE: i32 = -999;
 pub const MAX_LIFE: i32 = 9999;
