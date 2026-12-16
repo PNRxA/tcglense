@@ -222,6 +222,25 @@ describe('CommanderStatsView', () => {
     )
   })
 
+  it('brings the growth chart into view after a pick on a narrow layout only', async () => {
+    const scroll = vi.fn<(arg?: boolean | ScrollIntoViewOptions) => void>()
+    Element.prototype.scrollIntoView = scroll
+    for (const narrow of [true, false]) {
+      scroll.mockClear()
+      window.matchMedia = ((query: string) => ({
+        matches: query.includes('max-width') ? narrow : false,
+      })) as unknown as typeof window.matchMedia
+      const wrapper = await mountView()
+      await wrapper.find('[data-testid="identity-WU"]').trigger('click')
+      await flushPromises()
+      expect(scroll).toHaveBeenCalledTimes(narrow ? 1 : 0)
+      // Clearing the pick never scrolls.
+      await wrapper.find('[data-testid="identity-WU"]').trigger('click')
+      await flushPromises()
+      expect(scroll).toHaveBeenCalledTimes(narrow ? 1 : 0)
+    }
+  })
+
   it('says a dataset is not loaded instead of drawing zeros', async () => {
     h.respond = () => {
       const data = landscape()

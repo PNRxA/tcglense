@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, toRef } from 'vue'
+import { computed, nextTick, ref, toRef, watch } from 'vue'
 import { X } from '@lucide/vue'
 import PageBreadcrumbs from '@/components/PageBreadcrumbs.vue'
 import ComboLandscape from '@/components/commanderStats/ComboLandscape.vue'
@@ -47,6 +47,18 @@ const growthLabel = computed(() =>
   selected.value ? identityName(selected.value.identity) : 'Every identity',
 )
 
+// Below the two-column layout the chart sits under all 32 identity rows, so a pick would
+// change nothing the reader can see: bring the chart to them (smoothly unless they asked for
+// reduced motion). Wide layouts keep the chart beside the table and never scroll.
+const growthCard = ref<HTMLElement | null>(null)
+watch(selectedKey, async (key) => {
+  if (key == null || typeof window === 'undefined' || !window.matchMedia) return
+  if (!window.matchMedia('(max-width: 1023px)').matches) return
+  await nextTick()
+  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  growthCard.value?.scrollIntoView?.({ behavior: reduced ? 'auto' : 'smooth', block: 'start' })
+})
+
 usePageMeta(
   pageMetaOptions(() => commanderStatsPageMeta(game.value, gameName.value, notFound.value)),
 )
@@ -90,7 +102,11 @@ usePageMeta(
         </section>
 
         <div class="space-y-6">
-          <section class="bg-card rounded-xl border p-4 shadow-sm">
+          <section
+            ref="growthCard"
+            data-testid="growth-card"
+            class="bg-card rounded-xl border p-4 shadow-sm"
+          >
             <div class="flex items-start justify-between gap-3">
               <div class="min-w-0">
                 <h2 class="text-base font-semibold">New commanders per year</h2>
