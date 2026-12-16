@@ -844,7 +844,37 @@ pub(super) fn dummy_cards() -> Vec<ScryfallCard> {
         cards.push(card);
     }
 
+    stamp_set_stats_facts(&mut cards);
     cards
+}
+
+/// Keyword abilities the seed gives its creatures — deliberately none the card-preview
+/// security suite inserts itself (`Flying`, `Trample`, `Haste`), so its exact `kw:` counts
+/// still hold over the seed.
+const SEED_KEYWORDS: &[&str] = &["Vigilance", "Lifelink", "Deathtouch", "Ward", "Menace"];
+
+/// The facts the set page's stats panel reads that the generators above don't fabricate:
+/// keyword abilities on most creatures (one, or two on every fifth), and Scryfall's reprint
+/// flag on every printing — set only on the reprinted relic's later printing, so each seeded
+/// set has a new-vs-reprint split to show offline.
+fn stamp_set_stats_facts(cards: &mut [ScryfallCard]) {
+    for card in cards.iter_mut() {
+        card.reprint =
+            Some(card.oracle_id.as_deref() == Some(REPRINT_ORACLE_ID) && card.set != BASE_SET.code);
+        let creature = card.layout.as_deref() == Some("normal")
+            && card
+                .type_line
+                .as_deref()
+                .is_some_and(|line| line.starts_with("Creature"));
+        let n: usize = card.collector_number.parse().unwrap_or_default();
+        if creature && n % 4 != 0 {
+            let mut keywords = vec![SEED_KEYWORDS[n % SEED_KEYWORDS.len()].to_string()];
+            if n % 5 == 0 {
+                keywords.push(SEED_KEYWORDS[(n + 2) % SEED_KEYWORDS.len()].to_string());
+            }
+            card.keywords = Some(keywords);
+        }
+    }
 }
 
 /// The fabricated sets; `card_count` is derived from the seeded cards so it always
