@@ -118,6 +118,10 @@ const gameHeadingClass = 'pl-12 pr-4 pb-0.5 text-xs text-muted-foreground'
 const rowLinkClass =
   'flex min-h-11 items-center gap-3 px-4 py-2 text-[15px] font-medium leading-snug ' +
   `hover:bg-accent/50 active:bg-accent transition-colors ${focusRing}`
+// The "…and the rest" row is muted, but only while it is not the current page: the active
+// treatment sets its own text colour, and two colour utilities on one element are settled by
+// stylesheet order, not by which was added last.
+const indexRowClass = '[&:not([aria-current=page])]:text-muted-foreground'
 // px-3 matches the Scan button's has-[>svg]:px-3 content inset so the two rows share a
 // left edge; mx-0.5 on the icon centers the 16px glyph in the button icon's 20px column.
 const docsLinkClass =
@@ -175,7 +179,7 @@ const docsLinkClass =
               <li v-for="link in section.links" :key="link.to">
                 <RouterLink
                   :to="link.to"
-                  :class="[rowLinkClass, link.kind === 'index' ? 'text-muted-foreground' : '']"
+                  :class="[rowLinkClass, link.kind === 'index' ? indexRowClass : '']"
                   exact-active-class="bg-accent text-accent-foreground"
                 >
                   <component

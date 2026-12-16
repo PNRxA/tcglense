@@ -164,7 +164,12 @@ describe('MobileNav', () => {
     expect(tools!.querySelector('a[href="/tools/mtg/play"]')?.textContent).toContain('Alpha')
     const index = tools!.querySelector('a[href="/tools/mtg"]')!
     expect(index.textContent?.trim()).toBe('All tools')
-    expect(index.classList.contains('text-muted-foreground')).toBe(true)
+    // Muted only while it isn't the current page, so the active treatment's own text colour
+    // is never contested by a second colour utility.
+    expect(index.classList.contains('[&:not([aria-current=page])]:text-muted-foreground')).toBe(
+      true,
+    )
+    expect(index.classList.contains('text-muted-foreground')).toBe(false)
 
     // The all-games landings aren't rows beside the game's rows.
     expect(document.querySelector('a[href="/cards"]')).toBeNull()
