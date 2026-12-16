@@ -485,6 +485,39 @@ const router = createRouter({
       component: () => import('@/views/TrendsView.vue'),
       props: true,
     },
+    // Statistics: the all-games hub, each game's landing (a tile per page in
+    // `lib/statsPages.ts`) and the stats pages under it. Public catalog data (no
+    // `requiresAuth`), the same for every visitor. A new stats page adds its route here,
+    // beside its siblings, and its entry to `STATS_PAGES`.
+    {
+      path: '/stats',
+      name: 'stats-games',
+      component: () => import('@/views/StatsGamesView.vue'),
+    },
+    {
+      path: '/stats/:game',
+      name: 'game-stats',
+      component: () => import('@/views/StatsView.vue'),
+      props: true,
+    },
+    {
+      path: '/stats/:game/timeline',
+      name: 'stats-timeline',
+      component: () => import('@/views/StatsTimelineView.vue'),
+      props: true,
+    },
+    {
+      path: '/stats/:game/records',
+      name: 'stats-records',
+      component: () => import('@/views/StatsRecordsView.vue'),
+      props: true,
+    },
+    {
+      path: '/stats/:game/color-pie',
+      name: 'stats-color-pie',
+      component: () => import('@/views/StatsColorPieView.vue'),
+      props: true,
+    },
     // Tools: the play aids that sit beside the catalog rather than inside it. Same shape as
     // the keyword glossary — a game hub, each game's index, then the tool — so a second tool
     // (or a second game's tools) needs no new route shape. The two hub pages are public and
