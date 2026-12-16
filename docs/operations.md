@@ -186,7 +186,7 @@ maintenance `503` — gating on it makes the first specs fail on a 503 instead o
 (catalog, then that account) runs *after* the gate opens, so "fully booted" is a
 successful seeded login — that's what CI waits for.
 
-Two spec files under `web/e2e/`:
+Spec files under `web/e2e/` (among them):
 - `security.spec.ts` — the security e2e suite: the httpOnly + SameSite refresh cookie,
   generic (non-enumerable) login failures, bearer-protected routes, malformed-body
   handling, and that the access token never reaches JS-readable storage. Registration is
@@ -196,6 +196,9 @@ Two spec files under `web/e2e/`:
   by the Rust security tests (mail sink), not here.
 - `vue.spec.ts` — the public welcome page renders for everyone; unauthenticated visitors
   are redirected off protected pages to `/login?redirect=…`.
+- `binders.spec.ts` — the binder form's Rows/Columns steppers (and the dialog) never move
+  as the page layout is stepped from 1 × 1 to 6 × 6 and back; signs in as the seeded
+  account, so it skips without `SEED_DUMMY_DATA`.
 
 ## Docker images & releases
 
