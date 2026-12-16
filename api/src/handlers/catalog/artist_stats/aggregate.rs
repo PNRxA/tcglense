@@ -1,0 +1,439 @@
+//! The pure artist fold: listed printings in, per-artist and per-artwork tallies out. No
+//! database, no clock — `load.rs` feeds it one printing at a time in id order, and everything
+//! here is unit-tested on hand-built rows.
+//!
+//! **Multi-artist credits are split, and each co-artist is credited with the whole printing.**
+//! Scryfall stores a co-credit as one display string (`"Jesper Ejsing & Kev Walker"`) beside a
+//! list of artist ids (`cards.artist_ids`, comma-joined). The two can't be paired reliably — the
+//! ids are opaque, a name-less id or an id-less name occurs, and the order isn't guaranteed to
+//! match — so the artist is keyed by **name**: the credit is split on ` & ` (and ` // `, the
+//! face separator a multi-face credit could carry), each part trimmed, and the parts folded
+//! case-insensitively (whitespace collapsed), the first spelling seen being the one shown. A
+//! printing credited to two artists therefore counts once for each of them, and the
+//! per-artist counts sum to more than the credited printings; the leaderboard's totals say how
+//! many printings were co-credited.
+//!
+//! An **artwork** is an `illustration_id`: a reprint of the same painting adds a printing but
+//! not an artwork. A printing without one still counts as a printing (and its date in the
+//! artist's active years), but towards no artwork.
+
+use std::collections::HashMap;
+
+use chrono::{Datelike, NaiveDate};
+
+/// The separators a credit string joins co-artists with.
+const CREDIT_SEPARATORS: [&str; 2] = [" & ", " // "];
+
+/// The credit split into its artists, in order, without blanks or (case-insensitive)
+/// repeats.
+pub(super) fn split_credit(credit: &str) -> Vec<&str> {
+    let mut parts: Vec<&str> = vec![credit];
+    for separator in CREDIT_SEPARATORS {
+        parts = parts
+            .into_iter()
+            .flat_map(|part| part.split(separator))
+            .collect();
+    }
+    let mut seen: Vec<String> = Vec::new();
+    let mut names = Vec::new();
+    for part in parts.into_iter().map(str::trim).filter(|p| !p.is_empty()) {
+        let key = artist_key(part);
+        if !seen.contains(&key) {
+            seen.push(key);
+            names.push(part);
+        }
+    }
+    names
+}
+
+/// The key an artist folds under: lowercased, inner whitespace collapsed.
+pub(super) fn artist_key(name: &str) -> String {
+    name.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// One listed printing, as the fold reads it.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Printing<'a> {
+    pub id: i32,
+    pub name: &'a str,
+    pub artist: Option<&'a str>,
+    pub illustration: Option<&'a str>,
+    /// The printing's release date, else its set's.
+    pub released: Option<NaiveDate>,
+}
+
+/// The printing an artwork is shown through: the earliest dated (undated last), then the
+/// lowest id.
+#[derive(Debug, Clone)]
+pub(super) struct Representative {
+    pub released: Option<NaiveDate>,
+    pub id: i32,
+    pub name: String,
+}
+
+impl Representative {
+    fn precedes(&self, released: Option<NaiveDate>, id: i32) -> bool {
+        let rank = |date: Option<NaiveDate>| (date.is_none(), date);
+        (rank(self.released), self.id) <= (rank(released), id)
+    }
+}
+
+/// One artwork's tallies.
+#[derive(Debug, Clone)]
+pub(super) struct Artwork {
+    pub illustration_id: String,
+    pub printings: u32,
+    pub representative: Representative,
+    /// The artists credited on any of its printings (indexes into [`Catalog::artists`]).
+    pub artists: Vec<u32>,
+}
+
+/// One artist's tallies.
+#[derive(Debug, Clone)]
+pub(super) struct Artist {
+    pub name: String,
+    pub printings: u32,
+    pub first: Option<NaiveDate>,
+    pub last: Option<NaiveDate>,
+    /// Their printings per artwork (artwork index → count).
+    pub artworks: HashMap<u32, u32>,
+}
+
+impl Artist {
+    pub(super) fn illustrations(&self) -> u32 {
+        self.artworks.len() as u32
+    }
+
+    /// The artwork they had printed most, with its count: ties go to the earlier-shown
+    /// artwork, then the lower illustration id.
+    pub(super) fn top_artwork(&self, artworks: &[Artwork]) -> Option<(u32, u32)> {
+        self.artworks
+            .iter()
+            .map(|(&index, &count)| (index, count))
+            .min_by(|&(a, a_count), &(b, b_count)| {
+                let (ra, rb) = (&artworks[a as usize], &artworks[b as usize]);
+                b_count
+                    .cmp(&a_count)
+                    .then_with(|| {
+                        if ra
+                            .representative
+                            .precedes(rb.representative.released, rb.representative.id)
+                        {
+                            std::cmp::Ordering::Less
+                        } else {
+                            std::cmp::Ordering::Greater
+                        }
+                    })
+                    .then_with(|| ra.illustration_id.cmp(&rb.illustration_id))
+            })
+    }
+}
+
+/// The folded catalog.
+#[derive(Debug, Default)]
+pub(super) struct Catalog {
+    pub artists: Vec<Artist>,
+    pub artworks: Vec<Artwork>,
+    /// `illustration_id` → index into `artworks` (the tag load maps its rows through it).
+    pub artwork_index: HashMap<String, u32>,
+    pub printings: u32,
+    pub credited_printings: u32,
+    pub multi_artist_printings: u32,
+    artist_index: HashMap<String, u32>,
+}
+
+impl Catalog {
+    /// Fold one printing in.
+    pub(super) fn push(&mut self, printing: Printing<'_>) {
+        self.printings += 1;
+        let artwork = printing.illustration.map(|id| self.artwork(id, printing));
+        let names = printing.artist.map(split_credit).unwrap_or_default();
+        if names.is_empty() {
+            return;
+        }
+        self.credited_printings += 1;
+        if names.len() > 1 {
+            self.multi_artist_printings += 1;
+        }
+        for name in names {
+            let index = self.artist(name);
+            let artist = &mut self.artists[index as usize];
+            artist.printings += 1;
+            if let Some(date) = printing.released {
+                artist.first = Some(artist.first.map_or(date, |d| d.min(date)));
+                artist.last = Some(artist.last.map_or(date, |d| d.max(date)));
+            }
+            if let Some(artwork) = artwork {
+                *artist.artworks.entry(artwork).or_default() += 1;
+                let credited = &mut self.artworks[artwork as usize].artists;
+                if !credited.contains(&index) {
+                    credited.push(index);
+                }
+            }
+        }
+    }
+
+    /// The artwork's index, creating it — and counting this printing towards it.
+    fn artwork(&mut self, illustration_id: &str, printing: Printing<'_>) -> u32 {
+        let index = match self.artwork_index.get(illustration_id) {
+            Some(&index) => index,
+            None => {
+                let index = self.artworks.len() as u32;
+                self.artwork_index
+                    .insert(illustration_id.to_string(), index);
+                self.artworks.push(Artwork {
+                    illustration_id: illustration_id.to_string(),
+                    printings: 0,
+                    representative: Representative {
+                        released: printing.released,
+                        id: printing.id,
+                        name: printing.name.to_string(),
+                    },
+                    artists: Vec::new(),
+                });
+                index
+            }
+        };
+        let artwork = &mut self.artworks[index as usize];
+        artwork.printings += 1;
+        if !artwork
+            .representative
+            .precedes(printing.released, printing.id)
+        {
+            artwork.representative = Representative {
+                released: printing.released,
+                id: printing.id,
+                name: printing.name.to_string(),
+            };
+        }
+        index
+    }
+
+    fn artist(&mut self, name: &str) -> u32 {
+        let key = artist_key(name);
+        if let Some(&index) = self.artist_index.get(&key) {
+            return index;
+        }
+        let index = self.artists.len() as u32;
+        self.artist_index.insert(key, index);
+        self.artists.push(Artist {
+            name: name.to_string(),
+            printings: 0,
+            first: None,
+            last: None,
+            artworks: HashMap::new(),
+        });
+        index
+    }
+
+    /// The artists in leaderboard order for `sort`, at most `limit`: the measure, then the
+    /// other measure, then the name (case-insensitively) — a total order, so the cut is
+    /// deterministic.
+    pub(super) fn ranked(&self, sort: ArtistSort, limit: usize) -> Vec<u32> {
+        let mut order: Vec<u32> = (0..self.artists.len() as u32).collect();
+        let key = |index: &u32| {
+            let artist = &self.artists[*index as usize];
+            let (first, second) = match sort {
+                ArtistSort::Printings => (artist.printings, artist.illustrations()),
+                ArtistSort::Illustrations => (artist.illustrations(), artist.printings),
+            };
+            (
+                std::cmp::Reverse(first),
+                std::cmp::Reverse(second),
+                artist_key(&artist.name),
+            )
+        };
+        order.sort_by_cached_key(key);
+        order.truncate(limit);
+        order
+    }
+}
+
+/// A release date's year.
+pub(super) fn year(date: Option<NaiveDate>) -> Option<i32> {
+    date.map(|d| d.year())
+}
+
+/// The leaderboard orderings (a closed set: the memo key and the `?sort=` values).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ArtistSort {
+    Printings,
+    Illustrations,
+}
+
+impl ArtistSort {
+    pub(super) const ALL: [ArtistSort; 2] = [ArtistSort::Printings, ArtistSort::Illustrations];
+
+    pub(super) fn token(self) -> &'static str {
+        match self {
+            ArtistSort::Printings => "printings",
+            ArtistSort::Illustrations => "illustrations",
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+
+    pub(in super::super) fn date(value: &str) -> Option<NaiveDate> {
+        NaiveDate::parse_from_str(value, "%Y-%m-%d").ok()
+    }
+
+    pub(in super::super) fn printing<'a>(
+        id: i32,
+        name: &'a str,
+        artist: Option<&'a str>,
+        illustration: Option<&'a str>,
+        released: &str,
+    ) -> Printing<'a> {
+        Printing {
+            id,
+            name,
+            artist,
+            illustration,
+            released: date(released),
+        }
+    }
+
+    fn artist<'c>(catalog: &'c Catalog, name: &str) -> &'c Artist {
+        catalog
+            .artists
+            .iter()
+            .find(|a| a.name == name)
+            .unwrap_or_else(|| panic!("no artist {name}"))
+    }
+
+    #[test]
+    fn a_credit_splits_into_its_artists() {
+        assert_eq!(split_credit("Rebecca Guay"), vec!["Rebecca Guay"]);
+        assert_eq!(
+            split_credit("Jesper Ejsing & Kev Walker"),
+            vec!["Jesper Ejsing", "Kev Walker"]
+        );
+        assert_eq!(split_credit("A // B & C"), vec!["A", "B", "C"]);
+        // Repeats (a two-face credit naming one artist twice) and blanks fold away.
+        assert_eq!(split_credit("Nils Hamm // nils  hamm"), vec!["Nils Hamm"]);
+        assert!(split_credit("  ").is_empty());
+        // An ampersand inside a name (no surrounding spaces) is not a separator.
+        assert_eq!(split_credit("Tom&Jerry"), vec!["Tom&Jerry"]);
+    }
+
+    #[test]
+    fn co_artists_are_each_credited_with_the_whole_printing() {
+        let mut catalog = Catalog::default();
+        catalog.push(printing(
+            1,
+            "Duo",
+            Some("Ann & Bo"),
+            Some("art-1"),
+            "2020-01-01",
+        ));
+        catalog.push(printing(
+            2,
+            "Solo",
+            Some("Ann"),
+            Some("art-2"),
+            "2021-01-01",
+        ));
+        catalog.push(printing(3, "Blank", None, Some("art-3"), "2021-01-01"));
+
+        assert_eq!(catalog.printings, 3);
+        assert_eq!(catalog.credited_printings, 2);
+        assert_eq!(catalog.multi_artist_printings, 1);
+        assert_eq!(catalog.artists.len(), 2);
+        assert_eq!(artist(&catalog, "Ann").printings, 2);
+        assert_eq!(artist(&catalog, "Bo").printings, 1);
+        assert_eq!(artist(&catalog, "Bo").illustrations(), 1);
+        // The shared artwork lists both artists; the uncredited one none.
+        let art1 = catalog.artwork_index["art-1"] as usize;
+        assert_eq!(catalog.artworks[art1].artists.len(), 2);
+        assert!(
+            catalog.artworks[catalog.artwork_index["art-3"] as usize]
+                .artists
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn names_fold_case_insensitively_keeping_the_first_spelling() {
+        let mut catalog = Catalog::default();
+        catalog.push(printing(1, "A", Some("Kev Walker"), None, "2001-01-01"));
+        catalog.push(printing(2, "B", Some("kev  walker"), None, "2002-01-01"));
+        assert_eq!(catalog.artists.len(), 1);
+        assert_eq!(catalog.artists[0].name, "Kev Walker");
+        assert_eq!(catalog.artists[0].printings, 2);
+        // No artwork ids: printings without artworks.
+        assert_eq!(catalog.artists[0].illustrations(), 0);
+        assert!(catalog.artists[0].top_artwork(&catalog.artworks).is_none());
+    }
+
+    #[test]
+    fn a_reprint_of_the_same_painting_is_one_illustration() {
+        let mut catalog = Catalog::default();
+        catalog.push(printing(5, "Bolt", Some("Ann"), Some("bolt"), "2010-01-01"));
+        catalog.push(printing(3, "Bolt", Some("Ann"), Some("bolt"), "1994-01-01"));
+        catalog.push(printing(9, "Bolt", Some("Ann"), Some("bolt"), "2020-01-01"));
+        catalog.push(printing(
+            7,
+            "Giant",
+            Some("Ann"),
+            Some("giant"),
+            "2015-01-01",
+        ));
+        let ann = artist(&catalog, "Ann");
+        assert_eq!(ann.printings, 4);
+        assert_eq!(ann.illustrations(), 2);
+        assert_eq!(year(ann.first), Some(1994));
+        assert_eq!(year(ann.last), Some(2020));
+
+        let (index, count) = ann.top_artwork(&catalog.artworks).unwrap();
+        let top = &catalog.artworks[index as usize];
+        assert_eq!((top.illustration_id.as_str(), count), ("bolt", 3));
+        // Shown through its earliest printing, whatever order the rows came in.
+        assert_eq!(top.representative.id, 3);
+    }
+
+    #[test]
+    fn undated_printings_count_but_never_set_the_years() {
+        let mut catalog = Catalog::default();
+        catalog.push(printing(1, "A", Some("Ann"), Some("x"), "garbage"));
+        catalog.push(printing(2, "A", Some("Ann"), Some("x"), "2003-05-05"));
+        let ann = artist(&catalog, "Ann");
+        assert_eq!(ann.printings, 2);
+        assert_eq!((year(ann.first), year(ann.last)), (Some(2003), Some(2003)));
+        // The dated printing represents the artwork, ahead of the undated one.
+        assert_eq!(catalog.artworks[0].representative.id, 2);
+    }
+
+    #[test]
+    fn the_leaderboard_orders_by_the_measure_then_the_other_then_the_name() {
+        let mut catalog = Catalog::default();
+        // Ann: 3 printings of 1 artwork; Bo: 2 printings of 2; Cy: 2 printings of 2.
+        for id in 1..=3 {
+            catalog.push(printing(id, "x", Some("Ann"), Some("a1"), "2000-01-01"));
+        }
+        catalog.push(printing(4, "y", Some("cy"), Some("c1"), "2000-01-01"));
+        catalog.push(printing(5, "y", Some("cy"), Some("c2"), "2000-01-01"));
+        catalog.push(printing(6, "z", Some("Bo"), Some("b1"), "2000-01-01"));
+        catalog.push(printing(7, "z", Some("Bo"), Some("b2"), "2000-01-01"));
+        let names = |order: Vec<u32>| -> Vec<String> {
+            order
+                .into_iter()
+                .map(|i| catalog.artists[i as usize].name.clone())
+                .collect()
+        };
+        assert_eq!(
+            names(catalog.ranked(ArtistSort::Printings, 10)),
+            ["Ann", "Bo", "cy"]
+        );
+        assert_eq!(
+            names(catalog.ranked(ArtistSort::Illustrations, 10)),
+            ["Bo", "cy", "Ann"]
+        );
+        assert_eq!(names(catalog.ranked(ArtistSort::Illustrations, 1)), ["Bo"]);
+    }
+}
