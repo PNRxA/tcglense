@@ -47,6 +47,7 @@ mod holdings_card_export;
 mod keywords;
 mod leagues;
 mod life_counter;
+mod life_play_stats;
 mod login;
 mod market_trends;
 mod mcp;

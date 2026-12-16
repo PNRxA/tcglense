@@ -81,6 +81,7 @@ export const lifePath = (game: string): string => toolPath(game, 'life')
 export const lifeSessionPath = (game: string, sessionId: number): string =>
   `${lifePath(game)}/${sessionId}`
 export const lifeDeckStatsPath = (game: string): string => `${lifePath(game)}/decks`
+export const lifePlayStatsPath = (game: string): string => `${lifePath(game)}/stats`
 
 /** The league tracker's paths — a list, then one league (its games live on the life counter). */
 export const leaguesPath = (game: string): string => toolPath(game, 'leagues')
