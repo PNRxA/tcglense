@@ -205,6 +205,16 @@ describe('StatsTimelineView', () => {
     expect(toValue(lastMeta().canonicalPath)).toBeNull()
   })
 
+  it('shows the shared empty panel, not blank charts, for a catalog with no dated cards', async () => {
+    api.getAlmanacTimeline.mockResolvedValue({ ...timeline, years: [], partial_year: null })
+    const wrapper = await mountView(StatsTimelineView)
+    expect(wrapper.find('[data-test="timeline-empty"]').text()).toContain(
+      'No dated cards in the catalog yet.',
+    )
+    expect(wrapper.find('[data-chart]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('How this is counted')
+  })
+
   it('says so when the read fails for another reason', async () => {
     api.getAlmanacTimeline.mockRejectedValue(new ApiError('boom', 500))
     const wrapper = await mountView(StatsTimelineView)
@@ -229,6 +239,15 @@ describe('StatsRecordsView', () => {
     expect(note.text()).toContain('Most rulings')
     expect(note.text()).toContain("rulings haven't been imported")
     expect(wrapper.find('[data-record="most_rulings"]').exists()).toBe(false)
+  })
+
+  it('shows the shared empty panel when there is nothing to rank', async () => {
+    api.getAlmanacRecords.mockResolvedValue({ ...records, records: [] })
+    const wrapper = await mountView(StatsRecordsView)
+    expect(wrapper.find('[data-test="records-empty"]').text()).toContain('No records yet.')
+    expect(wrapper.find('[data-record]').exists()).toBe(false)
+    // An unavailable record is still named under the panel.
+    expect(wrapper.find('[data-test="unavailable-records"]').exists()).toBe(true)
   })
 })
 

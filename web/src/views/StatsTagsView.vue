@@ -6,6 +6,7 @@ import CardPagination from '@/components/cards/CardPagination.vue'
 import CardSearchBox from '@/components/cards/CardSearchBox.vue'
 import LoadingRow from '@/components/cards/LoadingRow.vue'
 import RadioSelectMenu from '@/components/cards/RadioSelectMenu.vue'
+import StatsEmptyState from '@/components/stats/StatsEmptyState.vue'
 import StatsSubpageHeader from '@/components/stats/StatsSubpageHeader.vue'
 import StatsUnknownGame from '@/components/stats/StatsUnknownGame.vue'
 import { Button } from '@/components/ui/button'
@@ -72,7 +73,7 @@ function kindLink(target: TagBrowseKind) {
 </script>
 
 <template>
-  <div class="mx-auto max-w-5xl px-4 py-10">
+  <div class="mx-auto max-w-6xl px-4 py-10">
     <StatsSubpageHeader :game="game" :game-name="gameName" :page="header">
       <template #actions>
         <nav class="inline-flex rounded-lg border p-0.5" aria-label="Tag vocabulary">
@@ -122,24 +123,24 @@ function kindLink(target: TagBrowseKind) {
       <p v-else-if="read.isError.value || !result" class="text-destructive py-12">
         Couldn't load the {{ copy.noun }}s. Please retry.
       </p>
-      <div
+      <StatsEmptyState
         v-else-if="!total && !q"
-        class="bg-card flex flex-col items-center rounded-xl border px-6 py-16 text-center"
+        :icon="Tags"
+        :title="`${copy.label} haven't been imported on this server yet.`"
         data-test="tags-not-imported"
       >
-        <Tags class="text-muted-foreground size-8" aria-hidden="true" />
-        <p class="mt-3 font-medium">{{ copy.label }} haven't been imported on this server yet.</p>
-      </div>
-      <div
+        They come from the community-maintained Scryfall Tagger; until they're imported there's
+        nothing to list.
+      </StatsEmptyState>
+      <StatsEmptyState
         v-else-if="!total"
-        class="bg-card flex flex-col items-center rounded-xl border px-6 py-16 text-center"
+        :title="`No ${copy.noun}s match “${q}”.`"
         data-test="tags-no-match"
       >
-        <p class="font-medium">No {{ copy.noun }}s match “{{ q }}”.</p>
-        <Button variant="outline" size="sm" class="mt-4" @click="searchInput = ''">
-          Clear the search
-        </Button>
-      </div>
+        <template #action>
+          <Button variant="outline" size="sm" @click="searchInput = ''">Clear the search</Button>
+        </template>
+      </StatsEmptyState>
       <template v-else>
         <p class="text-muted-foreground mb-2 text-sm" data-test="tags-total">
           {{ totalLabel(kind, total) }}<template v-if="q"> matching “{{ q }}”</template>

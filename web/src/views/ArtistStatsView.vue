@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed, toRef } from 'vue'
 import { RouterLink } from 'vue-router'
-import { Tags } from '@lucide/vue'
-import { buttonVariants } from '@/components/ui/button'
+import { ArrowRight, Tags } from '@lucide/vue'
 import ArtistLeaderboard from '@/components/stats/ArtistLeaderboard.vue'
 import ArtistStatsSkeleton from '@/components/stats/ArtistStatsSkeleton.vue'
 import ArtistStatsSummary from '@/components/stats/ArtistStatsSummary.vue'
 import ArtTagList from '@/components/stats/ArtTagList.vue'
+import StatsEmptyState from '@/components/stats/StatsEmptyState.vue'
 import StatsSubpageHeader from '@/components/stats/StatsSubpageHeader.vue'
 import StatsUnknownGame from '@/components/stats/StatsUnknownGame.vue'
 import { useArtistStats } from '@/composables/useArtistStats'
@@ -62,11 +62,11 @@ const { page, gameName, unknownGame } = useStatsSubpage(game, 'artists', notFoun
           </div>
           <RouterLink
             :to="tagBrowsePagePath(game, 'art')"
-            :class="buttonVariants({ variant: 'outline', size: 'sm' })"
-            class="shrink-0"
+            class="text-primary inline-flex shrink-0 items-center gap-1 text-sm font-medium hover:underline"
+            data-test="view-all-art-tags"
           >
-            <Tags aria-hidden="true" />
             View all art tags
+            <ArrowRight class="size-4" aria-hidden="true" />
           </RouterLink>
         </div>
         <div class="grid gap-6 lg:grid-cols-2">
@@ -85,18 +85,16 @@ const { page, gameName, unknownGame } = useStatsSubpage(game, 'artists', notFoun
           />
         </div>
       </section>
-      <div
+      <StatsEmptyState
         v-else
-        class="bg-card flex flex-col items-center rounded-xl border px-6 py-12 text-center"
+        :icon="Tags"
+        title="Art tags haven't been imported on this server yet."
+        compact
+        data-test="art-tags-unavailable"
       >
-        <Tags class="text-muted-foreground size-8" aria-hidden="true" />
-        <p class="mt-3 font-medium">Art tags aren't loaded yet.</p>
-        <p class="text-muted-foreground mt-1 max-w-md text-sm">
-          What the art depicts comes from Scryfall Tagger's art tags, which this catalog hasn't
-          imported yet — so there are no subject counts or signature tags to show, rather than
-          zeros.
-        </p>
-      </div>
+        What the art depicts comes from Scryfall Tagger's art tags. Until they're imported there are
+        no subject counts or signature tags to show — rather than zeros.
+      </StatsEmptyState>
     </div>
   </div>
 </template>

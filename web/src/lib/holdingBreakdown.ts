@@ -110,7 +110,10 @@ export function swatchStyle(color: string, edge: string | null): Record<string, 
 /** A deck composition bar's swatch style: a colour bucket (one-letter key, server colour
  * present) takes its mana token and edge; any other bucket keeps the server's colour, or
  * the accent when it has none. */
-export function deckStatSwatch(item: { key: string; color: string | null }): Record<string, string> {
+export function deckStatSwatch(item: {
+  key: string
+  color: string | null
+}): Record<string, string> {
   const bucket = item.color ? MANA_CODES[item.key] : undefined
   if (bucket) return swatchStyle(bucketColor('color', bucket), bucketEdge('color', bucket))
   return swatchStyle(item.color ?? 'var(--primary)', null)

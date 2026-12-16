@@ -142,7 +142,11 @@ pub(crate) async fn resolve(
             Some(g) => {
                 let meta = pages::commander_stats(g.id, g.name);
                 let summary = Summary::new(format!("{} commander landscape", g.name))
-                    .para(meta.description.clone().unwrap_or_default());
+                    .para(meta.description.clone().unwrap_or_default())
+                    .item(Item::link(
+                        format!("{} statistics", g.name),
+                        format!("/stats/{}", g.id),
+                    ));
                 page(meta, summary)
             }
         },

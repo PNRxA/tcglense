@@ -2,6 +2,7 @@
 import { computed, toRef } from 'vue'
 import { CircleSlash } from '@lucide/vue'
 import RecordCard from '@/components/stats/RecordCard.vue'
+import StatsEmptyState from '@/components/stats/StatsEmptyState.vue'
 import StatsMethodNote from '@/components/stats/StatsMethodNote.vue'
 import StatsSkeleton from '@/components/stats/StatsSkeleton.vue'
 import StatsSubpageHeader from '@/components/stats/StatsSubpageHeader.vue'
@@ -40,9 +41,14 @@ const unavailable = computed(() =>
       Couldn't load the records. Please retry.
     </p>
     <div v-else class="space-y-6">
-      <p v-if="!records.records.length" class="text-muted-foreground py-12">
-        No records yet — the catalog has no cards to rank.
-      </p>
+      <StatsEmptyState
+        v-if="!records.records.length"
+        :icon="page.icon"
+        title="No records yet."
+        data-test="records-empty"
+      >
+        The catalog has no cards to rank yet; the records fill in once it does.
+      </StatsEmptyState>
       <div v-else class="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
         <RecordCard
           v-for="record in records.records"

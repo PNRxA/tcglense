@@ -2,7 +2,8 @@
 //! or a handful of rows, never a per-row subplan, never a whole table in one statement:
 //!
 //! - **The catalog side** is the listed printings' `(id, name, artist, artist_ids,
-//!   illustration_id, released_at, set_code, layout)` through [`crate::handlers::catalog::catalog_cards`] — the one
+//!   illustration_id, released_at, set_code, layout)` through
+//!   [`crate::handlers::catalog::catalog_cards`] — the one
 //!   base query every grid starts from, so a folded foil-★ variant is absent by construction —
 //!   keyset-paged by id, each page folded into the [`Catalog`] as it arrives (no row
 //!   accumulates). A missing release date falls back to its set's (one read of the game's set

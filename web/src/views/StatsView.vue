@@ -26,7 +26,8 @@ usePageMeta({
   title: () => `${gameName.value} statistics`,
   description: () =>
     `The ${gameName.value} catalog by the numbers — how the game has grown over time, its ` +
-    'record holders, and how the colour pie plays out in the cards themselves.',
+    'record holders, the colour pie in practice, every function and art tag, reprints, ' +
+    'artists, preconstructed decks and the Commander landscape.',
   canonicalPath: () => (unknownGame.value ? null : statsPath(game.value)),
   noindex: unknownGame,
 })

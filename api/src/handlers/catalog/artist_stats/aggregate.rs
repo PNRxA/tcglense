@@ -23,6 +23,25 @@
 //! An **artwork** is an `illustration_id`: a reprint of the same painting adds a printing but
 //! not an artwork. A printing without one still counts as a printing (and its date in the
 //! artist's active years), but towards no artwork.
+//!
+//! **A double-sided printing's artwork is its front face's, and the front artist's alone**
+//! ([`front_face_artwork`]). On the layouts where each face is its own painting (`transform`,
+//! `modal_dfc`, `reversible_card`, `double_faced_token`, `art_series`) Scryfall carries no
+//! top-level `illustration_id` — only one per face — and its top-level `artist` is the faces'
+//! artists joined with ` & ` in face order, deduplicated (`"Nana Qi & GodMachine"`, one id per
+//! face artist). `scryfall::map::map_card` stores that top-level credit and the **first**
+//! face's `illustration_id` (the stored `card_faces` JSON keeps neither per-face field). So
+//! the stored artwork is credited to the credit's first artist only; a back-face artist is
+//! still credited with the printing (and its date) — their painting is on it — but with no
+//! artwork from it. Every other layout's one artwork covers the whole card face (a split
+//! card's halves share one upstream `illustration_id`), so all its co-artists are credited.
+//!
+//! What the stored columns can't say, left as is: a **back face's** painting is never an
+//! artwork (its `illustration_id` isn't stored), so a back-face artist's `illustrations`, top
+//! artwork and signature tags miss it — even when both faces share one artist; and the
+//! front-face rule assumes Scryfall's face-order join with one artist per face (a face itself
+//! co-credited, or an uncredited front face, would shift the attribution — none exists
+//! upstream as of 2026-12).
 
 use std::collections::HashMap;
 
@@ -62,13 +81,24 @@ pub(super) fn split_credit(credit: &str, artist_ids: usize) -> Vec<&str> {
     names
 }
 
-/// Whether a printing of this `layout` stores the **front face's** artwork only: the
-/// double-sided layouts, each face its own painting, to which Scryfall gives no top-level
-/// `illustration_id` (only `card_faces[].illustration_id`), so `scryfall::map::map_card` falls
-/// back to the first face's. Placeholder: unimplemented until the test above is seen failing.
+/// The double-sided layouts: each face is its own painting, and Scryfall gives the printing
+/// no top-level `illustration_id` (only `card_faces[].illustration_id`), so
+/// `scryfall::map::map_card` stores the **first face's**. Every multi-artist printing of these
+/// layouts upstream has no top-level artwork; every other layout (`split`, `adventure`,
+/// `flip`, `meld`, single-faced) has one top-level artwork covering the whole card face.
+const FRONT_FACE_ARTWORK_LAYOUTS: &[&str] = &[
+    "transform",
+    "modal_dfc",
+    "reversible_card",
+    "double_faced_token",
+    "art_series",
+];
+
+/// Whether a printing of this `layout` stores the front face's artwork only
+/// ([`FRONT_FACE_ARTWORK_LAYOUTS`]) — so of its credited artists only the first (the front
+/// face's: Scryfall joins the faces' artists in face order) painted the stored artwork.
 pub(super) fn front_face_artwork(layout: Option<&str>) -> bool {
-    let _ = layout;
-    false
+    layout.is_some_and(|layout| FRONT_FACE_ARTWORK_LAYOUTS.contains(&layout))
 }
 
 /// How many artist ids a stored `cards.artist_ids` value lists (comma-joined; blanks skipped).
@@ -198,7 +228,10 @@ impl Catalog {
         if names.len() > 1 {
             self.multi_artist_printings += 1;
         }
-        for name in names {
+        // On a double-sided printing the stored artwork is the front face's: it is the first
+        // credited artist's alone, and the rest (the back face's) keep the printing only.
+        let front_face_only = front_face_artwork(printing.layout);
+        for (position, name) in names.into_iter().enumerate() {
             let index = self.artist(name);
             let artist = &mut self.artists[index as usize];
             artist.printings += 1;
@@ -206,7 +239,7 @@ impl Catalog {
                 artist.first = Some(artist.first.map_or(date, |d| d.min(date)));
                 artist.last = Some(artist.last.map_or(date, |d| d.max(date)));
             }
-            if let Some(artwork) = artwork {
+            if let Some(artwork) = artwork.filter(|_| position == 0 || !front_face_only) {
                 *artist.artworks.entry(artwork).or_default() += 1;
                 let credited = &mut self.artworks[artwork as usize].artists;
                 if !credited.contains(&index) {

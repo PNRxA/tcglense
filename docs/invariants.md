@@ -4126,7 +4126,14 @@ Rationale: [`tradeoffs.md` § Commander landscape](./tradeoffs.md#commander-land
   (`"Greg & Tim Hildebrandt"` — kept whole, not a multi-artist printing); two or more ids, or
   none recorded (absent/empty), split; ` // ` (faces) always splits, repeats folding away.
   An artwork is an `illustration_id` — a reprint of the same painting is one artwork; a
-  printing without one counts as a printing only. The leaderboard's artist link is the card
+  printing without one counts as a printing only. On a **double-sided** layout
+  (`aggregate::front_face_artwork`: `transform`, `modal_dfc`, `reversible_card`,
+  `double_faced_token`, `art_series` — no top-level `illustration_id` upstream, so
+  `map_card` stores the first face's) the stored artwork is credited to the credit's
+  **first** artist only (Scryfall joins the faces' artists in face order); a back-face artist
+  keeps the printing, not that artwork. Every other layout's one artwork goes to every
+  co-artist. A back face's own painting isn't stored, so it is no one's artwork (pinned by
+  `a_double_sided_printings_front_artwork_is_the_front_artists_alone`). The leaderboard's artist link is the card
   search's `a:` **substring** filter on that split name, so it finds the co-credited
   printings the count includes — and, for a name that is part of another credit (`Kev` in
   `Kev Walker`), that credit's printings too, so it can list more cards than the row counts

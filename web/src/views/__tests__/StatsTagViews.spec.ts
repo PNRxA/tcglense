@@ -161,6 +161,17 @@ describe('StatsFunctionTagsView', () => {
     expect(toValue(lastMeta().canonicalPath)).toBe('/stats/mtg/function-tags')
   })
 
+  it('counts a one-card tag as "1 card", never "1 cards"', async () => {
+    api.getAlmanacFunctionTags.mockResolvedValue({
+      ...functionTags,
+      top: [{ slug: 'lone', label: 'lone', description: null, cards: 1, share: 0.01 }],
+    })
+    const wrapper = await mountAt('/stats/mtg/function-tags')
+    const row = wrapper.find('li[data-tag="lone"]')
+    expect(row.text()).toContain('1 card')
+    expect(row.text()).not.toContain('1 cards')
+  })
+
   it('caps the trend lines at the chart colours, keeping one on', async () => {
     const wrapper = await mountAt('/stats/mtg/function-tags')
     const chips = wrapper.findAll('[aria-label="Tags to chart"] button')

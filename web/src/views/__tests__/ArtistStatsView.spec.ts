@@ -78,6 +78,8 @@ describe('ArtistStatsView', () => {
     const wrapper = await mountView(false)
     expect(wrapper.text()).not.toContain('View all art tags')
     expect(wrapper.text()).not.toContain('Signature tags are')
-    expect(wrapper.text()).toContain("Art tags aren't loaded yet.")
+    expect(wrapper.find('[data-test="art-tags-unavailable"]').text()).toContain(
+      "Art tags haven't been imported on this server yet.",
+    )
   })
 })

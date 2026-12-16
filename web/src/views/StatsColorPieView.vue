@@ -4,6 +4,7 @@ import { Tags } from '@lucide/vue'
 import { RouterLink } from 'vue-router'
 import SegmentedToggle from '@/components/shared/SegmentedToggle.vue'
 import ColorPieGrid from '@/components/stats/ColorPieGrid.vue'
+import StatsEmptyState from '@/components/stats/StatsEmptyState.vue'
 import StatsMethodNote from '@/components/stats/StatsMethodNote.vue'
 import StatsSkeleton from '@/components/stats/StatsSkeleton.vue'
 import StatsSubpageHeader from '@/components/stats/StatsSubpageHeader.vue'
@@ -49,19 +50,15 @@ const missing = computed(() => (pie.value?.missing_tags ?? []).map(humanise).joi
       Couldn't load the colour pie. Please retry.
     </p>
     <div v-else class="space-y-6">
-      <div
+      <StatsEmptyState
         v-if="!pie.available"
-        class="bg-card flex flex-col items-center rounded-xl border px-6 py-16 text-center"
+        :icon="Tags"
+        title="Function tags haven't been imported on this server yet."
         data-test="pie-unavailable"
       >
-        <Tags class="text-muted-foreground size-8" aria-hidden="true" />
-        <p class="mt-3 font-medium">Function tags haven't been imported on this server yet.</p>
-        <p class="text-muted-foreground mt-1 max-w-md text-sm">
-          The colour pie is built from Scryfall's function tags (removal, card draw, ramp …). Until
-          they're imported there's nothing to chart — which isn't the same as no card doing
-          anything.
-        </p>
-      </div>
+        The colour pie is built from Scryfall's function tags (removal, card draw, ramp …). Until
+        they're imported there's nothing to chart — which isn't the same as no card doing anything.
+      </StatsEmptyState>
       <section v-else class="bg-card min-w-0 rounded-xl border p-4 shadow-sm">
         <p class="text-muted-foreground mb-3 text-sm">
           {{ readingNote }} A stronger tint is a larger share.

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, toRef } from 'vue'
 import AlmanacChartCard from '@/components/stats/AlmanacChartCard.vue'
+import StatsEmptyState from '@/components/stats/StatsEmptyState.vue'
 import StatsMethodNote from '@/components/stats/StatsMethodNote.vue'
 import StatsSkeleton from '@/components/stats/StatsSkeleton.vue'
 import StatsSubpageHeader from '@/components/stats/StatsSubpageHeader.vue'
@@ -35,9 +36,15 @@ const span = computed(() => yearSpan(timeline.value?.years ?? []))
       Couldn't load the timeline. Please retry.
     </p>
     <div v-else class="space-y-6">
-      <p v-if="!timeline.years.length" class="text-muted-foreground py-12">
-        No dated cards in the catalog yet.
-      </p>
+      <StatsEmptyState
+        v-if="!timeline.years.length"
+        :icon="page.icon"
+        title="No dated cards in the catalog yet."
+        data-test="timeline-empty"
+      >
+        The timeline counts cards by the year they were first printed; it fills in once the catalog
+        has cards with a release date.
+      </StatsEmptyState>
       <template v-else>
         <p v-if="timeline.partial_year != null" class="text-muted-foreground text-sm">
           {{ timeline.partial_year }} is still under way: its figures run to
