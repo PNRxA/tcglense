@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { CommanderIdentity } from '@/lib/api'
 import {
+  bannedNote,
   bracketTagLabel,
   commanderStatsPath,
   cumulative,
@@ -13,6 +14,7 @@ import {
   rankLabel,
   shareOf,
   totalByYear,
+  undatedNote,
 } from '@/lib/commanderStats'
 
 const row = (identity: string[], byYear: number[]): CommanderIdentity => ({
@@ -84,5 +86,12 @@ describe('commander landscape helpers', () => {
     expect(rankLabel(1204)).toBe('#1,204')
     expect(plural(1, 'combo')).toBe('1 combo')
     expect(plural(2500, 'combo')).toBe('2,500 combos')
+  })
+
+  it('agrees the verb with the count in the banned and undated notes', () => {
+    expect(bannedNote(1)).toBe('Also 1 card that could lead but is banned in Commander')
+    expect(bannedNote(3)).toBe('Also 3 cards that could lead but are banned in Commander')
+    expect(undatedNote(1)).toBe("1 commander with no known printing date isn't charted.")
+    expect(undatedNote(2)).toBe("2 commanders with no known printing date aren't charted.")
   })
 })

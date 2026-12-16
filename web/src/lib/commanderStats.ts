@@ -144,3 +144,20 @@ export function rankLabel(rank: number): string {
 export function plural(count: number, one: string, many = `${one}s`): string {
   return `${count.toLocaleString('en-US')} ${count === 1 ? one : many}`
 }
+
+/** "is" for one, "are" for any other count — the verb that follows a counted noun. */
+function isAre(count: number): string {
+  return count === 1 ? 'is' : 'are'
+}
+
+/** An identity's banned note: "Also 1 card that could lead but is banned in Commander". */
+export function bannedNote(count: number): string {
+  const that = count === 1 ? 'card that could lead but' : 'cards that could lead but'
+  return `Also ${count.toLocaleString('en-US')} ${that} ${isAre(count)} banned in Commander`
+}
+
+/** "1 commander with no known printing date isn't charted." / "… 3 commanders … aren't …". */
+export function undatedNote(count: number): string {
+  const negated = count === 1 ? "isn't" : "aren't"
+  return `${plural(count, 'commander')} with no known printing date ${negated} charted.`
+}

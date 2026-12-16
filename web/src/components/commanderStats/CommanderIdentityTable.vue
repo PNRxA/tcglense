@@ -3,7 +3,13 @@ import { computed } from 'vue'
 import GrowthSparkline from '@/components/commanderStats/GrowthSparkline.vue'
 import IdentityPips from '@/components/commanderStats/IdentityPips.vue'
 import type { CommanderIdentity } from '@/lib/api'
-import { groupByColours, identityKey, identityName, plural, shareOf } from '@/lib/commanderStats'
+import {
+  bannedNote,
+  groupByColours,
+  identityKey,
+  identityName,
+  shareOf,
+} from '@/lib/commanderStats'
 
 // The 32 colour identities and how many commanders each has: grouped by colour count, one row
 // per identity — its pips and name, the count, a bar against the largest identity and a
@@ -60,7 +66,7 @@ function toggle(row: CommanderIdentity) {
             <span
               v-if="row.banned > 0"
               class="text-muted-foreground col-span-2 text-xs"
-              :title="`Also ${plural(row.banned, 'card')} that could lead but is banned in Commander`"
+              :title="bannedNote(row.banned)"
             >
               +{{ row.banned }} banned
             </span>

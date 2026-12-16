@@ -13,7 +13,7 @@ import IdentityPips from '@/components/commanderStats/IdentityPips.vue'
 import { Button } from '@/components/ui/button'
 import { useGameName, useUnknownGame } from '@/composables/useCatalog'
 import { useCommanderLandscape } from '@/composables/useCommanderStats'
-import { identityName } from '@/lib/commanderStats'
+import { identityName, undatedNote } from '@/lib/commanderStats'
 import { commanderStatsPageMeta, isNotFound, pageMetaOptions } from '@/lib/pageMeta'
 import { usePageMeta } from '@/lib/seo'
 
@@ -39,6 +39,10 @@ const {
 } = useCommanderLandscape(game)
 
 const notFound = computed(() => unknownGame.value || isNotFound(query.error.value))
+/** Legal commanders the chart can't place (no printing date): the pick's, else every one. */
+const undated = computed(() =>
+  selected.value ? selected.value.undated : (commanders.value?.undated ?? 0),
+)
 const growthLabel = computed(() =>
   selected.value ? identityName(selected.value.identity) : 'Every identity',
 )
@@ -113,12 +117,8 @@ usePageMeta(
               :counts="growth"
             />
             <p v-else class="text-muted-foreground mt-3 text-sm">No dated commanders to chart.</p>
-            <p
-              v-if="(selected ? selected.undated : commanders.undated) > 0"
-              class="text-muted-foreground mt-2 text-xs"
-            >
-              {{ selected ? selected.undated : commanders.undated }} with no known printing date
-              aren't charted.
+            <p v-if="undated > 0" class="text-muted-foreground mt-2 text-xs" data-testid="undated">
+              {{ undatedNote(undated) }}
             </p>
           </section>
 

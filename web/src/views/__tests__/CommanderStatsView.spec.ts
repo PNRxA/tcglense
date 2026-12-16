@@ -201,6 +201,27 @@ describe('CommanderStatsView', () => {
     )
   })
 
+  it('agrees the banned and undated notes with their counts', async () => {
+    h.respond = () => {
+      const data = landscape()
+      data.commanders.undated = 1
+      const wu = data.commanders.identities.find((i) => i.identity.join('') === 'WU')!
+      wu.undated = 2
+      return data
+    }
+    const wrapper = await mountView()
+    expect(wrapper.find('[data-testid="identity-B"] [title^="Also"]').attributes('title')).toBe(
+      'Also 1 card that could lead but is banned in Commander',
+    )
+    expect(wrapper.find('[data-testid="undated"]').text()).toBe(
+      "1 commander with no known printing date isn't charted.",
+    )
+    await wrapper.find('[data-testid="identity-WU"]').trigger('click')
+    expect(wrapper.find('[data-testid="undated"]').text()).toBe(
+      "2 commanders with no known printing date aren't charted.",
+    )
+  })
+
   it('says a dataset is not loaded instead of drawing zeros', async () => {
     h.respond = () => {
       const data = landscape()
