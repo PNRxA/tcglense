@@ -2,15 +2,13 @@
 import { computed, ref, watch } from 'vue'
 import AlmanacChartCard from '@/components/stats/AlmanacChartCard.vue'
 import type { AlmanacFunctionTags } from '@/lib/api'
+import { CHART_COLORS, formatShare, type YearSeries } from '@/lib/almanac'
 import {
-  CHART_COLORS,
   biggestTagMove,
-  formatShare,
   tagShareSeries,
   tagTrendCaption,
   tagYearSpan,
-  type YearSeries,
-} from '@/lib/almanac'
+} from '@/lib/almanacFunctionTags'
 
 // The top function tags' share of each year's new cards, as lines. Twelve tags but five
 // validated chart colours, so at most five are drawn at once: each tag switched on takes the

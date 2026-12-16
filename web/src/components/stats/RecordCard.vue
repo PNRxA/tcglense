@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import CardImage from '@/components/cards/CardImage.vue'
 import type { AlmanacRecord } from '@/lib/api'
-import { formatRecordValue, recordCopy, recordValueParts } from '@/lib/almanac'
+import { formatRecordValue, recordCopy, recordValueParts } from '@/lib/almanacRecords'
 import { cardPath } from '@/lib/universalSearch'
 
 // One of the catalog's records: its title and what it measures, then its holders (at most

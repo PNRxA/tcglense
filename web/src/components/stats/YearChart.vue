@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useElementWidth } from '@/composables/useElementWidth'
-import { formatShare, niceScale, yearTicks, type YearSeries } from '@/lib/almanac'
+import { formatShare, niceScale, type YearSeries, yearTicks } from '@/lib/almanac'
 
 // One year-by-year chart of the catalog-statistics timeline, hand-drawn in SVG: `stack` (bars,
 // the series stacked), `share` (the same, each year normalised to 100%) or `line` (a line per

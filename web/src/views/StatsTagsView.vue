@@ -113,7 +113,12 @@ function kindLink(target: TagBrowseKind) {
         />
       </div>
 
-      <LoadingRow v-if="read.isPending.value" :label="`Loading ${copy.noun}s…`" />
+      <!-- An empty page held over from the previous search (placeholder data) says nothing about
+        this one: keep loading rather than claim no match, or that nothing was ever imported. -->
+      <LoadingRow
+        v-if="read.isPending.value || (!total && read.isPlaceholderData.value)"
+        :label="`Loading ${copy.noun}s…`"
+      />
       <p v-else-if="read.isError.value || !result" class="text-destructive py-12">
         Couldn't load the {{ copy.noun }}s. Please retry.
       </p>

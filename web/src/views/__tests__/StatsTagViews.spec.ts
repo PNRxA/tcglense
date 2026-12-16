@@ -261,6 +261,35 @@ describe('StatsTagsView', () => {
     )
   })
 
+  it('never claims the vocabulary is missing while clearing a search that matched nothing', async () => {
+    let release!: () => void
+    api.browseTags.mockImplementation((_kind, _game, params) =>
+      params.q
+        ? Promise.resolve(tagPage(0))
+        : new Promise((resolve) => {
+            release = () => resolve(tagPage(150))
+          }),
+    )
+    vi.useFakeTimers()
+    try {
+      const wrapper = await mountAt('/stats/mtg/tags/function?q=zzzz')
+      expect(wrapper.find('[data-test="tags-no-match"]').exists()).toBe(true)
+      await wrapper.find('input').setValue('')
+      vi.advanceTimersByTime(350)
+      await flushPromises()
+      // The unfiltered page is still loading: the held zero-match page shows neither empty state.
+      expect(router.currentRoute.value.query).toEqual({})
+      expect(wrapper.find('[data-test="tags-not-imported"]').exists()).toBe(false)
+      expect(wrapper.find('[data-test="tags-no-match"]').exists()).toBe(false)
+      expect(wrapper.text()).toContain('Loading function tags')
+      release()
+      await flushPromises()
+      expect(wrapper.find('[data-test="tags-total"]').text()).toBe('150 function tags')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('treats a 404 as an unknown game', async () => {
     api.browseTags.mockRejectedValue(new ApiError('nope', 404))
     const wrapper = await mountAt('/stats/zzz/tags/function')

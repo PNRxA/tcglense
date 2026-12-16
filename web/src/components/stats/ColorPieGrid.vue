@@ -2,16 +2,8 @@
 import { computed } from 'vue'
 import HeatGrid from '@/components/stats/HeatGrid.vue'
 import type { AlmanacColorPie } from '@/lib/api'
-import {
-  COLOR_KEYS,
-  colorBucket,
-  formatCount,
-  pieCellLabel,
-  type HeatColumn,
-  type HeatRow,
-  pieRows,
-  type PieReading,
-} from '@/lib/almanac'
+import { COLOR_KEYS, colorBucket, formatCount, type HeatColumn, type HeatRow } from '@/lib/almanac'
+import { pieCellLabel, type PieReading, pieRows } from '@/lib/almanacColorPie'
 import { tagSearchLocation } from '@/lib/universalSearch'
 
 // The colour pie as a heatmap (`HeatGrid`): a row per curated function tag, a column per

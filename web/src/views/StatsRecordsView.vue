@@ -8,7 +8,7 @@ import StatsSubpageHeader from '@/components/stats/StatsSubpageHeader.vue'
 import StatsUnknownGame from '@/components/stats/StatsUnknownGame.vue'
 import { useAlmanacRecords } from '@/composables/useAlmanac'
 import { useStatsSubpage } from '@/composables/useStatsSubpage'
-import { recordCopy, unavailableRecordNote } from '@/lib/almanac'
+import { recordCopy, unavailableRecordNote } from '@/lib/almanacRecords'
 import { isNotFound } from '@/lib/pageMeta'
 
 // A game's catalog records: the longest, biggest, most-printed … cards, each linking to its
