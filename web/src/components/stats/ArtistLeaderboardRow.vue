@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { ImageOff } from '@lucide/vue'
 import { RouterLink } from 'vue-router'
 import CardImage from '@/components/cards/CardImage.vue'
 import type { ArtistRow, SignatureTag } from '@/lib/api'
@@ -34,6 +35,14 @@ const topLink = computed(() =>
 )
 // A "most printed" artwork only says something when it was printed more than once.
 const showTop = computed(() => (top.value?.printings ?? 0) > 1)
+// A 40px thumbnail can't hold `CardImage`'s named placeholder (the name clips mid-word), so
+// with no image — or one that fails to load — the row shows a plain muted frame instead.
+const imageFailed = ref(false)
+watch(
+  () => top.value?.card_id,
+  () => (imageFailed.value = false),
+)
+const showImage = computed(() => !!top.value?.has_image && !imageFailed.value)
 const tagLink = (tag: SignatureTag) => cardSearchLink(props.game, artTagCardsQuery(tag.slug))
 const tagTitle = (tag: SignatureTag) =>
   `${tag.artworks} of ${countOf(props.artist.tagged_artworks ?? 0, 'tagged artwork')} ` +
@@ -47,14 +56,28 @@ const tagTitle = (tag: SignatureTag) =>
     >
       {{ rank }}
     </span>
-    <RouterLink v-if="top && topLink" :to="topLink" class="w-10 shrink-0" :title="top.name">
+    <RouterLink
+      v-if="top && topLink"
+      :to="topLink"
+      class="w-10 shrink-0"
+      :title="top.name"
+      :aria-label="top.name"
+    >
       <CardImage
+        v-if="showImage"
         :game="game"
         :id="top.card_id"
         :name="top.name"
-        :has-image="top.has_image"
         size="small"
+        @error="imageFailed = true"
       />
+      <div
+        v-else
+        class="bg-muted text-muted-foreground flex aspect-[61/85] items-center justify-center rounded-[4.76%_/_3.42%]"
+        data-testid="thumb-placeholder"
+      >
+        <ImageOff class="size-4 opacity-60" aria-hidden="true" />
+      </div>
     </RouterLink>
     <div v-else class="bg-muted aspect-[61/85] w-10 shrink-0 rounded-[4.76%_/_3.42%]" />
     <div class="min-w-0 flex-1">

@@ -105,4 +105,23 @@ describe('ArtistLeaderboardRow', () => {
     expect(wrapper.text()).not.toContain('tagged')
     expect(wrapper.text()).not.toContain('stands out')
   })
+
+  it('shows a plain placeholder, not the clipped card name, when the artwork has no image', () => {
+    const wrapper = mountRow(makeRow())
+    const thumb = wrapper.find('a[title="Rancor"]')
+    expect(thumb.attributes('href')).toBe('/cards/mtg/cards/card-1')
+    expect(thumb.attributes('aria-label')).toBe('Rancor')
+    expect(thumb.find('[data-testid="thumb-placeholder"]').exists()).toBe(true)
+    expect(thumb.text()).toBe('')
+    expect(thumb.find('img').exists()).toBe(false)
+  })
+
+  it('shows the image when the artwork has one', () => {
+    const wrapper = mountRow(
+      makeRow({ top_artwork: { ...makeRow().top_artwork!, has_image: true } }),
+    )
+    const thumb = wrapper.find('a[title="Rancor"]')
+    expect(thumb.find('img').exists()).toBe(true)
+    expect(thumb.find('[data-testid="thumb-placeholder"]').exists()).toBe(false)
+  })
 })

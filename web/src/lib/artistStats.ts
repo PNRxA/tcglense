@@ -12,6 +12,15 @@ export function artistStatsPath(game: string): string {
   return `/stats/${encodeURIComponent(game)}/artists`
 }
 
+/**
+ * Where a game's full art-tag browse lives. That page is the stats hub's shared tag-browse
+ * page and ships with the hub's PR — until it lands this path is the app's not-found page —
+ * so it is linked by path, never by route name (an unknown name throws at render).
+ */
+export function artTagsBrowsePath(game: string): string {
+  return `/stats/${encodeURIComponent(game)}/tags/art`
+}
+
 export const ARTIST_SORT_OPTIONS: readonly { value: ArtistSort; label: string }[] = [
   { value: 'printings', label: 'Printings' },
   { value: 'illustrations', label: 'Artworks' },

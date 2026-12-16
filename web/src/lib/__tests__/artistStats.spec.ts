@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { artistStatsApiPath } from '@/lib/api'
 import {
   artTagCardsQuery,
+  artTagsBrowsePath,
   artistCardsQuery,
   artistSortQuery,
   artistStatsPath,
@@ -18,6 +19,7 @@ import {
 describe('artist stats paths and URL state', () => {
   it('builds the page and API paths', () => {
     expect(artistStatsPath('mtg')).toBe('/stats/mtg/artists')
+    expect(artTagsBrowsePath('mtg')).toBe('/stats/mtg/tags/art')
     expect(artistStatsApiPath('mtg', 'illustrations')).toBe(
       '/api/games/mtg/stats/artists?sort=illustrations',
     )

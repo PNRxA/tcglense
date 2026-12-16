@@ -29,8 +29,10 @@ const summary = computed(() =>
       <div class="min-w-0">
         <h2 class="text-base font-semibold">Most prolific artists</h2>
         <p class="text-muted-foreground mt-0.5 text-xs">
-          {{ summary }} Signature tags are the art tags an artist paints more often than the catalog
-          does.
+          {{ summary }}
+          <template v-if="tagsLoaded">
+            Signature tags are the art tags an artist paints more often than the catalog does.
+          </template>
         </p>
       </div>
       <div

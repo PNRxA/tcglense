@@ -38,11 +38,26 @@ const tiles = computed(() => {
   }
   return tiles
 })
+// Three tiles (no tag data) take three columns on desktop rather than leaving a hole in four;
+// on a phone's two columns the odd last tile spans the row. Static class strings, so
+// Tailwind sees every one.
+const threeTiles = computed(() => tiles.value.length === 3)
+const gridClass = computed(() =>
+  threeTiles.value
+    ? 'grid grid-cols-2 gap-3 lg:grid-cols-3'
+    : 'grid grid-cols-2 gap-3 lg:grid-cols-4',
+)
+const tileSpan = computed(() => (threeTiles.value ? 'last:col-span-2 lg:last:col-span-1' : ''))
 </script>
 
 <template>
-  <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
-    <div v-for="tile in tiles" :key="tile.label" class="bg-card rounded-xl border p-4 shadow-sm">
+  <div :class="gridClass">
+    <div
+      v-for="tile in tiles"
+      :key="tile.label"
+      class="bg-card rounded-xl border p-4 shadow-sm"
+      :class="tileSpan"
+    >
       <p class="text-muted-foreground text-xs font-medium tracking-wide uppercase">
         {{ tile.label }}
       </p>

@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { toRef } from 'vue'
+import { RouterLink } from 'vue-router'
 import { Tags } from '@lucide/vue'
+import { buttonVariants } from '@/components/ui/button'
 import PageBreadcrumbs from '@/components/PageBreadcrumbs.vue'
 import ArtistLeaderboard from '@/components/stats/ArtistLeaderboard.vue'
 import ArtistStatsSkeleton from '@/components/stats/ArtistStatsSkeleton.vue'
@@ -8,7 +10,7 @@ import ArtistStatsSummary from '@/components/stats/ArtistStatsSummary.vue'
 import ArtTagList from '@/components/stats/ArtTagList.vue'
 import { useArtistStats } from '@/composables/useArtistStats'
 import { useGameName } from '@/composables/useCatalog'
-import { artistStatsPath } from '@/lib/artistStats'
+import { artTagsBrowsePath, artistStatsPath } from '@/lib/artistStats'
 import { usePageMeta } from '@/lib/seo'
 
 // The artists & art-tags page: who illustrated the game's cards (a leaderboard by printings
@@ -63,21 +65,38 @@ usePageMeta({
         :min-artworks="data.signature_min_artworks"
         :tags-loaded="data.art_tags != null"
       />
-      <div v-if="data.art_tags" class="grid gap-6 lg:grid-cols-2">
-        <ArtTagList
-          :game="game"
-          title="Most depicted subjects"
-          description="The most-used art tags with the broad categories set aside, by share of tagged artworks. A subject's count includes its own more specific tags."
-          :tags="data.art_tags.common"
-        />
-        <ArtTagList
-          :game="game"
-          title="Broad categories"
-          description="Tags that other common tags nest inside — an artwork tagged “squirrel” is also tagged “rodent” and “animal” — so they top any raw count."
-          :tags="data.art_tags.broad"
-          show-nested
-        />
-      </div>
+      <section v-if="data.art_tags" class="space-y-3" aria-labelledby="art-tags-heading">
+        <div class="flex flex-wrap items-end justify-between gap-x-4 gap-y-2">
+          <div class="min-w-0">
+            <h2 id="art-tags-heading" class="text-lg font-semibold">What the art depicts</h2>
+            <p class="text-muted-foreground mt-0.5 text-xs">From Scryfall Tagger's art tags.</p>
+          </div>
+          <!-- By path, not route name: the tag-browse page ships with the stats hub. -->
+          <RouterLink
+            :to="artTagsBrowsePath(game)"
+            :class="buttonVariants({ variant: 'outline', size: 'sm' })"
+            class="shrink-0"
+          >
+            <Tags aria-hidden="true" />
+            View all art tags
+          </RouterLink>
+        </div>
+        <div class="grid gap-6 lg:grid-cols-2">
+          <ArtTagList
+            :game="game"
+            title="Most depicted subjects"
+            description="The most-used art tags with the broad categories set aside, by share of tagged artworks. A subject's count includes its own more specific tags."
+            :tags="data.art_tags.common"
+          />
+          <ArtTagList
+            :game="game"
+            title="Broad categories"
+            description="Tags that other common tags nest inside — an artwork tagged “squirrel” is also tagged “rodent” and “animal” — so they top any raw count."
+            :tags="data.art_tags.broad"
+            show-nested
+          />
+        </div>
+      </section>
       <div
         v-else
         class="bg-card flex flex-col items-center rounded-xl border px-6 py-12 text-center"
